@@ -13,7 +13,7 @@ use gpui::component::{Icon, IconName};
 use gpui::field::{Choice, Entry, Field, choice, lines};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
-use gpui::theme::Theme;
+use gpui::theme::{Contrast, Theme};
 use gpui::{
     AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window, div, px,
@@ -563,6 +563,7 @@ impl View {
                 .px(t.space.s1)
                 .rounded(t.radius.tag)
                 .bg(c.surface_3)
+                .when(t.look.contrast == Contrast::More, |d| d.border_1().border_color(c.border_strong))
                 .text_size(t.text.caption.size)
                 .line_height(t.text.caption.line)
                 .text_color(c.text_muted)

@@ -13,6 +13,7 @@ mod conformance;
 mod dropped_errors;
 mod goldens;
 mod locks_guard;
+mod main_reads;
 mod merge_check;
 mod moved_paths;
 mod not_run;
@@ -35,6 +36,7 @@ use conformance::{approval_stage_env, conformance, conformance_tests};
 use dropped_errors::dropped_errors;
 use goldens::goldens;
 use locks_guard::locks_guard;
+use main_reads::main_reads;
 use merge_check::merge_check;
 use moved_paths::moved_paths;
 pub use not_run::NOT_RUN;
@@ -169,14 +171,13 @@ pub enum Planned {
 /// What the plan alone cannot say; read from the repository once by the caller.
 #[derive(Debug, Clone)]
 pub struct Facts {
-    /// The conformance command's arguments after `node`, read from conformance/paddock.ci.json, or why that failed.
-    pub conformance: Option<Result<Vec<String>, String>>,
+    /// The conformance command's arguments after `node`, read from conformance/paddock.ci.json (`None`: every check runs in the Rust host), or
+    /// why that failed.
+    pub conformance: Option<Result<Option<Vec<String>>, String>>,
     /// Why conformance's npm dependencies are not installed (the environment is not ready), or None when they are.
     pub conformance_env: Option<String>,
     /// Workspace folders whose CI lints Windows too (`apps/<app>`, from `windowsClippy`); `crates` always does.
     pub windows_clippy: BTreeSet<String>,
-    /// Pitwall's script tests (`scripts/ci/*.test.mjs`, relative to `apps/pitwall`): no shell expands a glob here.
-    pub pitwall_tests: Result<Vec<String>, String>,
     /// This program, for the checks `./dev` runs itself ([`crate::tool_cache::self_exe`]), or why it cannot be started again (a test
     /// program is never started as paddock-dev: its harness would run its tests again).
     pub dev_exe: Result<String, String>,
@@ -185,6 +186,8 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the push check of `./dev land` (`--set land`) or a push to main: what lacks the user's approval stops it.
     pub landing: bool,
+    /// This program is the build that `origin/main` holds. `false` also when that is not known: the `main-reads` row then runs and says why.
+    pub is_mains_tool: bool,
     /// Where each workspace builds when the caller sets no `CARGO_TARGET_DIR`.
     pub builds: BuildsIn,
     /// The caller's `CARGO_TARGET_DIR`: the Windows lint gets `<it>/xwin` (ADR 0021 §3).
@@ -451,11 +454,12 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
-    out.extend(commit_lint(change));
+    out.extend(commit_lint(change, facts));
     out.extend(secrets(change, facts));
     out.push(keychain(plan, facts));
     out.extend(port_claims(change, facts));
     out.extend(unresolved_imports(change, facts));
+    out.push(main_reads(change, facts));
     out.push(member_audits(change, facts));
     out.push(goldens(facts));
     out.extend(member_tests(plan, change, facts));
@@ -463,37 +467,10 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     let reaches_pitwall = plan["apps"].as_array().is_some_and(|a| a.iter().any(|x| x == "pitwall"));
     if reaches_pitwall && app_inactive(facts, "pitwall") {
         out.push(Planned::Skip {
-            id: "pitwall-scripts, pitwall-deny".into(),
+            id: "pitwall-deny".into(),
             reason: SkipReason::InactiveApp("pitwall".into()),
         });
     } else if reaches_pitwall {
-        let mut args = vec!["--test".to_string()];
-        args.extend(facts.pitwall_tests.iter().flatten().cloned());
-        let mut g = gate(
-            "pitwall-scripts".into(),
-            "apps/pitwall",
-            "node",
-            &[],
-            0,
-            "run `cd apps/pitwall && node --test scripts/ci/*.test.mjs` and fix the test it names".into(),
-        );
-        g.args = args;
-        let broken = |cause: String, next: &str| Planned::Broken {
-            id: "pitwall-scripts".into(),
-            cause,
-            next: next.into(),
-        };
-        out.push(match &facts.pitwall_tests {
-            Ok(tests) if tests.is_empty() => broken(
-                "apps/pitwall/scripts/ci has no *.test.mjs file".into(),
-                "restore the script tests or remove this gate from pre_push/gates/",
-            ),
-            Ok(_) => Planned::Run(g),
-            Err(why) => broken(
-                format!("which tests apps/pitwall/scripts/ci has is not known: {why}"),
-                "give this user the right to list that folder, then push again",
-            ),
-        });
         let mut d = gate("pitwall-deny".into(), "apps/pitwall", "cargo", &[], 1, String::new());
         let scope = super::deny::scope(change, "apps/pitwall");
         d.id = scope.label(&d.id);
@@ -507,7 +484,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         out.push(Planned::Run(d));
     } else {
         out.push(Planned::Skip {
-            id: "pitwall-scripts, pitwall-deny".into(),
+            id: "pitwall-deny".into(),
             reason: SkipReason::Untouched(Untouched::Pitwall),
         });
     }

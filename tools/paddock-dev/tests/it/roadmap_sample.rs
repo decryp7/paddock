@@ -10,7 +10,7 @@ use paddock_dev::roadmap::Machine;
 use paddock_dev::worktree::git::Repo;
 use paddock_env::clock::ManualClock;
 use paddock_testkit::git_fixture::{copy_tree, template};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -88,11 +88,16 @@ pub(crate) struct Said {
 
 /// The tool in `dir`, as a person types it.
 pub(crate) fn dev(dir: &Path, args: &[&str]) -> Said {
+    dev_with(dir, args, &[])
+}
+
+fn dev_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Said {
     let out = crate::dev_bin::command()
         .args(args)
         .current_dir(dir)
         .env("PADDOCK_PREPUSH_STATE", dir.parent().unwrap().join("state"))
         .env("DEVKIT_RUN_DIR", dir.parent().unwrap().join("run"))
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     Said {
@@ -131,6 +136,13 @@ fn a_library_without_a_server_goes_the_whole_way() {
     ok(&at, &["roadmap", "cleared", "1", "--head", &head, "--review", "review.md"]);
     ok(&at, &["roadmap", "start", "2", "--branch", "neap"]);
     ok(&at, &["roadmap", "done", "1", "--evidence", "printed"]);
+    // The board reads in the commit whether work was set aside.
+    let subject = || git(&at, &["log", "-1", "--format=%s"], "");
+    ok(&at, &["roadmap", "edit", "2", "--hours", "2"]);
+    assert_eq!(subject().trim(), "chore(roadmap): edit 2, state kept");
+    ok(&at, &["roadmap", "edit", "2", "--state", "parked"]);
+    assert_eq!(subject().trim(), "chore(roadmap): edit 2 to parked");
+    ok(&at, &["roadmap", "start", "2"]);
     let page = ok(&at, &["roadmap"]);
     for words in [
         "building 1 of 1, review 0 of 1, landing 0",
@@ -146,13 +158,22 @@ fn a_library_without_a_server_goes_the_whole_way() {
     assert!(said.contains("roadmap-board.html"), "{said}");
     ok(&at, &["roadmap", "--board"]);
     let html = std::fs::read_to_string(at.join(".git/roadmap-board.html")).unwrap();
-    assert!(html.contains("Neap tides are an hour late") && html.contains("done today"));
+    let finished = html.split_once("id=\"finished\"").unwrap().1;
+    let finished = finished.split_once("</section>").unwrap().0;
+    assert!(html.contains("Neap tides are an hour late") && !finished.contains("Neap tides are an hour late</span>"));
+    assert!(
+        finished.contains("Tables for 2027</span>") && finished.contains("<dd>printed</dd>"),
+        "{finished}"
+    );
     assert!(
         html.contains("`./dev roadmap ") && !html.contains("`roadmap"),
         "a command can be copied"
     );
     ok(&at, &["roadmap", "--board", "board.html", "--tag", "none"]);
-    assert!(!std::fs::read_to_string(at.join("board.html")).unwrap().contains("Neap tides"));
+    // The head still names what is in building, whatever its tag: the place is taken. No list has it.
+    let html = std::fs::read_to_string(at.join("board.html")).unwrap();
+    let lists = html.split_once("<main").unwrap().1.split_once("</main>").unwrap().0;
+    assert!(!lists.contains("Neap tides") && !lists.contains("Tables for 2027"), "{lists}");
     assert_eq!(dev(&at, &["roadmap", "--board", "tides.py"]).code, 4);
     assert!(std::fs::read_to_string(at.join("tides.py")).unwrap().contains("def high_water"));
     // Nobody has checked the branch out, and that is all there is to say.
@@ -462,4 +483,76 @@ fn many_branches_cost_no_more_git_starts() {
     assert_eq!(few.1, 2);
     assert!(few.0 <= 5, "{few:?}");
     assert_eq!(starts(200), few);
+}
+
+/// What could not be read is counted with the rest of it, each with its reason; among the facts nobody would look for it.
+#[test]
+fn what_the_machine_cannot_read_of_the_server_is_not_among_its_facts() {
+    let (_dir, m) = harbour();
+    let ci = "CI (this command does not ask the server for its runs)";
+    let never = "when the server was last read (no fetch of all branches is noted in this repository)";
+    assert_eq!(m.unread(), [ci, never]);
+    assert!(
+        matches!(m.facts().as_slice(), [main] if main.starts_with("main ")),
+        "{:?}",
+        m.facts()
+    );
+
+    let (_dir, m) = harbour();
+    let git = m.repo.primary.join(".git");
+    std::fs::write(git.join("FETCH_HEAD"), "0123\tnot-for-merge\tbranch 'main' of example\n").unwrap();
+    std::fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
+    std::fs::write(git.join("refs/remotes/origin/main"), "no commit\n").unwrap();
+    assert!(
+        matches!(m.unread().as_slice(), [_, main] if main.starts_with("the main branch (") && main.len() > 20),
+        "{:?}",
+        m.unread()
+    );
+    assert_eq!(m.facts(), ["server last read 0 min ago"]);
+}
+
+/// The message about a file that cannot be read names what stands there. A job writes it into its log, which everybody reads whose repository
+/// is public: so no entry is read before the server was asked, and a value never stands in a message.
+#[test]
+fn the_board_of_a_job_says_no_word_of_an_entry_to_somebody_who_may_not_read_it() {
+    let (_dir, dir) = tide_tables();
+    let folder = dir.join("lamps");
+    std::fs::create_dir(&folder).unwrap();
+    let token = ["glpat", "-abcdefghijklmnopqrst"].concat();
+    let entry = format!("format = 1\n\n[[entry]]\nid = 1\ntitle = \"a lamp\"\nstate = \"{token}\"\n");
+    std::fs::write(folder.join("roadmap.toml"), entry).unwrap();
+    // Only a committed file is read, and only then the answer holds the wrong value.
+    git(&dir, &["add", "lamps"], "");
+    let who = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "core.hooksPath=no-hooks",
+    ];
+    git(&dir, &[&who[..], &["commit", "-q", "-m", "lamps"]].concat(), "");
+    // A server of the test's own, which calls the repository of every run public.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut asked in listener.incoming().flatten() {
+            let mut read = [0; 4096];
+            let _ = asked.read(&mut read);
+            let body = r#"{"id": 9, "repository": {"full_name": "example/lamps", "private": false}}"#;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+            let _ = write!(asked, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    let board = |more: &[&str]| {
+        let args = ["ci", "board", "--roadmap", "lamps", "--repo", "example/lamps", "--server", &server];
+        dev_with(&dir, &[&args, more].concat(), &[("GITEA_TOKEN", "t"), ("GITHUB_RUN_ID", "9")])
+    };
+    let said = board(&["--to", "page.html"]);
+    let hidden = "roadmap.toml:6: unknown variant `***`";
+    assert!(said.code == 1 && said.out.contains(hidden), "{} {}", said.code, said.out);
+    assert!(!said.out.contains(&token), "{}", said.out);
+    let said = board(&[]);
+    assert!(said.code == 4 && said.out.contains("is public"), "{} {}", said.code, said.out);
+    assert!(!said.out.contains("roadmap.toml"), "{}", said.out);
 }

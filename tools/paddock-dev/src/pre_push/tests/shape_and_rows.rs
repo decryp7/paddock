@@ -455,3 +455,55 @@ fn a_crates_test_file_only_change_plans_the_fmt_and_clippy_rows_of_its_workspace
         assert!(got.iter().any(|i| i == row), "{row} missing: {got:?}");
     }
 }
+
+/// The main-reads row: this program asks about the pushed range. A push without a commit of its own has nothing to ask about.
+#[test]
+fn the_main_reads_row_asks_about_the_pushed_range() {
+    let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &facts());
+    let row = run_gates(&planned).into_iter().find(|g| g.id == "main-reads").unwrap();
+    assert_eq!(row.args, ["check", "main-reads", "--range", "abc..HEAD"]);
+    assert_eq!(row.program, "/x/dev");
+    let none = Change {
+        ranges: vec![],
+        ..change(&["docs/x.md"])
+    };
+    let planned = plan_gates(&plan(), &none, &facts());
+    assert!(
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "main-reads" && reason.text().contains("no commit of its own")))
+    );
+}
+
+/// Whatever kept the row from an answer: a program that isn't there, a cap, a crash of the runner. It warns with its reason and next step.
+#[test]
+fn a_main_reads_row_that_never_answered_warns_with_its_reason() {
+    let mut planned = plan_gates(&plan(), &change(&["docs/x.md"]), &facts());
+    planned.retain(|p| matches!(p, Planned::Run(g) if g.id == "main-reads"));
+    assert_eq!(planned.len(), 1);
+    let id = || vec!["main-reads".to_string()];
+    for fake in [
+        Fake {
+            unstartable: id(),
+            ..Default::default()
+        },
+        Fake {
+            cut_short: id(),
+            ..Default::default()
+        },
+        Fake {
+            panics: id(),
+            ..Default::default()
+        },
+    ] {
+        let rows = run_all(&planned, &fake);
+        assert_eq!(rows[0].1.kind(), Kind::Warned, "{:?}", rows[0]);
+        let rep = super::super::render("head", &rows);
+        assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+        let line = rep.text.lines().find(|l| l.starts_with("WARNING       main-reads")).unwrap();
+        assert!(line.contains(&rows[0].1.reason()) && line.contains("Next: "), "{line}");
+        let (shared, run) = super::super::outcome::fold(&rows, &test_subject());
+        assert_eq!(shared.exit(), Exit::Ok);
+        assert_eq!(run.json()["status"], "not-measured", "a run of only this row proved nothing");
+    }
+}

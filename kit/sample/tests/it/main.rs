@@ -7,13 +7,15 @@ extern crate paddock_kit as gpui;
 use gpui::number::Region;
 use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
-use gpui::{App, IntoElement, ParentElement, RenderOnce, TestAppContext, div};
+use gpui::{App, AppContext, IntoElement, ParentElement, RenderOnce, TestAppContext, WindowOptions, div};
 use paddock_desktop::app::{Open, OpenRequest};
 use paddock_desktop::notices::FakeToaster;
 use paddock_desktop::tray::{Event, Memory, Place, Rect};
-use paddock_desktop::{dialogs, windows};
+use paddock_desktop::{dialogs, layout, windows};
+use paddock_sample::workbench::Workbench;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A view made by GPUI's macro.
 #[derive(IntoElement)]
@@ -110,6 +112,41 @@ fn the_page_with_the_tables_works(cx: &mut TestAppContext) {
     // The log is sorted by its number already, so a click turns it.
     main.click("title-number");
     assert!(main.shows("more-0"));
+}
+
+#[gpui::test]
+fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("workbench").click("hidden-sample.hints");
+    assert!(main.shows("flyout"));
+    main.click("float-sample.hints");
+    assert!(main.shows("floating-sample.hints"));
+    main.click("pop-out-sample.hints");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    main.click("reset-panels");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(main.shows("hidden-sample.hints"));
+}
+
+/// What somebody typed is in the file before a crash.
+#[gpui::test]
+fn what_is_typed_in_the_notes_is_stored_soon(cx: &mut TestAppContext) {
+    started(cx).vanish();
+    let folder = paddock_testkit::tempdir();
+    let file = folder.path().join("layout.json");
+    cx.executor().allow_parking();
+    cx.update(|cx| layout::start_with(Some(file.clone()), cx));
+    drop(cx.update(|cx| {
+        windows::show("notes", WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(window, cx))
+        })
+    }));
+    named("notes", cx).click("panel-sample.notes").type_text("Tested ");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Tested "));
 }
 
 #[gpui::test(iterations = 20)]

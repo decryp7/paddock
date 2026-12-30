@@ -41,7 +41,8 @@ use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
 use crate::os_placement::{self, Placement, RustcLex};
 use paddock_approvals::{OsRemovals, Severity, Verdict, parse_os_removals};
 use paddock_repo_graph::model::extract::BulkRead;
-use paddock_repo_graph::model::os::{is_test_file, rust_sites, src_module};
+use paddock_repo_graph::model::mounts::CrateModules;
+use paddock_repo_graph::model::os::{is_test_file, rust_sites};
 use std::collections::BTreeSet;
 
 const RULE: u32 = 3;
@@ -184,14 +185,39 @@ impl C155 {
         // `skip.modules`: a module of a host package that holds an OS signal is not pure logic.
         for e in ex.skip.iter().filter(|e| !e.modules.is_empty()) {
             let Some(dir) = placement.dirs.get(&e.name) else { continue };
-            for f in files.iter().filter(|f| f.starts_with(&format!("{dir}/")) && f.ends_with(".rs")) {
-                let Some(module) = src_module(f, dir, true) else { continue };
+            let src = format!("{dir}/src/");
+            let mine = files.iter().filter(|f| f.starts_with(&src) && f.ends_with(".rs"));
+            let texts: Vec<(&String, _)> = mine.filter_map(|f| Some((f, ctx.read(f)?))).collect();
+            let not_known = |(file, why): (String, String)| {
+                finding(
+                    format!(
+                        "which modules `hostTests.skip` keeps on Linux for `{}` is not known: {file}: {why}",
+                        e.name
+                    ),
+                    "Repair the file, then run the check again.".into(),
+                )
+            };
+            let modules = match CrateModules::read(dir, texts.iter().map(|(f, t)| (f.as_str(), t.as_str())), &RustcLex) {
+                Ok(modules) => modules,
+                Err(why) => {
+                    out.push(not_known(why));
+                    continue;
+                }
+            };
+            for (f, text) in &texts {
+                let module = match modules.of(f) {
+                    Ok(Some(module)) => module,
+                    Ok(None) => continue,
+                    Err(why) => {
+                        out.push(not_known((f.to_string(), why)));
+                        continue;
+                    }
+                };
                 if !e.modules.iter().any(|p| format!("{module}::").starts_with(p.as_str())) {
                     continue;
                 }
-                let Some(text) = ctx.read(f) else { continue };
                 *probes += 1;
-                let sites = rust_sites(&text, is_test_file(f), f.ends_with("build.rs"), &RustcLex);
+                let sites = rust_sites(text, is_test_file(f), f.ends_with("build.rs"), &RustcLex);
                 if let Some(s) = sites.first() {
                     out.push(Finding::error(
                         "C155",

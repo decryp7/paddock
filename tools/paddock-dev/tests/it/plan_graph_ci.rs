@@ -32,11 +32,11 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     let ci = root.join(".gitea/workflows/ci.yml");
     std::fs::write(&ci, app_job_reads_any_app(&std::fs::read_to_string(&ci).unwrap())).unwrap();
     // A declared input owned by another project (user decision 161, 2026-11-29): the icons project owns `icons/tools/publish/`, and the
-    // input marks ui's job (as tools/paddock-dev/src/packages/** marks ui's publish dry run).
+    // input marks the job of `tools`.
     let inputs = root.join("docs/repo-graph.toml");
     let mut text = std::fs::read_to_string(&inputs).unwrap();
     text.push_str(
-        "\n[[input]]\nname = \"ui-publish-dry-run\"\nfiles = [\"icons/tools/publish/**\"]\nreaches = [\"project:ui\"]\nadds = true\n",
+        "\n[[input]]\nname = \"publish-dry-run\"\nfiles = [\"icons/tools/publish/**\"]\nreaches = [\"project:tools\"]\nadds = true\n",
     );
     std::fs::write(&inputs, text).unwrap();
     std::fs::create_dir_all(root.join("apps/x/app/src")).unwrap();
@@ -181,13 +181,13 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
     // Decision 161: a declared input that names a path another project owns marks the job of the declaring side; the positive
     // control is a file of the owner outside the input, which does not.
     assert_eq!(
-        out("a-declared-input-owned-by-another-project-marks-its-job", "ui").as_deref(),
+        out("a-declared-input-owned-by-another-project-marks-its-job", "tools").as_deref(),
         Some("true"),
         "{}",
         got["a-declared-input-owned-by-another-project-marks-its-job"]
     );
     assert_eq!(
-        out("a-file-of-the-owner-outside-the-declared-input-does-not", "ui").as_deref(),
+        out("a-file-of-the-owner-outside-the-declared-input-does-not", "tools").as_deref(),
         Some("false"),
         "{}",
         got["a-file-of-the-owner-outside-the-declared-input-does-not"]
@@ -231,8 +231,8 @@ fn plain_plan(file: &str) -> Value {
 /// declared input but the markdown ones). The positive control is a file of the owner outside the input.
 #[test]
 fn the_plain_plan_marks_the_job_of_a_declared_input_owned_by_another_project() {
-    assert_eq!(plain_plan("icons/tools/publish/x.mjs")["ui"], true);
-    assert_eq!(plain_plan("icons/tools/make.mjs")["ui"], false);
+    assert_eq!(plain_plan("icons/tools/publish/x.mjs")["tools"], true);
+    assert_eq!(plain_plan("icons/tools/make.mjs")["tools"], false);
 }
 
 /// The real tree's declaration (user decision 161, 2026-11-29): the publisher (`./dev packages publish`, `src/packages/`) is an input of

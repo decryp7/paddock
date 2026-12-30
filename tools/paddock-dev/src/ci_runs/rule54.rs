@@ -34,7 +34,7 @@ mod tests_installers;
 mod tests_review;
 
 use paddock_env::{There, there};
-pub use proof::Proof;
+pub use proof::{Declared, Proof};
 pub use real::{active_tree, rerun_failed_jobs};
 
 use super::client::{Client, TimedJob};
@@ -357,10 +357,14 @@ fn release_tag_app(git_ref: &str) -> Option<&str> {
     ok.then_some(app)
 }
 
-/// [`release_workflows`] as the phase leaves it ([`Register::release_in_phase`]), the register read from the same tree `src`.
-pub fn release_workflows_in_phase(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
+/// [`releases`] as the phase leaves them ([`Register::release_in_phase`]), the register read from the same tree `src`.
+pub fn releases_in_phase(src: &dyn Source) -> Result<Releases, String> {
     let register = Register::read(src)?;
-    Ok(register.release_in_phase(release_workflows(src)?))
+    let all = releases(src)?;
+    Ok(Releases {
+        workflows: register.release_in_phase(all.workflows),
+        nothing: all.nothing,
+    })
 }
 
 // ---- which apps, in which order ----
@@ -455,13 +459,39 @@ impl Source for Checkout {
     }
 }
 
+/// What the apps' contracts say about releases ([`releases`]).
+#[derive(Debug, Default)]
+pub struct Releases {
+    /// The release workflow of each app that has one.
+    pub workflows: BTreeMap<String, Target>,
+    /// The apps whose contract says that they release nothing, and why.
+    pub nothing: BTreeMap<String, String>,
+}
+
+impl Releases {
+    /// Every app whose contract answers for its release: with a workflow, or that it releases nothing.
+    fn all(&self) -> BTreeSet<String> {
+        self.workflows.keys().chain(self.nothing.keys()).cloned().collect()
+    }
+
+    /// `reached` less the apps that release nothing, and those with why (they are shown, never silently dropped).
+    pub fn split(&self, reached: BTreeSet<String>) -> (BTreeSet<String>, Vec<(String, String)>) {
+        let (left, asked): (BTreeSet<String>, BTreeSet<String>) = reached.into_iter().partition(|a| self.nothing.contains_key(a));
+        let why = |app: String| {
+            let why = format!("releases nothing: {}", self.nothing[&app]);
+            (app, why)
+        };
+        (asked, left.into_iter().map(why).collect())
+    }
+}
+
 /// The release workflow of each app, from the app's declared contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief's
 /// `debrief.yml`) or else the app's own `<app>-release.yml` (AGENTS.md, "Workflows are named after their app": an app whose gates
 /// fit one Linux job, or that is a leg of ci.yml, releases through it). An app with neither has no release workflow. The inputs it
 /// takes are read through the job model's trigger reader, never by matching text (ER-42), and what a pass must show is its
-/// `releaseProof` ([`Proof`]). All of it is read from `src`.
-pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
-    let mut out = BTreeMap::new();
+/// `releaseProof` ([`Declared`]), which can also say that the app releases nothing. All of it is read from `src`.
+pub fn releases(src: &dyn Source) -> Result<Releases, String> {
+    let mut out = Releases::default();
     for app in src.apps()? {
         let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
             continue;
@@ -478,16 +508,23 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
             None if src.read(&format!(".gitea/workflows/{own}"))?.is_some() => own,
             None => continue,
         };
+        let proof = match Declared::parse(&contract, &app)? {
+            Declared::Shows(proof) => proof,
+            Declared::Nothing(why) => {
+                out.nothing.insert(app, why);
+                continue;
+            }
+        };
         let wf = src
             .read(&format!(".gitea/workflows/{workflow}"))?
             .ok_or_else(|| format!("{workflow} (the release workflow of {app}) does not exist in {}", src.describe()))?;
         let t = triggers(&wf).map_err(|_| format!("workflow file {workflow} is not read by the CI job model"))?;
-        out.insert(
+        out.workflows.insert(
             app.clone(),
             Target {
                 takes_gates: t.takes_input("gates"),
                 takes_bundles: t.takes_input("bundles"),
-                proof: Proof::parse(&contract, &app)?,
+                proof,
                 own_workflow: declared_own,
                 app,
                 workflow,
@@ -505,10 +542,11 @@ pub fn active_apps(src: &dyn Source) -> Result<BTreeSet<String>, String> {
     Ok(crate::active_apps::ActiveApps::parse(&text)?.active)
 }
 
-/// The apps the planner's answer (`dev plan <base> <head>`) reaches: its `apps`, or every release app when it runs everything.
-pub fn reached_apps(plan: &Value, release: &BTreeMap<String, Target>) -> BTreeSet<String> {
+/// The apps the planner's answer (`dev plan <base> <head>`) reaches: its `apps`, or every app whose contract speaks of releases when it
+/// runs everything.
+pub fn reached_apps(plan: &Value, releases: &Releases) -> BTreeSet<String> {
     if plan["all"] == Value::Bool(true) {
-        return release.keys().cloned().collect();
+        return releases.all();
     }
     plan["apps"]
         .as_array()
@@ -1110,7 +1148,7 @@ pub fn untouched_since(plan: &Result<Value, String>, app: &str) -> bool {
 pub fn landing_state_with(
     state: &std::path::Path,
     tip: &str,
-    release: &BTreeMap<String, Target>,
+    releases: &Releases,
     plan: Result<Value, String>,
     history: &History<'_>,
 ) -> record::Rule54State {
@@ -1119,10 +1157,12 @@ pub fn landing_state_with(
         Ok(p) => p,
         Err(e) => return Rule54State::NotHeld(format!("rule 54: the planner could not say whether it applies ({e})")),
     };
-    let required: BTreeSet<String> = reached_apps(&plan, release)
-        .into_iter()
-        .filter(|a| release.contains_key(a))
-        .collect();
+    let release = &releases.workflows;
+    let (reached, left_out) = releases.split(reached_apps(&plan, releases));
+    for (app, why) in left_out {
+        eprintln!("rule54: {app}: skipped: {why}");
+    }
+    let required: BTreeSet<String> = reached.into_iter().filter(|a| release.contains_key(a)).collect();
     if required.is_empty() {
         return Rule54State::NotApplicable;
     }
@@ -1206,7 +1246,7 @@ pub const MAX_HISTORY: usize = 200;
 /// the record read from the state folder. `tested` are the apps the tip's counting `ci.yml` run tested ([`History::tested`]).
 pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str, tested: &BTreeSet<String>) -> record::Rule54State {
     let git = crate::git::Git::new(root);
-    let release = match release_workflows_in_phase(&AtRev {
+    let releases = match releases_in_phase(&AtRev {
         git: &git,
         rev: tip.to_string(),
     }) {
@@ -1228,7 +1268,7 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
         presence: &paddock_proc::ProcessId::presence,
         finished: &finished,
     };
-    landing_state_with(&state, tip, &release, plan, &history)
+    landing_state_with(&state, tip, &releases, plan, &history)
 }
 
 // ---- the command ----
@@ -1465,13 +1505,14 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         rev: tip.clone(),
     };
     let register = Register::read(&src).map_err(|e| CliError::failure(e).with_hint("Restore docs/ci-rule54.toml."))?;
-    let release = release_workflows(&src).map_err(CliError::failure)?;
+    let releases = releases(&src).map_err(CliError::failure)?;
+    let release = &releases.workflows;
     let active = active_apps(&src).map_err(CliError::failure)?;
     // An explicit `--apps` list is asked for by name (the full rule 54 a product tag needs, decision 431); the planner's reach and `--all`
     // are what a landing asks, which the phase narrows.
     let explicit = !a.apps.is_empty() && !a.all;
     let reached: BTreeSet<String> = if a.all {
-        release.keys().cloned().collect()
+        releases.all()
     } else if explicit {
         a.apps.iter().cloned().collect()
     } else {
@@ -1482,18 +1523,20 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
             )
             .with_hint("Fix the cause the planner printed, or name the apps with --apps; nothing was dispatched.")
         })?;
-        reached_apps(&plan, &release)
+        reached_apps(&plan, &releases)
     };
     let known = src.apps().map_err(CliError::failure)?;
     if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
+    let (reached, left_out) = releases.split(reached);
     let (reached, phased_out) = if explicit {
         (reached, Vec::new())
     } else {
         register.in_phase(&reached)
     };
-    let (targets, mut skipped) = select(&reached, &release, &register);
+    let (targets, mut skipped) = select(&reached, release, &register);
+    skipped.extend(left_out);
     skipped.extend(phased_out);
     // The apps the tip's counting `ci.yml` run tested (read only when it could change the answer): their gates are that run's.
     let tested = if a.gates {

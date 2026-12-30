@@ -1,8 +1,8 @@
-//! The main window: its frame, its two places and the dialogs that it asks with.
+//! The main window: its frame, its places and the dialogs that it asks with.
 
 use crate::card::{card, column, row, text};
 use crate::opened::Opened;
-use crate::{Charts, NAME, Page, Tables};
+use crate::{Charts, NAME, Page, Tables, Workbench};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
@@ -17,6 +17,7 @@ use paddock_desktop::notices::List;
 enum Place {
     Parts,
     Tables,
+    Workbench,
     Dialogs,
     Notices,
     Past,
@@ -32,6 +33,7 @@ impl gpui::Global for ShowPast {}
 pub struct Main {
     page: Entity<Page>,
     tables: Entity<Tables>,
+    workbench: Entity<Workbench>,
     charts: Entity<Charts>,
     /// The past messages, while the person looks at them.
     past: Option<Entity<List>>,
@@ -52,6 +54,7 @@ impl Main {
         Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
+            workbench: cx.new(|cx| Workbench::new(window, cx)),
             charts: cx.new(Charts::new),
             past: None,
             place: Place::Parts,
@@ -76,6 +79,7 @@ impl Main {
         let (id, icon, name) = match place {
             Place::Parts => ("parts", IconName::Palette, "Parts"),
             Place::Tables => ("tables", IconName::LayoutDashboard, "Tables"),
+            Place::Workbench => ("workbench", IconName::PanelLeft, "Workbench"),
             Place::Dialogs => ("dialogs", IconName::Inbox, "Dialogs"),
             Place::Notices => ("notices", IconName::Bell, "Messages"),
             Place::Past => ("past", IconName::BookOpen, "Past messages"),
@@ -149,6 +153,7 @@ impl Render for Main {
         let content = match self.place {
             Place::Parts => self.page.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),
+            Place::Workbench => self.workbench.clone().into_any_element(),
             Place::Dialogs => self.dialogs(cx).into_any_element(),
             Place::Notices => crate::notices::place(cx).into_any_element(),
             Place::Past => div()
@@ -166,6 +171,7 @@ impl Render for Main {
                 [
                     Place::Parts,
                     Place::Tables,
+                    Place::Workbench,
                     Place::Dialogs,
                     Place::Notices,
                     Place::Past,

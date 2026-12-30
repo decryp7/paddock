@@ -75,8 +75,7 @@ script tests and icon check, format, clippy, nextest (profile `ci`, under a virt
 `SPOTTER_TEST_BROWSER`, `SPOTTER_REQUIRE_TEST_BROWSER=1`), doc tests and `cargo deny`, then the frontend (audit, lint, build,
 unit tests with coverage, the Chromium e2e in two parallel legs and the WebKit e2e (on tags, the nightly and a `ci.yml` dispatch with `webkit`) in a leg of its own, whose Playwright report is uploaded on failure; the e2e legs run only when the change reaches the UI, so a Rust-only change runs none); on Windows and macOS the Rust
 gates (clippy not on Windows) with the same browser, for the code that differs there. Commit messages are checked by the push gate
-and by C23 in `ci.yml`'s conformance job. `.gitea/workflows/spotter-release.yml` builds the installers (three OS, macOS seal check) and publishes
-`spotter-v*` tags through the shared `app-release.yml`. See [releasing.md](releasing.md).
+and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI version (roadmap 1706). See [releasing.md](releasing.md).
 
 The e2e needs `app/.nvmrc`, `app/package-lock.json`, an `npm run lint` script and a Playwright config that honours `PW_PORT` and
 defines `chromium` and `webkit` projects.

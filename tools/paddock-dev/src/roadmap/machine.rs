@@ -30,6 +30,14 @@ pub struct Cleared<'a> {
     pub main: &'a str,
 }
 
+/// What this machine last saw of the server.
+struct Server {
+    /// The commit of its main branch; `None`: it has none here.
+    main: Seen<Option<String>>,
+    /// How many minutes ago it was read.
+    read: Seen<u64>,
+}
+
 /// The eyes of the roadmap on this machine.
 pub struct Machine {
     /// The repository.
@@ -37,6 +45,7 @@ pub struct Machine {
     git: Git<'static>,
     merges: Merges,
     main: OnceCell<Seen<String>>,
+    server: OnceCell<Server>,
     lost: OnceCell<Seen<BTreeMap<String, (Listed, bool)>>>,
 }
 
@@ -48,6 +57,7 @@ impl Machine {
             repo,
             merges,
             main: OnceCell::new(),
+            server: OnceCell::new(),
             lost: OnceCell::new(),
         }
     }
@@ -66,6 +76,17 @@ impl Machine {
             })
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    fn server(&self) -> &Server {
+        self.server.get_or_init(|| Server {
+            main: self.git.commit_id(REMOTE_MAIN),
+            read: self.repo.last_read().map(|at| {
+                let now = paddock_env::clock::SystemClock.system_time();
+                // A clock that was set back shows a moment that is still to come: that is just now.
+                now.duration_since(at).unwrap_or_default().as_secs() / 60
+            }),
+        })
     }
 
     /// The branches with commits that are not on main, by name; of one that is here and on the server the newer, with whether the
@@ -257,29 +278,32 @@ impl Sight for Machine {
     }
 
     fn facts(&self) -> Vec<String> {
-        let mut facts = Vec::new();
-        match self.git.commit_id(REMOTE_MAIN) {
-            Ok(Some(main)) => facts.push(format!("main {}", main.get(..10).unwrap_or(&main))),
-            Ok(None) => {}
-            Err(why) => facts.push(format!("main is not known: {why}")),
-        }
-        let clock = paddock_env::clock::SystemClock;
-        facts.push(
-            match self
-                .repo
-                .last_read()
-                .map(|at| clock.system_time().duration_since(at).unwrap_or_default().as_secs() / 60)
-            {
-                Ok(minutes @ 0..=119) => format!("server last read {minutes} min ago"),
-                Ok(minutes) => format!("server last read {} h ago", minutes / 60),
-                Err(why) => format!("when the server was last read is not known: {why}"),
-            },
-        );
-        facts
+        let server = self.server();
+        // What failed stands in `unread`.
+        let main = server
+            .main
+            .iter()
+            .flatten()
+            .map(|main| format!("main {}", main.get(..10).unwrap_or(main)));
+        let read = server.read.iter().map(|minutes| match minutes {
+            0..=119 => format!("server last read {minutes} min ago"),
+            _ => format!("server last read {} h ago", minutes / 60),
+        });
+        main.chain(read).collect()
     }
 
     fn unread(&self) -> Vec<String> {
-        vec!["CI".into()]
+        let server = self.server();
+        let mut unread = vec!["CI (this command does not ask the server for its runs)".to_string()];
+        unread.extend(server.main.as_ref().err().map(|why| format!("the main branch ({why})")));
+        unread.extend(
+            server
+                .read
+                .as_ref()
+                .err()
+                .map(|why| format!("when the server was last read ({why})")),
+        );
+        unread
     }
 }
 

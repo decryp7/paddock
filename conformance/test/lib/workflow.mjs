@@ -61,7 +61,7 @@ export function job(wf, id) {
 export const stepsOf = (j) => j?.steps ?? j?.runs?.steps ?? [];
 /** A step by `id` or `name`. */
 export const stepBy = (j, sel) => stepsOf(j).find((s) => s.id === sel || s.name === sel);
-/** The steps of a job that `uses` the action `ref` (as written, for example `./.gitea/actions/release-verdict`). */
+/** The steps of a job that `uses` the action `ref` (as written, for example `./.gitea/actions/job-record`). */
 export const stepsUsing = (j, ref) => stepsOf(j).filter((s) => s.uses === ref);
 /** Every `with:` map of a workflow: job-level (reusable workflows) and step-level, as { where, with }. */
 export function withs(wf) {

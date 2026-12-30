@@ -14,14 +14,12 @@
 //!   `::error::` naming every failed test that selects nothing (renamed or removed since: run 8868 passed on an empty selection);
 //!   the next round of that run then reruns the job whole. A rename is not mapped: the name alone cannot prove which test it became.
 //! - a job that failed in any other step (a build, clippy, a doc test, a check, the end-to-end tests) reruns whole.
-//! - vitest: the failed spec files are read and reported (`vitest`). A job whose only failed step is a vitest step that takes a
-//!   file list ([`VITEST_STEPS`]: Debrief's `frontend`) reruns only those spec files, when the log's `Test Files` summary counts
-//!   exactly as many failed files as it names; no ci.yml step takes a file list yet, so such a ci.yml job reruns whole.
+//! - vitest: the failed spec files are read and reported (`vitest`). No step takes a file list, so the job reruns whole.
 //!
 //! An app's own workflow (`apps/<app>/paddock.ci.json` `workflow`, today only `debrief.yml`) is planned the same way through
 //! [`SincePlan::app_outputs`]: its jobs are the workflow file's own (an unknown one plans everything), a job that was skipped
 //! because a job it `needs` failed reruns too, matrix legs are read from the job's `name:` template (`end-to-end (shard 2/4)`),
-//! and [`APP_WORKFLOWS`] says which jobs only a full run has.
+//! and [`APP_WORKFLOWS`] says which jobs a full run changes.
 //!
 //! The pure core is here ([`nextest_failures`], [`classify`], [`SincePlan`]); [`GiteaRuns`] reads a run through the Gitea API.
 
@@ -133,22 +131,16 @@ pub fn ran_after_tests(log: &str, after: &[&str]) -> Result<(), StepProblem> {
     Ok(())
 }
 
-/// The steps of a workflow's job that run vitest and take a list of spec files (the plan job's `<job>_include` output), as
-/// `(workflow, job, steps)`. A job whose only failed steps are these reruns only the failed spec files.
-pub const VITEST_STEPS: &[(&str, &str, &[&str])] = &[("debrief.yml", "frontend", &["Frontend unit tests"])];
-
-/// An app's own workflow as a rerun of its failures needs it: the jobs only a full run has, and the jobs whose content a full
+/// An app's own workflow as a rerun of its failures needs it: the jobs whose content a full
 /// run changes (Debrief's end-to-end tests add WebKit). A rerun of such a job from a full run must itself be full.
 pub struct AppWorkflow {
     /// The workflow file (`debrief.yml`).
     pub file: &'static str,
     /// The input that makes a manual run full (`bundles`).
     pub full_input: &'static str,
-    /// Jobs that run only in a full run.
-    pub full_only: &'static [&'static str],
     /// Jobs that run in every run but test more in a full one.
     pub full_changes: &'static [&'static str],
-    /// Jobs a manual run never has (a tag's release, a schedule's mark): never added as skipped dependents.
+    /// Jobs a manual run never has (a schedule's mark): never added as skipped dependents.
     pub never_manual: &'static [&'static str],
     /// Sharded jobs whose failed shards the plan job names (`<job>_shards`, a matrix `include` of `{"shard": n}` legs).
     pub shard_jobs: &'static [&'static str],
@@ -161,15 +153,14 @@ pub const MODE_LINE: &str = "plan mode: full=";
 pub const APP_WORKFLOWS: &[AppWorkflow] = &[AppWorkflow {
     file: "debrief.yml",
     full_input: "bundles",
-    full_only: &["tauri-smoke", "bundle"],
     // `e2e` is the browser job of runs before decision 938, which a rerun of failures still reads; debrief.yml has it no more.
     full_changes: &["e2e"],
-    never_manual: &["release", "nightly-mark"],
+    never_manual: &["nightly-mark"],
     shard_jobs: &["e2e"],
 }];
 
 /// The outputs [`SincePlan::app_outputs`] can write for an app workflow besides `rerun_jobs`: `<job>_filter` of its
-/// [`TEST_STEPS`] jobs, `<job>_include` of its [`VITEST_STEPS`] jobs and `<job>_shards` of its sharded jobs.
+/// [`TEST_STEPS`] jobs and `<job>_shards` of its sharded jobs.
 pub fn app_output_names() -> Vec<String> {
     let mut out = Vec::new();
     for a in APP_WORKFLOWS {
@@ -178,12 +169,6 @@ pub fn app_output_names() -> Vec<String> {
                 .iter()
                 .filter(|t| t.0 == a.file && t.4 == StepFilter::Filterset)
                 .map(|t| format!("{}_filter", t.1.replace('-', "_"))),
-        );
-        out.extend(
-            VITEST_STEPS
-                .iter()
-                .filter(|t| t.0 == a.file)
-                .map(|t| format!("{}_include", t.1.replace('-', "_"))),
         );
         out.extend(a.shard_jobs.iter().map(|j| format!("{}_shards", j.replace('-', "_"))));
     }
@@ -425,37 +410,6 @@ pub fn vitest_failed_files(log: &str) -> Vec<String> {
     out
 }
 
-static VITEST_SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Test Files\s+(?:(\d+) failed)?"));
-static PLAIN_SPEC: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9_./-]+$"));
-
-/// The failed spec files of the vitest run in a job log, or why the log cannot prove that they are all of them: exactly one
-/// `Test Files` summary, whose failed count equals the files named under `Failed Tests`, every name a plain path.
-pub fn vitest_failures(log: &str) -> Result<Vec<String>, String> {
-    let summaries: Vec<Option<usize>> = log
-        .lines()
-        .filter_map(|l| {
-            VITEST_SUMMARY
-                .captures(&plain(l))
-                .map(|m| m.get(1).and_then(|n| n.as_str().parse().ok()))
-        })
-        .collect();
-    let [failed] = summaries.as_slice() else {
-        return Err(format!("{} vitest summaries in the log, not one", summaries.len()));
-    };
-    let files = vitest_failed_files(log);
-    let failed = failed.unwrap_or(0);
-    if failed == 0 || files.is_empty() {
-        return Err("the step failed but vitest names no failed spec file".into());
-    }
-    if failed != files.len() {
-        return Err(format!("vitest counts {failed} failed files but the log names {}", files.len()));
-    }
-    if let Some(f) = files.iter().find(|f| !PLAIN_SPEC.is_match(f)) {
-        return Err(format!("the spec file {f:?} cannot be passed plainly"));
-    }
-    Ok(files)
-}
-
 /// The workflow job key the runner printed at the top of a job log (`Job: crate`).
 pub fn job_key(log: &str) -> Option<String> {
     static KEY: LazyLock<Regex> = LazyLock::new(|| re(r"^Job: ([A-Za-z0-9_-]+)\s*$"));
@@ -563,8 +517,6 @@ pub enum Scope {
         /// The failed tests it selects.
         tests: Vec<FailedTest>,
     },
-    /// Only these vitest spec files (the step's file list).
-    Specs(Vec<String>),
 }
 
 /// A job of a run as the Gitea API lists it.
@@ -610,7 +562,7 @@ pub struct Rerun {
 }
 
 /// Decides what of a failed job reruns. `log` is the job's log or why it could not be read; `workflow` is the run's workflow
-/// file (only the steps of [`TEST_STEPS`] and [`VITEST_STEPS`] are known to take a filter); `expected` is the run's scope line's map
+/// file (only the steps of [`TEST_STEPS`] are known to take a filter); `expected` is the run's scope line's map
 /// of display names to jobs and legs (a job it does not name is found by the `Job:` line of its log, with no leg).
 pub fn classify(job: &RunJob, log: Result<&str, &str>, workflow: &str, expected: &ExpectedMap) -> Rerun {
     // conformance: dropped-error — `narrow` reads the same result below, and its reason goes into the scope
@@ -652,16 +604,8 @@ fn narrow(job: &RunJob, log: Result<&str, &str>, workflow: &str, key: Option<&st
         }
     }
     let key = key.ok_or("its workflow job is unknown")?;
-    if job.failed_steps.is_empty()
-        && (TEST_STEPS.iter().any(|t| t.0 == workflow && t.1 == key) || VITEST_STEPS.iter().any(|t| t.0 == workflow && t.1 == key))
-    {
+    if job.failed_steps.is_empty() && TEST_STEPS.iter().any(|t| t.0 == workflow && t.1 == key) {
         return Err("the run lists no failed step".into());
-    }
-    if let Some((_, _, steps)) = VITEST_STEPS.iter().find(|(w, k, _)| *w == workflow && *k == key) {
-        if let Some(s) = job.failed_steps.iter().find(|s| !steps.contains(&s.as_str())) {
-            return Err(format!("step \"{s}\" failed and takes no spec file list"));
-        }
-        return vitest_failures(log).map(Scope::Specs);
     }
     let entry = TEST_STEPS.iter().find(|(w, k, ..)| *w == workflow && *k == key);
     let Some((_, _, steps, composite, filter)) = entry else {
@@ -734,7 +678,7 @@ pub fn failure_is_tests(workflow: &str, key: &str, failed_steps: &[String], log:
 }
 
 /// Whether a failed job's failure is its test step's alone (ADR 0117 WP-4, ER-33): the one reader of which steps of a workflow's job
-/// run tests is [`TEST_STEPS`] and [`VITEST_STEPS`] (the same table the narrowed rerun reads). `Err(Step::Other)` names a failed step
+/// run tests is [`TEST_STEPS`] (the same table the narrowed rerun reads). `Err(Step::Other)` names a failed step
 /// that is no test step (a lint, a build, a setup step: the job is red whatever its log shows); `Err(Step::Unknown)` is a job this
 /// cannot judge (no failed step listed, a job with no known test step), which is not measured, never test-only.
 pub fn failed_steps_are_tests(workflow: &str, key: &str, failed_steps: &[String]) -> Result<(), StepProblem> {
@@ -742,12 +686,6 @@ pub fn failed_steps_are_tests(workflow: &str, key: &str, failed_steps: &[String]
         .iter()
         .filter(|(w, k, ..)| *w == workflow && *k == key)
         .flat_map(|(_, _, s, ..)| s.iter().copied())
-        .chain(
-            VITEST_STEPS
-                .iter()
-                .filter(|(w, k, _)| *w == workflow && *k == key)
-                .flat_map(|(_, _, s)| s.iter().copied()),
-        )
         .collect();
     if failed_steps.is_empty() {
         return Err(StepProblem::Unknown("the run lists no failed step for the job".into()));
@@ -931,16 +869,14 @@ impl SincePlan {
         self.not_rerun = jobs.len().saturating_sub(self.reruns.len());
     }
 
-    /// Whether this rerun must be a full run: the earlier run was full and a job that only a full run has, or that a full run
-    /// changes, reruns.
+    /// Whether this rerun must be a full run: the earlier run was full and a job that a full run changes reruns.
     pub fn needs_full(&self) -> bool {
         APP_WORKFLOWS.iter().find(|a| a.file == self.workflow).is_some_and(|a| {
             self.full_ran
-                && self.reruns.iter().any(|r| {
-                    r.key
-                        .as_deref()
-                        .is_some_and(|k| a.full_only.contains(&k) || a.full_changes.contains(&k))
-                })
+                && self
+                    .reruns
+                    .iter()
+                    .any(|r| r.key.as_deref().is_some_and(|k| a.full_changes.contains(&k)))
         })
     }
 
@@ -948,7 +884,6 @@ impl SincePlan {
     ///
     /// - `rerun_jobs`: the job keys that rerun (each job's `if` reads an empty list as its own name);
     /// - `<job>_filter`: the nextest filterset of a job narrowed to its failed tests (`rust-test` is `rust_test_filter`);
-    /// - `<job>_include`: the spec files, space separated, of a job narrowed to its failed vitest files;
     /// - `<job>_shards`: the failed shards of a sharded job ([`AppWorkflow::shard_jobs`]) as matrix legs (`[{"shard": 3}]`), written
     ///   only when every failed leg's shard is known
     ///   (otherwise the plan step writes every shard).
@@ -962,7 +897,6 @@ impl SincePlan {
             if let [one] = runs.as_slice() {
                 match &one.scope {
                     Scope::Tests { filter, .. } => out.push((format!("{name}_filter"), filter.clone())),
-                    Scope::Specs(files) => out.push((format!("{name}_include"), files.join(" "))),
                     Scope::Job(_) => {}
                 }
             }
@@ -1020,10 +954,6 @@ impl SincePlan {
                         o.insert("scope".into(), json!("tests"));
                         o.insert("filter".into(), json!(filter));
                         o.insert("tests".into(), json!(tests.iter().map(ToString::to_string).collect::<Vec<_>>()));
-                    }
-                    Scope::Specs(files) => {
-                        o.insert("scope".into(), json!("specs"));
-                        o.insert("specs".into(), json!(files));
                     }
                 }
                 if let Some(shard) = &r.leg.shard {
@@ -1112,7 +1042,7 @@ impl SincePlan {
                 .map(|r| {
                     let filter = match &r.scope {
                         Scope::Tests { filter, .. } => filter.clone(),
-                        Scope::Job(_) | Scope::Specs(_) => String::new(),
+                        Scope::Job(_) => String::new(),
                     };
                     let mut leg = json!({ "os": r.leg.os, "filter": filter });
                     // A split leg keeps its partition and its packages: a rerun of `2/3` tests those packages, not the workspace.
@@ -1160,7 +1090,6 @@ impl SincePlan {
             let what = match &r.scope {
                 Scope::Job(why) => format!("the whole job: {why}"),
                 Scope::Tests { tests, .. } => format!("{} failed test(s) only", tests.len()),
-                Scope::Specs(files) => format!("{} failed spec file(s) only", files.len()),
             };
             lines.push(format!("| {} | {what} |", r.name.replace('|', "/")));
         }
@@ -1282,12 +1211,6 @@ pub fn since_run(
         match &r.scope {
             Scope::Job(why) => log(&format!("{}: the whole job reruns: {why}", r.name)),
             Scope::Tests { tests, filter } => log(&format!("{}: {} failed test(s) rerun: {filter}", r.name, tests.len())),
-            Scope::Specs(files) => log(&format!(
-                "{}: {} failed spec file(s) rerun: {}",
-                r.name,
-                files.len(),
-                files.join(" ")
-            )),
         }
     }
     Ok(plan)
@@ -1872,11 +1795,8 @@ mod tests {
         let out: BTreeMap<String, String> = plan.ci_outputs(&all_legs, &mut |w| warned.push(w)).into_iter().collect();
         assert!(warned.is_empty(), "{warned:?}");
         assert_eq!(out["crates"], "true");
-        assert_eq!(out["ui"], "true");
         assert_eq!(out["conformance"], "true");
         assert_eq!(out["tools"], "false", "passed jobs are not rerun");
-        // The failed ui job reruns its icons and ESLint preset steps too (they are steps of it since 2026-11-24).
-        assert_eq!(out["icons"], "true");
         assert_eq!(out["paddock_dev"], "false");
         assert_eq!(out["rerun_jobs"], r#"["app","conformance","crate","crates","e2e","ui"]"#);
         let every_os = |legs: &str| -> Vec<String> {
@@ -2139,11 +2059,12 @@ mod tests {
     const DEBRIEF_JOBS: &str = include_str!("../tests/since-run/debrief-run-jobs.json");
     const DEBRIEF_MACOS: &str = include_str!("../tests/since-run/debrief-rust-test-macos.log");
 
-    /// Debrief's jobs as debrief.yml names them and what they need (tests/it/tree.rs checks the real file has these).
-    const DEBRIEF_YML: &str = "name: debrief\non:\n  push:\njobs:\n  plan:\n    name: plan\n  rust-lint:\n    name: rust format + clippy\n    needs: [plan]\n  rust-test:\n    name: rust tests\n    needs: [plan]\n  rust-test-macos:\n    name: rust tests (macOS)\n    needs: [plan]\n  plugin-sdk:\n    name: plugin SDK templates\n    needs: [plan]\n  licences:\n    name: licences, notices + commits\n    needs: [plan]\n  frontend:\n    name: frontend build, lint + unit tests\n    needs: [plan]\n  e2e:\n    name: end-to-end (shard ${{ matrix.shard }}/4)\n    needs: [plan]\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}\n  tauri-smoke:\n    name: real-app smoke (${{ matrix.os }})\n    needs: [plan, rust-lint]\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n  bundle:\n    name: bundle (${{ matrix.os }})\n    needs: [plan, rust-lint]\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n  keychain:\n    name: C99 (no Keychain in a macOS build)\n    needs: [plan]\n  release:\n    name: release\n    needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, keychain]\n  nightly-mark:\n    name: nightly-mark\n    needs: [rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, tauri-smoke, bundle]\n";
+    /// Debrief's jobs and what they need as debrief.yml had them in the recorded run, without its job for a tag: many jobs with shards, legs
+    /// and needs, which today's file no longer has (roadmap 1706). tests/it/tree.rs reads the real one.
+    const DEBRIEF_YML: &str = "name: debrief\non:\n  push:\njobs:\n  plan:\n    name: plan\n  rust-lint:\n    name: rust format + clippy\n    needs: [plan]\n  rust-test:\n    name: rust tests\n    needs: [plan]\n  rust-test-macos:\n    name: rust tests (macOS)\n    needs: [plan]\n  plugin-sdk:\n    name: plugin SDK templates\n    needs: [plan]\n  licences:\n    name: licences, notices + commits\n    needs: [plan]\n  frontend:\n    name: frontend build, lint + unit tests\n    needs: [plan]\n  e2e:\n    name: end-to-end (shard ${{ matrix.shard }}/4)\n    needs: [plan]\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}\n  tauri-smoke:\n    name: real-app smoke (${{ matrix.os }})\n    needs: [plan, rust-lint]\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n  bundle:\n    name: bundle (${{ matrix.os }})\n    needs: [plan, rust-lint]\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n  keychain:\n    name: C99 (no Keychain in a macOS build)\n    needs: [plan]\n  nightly-mark:\n    name: nightly-mark\n    needs: [rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, tauri-smoke, bundle]\n";
 
     fn debrief_jobs() -> Vec<RunJob> {
-        list(DEBRIEF_JOBS)
+        list(DEBRIEF_JOBS).into_iter().filter(|j| j.name != "release").collect()
     }
 
     fn debrief_run(event: &str) -> Value {
@@ -2205,7 +2126,7 @@ mod tests {
 
     #[test]
     fn a_debrief_run_that_failed_only_in_rust_tests_on_macos_reruns_that_job_and_its_failed_tests_only() {
-        // Run 7961's shape: 20 jobs, only `rust tests (macOS)` failed. The fixture also failed the leak check after the tests,
+        // Run 7961's shape without its tag-only job: 19 jobs, only `rust tests (macOS)` failed. The fixture also failed the leak check after the tests,
         // as run 7961 did: the leaked folder may be any test's, so the whole job reruns.
         let whole = plan_debrief("workflow_dispatch", &debrief_jobs());
         assert_eq!(whole.reruns.len(), 1);
@@ -2219,11 +2140,11 @@ mod tests {
         );
         // Only the nextest step failed: only its failed tests.
         let jobs = debrief_with(&[(41004, "failure", &["Tests (workspace)"])]);
-        assert_eq!(jobs.len(), 20);
+        assert_eq!(jobs.len(), 19);
         let plan = plan_debrief("workflow_dispatch", &jobs);
         assert_eq!(plan.everything, None);
         assert_eq!(plan.reruns.len(), 1);
-        assert_eq!(plan.not_rerun, 19);
+        assert_eq!(plan.not_rerun, 18);
         assert!(!plan.full_ran && !plan.needs_full());
         let out: BTreeMap<String, String> = plan.app_outputs().into_iter().collect();
         assert_eq!(out["rerun_jobs"], r#"["rust-test-macos"]"#);
@@ -2236,7 +2157,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_shard_reruns_alone_and_failed_unit_tests_rerun_only_their_spec_files() {
+    fn a_failed_shard_reruns_alone_and_a_job_with_failed_unit_tests_whole() {
         let jobs = debrief_with(&[
             (41004, "success", &[]),
             (41010, "failure", &["Frontend end-to-end tests"]),
@@ -2247,15 +2168,12 @@ mod tests {
         assert_eq!(out["rerun_jobs"], r#"["e2e","frontend"]"#);
         assert_eq!(out["e2e_shards"], r#"[{"shard":3}]"#, "only shard 3 of 4");
         assert!(!out.contains_key("e2e_filter"), "Playwright reruns the whole shard");
-        assert_eq!(
-            out["frontend_include"],
-            "src/app/analysis/outliers-view.spec.ts src/app/watched/watched-folders.spec.ts"
+        assert_eq!(out.len(), 2, "the frontend job has no list of files: {out:?}");
+        let frontend = plan.reruns.iter().find(|r| r.key.as_deref() == Some("frontend")).unwrap();
+        assert!(
+            matches!(&frontend.scope, Scope::Job(_)) && frontend.vitest.len() == 2,
+            "{frontend:?}"
         );
-        // Another step of the frontend job failed too: the whole job.
-        let jobs = debrief_with(&[(41004, "success", &[]), (41007, "failure", &["Lint", "Frontend unit tests"])]);
-        let out: BTreeMap<String, String> = plan_debrief("workflow_dispatch", &jobs).app_outputs().into_iter().collect();
-        assert_eq!(out["rerun_jobs"], r#"["frontend"]"#);
-        assert!(!out.contains_key("frontend_include"));
     }
 
     #[test]
@@ -2283,24 +2201,24 @@ mod tests {
     }
 
     #[test]
-    fn a_full_runs_failed_lint_reruns_the_jobs_it_skipped_and_asks_for_a_full_rerun() {
+    fn a_full_runs_failed_lint_reruns_the_jobs_it_skipped() {
         let jobs = debrief_with(&[(41004, "success", &[]), (41002, "failure", &["Clippy (workspace)"])]);
         let plan = plan_debrief("schedule", &jobs);
         assert!(plan.full_ran);
         let out: BTreeMap<String, String> = plan.app_outputs().into_iter().collect();
         assert_eq!(out["rerun_jobs"], r#"["bundle","rust-lint","tauri-smoke"]"#);
         assert!(!out.contains_key("tauri_smoke_shards"));
-        assert!(plan.needs_full(), "the installers and the real-app smoke run only in a full run");
+        assert!(!plan.needs_full(), "no job of today's debrief.yml runs only in a full run");
         let smoke = plan.reruns.iter().find(|r| r.key.as_deref() == Some("tauri-smoke")).unwrap();
         assert_eq!(smoke.scope, Scope::Job("it did not run: rust-lint, which it needs, failed".into()));
         assert_eq!(smoke.leg.os.as_deref(), Some("ubuntu-latest"));
-        assert_eq!(plan.not_rerun, 13);
-        // The release (a tag's) and the nightly mark (a schedule's) need the failed job too, but a manual run never has them.
+        assert_eq!(plan.not_rerun, 12);
+        // The nightly mark (a schedule's) needs the failed job too, but a manual run never has it.
         assert!(
             !plan
                 .reruns
                 .iter()
-                .any(|r| matches!(r.key.as_deref(), Some("plan" | "release" | "nightly-mark")))
+                .any(|r| matches!(r.key.as_deref(), Some("plan" | "nightly-mark")))
         );
     }
 
@@ -2315,7 +2233,7 @@ mod tests {
                 .all(|j| j.outcome == JobOutcome::Skipped)
         );
         let plan = plan_debrief_with("workflow_dispatch", &jobs, Ok(plan_log("true", Some("true"))));
-        assert!(plan.full_ran && plan.needs_full());
+        assert!(plan.full_ran && !plan.needs_full());
         assert_eq!(plan.app_outputs()[0].1, r#"["bundle","rust-lint","tauri-smoke"]"#);
         // A run from before the mode line: the runner's Inputs group tells it.
         assert!(plan_debrief_with("workflow_dispatch", &jobs, Ok(plan_log("true", None))).full_ran);
@@ -2365,15 +2283,7 @@ mod tests {
     }
 
     #[test]
-    fn vitest_failures_are_counted_against_the_summary_and_the_needs_are_read() {
-        assert_eq!(vitest_failures(VITEST).unwrap().len(), 2);
-        let short = VITEST.replace("src/app/watched/watched-folders.spec.ts\u{1b}[2m >", "x");
-        assert!(
-            vitest_failures(&short)
-                .unwrap_err()
-                .contains("counts 2 failed files but the log names 1")
-        );
-        assert!(vitest_failures("nothing").unwrap_err().contains("0 vitest summaries"));
+    fn the_needs_of_a_job_are_read() {
         assert_eq!(
             job_needs(DEBRIEF_YML).unwrap().into_iter().find(|(k, _)| k == "bundle").unwrap().1,
             ["plan", "rust-lint"]

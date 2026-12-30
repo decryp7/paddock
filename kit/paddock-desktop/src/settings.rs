@@ -6,13 +6,15 @@
 mod values;
 mod window;
 
+use crate::app::Program;
+use crate::system;
 use crate::windows::{self, Showing};
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui::text::t;
-use gpui::theme::{Density, Look, Scheme, Theme, apply};
-use gpui::{App, AppContext, Global, SharedString, Size, Task, Window, WindowAppearance, WindowBounds, px, size};
+use gpui::theme::{Contrast, Density, Look, Scheme, Theme, apply};
+use gpui::{App, AppContext, Entity, Global, SharedString, Size, Task, Window, WindowBounds, px, size};
 use paddock_settings::shell::APPEARANCE;
 use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
 use serde_json::{Value, json};
@@ -46,12 +48,23 @@ impl ChangeSink for Heard {
     }
 }
 
-/// The section "Appearance" of a program: light or dark, and how close things stand. The kit has one contrast and moves nothing, so it leaves
-/// the shell's other choices out.
+/// The section "Appearance" of a program: light or dark, the contrast, and how close things stand. The kit moves nothing, so it leaves the
+/// shell's choice about that out.
 pub fn appearance() -> SettingsSection {
     let mut section = store::shell::appearance();
-    section.fields.retain(|f| ["theme", "density"].contains(&f.key.as_str()));
     section
+        .fields
+        .retain(|f| ["theme", "contrast", "density"].contains(&f.key.as_str()));
+    section
+}
+
+/// The settings in the program's folder. Those of a program in safe mode, and in a test, live in memory: what is in the file may be the reason
+/// for the trouble.
+pub fn open(cx: &App) -> Settings {
+    match Program::config_folder(cx) {
+        Some(folder) => Settings::open(folder.join("settings.json")),
+        None => Settings::in_memory(),
+    }
 }
 
 /// Shows and follows these settings, whose sections are all registered. `restart` starts the program again, when the person asks for it
@@ -129,7 +142,8 @@ pub(crate) fn settled(cx: &App) -> Shared<Task<()>> {
 }
 
 /// Stores in the section "Appearance" what this look has other than the windows now; they follow it. What stays the same isn't stored, so a
-/// theme that follows the system still does after a change of the density. The accent is the program's, and no setting.
+/// theme that follows the system still does after a change of the density. The accent is the program's, and no setting. The contrast is changed
+/// in the settings window only.
 pub fn change_look(look: Look, cx: &mut App) {
     let now = Theme::get(cx).look;
     let mut values = serde_json::Map::new();
@@ -174,20 +188,22 @@ fn waiting(now: &SettingsOverview, cx: &App) -> Vec<SharedString> {
 }
 
 /// Gives the windows the look of the settings. A program without the section "Appearance" keeps its own.
-fn follow_appearance(cx: &mut App) {
+pub(crate) fn follow_appearance(cx: &mut App) {
     let Some(values) = get(cx).and_then(|s| s.values(APPEARANCE)) else {
         return;
     };
-    let system = match cx.window_appearance() {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => Scheme::Dark,
-        WindowAppearance::Light | WindowAppearance::VibrantLight => Scheme::Light,
-    };
+    let system = system::seen(cx);
     let now = Theme::get(cx).look;
     let look = Look {
         scheme: match values.text("theme") {
             Some("dark") => Scheme::Dark,
             Some("light") => Scheme::Light,
-            _ => system,
+            _ => system.scheme,
+        },
+        contrast: match values.text("contrast") {
+            Some("more") => Contrast::More,
+            Some("standard") => Contrast::Standard,
+            _ => system.contrast,
         },
         density: match values.text("density") {
             Some("comfortable") => Density::Comfortable,
@@ -201,7 +217,11 @@ fn follow_appearance(cx: &mut App) {
     }
 }
 
-/// For every window: the system may turn light or dark at any time.
-pub(crate) fn follow_system(window: &Window) {
+/// For every window: the system may turn light or dark, or ask for more contrast, at any time. Windows tells GPUI only of light and dark. So the
+/// system is asked again when the person comes back to the window from its settings.
+pub(crate) fn follow_system<V: 'static>(view: &Entity<V>, window: &mut Window, cx: &mut App) {
     window.observe_window_appearance(|_, cx| follow_appearance(cx)).detach();
+    view.update(cx, |_, cx| {
+        cx.observe_window_activation(window, |_, _, cx| follow_appearance(cx)).detach();
+    });
 }

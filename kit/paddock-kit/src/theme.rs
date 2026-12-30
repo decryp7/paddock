@@ -33,6 +33,17 @@ pub enum Density {
     Compact,
 }
 
+/// How strong edges and quiet text are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Contrast {
+    /// The usual one.
+    #[default]
+    Standard,
+    /// For a person who asks the system for more.
+    More,
+}
+
 /// A program's accent colour in one scheme, each colour as `0xRRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shade {
@@ -76,16 +87,19 @@ pub struct Look {
     pub scheme: Scheme,
     /// How close rows and controls stand.
     pub density: Density,
+    /// How strong edges and quiet text are.
+    pub contrast: Contrast,
     /// The program's accent colour.
     pub accent: Accent,
 }
 
 impl Look {
-    /// The look at the first start: dark, standard density.
+    /// The look at the first start: dark, standard density and contrast.
     pub fn new(accent: Accent) -> Self {
         Self {
             scheme: Scheme::default(),
             density: Density::default(),
+            contrast: Contrast::default(),
             accent,
         }
     }
@@ -195,6 +209,18 @@ impl Colors {
             self.chart_7,
             self.chart_8,
         ]
+    }
+
+    /// The same scheme with stronger edges, and with nothing that shines through (design guide, section 4).
+    fn with_more_contrast(self) -> Self {
+        Self {
+            hairline: self.border_control,
+            border_strong: self.border_control,
+            surface_3: self.surface_1,
+            text_subtle: self.text_muted,
+            scrim: gpui::black().opacity(0.78),
+            ..self
+        }
     }
 }
 
@@ -380,7 +406,10 @@ impl Theme {
         };
         Theme {
             look,
-            colors,
+            colors: match look.contrast {
+                Contrast::Standard => colors,
+                Contrast::More => colors.with_more_contrast(),
+            },
             accent: AccentColors::of(shade),
             text: t.r#type,
             space: t.space,
@@ -392,6 +421,23 @@ impl Theme {
                 Density::Compact => t.density.compact,
             },
             motion: t.motion,
+        }
+    }
+
+    /// The fill of a menu. In more contrast it differs from the card under it, because the edge that GPUI Kit draws is faint; it still lets
+    /// every text on it be read.
+    pub fn menu_fill(&self) -> Hsla {
+        match self.look.contrast {
+            Contrast::Standard => self.colors.surface_3,
+            Contrast::More => self.colors.surface_1.blend(self.colors.border_control.opacity(0.16)),
+        }
+    }
+
+    /// The row of a menu under the pointer.
+    fn menu_hover(&self) -> Hsla {
+        match self.look.contrast {
+            Contrast::Standard => self.colors.surface_2,
+            Contrast::More => self.colors.surface_1,
         }
     }
 }
@@ -424,14 +470,14 @@ pub fn apply(look: Look, cx: &mut App) {
         (c.secondary_active, c.secondary_foreground) = (p.surface_3, p.text);
         (c.button_secondary, c.button_secondary_hover) = (p.surface_2, p.surface_3);
         (c.button_secondary_active, c.button_secondary_foreground) = (p.surface_3, p.text);
-        (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (p.surface_3, p.text, p.surface_2, p.text);
+        (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (t.menu_fill(), p.text, t.menu_hover(), p.text);
         (c.title_bar, c.title_bar_border, c.status_bar, c.status_bar_border) = (p.surface_1, p.hairline, p.surface_1, p.hairline);
         (c.tab_bar, c.tab, c.tab_active) = (p.surface_1, p.surface_1, p.surface_2);
         (c.tab_foreground, c.tab_active_foreground) = (p.text_muted, p.text);
         (c.danger, c.danger_foreground, c.link) = (p.danger_fill, p.on_danger, a.text);
         (c.button_danger, c.button_danger_foreground) = (p.danger_tint, p.danger);
         (c.button_danger_hover, c.button_danger_active) = (p.danger_tint.opacity(1.4), p.danger_tint.opacity(1.4));
-        (c.drag_border, c.drop_target, c.overlay) = (a.text, a.text.opacity(0.18), p.scrim);
+        (c.drag_border, c.drop_target, c.overlay) = (a.text.opacity(0.7), a.text.opacity(0.18), p.scrim);
         (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
         c.selection = a.text.opacity(0.3);
     });

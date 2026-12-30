@@ -1,0 +1,199 @@
+//! Where a panel stood in the dock, so that it can go back there.
+
+use gpui::Axis;
+use gpui::component::Placement;
+use gpui::component::dock::{DockArea, DockPlacement, NodeId, PaneNode, PaneRef, PanelId, PanelInfo, PanelState};
+use serde::{Deserialize, Serialize};
+
+/// A part of the dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Area {
+    /// The middle, which takes what the others leave.
+    #[default]
+    Center,
+    /// At the left edge.
+    Left,
+    /// At the right edge.
+    Right,
+    /// Below the middle.
+    Bottom,
+}
+
+impl Area {
+    pub(super) const ALL: [Self; 4] = [Self::Center, Self::Left, Self::Right, Self::Bottom];
+
+    pub(super) fn placement(self) -> DockPlacement {
+        match self {
+            Self::Center => DockPlacement::Center,
+            Self::Left => DockPlacement::Left,
+            Self::Right => DockPlacement::Right,
+            Self::Bottom => DockPlacement::Bottom,
+        }
+    }
+
+    /// The area that holds this panel.
+    pub(super) fn of(panel: PanelId, dock: &DockArea) -> Option<Self> {
+        let holds = |a: &Self| dock.layout(a.placement()).is_some_and(|t| t.find_panel_node(panel).is_some());
+        Self::ALL.into_iter().find(holds)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    pub(super) fn placement(self) -> Placement {
+        match self {
+            Self::Left => Placement::Left,
+            Self::Right => Placement::Right,
+            Self::Top => Placement::Top,
+            Self::Bottom => Placement::Bottom,
+        }
+    }
+}
+
+/// Where a panel was in the dock.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Anchor {
+    pub(super) area: Area,
+    /// The other panels in its group, and its place among them.
+    pub(super) tabs: Vec<String>,
+    pub(super) index: usize,
+    pub(super) active: bool,
+    /// When it was alone in its group: the panels of the part beside it, and on which side of that part it was.
+    pub(super) beside: Vec<String>,
+    pub(super) side: Option<Side>,
+    /// The sizes of the split it was in, its own included, or the size of its area.
+    pub(super) sizes: Vec<f32>,
+    /// Its own width. `None` when it was as wide as the middle or as the panels above it.
+    pub(super) width: Option<f32>,
+}
+
+/// Notes where `panel` is. `name` gives a panel's id, as it is saved.
+pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl Fn(PanelId) -> Option<String>) -> Anchor {
+    let mut anchor = Anchor {
+        area: Area::of(panel, dock).unwrap_or_default(),
+        ..Default::default()
+    };
+    let placement = anchor.area.placement();
+    let names = |ids: Vec<PanelId>| ids.into_iter().filter_map(&name).collect::<Vec<_>>();
+    let Some(tree) = dock.layout(placement) else { return anchor };
+    let Some(node) = tree.find_panel_node(panel) else { return anchor };
+    if let Some(PaneRef::Tabs { panels, active_ix }) = tree.find_node(node).map(PaneNode::kind) {
+        anchor.index = panels.iter().position(|p| *p == panel).unwrap_or(0);
+        anchor.active = active_ix == anchor.index;
+        anchor.tabs = names(panels.iter().copied().filter(|p| *p != panel).collect());
+    }
+    let size = dock.dock_size(placement).map(f32::from);
+    if matches!(anchor.area, Area::Left | Area::Right) {
+        anchor.width = size;
+    }
+    let Some((neighbour, at, side)) = beside(tree.root(), node) else {
+        if anchor.tabs.is_empty() {
+            anchor.sizes = size.into_iter().collect();
+        }
+        return anchor;
+    };
+    // What is saved has the sizes on the screen; the tree only those of the last drag.
+    let saved = dock.dump(cx);
+    let root = match anchor.area {
+        Area::Center => Some(&saved.center),
+        Area::Left => saved.left_dock.as_ref().map(|d| d.panel()),
+        Area::Right => saved.right_dock.as_ref().map(|d| d.panel()),
+        Area::Bottom => saved.bottom_dock.as_ref().map(|d| d.panel()),
+    };
+    let sizes = root.zip(name(panel)).and_then(|(root, name)| sizes_around(root, &name));
+    let sizes = sizes.unwrap_or_default();
+    if matches!(side, Side::Left | Side::Right) {
+        anchor.width = sizes.get(at).copied();
+    }
+    if anchor.tabs.is_empty() {
+        anchor.beside = names(neighbour);
+        anchor.side = Some(side);
+        anchor.sizes = sizes;
+    }
+    anchor
+}
+
+/// The panels of the part next to the group `node`, the place of the group in their split, and the side of that part it is on.
+fn beside(root: &PaneNode, node: NodeId) -> Option<(Vec<PanelId>, usize, Side)> {
+    let mut found = None;
+    root.walk(&mut |n| {
+        let PaneRef::Split { axis, children, .. } = n.kind() else { return };
+        let Some(at) = children.iter().position(|c| c.id() == node) else {
+            return;
+        };
+        let (next, side) = match (at, axis) {
+            (0, Axis::Horizontal) => (1, Side::Left),
+            (0, Axis::Vertical) => (1, Side::Top),
+            (_, Axis::Horizontal) => (at - 1, Side::Right),
+            (_, Axis::Vertical) => (at - 1, Side::Bottom),
+        };
+        found = children.get(next).map(|next| (panels(next), at, side));
+    });
+    found
+}
+
+fn panels(node: &PaneNode) -> Vec<PanelId> {
+    let mut found = Vec::new();
+    node.walk(&mut |n| {
+        if let PaneRef::Tabs { panels, .. } = n.kind() {
+            found.extend_from_slice(panels);
+        }
+    });
+    found
+}
+
+/// The smallest part of the dock that holds all of `wanted`, as far as it still holds any part with them.
+pub(super) fn smallest(dock: &DockArea, wanted: &[PanelId]) -> Option<NodeId> {
+    if wanted.is_empty() {
+        return None;
+    }
+    Area::ALL.iter().find_map(|area| {
+        let mut best = None;
+        dock.layout(area.placement())?.root().walk(&mut |n| {
+            let inside = panels(n);
+            if wanted.iter().all(|w| inside.contains(w)) {
+                // From the outside in: the last one that holds them all is the smallest.
+                best = Some(n.id());
+            }
+        });
+        best
+    })
+}
+
+/// The split with `count` parts of which the group of `panel` is one.
+pub(super) fn split_around(dock: &DockArea, panel: PanelId, count: usize) -> Option<NodeId> {
+    let has = |n: &PaneNode| matches!(n.kind(), PaneRef::Tabs { panels, .. } if panels.contains(&panel));
+    Area::ALL.iter().find_map(|area| {
+        let mut found = None;
+        dock.layout(area.placement())?.root().walk(&mut |n| {
+            if let PaneRef::Split { children, .. } = n.kind()
+                && children.len() == count
+                && children.iter().any(has)
+            {
+                found = Some(n.id());
+            }
+        });
+        found
+    })
+}
+
+/// The sizes of the split around the group of the panel with this id, from a saved layout.
+fn sizes_around(state: &PanelState, id: &str) -> Option<Vec<f32>> {
+    let is_it = |p: &PanelState| matches!(&p.info, PanelInfo::Panel(v) if v["id"] == id);
+    if let Some(sizes) = state.info.sizes()
+        && state.children.iter().any(|group| group.children.iter().any(is_it))
+    {
+        return Some(sizes.iter().map(|s| f32::from(*s)).collect());
+    }
+    state.children.iter().find_map(|c| sizes_around(c, id))
+}

@@ -106,6 +106,18 @@ impl App {
         self.window(name).unwrap().vanish();
     }
 
+    /// The icon goes, and gives back what it showed.
+    fn goes(&self) -> Option<TrayView> {
+        let view = self.icon.view.borrow_mut().take();
+        self.send(Event::Gone);
+        view
+    }
+
+    fn pass(&self, seconds: u64) {
+        self.cx.executor().advance_clock(Duration::from_secs(seconds));
+        self.cx.run_until_parked();
+    }
+
     fn send(&self, event: Event) {
         self.icon.send(event);
         self.cx.run_until_parked();
@@ -185,10 +197,25 @@ fn the_popover_doesnt_keep_an_app_without_an_icon(cx: &mut TestAppContext) {
 fn an_app_without_a_window_shows_one_when_the_icon_goes(cx: &mut TestAppContext) {
     let app = App::new(cx, Rc::default(), false);
     app.send(Event::Gone);
+    app.pass(10);
     assert_eq!(app.cx.windows().len(), 1);
     app.close("main");
-    app.send(Event::Gone);
+    app.goes();
+    assert!(app.window("main").is_none(), "it may come back");
+    app.pass(10);
     assert!(app.window("main").is_some());
+}
+
+/// At login the program is often there before the panel.
+#[gpui::test(iterations = 20)]
+fn an_icon_that_comes_late_opens_no_window(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.close("main");
+    let view = app.goes();
+    app.pass(3);
+    *app.icon.view.borrow_mut() = view;
+    app.pass(10);
+    assert!(app.cx.windows().is_empty());
 }
 
 /// macOS doesn't say whether the person or the notch hides the icon.

@@ -89,7 +89,7 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
 | nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; in `mark`'s needs since 2026-12-23 (decision 932) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
 | mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to landings) | the runner's capacity |
-| debrief | `3 0 * * 0` | Sunday 08:03 (weekly again under user decision 892, 2026-12-22; nightly 2026-12-16 to 12-22, user decision 431) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
+| debrief | `3 0 * * 0` | Sunday 08:03 (weekly again under user decision 892, 2026-12-22; nightly 2026-12-16 to 12-22, user decision 431) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00 | uncapped (parallel jobs, 4 e2e shards) |
 | weekly-apps | `30 12 * * 0` | Sunday 20:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope; the apps were 244 of the 704 runner minutes of nightly 11599: 59 on the Windows runner, 11 on the Mac, 174 on Linux, the longest leg 53, so the Windows legs end about 21:30, clear of the backup at 00:00; Debrief's 22:03 to 23:13 schedules end at once while Debrief is inactive) | the runner's capacity; yields to a landing (192 h bound) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 
@@ -176,12 +176,8 @@ Taking an app out again is the same line removed.
 
 
 
-`tag-rehearsal.yml` (user, 2026-11-20) runs a tag's release path by hand on main's head (decision 549 of 2026-12-17: no schedule), with no tag, no release and
-nothing published: the tag checks in dry-run mode (`request-tag.mjs --dry-run true`, the tag gates), then each app's installers with
-`PADDOCK_TAG_REHEARSAL=1` (is-tag-run.mjs answers "tag": pre-sign, signing with a throw-away key made in the job, check-bundle's
-release=1, fresh caches, C99) and `rehearse-release` (release notes and latest.json made and read back). The four apps with an
-`app-release.yml` caller (Dyno, Pitcrew, Pitwall, Spotter) run one after the other. The named differences from a real tag are listed in
-the workflow's header; Debrief has tag checks only (no rehearsal caller yet). Report-only: nothing waits on it, and it is in no night's slot.
+The workflow that rehearsed a tag for the web apps (`tag-rehearsal.yml`, user, 2026-11-20) went with their release workflows (roadmap 1706). The next release path gets
+its own rehearsal; the scripts it can use are still there (`request-tag.mjs --dry-run true`, `rehearse-release.mjs`, `is-tag-run.mjs`).
 On a branch, `./dev ci run-test --rehearsal --os <linux|macos|windows> ...` takes the same release path through the shared steps (`./dev` from
 source, no shared cache) without an installer: run it when a change touches what those steps do on a release.
 
@@ -224,10 +220,6 @@ shared crate's manifest under `crates/`), measured from the same base as the res
 decides the arguments and the printed line). A push that skips them prints `advisories skipped` and names the nightly audit that covers
 them. A run with a file list the caller gave (`--files`) is not measured from the base, so it runs them (not measured never passes, ADR 0089). Reason: an outside advisory (lettre 0.11.23,
 2026-11-18) turned every push of every branch red, also those that touch no dependency.
-
-**Installers in scheduled runs.** `app-release.yml` and `debrief.yml` upload the installers as artifacts only outside a scheduled run, or in a tag rehearsal: only the
-tag's release job and the rehearsal download them, and a lost upload (cause 1 of the 2026-12-17 nightly study: nightlies 9772, 9851, 9945) turned a measured bundle red.
-`tests/it/installer_upload_if.rs` evaluates both conditions.
 
 **Advisories and yanked crates (user decisions 227, 361 and 569).** An advisory or a yanked version appears while main is unchanged and turned nine jobs a
 night red (nightlies 9661, 9901, 10023). Decision 569: on a branch, a trial, a landing, a push to main and in the nightly's workspace legs every

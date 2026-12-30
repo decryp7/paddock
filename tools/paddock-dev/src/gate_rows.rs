@@ -54,12 +54,15 @@ pub struct RowKind {
     pub static_first: bool,
     /// A self-check row (decision 766 a): it reads the tree's own registers (the gate register, the generators and their goldens), so
     /// when the caller names the tree's own tool (`--tree-tool`, `./dev land` on a merged tree) the row runs with that tool, which knows
-    /// every key the tree's registers use; every other row stays with the program that plans it. Read through [`runs_with_tree_tool`].
+    /// every key the tree's registers use. So does `keychain`: the reviewed crates of C99 are tables in the tree's own code
+    /// (`check::util::keychain_graph`), and a branch that adds one is judged by its table, not by main's. Every other row stays with the program that plans it. Read through [`runs_with_tree_tool`].
     pub tree_tool: bool,
     /// The row only reads the checked tree: it starts none of its programs, scripts, build scripts or tests. A red proof (`measure/*`, whose
     /// guards may be taken out) runs these rows and no other ([`runs_on_red_proof`]). Without this mark a new row is left out there; every
     /// other push runs it.
     pub reads_only: bool,
+    /// The row only warns: whatever it ends with but a pass is shown as a warning and stops no push ([`only_warns`]).
+    pub only_warns: bool,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -74,6 +77,7 @@ const fn fixed(name: &'static str) -> RowKind {
         static_first: false,
         tree_tool: false,
         reads_only: false,
+        only_warns: false,
     }
 }
 
@@ -150,7 +154,10 @@ pub const ROWS: &[RowKind] = &[
         reads_only: true,
         ..fixed("secrets")
     },
-    fixed("keychain"),
+    RowKind {
+        tree_tool: true,
+        ..fixed("keychain")
+    },
     RowKind {
         static_first: true,
         main_push: true,
@@ -207,11 +214,13 @@ pub const ROWS: &[RowKind] = &[
         reads_only: true,
         ..fixed("unresolved-imports")
     },
-    fixed("pitwall-deny"),
+    // Roadmap 1910, rule 135: a warning, because a branch that carries a reader and its data is right to be pushed; the stop is `./dev land`'s.
+    // Not `reads_only`: it starts the branch's own tool when main's refuses, and a red proof is checked by main's tool anyway.
     RowKind {
-        reads: Reads::Tree,
-        ..fixed("pitwall-scripts")
+        only_warns: true,
+        ..fixed("main-reads")
     },
+    fixed("pitwall-deny"),
 ];
 
 /// The CI job and step that run the same tests as a slow row for the same reach: the one reason a row may leave the required local set
@@ -299,6 +308,11 @@ pub fn runs_with_tree_tool(id: &str) -> bool {
 /// Whether a red proof (`measure/*`) runs the row `id` ([`RowKind::reads_only`]); an unknown row is left out.
 pub fn runs_on_red_proof(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.reads_only)
+}
+
+/// Whether the row `id` can only warn ([`RowKind::only_warns`]).
+pub fn only_warns(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.only_warns)
 }
 
 /// The kind named `name` exactly (a first word of an id, or a whole fixed id).
@@ -427,9 +441,7 @@ mod tests {
         for first in ["conformance", "gates-register", "member-audits"] {
             assert_eq!(reads_of(first), Reads::Base, "{first}");
         }
-        for first in ["conformance-tests", "pitwall-scripts"] {
-            assert_eq!(reads_of(first), Reads::Tree, "{first}");
-        }
+        assert_eq!(reads_of("conformance-tests"), Reads::Tree);
         for first in ["fmt", "tests", "commit-lint", "unknown"] {
             assert_eq!(reads_of(first), Reads::Nothing, "{first}");
         }

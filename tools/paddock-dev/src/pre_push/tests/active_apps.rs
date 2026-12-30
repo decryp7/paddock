@@ -33,7 +33,7 @@ fn an_inactive_apps_own_rows_are_skipped_and_named_as_inactive() {
         assert!(ran.contains(&format!("lockfile {ws}")), "{ran:?}");
     }
     assert_eq!(inactive_label(), "inactive (docs/ci-active-apps.toml)");
-    assert_eq!(skipped(&planned, "pitwall-scripts, pitwall-deny"), Some(inactive_reason("pitwall")));
+    assert_eq!(skipped(&planned, "pitwall-deny"), Some(inactive_reason("pitwall")));
     assert!(!ran.iter().any(|r| r.starts_with("pitwall-")), "{ran:?}");
 }
 

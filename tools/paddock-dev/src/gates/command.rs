@@ -79,8 +79,8 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
     let input = evaluate::Input {
         tree: &tree,
         sources: &sources,
-        conformance_list: edge::conformance_json(&root, "list"),
-        conformance_commands: edge::conformance_json(&root, "commands"),
+        conformance_list: edge::conformance_list(&root),
+        conformance_commands: Ok(edge::conformance_commands()),
         dev_commands,
         probes,
         register_text,
@@ -149,7 +149,7 @@ pub fn list(
     let input = evaluate::Input {
         tree: &tree,
         sources: &sources,
-        conformance_list: edge::conformance_json(&root, "list"),
+        conformance_list: edge::conformance_list(&root),
         conformance_commands: Err("the list of the gates doesn't ask for them".into()),
         dev_commands,
         probes,

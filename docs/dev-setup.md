@@ -56,7 +56,8 @@ every push that sends or deletes something, and so the guard that refuses a push
 hook whose own list of pushed files is empty, which is the case for a sha pushed from a checkout at its upstream. `scripts/setup-dev.sh`
 reports a missing or different hook, and a person's `./dev check --pre-push` prints a `::warning::` for one.
 
-The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). The hook asks it for main's tool when a red proof (`measure/*`)
+The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). lefthook's `commit-msg` asks it about each commit message, so that
+a commit needs neither Node nor code that compiles; without it `./dev` of the worktree is asked ([tools/githooks](../tools/githooks/README.md)). The pre-push hook asks it for main's tool when a red proof (`measure/*`)
 is pushed, so run it from a checkout of `origin/main`, without `--local`. Nothing runs it by itself. Until it has run, the older hook starts the worktree's own
 tool. That tool refuses a red proof only when its branch already holds this change (roadmap 1810); an older branch is still checked by its own tool.
 
@@ -283,7 +284,8 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   `sccache.log`; short because macOS caps socket paths at 104 bytes), never in a job's or an agent's scratch folder, which a job deletes. It
   never exits on its own (`SCCACHE_IDLE_TIMEOUT=0`; stop it with `sccache --stop-server`), so a build that finds none cannot replace it
   with one that has the build's environment. It is started before a step (the gates, `./dev run`, in CI setup-rust) and carries no mark of
-  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. The shim asks for it before
+  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. In CI a job has a server of its
+  own, which ends with the job: it carries the runner's mark (`RUNNER_TRACKING_ID`), and 3.5 hours after its last request it ends by itself. The shim asks for it before
   every compile, a C compile too, also in a build script and in a gate's row, where `RUSTC_WRAPPER` names the shim already. With none up it
   starts one, and when that fails it says once why and runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
   server's whole life: no compile is stored) the tool stops it, starts it once more, and if it is still read-only turns the wrapper off

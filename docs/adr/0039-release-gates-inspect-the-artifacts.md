@@ -2,6 +2,7 @@
 
 - Status: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03, after the independent review
   approved it (round 1 and a delta re-review, 2026-11-03).
+- Amendment proposed 2026-12-30: [no app releases until its GPUI version](amendments/web-release-path-removed-2026-12-30.md) (roadmap 1706).
 - Date: 2026-11-03
 - Related: ER-15 / rule 9 (releases only from a tag in CI), ER-21 / rule 40, ER-27 / rule 56 (logs explain every failure),
   rule 23 (ad-hoc seal, `codesign --verify`, sidecars started from the built app), rule 25 (before tagging), rule 54 (the

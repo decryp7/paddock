@@ -23,7 +23,10 @@ use gpui::{App, DisplayId, Global, QuitMode, Result};
 use paddock_window::close::{CloseDecision, OnClose, decide_close};
 use paddock_window::tray::{Click, TrayAction, action_of, left_click, validate};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// An icon that is gone may come back this soon: at login the program is often there before the desktop's panel.
+const COMES_BACK: Duration = Duration::from_secs(10);
 
 /// What the person or the system did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +59,7 @@ pub trait Icon {
     fn place(&self) -> Option<Place>;
     /// Takes it away.
     fn remove(&self);
-    /// Whether the person can see it.
+    /// Whether the person can see it, as far as is known. An icon that isn't there after all says so with [`Event::Gone`].
     fn is_shown(&self) -> bool;
 }
 
@@ -159,9 +162,17 @@ fn happened(event: &Event, cx: &mut App) {
             TrayAction::Quit => (program.quit)(cx),
             TrayAction::NewWindow | TrayAction::App(_) => (program.act)(id, cx),
         },
-        // Nothing else leads back to a program without a window.
-        Event::Gone if cx.windows().is_empty() => (program.show)(cx),
-        Event::Gone => {}
+        Event::Gone => cx
+            .spawn(async move |cx| {
+                cx.background_executor().timer(COMES_BACK).await;
+                cx.update(|cx| {
+                    // Nothing else leads back to a program without a window.
+                    if cx.windows().is_empty() && !is_shown(cx) {
+                        (program.show)(cx);
+                    }
+                });
+            })
+            .detach(),
     }
 }
 

@@ -25,13 +25,15 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
             let read = if a.host == "rust" {
                 crate::ci_run::contract::conformance_rust_args_at(&root)
             } else {
-                crate::ci_run::contract::conformance_args_at(&root)
+                crate::ci_run::contract::conformance_args_at(&root).and_then(|a| {
+                    a.ok_or_else(|| "`conformance.only` is empty, so no check runs in the JavaScript host; ask with --host rust".to_string())
+                })
             };
             let args = read.map_err(|why| {
                 paddock_cli::CliError::new(
                     paddock_cli::Exit::NotMeasured,
                     format!(
-                        "::error::conformance args NOT MEASURED: {why}. Next step: fix the `conformance` field of conformance/paddock.ci.json, then run it again."
+                        "::error::conformance args NOT MEASURED: {why}. Next step: run it with --host rust, or fix the `conformance` field of conformance/paddock.ci.json, as the reason says."
                     ),
                 )
             })?;

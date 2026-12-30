@@ -2,6 +2,8 @@
 //! `.gitea/actions/gitleaks/action.yml` owns the version: the action fetches that release, this command reads the version from it, and a
 //! machine without it has not looked (exit 6); nothing is downloaded here.
 //!
+//! gitleaks is only ever given commits, because it reads those whole: the files of a tree, and texts from elsewhere, are put into one first.
+//!
 //! CI searches the whole tree and the branch's commits. A push searches the commits, also what a merge commit adds itself.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -19,11 +21,11 @@ pub use control::control;
 
 /// The action that names the version.
 pub const ACTION: &str = ".gitea/actions/gitleaks/action.yml";
+/// The rules of a repository, which each search is given.
+const RULES: &str = ".gitleaks.toml";
 /// The options of each search. With `-l warn` the program writes to its error output what it did not read, beside what went wrong;
 /// with `-l error` it leaves out a file for its rights without a word.
 pub const OPTIONS: &[&str] = &[
-    "--config",
-    ".gitleaks.toml",
     "--redact=100",
     "--no-banner",
     "--no-color",
@@ -33,6 +35,8 @@ pub const OPTIONS: &[&str] = &[
     "warn",
     "-f",
     "json",
+    // Who writes a line is not who decides about an exception.
+    "--ignore-gitleaks-allow",
 ];
 
 /// How git shows the commits to gitleaks, whatever the settings of the user and of the clone say.
@@ -77,6 +81,9 @@ pub fn pinned(action: &str) -> Option<&str> {
         .filter(|v| !v.is_empty())
 }
 
+/// What stands for the commit of a finding that is in the files of now.
+const IN_THE_TREE: &str = "none, in the tree";
+
 /// The findings in a report of gitleaks (`-f json`).
 pub fn parse(report: &str) -> Result<Vec<Found>, String> {
     let rows: Vec<Value> = serde_json::from_str(report).map_err(|e| e.to_string())?;
@@ -89,7 +96,7 @@ pub fn parse(report: &str) -> Result<Vec<Found>, String> {
             rule: text(r, "RuleID"),
             commit: match r["Commit"].as_str() {
                 Some(c) if !c.is_empty() => c.chars().take(10).collect(),
-                _ => "none, in the tree".to_string(),
+                _ => IN_THE_TREE.to_string(),
             },
         })
         .collect())
@@ -98,10 +105,10 @@ pub fn parse(report: &str) -> Result<Vec<Found>, String> {
 /// What is searched.
 #[derive(Debug, Clone, Copy)]
 pub enum Part<'a> {
-    /// The files as they are checked out.
-    Tree,
     /// The commits `<base>..<tip>`.
     Commits(&'a str),
+    /// The one commit of this repository of our own ([`in_one_commit`]).
+    Own(&'a Path),
 }
 
 /// What one search came to. gitleaks ends with 0 when it found nothing and with 1 when it did; anything else, an end that its report does
@@ -147,9 +154,15 @@ fn git_ended(events: &str) -> Result<(), String> {
 /// The gitleaks of `version`: the one on the search path, or the one kept beside the build folders ([`crate::places::local_tool`]).
 fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut Vec<u8>) -> Result<String, String> {
     let get = |k: &str| env.get(k).cloned();
-    let kept = crate::places::local_tool(root, &get, "gitleaks", version).map(|p| p.to_string_lossy().into_owned());
     let mut answers = Vec::new();
-    for tool in ["gitleaks".to_string()].into_iter().chain(kept.clone()) {
+    let mut kept = None;
+    // The kept one is looked for only when the first is not it: a CI job has the first and no kept folder, and says so in a warning.
+    let of_the_path = std::iter::once("gitleaks".to_string());
+    let beside = std::iter::once_with(|| {
+        kept = crate::places::local_tool(root, &get, "gitleaks", version).map(|p| p.to_string_lossy().into_owned());
+        kept.clone()
+    });
+    for tool in of_the_path.chain(beside.flatten()) {
         // per-item: at most two programs.
         let ran = ToolCall::new(&tool).args(["version"]).cwd(root).run(env, log);
         match ran {
@@ -199,8 +212,13 @@ fn search(
     drivers: Option<&str>,
     words: &mut Vec<String>,
 ) -> Result<Vec<Found>, String> {
+    let (place, range) = match part {
+        Part::Commits(range) => (root, range),
+        Part::Own(own) => (own, "HEAD"),
+    };
     if let Part::Commits(range) = part {
         shown_whole(root, range)?;
+        no_ignore_file(root, range.rsplit("..").next().filter(|tip| !tip.is_empty()).unwrap_or("HEAD"))?;
     }
     let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
     let version = pinned(&action).ok_or_else(|| format!("{ACTION} names no VERSION="))?;
@@ -208,10 +226,6 @@ fn search(
     let tool = program(root, version, env, &mut log)?;
     let dir = tempfile::tempdir().map_err(|e| format!("no folder for the report: {e}"))?;
     let report = dir.path().join("report.json");
-    let (mode, commits) = match part {
-        Part::Tree => ("dir", None),
-        Part::Commits(range) => ("git", Some(format!("--log-opts={SHOWN} {range}"))),
-    };
     let events = dir.path().join("git-events.json");
     let mut call = ToolCall::new(tool)
         .env("GIT_TRACE2_EVENT", events.to_string_lossy())
@@ -222,30 +236,144 @@ fn search(
         call = call.env(key, value);
     }
     let ran = call
-        .args([mode, "."])
+        .args(["git", "."])
+        .args(["--config".to_string(), root.join(RULES).to_string_lossy().into_owned()])
         .args(OPTIONS.iter().copied())
         .args(["-r".to_string(), report.to_string_lossy().into_owned()])
-        .args(commits)
-        .cwd(root)
+        .args([format!("--log-opts={SHOWN} {range}")])
+        .cwd(place)
         .run(env, &mut log);
     let said = std::fs::read(&driver_log).map_err(|e| format!("what the merge drivers said could not be read: {e}"))?;
     // What this process knows too: the merge drivers see it, and `env` holds no value that is not Unicode.
     let secrets = Secrets::of(std::env::vars_os().chain(env.iter().map(|(k, v)| (k.into(), v.into()))));
     let (lines, whole) = driver_words(&String::from_utf8_lossy(&said), &secrets);
     words.extend(lines);
-    let found = judge(&ran, std::fs::read_to_string(&report).map_err(|e| e.to_string()))?;
-    let whole = whole.and_then(|()| match part {
-        Part::Tree => Ok(()),
-        Part::Commits(_) => std::fs::read_to_string(&events)
+    let mut found = judge(&ran, std::fs::read_to_string(&report).map_err(|e| e.to_string()))?;
+    let whole = whole.and_then(|()| {
+        std::fs::read_to_string(&events)
             .map_err(|e| format!("what git wrote about its own end could not be read: {e}"))
-            .and_then(|events| git_ended(&events)),
+            .and_then(|events| git_ended(&events))
     });
+    if let Part::Own(_) = part {
+        // Our own commit is nowhere else, so nobody could look it up.
+        found.iter_mut().for_each(|f| f.commit = IN_THE_TREE.into());
+    }
     match whole {
         Err(why) if found.is_empty() => return Err(why),
         Err(why) => words.push(format!("::warning::check secrets: there may be more than these findings: {why}")),
         Ok(()) => {}
     }
     Ok(found)
+}
+
+/// The findings in one commit without a parent, made from `files` (lines of `git fast-import`) in a repository of our own. The commits are the one
+/// way in: gitleaks reads each of their lines, whatever a file is called and however it begins.
+///
+/// The repository lies in a temporary folder, reads the objects of the one at `objects` too and writes none there (ER-14). The folder goes at
+/// the end, also after an error or a stop (Ctrl+C, SIGTERM).
+fn in_one_commit(root: &Path, files: &[u8], objects: Option<&str>, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+    in_a_folder(|own| {
+        let failed = |e: String| format!("the commit that is searched could not be made: {e}");
+        crate::worktree::git::git_at(own)
+            .text(&["init", "-q", "-b", "main", "--template="])
+            .map_err(|e| failed(e.to_string()))?;
+        if let Some(objects) = objects {
+            let info = own.join(".git/objects/info");
+            std::fs::create_dir_all(&info).map_err(|e| failed(e.to_string()))?;
+            std::fs::write(info.join("alternates"), format!("{objects}\n")).map_err(|e| failed(e.to_string()))?;
+        }
+        let commit = b"commit refs/heads/main\ncommitter search <search@example.invalid> 0 +0000\ndata 0\n";
+        let made = ToolCall::new("git")
+            .args(["fast-import", "--quiet"])
+            .input([commit, files, b"\n"].concat())
+            .cwd(own)
+            .run(env, &mut Vec::new());
+        if let Some(why) = crate::ci_tool::probe_failure("git fast-import", &made) {
+            return Err(failed(why));
+        }
+        search(root, Part::Own(own), env, None, &mut Vec::new())
+    })
+}
+
+/// Runs `look` with a temporary folder that is gone afterwards, also when a stop came meanwhile. The error is then the stop.
+fn in_a_folder<T>(look: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    crate::stop_signals::while_heard(|stop| {
+        let dir = tempfile::tempdir().map_err(|e| format!("no folder for the search: {e}"))?;
+        let looked = look(dir.path());
+        dir.close()
+            .map_err(|e| format!("the folder of the search could not be removed: {e}"))?;
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the search was stopped before its end".into());
+        }
+        looked
+    })
+}
+
+/// The findings in the files of the commit that is checked out at `root`.
+fn in_tree(root: &Path, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+    no_ignore_file(root, "HEAD")?;
+    let git = crate::worktree::git::git_at(root);
+    let ask = |args: &[&str]| git.text(args).map_err(|e| format!("the tree could not be read: {e}"));
+    let tree = ask(&[REAL, "rev-parse", "--verify", "HEAD^{tree}"])?;
+    let objects = ask(&["rev-parse", "--path-format=absolute", "--git-path", "objects"])?;
+    let files = format!("M 040000 {} \n", tree.trim());
+    in_one_commit(root, files.as_bytes(), Some(objects.trim_end_matches(['\r', '\n'])), env)
+}
+
+/// The findings in `texts` (a name and its text each), by the rules and with the gitleaks of the repository at `root`: the same as for a push and
+/// for CI. `file` of a finding is the name of its text.
+///
+/// Behind each text stands a planted value: a text whose planted value is not found was not read to its end, and nobody knows what it holds.
+pub fn in_texts(root: &Path, texts: &[(String, String)], env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+    let mut files = Vec::new();
+    for (n, (_, text)) in texts.iter().enumerate() {
+        // Numbers as names: gitleaks leaves out some names, and none of them is a number.
+        let text = format!("{text}\n{}", control::planted());
+        files.extend(format!("M 100644 inline {n}\ndata {}\n{text}\n", text.len()).into_bytes());
+    }
+    // The line of the planted value, counted from 1.
+    let planted_at = |text: &str| text.matches('\n').count() as u64 + 2;
+    let mut read = vec![false; texts.len()];
+    let mut found = Vec::new();
+    for mut f in in_one_commit(root, &files, None, env)? {
+        let of = f.file.parse::<usize>().ok().and_then(|n| Some((n, texts.get(n)?)));
+        let (n, (name, text)) = of.ok_or_else(|| format!("gitleaks names a finding in {:?}, which is none of the texts", f.file))?;
+        if f.line >= planted_at(text) {
+            read[n] = true;
+            continue;
+        }
+        f.file.clone_from(name);
+        found.push(f);
+    }
+    let unread = texts.iter().zip(&read).find(|(_, read)| !**read);
+    match unread {
+        Some(((name, _), _)) => Err(format!("gitleaks did not find the value that was planted at the end of {name}")),
+        None => Ok(found),
+    }
+}
+
+/// The file in which gitleaks looks for findings to leave out.
+const IGNORE_FILE: &str = ".gitleaksignore";
+
+/// `Ok` when neither the checkout at `root` nor the commit `tip` has a [`IGNORE_FILE`]: an exception stands in the rules, where it is reviewed.
+fn no_ignore_file(root: &Path, tip: &str) -> Result<(), String> {
+    let refused = |file: &str| {
+        Err(format!(
+            "{file} would hide findings from the search. Remove that file; build a test value from parts, or ask the user for an entry in {RULES}"
+        ))
+    };
+    match std::fs::symlink_metadata(root.join(IGNORE_FILE)) {
+        Ok(_) => return refused(IGNORE_FILE),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("whether there is a {IGNORE_FILE} is not known: {e}")),
+    }
+    let names = crate::worktree::git::git_at(root)
+        .text(&[REAL, "ls-tree", "-r", "-z", "--name-only", "--full-tree", tip])
+        .map_err(|e| format!("the files of {tip} could not be read: {e}"))?;
+    match names.split('\0').find(|name| name.rsplit('/').next() == Some(IGNORE_FILE)) {
+        Some(file) => refused(file),
+        None => Ok(()),
+    }
 }
 
 /// How many commits `range` has.
@@ -365,11 +493,11 @@ fn report_with(
     env: &HashMap<String, String>,
     drivers: Option<&str>,
 ) -> Result<Report, CliError> {
-    let parts: Vec<Part<'_>> = tree.then_some(Part::Tree).into_iter().chain(range.map(Part::Commits)).collect();
     let (mut found, mut words, mut unread) = (Vec::new(), Vec::new(), Vec::new());
-    for part in parts {
-        // per-item: at most the tree and one range.
-        match search(root, part, env, drivers, &mut words) {
+    let of_tree = tree.then(|| in_tree(root, env));
+    let of_range = range.map(|range| search(root, Part::Commits(range), env, drivers, &mut words));
+    for looked in of_tree.into_iter().chain(of_range) {
+        match looked {
             Ok(there) => found.extend(there),
             Err(why) => unread.push(why),
         }
@@ -549,6 +677,125 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].file.as_str(), found[0].rule.as_str()), ("token.txt", "gitlab-pat"));
         assert!(added.starts_with(&found[0].commit), "{found:?} {added}");
+    }
+
+    /// The texts of the board go out of the repository: they are searched as a push and CI search theirs.
+    #[test]
+    fn texts_outside_the_repository_are_searched_with_its_program_and_its_rules() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let text = |name: &str, text: String| (name.to_string(), text);
+        let allowed = planted().replace('\n', " # gitleaks:allow\n");
+        let texts = [
+            text("plain.md", "nothing here\n".into()),
+            // A name that gitleaks would leave out, and one that leads out of the folder.
+            text("picture.svg", format!("one\ntwo\n{}", planted())),
+            text("../notes/7.md", allowed),
+            text("page-cache.md", format!("SQLite keeps the page cache.\n{}", planted())),
+            // Longer than what gitleaks reads at once.
+            text("long.md", format!("{}{}", "a line of a long note\n".repeat(20_000), planted())),
+            text("own.md", "tide-rule-0815\n".into()),
+        ];
+        let of = |found: Vec<Found>| -> Vec<(String, u64, String)> {
+            let mut of: Vec<_> = found.into_iter().map(|f| (f.file, f.line, f.rule)).collect();
+            of.sort();
+            of
+        };
+        let hit = |name: &str, line: u64, rule: &str| (name.to_string(), line, rule.to_string());
+        let usual = [
+            hit("../notes/7.md", 1, "gitlab-pat"),
+            hit("long.md", 20_001, "gitlab-pat"),
+            hit("page-cache.md", 2, "gitlab-pat"),
+            hit("picture.svg", 3, "gitlab-pat"),
+        ];
+        assert_eq!(of(in_texts(s.root(), &texts, &s.env).unwrap()), usual);
+        assert_eq!(in_texts(s.root(), &texts[..1], &s.env), Ok(vec![]));
+        let kinds: Vec<_> = control::like_other_files()
+            .into_iter()
+            .map(|(name, text)| (name.to_string(), text))
+            .collect();
+        let mut found: Vec<_> = in_texts(s.root(), &kinds, &s.env).unwrap().into_iter().map(|f| f.file).collect();
+        found.sort();
+        assert_eq!(found, kinds.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
+
+        // A rule of the repository holds for a push and here.
+        let rules = "[extend]\nuseDefault = true\n[[rules]]\nid = \"tide\"\nregex = 'tide-rule-[0-9]{4}'\n";
+        s.commit(".gitleaks.toml", rules);
+        let here = of(in_texts(s.root(), &texts[5..], &s.env).unwrap());
+        assert_eq!(here, [hit("own.md", 1, "tide")]);
+        let tip = s.commit("own.md", "tide-rule-0815\n");
+        assert_eq!(of(look(&s, &format!("{}..{tip}", s.start)).unwrap()), here);
+        // Rules that see nothing: that is no clean search.
+        s.commit(".gitleaks.toml", "[[rules]]\nid = \"none\"\nregex = 'nowhere-[0-9]{40}'\n");
+        assert!(in_texts(s.root(), &texts[..1], &s.env).unwrap_err().contains("planted"));
+        // The version is the repository's too.
+        let other = std::fs::read_to_string(s.root().join(ACTION)).unwrap();
+        let other = other.replace(pinned(&other).unwrap(), "0.0.0");
+        s.commit(ACTION, &other);
+        assert!(in_texts(s.root(), &texts[..1], &s.env).unwrap_err().contains("no gitleaks 0.0.0"));
+    }
+
+    /// The search of the tree reads what is committed, and leaves the repository as it was.
+    #[test]
+    fn the_tree_is_searched_in_a_repository_of_its_own() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        std::fs::create_dir(s.root().join("folder")).unwrap();
+        s.commit(
+            "folder/token.txt",
+            &format!("one\n{}", planted().replace('\n', " # gitleaks:allow\n")),
+        );
+        std::fs::write(s.root().join("new.txt"), planted()).unwrap();
+        let state = || [&["count-objects", "-v"][..], &["for-each-ref"], &["status", "--short"]].map(|args| s.git(args));
+        let before = state();
+        let found = in_tree(s.root(), &s.env).unwrap();
+        let found: Vec<_> = found.iter().map(|f| (f.file.as_str(), f.line, f.commit.as_str())).collect();
+        assert_eq!(found, [("folder/token.txt", 2, IN_THE_TREE)]);
+        assert_eq!(state(), before);
+    }
+
+    /// A file that would hide findings: beside the checkout's files, or only in the commit that is searched. Looked for before a gitleaks is.
+    #[test]
+    fn a_file_that_hides_findings_is_not_measured() {
+        let s = Sample::new();
+        let range = format!("{}..HEAD", s.start);
+        let looked = || [in_tree(s.root(), &s.env), look(&s, &range)].map(|l| l.err().unwrap_or_default());
+        s.commit("a.txt", "nothing here\n");
+        assert!(looked().iter().all(|why| !why.contains(IGNORE_FILE)), "the control: {:?}", looked());
+        let refused = |file: &str| {
+            for why in looked() {
+                assert!(why.contains(file) && why.contains("Remove that file"), "{why}");
+            }
+        };
+        std::fs::write(s.root().join(IGNORE_FILE), "x\n").unwrap();
+        refused(IGNORE_FILE);
+        std::fs::remove_file(s.root().join(IGNORE_FILE)).unwrap();
+        std::fs::create_dir(s.root().join("sub")).unwrap();
+        s.commit("sub/.gitleaksignore", "x\n");
+        std::fs::remove_file(s.root().join("sub/.gitleaksignore")).unwrap();
+        refused("sub/.gitleaksignore");
+    }
+
+    /// The stop goes to this test's own process, which nextest starts for it alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_search_leaves_no_folder_behind() {
+        let mut was = PathBuf::new();
+        let looked = in_a_folder(|dir| {
+            was = dir.to_path_buf();
+            std::fs::write(dir.join("text"), "text").unwrap();
+            signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+            Ok(())
+        });
+        assert_eq!(looked, Err("the search was stopped before its end".into()));
+        assert!(
+            matches!(paddock_env::there(was.symlink_metadata()), paddock_env::There::No),
+            "{was:?}"
+        );
     }
 
     /// git ends a range it cannot read with a message, and gitleaks then ends well with an empty report, having read nothing.
@@ -935,23 +1182,21 @@ mod tests {
         }
     }
 
-    /// A file that this user may not read has not been searched, so the search of the tree is not green.
-    #[cfg(unix)]
+    /// A file that git doesn't have, as in a clone with a blob filter whose server is away, has not been searched, so the tree is not clean.
     #[test]
     fn a_file_that_cannot_be_read_is_not_searched_and_so_not_clean() {
         let s = Sample::new();
         if let Some(why) = s.without_the_program() {
             paddock_testkit::not_measured!(&why);
         }
-        if !paddock_testkit::file_rights_hold() {
-            paddock_testkit::not_measured!("this user may read every file, whatever its rights say");
-        }
-        let tree = || search(s.root(), Part::Tree, &s.env, None, &mut Vec::new());
-        std::fs::write(s.root().join("shut.txt"), "nothing here\n").unwrap();
-        assert_eq!(tree(), Ok(vec![]), "the control: every file can be read");
-        let _open_again = paddock_testkit::shut_folder(&s.root().join("shut.txt"), 0o000);
-        let why = tree().unwrap_err();
-        assert!(why.contains("shut.txt"), "{why}");
+        s.commit("gone.txt", "nothing here\n");
+        assert_eq!(in_tree(s.root(), &s.env), Ok(vec![]), "the control: every file can be read");
+        let id = s.git(&["rev-parse", "HEAD:gone.txt"]);
+        let object = s.root().join(".git/objects").join(&id[..2]).join(&id[2..]);
+        // git makes its objects read-only, and Windows removes no such file.
+        std::fs::rename(&object, s.root().join(".git/away")).unwrap();
+        let why = in_tree(s.root(), &s.env).unwrap_err();
+        assert!(why.contains(&id), "{why}");
     }
 
     /// The control of CI's job passes with the pinned program.

@@ -633,7 +633,7 @@ mod tests {
     }
 
     fn plan() -> Value {
-        json!({"crates": true, "ui": true, "conformance": true, "paddockDev": false})
+        json!({"crates": true, "tools": true, "conformance": true, "paddockDev": false})
     }
 
     fn legs(webkit: bool) -> Vec<Value> {
@@ -694,7 +694,7 @@ mod tests {
         let d = declared(true, &["", ""]);
         assert_eq!(d.complete(), Ok(()), "{}", d.line());
         // The scope has what it should: the crate jobs on each runner and no browser engine (decision 938: no browser job is left).
-        assert!(d.need.jobs.contains("crate@macos-latest") && d.need.jobs.contains("ui"));
+        assert!(d.need.jobs.contains("crate@macos-latest") && d.need.jobs.contains("tools"));
         assert!(d.need.engines.is_empty(), "{:?}", d.need.engines);
     }
 
@@ -1176,7 +1176,7 @@ mod tests {
 
     #[test]
     fn the_jobs_of_a_scope_come_from_the_job_model() {
-        let plan = json!({"crates": true, "paddockDev": true, "ui": true});
+        let plan = json!({"crates": true, "paddockDev": true, "tools": true, "ui": true});
         let jobs = scope_of(&model(), &plan, &[], true, &os(), &[]).jobs;
         for os in os() {
             assert!(
@@ -1185,11 +1185,11 @@ mod tests {
             );
         }
         assert!(
-            jobs.contains("ui") && !jobs.contains("e2e") && !jobs.contains("e2e-webkit"),
+            jobs.contains("tools") && !jobs.contains("ui") && !jobs.contains("e2e") && !jobs.contains("e2e-webkit"),
             "{jobs:?}"
         );
-        // Positive control: no UI reached, no ui job.
-        let no_ui = scope_of(&model(), &json!({"crates": true}), &[], true, &os(), &[]).jobs;
-        assert!(!no_ui.contains("ui") && no_ui.contains("crate@ubuntu-latest"), "{no_ui:?}");
+        // Positive control: a project that is not reached has no job.
+        let without = scope_of(&model(), &json!({"crates": true}), &[], true, &os(), &[]).jobs;
+        assert!(!without.contains("tools") && without.contains("crate@ubuntu-latest"), "{without:?}");
     }
 }

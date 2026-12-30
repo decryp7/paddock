@@ -177,3 +177,28 @@ impl Frame {
         )
     }
 }
+
+/// A list, one line each.
+pub fn list(lines: impl IntoIterator<Item = Html>) -> Html {
+    let lines = lines
+        .into_iter()
+        .map(|l| Html::element("li", &[], l))
+        .collect::<Html>();
+    [Html::element("ul", &[], lines), Html::fixed("\n")].into()
+}
+
+/// Something that opens at a tap.
+pub fn folded(head: impl AsRef<str>, inner: impl Into<Html>) -> Html {
+    let head = Html::element("summary", &[], Html::text(head.as_ref()));
+    [
+        Html::element("details", &[], [head, inner.into()]),
+        Html::fixed("\n"),
+    ]
+    .into()
+}
+
+/// `inner` as a link to the part of this page whose [`Attribute::Id`] is `id`.
+pub fn jump(id: &str, inner: impl Into<Html>) -> Html {
+    let (id, inner) = (Html::text(id).0, inner.into().0);
+    Html(format!("<a href=\"#{id}\">{inner}</a>"))
+}

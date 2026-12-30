@@ -1,13 +1,13 @@
-//! The sample's settings: one of each kind. They live in memory, so the sample writes no file.
+//! The sample's settings: one of each kind.
 
 use gpui::{App, Result};
-use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
+use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SettingField, SettingsSection};
 use paddock_desktop::settings::{self, appearance};
 use std::sync::Arc;
 
 /// Registers the sections and follows them.
 pub fn start(cx: &mut App) -> Result<()> {
-    let settings = Settings::in_memory();
+    let settings = settings::open(cx);
     for section in [appearance(), measuring(), storage()] {
         settings.register(Arc::new(section))?;
     }

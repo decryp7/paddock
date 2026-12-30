@@ -284,9 +284,9 @@ impl<'a> CargoExtractor<'a> {
 struct Counting<'a>(&'a dyn CargoMetadata, &'a Cell<usize>);
 
 impl CargoMetadata for Counting<'_> {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-        self.1.set(self.1.get() + 1);
-        self.0.metadata(manifest)
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        self.1.set(self.1.get() + manifests.len());
+        self.0.metadata(manifests)
     }
 }
 
@@ -311,11 +311,7 @@ impl Extractor for CargoExtractor<'_> {
         let recording = crate::Recording::new(self.metadata);
         let err = |e: GraphError| ExtractError {
             extractor: "cargo",
-            file: match &e {
-                GraphError::Read { path, .. } | GraphError::Parse { path, .. } => path.clone(),
-                GraphError::Metadata { manifest, .. } => manifest.clone(),
-                _ => "Cargo.toml".to_string(),
-            },
+            file: e.file().unwrap_or("Cargo.toml").to_string(),
             reason: e.to_string(),
         };
         let g =

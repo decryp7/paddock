@@ -24,6 +24,7 @@ pub(crate) mod install;
 pub(crate) mod judge;
 mod lines;
 pub(crate) mod project;
+mod questions;
 mod record;
 pub(crate) mod resolve;
 pub(crate) mod settings;

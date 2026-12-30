@@ -30,9 +30,12 @@ paddock-ipc.workspace = true
 paddock-kit.workspace = true
 paddock-log.workspace = true
 paddock-menu.workspace = true
+paddock-panels.workspace = true
 paddock-settings.workspace = true
 paddock-startup.workspace = true
+paddock-updater.workspace = true
 paddock-window.workspace = true
+paddock-workbench.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
@@ -46,6 +49,7 @@ raw-window-handle.workspace = true
 tray-icon.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
 ksni.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 test-support = ["paddock-desktop/test-support", "paddock-kit/test-support"]
 leak-detection = ["test-support", "paddock-desktop/leak-detection", "paddock-kit/leak-detection"]
@@ -16,10 +19,10 @@ log.workspace = true
 paddock-desktop.workspace = true
 paddock-kit.workspace = true
 paddock-proc.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 paddock-testkit.workspace = true
-serde_json.workspace = true
 
 [[test]]
 name = "it"

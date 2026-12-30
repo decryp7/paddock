@@ -48,7 +48,7 @@ pub use checkpoint::{Checkpoints, ReadyReply, ready_reply};
 pub use config::{Config, ConfigError};
 pub use lifecycle::{
     CrashInfo, Decision, InstanceScope, Lifecycle, Look, Offers, PreviousRun, RestorePlan, Start,
-    StartReport, UncleanShutdown,
+    StartReport, UncleanShutdown, restart_app,
 };
 pub use safe_mode::{Feature, Mode, SAFE_MODE_FLAG};
 pub use session::{Autosaver, SessionError, SessionInfo, SessionStore};

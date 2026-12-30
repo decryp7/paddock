@@ -256,7 +256,7 @@ every open origin branch), which replaces every citation and sets the rule field
     (e) Branch runs use the affected plan (rule 3); the full gates run once on main or at release.
     (f) is free: the push check (ADR 0049 WP-1) was dropped on 2026-11-22 (user; amendment `0049-push-check-dropped-and-drift-2026-11-22.md`).
     (g) Before landing a branch (a merge into main), the integrator lints its commits locally:
-    `node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..<branch>`. A push to main lints only what main
+    `./dev conformance commit-lint --range origin/main..<branch>`. A push to main lints only what main
     itself gets (`--first-parent`), so this is where a branch's own subjects and trailers are checked; C23 is the backstop.
     (h) Local checks and CI overlap (ER-53). Before dispatch, run the fast static gates locally,
     in parallel, all at once (no number of rows is limited; the operating system shares the machine, user decision 652): `./dev check --pre-push` (the pre-push hook runs it): `cargo fmt --check`,
@@ -384,11 +384,7 @@ every open origin branch), which replaces every citation and sets the rule field
     `gates=true` until that run has finished, an active one too. `./dev ci landing-held` needs **both** on that exact commit (ER-49; the
     slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows the app's legs ran
     (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or unfinished is not held,
-    and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. Checked 2026-11-16 in
-    the workflows: in `dyno-`, `pitwall-`, `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and
-    calls `app-release.yml` with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS
-    verify (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
-    tag, so a dispatch never ran them with `gates` on or off. *Why:* each release gate repeated the tests of the same commit's counting run.
+    and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. *Why:* each release gate repeated the tests of the same commit's counting run.
     (a4) (user decision 382, 2026-12-11) The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
     included: the planner switches on, for a landing run (its dispatch token says so, and `PLAN_LANDING_BASE` is set), every inactive app the diff
     reaches, as a trial with `--activate` does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
@@ -439,7 +435,7 @@ every open origin branch), which replaces every citation and sets the rule field
     or a registered copy. A reached delete-by tag is a warning, everything else an error. **What no check sees, the reviewer looks for:** a change
     that touches one copy and not the others (the check of ADR 0034 WP-1 for this was never built), a new copy without a marker or an
     entry (no mechanism declares a marker today, so that is every new copy), and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
-    `merge_check::reland` and `conformance/src/commit-lint.mjs`, are tested against one case file.
+    `trailers.rs` of paddock-dev and `conformance/src/commit-lint.mjs`, are tested against one case file.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -494,9 +490,9 @@ every open origin branch), which replaces every citation and sets the rule field
     does. Enforced today, and nothing more:
     (a) `conformance/ci/updater-key.sh`: in CI it fails a private key on a run that is not a tag, and a tag that has the
     public key but no private key; it hands the key to `tauri build` by `export` and `exec` only.
-    (b) `conformance/test/updater-key-tags.test.mjs`: every workflow step gates the key with the release tag prefix, Debrief's
-    bundle step takes the key before any `npm ci`, and the bundle jobs of `app-release.yml` and `debrief.yml` skip the kept
-    npm and Angular caches and Debrief's kept Windows `node_modules` on a tag (`conformance/ci/tag-node-caches.sh`).
+    (b) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
+    names it while no app builds installers, roadmap 1706), and `conformance/ci/tag-node-caches.sh` takes the links to the kept npm
+    and Angular caches away on a tag.
     (c) `conformance/ci/before-build.mjs`: the `beforeBuildCommand` runs before `tauri build` without the key, and `tauri build`
     gets it emptied; a `beforeBundleCommand` is refused.
     (d) `conformance/ci/tauri-tools.mjs`: every tool Tauri would download for an NSIS or AppImage bundle is pinned, a tag
@@ -861,7 +857,8 @@ limit whose program had already exited reports that exit, not a timeout: the ver
 hand-off names the real run on each system it applies to; where no trial can reach the path (the bundle job), it names the log lines of the landing run that will
 show it. Generic means here: repository values come from the repository's configuration, CI-host specifics go through one adapter in `ci_host`, and the tests include a
 sample repository that is not this one. **Reader first, data second:** a change that needs a new tool on main to read new data lands in two steps, so that no check runs
-nowhere in between. Check: no check yet; review reads the named run. Main does not meet it yet: the adapter is planned (WP-7), and many commands read the CI host's
+nowhere in between. Check: the row `main-reads` warns at a push when main's tool can't read what the branch brings; for the rest no check yet, review reads the named
+run. Main does not meet it yet: the adapter is planned (WP-7), and many commands read the CI host's
 variables themselves. Status: in force (user decision 873, 2026-12-22; decisions 845 and 849 of 2026-12-21, 870 of 2026-12-22).
 
 136. **A result cache keys what the checked process really gets, and it is switched on only after it has been seen to work.** Besides what ER-8

@@ -3,6 +3,7 @@
 // GPUI's macros write `::gpui::...`; this program names neither GPUI nor GPUI Kit in its Cargo.toml.
 extern crate paddock_kit as gpui;
 
+pub mod about;
 mod card;
 mod charts;
 mod commands;
@@ -13,19 +14,21 @@ pub mod settings;
 mod shell;
 mod tables;
 pub mod tray;
+pub mod workbench;
 
 pub use charts::{Charts, READINGS};
 pub use page::Page;
 pub use shell::Main;
 pub use tables::{EVENTS, Tables};
+pub use workbench::Workbench;
 
 use gpui::theme::Accent;
 use gpui::{App, AppContext, Result};
 use paddock_desktop::app::{Open, Program, Spec};
-use paddock_desktop::frame::window_options;
+use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::notices::Toaster;
 use paddock_desktop::tray::{Events, Icon};
-use paddock_desktop::windows::{self, Showing};
+use paddock_desktop::windows::Showing;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -49,7 +52,10 @@ pub fn start(
 ) -> Result<Option<Showing>> {
     gpui::init(gpui::theme::Look::new(SPEC.accent), cx)?;
     settings::start(cx)?;
+    about::start(cx)?;
     commands::start(cx)?;
+    layout::start(cx);
+    workbench::start(cx);
     tray::start(cx, icon);
     let toaster = toaster(cx);
     notices::start(toaster, cx);
@@ -59,7 +65,9 @@ pub fn start(
     if Program::starts_hidden(cx) {
         return Ok(None);
     }
-    Ok(Some(show(cx)))
+    let main = show(cx);
+    drop(paddock_desktop::about::news_after_update(cx));
+    Ok(Some(main))
 }
 
 /// Shows what a later start or the system asks for.
@@ -70,7 +78,11 @@ pub fn open(asked: &Open, cx: &mut App) {
 
 /// Shows the main window, also when it was closed.
 fn show(cx: &mut App) -> Showing {
-    windows::show("main", window_options(), cx, |window, cx| {
+    let sizes = Sizes {
+        default: (1200.0, 800.0),
+        min: (560.0, 400.0),
+    };
+    layout::show_window("main", sizes, cx, |window, cx| {
         window.set_window_title(NAME);
         cx.new(|cx| Main::new(window, cx))
     })

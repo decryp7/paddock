@@ -15,8 +15,7 @@ runs:
         WORKSPACE: ${{ inputs.workspace }}
         NAME: ${{ inputs.name }}
       run: bash "${{ github.action_path }}/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
-    # The machine's health at the start of a job that uses a kept build folder (decision 805; it replaced the fixed size cap that
-    # `prune-build-folder` applied at the job's end): warnings only, a prune of the oldest build output only at the disk's emergency
+    # The machine's health at the start of a job that uses a kept build folder (decision 805; it replaced a fixed size cap applied at the job's end): warnings only, a prune of the oldest build output only at the disk's emergency
     # level, never a failed step.
     - shell: bash
       run: bash "${{ github.action_path }}/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."

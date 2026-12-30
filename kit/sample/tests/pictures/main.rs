@@ -5,15 +5,16 @@ extern crate paddock_kit as gpui;
 
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
-use gpui::theme::{Accent, Density, Look, Scheme, Shade, Theme};
-use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size};
+use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
+use gpui::{AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div, px, size};
 use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
+use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
-use paddock_sample::{Charts, Main, Page, Tables};
+use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -31,8 +32,11 @@ fn main() {
             ),
             ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
             ("the_tables_look_as_stored", the_tables_look_as_stored),
+            ("a_menu_of_a_table_looks_as_stored", a_menu_of_a_table_looks_as_stored),
+            ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
+            ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
@@ -47,6 +51,10 @@ fn first_page(look: Look) -> Result<RgbaImage, NotMeasured> {
 
 fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
     let look = Look::new(Accent::GRAPHITE);
+    let more = Look {
+        contrast: Contrast::More,
+        ..look
+    };
     let looks = [
         ("first-page-dark", look),
         (
@@ -61,6 +69,14 @@ fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
             Look {
                 density: Density::Compact,
                 ..look
+            },
+        ),
+        ("first-page-contrast", more),
+        (
+            "first-page-contrast-light",
+            Look {
+                scheme: Scheme::Light,
+                ..more
             },
         ),
     ];
@@ -119,6 +135,30 @@ fn the_menu_bar_in_a_window_looks_as_stored() -> Result<(), NotMeasured> {
     is_as_stored("menu", &studio.picture(window)?)
 }
 
+/// The four looks, and how a picture of each is called.
+fn looks() -> [(&'static str, Look); 4] {
+    let dark = Look::new(Accent::GRAPHITE);
+    let of = |scheme, contrast| Look { scheme, contrast, ..dark };
+    [
+        ("", dark),
+        ("-light", of(Scheme::Light, Contrast::Standard)),
+        ("-contrast", of(Scheme::Dark, Contrast::More)),
+        ("-contrast-light", of(Scheme::Light, Contrast::More)),
+    ]
+}
+
+/// The menu of the columns, with ticks.
+fn a_menu_of_a_table_looks_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let window = studio.open(1000.0, 420.0, |_, cx| cx.new(Tables::new));
+        studio.picture(window)?;
+        studio.click_with(MouseButton::Right, window, 300.0, 73.0);
+        is_as_stored(&format!("table-menu{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}
+
 fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
     let dark = Look::new(Accent::GRAPHITE);
     let light = Look {
@@ -145,12 +185,74 @@ fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
     Ok(())
 }
 
+/// As it starts, with a panel over the others and one at the side, and the window of one.
+fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    let more = Look {
+        contrast: Contrast::More,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light), ("-contrast", more)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(workbench::start);
+        let dock = Rc::new(OnceCell::new());
+        let made = dock.clone();
+        let window = studio.open(1000.0, 640.0, move |window, cx| {
+            let page = cx.new(|cx| Workbench::new(window, cx));
+            let _ = made.set(page.read(cx).dock().downgrade());
+            page
+        });
+        is_as_stored(&format!("workbench{end}"), &studio.picture(window)?)?;
+        let mut act = |f: &dyn Fn(&mut Dock, &mut Window, &mut Context<Dock>)| {
+            let dock = dock.get().unwrap();
+            studio.update(|cx| {
+                window
+                    .update(cx, |_, window, cx| dock.update(cx, |dock, cx| f(dock, window, cx)))
+                    .unwrap()
+                    .unwrap()
+            });
+            studio.update(|_| {});
+        };
+        act(&|dock, window, cx| dock.put("sample.log", dock::Place::Floating, window, cx));
+        act(&|dock, window, cx| dock.show("sample.hints", window, cx));
+        is_as_stored(&format!("workbench-moved{end}"), &studio.picture(window)?)?;
+        let out = studio.update(|cx| {
+            let dock = dock.get().unwrap().upgrade().unwrap();
+            window
+                .update(cx, |_, window, cx| {
+                    dock.update(cx, |dock, cx| dock.put("sample.files", dock::Place::PoppedOut, window, cx))
+                })
+                .unwrap();
+            dock
+        });
+        let own = studio.update(|cx| out.read(cx).window("sample.files", cx)).unwrap();
+        studio.update(|_| drop(out));
+        is_as_stored(&format!("panel-window{end}"), &studio.picture(own)?)?;
+    }
+    Ok(())
+}
+
 /// With a value that is refused, one that needs a new start, and one that is back at its default.
 fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
-    for (end, theme) in [("", "dark"), ("-light", "light")] {
+    for (end, theme, contrast) in [
+        ("", "dark", "standard"),
+        ("-light", "light", "standard"),
+        ("-contrast", "dark", "more"),
+        ("-contrast-light", "light", "more"),
+    ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         studio.update(paddock_sample::settings::start).unwrap();
-        studio.update(|cx| drop(settings::change("pd.appearance", json!({ "theme": theme }), cx)));
+        studio.update(|cx| {
+            drop(settings::change(
+                "pd.appearance",
+                json!({ "theme": theme, "contrast": contrast }),
+                cx,
+            ))
+        });
         studio.update(|cx| drop(settings::change("measuring", json!({ "readers": 8, "disks": true }), cx)));
         studio.update(|cx| drop(settings::show(cx)));
         let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
@@ -162,6 +264,31 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
         studio.press(window, "secondary-a 5 enter");
         is_as_stored(&format!("settings{end}"), &studio.picture(window)?)?;
         studio.update(|cx| windows::close("settings", cx));
+    }
+    Ok(())
+}
+
+/// With the licence of a font open, and what is new.
+fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, scheme) in [("", Scheme::Dark), ("-light", Scheme::Light)] {
+        let look = Look {
+            scheme,
+            ..Look::new(Accent::GRAPHITE)
+        };
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(paddock_sample::about::start).unwrap();
+        studio.update(|cx| drop(paddock_desktop::about::show(cx)));
+        let window = studio.update(|cx| windows::get("about", cx)).unwrap();
+        studio.picture(window)?;
+        // "IBM Plex Sans".
+        studio.click(window, 80.0, 288.0);
+        is_as_stored(&format!("about{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| drop(paddock_desktop::about::show_news(cx)));
+        let window = studio.update(|cx| windows::get("news", cx)).unwrap();
+        is_as_stored(&format!("news{end}"), &studio.picture(window)?)?;
+        for name in ["about", "news"] {
+            studio.update(|cx| windows::close(name, cx));
+        }
     }
     Ok(())
 }
@@ -196,11 +323,21 @@ fn the_popover_looks_as_stored() -> Result<(), NotMeasured> {
 
 /// Two messages and the count of the older ones: an error that is cut and whose button failed, and one shown in full.
 fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
-    for (end, theme) in [("", "dark"), ("-light", "light")] {
+    for (end, theme, contrast) in [
+        ("", "dark", "standard"),
+        ("-light", "light", "standard"),
+        ("-contrast", "dark", "more"),
+    ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         let icon = Rc::<Memory>::default();
         studio.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default()).unwrap()));
-        studio.update(|cx| drop(settings::change("pd.appearance", json!({ "theme": theme }), cx)));
+        studio.update(|cx| {
+            drop(settings::change(
+                "pd.appearance",
+                json!({ "theme": theme, "contrast": contrast }),
+                cx,
+            ))
+        });
         let window = studio.update(|cx| windows::get("main", cx)).unwrap();
         studio
             .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(1000.0), px(640.0)))))
@@ -208,7 +345,7 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
         studio.update(|cx| ["copied", "update", "space", "save"].map(|name| paddock_sample::notices::post(name, cx)));
         studio.picture(window)?;
         // The place "Messages", then "Save again" and "Show all" of the last message.
-        studio.click(window, 28.0, 182.0);
+        studio.click(window, 28.0, 252.0);
         studio.click(window, 705.0, 379.0);
         is_as_stored(&format!("messages{end}"), &studio.picture(window)?)?;
         studio.click(window, 705.0, 415.0);
@@ -294,11 +431,14 @@ impl Render for Past {
 
 fn the_charts_look_as_stored() -> Result<(), NotMeasured> {
     let dark = Look::new(Accent::GRAPHITE);
-    let light = Look {
-        scheme: Scheme::Light,
-        ..dark
-    };
-    for (end, look) in [("", dark), ("-light", light)] {
+    let of = |scheme, contrast| Look { scheme, contrast, ..dark };
+    let looks = [
+        ("", dark),
+        ("-light", of(Scheme::Light, Contrast::Standard)),
+        ("-contrast", of(Scheme::Dark, Contrast::More)),
+        ("-contrast-light", of(Scheme::Light, Contrast::More)),
+    ];
+    for (end, look) in looks {
         let mut studio = Studio::new(look, gpui::assets::Assets);
         let axis = Rc::new(OnceCell::new());
         let shown = axis.clone();

@@ -4,7 +4,7 @@ use crate::NAME;
 use gpui::theme::{Density, Look, Scheme, Theme};
 use gpui::{App, Result};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
-use paddock_desktop::{settings, windows};
+use paddock_desktop::{about, settings, windows};
 
 /// Sets the menus, and again whenever the look changes: they show how it stands.
 pub fn start(cx: &mut App) -> Result<()> {
@@ -36,6 +36,8 @@ fn set(cx: &mut App) -> Result<()> {
     ];
     let quit = Command::quit(format!("Quit {NAME}"), windows::quit);
     let settings = Command::new("settings", "Settings...", |cx| drop(settings::show(cx))).keys("Mod+,");
+    let about = Command::new("about", format!("About {NAME}"), |cx| drop(about::show(cx)));
+    let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let close = Command::new("window.close", "Close window", |cx| {
         if let Some(window) = cx.active_window() {
             windows::ask_to_close(window, cx);
@@ -47,7 +49,18 @@ fn set(cx: &mut App) -> Result<()> {
         Entry::Submenu("Density".into(), densities),
     ];
     let menus = vec![
-        Menu::new("app", "Sample", [Entry::from(settings), Entry::Separator, quit.into()]),
+        Menu::new(
+            "app",
+            "Sample",
+            [
+                Entry::from(about),
+                news.into(),
+                Entry::Separator,
+                settings.into(),
+                Entry::Separator,
+                quit.into(),
+            ],
+        ),
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),
         Menu::new("view", "View", view),
     ];

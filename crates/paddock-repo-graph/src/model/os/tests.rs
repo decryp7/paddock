@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::extract::{MemoryRead, build};
+use crate::model::mounts::PathMod;
 
 /// A tiny lexer for the tests: `//` and `/* */` comments, `"` strings, and `#[cfg(test)]` items to the matching brace or `;`.
 struct Lex;
@@ -50,6 +51,23 @@ impl RustLex for Lex {
             i = j.min(masked.len());
         }
         String::from_utf8(out).unwrap()
+    }
+
+    fn path_mods(&self, text: &str) -> Result<PathMods, String> {
+        let mut all = PathMods::default();
+        for line in text.lines().filter(|l| l.contains("#[path = \"")) {
+            let (_, rest) = line.split_once("#[path = \"").unwrap();
+            let (path, rest) = rest.split_once("\"]").unwrap();
+            match rest.trim().strip_prefix("mod ") {
+                Some(name) => all.mods.push(PathMod {
+                    path: path.into(),
+                    inside: vec![],
+                    name: name.trim_end_matches(';').into(),
+                }),
+                None => all.hidden += 1,
+            }
+        }
+        Ok(all)
     }
 }
 
@@ -594,6 +612,35 @@ fn a_test_file_of_a_module_crate_marks_the_module_it_names() {
     ]);
     assert!(marks_of(&b, &module_id("tools/dev", "worktree")).contains("os:cfg"));
     assert!(marks_of(&b, &module_id("tools/dev", "golden::planner")).is_empty());
+}
+
+/// `x_tests.rs` is the module `x::tests`, and that name is what a filter for its tests holds. What it imports still reaches the imported module, as
+/// for every file that isn't called `tests`: else that module's tests would leave Windows and macOS without a word.
+#[test]
+fn a_file_behind_a_path_line_has_the_name_of_its_module_and_its_imports_still_count() {
+    let brings_in = "#[path = \"x_tests.rs\"] mod tests;\n";
+    let tests = "use crate::callee::go;\n#[cfg(windows)]\nfn w() { go(); }\n";
+    let b = dev(&[
+        ("tools/dev/src/x.rs", brings_in),
+        ("tools/dev/src/x_tests.rs", tests),
+        ("tools/dev/src/callee.rs", "pub fn go() {}\n"),
+    ]);
+    assert!(b.errors.is_empty(), "{:?}", b.errors);
+    let hosts = BTreeSet::from([Os::Linux, Os::Windows, Os::MacOs]);
+    for module in ["x::tests", "callee"] {
+        let id = module_id("tools/dev", module);
+        assert_eq!(select_os(&b.model, &id, &[]), hosts, "{module}");
+    }
+    let old = module_id("tools/dev", "x_tests");
+    assert!(b.model.nodes().all(|n| n.id != old));
+}
+
+#[test]
+fn a_module_crate_with_a_path_line_that_nobody_can_follow_has_no_placement() {
+    let odd = ("tools/dev/src/x.rs", "m!(#[path = \"y.rs\"] pub mod y;);\n");
+    let b = dev(&[odd, ("tools/dev/src/y.rs", "#[cfg(windows)]\nfn w() {}\n")]);
+    let said: Vec<&str> = b.errors.iter().map(|e| e.file.as_str()).collect();
+    assert_eq!(said, ["tools/dev/src/x.rs"]);
 }
 
 #[test]

@@ -64,9 +64,12 @@ impl Icon for Native {
         let next: Next = Arc::new(Mutex::new(Some(order)));
         let (orders, id) = (next.clone(), self.pictures.id);
         let (events, seen) = (self.events.clone(), self.seen.clone());
+        // Taken for shown until the panel says otherwise: its answer takes a while, and `Gone` leads back to a program without a window.
+        seen.store(true, Ordering::Relaxed);
         let thread = std::thread::Builder::new()
             .name("tray".into())
-            .spawn(move || talk(id, &orders, &events, &seen))?;
+            .spawn(move || talk(id, &orders, &events, &seen))
+            .inspect_err(|_| self.seen.store(false, Ordering::Relaxed))?;
         *talks = Some((thread, next));
         Ok(())
     }
@@ -119,8 +122,6 @@ fn talk(id: &'static str, next: &Next, events: &Events, seen: &Arc<AtomicBool>) 
                     events: events.clone(),
                     seen: seen.clone(),
                 };
-                // Before, because the panel may go while it answers.
-                seen.store(true, Ordering::Relaxed);
                 // A program that starts with the session is often there before the panel. Then `ksni` says that it is offline, and waits.
                 match shown.assume_sni_available(true).spawn() {
                     Ok(shown) => handle = Some(shown),

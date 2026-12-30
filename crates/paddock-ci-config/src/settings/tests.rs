@@ -337,13 +337,13 @@ fn the_server_settings_carry_the_chain_the_bucket_the_endpoint_tls_and_the_prefi
 }
 
 #[test]
-fn a_server_never_exits_on_its_own_and_with_s3_never_asks_instance_metadata() {
-    assert_eq!(
-        survival_vars(false),
-        [("SCCACHE_IDLE_TIMEOUT".to_string(), "0".to_string())]
-    );
+fn a_server_ends_by_itself_only_when_told_and_with_s3_never_asks_instance_metadata() {
+    let idle = |end| survival_vars(false, end);
+    let said = |secs: &str| [("SCCACHE_IDLE_TIMEOUT".to_string(), secs.to_string())];
+    assert_eq!(idle(IdleEnd::Never), said("0"));
+    assert_eq!(idle(IdleEnd::AfterSecs(90)), said("90"));
     assert!(
-        survival_vars(true)
+        survival_vars(true, IdleEnd::Never)
             .contains(&("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string()))
     );
     assert_eq!(

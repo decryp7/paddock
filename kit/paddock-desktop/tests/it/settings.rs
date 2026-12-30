@@ -1,7 +1,8 @@
-use gpui::TestAppContext;
 use gpui::test_support::{Page, start};
-use gpui::theme::{Accent, Density, Look, Scheme, Theme};
+use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
+use gpui::{TestAppContext, VisualTestContext};
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
+use paddock_desktop::system::{self, Seen};
 use paddock_desktop::{dialogs, settings, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -170,7 +171,7 @@ fn the_windows_follow_the_appearance(cx: &mut TestAppContext) {
     page.click("pd.appearance.theme").click("entry-dark");
     page.click("pd.appearance.density").click("entry-compact");
     assert_eq!(app.look(), (Scheme::Dark, Density::Compact));
-    assert!(!page.shows("pd.appearance.contrast"));
+    assert!(!page.shows("pd.appearance.motion"));
     page.click("reset-pd.appearance.theme");
     assert_eq!(app.look(), (Scheme::Light, Density::Compact));
 }
@@ -299,7 +300,7 @@ fn the_title_bars_own_button_asks_too(cx: &mut TestAppContext) {
     let page = app.scan();
     write(&page, "scan.threads", "99");
     // With the system's own title bar there is no such button.
-    let mut bar = gpui::VisualTestContext::from_window(page.window(), &app.cx);
+    let mut bar = VisualTestContext::from_window(page.window(), &app.cx);
     let tiling = gpui::Tiling::default();
     bar.simulate_window_decorations_change(page.window(), gpui::Decorations::Client { tiling });
     page.click("close");
@@ -322,6 +323,48 @@ fn a_change_of_the_density_leaves_the_theme_to_the_system(cx: &mut TestAppContex
     });
     assert_eq!(app.look(), (Scheme::Light, Density::Compact));
     assert_eq!(app.settings.values("pd.appearance").unwrap().get("theme"), Some(&json!("system")));
+}
+
+/// A person who asks the system for more contrast has it in every program, and can still choose for this one.
+#[gpui::test]
+fn the_contrast_follows_the_system_unless_it_is_chosen(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let contrast = || app.cx.read(|cx| Theme::get(cx).look.contrast);
+    assert_eq!(contrast(), Contrast::Standard);
+    let more = Seen {
+        scheme: Scheme::Dark,
+        contrast: Contrast::More,
+    };
+    app.cx.update(|cx| system::pretend(more, cx));
+    app.cx
+        .update(|cx| drop(settings::change("pd.appearance", json!({ "density": "compact" }), cx)));
+    app.cx.run_until_parked();
+    assert_eq!((app.look().0, contrast()), (Scheme::Dark, Contrast::More));
+    for (chosen, want) in [("standard", Contrast::Standard), ("more", Contrast::More)] {
+        app.cx
+            .update(|cx| drop(settings::change("pd.appearance", json!({ "contrast": chosen }), cx)));
+        app.cx.run_until_parked();
+        assert_eq!(contrast(), want, "{chosen}");
+    }
+}
+
+/// The person comes back from the system's settings. Windows tells a program only of light and dark.
+#[gpui::test]
+fn a_window_that_gets_the_focus_has_the_look_of_now(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.shown();
+    VisualTestContext::from_window(page.window(), &app.cx).deactivate_window();
+    let more = Seen {
+        scheme: Scheme::Dark,
+        contrast: Contrast::More,
+    };
+    app.cx.update(|cx| system::pretend(more, cx));
+    app.cx.update(|cx| page.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    app.cx.run_until_parked();
+    assert_eq!(
+        (app.look().0, app.cx.read(|cx| Theme::get(cx).look.contrast)),
+        (Scheme::Dark, Contrast::More)
+    );
 }
 
 /// Whoever observes may itself make a change.

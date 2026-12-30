@@ -152,6 +152,8 @@ impl Runner {
                 if input.tauri { "true" } else { "false" },
             ])
             .current_dir(repo())
+            // In CI these tests run in a job that has a mark of its own.
+            .env_remove("RUNNER_TRACKING_ID")
             .envs(self.base_env(extra))
             .env("PADDOCK_SCCACHE_REDIS_ENDPOINT", input.endpoint)
             .output()
@@ -1008,10 +1010,10 @@ fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_
     assert!(!start.trim_end().ends_with("conf="), "the start call has SCCACHE_CONF: {start}");
 }
 
-/// The server of a job outlives the step that starts it, with the store or without: it does not stop by itself, and it has none of the marks
-/// by which a step, a test or the runner ends what it started.
+/// The server of a job outlives the step that starts it, with the store or without: it does not stop while its job may run, and it
+/// has none of the marks by which a step or a test ends what it started. It has the runner's: by that the runner ends it with its job.
 #[test]
-fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
+fn a_server_without_the_store_stays_for_its_job_and_carries_the_runners_mark_alone() {
     let r = Runner::new(Some(Fail::Never));
     let marks = [
         ("PADDOCK_SCOPE_1_2_3", "1"),
@@ -1028,9 +1030,9 @@ fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
     for input in [&LOCAL, &redis] {
         let rs = r.rust(input, &marks);
         let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap();
-        assert!(start.contains(" idle=0 "), "{start}");
+        assert!(start.contains(" idle=12600 "), "{start}");
         assert!(
-            rs.env.contains("SCCACHE_IDLE_TIMEOUT=0\n"),
+            rs.env.contains("SCCACHE_IDLE_TIMEOUT=12600\n"),
             "a later step's own start neither: {}",
             rs.env
         );
@@ -1039,10 +1041,16 @@ fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
             had.contains("SCCACHE_IDLE_TIMEOUT"),
             "positive control: the server's variables were written down: {had}"
         );
-        for (mark, _) in marks {
+        for (mark, _) in &marks[..3] {
             assert!(!had.contains(mark), "{mark} reached the server: {had}");
         }
+        let mark = had.lines().any(|l| l.contains("RUNNER_TRACKING_ID") && l.contains("mark"));
+        assert!(mark, "the runner finds the server at the end of its job: {had}");
     }
+    // Where no runner is, none is named.
+    r.rust(&LOCAL, &[]);
+    let had = std::fs::read_to_string(r.root.join("server-env")).unwrap();
+    assert!(had.contains("SCCACHE_IDLE_TIMEOUT") && !had.contains("RUNNER_TRACKING_ID"), "{had}");
 }
 
 #[test]
@@ -1410,7 +1418,7 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
     for want in [
         "chain=disk,s3",
         "bucket=sccache-paddock",
-        "idle=0",
+        "idle=12600",
         "meta=true",
         "key=test-key-id",
         "secret=test-secret",
@@ -1434,7 +1442,7 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
         assert!(!rs.env.contains(gone), "$GITHUB_ENV holds `{gone}`:\n{}", rs.env);
     }
     for want in [
-        "SCCACHE_IDLE_TIMEOUT=0\n",
+        "SCCACHE_IDLE_TIMEOUT=12600\n",
         "AWS_EC2_METADATA_DISABLED=true\n",
         "SCCACHE_DIR=",
         "SCCACHE_ERROR_LOG=",

@@ -84,8 +84,9 @@ pub fn open<V: Render>(
 ) -> Task<Result<Opened<V>, OpenError>> {
     let opening = gpui::open_window(options, cx, move |window, cx| {
         without_animation(window);
-        crate::settings::follow_system(window);
-        build(window, cx)
+        let view = build(window, cx);
+        crate::settings::follow_system(&view, window, cx);
+        view
     });
     cx.spawn(async move |_| match opening.await {
         Ok((window, view)) => Ok(Opened { window, view }),
@@ -224,8 +225,8 @@ pub(crate) fn finish_now(cx: &mut App) {
     }
 }
 
-/// Ends the program with `then`, once every window may close ([`before_close`]) and every change of a setting is stored. When one window
-/// stays, nothing happens.
+/// Ends the program with `then`, once every window may close ([`before_close`]) and every change of a setting and of the layout is stored. When one window
+/// stays, or the person doesn't want to lose what can't be stored, nothing happens.
 pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let asks = asks(cx);
     cx.spawn(async move |cx| {
@@ -238,7 +239,9 @@ pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
             }
         }
         cx.update(|cx| crate::settings::settled(cx)).await;
-        cx.update(then);
+        if crate::layout::may_end(cx).await {
+            cx.update(then);
+        }
     })
     .detach();
 }

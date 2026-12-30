@@ -244,6 +244,7 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path,
                 merged,
                 notes,
                 leftovers,
+                onto: _,
             } => {
                 text.push(format!(
                     "{branch}: landed {sha} on main (counting run {run}{})",
@@ -475,6 +476,7 @@ mod tests {
         let landed = Ended::Landed {
             branch: "a".into(),
             sha: "x".into(),
+            onto: "w".into(),
             run: 7,
             merged: false,
             notes: vec![failed.clone(), "worktrees: none".into()],

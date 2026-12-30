@@ -585,6 +585,15 @@ impl Lifecycle {
         }
     }
 
+    /// [`Lifecycle::report`] for window `label`. The notice is the `main` window's: another window hears about safe mode only.
+    pub fn report_for(&self, label: &str, safe_mode_available: bool) -> StartReport {
+        let mut report = self.report(safe_mode_available);
+        if label != "main" {
+            report.unclean = None;
+        }
+        report
+    }
+
     /// The user chose Restore: the previous session, with window `label`'s own state. The notice does not return.
     pub fn restore(&self, label: &str) -> RestorePlan {
         self.decided(Decision::Restore);
@@ -604,6 +613,20 @@ impl Lifecycle {
     /// The user chose Safe mode and the app is restarting in it: the notice does not return.
     pub fn chose_safe_mode(&self) {
         self.decided(Decision::SafeMode);
+    }
+
+    /// The user chose Safe mode in window `label`: `restart` runs, and only when it worked is the notice settled, so that after a
+    /// failure the user can choose again.
+    pub fn restart_in_safe_mode(
+        &self,
+        label: &str,
+        restart: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        restart().inspect_err(|why| {
+            log::error!(Window = label; "Could not restart in Safe Mode: {why}");
+        })?;
+        self.chose_safe_mode();
+        Ok(())
     }
 
     /// The answer so far, if the user gave one.
@@ -685,6 +708,21 @@ impl Lifecycle {
             }
         }
     }
+}
+
+/// Restarts the whole app because window `label` asked for it: every checkpoint so far is written to the session first, then
+/// `restart` runs. When it fails, the app keeps running and the caller is told why. An app without a [`Lifecycle`] has no session
+/// to write.
+pub fn restart_app(
+    life: Option<&Lifecycle>,
+    label: &str,
+    restart: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(life) = life {
+        life.flush();
+    }
+    log::info!(Window = label; "Restarting the app on request");
+    restart().inspect_err(|why| log::error!(Window = label; "Could not restart the app: {why}"))
 }
 
 fn instance_dir(data: &Path, pid: u32) -> PathBuf {

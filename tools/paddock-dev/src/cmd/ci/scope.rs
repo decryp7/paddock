@@ -8,7 +8,7 @@ pub const ORDER: u32 = 440;
 /// `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`).
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The workflow file whose plan job declares the scope (`debrief.yml`, `dyno-release.yml`).
+    /// The workflow file whose plan job declares the scope (`debrief.yml`).
     #[arg(long)]
     workflow: String,
     /// The app the workflow gates.

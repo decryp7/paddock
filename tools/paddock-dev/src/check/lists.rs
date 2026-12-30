@@ -5,7 +5,7 @@
 //! - the registry and the module lines of `src/check/mod.rs` and the test module lines of `tests/it/main.rs`: written by `build.rs` into
 //!   `OUT_DIR` from the file names, so no committed text exists to conflict on or to go stale;
 //! - `conformance.rust` of `conformance/paddock.ci.json`: the registry's checks that have no JavaScript module (the checks only this host
-//!   runs), in id order; [`contract_text`];
+//!   runs) and that `conformance.skip` doesn't name, in id order; [`contract_text`];
 //! - the table of Rust checks in `conformance/README.md`, between [`README_BEGIN`] and [`README_END`]; [`readme_text`];
 //! - what a retired check leaves behind (user decision 404): the entries of `conformance/tooling-files.json` for files that no longer
 //!   exist ([`tooling_text`]; the list only shrinks, ER-46) and the ids in the contract's `conformance.skip` and `conformance.strict`
@@ -23,7 +23,7 @@ use super::{Check, CheckScope};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{There, there};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -46,10 +46,19 @@ pub const REGENERATE: &str = "./dev check lists";
 const PADDOCK_DEV: &str = "tools/paddock-dev";
 
 /// The ids of the JavaScript check modules: the file names `C<n>-*.mjs` of [`JS_CHECKS`] (names only; `index.mjs` and other files are
-/// not modules). Sorted.
+/// not modules). Sorted. Without that folder there is none, but only where the contract names no check of it any more.
 pub fn js_module_ids(root: &Path) -> Result<BTreeSet<String>, String> {
     let dir = root.join(JS_CHECKS);
-    let modules = crate::look::listing(&dir).map_err(|e| format!("cannot read {JS_CHECKS}: {e}"))?;
+    let modules = match there(crate::look::listing(&dir)) {
+        There::Yes(modules) => modules,
+        There::No if asks_javascript(root)? => {
+            return Err(format!(
+                "{JS_CHECKS} is not there, although `conformance.only` of {CONTRACT} still names checks of it"
+            ));
+        }
+        There::No => return Ok(BTreeSet::new()),
+        There::NotKnown(e) => return Err(format!("cannot read {JS_CHECKS}: {e}")),
+    };
     let mut out = BTreeSet::new();
     for entry in modules {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -60,6 +69,13 @@ pub fn js_module_ids(root: &Path) -> Result<BTreeSet<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// Whether the contract at `root` gives the JavaScript host a check to run; only an empty list says no.
+fn asks_javascript(root: &Path) -> Result<bool, String> {
+    let text = std::fs::read_to_string(root.join(CONTRACT)).map_err(|e| format!("cannot read {CONTRACT}: {e}"))?;
+    let json = crate::ci_run::contract::parse(CONTRACT, &text)?;
+    Ok(json["conformance"]["only"].as_array().is_none_or(|only| !only.is_empty()))
 }
 
 /// The numeric part of a check id (`C183` is 183), for id order.
@@ -74,33 +90,44 @@ pub fn rust_only<'a>(registry: &'a [Box<dyn Check>], js: &BTreeSet<String>) -> V
     mine
 }
 
-/// `text` (the CI contract) with `conformance.rust` set to `ids`, `conformance.skip` holding only the ids that have a JavaScript module
-/// (`js`) and `conformance.strict` only the ids that run on a host (a module that is not skipped, or a Rust check in `ids`); every other
-/// key and its order stay. An error names what is wrong with the file.
+/// `text` (the CI contract) with `conformance.skip` holding only the ids that have a check, in JavaScript (`js`) or only here (`ids`),
+/// `conformance.rust` set to `ids` without the skipped ones, and `conformance.strict` only the ids that run on a host; every other key and
+/// its order stay. An error names what is wrong with the file.
 pub fn contract_text(text: &str, ids: &[&str], js: &BTreeSet<String>) -> Result<String, String> {
     let mut json = crate::ci_run::contract::parse(CONTRACT, text)?;
     let conformance = json
         .get_mut("conformance")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| format!("{CONTRACT} has no `conformance` object"))?;
-    conformance.insert("rust".to_string(), json!(ids));
     if let Some(skip) = conformance.get_mut("skip").and_then(Value::as_object_mut) {
-        skip.retain(|id, _| js.contains(id));
+        skip.retain(|id, _| js.contains(id) || ids.contains(&id.as_str()));
     }
-    let skipped: BTreeSet<String> = conformance
-        .get("skip")
-        .and_then(Value::as_object)
-        .map(|o| o.keys().cloned().collect())
-        .unwrap_or_default();
+    let skipped = skips(text)?;
+    let runs_here: Vec<&&str> = ids.iter().filter(|id| !skipped.contains_key(**id)).collect();
+    conformance.insert("rust".to_string(), json!(runs_here));
     if let Some(strict) = conformance.get_mut("strict").and_then(Value::as_array_mut) {
         strict.retain(|v| {
             v.as_str()
-                .is_some_and(|id| (js.contains(id) && !skipped.contains(id)) || ids.contains(&id))
+                .is_some_and(|id| (js.contains(id) || ids.contains(&id)) && !skipped.contains_key(id))
         });
     }
     let mut out = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
     out.push('\n');
     Ok(out)
+}
+
+/// What `conformance.skip` of `text` (the CI contract) leaves out here, id to reason. An error names what is wrong with the file.
+pub fn skips(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let json = crate::ci_run::contract::parse(CONTRACT, text)?;
+    let Some(skip) = json.get("conformance").and_then(|c| c.get("skip")) else {
+        return Ok(BTreeMap::new());
+    };
+    let wrong = || format!("{CONTRACT}: `conformance.skip` must give the reason of each check it names, as text");
+    skip.as_object()
+        .ok_or_else(wrong)?
+        .iter()
+        .map(|(id, why)| Ok((id.clone(), why.as_str().ok_or_else(wrong)?.to_string())))
+        .collect()
 }
 
 /// `text` (the allow-list of tooling files) without the entries whose file `exists` no longer; every other key and its order stay. A
