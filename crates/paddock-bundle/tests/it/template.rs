@@ -155,20 +155,25 @@ fn lines(text: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The places that may start a program, or delete in the app's folder, by themselves. Each reads what came of it.
-const MAY: [(&str, &str); 8] = [
+/// The places that may start a program, or change a file in the app's folder, by themselves. Each reads what came of it.
+const MAY: [(&str, &str); 12] = [
     ("_PADDOCK_CALL", "nsExec::${_HOW} "),
     (
         "PADDOCK_INSTALLING",
         "Exec '\"${PADDOCK_SETUP}\" hold-installing'",
     ),
+    ("PADDOCK_INSTALLING", "CopyFiles "),
     ("TAKE", "!insertmacro UNTIL_DONE `Delete "),
+    ("PUT", "!insertmacro UNTIL_DONE `File "),
+    // `check-version` stands behind it.
+    ("PADDOCK_INSTALL_SETUP", "File "),
     // Only when Tauri's template is around it, which looks at the file itself.
     (
         "PADDOCK_REMOVE_PROGRAM_FILES",
         "Delete \"$INSTDIR\\paddock-setup.exe\"",
     ),
-    ("PADDOCK_REMOVE_PROGRAM_FILES", "RMDir "),
+    ("PADDOCK_REMOVE_PROGRAM_FILES", UPDATES[0]),
+    ("PADDOCK_REMOVE_PROGRAM_FILES", UPDATES[1]),
     (
         "PADDOCK_FINISH_UNINSTALL",
         "Delete \"$INSTDIR\\uninstall.exe\"",
@@ -178,41 +183,59 @@ const MAY: [(&str, &str); 8] = [
     ("PADDOCK_ABORT", "RMDir \"$INSTDIR\""),
 ];
 
-/// What acts and doesn't say how it ended.
+const UPDATES: [&str; 2] = [
+    "RMDir \"$INSTDIR\\updates\"",
+    "RMDir /r \"$INSTDIR\\updates\"",
+];
+
+/// What acts and doesn't say how it ended. This guards against a slip. What it can't see: a branch with nothing in it, a delete through
+/// `System::Call`, and the registry.
 fn silent(text: &str) -> Vec<String> {
     let lines = lines(text);
     let mut found = Vec::new();
     for (at, (place, line)) in lines.iter().enumerate() {
+        // NSIS doesn't care about capitals, and takes three kinds of quotes.
+        let plain = line.to_lowercase().replace(['`', '\''], "\"");
+        let step = plain.strip_prefix("!insertmacro until_done \"");
+        let step = step.unwrap_or(&plain);
         let acts = [
-            "nsExec::",
-            "Exec ",
-            "ExecWait ",
-            "ExecShell",
-            "Delete ",
-            "RMDir ",
-            "Rename ",
+            "nsexec::",
+            "exec ",
+            "execwait ",
+            "execshell",
+            "delete ",
+            "rmdir ",
+            "rename ",
+            "copyfiles ",
+            "file ",
         ];
-        let acts = line.starts_with("!insertmacro UNTIL_DONE `Delete ")
-            || acts.iter().any(|word| line.starts_with(word));
-        if acts
-            && !MAY
-                .iter()
-                .any(|(own, may)| place == own && line.starts_with(may))
-        {
+        // The installer's own folder goes by itself.
+        let acts = acts.iter().any(|word| step.starts_with(word))
+            && !step.starts_with("file \"/oname=$pluginsdir\\");
+        let may = |(own, may): &(&str, &str)| place == own && line.starts_with(may);
+        if acts && !MAY.iter().any(may) {
             found.push(line.clone());
         }
-        let below = |wanted: &str| {
+        // The next line reads this register before anything can change it.
+        let read = |register: &str| {
+            let next = lines.get(at + 1).filter(|(other, _)| other == place);
+            next.is_some_and(|(_, line)| line.starts_with(&format!("${{If}} {register} ")))
+        };
+        let every_code = || {
             let rest = lines[at + 1..].iter();
             rest.take_while(|(other, line)| {
                 other == place && !line.starts_with("!insertmacro _PADDOCK_RUN ")
             })
-            .any(|(_, line)| line.contains(wanted))
+            .any(|(_, line)| line.contains("$0 != 0"))
         };
-        let answered = if let Some(call) = line.strip_prefix("!insertmacro _PADDOCK_RUN ") {
-            !call.ends_with(" \"\"") && (!call.ends_with(" ANSWERED_BELOW") || below("$0 != 0"))
-        } else if line.starts_with("!insertmacro _PADDOCK_CALL ") && place != "_PADDOCK_RUN" {
-            let code = line.rsplit(' ').next().unwrap_or_default();
-            below(&format!("${{If}} {code} ")) || below(&format!("{code} != 0"))
+        let answered = if plain.starts_with("!insertmacro _paddock_run ") {
+            if plain.contains(" answered_below") {
+                read("$0") && every_code()
+            } else {
+                !plain.ends_with("\"\"")
+            }
+        } else if plain.starts_with("!insertmacro _paddock_call ") {
+            read(line.rsplit(' ').next().unwrap_or_default())
         } else {
             true
         };
@@ -234,6 +257,19 @@ fn every_call_and_every_delete_says_how_it_ended() {
     }
 }
 
+/// In a folder that somebody else can change, the delete of everything in it could be led to another one.
+#[test]
+fn everything_in_updates_goes_only_behind_a_yes() {
+    let lines = lines(paddock_setup::INSTALLER_INCLUDE);
+    let whole = |(_, line): &(String, String)| line.to_lowercase().starts_with("rmdir /r");
+    let at = lines.iter().position(whole).unwrap();
+    assert_eq!(lines.iter().filter(|line| whole(line)).count(), 1);
+    let before: Vec<&str> = lines[at - 4..=at].iter().map(|(_, line)| &**line).collect();
+    let [small, whole] = UPDATES;
+    let ask = "!insertmacro _PADDOCK_RUN 'check-dir --dir \"$R5\"' ANSWERED_BELOW";
+    assert_eq!(before, [ask, "${If} $0 != 0", small, "${Else}", whole]);
+}
+
 #[test]
 fn a_silent_line_is_found() {
     let run = "!insertmacro _PADDOCK_RUN 'clean-files'";
@@ -248,7 +284,15 @@ fn a_silent_line_is_found() {
         &format!("{run} ANSWERED_BELOW\nDetailPrint x"),
         // The answer of the next call is not one for this.
         &format!("{run} ANSWERED_BELOW\n{run} ANSWERED_BELOW\n${{If}} $0 != 0"),
+        &format!("{run} ANSWERED_BELOW\nStrCpy $0 0\n${{If}} $0 != 0"),
+        &format!("{run} ANSWERED_BELOW ; why"),
+        &format!("{run} ''"),
         "!insertmacro _PADDOCK_CALL ExecToLog 'x' $7",
+        "delete x",
+        "NSEXEC::Exec x",
+        "!insertmacro UNTIL_DONE \"Delete x\" x y",
+        "CopyFiles a b",
+        "File \"/oname=$INSTDIR\\x\" x",
     ] {
         let text = format!("Section Uninstall\n{bad}\nSectionEnd\n!macro OTHER\n${{If}} $0 != 0\n");
         assert_eq!(silent(&text).len(), 1, "{bad}");

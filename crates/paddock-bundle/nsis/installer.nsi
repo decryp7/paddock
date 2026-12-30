@@ -134,7 +134,9 @@ Function .onInit
     ; NSIS takes only a folder like C:\one\two, and cuts any other off $CMDLINE without a word. Windows still has the whole line.
     System::Call 'kernel32::GetCommandLineW() w.r0'
     ${StrLoc} $1 $0 " /D=" ">"
-    ${If} $1 != ""
+    ; Some shells put the whole option between quotes.
+    ${StrLoc} $2 $0 '"/D=' ">"
+    ${If} "$1$2" != ""
       StrCpy $FolderNotRead 1
     ${EndIf}
     StrCpy $INSTDIR $InstalledIn
@@ -233,7 +235,16 @@ FunctionEnd
 ; ---- Parts of the app ----
 ; Windows shows a notification only for a program whose shortcut carries its id.
 !macro SHORTCUT _FILE
+  ClearErrors
   CreateShortcut "${_FILE}" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${If} ${Errors}
+    ; The app is installed and works without it.
+    !insertmacro _PADDOCK_NOTE "the shortcut ${_FILE} could not be made"
+    !insertmacro _PADDOCK_TEST_LOG "NOTE no shortcut ${_FILE}"
+    ${If} $PassiveMode != 1
+      MessageBox MB_ICONEXCLAMATION|MB_OK "The shortcut ${_FILE} could not be made. ${PRODUCTNAME} is installed: start it from $INSTDIR, or run this installer again." /SD IDOK
+    ${EndIf}
+  ${EndIf}
   !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
   ${If} $0 P<> 0
     ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'

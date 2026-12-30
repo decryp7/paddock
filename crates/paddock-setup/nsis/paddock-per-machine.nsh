@@ -46,13 +46,15 @@
 ;   clean-staging --dir <dir> --keep <the installer's own folder, $EXEDIR>   (what runs from there is never touched)
 ;   add-files --dir <dir> --list <list>                         adds the files that are about to be written to the app's list in the folder
 ;   clean-files --dir <dir> [--keep <list>]                     removes the files of an older version, which the app's list in the folder
-;                                                               names and <list> doesn't; our own template calls it
+;                                                               names and <list> doesn't; 5 = a file stays. Our own template calls it
+;   remove-data --dir <dir> --folder <name>                     has the user at the desktop delete the app's data; 5 = not all of it is
+;                                                               gone, 14 = nobody could be asked. Our own template calls it
 ;   hold-installing                                             stays running until the installer exits
 ;   not-older --installed <version> --version <version>         13 = the installed one is newer
 ;   start-as-user --program <exe>                               for our own template, instead of the plug-in of Tauri
 ;   check-version --dir <dir> --expect <version>                12 = the installed paddock-setup.exe has another FileVersion (only reported)
 ; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why). An install and an
-; update stop then; an uninstall never does: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
+; update stop then. An uninstall goes on, except that our own template stops while a file of the app is still there: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
 ; nobody is left with an app (and its service) that cannot be removed.
 ; The mechanism: stop-all ends every session's listed programs itself, by handle (graceful first in the caller's own session;
 ; Restart Manager's shutdown does nothing while another session holds a file, measured in S0). Its exit code 11 is the one
@@ -63,7 +65,7 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "15"
+!define PADDOCK_INCLUDE_VERSION "16"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
 ; A test build has none, so that it is never taken for a finished installer.
 !ifndef PADDOCK_TEST_HARNESS
@@ -181,8 +183,8 @@ Var PaddockTrusted
 
 ; Runs paddock-setup.exe with the arguments and leaves its exit code in $0 (the details show the line and the code); with the
 ; folders as $R5 ($INSTDIR) and $R4 ($EXEDIR), already safe inside quotes. Without the program, $0 is "nosetup" and nothing runs.
-; _OTHERWISE says what a code other than 0 means, because nobody may take it for a success. Either it is a sentence: the run goes on,
-; and the sentence is told. Or it is ANSWERED_BELOW: the lines below the call have a branch for every code, `$0 != 0` among them.
+; _OTHERWISE says what a code other than 0 means, because nobody may take it for a success. Either it is a sentence: the run goes on, and
+; the sentence stands in the details and in a test's log. The tool itself writes its reason into setup.log. Or it is ANSWERED_BELOW: the lines below the call have a branch for every code, `$0 != 0` among them.
 !macro _PADDOCK_RUN _ARGS _OTHERWISE
   !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
   !insertmacro _PADDOCK_ARG $R4 "$EXEDIR"
@@ -366,11 +368,15 @@ Var PaddockTrusted
 ; is run then), any other value when refused. For an app step that must not run a program of
 ; the install folder unless the folder is accepted, in a place that cannot abort (the uninstaller). PREINSTALL has PADDOCK_CHECK_DIR.
 !macro PADDOCK_DIR_ACCEPTED
-  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' "it is not known that $INSTDIR is protected, or it isn't"
+  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' ANSWERED_BELOW
   ; 6: the install folder passed and only its updates folder did not. Nothing is written there then, and the programs of the install
   ; folder may run: an uninstall that skipped them would leave the app's service behind.
   ${If} $0 == 6
+    DetailPrint "NOTE $INSTDIR is protected, but its updates folder isn't"
     StrCpy $0 0
+  ${ElseIf} $0 != 0
+    DetailPrint "NOTE it is not known that $INSTDIR is protected, or it isn't (code $0)"
+    !insertmacro _PADDOCK_TEST_LOG "NOTE the install folder is not known to be protected (code $0)"
   ${EndIf}
 !macroend
 
@@ -675,6 +681,8 @@ Var PaddockTrusted
 
 ; POSTINSTALL: the installed copy of paddock-setup.exe (the updater's elevated hand-off and the uninstaller use it).
 !macro PADDOCK_INSTALL_SETUP
+  ; A file with the read-only mark would never be replaced.
+  SetFileAttributes "$INSTDIR\paddock-setup.exe" NORMAL
   File "/oname=$INSTDIR\paddock-setup.exe" "${PADDOCK_SETUP_DIR}\paddock-setup.exe"
   ; The file copy silently fails to overwrite a paddock-setup.exe that is still running (the `apply-update` that handed over). The
   ; build gives it its own FileVersion (PADDOCK_SETUP_VERSION, read from the embedded file), so the new copy compares the installed one: a mismatch is

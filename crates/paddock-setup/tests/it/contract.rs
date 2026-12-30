@@ -139,7 +139,11 @@ fn position(lines: &[String], start: &str) -> usize {
 fn an_unsafe_updates_folder_does_not_keep_an_uninstall_from_removing_the_service() {
     let lines = include_macro("PADDOCK_DIR_ACCEPTED");
     let at = position(&lines, "${If} $0 == 6");
-    assert_eq!(lines[at + 1..], ["StrCpy $0 0", "${EndIf}"]);
+    let branch: Vec<&str> = lines[at + 1..at + 4].iter().map(|l| &**l).collect();
+    assert!(branch[0].starts_with("DetailPrint "), "{lines:#?}");
+    assert_eq!(branch[1..], ["StrCpy $0 0", "${ElseIf} $0 != 0"]);
+    let other = lines[at + 4..].iter().find(|l| l.starts_with("StrCpy"));
+    assert_eq!(other, None, "no other code is turned into a yes");
 }
 
 /// An install, unlike an uninstall, stops when its updates folder could not be made safe.
