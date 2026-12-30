@@ -9,6 +9,7 @@
 //! and `debrief://open-ask` (the window concerned).
 
 use crate::app::App;
+use crate::desk::Opening;
 use crate::notify::{notify, NotificationKind};
 use crate::panel_windows;
 use crate::window_prefs::{OnClose, SharedPrefs, WINDOW_SECTION};
@@ -160,7 +161,7 @@ pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     let state = windows.get_or_create(&label)?;
     crate::paths::grant_read_all(app, &label, &pending, crate::paths::GrantSource::CommandLine);
     state.queue(pending);
-    if let Err(e) = app.desk().open(&label) {
+    if let Err(e) = app.desk().open(&label, Opening::Shown) {
         windows.remove(&label);
         anyhow::bail!("could not open a window: {e}");
     }

@@ -172,7 +172,7 @@ pub fn on_second_instance(app: &App, argv: Vec<String>, cwd: String) {
     open_files(app, paths, args.new_window);
 }
 
-/// Whether this process holds the single-instance lock (managed state).
+/// Whether this process holds the single-instance lock.
 pub struct SingleInstance(pub bool);
 
 /// Gives the place of the running instance up before Debrief relaunches itself, so the new

@@ -100,7 +100,7 @@ impl Grant {
     }
 }
 
-/// The grants of every window (managed state; cheap to clone).
+/// The grants of every window (cheap to clone).
 #[derive(Clone, Default)]
 pub struct PathGrants {
     windows: Arc<Mutex<HashMap<String, Vec<Grant>>>>,

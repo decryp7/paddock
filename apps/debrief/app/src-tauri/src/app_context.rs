@@ -26,7 +26,7 @@ pub struct AppContext {
 impl AppContext {
     /// The folders of this account, or those below `root` (a test run). `resources`: what ships with Debrief.
     /// `None`: the system names no home folder.
-    pub fn at(root: Option<&Path>, resources: Option<PathBuf>, safe_mode: bool, single_instance: bool) -> Option<AppContext> {
+    pub fn at(root: Option<&Path>, resources: Option<PathBuf>, launch: &crate::start::Launch) -> Option<AppContext> {
         let folders = crate::activity::report::cli::folders(root)?;
         let local = match root {
             Some(root) => crate::app_dirs::webview_data_dir(root),
@@ -38,8 +38,8 @@ impl AppContext {
             log: Some(folders.log),
             local: Some(local),
             resources,
-            safe_mode,
-            single_instance,
+            safe_mode: launch.safe_mode,
+            single_instance: launch.single,
         })
     }
 

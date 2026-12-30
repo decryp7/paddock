@@ -19,10 +19,18 @@ impl Look {
     }
 }
 
+/// Whether a new window is seen at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    Shown,
+    /// It is there with its files and its session, and [`Desk::reveal`] shows it (a start in the tray).
+    Hidden,
+}
+
 /// The windows on the screen. Every call may come from any thread and answers at once.
 pub trait Desk: Send + Sync {
-    /// Makes the window of this workspace and shows it.
-    fn open(&self, window: &str) -> Result<(), String>;
+    /// Makes the window of this workspace.
+    fn open(&self, window: &str, opening: Opening) -> Result<(), String>;
     /// Shows a window, also a minimised one, and brings it to the front with its panels and dialogs.
     fn reveal(&self, window: &str) -> Result<(), String>;
     /// Hides a window with its panels and dialogs; it keeps running.

@@ -1,7 +1,7 @@
 //! What stands in the place of windows in tests: it hears every message and says how the windows look.
 
 use crate::app::{App, Page, To};
-use crate::desk::{Desk, Look};
+use crate::desk::{Desk, Look, Opening};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -77,8 +77,12 @@ impl Page for Screen {
 }
 
 impl Desk for Screen {
-    fn open(&self, window: &str) -> Result<(), String> {
-        self.put(window, Look::shown());
+    fn open(&self, window: &str, opening: Opening) -> Result<(), String> {
+        let look = match opening {
+            Opening::Shown => Look::shown(),
+            Opening::Hidden => Look::default(),
+        };
+        self.put(window, look);
         Ok(())
     }
 

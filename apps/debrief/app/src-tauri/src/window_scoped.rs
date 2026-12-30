@@ -39,7 +39,7 @@ impl Scope {
     }
 }
 
-/// The registered scopes (managed state).
+/// The registered scopes.
 pub struct WindowScopes(RwLock<Vec<Arc<Scope>>>);
 
 impl Default for WindowScopes {

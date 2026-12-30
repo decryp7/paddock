@@ -159,7 +159,7 @@ struct Entry {
     keep_on_top: bool,
 }
 
-/// Which pop-outs exist, keyed by label. The app holds one.
+/// Which pop-outs exist, keyed by label. Whoever shows the windows keeps one.
 #[derive(Default)]
 pub struct Popouts {
     map: Mutex<BTreeMap<String, Entry>>,

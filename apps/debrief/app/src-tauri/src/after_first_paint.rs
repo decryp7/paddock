@@ -13,7 +13,7 @@ pub const FALLBACK: Duration = Duration::from_secs(10);
 
 type Task = Box<dyn FnOnce() + Send + 'static>;
 
-/// The tasks waiting for the first paint (managed state).
+/// The tasks waiting for the first paint.
 pub struct AfterFirstPaint {
     /// `None` once they were started.
     tasks: Mutex<Option<Vec<(&'static str, Task)>>>,

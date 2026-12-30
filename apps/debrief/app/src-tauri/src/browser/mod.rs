@@ -121,7 +121,7 @@ pub fn emit(app: &App, owner: &str, event: BrowserEvent) {
     crate::windows::emit_to_window(app, owner, BROWSER_EVENT, event);
 }
 
-/// The renderers as managed state.
+/// The renderers as a service of the app.
 pub fn renderers(app: &App) -> Option<Arc<sessions::Renderers>> {
     Some(app.state::<Arc<sessions::Renderers>>().clone())
 }
@@ -284,7 +284,7 @@ pub fn deny_waiting(app: &App, owner: &str, chat: &str) {
     a.deny_chat(owner, chat);
 }
 
-/// The hub as managed state.
+/// The hub as a service of the app.
 pub struct BrowserState(pub Arc<BrowserHub>);
 
 impl std::ops::Deref for BrowserState {

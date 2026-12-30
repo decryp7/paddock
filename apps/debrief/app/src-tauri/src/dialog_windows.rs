@@ -172,7 +172,7 @@ struct Entry {
     unresponsive: bool,
 }
 
-/// Which dialog windows exist, keyed by label. The app holds one.
+/// Which dialog windows exist, keyed by label. Whoever shows the windows keeps one.
 pub struct Dialogs {
     map: Mutex<BTreeMap<String, Entry>>,
     next: AtomicU32,

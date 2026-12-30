@@ -66,7 +66,7 @@ pub enum RecentKind {
     Captures,
 }
 
-/// Managed state: the lists and where they are kept.
+/// The lists and where they are kept.
 pub struct Recents {
     lists: Config<RecentLists>,
 }

@@ -196,7 +196,7 @@ pub fn ready_reply(dog: &mut Watchdog, checkpoints: &Checkpoints, label: &str) -
     ReadyReply { recovered, ui }
 }
 
-/// The app-wide watchdog and checkpoints (managed state).
+/// The watchdog and the checkpoints of the whole app. Whoever shows the windows keeps one.
 #[derive(Default)]
 pub struct StartupWatchdog(Mutex<Watchdog>, Mutex<Checkpoints>);
 

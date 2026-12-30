@@ -8,7 +8,7 @@
 //! its message arrived; a time that cannot be right (before the process, in the future) is replaced by the arrival
 //! time. Only the main window's first page counts; a reloaded page's marks are ignored.
 //!
-//! [`Timeline`] is pure (times are passed in); [`StartupTimings`] is the managed state around it.
+//! [`Timeline`] is pure (times are passed in); [`StartupTimings`] is the service around it.
 
 use crate::app::App;
 use serde::{Deserialize, Serialize};
@@ -200,7 +200,7 @@ fn process_start() -> (Instant, SystemTime) {
     *PROCESS_START.get_or_init(|| (Instant::now(), SystemTime::now()))
 }
 
-/// The start's timeline (managed state).
+/// The start's timeline.
 pub struct StartupTimings {
     t0: Instant,
     epoch0_ms: f64,

@@ -101,7 +101,7 @@ impl RateLimiter {
     }
 }
 
-/// Managed state: the limiter shared by every window.
+/// The limiter shared by every window.
 #[derive(Default)]
 pub struct Notifier(Mutex<RateLimiter>);
 

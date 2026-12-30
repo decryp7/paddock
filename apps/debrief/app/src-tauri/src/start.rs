@@ -3,7 +3,7 @@
 use crate::after_first_paint::AfterFirstPaint;
 use crate::app::{App, Page, Services};
 use crate::app_context::AppContext;
-use crate::desk::Desk;
+use crate::desk::{Desk, Opening};
 use crate::instance::LaunchArgs;
 use crate::lifecycle::{InstanceScope, Lifecycle};
 use crate::startup_timings::{Mark, StartupTimings};
@@ -135,9 +135,10 @@ impl Launch {
     }
 }
 
-/// Starts Debrief: its services in their order and the first window. `context` says where its folders are.
+/// Starts Debrief: its services in their order and the first window, which opens `paths`. `context` says where its folders are and
+/// how it was asked to start ([`AppContext::at`]).
 pub fn start(
-    launch: &Launch,
+    paths: &[PathBuf],
     context: AppContext,
     updates: Option<crate::updater::Source>,
     page: Box<dyn Page>,
@@ -146,7 +147,6 @@ pub fn start(
     let timings = StartupTimings::default();
     // From the process start to here: argument parsing and whatever shows Debrief.
     timings.step("before setup");
-    timings.mark(Mark::WindowCreated);
     let diag = crate::diagnostics::load(context.config.as_deref());
     // `tracing` with CLEF to daily files; `log` records pass the activity logger (breadcrumbs, error
     // dedup) on their way to it: see `logging`.
@@ -187,7 +187,7 @@ pub fn start(
     timings.step("plugins warm-up and sweep");
     let windows = Windows::new(state.factory());
     // The startup window opens the paths given on the command line.
-    windows.get_or_create(MAIN)?.queue(crate::instance::existing(&launch.paths));
+    windows.get_or_create(MAIN)?.queue(crate::instance::existing(paths));
     let ai = crate::ai::core_of(&context);
     let stores = state.stores.clone();
     let app = app(
@@ -248,13 +248,13 @@ pub fn start(
     }
     step("tray");
     let in_tray = starts_hidden(start_minimized, app.desk().has_tray());
-    if !in_tray {
-        app.desk()
-            .open(MAIN)
-            .map_err(|e| anyhow::anyhow!("could not open the main window: {e}"))?;
-    }
-    step("show window");
-    session_notices(&app, previous_crash, launch.safe_mode);
+    // Hidden, it is made all the same: the files of the command line and the last session wait in it.
+    app.desk()
+        .open(MAIN, if in_tray { Opening::Hidden } else { Opening::Shown })
+        .map_err(|e| anyhow::anyhow!("could not open the main window: {e}"))?;
+    crate::startup_timings::mark(&app, Mark::WindowCreated);
+    step("window");
+    session_notices(&app, previous_crash, app.state::<AppContext>().safe_mode);
     if previous_crash {
         crate::notify::notify(
             &app,
@@ -360,35 +360,50 @@ mod tests {
         assert_eq!(of("--new-instance", false), (1, false, false));
     }
 
-    /// A whole start and end in folders of its own, in safe mode: no plugin, no AI, and nothing of the machine is asked.
+    /// A start in folders of its own under `dir`, in safe mode: no plugin, no AI, and nothing of the machine is asked.
+    fn started(dir: &std::path::Path, paths: Vec<PathBuf>, single: bool) -> (App, Screen) {
+        let launch = Launch {
+            paths,
+            safe_mode: true,
+            single,
+        };
+        let context = AppContext::at(Some(dir), None, &launch).unwrap();
+        let screen = Screen::default();
+        let app = start(&launch.paths, context, None, Box::new(screen.clone()), Box::new(screen.clone()));
+        (app.unwrap(), screen)
+    }
+
+    fn titles(app: &App) -> Vec<String> {
+        let centre = app.state::<crate::notification_centre::NotificationCentre>();
+        centre.snapshot(MAIN).notices.into_iter().map(|n| n.title).collect()
+    }
+
+    fn project(store: &std::path::Path) -> debrief_core::project::ProjectFile {
+        debrief_core::project::ProjectFile {
+            version: 1,
+            name: "saved".into(),
+            profile: "name = 'x'".into(),
+            store: Some(store.to_string_lossy().into_owned()),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_start_opens_the_window_with_its_files_and_an_end_clears_the_marker() {
         let dir = crate::test_support::TempDir::new("start");
         let log_file = dir.0.join("a.log");
         std::fs::write(&log_file, "x").unwrap();
-        let context = AppContext::at(Some(&dir.0), None, true, false).unwrap();
-        let data = context.data.clone().unwrap();
-        let launch = Launch {
-            paths: vec![log_file.clone(), dir.0.join("not-there.log")],
-            safe_mode: true,
-            single: false,
-        };
-        let screen = Screen::default();
-        let app = start(&launch, context, None, Box::new(screen.clone()), Box::new(screen.clone())).unwrap();
+        let (app, _) = started(&dir.0, vec![log_file.clone(), dir.0.join("not-there.log")], false);
+        let data = app.state::<AppContext>().data.clone().unwrap();
         assert!(app.desk().look(MAIN).is_some_and(|l| l.visible));
         assert!(!app.desk().has_tray(), "the tray waits for the first paint");
         let queued = app.state::<Windows>().get(MAIN).unwrap().take_pending();
         assert_eq!(queued, crate::instance::existing(&[log_file]), "only what is there");
-        let titles: Vec<String> = app
-            .state::<crate::notification_centre::NotificationCentre>()
-            .snapshot(MAIN)
-            .notices
-            .into_iter()
-            .map(|n| n.title)
-            .collect();
-        assert_eq!(titles, ["Debrief runs in safe mode"]);
+        assert_eq!(titles(&app), ["Debrief runs in safe mode"]);
         let report = app.state::<StartupTimings>().report();
-        assert!(report.marks.iter().any(|m| m.mark == Mark::SetupDone), "{report:?}");
+        for mark in [Mark::WindowCreated, Mark::SetupDone] {
+            assert!(report.marks.iter().any(|m| m.mark == mark), "{report:?}");
+        }
         let marker = data
             .join("instances")
             .join(std::process::id().to_string())
@@ -398,5 +413,122 @@ mod tests {
         assert!(paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || app.desk().has_tray().then_some(())).is_some());
         stopped(&app);
         assert!(!marker.exists(), "a run that ended well leaves no marker");
+    }
+
+    /// The window is made and only not shown: what waits in it is there when the tray or a second launch shows it.
+    #[test]
+    fn a_start_in_the_tray_keeps_the_window_with_its_files() {
+        let dir = crate::test_support::TempDir::new("start-hidden");
+        let log_file = dir.0.join("a.log");
+        std::fs::write(&log_file, "x").unwrap();
+        let config = crate::app_dirs::under(&dir.0, crate::app_dirs::AppDir::Config);
+        std::fs::create_dir_all(&config).unwrap();
+        let stored = serde_json::json!({ "version": 1, "sections": { crate::window_prefs::WINDOW_SECTION: { "startMinimized": true } } });
+        std::fs::write(config.join("settings.json"), stored.to_string()).unwrap();
+        let (app, _) = started(&dir.0, vec![log_file.clone()], false);
+        assert!(app.desk().has_tray(), "the way back to the window");
+        assert_eq!(app.desk().look(MAIN), Some(crate::desk::Look::default()), "there, not seen");
+        crate::instance::open_files(&app, Vec::new(), false);
+        assert_eq!(app.desk().windows(), [MAIN], "a second launch shows it and opens no other");
+        assert!(app.desk().look(MAIN).is_some_and(|l| l.visible));
+        let queued = app.state::<Windows>().get(MAIN).unwrap().take_pending();
+        assert_eq!(queued, crate::instance::existing(&[log_file]));
+        stopped(&app);
+    }
+
+    /// The person loses no work: the session of the run that crashed is offered with its store, and only what nobody needs goes.
+    #[test]
+    fn a_start_after_a_crash_offers_the_session_and_keeps_its_store() {
+        let dir = crate::test_support::TempDir::new("start-crash");
+        let data = crate::app_dirs::under(&dir.0, crate::app_dirs::AppDir::Data);
+        let [store, left] = ["main-4294967294-1", "w-6-4294967294-1"].map(|name| data.join("stores").join(name));
+        for folder in [&store, &left] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("data.duckdb"), "events").unwrap();
+        }
+        crate::lifecycle::SessionStore::new(data.clone())
+            .save(MAIN, &project(&store))
+            .unwrap();
+        std::fs::write(
+            data.join(crate::lifecycle::MARKER),
+            r#"{"version":1,"pid":4000000000,"startedAt":1}"#,
+        )
+        .unwrap();
+        let (app, _) = started(&dir.0, Vec::new(), true);
+        assert!(
+            titles(&app).contains(&"Debrief did not close properly".to_string()),
+            "{:?}",
+            titles(&app)
+        );
+        let offered = app.state::<Lifecycle>().session_path(MAIN).expect("a session to restore");
+        let offered = debrief_core::project::ProjectFile::load(&offered).unwrap();
+        assert_eq!(offered.store.as_deref().map(std::path::Path::new), Some(store.as_path()));
+        paddock_testkit::wait_until("the store that nobody needs to go", || !left.try_exists().unwrap());
+        assert!(store.join("data.duckdb").try_exists().unwrap());
+        stopped(&app);
+    }
+
+    /// The system ends Debrief (a log-off, a restart): its windows close after [`stops`], and each keeps its session.
+    #[test]
+    fn windows_that_close_after_the_system_asked_to_end_keep_their_sessions() {
+        let dir = crate::test_support::TempDir::new("start-stops");
+        let (app, _) = started(&dir.0, Vec::new(), true);
+        let data = app.state::<AppContext>().data.clone().unwrap();
+        let saved = crate::lifecycle::SessionStore::new(data).save(MAIN, &project(&dir.0)).unwrap();
+        stops(&app, 0);
+        crate::window_manager::destroyed(&app, MAIN);
+        stopped(&app);
+        assert!(saved.try_exists().unwrap());
+    }
+
+    /// The sessions name these stores. One window closes before the end, the other is still there.
+    #[test]
+    fn an_end_closes_the_stores_of_the_windows_and_keeps_their_folders() {
+        let app = crate::test_support::test_app(None);
+        let windows = ["main", "w-2"].map(|label| app.state::<Windows>().get_or_create(label).unwrap());
+        let folders = windows.each_ref().map(|w| w.engine.store().unwrap().store_dir());
+        stops(&app, 0);
+        crate::window_manager::destroyed(&app, "w-2");
+        stopped(&app);
+        for (window, folder) in windows.iter().zip(folders) {
+            assert!(window.engine.opened().is_none(), "{} is closed", window.label());
+            assert!(folder.try_exists().unwrap(), "{} is kept", folder.display());
+        }
+    }
+
+    /// The started app is joined: what a job does reaches the windows.
+    #[test]
+    fn a_window_hears_of_the_jobs_of_a_started_app() {
+        let dir = crate::test_support::TempDir::new("start-joined");
+        let (app, screen) = started(&dir.0, Vec::new(), false);
+        let (heard, jobs) = std::sync::mpsc::channel();
+        screen.listen(Some(MAIN), crate::jobs::JOBS_EVENT, move |_| {
+            let _ = heard.send(());
+        });
+        let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Export").window(MAIN);
+        crate::jobs::spawn(&app, spec, crate::jobs::Controls::cancel(|| ()), |_: &crate::jobs::JobCtx| {
+            Ok::<_, String>(crate::jobs::Done::new(()))
+        })
+        .unwrap();
+        paddock_testkit::recv("the window to hear of the job", &jobs);
+        stopped(&app);
+    }
+
+    /// The writer would wait an hour here, so only the end of the program can have written the message.
+    #[test]
+    fn an_end_writes_the_newest_messages() {
+        let dir = crate::test_support::TempDir::new("start-messages");
+        let app = crate::test_support::test_app_with(None, |parts| {
+            parts.context.data = Some(dir.0.clone());
+            parts.save_delay = std::time::Duration::from_secs(3600);
+        });
+        session_notices(&app, true, false);
+        let file = dir.0.join(crate::notification_centre::FILE_NAME);
+        assert!(!file.try_exists().unwrap());
+        stopped(&app);
+        // The end waits two seconds for it, a slow disk may take longer.
+        paddock_testkit::wait_until("the message to be written", || {
+            std::fs::read_to_string(&file).is_ok_and(|text| text.contains("Debrief did not close properly"))
+        });
     }
 }
