@@ -2811,16 +2811,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paddock-build"
-version = "0.1.0"
-dependencies = [
- "paddock-env",
- "paddock-workspace-hack",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "paddock-channels"
 version = "0.1.0"
 dependencies = [

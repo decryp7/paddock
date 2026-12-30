@@ -114,7 +114,7 @@ struct GateState {
     deadline: Option<Duration>,
 }
 
-/// The rendezvous between a turn waiting for approval and `assistant_approve_tool`.
+/// The rendezvous between a turn waiting for approval and the user's answer.
 #[derive(Default)]
 pub struct Gate {
     state: Mutex<GateState>,

@@ -23,6 +23,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-commands` keeps the table, the guard's decisions and `testing::sync_generated`; `handler!()` and `testing::assert_async` are gone.
 - What decided something without Tauri stays: where windows and dialogs stand, what closing the last window does, the tray's menu, the menu model, health and notifications, settings, the start and its safe mode, updates.
 - `Updater::new` takes an `Installs`: an app that does not say how it installs updates does not compile. This replaces conformance check C59. C48 and C50 are gone too, because they read only apps on `paddock-shell`.
+- `paddock-build` is gone: it prepared tauri-build, and no program calls it. `paddock_proc::self_test` stays.
 
 ### The workbench, the panels and the live feed need no Tauri (roadmap 1706)
 

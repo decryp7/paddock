@@ -46,7 +46,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// Every code, in the order of the enum (also the order of the generated `ERROR_CODES` list).
+    /// Every code, in the order of the enum.
     pub const ALL: [ErrorCode; 14] = [
         ErrorCode::Failed,
         ErrorCode::Invalid,

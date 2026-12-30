@@ -25,7 +25,7 @@ pub const QUIT_COMMAND: &str = "pd.app.quit";
 
 // ---- wire DTOs ----
 
-/// The menus of the focused window, as the UI sends them with `menu_set`.
+/// The menus of the focused window, as the UI sends them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeMenuModel {

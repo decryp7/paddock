@@ -80,7 +80,7 @@ pub enum AssistantEvent {
         /// The arguments as parsed, for the card's details once the call has run (also for a call that never asked).
         input: Value,
     },
-    /// A call waits for the user's choice (`assistant_approve_tool`): the approval policy asked for it (by default, every
+    /// A call waits for the user's choice: the approval policy asked for it (by default, every
     /// call of a tool that writes).
     ApprovalNeeded {
         /// The call.

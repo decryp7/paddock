@@ -233,11 +233,11 @@ Dialogs as real OS windows (ADR 0009, rule 17), ported from Debrief's `dialog_co
   (`grant_of(label)`, the `paddock_commands::DialogGrant`) and decides close requests (`close_request(label, now)`:
   forwarded as the dialog's Close/Cancel, closed when it did not answer within 1.5 s, a required choice kept unless the
   watchdog marked its page unresponsive).
-- `window`: the wire `Measure { content, minContent, viewportHeight?, devicePixelRatio?, overflow }` (TS `DialogMeasureWire`; the page reports CSS px: `devicePixelRatio` is its `window.devicePixelRatio`, 0.25..=8, and the fit converts content, minimum and viewport to logical px with the webview zoom `zoom_of` = ratio / window scale factor, 1 when either is missing; `viewportHeight` is the page's `innerHeight`, 1..=4096: the fit adds `viewport_delta` = the window's inner height less it, clamped to 0..=400, to the content and minimum heights, for a webview shorter than its window; the delta is taken once, at the first fit (`dialog_ready`), kept on the registry entry and reused by later fits), `plan_fit` (the cap is 75 % of the work
+- `window`: the wire `Measure { content, minContent, viewportHeight?, devicePixelRatio?, overflow }` (TS `DialogMeasureWire`; the page reports CSS px: `devicePixelRatio` is its `window.devicePixelRatio`, 0.25..=8, and the fit converts content, minimum and viewport to logical px with the webview zoom `zoom_of` = ratio / window scale factor, 1 when either is missing; `viewportHeight` is the page's `innerHeight`, 1..=4096: the fit adds `viewport_delta` = the window's inner height less it, clamped to 0..=400, to the content and minimum heights, for a webview shorter than its window; the delta is taken once, at the first fit, kept on the registry entry and reused by later fits), `plan_fit` (the cap is 75 % of the work
   area less the window's own outer-minus-inner decorations and limits the preferred size only, never below `minContent`,
   which becomes the OS minimum; decisions and forms shrink and grow, a viewer only grows, a tool keeps its size) and
   **`show_mechanism(os)`, the one place the way of keeping a window unseen is chosen** (`ReadyThenShow`: hidden,
-  shown on `dialog_ready`, method d of the 1.1-0 spike, measured on macOS, Linux and Windows).
+  shown when it reports that it is ready, method d of the 1.1-0 spike, measured on macOS, Linux and Windows).
 - `edge`: turns what a system says about a window (scale, visible frame, work area) into the logical `Env` that `size.rs`
   decides with; the parts that ask the system went with Tauri (roadmap 1706). A window stays pending until its
   content is ready or `Dialogs::show_deadline` (1 s; `with_show_deadline`, `paddock-startup`'s
@@ -291,7 +291,7 @@ services, sources or actions.
 ## `paddock-startup` (plan S7 and §11)
 
 The start-up contract and the window watchdog (ADR 0012 §3, ported from Debrief ADR 0058), plus the liveness heartbeat
-after start-up. Every window reports `window_ready` once it painted its frame; a window that does not within 10 s is
+after start-up. Every window reports that it is ready once it painted its frame; a window that does not within 10 s is
 reloaded once, then the user is asked natively (Reload / Restart in Safe Mode / Keep Waiting). Once ready, each visible
 window answers a ping every 2 s; after 5 missed in a row it is marked unresponsive,
 logged, the unresponsive hook lets its dialog be closed by the OS close, and the user is asked (Reload / Keep Waiting); an

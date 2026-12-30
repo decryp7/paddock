@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// the user).
 pub const CLOSE_GRACE: Duration = Duration::from_millis(1500);
 
-/// How long after its window is created a dialog may take to report `dialog_ready` before it is shown anyway at its
+/// How long after its window is created a dialog may take to report that it is ready before it is shown anyway at its
 /// placed size (ADR 0026 §4.4). `paddock-startup`'s `Config::dialog_show_deadline` has the same default; the app passes
 /// its configured value to [`Dialogs::with_show_deadline`].
 pub const SHOW_DEADLINE: Duration = Duration::from_secs(1);
@@ -38,7 +38,7 @@ pub struct ThreadScheduler;
 
 impl Scheduler for ThreadScheduler {
     fn after(&self, delay: Duration, job: Box<dyn FnOnce() + Send + 'static>) {
-        // A failed spawn only loses the safety net: the dialog is still shown by its own `dialog_ready`.
+        // A failed spawn only loses the safety net: the dialog is still shown when it reports that it is ready.
         let spawned = std::thread::Builder::new()
             .name("paddock-dialog-deadline".into())
             .spawn(move || {
@@ -73,7 +73,7 @@ pub struct OpenDialog {
     pub asked: Option<Instant>,
     /// The window watchdog found its page not answering: nobody can make a required choice, so the OS close may.
     pub unresponsive: bool,
-    /// The window is on screen. A window starts pending (hidden) and is shown once, on `dialog_ready`
+    /// The window is on screen. A window starts pending (hidden) and is shown once, when it reports that it is ready
     /// or at the show deadline; its parent is disabled and a second open focuses it only from then on.
     pub shown: bool,
     /// The window's size state (ADR 0043 §3): created at its first measure or ready, driven by the page's measures and the

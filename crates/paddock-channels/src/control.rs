@@ -137,7 +137,7 @@ pub enum TestPhase {
     Waiting,
 }
 
-/// The reply of `channels_test`.
+/// The reply to a test message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestStarted {

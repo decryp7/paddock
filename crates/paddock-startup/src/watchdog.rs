@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Why the shell reloaded a window (told to the reloaded page once, with `window_ready`'s reply).
+/// Why the shell reloaded a window (told to the reloaded page once, in [`ReadyReply`](crate::ReadyReply)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Recovery {

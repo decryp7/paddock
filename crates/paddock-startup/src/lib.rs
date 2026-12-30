@@ -4,7 +4,7 @@
 //! ADR 0012 §3; plan S7 and §11. Taken from Debrief's `startup_watchdog.rs` (Debrief ADR 0058), without Debrief's
 //! window list, Safe Mode restart or dialog layer (the app hands those in).
 //!
-//! Every window reports `window_ready` once it has painted its frame. A window that does not within
+//! Every window reports that it is ready once it has painted its frame. A window that does not within
 //! [`Config::ready_timeout`] is reloaded once; if the reload does not help either within [`Config::ask_timeout`], and the window is
 //! visible, the user is asked natively: Reload / Restart in Safe Mode / Keep Waiting. Once ready, a visible window answers a ping
 //! every [`Config::ping_interval`]; after [`Config::missed_pings`] missed in a row it is marked

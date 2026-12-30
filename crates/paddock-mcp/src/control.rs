@@ -158,7 +158,7 @@ pub struct McpView {
     pub keys_problem: Option<String>,
 }
 
-/// The reply of `mcp_issue_key`: the key, shown once.
+/// The reply to a request for a new key: the key, shown once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedKey {

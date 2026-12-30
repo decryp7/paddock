@@ -1,5 +1,5 @@
 //! The UI state checkpoint (ADR 0058): each window's latest UI state, kept in the app's memory only, which a page the
-//! shell reloaded gets back with its `window_ready` reply. The app's autosaved session on disk is for restarts; this is
+//! shell reloaded gets back when it reports that it is ready. The app's autosaved session on disk is for restarts; this is
 //! for reloads within the run. What the state holds is the app's (a `UiCheckpoint` contribution in the UI).
 
 use crate::watchdog::{Recovery, Watchdog};
@@ -28,7 +28,7 @@ impl Checkpoints {
     }
 }
 
-/// The reply to `window_ready`.
+/// The reply to a window that reports that it is ready.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadyReply {
@@ -39,8 +39,8 @@ pub struct ReadyReply {
     pub ui: Option<serde_json::Value>,
 }
 
-/// What `window_ready` answers: the recovery reason and, with it, the UI state to restore. A normal start (or a reload
-/// the user asked for) restores nothing: the page's own state is the truth.
+/// What a window that reports that it is ready is told: the recovery reason and, with it, the UI state to restore. A normal
+/// start (or a reload the user asked for) restores nothing: the page's own state is the truth.
 pub fn ready_reply(
     dog: &mut Watchdog,
     checkpoints: &Checkpoints,

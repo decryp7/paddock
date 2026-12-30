@@ -29,7 +29,7 @@ pub enum WindowNoticeScope {
     Window,
 }
 
-/// What a window posts with `notifications_post`.
+/// A notice that a window posts to the centre.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowNotice {

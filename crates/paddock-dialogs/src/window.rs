@@ -432,7 +432,7 @@ impl Measure {
 /// window, so the UI measures synchronously and Rust decides when the window appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShowMechanism {
-    /// Method d: the window is created hidden and shown on `dialog_ready` (or at the show deadline).
+    /// Method d: the window is created hidden and shown when it reports that it is ready (or at the show deadline).
     ReadyThenShow,
 }
 

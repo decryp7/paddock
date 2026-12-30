@@ -13,7 +13,7 @@
 //!   unexplained `Resized` on a platform that has no such signal, makes the window [`SizeMode::Manual`] for the rest of
 //!   the opening, as does the OS saying the window is snapped ([`SizeState::on_snapped`], which a snap that changes no size
 //!   needs). A move never does.
-//! * The window is shown once the measure named by `dialog_ready` has been applied and its `Resized` has arrived, or at
+//! * The window is shown once the measure it reports as ready has been applied and its `Resized` has arrived, or at
 //!   the show deadline.
 
 mod echo;

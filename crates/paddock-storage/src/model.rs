@@ -167,7 +167,7 @@ pub struct SizeNode {
     pub children: Vec<SizeNode>,
 }
 
-/// The size tree of one category (`storage_tree`'s outcome).
+/// The size tree of one category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageTree {

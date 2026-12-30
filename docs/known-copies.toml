@@ -254,7 +254,7 @@ adr = "0012"
 
 [[mechanism]]
 id = "startup-watchdog"
-title = "The start-up contract: window_ready, reload once, ask, ping and pause gaps"
+title = "The start-up contract: a window reports that it is ready, reload once, ask, ping and pause gaps"
 canonical = "paddock-startup"
 paths = ["crates/paddock-startup/src/watchdog.rs"]
 status = "built"

@@ -157,7 +157,7 @@ impl DisplayServer {
         }
     }
 
-    /// Whether `set_position` and `keep_on_monitor` do anything.
+    /// Whether the program can place a window itself.
     pub fn can_place(self) -> bool {
         self == DisplayServer::X11
     }

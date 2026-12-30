@@ -359,7 +359,7 @@ pub struct UncleanShutdown {
     pub offers: Offers,
 }
 
-/// How this run started: the answer to the UI's `recovery_status`.
+/// How this run started, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartReport {

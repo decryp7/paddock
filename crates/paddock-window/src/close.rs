@@ -15,7 +15,7 @@ pub enum OnClose {
     Quit,
     /// Keep running in the tray.
     Tray,
-    /// Ask the user (the window shows a prompt and answers with `window_resolve_close`).
+    /// Ask the user (the window shows a prompt and sends back the answer).
     #[default]
     Ask,
 }

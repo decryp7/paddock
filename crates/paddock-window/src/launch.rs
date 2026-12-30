@@ -168,7 +168,7 @@ pub fn existing(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// Files and links for a window, waiting until its UI takes them (`window_take_pending`).
+/// Files and links for a window, waiting until its UI takes them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenRequest {
