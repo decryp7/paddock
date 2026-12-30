@@ -143,6 +143,26 @@ fn opened_windows_stand_beside_each_other(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 2);
 }
 
+/// What a window does before it closes is forgotten with the window, however it went.
+#[gpui::test]
+fn a_closed_window_leaves_no_question_behind(cx: &mut TestAppContext) {
+    let cx = app(cx);
+    let window = shown(&cx);
+    let kept = std::rc::Rc::new(());
+    let seen = std::rc::Rc::downgrade(&kept);
+    let ask = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+        windows::before_close(window, cx, move |_, _| {
+            let _ = &kept;
+            None
+        });
+    };
+    cx.update(|cx| window.update(cx, |_, window, cx| ask(window, cx))).unwrap();
+    cx.update(|cx| window.update(cx, |_, window, _| window.remove_window())).unwrap();
+    cx.run_until_parked();
+    shown(&cx);
+    assert!(seen.upgrade().is_none());
+}
+
 /// Red when a closed window leaves its view, its entry or a handle behind.
 #[cfg(feature = "leak-detection")]
 #[gpui::test]

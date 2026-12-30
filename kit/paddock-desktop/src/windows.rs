@@ -167,7 +167,8 @@ pub fn close(name: &str, cx: &mut App) {
 }
 
 /// Lets the window finish before it closes: with its button, through [`ask_to_close`], or when the program ends ([`end`]). `None` closes it
-/// at once. A task first stores what is open or asks the person; with `false` the window stays, and so does the program.
+/// at once. A task first stores what is open or asks the person; with `false` the window stays, and so does the program. When the system ends
+/// the program, nobody waits for the task: whatever must not be lost is stored before `may` returns, or on its way.
 pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static) {
     let may: MayClose = Rc::new(may);
     window.on_window_should_close(cx, {
@@ -203,22 +204,33 @@ pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
     });
 }
 
+fn asks(cx: &mut App) -> Vec<(AnyWindowHandle, MayClose)> {
+    forget_gone(cx);
+    let windows = cx.windows();
+    let asks = &cx.default_global::<Windows>().asks;
+    let ask = |w: AnyWindowHandle| Some((w, asks.get(&w.window_id())?.clone()));
+    windows.into_iter().filter_map(ask).collect()
+}
+
+fn ask_one(window: AnyWindowHandle, may: &MayClose, cx: &mut App) -> Option<Task<bool>> {
+    // A window that closed since has nothing left to say.
+    window.update(cx, |_, w, cx| may(w, cx)).ok().flatten()
+}
+
+/// The program ends, whatever a window says: each does at once what it does before it closes, and nobody waits for an answer.
+pub(crate) fn finish_now(cx: &mut App) {
+    for (window, may) in asks(cx) {
+        drop(ask_one(window, &may, cx));
+    }
+}
+
 /// Ends the program with `then`, once every window may close ([`before_close`]) and every change of a setting is stored. When one window
 /// stays, nothing happens.
 pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    forget_gone(cx);
-    let asks: Vec<_> = {
-        let windows = cx.windows();
-        let asks = &cx.default_global::<Windows>().asks;
-        windows
-            .into_iter()
-            .filter_map(|w| Some((w, asks.get(&w.window_id())?.clone())))
-            .collect()
-    };
+    let asks = asks(cx);
     cx.spawn(async move |cx| {
         for (window, may) in asks {
-            // A window that closed since has nothing left to say.
-            let asked = cx.update(|cx| window.update(cx, |_, w, cx| may(w, cx)).ok().flatten());
+            let asked = cx.update(|cx| ask_one(window, &may, cx));
             if let Some(asked) = asked
                 && !asked.await
             {

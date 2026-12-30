@@ -76,8 +76,13 @@ pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: 
         }
     })
     .detach();
-    // `windows::quit` waits for the last change. When the system ends the program, GPUI waits a fifth of a second and logs that it gave up.
-    cx.on_app_quit(|cx| settled(cx)).detach();
+    // `windows::quit` has asked every window and waited for the last change. The system ends a program without that: from the Dock menu, or when
+    // the person logs out. Then what was typed is stored now, and GPUI waits a fifth of a second for it and logs if it gave up.
+    cx.on_app_quit(|cx| {
+        crate::windows::finish_now(cx);
+        settled(cx)
+    })
+    .detach();
 }
 
 /// The program's settings, once they are started.

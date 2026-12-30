@@ -448,13 +448,40 @@ fn a_change_just_before_the_end_is_stored(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
 }
 
+/// macOS ends a program from its Dock menu and at logging out without `windows::quit`.
+#[gpui::test]
+fn what_was_typed_is_stored_when_the_system_ends_the_program(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    write(&app.scan(), "scan.threads", "9");
+    app.cx.quit();
+    assert_eq!(app.settings.values("scan").unwrap().get("threads"), Some(&json!(9)));
+    app.cx.run_until_parked();
+}
+
+/// A new start would read the old file.
+#[gpui::test(iterations = 20)]
+fn the_end_waits_for_a_change_that_nobody_waits_for(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let (settings, seen) = (app.settings.clone(), Rc::new(Cell::new(None)));
+    let see = seen.clone();
+    app.cx.update(|cx| {
+        drop(settings::change("scan", json!({ "threads": 9 }), cx));
+        windows::end(cx, move |_| {
+            see.set(settings.values("scan").unwrap().get("threads").and_then(Value::as_i64));
+        });
+    });
+    app.cx.run_until_parked();
+    assert_eq!(seen.get(), Some(9));
+}
+
+/// Both sections are higher than the window, so neither place goes back to the top by itself.
 #[gpui::test]
 fn a_section_begins_at_its_top(cx: &mut TestAppContext) {
     let app = App::in_memory(cx);
     let page = app.scan();
-    page.resize(860.0, 400.0);
+    page.resize(860.0, 300.0);
     let top = page.bounds("scan.every").unwrap().top();
-    page.scroll("scan.every", 0.0, -300.0).click("pd.appearance").click("scan");
+    page.scroll("scan.every", 0.0, -60.0).click("pd.appearance").click("scan");
     assert_eq!(page.bounds("scan.every").unwrap().top(), top);
 }
 
