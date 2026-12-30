@@ -289,12 +289,16 @@ impl RenderOnce for Instead {
                         .bg(c.skeleton_raised)
                 };
                 let shape = div()
-                    .debug_selector(move || format!("{id}-waiting"))
                     .w_full()
                     .flex()
                     .flex_col()
                     .gap(theme.space.s3)
-                    .child(div().text_color(c.text_muted).child(t("state-waiting")))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("{id}-waiting"))
+                            .text_color(c.text_muted)
+                            .child(t("state-waiting")),
+                    )
                     .children([0.9, 0.7].map(bar));
                 (t("state-waiting"), shape)
             }
