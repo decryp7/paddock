@@ -11,14 +11,16 @@ use paddock_service::{Manager, RepairTracker, ServiceError, StartWait, Timings};
 use pitwall_core::mgmt::{CommandError, ErrorCode};
 use std::sync::{Arc, OnceLock};
 
+use pitwall_service::spec_of;
 pub use pitwall_service::{spec, LABEL, SUPERVISED_ENV};
 
 /// What the app is called in messages.
 const APP_NAME: &str = pitwall_service::NAME;
 
-/// The bundled launch agent the app ships (`macos/net.decryptology.pitwall.service.plist`, checked by the app's tests).
+/// The bundled launch agent the app ships (`macos/net.decryptology.pitwall.service.plist`, checked by the app's tests). It is the Mac's
+/// on every system: Windows' own spec is another kind of service.
 pub fn bundled_plist() -> String {
-    launchd_plist(&spec(), LaunchdProgram::Bundled)
+    launchd_plist(&spec_of(false), LaunchdProgram::Bundled)
 }
 
 /// The repair's progress, shared by every manager built here so a status read sees a repair another call started.
