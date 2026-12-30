@@ -27,16 +27,12 @@ pub struct Candidate {
 
 /// How frames are chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SelectMode {
     /// Every change at least `threshold` (adaptive, see the module docs).
     Changes { threshold: f32 },
     /// One frame per interval.
-    Interval {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        every_ms: u64,
-    },
+    Interval { every_ms: u64 },
 }
 
 impl Default for SelectMode {
@@ -49,7 +45,6 @@ impl Default for SelectMode {
 
 /// The selection settings of one video.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct SelectOptions {
     pub mode: SelectMode,
@@ -90,7 +85,6 @@ impl SelectOptions {
 
 /// What the user should know about a selection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SelectNote {
     /// More changes than the cap: the threshold was raised.

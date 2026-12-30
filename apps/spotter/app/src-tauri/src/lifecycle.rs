@@ -215,9 +215,14 @@ mod tests {
             version: "0.0.0".into(),
         };
         let state = started_at(place, |_| {});
-        wait_until("the first check", || state.engine.get_watch(&id).unwrap().summary.latest.is_some());
+        // The result is there a moment before the check has ended; a check asked for in between is skipped.
+        wait_until("the end of the first check", || {
+            let watch = state.engine.get_watch(&id).unwrap().summary;
+            watch.latest.is_some() && !watch.checking
+        });
         std::fs::write(share.path().join("app-1.3.0.zip"), b"new").unwrap();
-        state.engine.check_now(Some(&id)).await.unwrap();
+        let checked = state.engine.check_now(Some(&id)).await.unwrap();
+        assert!(!checked[0].skipped, "{checked:?}");
         wait_until("the download in the history", || {
             let events = state.engine.events(20, None).unwrap();
             events.iter().any(|e| e.kind == "download-finished")

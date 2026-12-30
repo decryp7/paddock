@@ -8,6 +8,7 @@
 //! Commands (all validated here, the engine validates again): `names_accept`, `names_reject`, `names_undo`,
 //! `names_remove_alias`; `find_values` (in `search_everything`) answers through [`WindowNames::search`].
 
+use crate::app::App;
 use crate::engine::StoreId;
 use crate::error::{CmdError, ErrorCode};
 use crate::jobs::queue::JobEnd;
@@ -24,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// File of the name book below the configuration folder.
 pub const BOOK_FILE: &str = "names/book.json";
@@ -499,13 +499,13 @@ pub(crate) fn rebuild_spec(label: &str) -> JobSpec {
 
 /// Queues the window's rebuild job unless one is queued already (one that runs does not count: it may have read the
 /// catalogue before this request's change).
-pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    let Some(jobs) = app.try_state::<Jobs>() else { return };
+pub fn schedule_rebuild(app: &App, label: &str) {
+    let jobs = app.state::<Jobs>();
     let (job_app, label_owned) = (app.clone(), label.to_string());
     let queued = jobs.submit_keyed_work(rebuild_spec(label), crate::jobs::Controls::default(), move |ctx| {
         // Nobody waits for it: background priority (ADR 0024 section 1). The job has a thread of its own.
         debrief_core::threads::lower_priority();
-        let Some(win) = job_app.try_state::<Windows>().and_then(|w| w.get(&label_owned)) else {
+        let Some(win) = job_app.state::<Windows>().get(&label_owned) else {
             log::info!(Job = ctx.id.0, Outcome = "cancelled", WaitEnd = "window gone"; "Name table rebuild cancelled");
             return JobEnd::Cancelled;
         };
@@ -515,7 +515,7 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
             ctx.phase("Waiting for the catalogue", PhaseScale::Indeterminate, waits, 0);
             if ctx.is_cancelled() {
                 Some(Stop::Cancelled)
-            } else if job_app.try_state::<Windows>().and_then(|w| w.get(&label_owned)).is_none() {
+            } else if job_app.state::<Windows>().get(&label_owned).is_none() {
                 Some(Stop::WindowGone)
             } else {
                 None
@@ -555,7 +555,7 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
     });
     match queued {
         Ok(sub) if !sub.created => {
-            if let Some(win) = app.try_state::<Windows>().and_then(|w| w.get(label)) {
+            if let Some(win) = app.state::<Windows>().get(label) {
                 win.names.0.joined.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
@@ -566,7 +566,7 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
 
 /// A request found the window's table out of date: queue the rebuild job (at most one waits) and carry on with the last
 /// table. Reads the workspace version, nothing else; call it off the UI thread.
-pub fn queue_if_stale<R: Runtime>(app: &AppHandle<R>, win: &WindowState) -> bool {
+pub fn queue_if_stale(app: &App, win: &WindowState) -> bool {
     let Ok((id, store)) = win.engine.tagged_store() else { return false };
     if win.names.freshness(id, store.as_ref()) != Freshness::Stale {
         return false;
@@ -576,7 +576,7 @@ pub fn queue_if_stale<R: Runtime>(app: &AppHandle<R>, win: &WindowState) -> bool
 }
 
 /// An import finished in `label`: its name table is rebuilt, in a job, once the catalogue is built.
-pub fn after_import<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn after_import(app: &App, label: &str) {
     schedule_rebuild(app, label);
 }
 
@@ -665,19 +665,16 @@ fn feedback(
 }
 
 /// "Yes, that is what I meant": the words now mean the entity (outranks everything, including the AI's aliases).
-#[tauri::command]
 pub async fn names_accept(state: CurrentWindow, request: NameFeedback) -> CmdResult<FactReply> {
     feedback(&state, &request, NameBook::accept)
 }
 
 /// "No, not that": the words never mean the entity again.
-#[tauri::command]
 pub async fn names_reject(state: CurrentWindow, request: NameFeedback) -> CmdResult<FactReply> {
     feedback(&state, &request, NameBook::reject)
 }
 
 /// Takes back the user's latest correction.
-#[tauri::command]
 pub async fn names_undo(state: CurrentWindow) -> CmdResult<UndoReply> {
     let undone = state.names.names().write(NameBook::undo);
     state.names.save();
@@ -685,7 +682,6 @@ pub async fn names_undo(state: CurrentWindow) -> CmdResult<UndoReply> {
 }
 
 /// Removes an AI-suggested alias (it is not suggested again by the same model).
-#[tauri::command]
 pub async fn names_remove_alias(state: CurrentWindow, request: RemoveAlias) -> CmdResult<RemovedReply> {
     let alias = phrase("the alias", &request.alias)?;
     let group = known_group(state.names.names(), &request.group)?;

@@ -1,13 +1,15 @@
 //! Window operations: opening, listing, revealing and closing windows, what
 //! closing the last window does (quit, keep running in the tray, or ask), and
-//! the window commands. The decisions are pure functions; this module only
-//! applies them to Tauri windows.
+//! the window commands. The decisions are pure functions; this module
+//! applies them to the windows on the screen ([`crate::desk::Desk`]).
 //!
 //! Commands: `new_window`, `close_window`, `list_windows`, `focus_window`,
 //! `set_window_title`, `resolve_close`, `resolve_open`.
 //! Events: `debrief://windows-changed` (all windows), `debrief://close-requested`
 //! and `debrief://open-ask` (the window concerned).
 
+use crate::app::App;
+use crate::desk::Opening;
 use crate::notify::{notify, NotificationKind};
 use crate::panel_windows;
 use crate::window_prefs::{OnClose, SharedPrefs, WINDOW_SECTION};
@@ -15,7 +17,6 @@ use crate::windows::{emit_to_window, label_order, queue_open, CurrentWindow, Win
 use crate::{err, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 pub const WINDOWS_EVENT: &str = "debrief://windows-changed";
 pub const CLOSE_REQUESTED_EVENT: &str = "debrief://close-requested";
@@ -64,6 +65,46 @@ pub fn decide_close(pref: OnClose, other_visible: usize, tray_available: bool, a
     }
 }
 
+/// What the user's answer to the question does: without a tray icon there is nothing to keep running in.
+fn answered(choice: CloseChoice, tray_available: bool) -> CloseDecision {
+    match choice {
+        CloseChoice::Tray if tray_available => CloseDecision::Hide,
+        CloseChoice::Tray | CloseChoice::Quit => CloseDecision::Quit,
+    }
+}
+
+/// How many Debrief windows the user sees besides `closing`. `windows` are all of them with whether they are visible; the panels and
+/// dialogs of a window do not count, so closing the last window is noticed while one of them is open.
+fn other_visible(windows: impl IntoIterator<Item = (String, bool)>, closing: &str) -> usize {
+    windows
+        .into_iter()
+        .filter(|(label, visible)| *visible && label != closing && !is_auxiliary(label))
+        .count()
+}
+
+/// What a window's end sets off, once its panels, dialogs and browser are gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterClose {
+    /// Its live tail, plugins and workspace.
+    FreeWorkspace,
+    /// What the features keep for it.
+    FreeFeatures,
+    /// Its saved session: a closed window is not restored.
+    ForgetSession,
+    /// The other windows and the tray learn it.
+    TellOthers,
+}
+
+/// The steps after a window closed, in order. While Debrief quits, the session stays: the next start can restore it.
+fn after_close(exiting: bool) -> &'static [AfterClose] {
+    use AfterClose::*;
+    if exiting {
+        &[FreeWorkspace, FreeFeatures]
+    } else {
+        &[FreeWorkspace, FreeFeatures, ForgetSession, TellOthers]
+    }
+}
+
 /// A window title from the UI: one line, at most 200 characters, never empty.
 pub fn clean_title(title: &str) -> String {
     let t: String = title.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect();
@@ -82,104 +123,74 @@ pub fn is_auxiliary(label: &str) -> bool {
 }
 
 /// The open windows, `main` first.
-pub fn list<R: Runtime>(app: &AppHandle<R>) -> Vec<WindowInfo> {
-    let windows = app.try_state::<Windows>();
+pub fn list(app: &App) -> Vec<WindowInfo> {
+    let windows = app.state::<Windows>();
     let mut out: Vec<WindowInfo> = app
+        .desk()
         .windows()
         .into_iter()
-        .filter(|(label, _)| !is_auxiliary(label))
-        .map(|(label, w)| {
-            let title = windows
-                .as_ref()
-                .and_then(|ws| ws.get(&label))
-                .map(|s| s.title())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| w.title().unwrap_or_default());
-            WindowInfo {
-                title: if title.is_empty() { DEFAULT_TITLE.into() } else { title },
-                focused: w.is_focused().unwrap_or(false),
-                visible: w.is_visible().unwrap_or(false),
+        .filter(|label| !is_auxiliary(label))
+        .filter_map(|label| {
+            let look = app.desk().look(&label)?;
+            let title = windows.get(&label).map(|s| s.title()).filter(|t| !t.is_empty());
+            Some(WindowInfo {
+                title: title.unwrap_or_else(|| DEFAULT_TITLE.into()),
+                focused: look.focused,
+                visible: look.visible,
                 label,
-            }
+            })
         })
         .collect();
     out.sort_by_key(|w| label_order(&w.label));
     out
 }
 
-/// Tells every window and the tray that the window list changed (on the main thread soon, coalesced:
-/// the window getters in [`list`] wait for it).
-pub fn changed<R: Runtime>(app: &AppHandle<R>) {
-    crate::ui_dispatch::post(app, crate::ui_dispatch::Slot::WindowList, |app| {
-        let _ = app.emit(WINDOWS_EVENT, list(app));
-    });
-    crate::tray::refresh(app);
+/// Tells every window and the tray that the window list changed.
+pub fn changed(app: &App) {
+    let _ = app.emit(WINDOWS_EVENT, list(app));
 }
 
 /// Opens a new, empty window with its own workspace; `pending` is opened by
 /// its UI on startup. Returns the window's label.
-///
-/// Commands that call it must be `async`: a window built from a synchronous command never finishes
-/// loading on Windows (WebView2 waits for the main thread the command blocks; the window stays white).
-/// `tests/it/window_commands.rs` enforces this.
-pub fn open_new<R: Runtime>(app: &AppHandle<R>, pending: Vec<String>) -> anyhow::Result<String> {
-    let windows = app
-        .try_state::<Windows>()
-        .ok_or_else(|| anyhow::anyhow!("Debrief is not ready yet"))?;
-    if app.windows().keys().filter(|l| !is_auxiliary(l)).count() >= MAX_WINDOWS {
+pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
+    let windows = app.state::<Windows>();
+    if app.desk().windows().iter().filter(|l| !is_auxiliary(l)).count() >= MAX_WINDOWS {
         anyhow::bail!("Debrief already has {MAX_WINDOWS} windows open; close one first");
     }
     let label = windows.next_label();
     let state = windows.get_or_create(&label)?;
     crate::paths::grant_read_all(app, &label, &pending, crate::paths::GrantSource::CommandLine);
     state.queue(pending);
-    let built = crate::native_feel::build(
-        WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
-            .title(DEFAULT_TITLE)
-            .inner_size(1440.0, 900.0)
-            .min_inner_size(1100.0, 680.0)
-            .resizable(true)
-            .focused(true),
-    );
-    if let Err(e) = built {
+    if let Err(e) = app.desk().open(&label, Opening::Shown) {
         windows.remove(&label);
         anyhow::bail!("could not open a window: {e}");
     }
     crate::window_scoped::created(app, &label);
     windows.note_focus(&label);
-    log::info!(Windows = app.windows().len() as u64; "Window opened");
+    log::info!(Windows = app.desk().windows().len() as u64; "Window opened");
     changed(app);
     Ok(label)
 }
 
 /// Shows, restores and focuses a window.
-pub fn reveal<R: Runtime>(app: &AppHandle<R>, label: &str) -> CmdResult<()> {
-    let w = app.get_window(label).ok_or("this window was closed")?;
-    show(&w);
-    panel_windows::set_visible(app, label, true);
-    crate::dialog_windows::set_visible(app, label, true);
+pub fn reveal(app: &App, label: &str) -> CmdResult<()> {
+    crate::error::lift(app.desk().reveal(label))?;
     changed(app);
     Ok(())
 }
 
-fn show<R: Runtime>(w: &Window<R>) {
-    let _ = w.show();
-    let _ = w.unminimize();
-    let _ = w.set_focus();
-}
-
 /// The window files and tray actions go to: the last focused one, else `main`, else any.
-pub fn target<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let windows = app.try_state::<Windows>()?;
-    windows
+pub fn target(app: &App) -> Option<String> {
+    let there = |label: &String| app.desk().look(label).is_some();
+    app.state::<Windows>()
         .last_focused()
-        .filter(|l| app.get_window(l).is_some())
-        .or_else(|| app.get_window(MAIN).map(|_| MAIN.to_string()))
+        .filter(there)
+        .or_else(|| Some(MAIN.to_string()).filter(there))
         .or_else(|| list(app).into_iter().next().map(|w| w.label))
 }
 
 /// Asks a window's user whether files from another app open there or in a new window.
-pub fn ask_open<R: Runtime>(app: &AppHandle<R>, label: &str, paths: Vec<String>) {
+pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
     let names: Vec<String> = paths
         .iter()
         .map(|p| {
@@ -203,157 +214,78 @@ pub fn ask_open<R: Runtime>(app: &AppHandle<R>, label: &str, paths: Vec<String>)
 }
 
 /// Quits Debrief; windows destroyed from now on keep their sessions for recovery.
-pub fn quit<R: Runtime>(app: &AppHandle<R>) {
+pub fn quit(app: &App) {
     begin_quit(app);
-    app.exit(0);
+    app.desk().end();
 }
 
-/// What quitting does before the event loop ends: windows destroyed from now on keep their sessions.
-fn begin_quit<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(w) = app.try_state::<Windows>() {
-        w.set_exiting();
-    }
-    log::info!(Windows = app.windows().len() as u64; "Quit requested");
+/// What quitting does before the program ends: windows destroyed from now on keep their sessions.
+fn begin_quit(app: &App) {
+    app.state::<Windows>().set_exiting();
+    log::info!(Windows = app.desk().windows().len() as u64; "Quit requested");
 }
 
 /// Tells the user an import finished in a window that is not in front.
-/// Called from commands and workers: the window getters run on the main thread ([`crate::ui_dispatch::run`]).
-pub fn import_finished<R: Runtime>(app: &AppHandle<R>, label: &str, events: u64) {
+pub fn import_finished(app: &App, label: &str, events: u64) {
     crate::names::after_import(app, label);
-    let title = app
-        .try_state::<Windows>()
-        .and_then(|ws| ws.get(label))
-        .map(|s| s.title())
-        .unwrap_or_default();
+    let title = app.state::<Windows>().get(label).map(|s| s.title()).unwrap_or_default();
     let place = if title.is_empty() {
         "a background window".to_string()
     } else {
         format!("\u{201c}{title}\u{201d}")
     };
-    let (label, body) = (label.to_string(), format!("{events} events loaded in {place}."));
-    crate::ui_dispatch::run(app, move |app| {
-        let Some(w) = app.get_window(&label) else { return };
-        let seen = w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false);
-        notify(app, NotificationKind::ImportFinished, seen, "Import finished", &body);
-    });
-}
-
-/// A webview whose content process died is reloaded at most this often per window within
-/// [`RELOAD_WINDOW`]; beyond that it is left as is (a page that crashes on load must not loop).
-const MAX_RELOADS: usize = 3;
-const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Whether a window whose web content process terminated may be reloaded now (records the reload).
-fn may_reload(history: &mut std::collections::HashMap<String, Vec<std::time::Instant>>, label: &str, now: std::time::Instant) -> bool {
-    let times = history.entry(label.to_string()).or_default();
-    times.retain(|t| now.duration_since(*t) < RELOAD_WINDOW);
-    if times.len() >= MAX_RELOADS {
-        return false;
-    }
-    times.push(now);
-    true
-}
-
-/// The web content process of a window died (out of memory, a WebKit crash): logs it as a crash and
-/// reloads the page, which restores the session from the autosave. Wired with
-/// `Builder::on_web_content_process_terminate` (macOS/iOS only: Tauri 2 exposes no such event for
-/// WebView2 or WebKitGTK).
-#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
-pub fn web_content_terminated<R: Runtime>(webview: &tauri::Webview<R>) {
-    let label = webview.label().to_string();
-    crate::startup_watchdog::note_terminated(webview);
-    content_terminated(&label, std::time::Instant::now(), || webview.reload().map_err(anyhow::Error::from));
-}
-
-fn content_terminated(label: &str, now: std::time::Instant, reload: impl FnOnce() -> anyhow::Result<()>) -> bool {
-    static HISTORY: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<std::time::Instant>>>> = std::sync::Mutex::new(None);
-    let allowed = may_reload(
-        HISTORY
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_or_insert_with(Default::default),
-        label,
-        now,
+    let Some(look) = app.desk().look(label) else { return };
+    let body = format!("{events} events loaded in {place}.");
+    notify(
+        app,
+        NotificationKind::ImportFinished,
+        look.focused && look.visible,
+        "Import finished",
+        &body,
     );
-    log::error!(Severity = "Fatal", Window = label, Reload = allowed; "The web content process of window {label} terminated");
-    if !allowed {
-        return false;
-    }
-    match reload() {
-        Ok(()) => true,
-        Err(e) => {
-            log::error!(Window = label; "Could not reload window {label} after its web content process terminated: {e:#}");
-            false
-        }
-    }
 }
 
-/// Applies the close decision; called for every window event.
-pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    let app = window.app_handle();
-    let label = window.label();
-    crate::drag_ghost::on_window_event(window, event);
-    match event {
-        WindowEvent::CloseRequested { api, .. } if crate::dialog_windows::is_dialog(label) => {
-            if !crate::dialog_windows::close_requested(app, label) {
-                api.prevent_close();
-            }
-        }
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) if crate::dialog_windows::is_dialog(label) => {
-            crate::dialog_windows::moved(app, window)
-        }
-        WindowEvent::CloseRequested { api, .. } => {
-            if close_requested(app, window) != CloseDecision::Close {
-                api.prevent_close();
-            }
-        }
-        WindowEvent::Focused(true) if label != crate::drag_ghost::GHOST_LABEL => {
-            if let Some(windows) = app.try_state::<Windows>() {
-                // A pop-out panel stands for its host (files from other apps go there).
-                windows.note_focus(panel_windows::resolve(label));
-            }
-            crate::notification_centre::on_focus(app, panel_windows::resolve(label));
-        }
-        WindowEvent::Moved(_) if panel_windows::is_popout(label) => {
-            panel_windows::moved(app, label);
-            panel_windows::dragged(app, label);
-        }
-        WindowEvent::Resized(_) if panel_windows::is_popout(label) => panel_windows::moved(app, label),
-        // Dropped files are the user's choice: commands of this window may read them.
-        WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
-            crate::paths::grant_read_all(app, label, paths, crate::paths::GrantSource::Drop);
-        }
-        WindowEvent::Destroyed => destroyed(app, label),
-        _ => {}
+/// A window came to the front. A pop-out panel stands for its host (files from other apps go there).
+pub fn focused(app: &App, label: &str) {
+    let host = panel_windows::resolve(label);
+    app.state::<Windows>().note_focus(host);
+    crate::notification_centre::on_focus(app, host);
+}
+
+/// A window has painted its first frame. The start-up work that the main window did not need starts now.
+pub fn painted(app: &App, label: &str) {
+    if label == MAIN {
+        crate::startup_timings::mark(app, crate::startup_timings::Mark::WindowReady);
+        crate::after_first_paint::first_paint(app);
     }
+    log::info!(Window = label; "Window {label} ready");
+}
+
+/// Files were dropped on a window. They are the user's choice: commands of this window may read them.
+pub fn dropped<P: AsRef<std::path::Path>>(app: &App, label: &str, paths: &[P]) {
+    crate::paths::grant_read_all(app, label, paths, crate::paths::GrantSource::Drop);
 }
 
 /// Decides and applies what a close request does; the caller prevents the
 /// close unless the decision is [`CloseDecision::Close`].
-pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> CloseDecision {
-    let label = window.label();
-    let Some(windows) = app.try_state::<Windows>() else {
-        return CloseDecision::Close;
-    };
+pub fn close_requested(app: &App, label: &str) -> CloseDecision {
+    let windows = app.state::<Windows>();
     // Closing a pop-out panel window docks the panel back, closing a browser just closes it; the app is not affected.
     if windows.exiting() || is_auxiliary(label) {
         return CloseDecision::Close;
     }
-    let other_visible = app
-        .windows()
-        .iter()
-        .filter(|(l, w)| l.as_str() != label && !is_auxiliary(l) && w.is_visible().unwrap_or(false))
-        .count();
-    let pref = app.try_state::<SharedPrefs>().map(|p| p.get().on_close).unwrap_or_default();
+    let seen = list(app).into_iter().map(|w| (w.label, w.visible));
+    let other_visible = other_visible(seen, label);
+    let pref = app.state::<SharedPrefs>().get().on_close;
     let state = windows.get(label);
     let asked = state.as_ref().is_some_and(|s| s.close_asked.load(Ordering::SeqCst));
-    let decision = decide_close(pref, other_visible, crate::tray::available(app), asked);
+    let decision = decide_close(pref, other_visible, app.desk().has_tray(), asked);
     match decision {
         CloseDecision::Close => {}
         CloseDecision::Hide => {
-            let _ = window.hide();
-            panel_windows::set_visible(app, label, false);
-            crate::dialog_windows::set_visible(app, label, false);
+            if let Err(e) = app.desk().hide(label) {
+                log::warn!(Window = label; "The window could not be hidden: {e}");
+            }
             log::info!("Last window hidden; Debrief keeps running in the tray");
             changed(app);
         }
@@ -370,42 +302,34 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Cl
 
 /// A window is gone: free its workspace, stop its background work and, unless
 /// Debrief is quitting, forget its session (a closed window is not restored).
-pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    if panel_windows::is_popout(label) {
-        panel_windows::on_destroyed(app, label);
-        return;
-    }
-    if crate::dialog_windows::is_dialog(label) {
-        crate::dialog_windows::on_destroyed(app, label);
-        return;
-    }
-    if label == crate::drag_ghost::GHOST_LABEL {
+pub fn destroyed(app: &App, label: &str) {
+    if is_auxiliary(label) {
         return;
     }
     log::info!(Window = label; "Window destroyed");
-    panel_windows::close_all_of(app, label);
-    crate::dialog_windows::close_all_of(app, label);
     crate::browser::owner_destroyed(app, label);
-    let Some(windows) = app.try_state::<Windows>() else { return };
-    let exiting = windows.exiting();
-    // Off the main thread and bounded (see `lifecycle::teardown_step`): dropping the state stops its live
-    // tail, deactivates its plugins and frees the workspace; the registries notify the tray and windows.
-    use crate::lifecycle::{teardown_step, TEARDOWN_STEP_LIMIT};
-    let state = windows.remove(label);
-    teardown_step("window state", TEARDOWN_STEP_LIMIT, move || drop(state));
-    // Every feature that keeps state per window (see `window_scoped`).
-    crate::window_scoped::destroyed(app, label);
-    if !exiting {
-        if let Some(life) = app.try_state::<crate::lifecycle::Lifecycle>() {
-            life.forget_session(label);
+    let windows = app.state::<Windows>();
+    for step in after_close(windows.exiting()) {
+        match step {
+            AfterClose::FreeWorkspace => {
+                // Off the main thread and bounded (see `lifecycle::teardown_step`): dropping the state stops its live
+                // tail, deactivates its plugins and frees the workspace; the registries notify the tray and windows.
+                use crate::lifecycle::{teardown_step, TEARDOWN_STEP_LIMIT};
+                let state = windows.remove(label);
+                teardown_step("window state", TEARDOWN_STEP_LIMIT, move || drop(state));
+            }
+            // See `window_scoped`.
+            AfterClose::FreeFeatures => crate::window_scoped::destroyed(app, label),
+            AfterClose::ForgetSession => {
+                app.state::<crate::lifecycle::Lifecycle>().forget_session(label);
+            }
+            AfterClose::TellOthers => changed(app),
         }
-        changed(app);
     }
 }
 
 /// Opens a new, empty window and focuses it.
-#[tauri::command]
-pub async fn new_window<R: Runtime>(app: AppHandle<R>) -> CmdResult<WindowInfo> {
+pub async fn new_window(app: App) -> CmdResult<WindowInfo> {
     let label = open_new(&app, Vec::new()).map_err(err)?;
     list(&app)
         .into_iter()
@@ -415,36 +339,31 @@ pub async fn new_window<R: Runtime>(app: AppHandle<R>) -> CmdResult<WindowInfo> 
 
 /// Quits Debrief: every window closes at once (File ▸ Exit, Debrief ▸ Quit Debrief). The UI asks about unsaved work in the
 /// calling window first; other windows keep their autosaved sessions.
-#[tauri::command]
-pub async fn quit_app<R: Runtime>(app: AppHandle<R>) -> CmdResult<()> {
+pub async fn quit_app(app: App) -> CmdResult<()> {
     quit(&app);
     Ok(())
 }
 
 /// Closes the calling window as its close button does (the close setting applies).
-#[tauri::command]
-pub async fn close_window<R: Runtime>(window: Window<R>) -> CmdResult<()> {
-    crate::error::lift(window.close().map_err(err))
+pub async fn close_window(app: App, label: String) -> CmdResult<()> {
+    crate::error::lift(app.desk().close(&label))
 }
 
-#[tauri::command]
-pub async fn list_windows<R: Runtime>(app: AppHandle<R>) -> Vec<WindowInfo> {
+pub async fn list_windows(app: App) -> Vec<WindowInfo> {
     list(&app)
 }
 
-#[tauri::command]
-pub async fn focus_window<R: Runtime>(app: AppHandle<R>, label: String) -> CmdResult<()> {
+pub async fn focus_window(app: App, label: String) -> CmdResult<()> {
     reveal(&app, &label)
 }
 
 /// Sets the calling window's title (the UI shows the project name there).
-#[tauri::command]
-pub async fn set_window_title<R: Runtime>(app: AppHandle<R>, window: Window<R>, state: CurrentWindow, title: String) -> CmdResult<()> {
+pub async fn set_window_title(app: App, state: CurrentWindow, title: String) -> CmdResult<()> {
     let title = clean_title(&title);
     if state.title() == title {
         return Ok(());
     }
-    window.set_title(&title).map_err(err)?;
+    app.desk().set_title(state.label(), &title)?;
     state.set_title(&title);
     changed(&app);
     Ok(())
@@ -458,17 +377,10 @@ pub enum CloseChoice {
 }
 
 /// The user's answer to `debrief://close-requested`; with `remember` it becomes the setting.
-#[tauri::command]
-pub async fn resolve_close<R: Runtime>(
-    app: AppHandle<R>,
-    window: Window<R>,
-    state: CurrentWindow,
-    choice: CloseChoice,
-    remember: bool,
-) -> CmdResult<()> {
+pub async fn resolve_close(app: App, state: CurrentWindow, choice: CloseChoice, remember: bool) -> CmdResult<()> {
     state.close_asked.store(false, Ordering::SeqCst);
     if remember {
-        let mut prefs = app.try_state::<SharedPrefs>().map(|p| p.get()).unwrap_or_default();
+        let mut prefs = app.state::<SharedPrefs>().get();
         prefs.on_close = match choice {
             CloseChoice::Quit => OnClose::Quit,
             CloseChoice::Tray => OnClose::Tray,
@@ -480,15 +392,11 @@ pub async fn resolve_close<R: Runtime>(
             Err(e) => log::warn!("the close choice could not be remembered: {e}"),
         }
     }
-    match choice {
-        CloseChoice::Quit => quit(&app),
-        CloseChoice::Tray if crate::tray::available(&app) => {
-            window.hide().map_err(err)?;
-            panel_windows::set_visible(&app, window.label(), false);
-            changed(&app);
-        }
-        // Nothing to keep running in.
-        CloseChoice::Tray => quit(&app),
+    if answered(choice, app.desk().has_tray()) == CloseDecision::Hide {
+        app.desk().hide(state.label())?;
+        changed(&app);
+    } else {
+        quit(&app);
     }
     Ok(())
 }
@@ -507,8 +415,7 @@ pub enum OpenChoice {
 /// The user's answer to `debrief://open-ask`: open the waiting files in this window
 /// or a new one, or drop them. The files are taken either way, so a later
 /// answer opens nothing.
-#[tauri::command]
-pub async fn resolve_open<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, choice: OpenChoice) -> CmdResult<()> {
+pub async fn resolve_open(app: App, state: CurrentWindow, choice: OpenChoice) -> CmdResult<()> {
     let paths = state.take_pending_ask();
     if paths.is_empty() {
         return Ok(());
@@ -529,30 +436,6 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{main_window, test_app, window};
     use std::sync::{Arc, Mutex};
-    use tauri::Listener;
-
-    #[test]
-    fn terminated_web_content_is_logged_and_reloaded_without_looping() {
-        let _g = crate::activity::test_capture();
-        let t0 = std::time::Instant::now();
-        let reloads = std::cell::Cell::new(0);
-        for i in 0..5 {
-            content_terminated("w-crashy", t0 + std::time::Duration::from_secs(i), || {
-                reloads.set(reloads.get() + 1);
-                Ok(())
-            });
-        }
-        assert_eq!(reloads.get(), MAX_RELOADS);
-        assert!(content_terminated("w-crashy", t0 + RELOAD_WINDOW * 2, || Ok(())));
-        assert!(!content_terminated("w-broken", t0, || Err(anyhow::anyhow!("gone"))));
-        let logged = crate::activity::captured();
-        let crash = logged.iter().find(|c| c.message.contains("w-crashy terminated")).expect("logged");
-        assert_eq!(
-            (crash.props["Severity"].as_str(), crash.props["Window"].as_str()),
-            ("Fatal", "w-crashy")
-        );
-        assert!(logged.iter().any(|c| c.message.contains("Could not reload window w-broken")));
-    }
 
     #[test]
     fn close_decisions() {
@@ -564,6 +447,65 @@ mod tests {
         assert_eq!(decide_close(OnClose::Ask, 0, true, false), Ask);
         assert_eq!(decide_close(OnClose::Ask, 0, false, false), Quit);
         assert_eq!(decide_close(OnClose::Ask, 0, true, true), Quit, "closing again while asked");
+    }
+
+    #[test]
+    fn the_answer_to_the_question_quits_when_there_is_no_tray() {
+        let table = [
+            (CloseChoice::Quit, true, CloseDecision::Quit),
+            (CloseChoice::Quit, false, CloseDecision::Quit),
+            (CloseChoice::Tray, true, CloseDecision::Hide),
+            (CloseChoice::Tray, false, CloseDecision::Quit),
+        ];
+        for (choice, tray, expected) in table {
+            assert_eq!(answered(choice, tray), expected, "{choice:?}, tray {tray}");
+        }
+    }
+
+    #[test]
+    fn a_window_is_the_last_one_when_only_its_panels_and_dialogs_are_left() {
+        let panel = panel_windows::popout_label(MAIN, 1);
+        let ghost = crate::drag_ghost::GHOST_LABEL;
+        let table = [
+            (vec![(MAIN, true)], 0),
+            (vec![(MAIN, true), (panel.as_str(), true), (ghost, true)], 0),
+            (vec![(MAIN, true), ("w-2", false)], 0),
+            (vec![(MAIN, true), ("w-2", true)], 1),
+            (vec![(MAIN, true), ("w-2", true), ("w-3", true), ("w-4", false)], 2),
+        ];
+        for (windows, expected) in table {
+            let all = windows.iter().map(|(label, visible)| (label.to_string(), *visible));
+            assert_eq!(other_visible(all, MAIN), expected, "{windows:?}");
+        }
+    }
+
+    #[test]
+    fn a_closed_window_is_forgotten_unless_debrief_quits() {
+        use AfterClose::*;
+        assert_eq!(after_close(false), [FreeWorkspace, FreeFeatures, ForgetSession, TellOthers]);
+        assert_eq!(after_close(true), [FreeWorkspace, FreeFeatures]);
+    }
+
+    /// The rule at the place that deletes: the file of the saved session is there or gone.
+    #[test]
+    fn a_window_that_closes_while_debrief_quits_keeps_its_saved_session() {
+        for quits in [true, false] {
+            let d = crate::test_support::TempDir::new("window-session");
+            let project = debrief_core::project::ProjectFile {
+                version: 1,
+                name: "saved".into(),
+                ..Default::default()
+            };
+            let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
+            let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life);
+            let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+            window(&app, "w-2");
+            if quits {
+                begin_quit(app.handle());
+            }
+            destroyed(app.handle(), "w-2");
+            assert_eq!(saved.try_exists().unwrap(), quits, "quits: {quits}");
+        }
     }
 
     #[test]
@@ -585,7 +527,7 @@ mod tests {
         let label = open_new(&h, vec!["/x".into()]).unwrap();
         assert_eq!(label, "w-2");
         assert_eq!(CurrentWindow::of(&h, &label).unwrap().take_pending(), ["/x"]);
-        let info = tauri::async_runtime::block_on(new_window(h.clone())).unwrap();
+        let info = crate::runtime::block_on(new_window(h.clone())).unwrap();
         assert_eq!(info.label, "w-3");
         assert_eq!(info.title, DEFAULT_TITLE);
         let labels: Vec<String> = list_windows(h.clone()).now().into_iter().map(|w| w.label).collect();
@@ -596,23 +538,12 @@ mod tests {
         assert!(focus_window(h.clone(), "w-99".into()).now().is_err());
 
         // Titles reach the window list.
-        let w2 = window(&app, "w-2");
-        set_window_title(
-            h.clone(),
-            w2.as_ref().window(),
-            CurrentWindow::of(&h, "w-2").unwrap(),
-            "Incident — Debrief".into(),
-        )
-        .now()
-        .unwrap();
-        set_window_title(
-            h.clone(),
-            w2.as_ref().window(),
-            CurrentWindow::of(&h, "w-2").unwrap(),
-            "Incident — Debrief".into(),
-        )
-        .now()
-        .unwrap();
+        set_window_title(h.clone(), CurrentWindow::of(&h, "w-2").unwrap(), "Incident — Debrief".into())
+            .now()
+            .unwrap();
+        set_window_title(h.clone(), CurrentWindow::of(&h, "w-2").unwrap(), "Incident — Debrief".into())
+            .now()
+            .unwrap();
         assert!(list(&h).iter().any(|w| w.title == "Incident — Debrief"));
 
         // Destroying a window frees its state, its tasks and its session.
@@ -653,14 +584,14 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(&asked.lock().unwrap()[0]).unwrap();
         assert_eq!(payload, serde_json::json!({ "count": 2, "names": ["a.log", "b"] }));
         // "This window": the paths are queued here.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
         assert_eq!(main_window(&app).take_pending(), ["/logs/a.log", "/logs/b"]);
         // Nothing waiting: nothing happens.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert_eq!(list(&h).len(), 1);
         // "New window": they go to a new window.
         ask_open(&h, MAIN, vec!["/logs/c".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert_eq!(CurrentWindow::of(&h, "w-2").unwrap().take_pending(), ["/logs/c"]);
         ask_open(&h, "gone", vec![]);
     }
@@ -671,15 +602,15 @@ mod tests {
         let h = app.handle().clone();
         window(&app, MAIN);
         ask_open(&h, MAIN, vec!["/logs/a.log".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
         // A later answer (a stale dialog, a second click) opens nothing.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert!(main_window(&app).take_pending().is_empty());
         assert_eq!(list(&h).len(), 1, "no new window");
         // A new ask after a cancel works as usual.
         ask_open(&h, MAIN, vec!["/logs/b".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
         assert_eq!(main_window(&app).take_pending(), ["/logs/b"]);
     }
 
@@ -701,44 +632,42 @@ mod tests {
         let requested = Arc::new(Mutex::new(0));
         let r = requested.clone();
         main.listen(CLOSE_REQUESTED_EVENT, move |_| *r.lock().unwrap() += 1);
-        crate::tray::set_available(&h, true);
+        app.screen().set_tray(true);
         // The settings service applies process-wide plugin settings: one test at a time.
         let _serial = crate::settings::tests::serial();
         crate::window_prefs::register(&h).unwrap();
-        let w = main.as_ref().window();
         // Ask (default): the window stays and its UI is asked.
-        assert_eq!(close_requested(&h, &w), CloseDecision::Ask);
+        assert_eq!(close_requested(&h, MAIN), CloseDecision::Ask);
         assert_eq!(*requested.lock().unwrap(), 1);
         assert!(main_window(&app).close_asked.load(Ordering::SeqCst));
         // "Keep running in tray", remembered.
-        resolve_close(h.clone(), w.clone(), main_window(&app), CloseChoice::Tray, true)
-            .now()
-            .unwrap();
+        resolve_close(h.clone(), main_window(&app), CloseChoice::Tray, true).now().unwrap();
         assert!(!main_window(&app).close_asked.load(Ordering::SeqCst));
         assert_eq!(app.state::<SharedPrefs>().get().on_close, OnClose::Tray);
         // Now closing hides without asking.
-        assert_eq!(close_requested(&h, &w), CloseDecision::Hide);
+        assert_eq!(close_requested(&h, MAIN), CloseDecision::Hide);
         assert_eq!(*requested.lock().unwrap(), 1);
         // With another visible window, closing just closes.
+        reveal(&h, MAIN).unwrap();
         let other = open_new(&h, vec![]).unwrap();
-        assert_eq!(close_requested(&h, &window(&app, &other).as_ref().window()), CloseDecision::Close);
-        close_window(w.clone()).now().unwrap();
+        assert_eq!(close_requested(&h, &other), CloseDecision::Close);
+        close_window(h.clone(), MAIN.into()).now().unwrap();
         // While quitting, every close goes through.
         app.state::<Windows>().set_exiting();
-        assert_eq!(close_requested(&h, &w), CloseDecision::Close);
+        assert_eq!(close_requested(&h, MAIN), CloseDecision::Close);
         // Focus is tracked.
-        on_window_event(&main.as_ref().window(), &WindowEvent::Focused(true));
+        focused(&h, MAIN);
         assert_eq!(app.state::<Windows>().last_focused().as_deref(), Some(MAIN));
     }
 
     /// File ▸ Exit and Debrief ▸ Quit Debrief (`quit_app`): one step quits every window.
     #[test]
     fn quitting_keeps_the_sessions_of_the_windows_it_closes() {
-        // (The mock runtime cannot exit: `app.exit` is the part not run here.)
         let app = crate::test_support::test_app_with_commands(None);
         crate::test_support::window(&app, "w-2");
-        assert!(!app.state::<Windows>().exiting());
-        begin_quit(app.handle());
+        assert!(!app.state::<Windows>().exiting() && !app.screen().ended());
+        quit(app.handle());
+        assert!(app.screen().ended());
         assert!(app.state::<Windows>().exiting(), "windows destroyed now keep their sessions");
     }
 }

@@ -10,6 +10,7 @@
 //! - [`live`]: the running values handed to the store worker, the plugin processes and the AI launcher;
 //! - [`commands`]: Suggest settings, presets, plugin caps, memory use, retry.
 
+use crate::app::App;
 pub mod commands;
 pub mod live;
 pub mod section;
@@ -146,11 +147,8 @@ impl PerformanceSettings {
 }
 
 /// Memory warnings and stops go to the notification centre from now on (called once it is managed).
-pub fn attach_notifications<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use tauri::Manager;
-    let Some(state) = app.try_state::<crate::app_state::AppState>() else {
-        return;
-    };
+pub fn attach_notifications(app: &App) {
+    let state = app.state::<crate::app_state::AppState>();
     let handle = app.clone();
     state.performance.hub.attach(Box::new(move |notice| {
         crate::notification_centre::post(&handle, None, notice, None);

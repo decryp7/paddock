@@ -1,4 +1,4 @@
-use super::error::{chain, classify, is_disk_full, looks_offline, network, Step, MAX_DOWNLOAD_BYTES};
+use super::error::{chain, is_disk_full, looks_offline, network, MAX_DOWNLOAD_BYTES};
 use super::manifest::{self, MAX_MANIFEST_BYTES, MAX_NOTES_CHARS};
 use super::section::{Channel, SharedSettings, UpdateSettings, UpdatesSection};
 use super::state::{auto_check_due, Event};
@@ -198,46 +198,6 @@ fn pubkey_comes_from_the_build_then_the_config() {
 }
 
 // ---- errors ----
-
-#[test]
-fn plugin_errors_are_classified() {
-    use tauri_plugin_updater::Error as E;
-    let kind = |e: E, step: Step| classify(&e, step).kind();
-    assert_eq!(kind(E::ReleaseNotFound, Step::Check), "noRelease");
-    assert_eq!(kind(E::TargetsNotFound(vec!["linux-x86_64".into()]), Step::Check), "noPlatform");
-    assert_eq!(kind(E::TargetNotFound("x".into()), Step::Check), "noPlatform");
-    let bad_json = serde_json::from_str::<Value>("{").unwrap_err();
-    assert_eq!(kind(E::Serialization(bad_json), Step::Check), "invalidManifest");
-    assert_eq!(kind(E::InsecureTransportProtocol, Step::Check), "invalidManifest");
-    assert_eq!(
-        kind(
-            E::SignedVersionMismatch {
-                signed: "1.0.0".into(),
-                announced: "9.0.0".into()
-            },
-            Step::Download
-        ),
-        "signatureInvalid"
-    );
-    assert_eq!(kind(E::MissingSignedVersion, Step::Download), "signatureInvalid");
-    assert_eq!(kind(E::SignatureUtf8("x".into()), Step::Download), "signatureInvalid");
-    assert_eq!(
-        kind(E::Base64(updater_base64::DecodeError::InvalidLength(3)), Step::Download),
-        "signatureInvalid"
-    );
-    assert_eq!(
-        kind(E::Network("Download request failed with status: 404".into()), Step::Download),
-        "unreachable"
-    );
-    assert_eq!(
-        kind(E::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)), Step::Install),
-        "diskFull"
-    );
-    assert_eq!(kind(E::Io(std::io::Error::other("locked")), Step::Install), "installFailed");
-    assert_eq!(kind(E::AuthenticationFailed, Step::Install), "installFailed");
-    assert_eq!(kind(E::FormatDate, Step::Check), "unreachable");
-    assert_eq!(kind(E::EmptyEndpoints, Step::Check), "notAvailable");
-}
 
 #[test]
 fn disk_full_and_offline_are_recognised() {
@@ -812,12 +772,16 @@ fn corrupt_or_newer_records_are_ignored() {
 /// and a downloaded update is dropped with `updates_discard`.
 #[test]
 fn the_download_is_a_job_that_jobs_cancel_stops() {
-    use tauri::Manager;
     let r = rig("download-job", true);
-    let app = crate::test_support::test_app(None);
-    app.manage(r.updates.clone());
+    let app = crate::test_support::test_app_with(None, |p| {
+        p.updates = Some(Source {
+            client: r.fake.clone(),
+            host: "updates.example".into(),
+        })
+    });
+    let updates = app.state::<Arc<Updates>>();
     *r.fake.found.lock().unwrap() = Some(Ok(Some(info(None))));
-    crate::test_support::block(r.updates.check()).unwrap();
+    crate::test_support::block(updates.check()).unwrap();
     let s = updates_download(app.handle().clone()).now().unwrap();
     let job = s.download_job.expect("the download's job");
     assert!(
@@ -825,13 +789,13 @@ fn the_download_is_a_job_that_jobs_cancel_stops() {
         "a download in flight is cancelled through its job"
     );
     app.state::<crate::jobs::Jobs>().cancel(crate::jobs::JobId(job)).unwrap();
-    wait_for(&r.updates, "cancelled", |p| matches!(p, UpdatePhase::Available { .. }));
+    wait_for(updates, "cancelled", |p| matches!(p, UpdatePhase::Available { .. }));
     assert_eq!(crate::test_support::job_end(&app, job).state, crate::jobs::JobState::Cancelled);
-    assert_eq!(r.updates.status().download_job, None);
+    assert_eq!(updates.status().download_job, None);
     // Downloaded, then discarded.
     *r.fake.chunks.lock().unwrap() = Some(vec![5]);
     updates_download(app.handle().clone()).now().unwrap();
-    wait_for(&r.updates, "ready", |p| matches!(p, UpdatePhase::Ready { .. }));
+    wait_for(updates, "ready", |p| matches!(p, UpdatePhase::Ready { .. }));
     let s = updates_discard(app.handle().clone()).now().unwrap();
     assert!(matches!(s.phase, UpdatePhase::Available { .. }));
 }

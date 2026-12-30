@@ -244,30 +244,3 @@ pub fn network(connect: bool, chain_text: String) -> UpdateError {
         UpdateError::Unreachable { detail: chain_text }
     }
 }
-
-/// Classifies an updater plugin error.
-pub fn classify(e: &tauri_plugin_updater::Error, step: Step) -> UpdateError {
-    use tauri_plugin_updater::Error as E;
-    let detail = e.to_string();
-    match e {
-        E::Reqwest(r) => {
-            let text = chain(r);
-            if step == Step::Check && r.is_decode() {
-                UpdateError::InvalidManifest { detail: text }
-            } else {
-                network(r.is_connect(), text)
-            }
-        }
-        E::Network(_) => UpdateError::Unreachable { detail },
-        E::ReleaseNotFound => UpdateError::NoRelease,
-        E::TargetNotFound(_) | E::TargetsNotFound(_) | E::UnsupportedArch | E::UnsupportedOs => UpdateError::NoPlatform { detail },
-        E::Serialization(_) | E::Semver(_) | E::UrlParse(_) | E::InsecureTransportProtocol => UpdateError::InvalidManifest { detail },
-        E::Minisign(_) | E::Base64(_) | E::SignatureUtf8(_) | E::SignedVersionMismatch { .. } | E::MissingSignedVersion => {
-            UpdateError::SignatureInvalid { detail }
-        }
-        E::Io(io) if is_disk_full(io) => UpdateError::DiskFull,
-        E::EmptyEndpoints => UpdateError::NotAvailable,
-        _ if step == Step::Install => UpdateError::InstallFailed { detail },
-        _ => UpdateError::Unreachable { detail },
-    }
-}

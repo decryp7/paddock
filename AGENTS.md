@@ -54,7 +54,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   names the entries, texts and unmerged branches of a decision record. The page and `./dev roadmap check` warn of a branch without an entry, an end
   date in a file or an entry, an entry that does not move and an accepted record without an entry; a warning stops nothing, and its text holds the
   command that settles it (the days, words and folders are in the folder's `settings.toml`). `./dev roadmap --board` writes the entries as cards into
-  one HTML file and prints where it is; the file is a picture of that moment, only for reading (`--tag <tag>` shows a part).
+  one HTML file and prints where it is, with a search, links and how long landed work took; the file is a picture of that moment, only for reading
+  (`--tag <tag>` shows a part).
 - **What stands still: `./dev next` (roadmap 1880).** It names cleared work that nobody lands, a red nightly without a fix and a free building place, each with its next step.
   Red runs, stopped landings, branches that changed after their review and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI run or a landing of it.
   Without one for 15 minutes the entry stands under MAY STAND STILL, for 30 minutes, 60 in review (`git config devkit.silence 45m`), among what stands still. It changes nothing in the roadmap, on the server or in a branch. What is under NOT KNOWN is not an answer; `./dev next --why` says more. The judgement is `crates/devkit-next`.
@@ -388,7 +389,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
 - Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in `_tokens.scss`: its tests are gone
-  with the web part (roadmap 1706), and the GPUI kit tests its own copy.
+  with the web part (roadmap 1706), and the GPUI kit, which has a copy with tests of its own, isn't on main yet.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push`
   starts no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's

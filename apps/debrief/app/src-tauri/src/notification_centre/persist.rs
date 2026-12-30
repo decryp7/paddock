@@ -1,9 +1,10 @@
 //! Saved messages: the project's (UI state key `notifications`) and the app's (`notifications.json` in
 //! the app data folder). Versioned; a missing, damaged or newer record is an empty list (with a warning),
-//! a damaged message is skipped.
+//! a damaged message is skipped. The file is never lost by it: [`AppFile`].
 
 use super::centre::Notice;
-use serde::Serialize;
+use paddock_env::{EnvError, VersionedFile};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
@@ -46,42 +47,57 @@ impl NoticesRecord {
         let Some(list) = v.get("notices").and_then(Value::as_array) else {
             return damaged();
         };
-        let notices: Vec<Notice> = list.iter().filter_map(|n| serde_json::from_value(n.clone()).ok()).collect();
-        let warning = (notices.len() < list.len()).then(|| format!("{} damaged notifications were skipped", list.len() - notices.len()));
-        (notices, warning)
+        read_each(list)
     }
 }
 
-/// Reads the app file; missing, oversized or damaged gives an empty list (logged).
-pub fn load_file(path: &Path) -> Vec<Notice> {
-    let read = || -> Result<Value, String> {
-        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        if meta.len() > MAX_FILE_BYTES {
-            return Err("the file is too large".into());
-        }
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| e.to_string())
-    };
-    match read() {
-        Ok(v) => {
-            let (notices, warning) = NoticesRecord::from_value(Some(&v));
-            if let Some(w) = warning {
-                log::warn!("Notifications file: {w}");
-            }
-            notices
-        }
-        Err(e) if path.exists() => {
-            log::warn!("The notifications file could not be read and starts empty: {e}");
-            Vec::new()
-        }
-        Err(_) => Vec::new(),
-    }
+/// The messages in `list`, and how many damaged ones were left out.
+fn read_each(list: &[Value]) -> (Vec<Notice>, Option<String>) {
+    // conformance: dropped-error — the ones left out are counted, and the warning says how many
+    let notices: Vec<Notice> = list.iter().filter_map(|n| serde_json::from_value(n.clone()).ok()).collect();
+    let warning = (notices.len() < list.len()).then(|| format!("{} damaged notifications were skipped", list.len() - notices.len()));
+    (notices, warning)
 }
 
-/// Writes the app file atomically (temporary file, then rename).
-pub fn save_file(path: &Path, notices: &[Notice]) -> std::io::Result<()> {
-    let text = serde_json::to_vec(&NoticesRecord::new(notices.to_vec())).map_err(std::io::Error::other)?;
-    crate::config_store::write_atomic(path, &text)
+/// What the app file keeps. The version stands beside it, see [`VersionedFile`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    notices: Vec<Value>,
+}
+
+/// The file of the app's messages. One value for one path, from the load to the last save: it knows whether the file may
+/// be written.
+pub struct AppFile(VersionedFile<Saved>);
+
+impl AppFile {
+    /// The file at `path` (nothing is read yet).
+    pub fn new(path: &Path) -> AppFile {
+        AppFile(VersionedFile::new(path, VERSION).max_bytes(MAX_FILE_BYTES))
+    }
+
+    /// The saved messages. A file that can't be used gives the last good copy, or none (logged): a damaged or oversized one
+    /// is kept beside the new one, a newer or unreadable one stays as it is.
+    pub fn load(&self) -> Vec<Notice> {
+        let loaded = self.0.load();
+        if let Some(problem) = &loaded.problem {
+            log::warn!("Notifications file: {problem}");
+        }
+        let (notices, warning) = read_each(&loaded.value.notices);
+        if let Some(w) = warning {
+            log::warn!("Notifications file: {w}");
+        }
+        notices
+    }
+
+    /// Writes the messages, whole or not at all. Refused, with the reason, for a file that is newer or could not be read.
+    pub fn save(&self, notices: &[Notice]) -> paddock_env::Result<()> {
+        let notices = notices
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .map_err(|e| EnvError::Serialize(e.to_string()))?;
+        self.0.save(&Saved { notices })
+    }
 }
 
 #[cfg(test)]
@@ -136,18 +152,23 @@ mod tests {
     }
 
     #[test]
-    fn the_app_file_round_trips_and_a_corrupt_file_is_empty() {
+    fn the_app_file_round_trips_and_a_file_that_cannot_be_used_is_empty() {
         let tmp = crate::test_support::TempDir::new("notices-file");
         let path = tmp.0.join("data/notifications.json");
-        assert!(load_file(&path).is_empty(), "missing");
-        save_file(&path, &notices()).unwrap();
-        assert_eq!(load_file(&path), notices());
-        std::fs::write(&path, "{ not json").unwrap();
-        assert!(load_file(&path).is_empty(), "corrupt");
-        std::fs::write(&path, json!({"version": 99, "notices": []}).to_string()).unwrap();
-        assert!(load_file(&path).is_empty(), "newer");
+        let load = |path: &Path| AppFile::new(path).load();
+        assert!(load(&path).is_empty(), "missing");
+        AppFile::new(&path).save(&notices()).unwrap();
+        assert_eq!(load(&path), notices());
+        let bad = |name: &str, text: &str| {
+            let path = tmp.0.join(name);
+            std::fs::write(&path, text).unwrap();
+            load(&path)
+        };
+        assert!(bad("corrupt.json", "{ not json").is_empty());
+        assert!(bad("no-list.json", r#"{"version": 1}"#).is_empty());
+        assert!(bad("newer.json", r#"{"version": 99, "notices": []}"#).is_empty());
         // Writing into a file where the folder should be fails cleanly.
-        let blocked = tmp.0.join("data/notifications.json/x.json");
-        assert!(save_file(&blocked, &notices()).is_err());
+        let blocked = path.join("x.json");
+        assert!(AppFile::new(&blocked).save(&notices()).is_err());
     }
 }

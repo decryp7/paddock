@@ -79,6 +79,7 @@ impl SourceVerifier for FamilyKey {
         let comment = verify_bytes(key, program, text).map_err(|e| {
             let detail = match e {
                 VerifyError::Invalid(why) => why.to_string(),
+                VerifyError::OtherProduct(why) => why,
                 VerifyError::Io(why) => why,
                 VerifyError::Cancelled => "cancelled".into(),
             };

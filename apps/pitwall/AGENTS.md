@@ -1,8 +1,9 @@
 # Pitwall — engineering rules for coding agents and contributors
 
 Pitwall is the local LLM server and manager of the suite (Debrief, Pitcrew, Spotter, Dyno and any OpenAI, Anthropic or
-Ollama compatible tool): a Rust core (`crates/pitwall-core`), the server (`crates/pitwall-server`), a
-Tauri 2 tray app (`app/src-tauri`) and an Angular UI (`app/src`). See README.md for what it does and `docs/adr/` for why
+Ollama compatible tool): a Rust core (`crates/pitwall-core`), the server (`crates/pitwall-server`) and
+the part of the app that is not its window (`app/src-tauri`). The web window is gone (roadmap 1706): until the GPUI version there is no app
+to start, and `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why
 it is built this way.
 
 <!-- paddock:block rules rev=569efc79 -->
@@ -905,7 +906,7 @@ This is the user's explicit requirement and overrides every other consideration 
 
 Pitwall runs native engines on untrusted model files and answers requests from other programs:
 
-- Never trust a request, the webview, or an engine: validate every field in Rust at the edge. The API binds
+- Never trust a request, the window, or an engine: validate every field in Rust at the edge. The API binds
   127.0.0.1 only unless the user turns on LAN exposure (TLS, keys required; ADR 0007). `Host` and `Origin` headers are
   checked (DNS rebinding, cross-site requests).
 - Per-app API keys: stored hashed (SHA-256 of a 256-bit secret), shown once, compared in constant time; the admin key
@@ -916,8 +917,6 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Engines run as child processes with an empty environment plus an allow-list, a random API key in the environment,
   `--offline`, no window, below-normal priority, tied to the server's lifetime, with timeouts, health checks and
   restart backoff.
-- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
-  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind model output with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_EVENT_BYTES`, request body size, message/image/tool
   counts, GGUF header limits, archive entry and size caps, `MAX_SETTINGS_BYTES`).
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the
@@ -927,7 +926,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 
 ## Languages
 
-- All code that ships inside Pitwall is Rust (core, server, Tauri shell) plus the Angular UI. Don't add C#,
+- All code that ships inside Pitwall is Rust (core, server, app). Don't add C#,
   C++, Python or other runtimes to the product. Engines are third-party binaries Pitwall downloads, not code it ships.
 - There is no plugin system (ADR 0010). Engines are `Engine` trait adapters that run as separate processes managed by the
   server; no third-party code runs inside the Pitwall process.
@@ -985,8 +984,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 
 - The client contract apps code against is the standard APIs plus `/x/v1/…` (ADR 0003, ADR 0009), versioned by
   `pitwall_core::API_VERSION`. Within a version, changes are additive only.
-- The UI ↔ app wire contract is `app/src/app/core/api.types.ts` (camelCase JSON), mirrored by `pitwall_core::mgmt`.
-  Change both sides of a contract in the same commit.
+- The types between the server, the app and the command line are `pitwall_core::mgmt` (camelCase JSON). Change both sides of a contract in the same commit.
 - The settings schema is `pitwall_core::config` (with `SCHEMA_VERSION`). New keys are optional with defaults; a
   breaking change bumps the version and adds a migration with a test.
 

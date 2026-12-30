@@ -4,6 +4,9 @@ The apps move to GPUI and the Angular apps are frozen. The browser tests, most A
 The last commit that holds them is `fec45d056d`. The tree at that commit is the source of each app's behaviour list
 for GPUI, not an ADR text: `git show fec45d056d:<path>`.
 
+**Since roadmap 1706 (30 December 2026) the kept specs of `ui/` and of Debrief are gone too.** Where a table below says "stays" for one of them, read
+it at the last commit that holds it, `793879de58`: `git show 793879de58:<path>`. What they checked and where it comes back is in the notes of roadmap 1597.
+
 ## Bring one app's tests back
 
 ```sh
@@ -48,8 +51,7 @@ sidecars), run by `debrief.yml` for a `debrief-v*` tag or a manual run only.
 - it alone protects a confirmation or what the user typed.
 
 A renamed command reaches the specs that can see it this way: a Rust test fails until the generated names are
-regenerated, and that file is the page's; Debrief's `dialog-contracts.json` runs both halves of the app
-(`page-spec-reads` in docs/repo-graph.toml). The product apps are inactive, so their specs run in the weekly run and
+regenerated, and that file is the page's; until roadmap 1706 Debrief's `dialog-contracts.json` ran both halves of the app. The product apps are inactive, so their specs run in the weekly run and
 on a release, not on a branch.
 
 The class "a list of what stays, made by hand" missed files twice. This command finds the removed specs that may be of

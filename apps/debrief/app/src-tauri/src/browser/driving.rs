@@ -6,17 +6,17 @@
 
 use super::hub::{AiDriver, BrowserHub};
 use super::{BrowserEvent, BrowserState};
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
-use tauri::{AppHandle, Manager, Runtime};
 
-fn hub<R: Runtime>(app: &AppHandle<R>) -> Option<std::sync::Arc<BrowserHub>> {
-    app.try_state::<BrowserState>().map(|s| s.0.clone())
+fn hub(app: &App) -> Option<std::sync::Arc<BrowserHub>> {
+    Some(app.state::<BrowserState>().0.clone())
 }
 
 /// Announces a change of who drives `owner`'s browser. Call after anything that may start or end the AI's driving;
 /// nothing happens when it did not change.
-pub fn refresh<R: Runtime>(app: &AppHandle<R>, owner: &str) {
+pub fn refresh(app: &App, owner: &str) {
     let Some(hub) = hub(app) else { return };
     let Some(by) = hub.driving_changed(owner) else { return };
     let kind = match &by {
@@ -29,7 +29,6 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, owner: &str) {
 }
 
 /// Who drives the caller's browser now (the status chip starts from it, then follows the events).
-#[tauri::command]
-pub async fn browser_driving<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<Option<AiDriver>> {
+pub async fn browser_driving(app: App, win: CurrentWindow) -> CmdResult<Option<AiDriver>> {
     Ok(hub(&app).and_then(|h| h.ai_driver(win.label())))
 }

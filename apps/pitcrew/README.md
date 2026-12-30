@@ -89,7 +89,8 @@ Every feature, with screenshots, is in [docs/features.md](docs/features.md).
    (`[runners.env]`).
 8. **Adopts existing runners.** A registered runner folder is used as it is; configuration is a versioned `pitcrew.toml`
    that tolerates damage.
-9. **Updates itself** with the Tauri updater: minisign-signed releases, opt-in ([docs/releasing.md](docs/releasing.md)).
+9. **Updates itself** when you ask: minisign-signed releases ([docs/releasing.md](docs/releasing.md)). Version 1.0.x does this; the
+   GPUI version gets it back.
 10. **Edits a runner's configuration** ([ADR 0011](docs/adr/0011-runner-config-editing.md)). A form and an Advanced YAML
     editor for the runner's `config.yaml`; comments and layout stay, a diff and a timestamped backup come before every
     save, and the runner restarts after its current job and is checked for the labels it declares.
@@ -121,8 +122,8 @@ Taken against the mock backend with invented data (1440 x 900 at 2x; `docs/scree
 
 ## Quick start
 
-No release is published yet; build the installer yourself ([Building from source](#building-from-source)) or take the CI
-artifacts of a `v*` tag or the nightly run. Then, in three steps:
+These steps are for the released web version (1.0.x). From this source there is no app to install until the GPUI version (roadmap 1706);
+the service builds and runs ([Building from source](#building-from-source)).
 
 1. **Install** and turn on the service (**Settings > Service**), per OS below.
 2. **Register a runner:** **Register runner**, enter the server URL and a registration token (or adopt an existing runner
@@ -147,7 +148,7 @@ to allow it under **System Settings > General > Login Items & Extensions**. No a
 To adopt an existing registered runner folder (for example `~/gitea-runner`, with the binary next to `config.yaml`),
 choose "An existing runner folder" in the Register wizard: the folder is used as it is and the token is not sent.
 Stop whatever supervised that folder before (a launchd job: `launchctl bootout gui/$(id -u)/<label>`; a leftover
-supervisor script: kill it). The full walk-through, permissions and a verification script are in
+supervisor script: kill it). The full walk-through, permissions and the commands to verify it are in
 [docs/macos.md](docs/macos.md).
 
 ### Linux (systemd, x86-64 or ARM64)
@@ -157,7 +158,7 @@ Turn on**: Pitcrew installs a systemd **user** service (`~/.config/systemd/user/
 keep the runners going when nobody is logged in, run `loginctl enable-linger $USER` once (your decision; Pitcrew never
 runs it). Jobs get your login shell's `PATH` (so `node`, `cargo`... are found), and a runner can set its own variables in
 `pitcrew.toml` (`[runners.env]`). The tray needs a status-notifier host (GNOME: the AppIndicator extension). Build,
-verification script and details: [docs/linux.md](docs/linux.md).
+the commands to verify it and details: [docs/linux.md](docs/linux.md).
 
 ## Status
 
@@ -165,11 +166,11 @@ verification script and details: [docs/linux.md](docs/linux.md).
 | --- | --- |
 | Core | Built and unit-tested (rules, update state machine with roll-back, config migration, protocol). |
 | Service | Supervisor, IPC, session launch, updates and cleanup built; end-to-end tests drive the real supervisor with a fake runner. Windows service, macOS launch agent and Linux systemd unit have their own CI coverage. |
-| App | Dashboard, runners, activity, logs, updates (including Pitcrew's own check and install), settings and the register wizard against the real service. |
+| App | The web window is gone; what it decided (feed from the service, tray, repair at start, hand-off to Debrief) stays with its tests, and the GPUI version builds on it. |
 | macOS | Verified on a real Mac on 2026-10-22 (bundle, `SMAppService`, adopting a runner folder). Jobs get the login shell's `PATH`. |
 | Linux | systemd user service, XDG paths, `.deb` and AppImage bundles. Rust tests, the service against a fake runner and the unit text run in a Linux container and on the `ubuntu-latest` CI jobs; the `systemctl` calls, the tray and the bundles are not yet verified on a real desktop. |
 | Windows | Built and tested on the Windows CI runner; not yet verified end to end on a dedicated build machine. |
-| Installers | CI builds a Windows NSIS installer, a macOS `.dmg` and a Linux `.deb` and AppImage on tags, nightly and manual runs. Not yet published. |
+| Installers | None until the GPUI version (roadmap 1706). |
 
 ## Roadmap
 
@@ -204,21 +205,14 @@ Decisions: [0001 architecture](docs/adr/0001-architecture.md), [0002 runner auto
 
 ## Building from source
 
-Prerequisites: Rust stable (1.88+), Node 24, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
-for your OS (WebView2 on Windows, Xcode command line tools on macOS; on Linux `libwebkit2gtk-4.1-dev` and friends).
+Prerequisites: Rust stable (1.88+), and Xcode's command line tools on macOS or the MSVC build tools on Windows.
 
 ```sh
-cd app && npm ci && cd ..
-cargo test --workspace                 # core, service and app tests
-(cd app && npx ng test --watch=false)  # UI tests
-(cd app && npm start)                  # UI in a browser, against the mock backend
-(cd app && npx tauri dev)              # the desktop app
+cargo nextest run --workspace          # core, service and app tests
 cargo run -p pitcrew-service -- check-config
 ```
 
-On a Mac, `bash scripts/macos-bootstrap.sh` checks the prerequisites and builds the `.app` and `.dmg`
-([docs/macos.md](docs/macos.md)); on Linux, `bash scripts/linux-bootstrap.sh` builds the `.deb` and the AppImage
-([docs/linux.md](docs/linux.md)). More in [docs/development.md](docs/development.md).
+More in [docs/development.md](docs/development.md).
 
 ## Contributing
 
@@ -229,13 +223,13 @@ Build, test and CI details are in [docs/development.md](docs/development.md). Us
 
 ## Security and privacy
 
-- The service never trusts the app and the app never trusts the webview: every IPC field is validated in Rust, the
+- The service never trusts the app: every IPC field is validated in Rust, the
   protocol is local only (named pipe with an ACL, or a 0600 Unix socket) and bounded.
 - Pitcrew never handles passwords. Runner tokens and `.runner` files are never read, logged or stored; registration tokens
   pass straight to the runner's `register` command; secrets live only in the OS credential store.
 - Nothing unverified is installed: HTTPS, a SHA-256 from two hosts that must agree, a version check and roll-back. Pitcrew's
   own updates are minisign-signed and opt-in.
-- Tauri capabilities are least-privilege and the CSP has no `unsafe-eval` and no remote origins. No telemetry.
+- No telemetry.
 - Found a vulnerability? Please report it privately to the maintainers rather than in a public issue.
 
 ## Name and trademarks

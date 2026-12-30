@@ -240,6 +240,10 @@ fn is_test(attribute: TokenStream) -> bool {
 pub struct MayRun {
     filter: String,
     at: String,
+    /// What `filter` names.
+    fine: Modules,
+    /// Every test that the code names, as (binary id, path).
+    tests: BTreeSet<(String, String)>,
 }
 
 impl MayRun {
@@ -253,6 +257,8 @@ impl MayRun {
             return Ok(MayRun {
                 filter: String::new(),
                 at: String::new(),
+                fine: Modules::new(),
+                tests: BTreeSet::new(),
             });
         }
         // By its id from here on: `rev` may be the name of a branch, which can move.
@@ -264,6 +270,7 @@ impl MayRun {
         // Which files can have tests in a module, by all the places a file may have, and which modules may run.
         let mut claims: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
         let mut fine = Modules::new();
+        let mut all = BTreeSet::new();
         // What stands at and below these places isn't known: the names of the modules there come from file names, and those can mislead.
         let mut closed: Vec<((String, String), &str)> = Vec::new();
         for file in mounts.files().chain(mounts.unknown()) {
@@ -289,6 +296,17 @@ impl MayRun {
             }
             let acts = by_code(&mounts, &read, file);
             let own = mounts.locate(git, rev, file)?;
+            let named = names.iter().flat_map(|(_, binary, module)| {
+                let path = move |t: &str| {
+                    if module.is_empty() {
+                        t.to_string()
+                    } else {
+                        format!("{module}::{t}")
+                    }
+                };
+                tests.iter().map(move |t| (binary.clone(), path(&t.0)))
+            });
+            all.extend(named);
             for (at, inside) in names.iter().flat_map(|at| inside.iter().map(move |i| (at, i))) {
                 let module = [at.2.as_str(), inside]
                     .into_iter()
@@ -313,7 +331,24 @@ impl MayRun {
         Ok(MayRun {
             filter: filter_of(&fine),
             at,
+            fine,
+            tests: all,
         })
+    }
+
+    /// The tests that `filter` takes, when the Mac may start none of them: then a run would only end red with nothing started. `None` where it
+    /// may start one, where the code names no test that the filter takes (a wrong name, or a test that a macro makes), and for a filter that
+    /// [`Taken`] doesn't read: such a run starts, and its report says what was left out.
+    pub fn all_left_out(&self, filter: &str) -> Option<Vec<String>> {
+        let taken = Taken::all(filter)?;
+        let may_start =
+            |(binary, modules): (&String, &BTreeSet<String>)| modules.iter().any(|m| taken.iter().any(|t| t.reaches(binary, m)));
+        if self.fine.iter().any(may_start) {
+            return None;
+        }
+        let names = self.tests.iter().filter(|(b, path)| taken.iter().any(|t| t.takes(b, path)));
+        let names: Vec<String> = names.map(|(b, path)| format!("{b} {path}")).collect();
+        (!names.is_empty()).then_some(names)
     }
 
     /// The value of the workflow's input.
@@ -324,6 +359,78 @@ impl MayRun {
     /// The commit whose tests [`MayRun::input`] names; empty for another system than macOS.
     pub fn at(&self) -> &str {
         &self.at
+    }
+}
+
+/// One part of a filter that says how the paths of its tests begin: `test(=a::b)`, `test(/^a::/)`, either with `binary_id(=x) &` before it.
+struct Taken {
+    binary: Option<String>,
+    /// Every path that it takes begins so.
+    begins: String,
+    /// The paths, whole.
+    path: regex::Regex,
+}
+
+impl Taken {
+    /// The parts of `filter`, or `None` when one of them has another form.
+    fn all(filter: &str) -> Option<Vec<Taken>> {
+        // A bracket behind a backslash counts for no pair.
+        if filter.contains('\\') {
+            return None;
+        }
+        let split = |s: &str, sep| crate::plan_since::split_top(s, sep);
+        let parts = split(filter, "|").into_iter().flat_map(|p| split(&p, "+"));
+        parts.map(|p| Taken::one(p.trim())).collect()
+    }
+
+    fn one(part: &str) -> Option<Taken> {
+        let part = part.strip_prefix('(').and_then(|p| p.strip_suffix(')')).unwrap_or(part);
+        let (binary, test) = match crate::plan_since::split_top(part, "&").as_slice() {
+            [test] => (None, test.trim().to_string()),
+            [binary, test] => {
+                let id = binary.trim().strip_prefix("binary_id(=")?.strip_suffix(')')?;
+                (Some(id.to_string()), test.trim().to_string())
+            }
+            _ => return None,
+        };
+        let test = test.strip_prefix("test(")?.strip_suffix(')')?;
+        let plain = |c: &char| c.is_ascii_alphanumeric() || "_:".contains(*c);
+        let (begins, path) = if let Some(name) = test.strip_prefix('=') {
+            if !name.chars().all(|c| plain(&c)) {
+                return None;
+            }
+            (name.to_string(), format!("^{name}$"))
+        } else {
+            let pattern = test.strip_prefix('/')?.strip_suffix('/')?;
+            let mut begins: String = pattern.strip_prefix('^')?.chars().take_while(plain).collect();
+            let rest = &pattern[1 + begins.len()..];
+            // A second alternative may begin otherwise, and the last character may be left out.
+            if rest.contains('|') {
+                return None;
+            }
+            if rest.starts_with(['?', '*', '{']) {
+                begins.pop();
+            }
+            (begins, pattern.to_string())
+        };
+        // A pattern that doesn't compile is one that this doesn't read; nextest says what is wrong with it
+        let path = regex::Regex::new(&path).ok()?;
+        Some(Taken { binary, begins, path })
+    }
+
+    fn of(&self, binary: &str) -> bool {
+        self.binary.as_deref().is_none_or(|b| b == binary)
+    }
+
+    fn takes(&self, binary: &str, path: &str) -> bool {
+        self.of(binary) && self.path.is_match(path)
+    }
+
+    /// Whether it could take a test that stands directly in `module`, whatever its name.
+    fn reaches(&self, binary: &str, module: &str) -> bool {
+        let module = if module.is_empty() { String::new() } else { format!("{module}::") };
+        let below = self.begins.strip_prefix(&module);
+        self.of(binary) && (module.starts_with(&self.begins) || below.is_some_and(|name| !name.contains(':')))
     }
 }
 
@@ -800,6 +907,53 @@ mod tests {
         }
         assert!(mac.contains("binary_id(=d::bin/tool) & test(/^part::"), "{mac}");
         assert_eq!((of(Os::Linux), of(Os::Windows)), (String::new(), String::new()));
+        // A run that would start nothing is known before it is begun, by the names of what it leaves out.
+        let list = MayRun::of(Os::Macos, &git, "HEAD", "ws").unwrap();
+        let left = |filter: &str| list.all_left_out(filter).map(|names| names.join(", "));
+        let gone = Some("d::bin/tool gone::tests::t".to_string());
+        for all in [
+            "test(/^gone::tests::/)",
+            "test(=gone::tests::t)",
+            "(binary_id(=d::bin/tool) & test(/^gone::/))",
+            "test(/^gone::tests::t?/)",
+        ] {
+            assert_eq!(left(all), gone, "{all}");
+        }
+        let two = left("test(/^gone::/) + test(=side::tests::t)").unwrap();
+        assert_eq!(two, "d::bin/tool gone::tests::t, d::bin/tool side::tests::t");
+        for not in [
+            "test(/^part::/)",
+            "test(/^gone::/) | test(/^part::/)",
+            // The `x` may be left out, and `part::t` may run.
+            "test(/^gone::/) | test(/^partx?::/)",
+            // Not one that this reads, or no test that the code names.
+            "test(gone::tests)",
+            "test(/gone::/)",
+            "test(/^gone::|^part::/)",
+            "test(/^g(one|part)::/)",
+            "not test(/^part::/)",
+            "test(/^gone::/) - test(=gone::tests::t)",
+            "test(/^nowhere::/)",
+            "all()",
+        ] {
+            assert_eq!(left(not), None, "{not}");
+        }
+        assert_eq!(
+            MayRun::of(Os::Linux, &git, "HEAD", "ws").unwrap().all_left_out("test(/^gone::/)"),
+            None
+        );
+        // Without inputs nobody can start the run.
+        let asked = |filter: &str| {
+            let args = super::super::tests::args(Os::Macos, "ws", filter, 1, "fix/x", "2h");
+            let tool = super::super::Tool::Mains("ab12".into());
+            super::super::parse(&args).unwrap().inputs(&tool, &list)
+        };
+        assert!(asked("test(/^part::/)").is_ok());
+        let no = asked("test(/^gone::/)").unwrap_err();
+        assert_eq!(no.exit, paddock_cli::Exit::NotMeasured);
+        let says = "not measured: 1 test left out on the user's Mac, so no run was started: d::bin/tool gone::tests::t.";
+        assert!(no.message.starts_with(says), "{}", no.message);
+        assert!(no.hint.contains("--os linux"), "{}", no.hint);
         // The list goes with the commit that it was read at, by its id: a name may point elsewhere by the time the job starts.
         let head = git.commit_id("HEAD").unwrap().unwrap();
         assert_eq!(MayRun::of(Os::Macos, &git, "HEAD", "ws").unwrap().at(), head);

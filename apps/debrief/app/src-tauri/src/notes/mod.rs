@@ -3,8 +3,8 @@
 //! commands ([`commands`]). The notes reach the AI as one more project knowledge file ([`ai_file`]). Note text never
 //! goes to Debrief's log.
 
-pub(crate) mod commands;
-pub(crate) mod images;
+pub mod commands;
+pub mod images;
 #[cfg(test)]
 mod tests;
 

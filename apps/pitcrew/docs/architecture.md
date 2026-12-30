@@ -1,5 +1,9 @@
 # Pitcrew architecture
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; what the app decides stays as a library (`app/src-tauri`). Where this page speaks of Tauri, the webview or the Angular UI, it tells how
+> 1.0.x works; core, service and protocol are unchanged.
+
 This page ties together the design diagrams in [`docs/diagrams/`](diagrams/), all of them on one page in
 [design.md](design.md). The decisions behind them are the [ADRs](adr/0001-architecture.md); planned work is in
 [roadmap.md](roadmap.md). In short: a pure Rust core (`crates/pitcrew-core`) that holds every rule, a background

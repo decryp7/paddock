@@ -19,7 +19,6 @@ pub const VIEW_PIXELS: u64 = 4096 * 4096;
 pub const COPIES: &str = "notes/images";
 
 /// An image as the notes' image view shows it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteImage {

@@ -10,11 +10,12 @@
 //!
 //! Commands: `problem_report_preview`, `save_problem_report`, `open_activity_log`, and [`open`]'s.
 
-mod children;
+use crate::app::App;
+pub mod children;
 pub mod cli;
 pub mod manifest;
 pub mod open;
-mod recovery;
+pub mod recovery;
 pub mod redaction;
 #[cfg(test)]
 pub(crate) mod sample;
@@ -32,7 +33,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tauri::Manager;
 
 /// Debrief log bytes in a report, over the current and the newest rotated file.
 pub const LOG_WINDOW: u64 = 2 * 1024 * 1024;
@@ -594,10 +594,12 @@ pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::R
     result
 }
 
-fn inputs<R: tauri::Runtime>(app: &tauri::AppHandle<R>, include_screenshots: bool) -> ReportInputs {
+fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
     let plugins = app
-        .try_state::<crate::windows::Windows>()
-        .and_then(|w| w.all().into_iter().next())
+        .state::<crate::windows::Windows>()
+        .all()
+        .into_iter()
+        .next()
         .map(|w| {
             w.host
                 .registry
@@ -614,7 +616,7 @@ fn inputs<R: tauri::Runtime>(app: &tauri::AppHandle<R>, include_screenshots: boo
                 .collect()
         })
         .unwrap_or_default();
-    let life = app.try_state::<crate::lifecycle::Lifecycle>();
+    let life = app.state::<crate::lifecycle::Lifecycle>();
     ReportInputs {
         log_dir: crate::app_dirs::log(app).ok(),
         config_dir: crate::snapshots::config_dir(app),
@@ -622,9 +624,9 @@ fn inputs<R: tauri::Runtime>(app: &tauri::AppHandle<R>, include_screenshots: boo
         snapshots: crate::snapshots::store(app).ok(),
         plugins,
         breadcrumbs: super::breadcrumbs(None, REPORT_BREADCRUMBS),
-        safe_mode: life.as_ref().is_some_and(|l| l.safe_mode),
+        safe_mode: life.safe_mode,
         live_children: debrief_ipc::child_log::statuses(),
-        previous_crash: life.as_ref().map(|l| l.previous_crash),
+        previous_crash: Some(life.previous_crash),
         created_at: Timestamp::now(),
         system_override: None,
         include_screenshots,
@@ -633,15 +635,14 @@ fn inputs<R: tauri::Runtime>(app: &tauri::AppHandle<R>, include_screenshots: boo
 }
 
 /// What a problem report would contain, for the user to review.
-#[tauri::command]
-pub async fn problem_report_preview<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn problem_report_preview(
+    app: App,
     description: Option<String>,
     include_screenshots: Option<bool>,
 ) -> CmdResult<ProblemReportPreview> {
     let inputs = inputs(&app, include_screenshots.unwrap_or(false));
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || preview(&inputs, description.as_deref().unwrap_or("")))
+        crate::runtime::spawn_blocking(move || preview(&inputs, description.as_deref().unwrap_or("")))
             .await
             .map_err(err),
     )
@@ -649,9 +650,8 @@ pub async fn problem_report_preview<R: tauri::Runtime>(
 
 /// Writes the problem report to `path` (chosen in the save dialog) as a background export job and returns
 /// the job at once ("Show in folder" when the zip is there). Refuses to replace a file unless `overwrite`.
-#[tauri::command]
-pub async fn save_problem_report<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn save_problem_report(
+    app: App,
     grants: crate::paths::WindowGrants,
     path: String,
     description: Option<String>,
@@ -713,8 +713,7 @@ pub fn write_activity_project(data_dir: &Path, log_dir: &Path) -> anyhow::Result
 
 /// Help ▸ Show activity log: opens Debrief's own logs (they are CLEF, so Debrief reads them) in a new window,
 /// filtered to the activity entries. Returns the new window's label.
-#[tauri::command]
-pub async fn open_activity_log<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CmdResult<String> {
+pub async fn open_activity_log(app: App) -> CmdResult<String> {
     let log_dir = crate::app_dirs::log(&app).map_err(err)?;
     let data_dir = crate::app_dirs::data(&app).map_err(err)?;
     let project = write_activity_project(&data_dir, &log_dir).map_err(err)?;
@@ -1426,7 +1425,7 @@ pub(crate) mod tests {
         let app = crate::test_support::test_app(None);
         let handle = app.handle().clone();
         log::info!(target: super::super::SOURCE_CONTEXT, SourceContext = super::super::SOURCE_CONTEXT, Operation = "report.test", Trigger = "menu", Window = "main"; "User report.test via menu");
-        let p = tauri::async_runtime::block_on(problem_report_preview(handle.clone(), Some("d".into()), None)).unwrap();
+        let p = crate::runtime::block_on(problem_report_preview(handle.clone(), Some("d".into()), None)).unwrap();
         assert!(p.steps.iter().any(|s| s.contains("report.test")), "{:?}", p.steps);
         assert!(!p.system_info["plugins"].as_array().unwrap().is_empty());
         let out_scratch = tempfile::tempdir().unwrap();
@@ -1461,14 +1460,14 @@ pub(crate) mod tests {
         crate::test_support::job_done(&app, again);
         let _ = std::fs::remove_file(out);
         // A mock app has no real window to open; the project it would open is checked below.
-        let _ = tauri::async_runtime::block_on(open_activity_log(handle));
+        let _ = crate::runtime::block_on(open_activity_log(handle));
     }
 
     #[test]
     fn snapshots_saved_through_the_command_carry_the_windows_breadcrumbs() {
         let _g = crate::activity::test_capture();
         log::info!(target: super::super::SOURCE_CONTEXT, SourceContext = super::super::SOURCE_CONTEXT, Operation = "export.csv", Trigger = "menu", Window = "w-snap-crumbs", Title = "Export CSV"; "User export.csv via menu");
-        let app = tauri::test::mock_app();
+        let app = crate::test_support::test_app(None);
         let png = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1],

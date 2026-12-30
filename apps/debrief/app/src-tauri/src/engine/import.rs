@@ -3,6 +3,7 @@
 //! bytes, the current file) is the job's, Cancel cancels the session, and its report is the result. Readers keep
 //! working meanwhile (the store never blocks them). The annotators run over the new data before the job ends.
 
+use crate::app::App;
 use crate::jobs::{Controls, Done, JobCtx, JobPhase, JobProgress, JobResult, JobSpec, PhaseScale};
 use crate::windows::{CurrentWindow, WindowState};
 use crate::CmdResult;
@@ -11,7 +12,6 @@ use debrief_core::workspace::{ImportPhase, ProgressSnapshot};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Runtime};
 
 /// How often a running import's progress is read.
 const POLL: Duration = Duration::from_millis(100);
@@ -132,7 +132,7 @@ pub(crate) fn in_job(win: &WindowState, ctx: &JobCtx, cancel: &AtomicBool, start
 
 /// Runs an import as the window's import job and waits for its report. For callers that are not commands (the watched
 /// folders' thread): a command starts its job and returns its id (see [`crate::workspace_commands`]).
-pub(crate) async fn run<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow, spec: JobSpec, start: Start) -> CmdResult<ImportReport> {
+pub(crate) async fn run(app: &App, state: &CurrentWindow, spec: JobSpec, start: Start) -> CmdResult<ImportReport> {
     let (controls, flag) = controls();
     let win = state.arc().clone();
     crate::jobs::run(
@@ -149,8 +149,8 @@ pub(crate) async fn run<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow, s
 
 /// Starts an import job without waiting for it (a profile change re-derives in the background); `then` runs
 /// with the report once it is done, and its failure fails the job. Returns the job's id.
-pub(crate) fn start<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn start(
+    app: &App,
     state: &CurrentWindow,
     spec: JobSpec,
     start: Start,

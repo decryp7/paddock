@@ -1,5 +1,7 @@
 //! ADR 0001 in code: the request path has no way to reach the network.
 
+#[cfg(unix)]
+use paddock_testkit::TestCommand;
 use std::path::Path;
 
 fn src(name: &str) -> String {
@@ -83,4 +85,42 @@ fn the_update_checker_only_asks_hugging_face_for_repositories_through_the_url_bu
     // Everything that reaches the checker from the library is a repository id of a model that was downloaded.
     let lib = src("library.rs");
     assert!(lib.contains("Installed::from_disk"));
+}
+
+/// The check of the whole app (`scripts/ci/privacy-check.sh`) over a small copy of the tree: it names a second user of `reqwest`, and
+/// a folder that isn't there is "not known", never "nothing found".
+#[cfg(unix)]
+#[allow(clippy::disallowed_methods)] // a test that starts one short script and waits for its end
+#[test]
+fn the_check_of_the_whole_app_fails_on_a_second_user_and_on_a_folder_it_cannot_read() {
+    let app = tempfile::tempdir().unwrap();
+    let put = |path: &str, text: &str| {
+        let path = app.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put(
+        "scripts/ci/privacy-check.sh",
+        include_str!("../../../../scripts/ci/privacy-check.sh"),
+    );
+    put("crates/pitwall-server/src/egress.rs", "use reqwest::Client;\n");
+    put("crates/pitwall-server/Cargo.toml", "reqwest = \"0.13\"\n");
+    let run = || {
+        let out = TestCommand::new("bash")
+            .arg(app.path().join("scripts/ci/privacy-check.sh"))
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let (passed, said) = run();
+    assert!(!passed && said.contains("not known"), "app/src-tauri is missing: {said}");
+    put("app/src-tauri/src/lib.rs", "pub mod tray;\n");
+    assert_eq!(run(), (true, "reqwest: 3 files searched\n".to_string()));
+    put("app/src-tauri/src/lib.rs", "use reqwest::get;\n");
+    let (passed, said) = run();
+    assert!(!passed && said.contains("app/src-tauri/src/lib.rs:1:"), "{said}");
+    put("app/src-tauri/src/lib.rs", "pub mod tray;\n");
+    put("app/src-tauri/Cargo.toml", "reqwest = \"0.13\"\n");
+    let (passed, said) = run();
+    assert!(!passed && said.contains("only pitwall-server may depend on reqwest"), "{said}");
 }

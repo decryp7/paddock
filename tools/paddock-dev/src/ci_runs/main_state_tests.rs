@@ -1,5 +1,6 @@
 // ci-runs-reader: tests the page's answer about main, over the fake runs API
 use super::*;
+use crate::ci_runs::board::{Mains, Readable};
 use crate::ci_runs::replay::dir_of;
 use crate::ci_runs::testutil::Fake;
 use serde_json::{Value, json};
@@ -481,5 +482,269 @@ fn only_the_server_s_own_word_makes_a_run_private() {
             .run_is_private(9)
             .unwrap_err()
             .contains("shows no run 9")
+    );
+}
+
+const WORKFLOWS: &str = "https://gitea.invalid/api/v1/repos/example/tides/contents/.gitea/workflows?ref=c0ffee";
+/// All reports to a commit, the newest first. The sort's name is the server's, and wrong.
+const REPORTS: &str = "https://gitea.invalid/api/v1/repos/example/tides/commits/c0ffee/statuses?sort=leastindex&limit=50&page=";
+/// What Gitea 28.5 said to a job of another private repository that asked for the workflows, on 30 December 2026.
+const REFUSED: &str = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"user should have specific read permission or be a repo admin or a site admin\",\"url\":\"https://gitea.invalid/api/swagger\"}";
+
+/// One entry of the server's list of reports to a commit (its fields of 30 December 2026). `elsewhere` gives it its number.
+fn report(job: u64, name: &str, state: &str, says: &str) -> Value {
+    report_of(9, job, name, state, says)
+}
+
+fn report_of(run: u64, job: u64, name: &str, state: &str, says: &str) -> Value {
+    json!({
+        "status": state, "target_url": format!("/example/tides/actions/runs/{run}/jobs/{job}"), "description": says,
+        "context": name, "creator": null, "created_at": "2026-03-02T09:00:00+08:00", "updated_at": "2026-03-02T09:10:00+08:00",
+    })
+}
+
+/// The server's pages of `reports`, which are given in the order in which they came.
+fn put_reports(f: &mut Fake, reports: &[Value]) {
+    let mut all: Vec<Value> = reports.to_vec();
+    for (n, r) in all.iter_mut().enumerate() {
+        r["id"] = json!(n + 1);
+    }
+    all.reverse();
+    let pages: Vec<Value> = all.chunks(50).map(|page| page.into()).collect();
+    for (n, page) in pages.into_iter().chain([json!([])]).enumerate() {
+        f.json(&format!("{REPORTS}{}", n + 1), page);
+    }
+}
+
+/// A private repository as the job of another one sees it: its code, and what was reported to its commit.
+fn elsewhere(reports: &[Value], files: &[(&str, &str)]) -> Fake {
+    let mut f = Fake::default();
+    f.error(&format!("{API}/actions/workflows"), REFUSED);
+    f.error(&format!("{API}/actions/runs?branch=main&limit=50&page=1"), REFUSED);
+    f.json(&format!("{API}/branches/main"), json!({"name": "main", "commit": {"id": "c0ffee"}}));
+    put_reports(&mut f, reports);
+    let names: Vec<Value> = files.iter().map(|(n, _)| json!({"name": n, "type": "file"})).collect();
+    f.json(WORKFLOWS, names.into());
+    for (name, text) in files {
+        f.file(&format!("{API}/raw/.gitea/workflows/{name}?ref=c0ffee"), text);
+    }
+    f
+}
+
+#[test]
+fn a_repository_whose_runs_may_not_be_read_is_judged_by_what_its_jobs_reported() {
+    use MainState::{Green, Red, Running};
+    let check = "name: check\non:\n  push:\n  pull_request:\njobs:\n  tides: {}\n  moon:\n    name: the moon\n";
+    let nightly = "on:\n  schedule:\n    - cron: '1 1 * * *'\njobs:\n  night: {}\n";
+    let files = [("check.yml", check), ("nightly.yml", nightly), ("README.md", "")];
+    let read = |reports: &[Value]| main_state(&mut client(&mut elsewhere(reports, &files)), AT, Judged::ByReports);
+    let good = report(1, "check / tides (push)", "success", "Successful in 6s");
+    let moon = |state, says| report(2, "check / the moon (push)", state, says);
+
+    for (last, state, job, says) in [
+        (moon("success", "Successful in 1s"), Green, 2, "all 2 checks of its newest commit"),
+        (moon("skipped", "Skipped"), Green, 1, "all 2 checks of its newest commit"),
+        (
+            moon("failure", "Failing after 1s"),
+            Red,
+            2,
+            "a run of this commit is red: check / the moon (push)",
+        ),
+        (
+            moon("pending", "In progress"),
+            Running,
+            2,
+            "a run of this commit still runs: check / the moon (push)",
+        ),
+    ] {
+        let got = read(&[good.clone(), last]).unwrap();
+        assert_eq!((got.state, got.says.as_str(), got.at), (state, says, Some(ENDED)));
+        let run = got.run.unwrap();
+        assert_eq!((run.name, run.address), ("run 9".into(), format!("{AT}/actions/runs/9/jobs/{job}")));
+    }
+    let failed = report(1, "check / tides (push)", "failure", "Failing after 6s");
+    assert_eq!(read(&[moon("failure", "Canceled after 1s"), failed]).unwrap().state, Red);
+
+    for (reports, why) in [
+        // A job that waits is in no report, so the server's own sum says "success" here.
+        (vec![good.clone()], "has not reported: check / the moon (push) of run 9"),
+        (vec![], "has not reported: check / tides (push), check / the moon (push)"),
+        (
+            vec![good.clone(), moon("failure", "Canceled after 1s")],
+            "check / the moon (push) of run 9 of its newest commit was stopped",
+        ),
+        (vec![good.clone(), moon("warning", "x")], "nobody here knows what that means"),
+        (vec![good.clone(), json!({"context": "x"})], "a report of a check cannot be read"),
+    ] {
+        let said = read(&reports).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// A commit that was pushed as a branch and as main has two runs whose jobs have the same names. Taken from the playbook's 408d5565b2.
+#[test]
+fn a_run_that_ended_later_hides_no_other_run_of_the_commit() {
+    const CHECK: &str = "check / tides (push)";
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")];
+    let read = |reports: &[Value]| main_state(&mut client(&mut elsewhere(reports, &files)), AT, Judged::ByReports);
+    let red = report_of(8, 1, CHECK, "failure", "Failing after 1s");
+    let good = report_of(9, 2, CHECK, "success", "Successful in 1s");
+    let going = report_of(8, 1, CHECK, "pending", "In progress");
+    for order in [[red.clone(), good.clone()], [good.clone(), red.clone()]] {
+        let got = read(&order).unwrap();
+        assert_eq!(got.state, MainState::Red);
+        assert_eq!(got.says, "a run of this commit is red: check / tides (push)");
+        assert_eq!(got.run.unwrap().address, format!("{AT}/actions/runs/8/jobs/1"));
+    }
+    assert_eq!(read(&[going, good.clone()]).unwrap().state, MainState::Running);
+    let stopped = report_of(8, 1, CHECK, "failure", "Canceled after 1s");
+    let said = read(&[stopped, good.clone()]).unwrap_err();
+    assert!(said.contains("of run 8 of its newest commit was stopped"), "{said}");
+
+    // The same run again, in a job of its own, replaces what it said before.
+    let again = report_of(8, 3, CHECK, "success", "Successful in 1s");
+    let got = read(&[red.clone(), good.clone(), again]).unwrap();
+    assert_eq!(
+        (got.state, got.says.as_str()),
+        (MainState::Green, "all 2 checks of its newest commit")
+    );
+
+    // The red one is on the second page.
+    let mut many = vec![red];
+    many.extend(vec![good; 61]);
+    assert_eq!(read(&many).unwrap().state, MainState::Red);
+}
+
+/// One run of a workflow has reported all its jobs, and another one of the same commit has not.
+#[test]
+fn a_run_that_has_not_reported_all_its_jobs_is_not_covered_by_another() {
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n  moon: {}\n")];
+    let (tides, moon) = ("check / tides (push)", "check / moon (push)");
+    let good = |run, name| report_of(run, 1, name, "success", "Successful in 1s");
+    let read = |reports: &[Value]| main_state(&mut client(&mut elsewhere(reports, &files)), AT, Judged::ByReports);
+    let said = read(&[good(8, tides), good(9, tides), good(9, moon)]).unwrap_err();
+    assert!(said.ends_with("has not reported: check / moon (push) of run 8"), "{said}");
+    assert_eq!(
+        read(&[good(8, tides), good(9, tides), good(9, moon), good(8, moon)]).unwrap().state,
+        MainState::Green
+    );
+}
+
+#[test]
+fn a_list_of_reports_that_is_not_whole_is_not_known() {
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")];
+    let good = report(1, "check / tides (push)", "success", "Successful in 6s");
+    let with = |change: &dyn Fn(&mut Fake)| {
+        let mut f = elsewhere(&vec![good.clone(); 60], &files);
+        change(&mut f);
+        main_state(&mut client(&mut f), AT, Judged::ByReports)
+    };
+    assert_eq!(with(&|_| {}).unwrap().state, MainState::Green);
+    let page = |numbers: std::ops::RangeInclusive<u64>| -> Value {
+        let numbered = |n| {
+            let mut r = good.clone();
+            r["id"] = json!(n);
+            r
+        };
+        numbers.rev().map(numbered).collect::<Vec<_>>().into()
+    };
+    let second = format!("{REPORTS}2");
+    // One came in while the pages were read, and moved the others on.
+    assert_eq!(with(&|f| f.json(&second, page(1..=11))).unwrap().state, MainState::Green);
+    for (why, change) in [
+        (
+            "holds 59 of 60",
+            Box::new(|f: &mut Fake| f.json(&second, page(1..=9))) as Box<dyn Fn(&mut Fake)>,
+        ),
+        ("the server gave no list", Box::new(|f| f.json(&second, json!({})))),
+        ("the server gave no list", Box::new(|f| f.remove_json(&second))),
+        ("error: 403", Box::new(|f| f.error(&second, REFUSED))),
+        (
+            "more than 20 pages",
+            Box::new(|f| (3..=21).for_each(|n| f.json(&format!("{REPORTS}{n}"), page(1..=1)))),
+        ),
+    ] {
+        let said = with(&*change).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// Only a page of this repository becomes a link.
+#[test]
+fn a_report_that_names_no_run_of_this_repository_is_not_known() {
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")];
+    let of = |page: &str| {
+        let mut r = report(1, "check / tides (push)", "success", "Successful in 6s");
+        r["target_url"] = json!(page);
+        main_state(&mut client(&mut elsewhere(&[r], &files)), AT, Judged::ByReports)
+    };
+    for good in [
+        "/example/tides/actions/runs/9/jobs/2",
+        "https://gitea.invalid/Example/tides/actions/runs/9/jobs/2",
+    ] {
+        let run = of(good).unwrap().run.unwrap();
+        assert_eq!(run.address, format!("{AT}/actions/runs/9/jobs/2"), "{good}");
+    }
+    for bad in [
+        "/other/tides/actions/runs/9/jobs/2",
+        "https://elsewhere.invalid/example/tides/actions/runs/9/jobs/2",
+        "https://elsewhere.invalid/build/7",
+        "/example/tides/actions/runs/9",
+        "/example/tides/actions/runs/9\"onclick=/jobs/2",
+        "/example/tides/actions/runs/9/jobs/2?x=1",
+        "",
+    ] {
+        let said = of(bad).unwrap_err();
+        assert!(said.contains("names no run of this repository"), "{bad}: {said}");
+    }
+}
+
+/// Which jobs a matrix or a condition makes is not worked out: the names differ then, and that is no green.
+#[test]
+fn a_job_whose_name_is_made_at_run_time_leaves_main_not_known() {
+    let of = |file: &str, reports: &[Value]| {
+        let mut f = elsewhere(reports, &[("check.yml", file)]);
+        main_state(&mut client(&mut f), AT, Judged::ByReports)
+    };
+    let one = [report(1, "check.yml / tides (linux) (push)", "success", "Successful in 6s")];
+    let matrix = "on: [push]\njobs:\n  tides:\n    strategy: {matrix: {os: [linux]}}\n";
+    assert!(of(matrix, &one).unwrap_err().contains("has not reported: check.yml / tides (push)"));
+    for (file, why) in [("jobs: {}", "does not say what starts it"), ("a: [", "cannot be read")] {
+        let said = of(file, &one).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+    let mut none = elsewhere(&one, &[]);
+    none.remove_json(WORKFLOWS);
+    let said = main_state(&mut client(&mut none), AT, Judged::ByReports).unwrap_err();
+    assert_eq!(said, "it has no folder of workflows");
+}
+
+/// The page shows a reason as it is, and each repository is read by what the job may ask of it.
+#[test]
+fn the_board_s_repositories_are_read_as_the_job_may_and_no_reason_is_an_answer_of_curl() {
+    let mut f = elsewhere(
+        &[report(1, "check / tides (push)", "success", "Successful in 1s")],
+        &[("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")],
+    );
+    let also = ["example/tides".to_string()];
+    let mains = Mains {
+        project: "example/lamps",
+        lands: Judged::ByWorkflows { own: None },
+        roadmap: "example/tides",
+        own_run: None,
+        also: &also,
+    };
+    let read = mains.read(&mut f, "https://gitea.invalid", "t");
+    let names: Vec<&str> = read.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["example/lamps", "example/tides", "example/tides"]);
+    assert_eq!(
+        read[1].main.as_ref().unwrap_err(),
+        "the server does not let this job read it; the log of the job that made this page says why"
+    );
+    assert_eq!(read[2].main.as_ref().unwrap().state, MainState::Green);
+    // The readers still know an answer that says there is none.
+    assert_eq!(
+        Client::new(&mut Readable(&mut f), "https://gitea.invalid", "example/tides", "t").run(9),
+        Ok(None)
     );
 }

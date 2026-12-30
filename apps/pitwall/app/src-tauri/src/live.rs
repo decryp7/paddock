@@ -1,5 +1,5 @@
-//! The live feed: one task keeps a connection to `GET /mgmt/v1/live`, forwards every update to the UI as the Tauri event
-//! `pitwall://live`, keeps the tray model current and redraws the tray. It reconnects with a capped back-off and says
+//! The live feed: one task keeps a connection to `GET /mgmt/v1/live`, forwards every update to its
+//! [`LiveSink`], which keeps the tray model current and redraws the tray. It reconnects with a capped back-off and says
 //! "server not running" in the tray in between. No polling; nothing is logged but connection state (never content).
 
 use crate::server_client::{FrameStream, ServerClient};
@@ -8,8 +8,6 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The Tauri event the UI listens to (`tauri-backend.ts`).
-pub const EVENT: &str = "pitwall://live";
 /// The delays between reconnect attempts: quick at first, then every 10 s.
 const RECONNECT: [u64; 5] = [1, 2, 4, 8, 10];
 /// Longest wait for the stream to open or for the seed snapshot.

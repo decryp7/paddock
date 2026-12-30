@@ -4,11 +4,8 @@
 use crate::error::{invalid, Result};
 use crate::{is_image_key, label, MAX_IMAGE_SIDE, MAX_LABEL_CHARS, MAX_PATH_CHARS, MAX_REGIONS};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "ts")]
-use ts_rs::TS;
 
 /// A rectangle in an image's own pixels (of the original file, not of a scaled copy).
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "NoteRegion"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Region {
@@ -30,7 +27,6 @@ impl Region {
 
 /// The image a note marks: its content key ([`crate::image_key`]), file name, original size and the file it was
 /// opened from (none when it opens only from the project's copy).
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "NoteImageRef"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageRef {
@@ -61,7 +57,6 @@ impl ImageRef {
 }
 
 /// What a note is about (`kind` on the wire).
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "NoteAnchor"))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Anchor {
@@ -69,10 +64,8 @@ pub enum Anchor {
     /// (shown when the event no longer resolves).
     #[serde(rename_all = "camelCase")]
     Event {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         event_id: u64,
         #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
         ts: Option<i64>,
         #[serde(default)]
         source: String,
@@ -80,26 +73,16 @@ pub enum Anchor {
         excerpt: String,
     },
     /// A moment of the timeline (epoch ms).
-    Instant {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        at: i64,
-    },
+    Instant { at: i64 },
     /// A range of the timeline (epoch ms, `from` before `to`).
-    Range {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        from: i64,
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        to: i64,
-    },
+    Range { from: i64, to: i64 },
     /// A source (file) of the workspace, by its path as the workspace lists it.
     Source { path: String },
     /// A marker (`to` none) or a span (`to` its end) by name.
     Marker {
         name: String,
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         from: i64,
         #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
         to: Option<i64>,
     },
     /// A point of a chart: its title, series, time and value.
@@ -108,7 +91,6 @@ pub enum Anchor {
         chart: String,
         #[serde(default)]
         series: Option<String>,
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         at: i64,
         #[serde(default)]
         value: Option<f64>,

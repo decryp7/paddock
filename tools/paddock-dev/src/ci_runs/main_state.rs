@@ -4,9 +4,10 @@
 //!
 //! The project whose landings `./dev land` makes is judged as they are: by the counting run of main's newest commit ([`Judged::AsLandings`]). A newer
 //! run of something else, such as a mutation run, says nothing about it. Every other repository is judged by the newest run of each workflow
-//! that its main branch still has ([`Judged::ByWorkflows`]).
+//! that its main branch still has ([`Judged::ByWorkflows`]). The job that makes the page may not read the runs of another private repository:
+//! Gitea gives its token only the code there. So such a one is judged by what the jobs of main's newest commit reported ([`Judged::ByReports`]).
 
-use super::client::{Client, RUNS_A_PAGE, RunInfo, encode_path};
+use super::client::{Client, RUNS_A_PAGE, Report, RunInfo, encode_path};
 use super::dispatch_guards::passed_over;
 use super::green::{self, Touched};
 use super::time::ts;
@@ -14,6 +15,7 @@ use super::verdict::{self, Verdict};
 use crate::plan_since::workflow_file;
 use devkit_roadmap::{Main, MainState, Run, Seen};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The branch.
@@ -39,6 +41,8 @@ pub enum Judged<'a> {
         /// The run that asks, when it is one of this repository: it cannot judge itself.
         own: Option<u64>,
     },
+    /// What the jobs of its newest commit reported to it.
+    ByReports,
 }
 
 /// Whether main of the repository that `client` reads is green. `at` is the [`address`] of the repository.
@@ -48,6 +52,7 @@ pub fn main_state(client: &mut Client<'_>, at: &str, by: Judged<'_>) -> Seen<Mai
             for_a_person(client, workflow, sha, &mut |c, s| green::landing_touched_in(c, workflow, root, s))
         }),
         Judged::ByWorkflows { own } => each_workflow(client, at, own),
+        Judged::ByReports => each_report(client, at),
     }
 }
 
@@ -74,10 +79,15 @@ fn for_a_person(
     }
 }
 
+/// The newest commit of main.
+fn newest(client: &mut Client<'_>) -> Seen<String> {
+    let head = client.branch_head(MAIN)?;
+    head.ok_or_else(|| "the server shows no branch main here: a wrong repository name, or a token without access to it".into())
+}
+
 /// How the counting run of `workflow` on main's newest commit ended. `grade` is the reader that landings use, asked about that commit.
 fn counting_run(client: &mut Client<'_>, at: &str, workflow: &str, grade: &mut dyn FnMut(&mut Client<'_>, &str) -> Verdict) -> Seen<Main> {
-    let head = client.branch_head(MAIN)?;
-    let head = head.ok_or("the server shows no branch main here: a wrong repository name, or a token without access to it")?;
+    let head = newest(client)?;
     let what = "the counting run of its newest commit";
     let mut refused = None;
     let (state, run, says) = match grade(client, &head) {
@@ -171,6 +181,97 @@ fn each_workflow(client: &mut Client<'_>, at: &str, own: Option<u64>) -> Seen<Ma
         says.push_str("; the run that made this page is not counted");
     }
     Ok(shown(at, *state, run, says))
+}
+
+/// How the jobs of main's newest commit ended, by their own reports: one red one is red, else one that still runs is running. A report doesn't
+/// say for which branch its run was, so every run of the commit counts, and the words speak of the commit. The commit is green when every job
+/// that a push starts has reported, in each run of its workflow. Which of them a condition or a matrix leaves out or renames is not worked out
+/// here: then it is not known.
+fn each_report(client: &mut Client<'_>, at: &str) -> Seen<Main> {
+    let head = newest(client)?;
+    let reports = client.reports(&head)?;
+    let stopped = |r: &&Report| r.state == "failure" && r.says.starts_with("Canceled");
+    let is = |state: &'static str| reports.iter().find(move |r| r.state == state && !stopped(r));
+    for (state, found, does) in [
+        (MainState::Red, is("failure").or_else(|| is("error")), "is red"),
+        (MainState::Running, is("pending"), "still runs"),
+    ] {
+        if let Some(r) = found {
+            return Ok(reported(at, state, r, format!("a run of this commit {does}: {}", r.name)));
+        }
+    }
+    if let Some(r) = reports.iter().find(stopped) {
+        return Err(format!("{} of run {} of its newest commit was stopped", r.name, r.run));
+    }
+    if let Some(r) = reports.iter().find(|r| !matches!(r.state.as_str(), "success" | "skipped")) {
+        return Err(format!(
+            "{} ended with {:?}, and nobody here knows what that means",
+            r.name, r.state
+        ));
+    }
+    let mut missing = Vec::new();
+    for (file, text) in client.workflow_texts(&head)? {
+        let started = started_by_a_push(&file, &text)?;
+        let runs: BTreeSet<u64> = reports.iter().filter(|r| started.contains(&r.name)).map(|r| r.run).collect();
+        if runs.is_empty() {
+            missing.extend(started);
+            continue;
+        }
+        for name in &started {
+            let without = runs.iter().filter(|run| !reports.iter().any(|r| r.run == **run && r.name == *name));
+            missing.extend(without.map(|run| format!("{name} of run {run}")));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "no check of its newest commit failed, and one has not reported: {}",
+            missing.join(", ")
+        ));
+    }
+    let last = reports
+        .iter()
+        .filter(|r| r.state == "success")
+        .max_by_key(|r| ts(&r.at).map(|ms| ms as i64));
+    let last = last.ok_or("no check of its newest commit ran")?;
+    Ok(reported(
+        at,
+        MainState::Green,
+        last,
+        format!("all {} checks of its newest commit", reports.len()),
+    ))
+}
+
+/// The names under which the jobs of a workflow report when a push starts it.
+fn started_by_a_push(file: &str, text: &str) -> Seen<Vec<String>> {
+    let doc = paddock_ci_config::yaml::parse(text).map_err(|e| format!("its workflow {file} cannot be read: {e}"))?;
+    let on = doc
+        .get("on")
+        .ok_or_else(|| format!("its workflow {file} does not say what starts it"))?;
+    let push = |t: Option<&str>| t == Some("push");
+    if !push(on.text()) && !on.items().iter().any(|i| push(i.text())) && on.get("push").is_none() {
+        return Ok(Vec::new());
+    }
+    let workflow = doc.get_text("name").unwrap_or(file);
+    let jobs = doc.get("jobs").map(|j| j.entries()).unwrap_or_default();
+    let name = |(id, job): &(String, _)| {
+        format!(
+            "{workflow} / {} (push)",
+            paddock_ci_config::yaml::Node::get_text(job, "name").unwrap_or(id)
+        )
+    };
+    Ok(jobs.iter().map(name).collect())
+}
+
+fn reported(at: &str, state: MainState, by: &Report, says: String) -> Main {
+    Main {
+        state,
+        says,
+        run: Some(Run {
+            name: format!("run {}", by.run),
+            address: format!("{at}/actions/runs/{}/jobs/{}", by.run, by.job),
+        }),
+        at: ts(&by.at).map(|ms| (ms / 1000.0) as i64),
+    }
 }
 
 /// The newest runs that `query` names, the newest first. `asked` says whether one is what was asked for: a server that ignores the question

@@ -1,5 +1,5 @@
 //! Speech input in the app (ADR 0023 Decision 5, WP-7): the microphone is opened here, in `Pitwall.app` (the process the OS
-//! asks the user about, with a window to explain it), never in the service or the webview.
+//! asks the user about, with a window to explain it), never in the service.
 //!
 //! - [`capture`]: the [`Capture`] port the recorder opens a device through, and the bounded hand-over of frames from the audio
 //!   thread ([`Frames`]).

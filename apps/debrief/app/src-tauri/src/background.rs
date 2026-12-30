@@ -4,10 +4,11 @@
 //! [`crate::jobs`] mirrors here. Producers register a [`TaskSpec`] with an
 //! optional stop action; listeners (tray, UI event) are told about changes.
 //!
-//! The registry is plain Rust (no Tauri) so it is unit-testable; `lib.rs`
-//! manages one instance and wires the listeners. Commands:
+//! The registry is plain Rust (no window) so it is unit-testable; [`crate::start`]
+//! makes one instance and wires the listeners. Commands:
 //! `background_tasks`, `stop_background_task`. Event: `debrief://background-tasks`.
 
+use crate::app::App;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -63,7 +64,7 @@ struct Entry {
     stop: Option<StopFn>,
 }
 
-/// The registry. Managed as Tauri state; cheap to share behind `Arc`.
+/// The registry. One per app; cheap to share behind `Arc`.
 #[derive(Default)]
 pub struct BackgroundTasks {
     entries: Mutex<Vec<Entry>>,
@@ -206,17 +207,15 @@ impl BackgroundTasks {
 }
 
 /// The running background work, for the status bar.
-#[tauri::command]
-pub async fn background_tasks(tasks: tauri::State<'_, BackgroundTasks>) -> crate::CmdResult<Vec<TaskInfo>> {
+pub async fn background_tasks(tasks: &BackgroundTasks) -> crate::CmdResult<Vec<TaskInfo>> {
     Ok(tasks.list())
 }
 
 /// Stops a background task (off the UI thread: stopping may join a worker or run `logman`).
-#[tauri::command]
-pub async fn stop_background_task<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> crate::CmdResult<()> {
+pub async fn stop_background_task(app: App, id: String) -> crate::CmdResult<()> {
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || {
-            let tasks = tauri::Manager::try_state::<BackgroundTasks>(&app).ok_or("Debrief is not ready yet")?;
+        crate::runtime::spawn_blocking(move || {
+            let tasks = app.state::<BackgroundTasks>();
             tasks.stop(&id).map_err(crate::err)
         })
         .await

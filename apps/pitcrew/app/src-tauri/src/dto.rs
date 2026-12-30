@@ -213,7 +213,7 @@ pub struct ServiceInstall {
     pub not_in_login_items: bool,
 }
 
-/// `BackendEvent`, emitted as the Tauri event `pitcrew://event`.
+/// What the feed of the service tells a window ([`crate::events::Shell::event`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BackendEvent {

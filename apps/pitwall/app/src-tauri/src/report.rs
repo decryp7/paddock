@@ -15,12 +15,14 @@
 //! `admin.key`), the response cache, the slot saves, partial downloads and the model files themselves. Keys that reach a log
 //! or a settings file anyway (`pw_…`, `pmk_…`) are replaced by the shared redactor's prefixed-token rule.
 
+use crate::commands::{forward, SharedClient};
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::runtime::Handle;
 
 /// The largest file a section reads.
 pub const MAX_FILE: u64 = 512 * 1024;
@@ -40,12 +42,42 @@ pub trait Ask: Send + Sync {
     fn service(&self) -> Result<Value, String>;
 }
 
+/// The file in the config folder with the settings of the app's frame; the report takes it in.
+pub const SHELL_SETTINGS_FILE: &str = "shell-settings.json";
+
+/// Report a problem's setup: paddock-diag's built-in sections (system facts, the frame's settings, the crash markers, and the dated logs of
+/// the app, the server and the command line, read from disk so they are there with the server down), then Pitwall's own ([`sections`]),
+/// the Performance section, and `log`: its pending repeats are written before a report, and its Logging section sets the level.
+pub fn setup(client: SharedClient, runtime: Handle, log: Option<paddock_log::LogHandle>) -> Result<paddock_diag::Setup, String> {
+    let dirs = paddock_env::AppId::new(crate::APP_ID, crate::APP_NAME)
+        .and_then(|id| paddock_env::AppDirs::for_app(&id))
+        .map_err(|e| e.to_string())?;
+    let data = crate::app_state::data_dir().ok_or("Pitwall's data folder cannot be found")?;
+    let moved = std::env::var("PITWALL_HOME").ok();
+    let setup = setup_in(dirs, data, moved.as_deref(), Arc::new(Live { client, runtime }));
+    Ok(match log {
+        Some(handle) => setup.log(handle),
+        None => setup,
+    })
+}
+
+/// [`setup`] over given folders and answers.
+fn setup_in(dirs: paddock_env::AppDirs, data: PathBuf, pitwall_home: Option<&str>, ask: Arc<dyn Ask>) -> paddock_diag::Setup {
+    let commit = option_env!("PADDOCK_BUILD_COMMIT").unwrap_or("");
+    let info = paddock_diag::AppInfo::new(crate::APP_ID, crate::APP_NAME, crate::VERSION, commit);
+    let own = sections(data, pitwall_home, dirs.logs(), ask);
+    let mut setup = paddock_diag::Setup::new(info, dirs).settings_file(SHELL_SETTINGS_FILE);
+    for section in own {
+        setup = setup.section(section);
+    }
+    setup.section(Arc::new(paddock_diag::perf::PerformanceSection::new()))
+}
+
 /// The sections of the installed app over its data folder; `app_logs` is the app's own log folder (the built-in Logs section
 /// reads it), so a moved data folder's logs are added when they are elsewhere.
-pub fn sections<R: tauri::Runtime>(app: &tauri::AppHandle<R>, data: PathBuf, app_logs: &Path) -> Vec<Arc<dyn Section>> {
-    let mut out = pitwall_sections(data, Arc::new(Live(app.clone())));
-    let home = std::env::var("PITWALL_HOME").ok();
-    if let Some(dir) = moved_logs(home.as_deref(), app_logs) {
+fn sections(data: PathBuf, pitwall_home: Option<&str>, app_logs: &Path, ask: Arc<dyn Ask>) -> Vec<Arc<dyn Section>> {
+    let mut out = pitwall_sections(data, ask);
+    if let Some(dir) = moved_logs(pitwall_home, app_logs) {
         out.push(Arc::new(MovedLogs { dir }));
     }
     out
@@ -348,39 +380,32 @@ fn listing(dir: &Path) -> Value {
     })
 }
 
-/// The app's own client and service state, looked up when a report is made.
-struct Live<R: tauri::Runtime>(tauri::AppHandle<R>);
-
-impl<R: tauri::Runtime> Live<R> {
-    fn client(&self) -> Result<crate::commands::SharedClient, String> {
-        use tauri::Manager;
-        self.0
-            .try_state::<crate::commands::SharedClient>()
-            .map(|s| s.inner().clone())
-            .ok_or_else(|| "the app's server client is not set up".to_string())
-    }
+/// The app's own client and service state, asked when a report is made.
+struct Live {
+    client: SharedClient,
+    runtime: Handle,
 }
 
-impl<R: tauri::Runtime> Ask for Live<R> {
+impl Ask for Live {
     fn overview(&self) -> Result<Value, String> {
         static BUSY: AtomicBool = AtomicBool::new(false);
-        let client = self.client()?;
+        let (client, runtime) = (self.client.clone(), self.runtime.clone());
         bounded(&BUSY, ASK_TIMEOUT, move || {
             // Bounded here too, so the thread itself ends at the bound (not only the report's wait for it).
-            tauri::async_runtime::block_on(tokio::time::timeout(
-                ASK_TIMEOUT,
-                crate::commands::forward(client.as_ref(), "overview", Value::Null),
-            ))
-            .map_err(|_| "the server did not answer in time".to_string())?
-            .map_err(|e| e.message)
+            let asked = async { tokio::time::timeout(ASK_TIMEOUT, forward(client.as_ref(), "overview", Value::Null)).await };
+            runtime
+                .block_on(asked)
+                .map_err(|_| "the server did not answer in time".to_string())?
+                .map_err(|e| e.message)
         })
     }
 
     fn service(&self) -> Result<Value, String> {
         static BUSY: AtomicBool = AtomicBool::new(false);
-        let client = self.client()?;
+        let (client, runtime) = (self.client.clone(), self.runtime.clone());
         bounded(&BUSY, ASK_TIMEOUT, move || {
-            let state = tauri::async_runtime::block_on(tokio::time::timeout(ASK_TIMEOUT, crate::app_commands::compose_state(&client)))
+            let state = runtime
+                .block_on(async { tokio::time::timeout(ASK_TIMEOUT, crate::app_commands::compose_state(&client)).await })
                 .map_err(|_| "the service state was not read in time".to_string())?;
             serde_json::to_value(state).map_err(|e| format!("the service state could not be written: {e}"))
         })
@@ -461,6 +486,23 @@ mod tests {
         })
     }
 
+    /// A report is made on a thread without a runtime; the question runs on the app's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_reports_question_reaches_the_server_from_a_plain_thread() {
+        use crate::server_client::fake::{FakeServer, Reply};
+        let server = Arc::new(FakeServer::new());
+        server.reply("overview", Reply::Ok(json!({ "server": { "pid": 7 } })));
+        let live = Live {
+            client: server.clone(),
+            runtime: Handle::current(),
+        };
+        let ask = |live: Live| std::thread::spawn(move || (live.overview(), live)).join().unwrap();
+        let (said, live) = ask(live);
+        assert_eq!(said.unwrap()["server"]["pid"], 7);
+        server.reply("overview", Reply::Err(crate::server_client::unavailable()));
+        assert!(ask(live).0.unwrap_err().contains("not running"));
+    }
+
     impl Ask for Scripted {
         fn overview(&self) -> Result<Value, String> {
             Ok(overview_fixture())
@@ -534,6 +576,28 @@ mod tests {
         let info = AppInfo::new("pitwall", "Pitwall", "1.1.0", "abc1234");
         let now = jiff::Timestamp::from_second(1_762_596_000).unwrap();
         Collected::collect(&info, d, &sections, &Redactor::new(), now)
+    }
+
+    #[test]
+    fn the_apps_setup_holds_pitwalls_own_sections_and_the_moved_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let d = planted(root.path());
+        let moved = root.path().join("moved");
+        write(&moved.join("logs/pitwall-server.2026-11-08.log"), "{}\n");
+        write(&d.config().join("shell-settings.json"), "{}");
+        let setup = setup_in(d.clone(), d.data().to_path_buf(), moved.to_str(), Arc::new(Scripted));
+        let preview = paddock_diag::Diagnostics::new(setup, None).preview(None, "").preview;
+        let names: Vec<&str> = preview.files.iter().map(|f| f.name.as_str()).collect();
+        for want in [
+            "shell-settings.json",
+            "pitwall/settings.toml",
+            "pitwall/inventory.json",
+            "pitwall/server.json",
+            "pitwall/service.json",
+            "logs/moved/pitwall-server.2026-11-08.log",
+        ] {
+            assert!(names.contains(&want), "{want} missing from {names:?}");
+        }
     }
 
     #[test]

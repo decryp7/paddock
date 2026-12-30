@@ -192,7 +192,7 @@ fn set_rule_fields(text: &str, path: &str, number_of: &BTreeMap<&str, u32>, re: 
 }
 
 /// The rule numbers used on `origin/main` and on every other open branch of origin: the `N. **` lines of each one's `docs/rules.md`,
-/// read with git only (one `git ls-remote --heads`, at most one `git fetch` of tips this clone lacks, one `git cat-file --batch`), live
+/// read with git only (one `git ls-remote --heads`, at most one `git fetch` of tips this clone lacks, each version of the file once), live
 /// as `./dev check new-id` reads its ids, so a branch pushed a minute ago counts. Nothing is written. A remote that cannot be read, or a
 /// scan in which not one rules file was read, is an error: a partial scan would hand out a taken number (ER-33). A branch that has no
 /// rules file takes none; a `NEW-` placeholder holds none.
@@ -212,9 +212,15 @@ pub fn taken_numbers(exec: &dyn Exec, root: &Path) -> Result<BTreeSet<u32>, Stri
         ));
     }
     crate::check_ids::fetch_missing(exec, root, &tips).map_err(|e| e.text())?;
-    let specs: Vec<String> = tips.keys().map(|sha| format!("{sha}:{RULES_FILE}")).collect();
-    let wanted: Vec<&String> = specs.iter().collect();
+    let commits: Vec<&String> = tips.keys().collect();
+    let versions = crate::check_ids::blobs_at(exec, root, &commits, RULES_FILE).map_err(|e| e.text())?;
+    let wanted: Vec<&String> = versions.iter().collect();
     let texts = crate::check_ids::read_blobs(exec, root, &wanted).map_err(|e| e.text())?;
+    if let Some(gone) = versions.iter().find(|id| !texts.contains_key(*id)) {
+        return Err(format!(
+            "git gave no text for {gone}, a version of {RULES_FILE}, so its numbers are not known"
+        ));
+    }
     if texts.is_empty() {
         return Err(format!(
             "no {RULES_FILE} could be read from any of {} branch tip(s) of {remote}, so the numbers other branches use are not known",
@@ -223,7 +229,8 @@ pub fn taken_numbers(exec: &dyn Exec, root: &Path) -> Result<BTreeSet<u32>, Stri
     }
     let taken: BTreeSet<u32> = texts.values().flat_map(|t| numbered(t).into_keys()).collect();
     eprintln!(
-        "rules number: read {RULES_FILE} of {} distinct branch tip(s) of {remote} ({} branch(es)) in {} ms: {} number(s) taken, highest {}",
+        "rules number: read {} version(s) of {RULES_FILE} in {} distinct branch tip(s) of {remote} ({} branch(es)) in {} ms: {} number(s) taken, highest {}",
+        texts.len(),
         tips.len(),
         branches.len(),
         started.elapsed().as_millis(),

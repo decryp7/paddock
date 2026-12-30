@@ -129,14 +129,16 @@ pub fn plan(root: &Path, apps: &[String]) -> Result<Plan, String> {
     Ok(plan)
 }
 
-/// The folders of `apps/`, except those that the registry says have no shared block.
+/// The apps, except those that the registry says have no shared block. An app is a folder of `apps/` with a contract
+/// (`paddock.ci.json`): builds leave folders behind of an app that is gone, and git keeps those.
 fn apps_with_blocks(root: &Path, registry: &Registry) -> Result<Vec<String>, String> {
     let cannot = |e: std::io::Error| format!("the apps are not known: apps: {e}");
     let mut found = Vec::new();
     for entry in std::fs::read_dir(root.join("apps")).map_err(cannot)? {
         let entry = entry.map_err(cannot)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.file_type().map_err(cannot)?.is_dir() && !registry.listed.apps_without_blocks.contains(&name) {
+        let app = || std::fs::exists(entry.path().join("paddock.ci.json")).map_err(cannot);
+        if entry.file_type().map_err(cannot)?.is_dir() && app()? && !registry.listed.apps_without_blocks.contains(&name) {
             found.push(name);
         }
     }

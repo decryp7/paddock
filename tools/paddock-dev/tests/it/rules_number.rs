@@ -243,6 +243,91 @@ fn the_taken_numbers_are_those_of_origin_main_and_of_every_open_origin_branch() 
     );
 }
 
+/// The real git, which counts what it was asked for and what it answered.
+#[derive(Default)]
+struct Counted {
+    starts: std::cell::Cell<usize>,
+    bytes: std::cell::Cell<usize>,
+}
+
+impl paddock_dev::input_hash::Exec for Counted {
+    fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, paddock_cli::CliError> {
+        let out = paddock_dev::input_hash::Real.run(program, args, cwd, stdin)?;
+        self.starts.set(self.starts.get() + 1);
+        self.bytes.set(self.bytes.get() + out.len());
+        Ok(out)
+    }
+}
+
+/// Hundreds of branches hold a few versions of the rules: each version is read once, whatever the number of branches. A version that can't be
+/// read is not known, and never a branch that has no rules.
+#[test]
+fn each_version_of_the_rules_is_read_once_and_one_that_is_gone_is_not_known() {
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "-b", "main"]);
+    let long = "word ".repeat(20_000);
+    let commit = |rules: &str| {
+        put(origin.path(), RULES_FILE, rules);
+        git(origin.path(), &["add", "--all"]);
+        git(origin.path(), &["commit", "-q", "-m", "rules"]);
+    };
+    commit(&format!("1. **One.** {long}\n"));
+    git(origin.path(), &["checkout", "-q", "-b", "other"]);
+    commit(&format!("1. **One.** {long}\n9. **Nine.** c\n"));
+    // Forty branches, each with a commit of its own and one of the two versions.
+    let tips: String = (0..40)
+        .map(|n| {
+            let from = ["main", "other"][n % 2];
+            format!("commit refs/heads/b{n}\ncommitter t <t@example.invalid> {n} +0000\ndata 1\nb\nfrom refs/heads/{from}\n\n")
+        })
+        .collect();
+    let made = paddock_dev::input_hash::Exec::run(
+        &paddock_dev::input_hash::Real,
+        "git",
+        &["fast-import", "--quiet"],
+        origin.path(),
+        Some(tips.as_bytes()),
+    );
+    made.unwrap();
+    let clone = tempfile::tempdir().unwrap();
+    git(clone.path(), &["init", "-q", "-b", "main"]);
+    git(clone.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
+    let asked = Counted::default();
+    assert_eq!(taken_numbers(&asked, clone.path()).unwrap(), BTreeSet::from([1, 9]));
+    let (starts, bytes) = (asked.starts.get(), asked.bytes.get());
+    assert!(bytes < 3 * long.len(), "{bytes} bytes for two versions of {}", long.len());
+    assert!(starts <= 5, "{starts} starts of git");
+
+    /// The real git, whose texts get lost after it named their ids.
+    struct Loses;
+    impl paddock_dev::input_hash::Exec for Loses {
+        fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, paddock_cli::CliError> {
+            let out = paddock_dev::input_hash::Real.run(program, args, cwd, stdin)?;
+            let texts = args == ["cat-file", "--batch"];
+            Ok(if texts { "0123 missing\n".into() } else { out })
+        }
+    }
+    // Here all texts are gone, and the next guard refuses too. So only the words tell that the first one stood.
+    let why = taken_numbers(&Loses, clone.path()).unwrap_err();
+    assert!(why.contains("gave no text") && why.contains("not known"), "{why}");
+
+    let version = |of: &str| {
+        let id = paddock_dev::git_env::git()
+            .current_dir(origin.path())
+            .args(["rev-parse", of])
+            .output()
+            .unwrap();
+        String::from_utf8(id.stdout).unwrap().trim().to_string()
+    };
+    // The clone got few objects, so each has a file of its own. First the text of a version goes, then the folder that names it.
+    for lost in [version(&format!("other:{RULES_FILE}")), version("other:docs")] {
+        let object = clone.path().join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+        std::fs::remove_file(&object).unwrap();
+        let why = taken_numbers(&asked, clone.path()).unwrap_err();
+        assert!(why.contains(RULES_FILE) && why.contains("not known"), "{why}");
+    }
+}
+
 #[test]
 fn a_file_that_changed_under_the_plan_stops_the_write() {
     let d = repo();
