@@ -320,8 +320,12 @@ impl Executor {
             Command::UsePeer(None) => *lock(&self.link.peer) = None,
             Command::UsePeer(Some(id)) => {
                 let (peer, endpoint) = lock(&self.peers).get(&id).cloned().unzip();
-                // First, so that whoever hears of the connection finds it.
-                *lock(&self.link.agent_run) = endpoint.or_else(|| self.link.agent_run());
+                if let Some(agent) = endpoint {
+                    // First, so that whoever hears of the connection finds it.
+                    let mut newest = lock(&self.link.connection);
+                    let number = newest.as_ref().map_or(1, |c| c.number + 1);
+                    *newest = Some(super::Connection { agent, number });
+                }
                 *lock(&self.link.peer) = peer;
                 logging::info("connected to the agent");
                 let link = self.link.clone();

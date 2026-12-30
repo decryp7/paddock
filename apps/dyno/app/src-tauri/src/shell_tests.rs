@@ -1,7 +1,7 @@
 //! What the shell does with what the agent tells it and with what the person chooses, each seen from outside: the windows are a
 //! [`FakeFront`], the tray writes down what it was asked to draw, the agent is a script or runs in this process.
 
-use crate::dto::{AgentState, AgentStatus, CommandError};
+use crate::dto::{AgentState, AgentStatus};
 use crate::front::fake::FakeFront;
 use crate::front::Push;
 use crate::health::Hub;
@@ -198,9 +198,8 @@ fn countdown() -> PowerView {
 struct Votes(Mutex<Vec<(String, Option<LiveDetail>)>>);
 
 impl LiveVotes for Votes {
-    fn set_vote(&self, voter: &str, detail: Option<LiveDetail>) -> Result<(), CommandError> {
+    fn vote(self: Arc<Self>, voter: &str, detail: Option<LiveDetail>) {
         self.0.lock().unwrap().push((voter.to_string(), detail));
-        Ok(())
     }
 }
 
@@ -824,6 +823,7 @@ fn the_display_tick_changes_the_menu_and_the_next_request() {
 #[test]
 fn the_first_settings_run_the_first_registration_once() {
     let s = stage();
+    crate::testrig::at_login(&s.tmp.path().join("data"));
     s.saves(true).unwrap();
     let log = noted(&s.login.log);
     assert_eq!(log.iter().filter(|l| l.contains("install")).count(), 1, "{log:?}");

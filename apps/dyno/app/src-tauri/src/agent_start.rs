@@ -7,7 +7,7 @@ use crate::gate::StartGate;
 use crate::health::Hub;
 use crate::link::{self, AgentLink, Launcher, WantedKey};
 use crate::login::{self, LoginSystem};
-use crate::service_ops::ServiceOps;
+use crate::service_ops::{OpCancel, ServiceOps};
 use crate::shell::{self, Shell, TrayPixels};
 use crate::{logging, quit, VERSION};
 use dyno_agent::paths::Dirs;
@@ -200,13 +200,13 @@ pub fn start(parts: Parts) -> std::io::Result<Started> {
 }
 
 /// Brings back an agent that was stopped on request ("Quit and stop measuring"), then registers the start at login on a first run.
-fn before_the_first_agent(ops: &ServiceOps, link: &AgentLink, login: &dyn LoginSystem) {
+pub(crate) fn before_the_first_agent(ops: &ServiceOps, link: &AgentLink, login: &dyn LoginSystem) {
     // An operation of its own: Quit cancels it and waits for it, and after Quit it does not run. It would register the service again
     // behind "Quit and stop measuring".
-    let ran = ops.run_tracked(|cancel| {
+    let ran = ops.run(|cancel| {
         quit::resume_at_start(
             link.dirs.root(),
-            &|| login.service(Default::default()).state(),
+            &|| login.service(OpCancel::only_to_look()).state(),
             login.location(),
             login.service(cancel).as_mut(),
         );
@@ -246,7 +246,7 @@ fn repair_the_service(link: Arc<AgentLink>, ops: Arc<ServiceOps>, login: Arc<dyn
     background::run("dyno-service-repair", move || {
         std::thread::sleep(after);
         // Quit waits for it from here on, and not for the pause before.
-        let looked = ops.run_tracked(|cancel| login.service(cancel).repair(Arc::new(move || link.connected())));
+        let looked = ops.run(|cancel| login.service(cancel).repair(Arc::new(move || link.connected())));
         match looked {
             Some(Ok(true)) => logging::warn("registered the agent service again (a new version, or launchd refused the old registration)"),
             Some(Ok(false)) => {}
@@ -262,7 +262,7 @@ mod tests {
     use crate::front::fake::FakeFront;
     use crate::front::Push;
     use crate::link::machine::Phase;
-    use crate::testrig::{noted, FakeLogin, InProcess};
+    use crate::testrig::{at_login, noted, FakeLogin, InProcess};
     use paddock_testkit::wait::wait_until;
 
     /// Soon enough for a test, and never while something else is still being looked at.
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_first_run_registers_the_start_at_login_before_the_app_starts_an_agent_of_its_own() {
-        let rig = started_with(|_| (), |l| l);
+        let rig = started_with(at_login, |l| l);
         wait_until("the link is connected", || rig.started.link.connected());
         let log = noted(&rig.login.log);
         assert!(at(&log, "first-run service install") < at(&log, "agent launched"), "{log:?}");
@@ -507,19 +507,16 @@ mod tests {
     /// the first settings come.
     #[test]
     fn the_services_registration_is_looked_at_once() {
-        let rig = started_with(|_| (), |l| l);
+        let rig = started_with(at_login, |l| l);
         let count = |what: &str| noted(&rig.login.log).iter().filter(|l| *l == what).count();
         let (last, times, repairs) = if cfg!(windows) {
             ("app item true", 2, 0)
         } else {
             ("service repair", 1, 1)
         };
-        // conformance: ordered — join_repair is a wait of its own, with its own end
+        // conformance: ordered — ServiceOps::wait is a wait of its own, with its own end
         wait_until("the registration was looked at", || count(last) == times);
-        assert!(
-            rig.started.ops.join_repair(Duration::from_secs(30)),
-            "and Quit has nothing to wait for"
-        );
+        assert!(rig.started.ops.wait(Duration::from_secs(30)), "and Quit has nothing to wait for");
         assert_eq!(count("service repair"), repairs, "{:?}", noted(&rig.login.log));
     }
 
@@ -531,7 +528,7 @@ mod tests {
         // It still pauses, for longer than this test takes.
         repair(Duration::from_secs(3_600));
         ops.quit();
-        assert_eq!(ops.tracked(), 0, "Quit would wait for the pause");
+        assert_eq!(ops.known(), 0, "Quit would wait for the pause");
         repair(Duration::ZERO);
         wait_until("the second one has ended", || Arc::strong_count(&ops) == 2);
         assert!(noted(&login.log).is_empty());

@@ -325,19 +325,17 @@ fn start_jobs(cx: &mut App) -> Entity<jobs::Jobs> {
         to.update(cx, |jobs, cx| jobs.hear([job.clone()], cx))
     })
     .detach();
-    let (mut ran, mut run) = (false, link.read(cx).started().link.agent_run());
+    let mut known = link.read(cx).started().link.connection();
     cx.subscribe(&link, move |link, status: &AgentStatus, cx| {
-        let runs = status.state == AgentState::Running;
-        let now = link.read(cx).started().link.agent_run();
-        // Asked each time: of a short break only the end may be heard here.
-        if runs && now != run {
-            // Only another agent has forgotten its jobs.
-            let first = std::mem::replace(&mut run, now).is_none();
-            again.update(cx, |jobs, cx| if first { jobs.ask(cx) } else { jobs.begin_anew(cx) });
-        } else if runs && !ran {
-            again.update(cx, |jobs, cx| jobs.ask(cx));
+        // Of a short break only the end may be heard here, so the connection says whether there was one.
+        let now = link.read(cx).started().link.connection();
+        if status.state != AgentState::Running || now == known {
+            return;
         }
-        ran = runs;
+        let before = std::mem::replace(&mut known, now.clone());
+        // Only another agent has forgotten its jobs.
+        let another = before.is_some_and(|before| now.is_some_and(|now| now.agent != before.agent));
+        again.update(cx, |jobs, cx| if another { jobs.begin_anew(cx) } else { jobs.ask(cx) });
     })
     .detach();
     cx.subscribe(&link, move |_, missed: &data::Missed, cx| {

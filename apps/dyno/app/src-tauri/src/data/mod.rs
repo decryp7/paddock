@@ -195,7 +195,7 @@ impl Link {
         }
         self.watchers += 1;
         let label = format!("page-{}", self.watchers);
-        self.started.link.wish(&label, detail);
+        self.started.link.wish(&label, Some(detail));
         self.look(cx);
         Watched {
             label,
@@ -246,7 +246,7 @@ pub struct Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.bridge.watching.fetch_sub(1, Ordering::Relaxed);
-        self.link.drop_window(&self.label);
+        self.link.wish(&self.label, None);
     }
 }
 

@@ -144,6 +144,12 @@ pub(crate) fn idle_link(dir: &Path) -> Arc<AgentLink> {
     AgentLink::new(dirs, env!("CARGO_PKG_VERSION"), Arc::new(Deaf), Box::new(agent))
 }
 
+/// The settings in the folder `data` say that Dyno starts at login.
+pub(crate) fn at_login(data: &Path) {
+    paddock_env::create_private_dir_all(data).unwrap();
+    std::fs::write(Dirs::at(data).settings(), r#"{"launchAtLogin":true}"#).unwrap();
+}
+
 /// A start-at-login that writes down what it was asked and touches no real registration.
 #[derive(Clone)]
 pub(crate) struct FakeLogin {
@@ -155,6 +161,8 @@ pub(crate) struct FakeLogin {
     pub fails: Arc<Mutex<Option<String>>>,
     /// A registration waits until it is cancelled.
     pub waits: bool,
+    /// A registration is in a step of the system that no cancel ends: it goes on until this is true.
+    pub step: Option<Arc<AtomicBool>>,
     pub marker: Option<PathBuf>,
     pub files: paddock_service::testing::FakeSystem,
 }
@@ -167,6 +175,7 @@ impl FakeLogin {
             refused: None,
             fails: Arc::default(),
             waits: false,
+            step: None,
             marker: Some(dir.join("first-run")),
             files: paddock_service::testing::FakeSystem::default(),
         }
@@ -211,6 +220,9 @@ impl paddock_service::login::LoginService for Item {
             let cancel = self.cancel.clone().unwrap();
             paddock_testkit::wait::wait_until("the registration is cancelled", || cancel.is_cancelled());
             return Err("cancelled".into());
+        }
+        if let Some(over) = &self.login.step {
+            paddock_testkit::wait::wait_until("the system's step is over", || over.load(Ordering::SeqCst));
         }
         self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)
     }

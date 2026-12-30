@@ -223,10 +223,11 @@ impl Render for Work {
     }
 }
 
-/// The jobs of an agent that was only away for a moment go on. Those of one that is gone have ended with it.
-#[gpui::test]
-fn only_another_agent_has_forgotten_its_jobs(cx: &mut TestAppContext) {
-    let stage = Stage::new(cx);
+const FORGOTTEN: &str = "The part of the program that did this work answers, and doesn't know the job any more.";
+const ANEW: &str = "The part of the program that did this work was started again meanwhile.";
+
+/// The program's jobs with a window that lists them, and one of them that the agent doesn't know.
+fn jobs_page(stage: &Stage) -> (Entity<jobs::Jobs>, Page) {
     let work = stage.cx.update(start_jobs);
     let list = work.clone();
     drop(stage.cx.update(|cx| {
@@ -234,37 +235,63 @@ fn only_another_agent_has_forgotten_its_jobs(cx: &mut TestAppContext) {
             cx.new(|cx| Work(cx.new(|cx| jobs::List::new(&list, cx))))
         })
     }));
-    let page = stage.window("work");
-    // The agent doesn't know this one, so whoever only asks it again is told that.
-    let begins = |id| {
-        let job = JobSnapshot {
-            id: jobs::JobId(id),
-            kind: paddock_jobs::JobKind("copy".into()),
-            title: "Copy".into(),
-            subject: None,
-            state: paddock_jobs::JobState::Queued,
-            seq: 1,
-            elapsed_ms: 0,
-            eta_ms: None,
-            cancellable: true,
-            not_cancellable_reason: None,
+    begins(stage, &work, 998);
+    (work, stage.window("work"))
+}
+
+fn begins(stage: &Stage, work: &Entity<jobs::Jobs>, id: u64) {
+    let job = JobSnapshot {
+        id: jobs::JobId(id),
+        kind: paddock_jobs::JobKind("copy".into()),
+        title: "Copy".into(),
+        subject: None,
+        state: paddock_jobs::JobState::Queued,
+        seq: 1,
+        elapsed_ms: 0,
+        eta_ms: None,
+        cancellable: true,
+        not_cancellable_reason: None,
+    };
+    stage.cx.update(|cx| work.update(cx, |jobs, cx| jobs.hear([job], cx)));
+    stage.cx.run_until_parked();
+}
+
+/// The jobs of an agent that was only away for a moment go on. Those of one that is gone have ended with it.
+#[gpui::test]
+fn only_another_agent_has_forgotten_its_jobs(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (work, page) = jobs_page(&stage);
+    let connection = || stage.link().connection().unwrap();
+    let first = connection();
+    stage.link().reconnect();
+    stage.until("the same agent was asked again", || page.shows(FORGOTTEN));
+    assert!(!page.shows(ANEW));
+    let second = connection();
+    assert_eq!((second.agent, second.number), (first.agent.clone(), first.number + 1));
+    begins(&stage, &work, 999);
+    stage.agent.finish(Duration::ZERO);
+    stage.until("another agent answers", || page.shows(ANEW));
+    assert_ne!(connection().agent, first.agent);
+}
+
+/// The window was too slow for the news of a job. Perhaps its end was among them.
+#[gpui::test]
+fn after_lost_news_the_jobs_are_asked_for(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (_work, page) = jobs_page(&stage);
+    let miss = |jobs, alerts| {
+        let missed = data::Missed {
+            jobs,
+            alerts,
+            ..Default::default()
         };
-        stage.cx.update(|cx| work.update(cx, |jobs, cx| jobs.hear([job], cx)));
+        stage.cx.update(|cx| data::link(cx).clone().update(cx, |_, cx| cx.emit(missed)));
         stage.cx.run_until_parked();
     };
-    let forgotten = "The part of the program that did this work answers, and doesn't know the job any more.";
-    let anew = "The part of the program that did this work was started again meanwhile.";
-    begins(998);
-    let first = stage.link().agent_run();
-    stage.link().reconnect();
-    stage.until("the same agent was asked again", || page.shows(forgotten));
-    assert!(!page.shows(anew));
-    assert_eq!(stage.link().agent_run(), first);
-    stage.until("the link is back", || stage.link().connected());
-    begins(999);
-    stage.agent.finish(Duration::ZERO);
-    stage.until("another agent answers", || page.shows(anew));
-    assert_ne!(stage.link().agent_run(), first);
+    miss(0, 1);
+    assert!(!page.shows(FORGOTTEN), "nothing of a job got lost");
+    miss(1, 0);
+    stage.until("the agent was asked", || page.shows(FORGOTTEN));
 }
 
 #[gpui::test]

@@ -409,7 +409,8 @@ pub enum Left {
     TheService,
 }
 
-/// So long a plain Quit may take: the service's work, then the agent, each within its limit.
+/// So long a plain Quit may take: the service's work, then the agent, each within its limit. The end of the link and the question whether a
+/// service runs the agent come on top; they take moments, and whoever limits the whole adds something for them.
 pub fn longest_quit(timings: StopTimings) -> Duration {
     REPAIR_END_WAIT + timings.gone_wait
 }
@@ -422,13 +423,13 @@ pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, 
     close(steps, |_| ());
     let service = steps
         .login
-        .service(crate::service_ops::OpCancel::default())
+        .service(crate::service_ops::OpCancel::only_to_look())
         .state()
         .map_err(|why| format!("Whether a service keeps the agent running is not known, so the agent is left alone. {why}"))?;
     if keeps_measuring(service) {
         return Ok(Left::TheService);
     }
-    let mut left = LeftAgent(LiveAgent::new(steps.link.dirs.clone()));
+    let mut left = LeftAgent(LiveAgent::new(steps.link.dirs.clone()).with_wait(timings.gone_wait));
     let report = stop_measuring(steps.login.system(None).as_mut(), Ok(None), &mut left, timings)?;
     log::info!(Asked = report.asked; "Quit: no agent holds the data folder any more");
     Ok(Left::Nothing)
@@ -505,11 +506,11 @@ impl StopSteps for ThisDyno {
         self.link.dirs.root().to_path_buf()
     }
     fn mechanism(&mut self) -> Result<Option<StopMechanism>, String> {
-        self.login.service(crate::service_ops::OpCancel::default()).stop_mechanism()
+        self.login.service(crate::service_ops::OpCancel::only_to_look()).stop_mechanism()
     }
     fn end_service_work(&mut self) -> bool {
         self.ops.quit();
-        self.ops.join_repair(REPAIR_END_WAIT)
+        self.ops.wait(REPAIR_END_WAIT)
     }
     fn quit_link(&mut self) {
         self.link.quit();
@@ -1303,11 +1304,14 @@ mod tests {
         assert_eq!(steps.root(), rig.link.dirs.root());
         assert_eq!(steps.mechanism(), Ok(None), "the fake's service has no job");
         let running = ops.begin().unwrap();
+        let cancel = running.cancel();
+        let works = std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("the work is cancelled", || cancel.is_cancelled());
+            drop(running);
+        });
         assert!(steps.end_service_work());
-        assert!(
-            running.is_cancelled() && ops.begin().is_none(),
-            "the running work ends and no new work begins"
-        );
+        works.join().unwrap();
+        assert!(ops.begin().is_none(), "no new work begins");
         steps.quit_link();
         assert!(!rig.link.connected() && !rig.agent_runs());
         let nobody = StopReport {
@@ -1347,19 +1351,27 @@ mod tests {
     fn a_plain_quit_ends_a_registration_that_runs_and_lets_no_new_one_begin() {
         let rig = crate::testrig::connected();
         let mut login = crate::testrig::FakeLogin::new(rig.dir());
-        login.waits = true;
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        login.step = Some(over.clone());
         let (log, mut steps) = (login.log.clone(), steps(rig.link.clone(), login.clone()));
         let ops = steps.ops.clone();
-        let registers = std::thread::spawn(move || {
-            use crate::login::LoginSystem;
-            ops.run_tracked(|cancel| login.first_run_service(cancel).install())
-        });
+        // The way of the program's start.
+        crate::testrig::at_login(rig.link.dirs.root());
+        let (link, its) = (rig.link.clone(), ops.clone());
+        let registers = std::thread::spawn(move || crate::agent_start::before_the_first_agent(&its, &link, &login));
         paddock_testkit::wait::wait_until("the service is being registered", || {
             crate::testrig::noted(&log).iter().any(|l| l == "first-run service install")
         });
-        assert_eq!(quit_plainly(&mut steps, StopTimings::default()), Ok(Left::Nothing));
-        assert_eq!(registers.join().unwrap(), Some(Err("cancelled".into())));
-        assert!(steps.ops.begin().is_none());
+        let quits = std::thread::spawn(move || quit_plainly(&mut steps, StopTimings::default()));
+        paddock_testkit::wait::wait_until("Quit waits for it", || ops.known() == 0 || quits.is_finished());
+        assert!(
+            !quits.is_finished() && rig.link.connected(),
+            "Quit went on while the system registers the service"
+        );
+        assert!(ops.begin().is_none());
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        registers.join().unwrap();
+        assert_eq!(quits.join().unwrap(), Ok(Left::Nothing));
         assert!(!rig.agent_runs());
     }
 

@@ -540,9 +540,6 @@ fn it_starts_an_agent_when_none_runs_forwards_requests_and_stops_what_it_started
         })
         .unwrap_err();
     assert_ne!(err.code, ErrorCode::AgentUnavailable);
-    // Windows vote for a detail.
-    r.link.set_detail("main", LiveDetail::Processes).unwrap();
-    r.link.drop_window("main");
     // Quit: the agent this app started is asked to exit.
     assert!(r.link.quit());
     handle.join().unwrap();
@@ -559,19 +556,20 @@ fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
     let sent = || *lock(&r.link.sent);
     assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
     let idle = Arc::strong_count(&r.link);
-    let answers = lock(&r.link.syncing);
+    // The thread looks at this first, so it stands still.
+    let still = lock(&r.link.sent);
     for _ in 0..20 {
-        r.link.wish("page", LiveDetail::Summary);
-        r.link.drop_window("page");
+        r.link.wish("page", Some(LiveDetail::Summary));
+        r.link.wish("page", None);
     }
-    r.link.wish("page", LiveDetail::Processes);
+    r.link.wish("page", Some(LiveDetail::Processes));
     // Each thread holds the link once.
     assert!(
         Arc::strong_count(&r.link) <= idle + 1,
         "{} threads",
         Arc::strong_count(&r.link) - idle
     );
-    drop(answers);
+    drop(still);
     assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
     assert!(
         until(HANG_GUARD, || !lock(&r.link.detail).runs),
@@ -583,16 +581,24 @@ fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
 
 /// The connection stays open, so nothing else would ask again.
 #[test]
-fn a_wish_that_failed_on_an_open_connection_is_tried_again() {
+fn a_subscription_that_failed_on_an_open_connection_is_tried_again() {
     let r = rig(false);
     let handle = r.link.spawn().unwrap();
     running(&r.link, &r.statuses);
     let sent = || *lock(&r.link.sent);
     assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
     let peer = lock(&r.link.peer).take();
-    r.link.wish("page", LiveDetail::Processes);
+    r.link.wish("page", Some(LiveDetail::Processes));
     assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
     assert!(r.link.connected());
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    // The first request of a new connection fails.
+    let peer = lock(&r.link.peer).take();
+    r.link.on_connected();
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert_eq!(sent(), None);
     *lock(&r.link.peer) = peer;
     assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
     r.link.quit();
