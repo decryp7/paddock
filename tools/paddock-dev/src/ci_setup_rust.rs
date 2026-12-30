@@ -1581,7 +1581,6 @@ fn write_try(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    /// Without the lockfiles every kept crate would look like one that nothing names, and those are removed.
     /// A job without work for its whole life keeps its server, and with it the numbers that its last step reads.
     #[test]
     fn a_jobs_server_ends_by_itself_and_not_before_its_job_can() {
@@ -1591,6 +1590,7 @@ mod tests {
         assert!(secs > crate::slots::RUNNER_JOB_TIMEOUT_SECS, "{secs}");
     }
 
+    /// Without the lockfiles every kept crate would look like one that nothing names, and those are removed.
     #[test]
     fn the_kept_crates_stay_when_the_lockfiles_cannot_be_read() {
         let d = tempfile::tempdir().unwrap();

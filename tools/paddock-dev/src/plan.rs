@@ -61,15 +61,14 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
 pub struct Placements {
     root: PathBuf,
     files: Vec<String>,
-    /// By workspace folder: its contract's path, and the answer once it was asked for.
-    of: BTreeMap<String, (String, OnceLock<Result<crate::host_tests::Derived, String>>)>,
+    /// By workspace folder: the answer once it was asked for.
+    of: BTreeMap<String, OnceLock<Result<crate::host_tests::Derived, String>>>,
 }
 
 impl Placements {
     /// The placement of `workspace` is `derived` (a graph built by hand).
     pub fn insert(&mut self, workspace: String, derived: crate::host_tests::Derived) {
-        let contract = format!("{workspace}/paddock.ci.json");
-        self.of.insert(workspace, (contract, OnceLock::from(Ok(derived))));
+        self.of.insert(workspace, OnceLock::from(Ok(derived)));
     }
 
     /// The workspaces that declare `hostTests`.
@@ -79,11 +78,11 @@ impl Placements {
 
     /// How many placements were derived so far (a budget test reads it).
     pub fn derivations(&self) -> usize {
-        self.of.values().filter(|(_, cell)| cell.get().is_some()).count()
+        self.of.values().filter(|cell| cell.get().is_some()).count()
     }
 
     fn of(&self, workspace: &str) -> Result<crate::host_tests::Derived, GraphError> {
-        let Some((contract, cell)) = self.of.get(workspace) else {
+        let Some(cell) = self.of.get(workspace) else {
             return Ok(crate::host_tests::Derived::default());
         };
         cell.get_or_init(|| {
@@ -91,10 +90,7 @@ impl Placements {
             crate::os_placement::derive(workspace, &self.files, &bulk).map(|p| p.derived)
         })
         .clone()
-        .map_err(|reason| GraphError::Read {
-            path: contract.clone(),
-            reason,
-        })
+        .map_err(GraphError::Model)
     }
 }
 
@@ -252,7 +248,7 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
             }
         };
         if declared {
-            host.of.insert(ws, (contract, OnceLock::new()));
+            host.of.insert(ws, OnceLock::new());
         }
     }
     let npm = npm_graph(&files, &disk)?;
@@ -683,6 +679,33 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, GraphError::Read { .. }) && err.to_string().contains("ui/package.json"));
+    }
+
+    /// The contract was read: the line that nobody can follow stands in the code, and the last word is not about the contract.
+    #[test]
+    fn a_placement_that_cannot_be_derived_names_the_code_and_not_the_contract() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("w/Cargo.toml", "[workspace]\n[package]\nname = \"w\"\n"),
+            ("w/src/lib.rs", "macro_rules! m { () => { #[path = \"b.rs\"] mod a; } }\nm!();\n"),
+            ("w/src/b.rs", "#[cfg(windows)]\nfn b() {}\n"),
+        ];
+        for (at, text) in files {
+            let at = d.path().join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let host = Placements {
+            root: d.path().to_path_buf(),
+            files: files.iter().map(|(at, _)| at.to_string()).collect(),
+            of: BTreeMap::from([("w".into(), OnceLock::new())]),
+        };
+        let said = host.of("w").unwrap_err().to_string();
+        assert!(
+            said.contains("w/src/lib.rs") && said.contains("by a `mod` line of its own"),
+            "{said}"
+        );
+        assert!(!said.contains("paddock.ci.json") && !said.contains("tracked"), "{said}");
     }
 
     #[test]
