@@ -10,8 +10,8 @@ import {
   elevationOffences,
   featureTree,
   forbiddenIn,
+  installedPrograms,
   shipped,
-  shippedPackages,
   shippedPrograms,
   startedByAgent,
   testSupportEnabledIn,
@@ -23,18 +23,21 @@ const root = new URL('..', import.meta.url).pathname;
 
 const SHIPPED_NOW = ['dyno-app', 'dyno-agent', 'dyno-cli', 'dyno-bench', 'dyno-bench-gpu', 'dyno-helper'];
 
-test('the shipped set is derived from the workspace and includes the helper', () => {
+test('the shipped set is the list of the installer and includes the helper', () => {
   assert.deepEqual(shipped(root).sort(), [...SHIPPED_NOW].sort());
 });
 
-test('a new program ships unless it is named with a reason, and a name that nothing builds fails', () => {
+test('every program of the workspace stands in exactly one list, and a name that nothing builds fails', () => {
   const app = { name: 'dyno-app', targets: [{ name: 'dyno_app_lib', kind: ['lib'] }] };
   const metadata = { packages: [app, { name: 'a-pkg', targets: [{ name: 'a-bin', kind: ['bin'] }, { name: 'a_lib', kind: ['lib'] }] }] };
-  assert.deepEqual(shippedPackages(metadata, {}), ['dyno-app', 'a-pkg']);
-  assert.deepEqual(shippedPackages(metadata, { 'a-bin': 'only for tests' }), ['dyno-app']);
-  assert.throws(() => shippedPackages(metadata, { ghost: 'gone' }), /ghost/);
-  assert.throws(() => shippedPackages(metadata, { a_lib: 'a library' }), /a_lib/);
-  assert.throws(() => shippedPackages({ packages: metadata.packages.slice(1) }, {}), /dyno-app/);
+  const packages = (installed, notShipped) => [...shippedPrograms(metadata, installed, notShipped).values()];
+  assert.deepEqual(packages(['dyno-app', 'a-bin'], {}), ['dyno-app', 'a-pkg']);
+  assert.deepEqual(packages(['dyno-app'], { 'a-bin': 'only for tests' }), ['dyno-app']);
+  assert.throws(() => packages(['dyno-app'], {}), /a-bin must be in exactly one list/);
+  assert.throws(() => packages(['dyno-app', 'a-bin'], { 'a-bin': 'only for tests' }), /a-bin must be in exactly one list/);
+  assert.throws(() => packages(['a-bin'], {}), /dyno-app must be in exactly one list/);
+  assert.throws(() => packages(['dyno-app', 'a-bin', 'ghost'], {}), /builds ghost/);
+  assert.throws(() => packages(['dyno-app', 'a-bin'], { a_lib: 'a library' }), /builds a_lib/);
 });
 
 test('no shipped binary other than the helper depends on the helper', () => {
@@ -69,7 +72,7 @@ test('the feature probe sees test-support when the dev edges are in, and reports
 });
 
 test('every executable the agent starts ships', () => {
-  const programs = shippedPrograms(workspace(root));
+  const programs = shippedPrograms(workspace(root), installedPrograms(root));
   const started = startedByAgent(root);
   assert.ok(started.length > 0, 'the agent starts at least the benchmark runner');
   for (const exe of started) assert.ok(programs.has(exe), `${exe} is started by dyno-agent but does not ship`);
