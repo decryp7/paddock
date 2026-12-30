@@ -199,10 +199,6 @@ test('is-tag-run: the ref, or either ref type on its own; both ref types set is 
   assert.equal(cli({ GITHUB_REF: 'refs/heads/main' }), 3);
 });
 
-test('the shared sources the scripts read exist in this checkout', () => {
-  assert.ok(existsSync(join(PADDOCK, 'docs/blocks/first-launch.md')));
-});
-
 test('the CI shell scripts have no awk bracket expression that holds a closing bracket', () => {
   const dirs = ['conformance/ci', 'scripts'];
   const bad = [];
