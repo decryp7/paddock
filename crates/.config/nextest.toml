@@ -61,3 +61,8 @@ success-output = "final"
 [[profile.ci.overrides]]
 filter = "package(paddock-service) & binary(it) & test(the_crash_model_explores_the_configuration_named_in_the_environment)"
 success-output = "final"
+
+# Measurement 1924, never to land: many runs of Clippy in one test.
+[[profile.ci.overrides]]
+filter = "test(/^one_clippy_/)"
+slow-timeout = { period = "60s", terminate-after = 150 }
