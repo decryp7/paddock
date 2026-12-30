@@ -81,8 +81,6 @@ A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute
 build threads, and run 8175 was red for starts that were not slowed), and it is never refused for a busy host (user, 2026-11-17).
 The rules below still hold. The program that applied them, `scripts/bench/busy-host.mjs`, and its one user, Debrief's
 `scripts/ci/startup-bench.mjs`, went with the web apps (roadmap 1706; both at commit `d4a3f7b985`). Results in
-The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's start-up benchmark
-used it until the web part went (roadmap 1706), results in
 [Debrief performance.md](../apps/debrief/docs/performance.md#start-up-benchmark-on-a-busy-host-2026-11-16-and-17-featbench-busy-host).
 
 - It is always taken, and the host CPU idle (`iostat`) and 1-minute load are recorded with every start.
@@ -1496,10 +1494,7 @@ Not benchmarks, though the names suggest it:
 | Debrief CPU, memory and idle gates | idle ≤ 0.5% of a core and ≤ 1 wake-up/s; catalogue ≤ 512 MB; import ≤ 6 s and ≤ 32 CPU-s per GB; post-import ≤ 20 CPU-s/GB; name rebuild ≤ 1 s | Debrief [research/2026-10-28-cpu-memory.md](../apps/debrief/docs/research/2026-10-28-cpu-memory.md) §4; family [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing yet** (planned `bench/budgets.toml`) |
 | Debrief plugin memory | cap 1024 MB; import ≤ 512 MB (proposed) | Debrief ADR 0031; [plugins research](research/2026-10-plugins-memory-and-manager.md) | `evtx_memory.rs` (ignored, fails today) |
 | Debrief profile operations | 100–2000 ms each | Debrief [profiling.md](../apps/debrief/docs/profiling.md#performance) | `debrief-profile` `perf.rs` (CI, debug, budgets × 20) |
-| Debrief start-up (macOS) | fails over tree CPU 600 ms (host idle median 30% or more) or 875 ms (busy), or a mark over 5 times its baseline (firstInteractive 3100 ms); baselines windowCreated 208 … firstInteractive 620 ms (2026-11-17) | Rule 16, Debrief ADR 0058 | Nothing today: `startup-bench.mjs` went with the web version (30 December 2026, roadmap 1706); it is measured again with the GPUI app |
 | Debrief start-up | none until the GPUI version | Rule 16, Debrief ADR 0058 | **nothing**: `startup-bench.mjs` went with the web part (roadmap 1706) |
-| First-paint JS | Debrief main 1355 kB, About 480 kB; other apps not set | Rule 35 | `window-weight.mjs` (Debrief) |
-| Angular initial bundle | Debrief 185/192 kB; Dyno 900 kB/1.5 MB; Pitcrew 1/2 MB; Pitwall 1.2/2 MB; Spotter 1/2 MB; gallery 1.5/3 MB; shell-demo 500 kB/1 MB; workbench-demo 580 kB/1 MB | Rule 35 | `ng build` in CI |
 | Idle process | ≤ 0.5% of a core, ≤ 1 wake-up/s | [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing** shared; Debrief's gate is planned |
 | Cancel latency | 250 ms target (`CANCEL_LATENCY_TARGET_MS`); progress at most every 100 ms | [ADR 0008](adr/0008-long-operations.md) | mechanism constants, no wall-clock test (by design) |
 | Palette search | ≤ 50 ms over 250 000 names | `paddock-names` | the bench, when someone runs it |
