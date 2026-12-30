@@ -7,8 +7,9 @@
 //! is gone, or on one whose resolution changed, opens fully visible. A new window cascades from the one it was opened
 //! from, on that window's monitor.
 //!
-//! The file is versioned (`{ "version": 1, "windows": { "main": {...} } }`); missing, damaged or newer files fall back
-//! to no memory. `main` is remembered as `main`, every other top-level window (`w-<n>`) as `window` (labels are per
+//! The file is versioned (`{ "version": 1, "windows": { "main": {...} } }`); a missing, damaged, newer or
+//! unreadable file means no memory. A damaged one is kept beside the new one, and a newer or unreadable one is never written over.
+//! `main` is remembered as `main`, every other top-level window (`w-<n>`) as `window` (labels are per
 //! run); pop-outs and dialogs keep their own (`paddock-dialogs`, `paddock-panels`).
 
 use paddock_commands::Label;
@@ -102,50 +103,17 @@ pub fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 
-/// Why a bounds file was not used.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadProblem {
-    /// Not the file's format.
-    Damaged(String),
-    /// Written by a newer version of the shell.
-    Newer(u32),
-}
-
-#[derive(Serialize, Deserialize)]
-struct File {
-    version: u32,
+/// What the bounds file keeps, read and written through [`paddock_env::VersionedFile`]. Damaged entries are dropped one by one.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Remembered {
     #[serde(default)]
     windows: BTreeMap<String, serde_json::Value>,
 }
 
-/// The remembered bounds in a file's text. Bad entries are dropped one by one; a damaged or newer file is a problem
-/// (the caller falls back to no memory and logs it).
-pub fn parse(text: &str) -> Result<BTreeMap<String, SavedBounds>, LoadProblem> {
-    let file: File = serde_json::from_str(text).map_err(|e| LoadProblem::Damaged(e.to_string()))?;
-    if file.version > BOUNDS_VERSION {
-        return Err(LoadProblem::Newer(file.version));
-    }
-    Ok(file
-        .windows
-        .into_iter()
-        .filter(|(k, _)| valid_key(k))
-        .filter_map(|(k, v)| {
-            let b = paddock_env::known(
-                "The remembered place of a window is damaged and left out",
-                serde_json::from_value::<SavedBounds>(v),
-            )?
-            .sanitized()?;
-            Some((k, b))
-        })
-        .take(MAX_ENTRIES)
-        .collect())
-}
-
-/// The file's text for `windows` (at most [`MAX_ENTRIES`], valid keys only).
-pub fn to_text(windows: &BTreeMap<String, SavedBounds>) -> String {
-    let file = File {
-        version: BOUNDS_VERSION,
-        windows: windows
+impl Remembered {
+    /// The file's content for `windows` (at most [`MAX_ENTRIES`], valid keys only).
+    pub fn of(windows: &BTreeMap<String, SavedBounds>) -> Remembered {
+        let windows = windows
             .iter()
             .filter(|(k, _)| valid_key(k))
             .take(MAX_ENTRIES)
@@ -156,10 +124,26 @@ pub fn to_text(windows: &BTreeMap<String, SavedBounds>) -> String {
                 )?;
                 Some((k.clone(), b))
             })
-            .collect(),
-    };
-    // conformance: dropped-error — a map of JSON values always becomes text
-    serde_json::to_string_pretty(&file).unwrap_or_default()
+            .collect();
+        Remembered { windows }
+    }
+
+    /// The bounds that can be used.
+    pub fn windows(self) -> BTreeMap<String, SavedBounds> {
+        self.windows
+            .into_iter()
+            .filter(|(k, _)| valid_key(k))
+            .filter_map(|(k, v)| {
+                let b = paddock_env::known(
+                    "The remembered place of a window is damaged and left out",
+                    serde_json::from_value::<SavedBounds>(v),
+                )?
+                .sanitized()?;
+                Some((k, b))
+            })
+            .take(MAX_ENTRIES)
+            .collect()
+    }
 }
 
 /// Where a window opens: its outer top-left corner (physical px), inner size (logical px of the monitor it opens on)
@@ -429,8 +413,8 @@ mod tests {
         let mut map = BTreeMap::new();
         map.insert("main".to_string(), saved(1.0, 2.0, 300.0, 200.0, 2.0));
         map.insert("bad key".to_string(), saved(1.0, 2.0, 300.0, 200.0, 2.0));
-        let text = to_text(&map);
-        let back = parse(&text).unwrap();
+        let parse = |text: &str| serde_json::from_str::<Remembered>(text).map(Remembered::windows);
+        let back = Remembered::of(&map).windows();
         assert_eq!(back.len(), 1);
         assert_eq!(back["main"], map["main"]);
         let mixed = r#"{ "version": 1, "windows": {
@@ -444,16 +428,12 @@ mod tests {
         let m = parse(mixed).unwrap();
         assert_eq!(m.keys().collect::<Vec<_>>(), ["main", "odd"]);
         assert_eq!((m["main"].scale, m["odd"].scale), (1.0, 1.0));
-        assert!(matches!(parse("{"), Err(LoadProblem::Damaged(_))));
-        assert_eq!(
-            parse(r#"{ "version": 2, "windows": {} }"#),
-            Err(LoadProblem::Newer(2))
-        );
+        assert!(parse("{").is_err());
         assert_eq!(parse(r#"{ "version": 1 }"#).unwrap().len(), 0);
         let many: BTreeMap<String, SavedBounds> = (0..100)
             .map(|i| (format!("k{i:03}"), saved(0.0, 0.0, 1.0, 1.0, 1.0)))
             .collect();
-        assert_eq!(parse(&to_text(&many)).unwrap().len(), MAX_ENTRIES);
+        assert_eq!(Remembered::of(&many).windows().len(), MAX_ENTRIES);
     }
 
     #[test]
