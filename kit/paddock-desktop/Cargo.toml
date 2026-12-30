@@ -9,6 +9,10 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[package.metadata.paddock]
+# `Asked::here` reads the folder a program was started in; no test calls it.
+test-reads = []
+
 [features]
 test-support = ["paddock-kit/test-support"]
 leak-detection = ["test-support", "paddock-kit/leak-detection"]
