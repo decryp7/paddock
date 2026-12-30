@@ -10,6 +10,13 @@ publish = ["decryp7"]
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
+[features]
+default = ["xz", "zip"]
+# Reads `.tar.xz`.
+xz = ["dep:lzma-rs"]
+# Reads `.zip`.
+zip = ["dep:zip"]
+
 [dependencies]
 paddock-jobs = { workspace = true }
 paddock-limits = { workspace = true }
@@ -17,9 +24,9 @@ paddock-env = { workspace = true }
 paddock-proc = { workspace = true }
 log = "0.4"
 flate2 = "1.1"
-lzma-rs = "0.3"
+lzma-rs = { version = "0.3", optional = true }
 tar = { version = "0.4", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]

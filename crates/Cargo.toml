@@ -101,7 +101,7 @@ cargo-paddock-plugin = { path = "cargo-paddock-plugin", version = "0.1.0", regis
 devkit-build-sweep = { path = "devkit-build-sweep", version = "0.1.0", registry = "decryp7" }
 devkit-next = { path = "devkit-next", version = "0.1.0", registry = "decryp7" }
 devkit-roadmap = { path = "devkit-roadmap", version = "0.1.0", registry = "decryp7" }
-paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "decryp7" }
+paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "decryp7", default-features = false }
 paddock-assistant = { path = "paddock-assistant", version = "0.1.0", registry = "decryp7" }
 paddock-bench = { path = "paddock-bench", version = "0.1.0", registry = "decryp7" }
 paddock-cli = { path = "paddock-cli", version = "0.1.0", registry = "decryp7" }
