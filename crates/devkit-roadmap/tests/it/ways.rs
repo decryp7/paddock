@@ -13,12 +13,13 @@ const ONE: Limits = Limits {
 };
 
 /// Where entry 1 can stand, with what is around it.
-const SITUATIONS: [&str; 14] = [
+const SITUATIONS: [&str; 15] = [
     "inbox",
     "next",
     "heading",
     "question",
     "judge",
+    "work dropped",
     "building",
     "no branch",
     "ready",
@@ -48,7 +49,7 @@ const EVENTS: [&str; 14] = [
 ];
 
 /// What each event makes of each situation, in the order of [`EVENTS`]; `-` is a refusal or no change. The entry has two branches.
-const TABLE: [(&str, [&str; 14]); 14] = [
+const TABLE: [(&str, [&str; 14]); 15] = [
     (
         "inbox",
         [
@@ -82,6 +83,13 @@ const TABLE: [(&str, [&str; 14]); 14] = [
         [
             "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
             "-", "-",
+        ],
+    ),
+    (
+        "work dropped",
+        [
+            "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
+            "judge", "-",
         ],
     ),
     (
@@ -188,6 +196,7 @@ fn situation(name: &str) -> Roadmap {
             map(vec![q, decision(9)])
         }
         "judge" => served(State::Done),
+        "work dropped" => served(State::Dropped),
         "building" => map(vec![two(State::Building)]),
         "no branch" => map(vec![entry(1, State::Building)]),
         "ready" => {
@@ -235,11 +244,13 @@ fn landings(branches: &[&str]) -> Vec<Landing> {
 fn where_is(m: &Roadmap) -> &'static str {
     let e = m.get(1).unwrap();
     let judged = m.to_judge().iter().any(|j| j.id == 1);
+    let given_up = m.work_given_up().iter().any(|j| j.id == 1);
     let headed = m.serving(1).any(|s| !s.state.finished());
     match e.state {
         State::Inbox | State::Next if e.kind == Kind::Question => "question",
         State::Inbox => "inbox",
         State::Next if judged => "judge",
+        State::Next if given_up => "work dropped",
         State::Next if headed => "heading",
         State::Next => "next",
         State::Building if e.ready => "ready",
@@ -283,7 +294,7 @@ fn event(m: &mut Roadmap, name: &str) -> Result<(), Refusal> {
             Ok(())
         }
         "the rest of its work is finished" => {
-            if m.get(3).is_some_and(|e| !e.state.finished()) {
+            if m.get(3).is_some_and(|e| e.state != State::Done) {
                 m.done(3, "run 3", &now())?;
             }
             Ok(())
@@ -366,6 +377,7 @@ fn name_of(stand: Stand) -> &'static str {
         Stand::Heading => "heading",
         Stand::Question => "question",
         Stand::Judge => "judge",
+        Stand::WorkDropped => "work dropped",
         Stand::Building => "building",
         Stand::NoBranch => "no branch",
         Stand::Ready => "ready",
@@ -386,6 +398,61 @@ fn an_entry_with_a_branch_at_work_is_not_judged_when_its_parts_are_finished() {
     assert_eq!(m.stand(m.get(1).unwrap()), Stand::Building);
     m.put(1, State::Next, &now()).unwrap();
     assert_eq!(m.stand(m.get(1).unwrap()), Stand::Judge, "the control");
+}
+
+/// What serves an entry, in every mix of its states, and where the entry then stands. Work that was dropped was not done (roadmap 1889).
+#[test]
+fn an_entry_is_to_close_only_when_all_that_serves_it_was_done() {
+    use State::{Building, Done, Dropped, Inbox, Landing, Next, Parked, Review};
+    let rows: [(&[State], Stand); 14] = [
+        (&[], Stand::Next),
+        (&[Inbox], Stand::Heading),
+        (&[Next], Stand::Heading),
+        (&[Building], Stand::Heading),
+        (&[Review], Stand::Heading),
+        (&[Landing], Stand::Heading),
+        (&[Parked], Stand::Heading),
+        (&[Done], Stand::Judge),
+        (&[Done, Done], Stand::Judge),
+        (&[Dropped], Stand::WorkDropped),
+        (&[Done, Dropped], Stand::WorkDropped),
+        (&[Dropped, Done], Stand::WorkDropped),
+        (&[Done, Dropped, Next], Stand::Heading),
+        (&[Dropped, Parked], Stand::Heading),
+    ];
+    for state in State::ALL {
+        assert!(rows.iter().any(|(s, _)| *s == [state]), "{state:?}");
+    }
+    for (serving, stand) in rows {
+        let mut all = vec![entry(1, Next)];
+        for (id, state) in (2..).zip(serving) {
+            let mut part = entry(id, *state);
+            part.serves = vec![1];
+            all.push(part);
+        }
+        let m = map(all);
+        assert_eq!(m.stand(m.get(1).unwrap()), stand, "{serving:?}");
+        let text = page(&m);
+        assert_eq!(
+            text.contains("TO CLOSE (1)  1 entry 1"),
+            stand == Stand::Judge,
+            "{serving:?}: {text}"
+        );
+        let dropped: Vec<String> = (2..)
+            .zip(serving)
+            .filter(|(_, s)| **s == Dropped)
+            .map(|(id, _)| id.to_string())
+            .collect();
+        let asks = format!(
+            "GO ON? (1)    1 entry 1: {} served it and was dropped: go on, or drop it?  `roadmap start 1` or `roadmap edit 1 --state dropped`",
+            dropped.join(", ")
+        );
+        assert_eq!(
+            text.contains(&asks),
+            stand == Stand::WorkDropped,
+            "{serving:?}: {text}"
+        );
+    }
 }
 
 /// Every command the tool prints for a situation is accepted there and moves the entry on, and the page shows the entry or says how many
