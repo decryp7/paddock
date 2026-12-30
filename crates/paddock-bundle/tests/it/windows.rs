@@ -4,9 +4,9 @@ use crate::exe::{NUMBERS, numbered, program};
 use crate::support::{MANIFEST, Try, drawing, ico};
 #[cfg(windows)]
 use crate::support::{Place, broken_in_every_way, without_self_test};
-use paddock_bundle::check::Fault;
 #[cfg(windows)]
 use paddock_bundle::check::Finding;
+use paddock_bundle::check::{Fault, Purpose};
 use paddock_bundle::installer::{self, Harness, make_with};
 #[cfg(windows)]
 use paddock_bundle::windows::start;
@@ -102,11 +102,18 @@ fn a_finished_installer_says_what_it_is() {
     let found = |name: &str, texts: &[_]| {
         let path = folder.with_file_name(name);
         std::fs::write(&path, program(&[], &[], texts)).unwrap();
-        let found = installer::check(&path, &app.source()).unwrap();
+        let found = installer::check(&path, &app.source(), Purpose::Release).unwrap();
         found.into_iter().map(|f| f.what).collect::<Vec<_>>()
     };
     let name = "Try App_1.2.3_x64-setup.exe";
     assert!(found(name, &good).is_empty());
+    app.put("bundle.toml", format!("updates = false\n{MANIFEST}{PART}"));
+    let no_release = found("Try App (no updates)_1.2.3_x64-setup.exe", &good);
+    assert!(
+        no_release.len() == 1 && no_release[0].contains("this is a release"),
+        "{no_release:?}"
+    );
+    app.put("bundle.toml", format!("{MANIFEST}{PART}"));
     assert_eq!(
         found("setup.exe", &good),
         [format!("it has to be called {name}")]

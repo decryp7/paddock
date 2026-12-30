@@ -27,6 +27,7 @@ pub(crate) const SPEC: Spec = Spec {
     version: "1.2.3",
     accent: Accent::GRAPHITE,
     schemes: &["kit-test"],
+    update_key: None,
 };
 
 /// The system that the programs of these tests ask.

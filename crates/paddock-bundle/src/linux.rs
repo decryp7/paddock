@@ -417,13 +417,14 @@ fn elsewhere(needs: &BTreeMap<String, Needs>, oldest: Glibc) -> Vec<Finding> {
 /// system can bring, and says which of them it may not count on, and why.
 pub(crate) fn programs(
     found: &mut Vec<Finding>,
-    linux: &Linux,
+    source: &Source,
     items: &[Item],
     folder: &Path,
     needs: &BTreeMap<String, Needs>,
     outside: impl Fn(&BTreeSet<String>) -> Result<BTreeMap<String, String>, BundleError>,
 ) -> Result<(), BundleError> {
-    found.extend(elsewhere(needs, linux.glibc));
+    let manifest = &source.manifest;
+    found.extend(elsewhere(needs, of(manifest)?.glibc));
     let programs: Vec<String> = items
         .iter()
         .filter(|item| matches!(item.content, Content::Program(_)))
@@ -449,7 +450,7 @@ pub(crate) fn programs(
     let programs: Vec<_> = programs
         .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
         .collect();
-    start_all(found, &programs)
+    start_all(found, manifest, &programs)
 }
 
 /// The name of one of the app's own kinds of file for the system.

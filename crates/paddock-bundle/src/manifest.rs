@@ -9,6 +9,7 @@
 //! category = "developer-tools"
 //! side_programs = ["sample-agent"]              # they lie beside it and answer `--self-test`; `paddock-setup` isn't named, it comes by itself
 //! links = ["paddock-sample"]                    # `paddock-sample://...` opens the app
+//! updates = false                               # only for a try package: it can't update itself, its name says so, and it is never a release
 //!
 //! [[files]]                                     # `from` is seen from the folder of bundle.toml, `to` from the app's resources
 //! from = "THIRD-PARTY-NOTICES.md"
@@ -73,6 +74,10 @@ pub struct Manifest {
     /// What the app's links begin with, without `://`.
     #[serde(default)]
     pub links: Vec<String>,
+    /// Whether an installed copy can update itself. `false` is only for a package to try: it is built without the update key, its file name
+    /// says so ([`Manifest::package_name`]), and it is never a release.
+    #[serde(default = "yes")]
+    pub updates: bool,
     /// Files that the app reads.
     #[serde(default)]
     pub files: Vec<File>,
@@ -176,6 +181,10 @@ impl SystemVersion {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 impl Manifest {
     /// Reads and checks a `bundle.toml`.
     ///
@@ -203,6 +212,13 @@ impl Manifest {
         [&self.name, &self.program, &self.id]
             .iter()
             .any(|name| name.to_lowercase().contains("preview"))
+    }
+
+    /// The app's name as its packages carry it. One that can't update itself says so there, so nobody takes it for a release, and no updater
+    /// takes it for a package of the app.
+    pub fn package_name(&self) -> String {
+        let more = if self.updates { "" } else { " (no updates)" };
+        format!("{}{more}", self.name)
     }
 
     fn checked(self) -> Result<Manifest, String> {

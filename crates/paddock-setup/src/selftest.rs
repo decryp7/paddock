@@ -28,16 +28,32 @@ pub fn key_fingerprint(key_text: &str) -> Option<String> {
     )
 }
 
+/// What the line about the update key begins with, in every self-test: `key_fingerprint=`, then 16 hex digits, or `none`.
+pub const KEY: &str = "key_fingerprint=";
+/// What stands there when a build has no key.
+pub const NO_KEY: &str = "none";
+
+/// The line of a self-test that says which update key a program was built with. The bundler reads it from each finished program.
+///
+/// # Errors
+/// There is a key and it can't be read, and why.
+pub fn key_line(key: Option<&str>) -> Result<String, String> {
+    let Some(text) = key.filter(|text| !text.trim().is_empty()) else {
+        return Ok(format!("{KEY}{NO_KEY}"));
+    };
+    paddock_updater::UpdateKey::parse(text)?;
+    let id = key_fingerprint(text).ok_or("the update public key has no id")?;
+    Ok(format!("{KEY}{id}"))
+}
+
 /// The lines `self-test` prints: `name=value`, one per line.
 /// `stop_all` says whether this build can stop other sessions' programs (`paddock_proc::installed` was in the tree): the
 /// release gate must require `stop_all=present`, because `absent` makes `stop-all` fail at install time. `seams` says whether the test seams (cargo
 /// feature `test-seams`, user decision 313) are compiled in; the release gate requires `seams=absent`.
 pub fn report(b: &crate::Baked, stop_all: bool, seams: bool) -> Vec<String> {
     let or_none = |v: Option<&str>| v.unwrap_or("none").to_string();
-    let fingerprint = match b.update_key {
-        None => "none".to_string(),
-        Some(k) => key_fingerprint(k).unwrap_or_else(|| "invalid".to_string()),
-    };
+    // conformance: dropped-error — `invalid` says it, and whoever reads the report refuses it
+    let key = key_line(b.update_key).unwrap_or_else(|_| format!("{KEY}invalid"));
     vec![
         format!("setup_version={SETUP_VERSION}"),
         format!("identifier={}", or_none(b.identifier)),
@@ -51,7 +67,7 @@ pub fn report(b: &crate::Baked, stop_all: bool, seams: bool) -> Vec<String> {
                 "none"
             }
         ),
-        format!("key_fingerprint={fingerprint}"),
+        key,
         format!("stop_all={}", if stop_all { "present" } else { "absent" }),
         format!("seams={}", if seams { "present" } else { "absent" }),
     ]
@@ -134,5 +150,20 @@ mod tests {
         let r3 = report(&b3, false, false);
         assert_eq!(&r3[1..4], ["identifier=none", "product=none", "main=none"]);
         assert_eq!(r3[5], "key_fingerprint=invalid");
+    }
+
+    #[test]
+    fn a_key_that_can_not_be_read_is_never_none() {
+        for nothing in [None, Some(""), Some(" \n")] {
+            assert_eq!(key_line(nothing).as_deref(), Ok("key_fingerprint=none"));
+        }
+        let good = key([1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            key_line(Some(&good)).as_deref(),
+            Ok("key_fingerprint=0807060504030201")
+        );
+        for damaged in ["garbage", &good[..good.len() / 2]] {
+            assert!(key_line(Some(damaged)).is_err(), "{damaged}");
+        }
     }
 }

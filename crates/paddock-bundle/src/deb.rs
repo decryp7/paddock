@@ -44,7 +44,7 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
 
 /// The package's file name, such as `Paddock Sample_1.2.0_amd64.deb`.
 pub fn file_name(source: &Source) -> String {
-    Packaging::Deb.file_name(&source.manifest.name, &source.version)
+    Packaging::Deb.file_name(&source.manifest.package_name(), &source.version)
 }
 
 /// Makes the package in the folder `output` from `folder`, which holds the [`items`]. The folder is used up: what the system has to know
@@ -120,7 +120,7 @@ pub fn check(
     found.extend(tree(into, &items)?);
     found.extend(linux::icon_faults(&items));
     found.extend(service_faults(&items));
-    programs(&mut found, linux, &items, into, &needs)?;
+    programs(&mut found, source, &items, into, &needs)?;
     Ok(found)
 }
 
@@ -237,19 +237,19 @@ fn known_to_the_system(
 /// What is wrong with the programs and libraries: one needs a library that nobody brings, or a program doesn't start.
 fn programs(
     found: &mut Vec<Finding>,
-    linux: &Linux,
+    source: &Source,
     items: &[Item],
     into: &Path,
     needs: &BTreeMap<String, Needs>,
 ) -> Result<(), BundleError> {
-    let depends: BTreeSet<&str> = linux
+    let depends: BTreeSet<&str> = of(&source.manifest)?
         .depends
         .iter()
         .flat_map(|entry| entry.split(" | "))
         .filter_map(|one| one.split(' ').next())
         .chain(linux::glibc(needs).map(|_| LIBC))
         .collect();
-    linux::programs(found, linux, items, into, needs, |from_system| {
+    linux::programs(found, source, items, into, needs, |from_system| {
         let owners = elf::owners(from_system.iter().map(String::as_str))?;
         let wrong = |library: &String| match owners.get(library) {
             None => Some(format!(

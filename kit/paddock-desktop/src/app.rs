@@ -50,6 +50,8 @@ pub struct Spec {
     pub accent: Accent,
     /// What its links begin with, without `://`.
     pub schemes: &'static [&'static str],
+    /// The public key that its updates are signed for, as it was built in. Without one it never updates itself, and only a package to try may be so.
+    pub update_key: Option<&'static str>,
 }
 
 /// Files and links to open.
@@ -322,6 +324,19 @@ pub async fn go_on(
     }
 }
 
+/// Says that the program starts and which update key it was built with. The bundler reads both from the finished program. A key that can't be
+/// read fails it.
+fn self_test(spec: &Spec, out: &mut dyn std::io::Write) -> i32 {
+    let key = paddock_setup::selftest::key_line(spec.update_key);
+    let said = key.clone().map(drop);
+    let check = paddock_proc::self_test::Check::new("update key", move || said.clone());
+    let code = paddock_proc::self_test::run(spec.id, spec.version, &[check], out);
+    match key.map(|line| writeln!(out, "{line}")) {
+        Ok(Ok(())) => code,
+        _ => 1,
+    }
+}
+
 /// Runs the program until it ends. `start` shows its first window, or none when [`Program::starts_hidden`]; [`Program::get`] knows what it
 /// was started with. `open` shows what a later start or the system asks for: with nothing in it, the main window.
 #[expect(clippy::disallowed_methods, reason = "this is the one place that starts a program")]
@@ -337,7 +352,7 @@ pub fn run(
         .nth(1)
         .is_some_and(|first| first == paddock_proc::self_test::FLAG)
     {
-        let code = paddock_proc::self_test::run(spec.id, spec.version, &[], &mut std::io::stdout());
+        let code = self_test(&spec, &mut std::io::stdout());
         return if code == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let begun = match begin(&spec) {
@@ -469,6 +484,35 @@ impl Render for Failed {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_self_test_says_the_update_key_or_why_it_can_not_be_read() {
+        let says = |update_key| {
+            let spec = Spec {
+                id: "test",
+                name: "Test",
+                version: "1.0.0",
+                accent: Accent::GRAPHITE,
+                schemes: &[],
+                update_key,
+            };
+            let mut out = Vec::new();
+            let code = self_test(&spec, &mut out);
+            (code, String::from_utf8(out).unwrap())
+        };
+        let (code, none) = says(None);
+        assert_eq!(code, 0);
+        assert!(
+            none.contains("ok executable\n") && none.ends_with("\nkey_fingerprint=none\n"),
+            "{none}"
+        );
+        let (code, damaged) = says(Some("garbage"));
+        assert_eq!(code, 1);
+        assert!(
+            damaged.contains("FAIL update key: ") && !damaged.contains("key_fingerprint"),
+            "{damaged}"
+        );
+    }
+
     /// Over ssh, for example. The next start at the screen must still ask how to go on after a fault.
     #[test]
     fn a_start_without_a_desktop_leaves_the_record_of_a_fault() {
@@ -479,6 +523,7 @@ mod tests {
             version: "1.0.0",
             accent: Accent::GRAPHITE,
             schemes: &[],
+            update_key: None,
         };
         let app = AppId::new(spec.id, spec.name).unwrap();
         let vars = paddock_env::MapVars::new().with("TEST_HOME", home.path());

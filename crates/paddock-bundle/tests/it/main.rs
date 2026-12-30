@@ -18,4 +18,5 @@ mod start;
 mod support;
 mod template;
 mod tree;
+mod updates;
 mod windows;

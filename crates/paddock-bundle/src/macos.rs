@@ -14,7 +14,7 @@ const PROGRAMS: &str = "Contents/MacOS";
 
 /// The folder's name: `Paddock Sample.app`.
 pub fn folder(source: &Source) -> String {
-    format!("{}.app", source.manifest.name)
+    format!("{}.app", source.manifest.package_name())
 }
 
 /// Every file of the app but the seal.

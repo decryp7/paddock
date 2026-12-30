@@ -49,6 +49,8 @@ pub const SPEC: Spec = Spec {
     version: env!("CARGO_PKG_VERSION"),
     accent: Accent::GRAPHITE,
     schemes: &["paddock-sample"],
+    // Nobody publishes the sample.
+    update_key: None,
 };
 
 /// Shows the icon that `icon` gives, the notifications of the system with `toaster`, whether it starts at login with

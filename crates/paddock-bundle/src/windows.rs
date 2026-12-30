@@ -114,20 +114,20 @@ pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErr
     Ok(found)
 }
 
-/// Compares the finished `folder` ([`folder`]) and then starts the app's programs in it with `--self-test`, on Windows. `paddock-setup` has
-/// a self-test of its own.
+/// Compares the finished `folder` ([`folder`]) and then starts every program in it for its self-test, on Windows.
 ///
 /// # Errors
 /// There is no such folder, or a file in it can't be read.
 pub fn start(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
     let mut found = folder(package, source)?;
     let there = files(package)?;
-    let places = source.manifest.programs().map(program);
+    let manifest = &source.manifest;
+    let places = manifest.programs().chain([SETUP]).map(program);
     // A missing one is found above.
     let programs: Vec<_> = places
         .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
         .collect();
-    start_all(&mut found, &programs)?;
+    start_all(&mut found, manifest, &programs)?;
     Ok(found)
 }
 

@@ -19,7 +19,7 @@ fn a_program_says_itself_whether_it_starts() {
         ("try-strange", Some("was not started")),
         ("try-text", Some("")),
     ] {
-        let found = starts(&app.built(name), "its place").unwrap();
+        let found = starts(&app.built(name), "its place").unwrap().err();
         assert_eq!(found.is_some(), says.is_some(), "{name}: {found:?}");
         if let (Some(found), Some(says)) = (found, says) {
             assert_eq!(
@@ -47,7 +47,7 @@ fn nothing_is_started_behind_a_wrong_seal_or_library() {
             place: "try".into(),
             what: "of the test".into(),
         }];
-        start_all(&mut found, &programs).unwrap();
+        start_all(&mut found, &app.source().manifest, &programs).unwrap();
         found.pop().unwrap().to_string()
     };
     for fault in [Fault::Seal, Fault::Linked] {

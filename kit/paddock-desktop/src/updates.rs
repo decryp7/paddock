@@ -4,6 +4,8 @@
 //! automatically" and "Release channel".
 
 use crate::about;
+use crate::app::Spec;
+
 use crate::ending::{self, Way};
 use crate::menus::Command;
 use crate::notices;
@@ -31,6 +33,7 @@ use paddock_download::{Downloader, HttpConfig};
 use paddock_jobs::{EventSink, JobRegistry, JobSnapshot, JobState};
 use paddock_updater::next::Step;
 use paddock_updater::{ExitAction, Preferences, UpdateError, UpdateInfo, UpdatePhase, UpdateStatus, Work};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use paddock_setup::wiring::installs;
@@ -52,6 +55,17 @@ const SHOW: &str = "pd.update.show";
 pub fn section(channels: &[Channel]) -> SettingsSection {
     let channels: Vec<_> = channels.iter().map(|c| (c.id.as_str(), c.label.as_str())).collect();
     shell::updates(&channels).unwrap_or_else(|| SettingsSection::new(SECTION, t("updates-title"), SectionOwner::Shell))
+}
+
+/// What the updater has to know about the program `spec`: its name, its version and the key that it was built with, which its self-test says
+/// too. New versions are fetched into the folder `fetched`.
+///
+/// # Errors
+/// The name can't be that of a package, or there is a key and it can't be read.
+pub fn config(spec: &Spec, channels: Vec<Channel>, fetched: PathBuf) -> Result<UpdaterConfig> {
+    let product = Product::new(spec.name).map_err(std::io::Error::other)?;
+    let key = UpdateKey::resolve([spec.update_key]).map_err(std::io::Error::other)?;
+    Ok(UpdaterConfig::new(product, spec.version, key, channels, fetched))
 }
 
 /// What happens on the updater's threads.
