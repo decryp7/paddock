@@ -812,8 +812,8 @@ fn install(arg: &Value, ctx: &Ctx) -> Result<(), String> {
 }
 
 /// Puts a new file at `target`, as a linker's output appears there: `make` writes it whole under a name of its own beside it, then it is
-/// renamed over the target. Never written into the file that is there: macOS remembers the signature of a program that has run, and can end
-/// the next start of one that was written over (SIGKILL, Code Signature Invalid; run 14475). And two fake builds of one path at once (real
+/// renamed over the target. Never written into the file that is there: when a program is written over while an earlier start of it still runs,
+/// macOS ends the next start (SIGKILL, Code Signature Invalid; run 14475). And two fake builds of one path at once (real
 /// cargo has a folder lock) each leave a whole program: removing the target and writing it in place let one of them remove the file between
 /// the other's write and its chmod (run 8327).
 fn put_new(target: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {

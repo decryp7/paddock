@@ -1202,7 +1202,7 @@ fn copies_a_binary_file_to_the_place_the_call_names() {
 }
 
 /// A fake build runs twice for one place: the second call leaves a new file there, as cargo does, and doesn't write into the old one. Written
-/// over in place, a program that has already run can be ended by macOS at its next start (SIGKILL, Code Signature Invalid; run 14475).
+/// over in place while an earlier start of it still runs, a program is ended by macOS at its next start (SIGKILL, Code Signature Invalid; run 14475).
 /// Whoever has the old file open goes on reading the old bytes: that shows a new file on every system, also where there is no inode number.
 #[test]
 fn a_second_copy_to_one_place_leaves_a_new_file_there() {
