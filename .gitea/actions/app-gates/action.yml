@@ -5,7 +5,7 @@ inputs:
     description: The app (its folder under apps/).
     required: true
   cargo:
-    description: The app's Cargo workspace folder from the repo root (apps/shell-demo/src-tauri); empty for an app without Rust.
+    description: The app's Cargo workspace folder from the repo root (apps/pitwall); empty for an app without Rust.
     default: ""
   nextest-config:
     description: A nextest config file from the repo root (crates/.config/nextest.toml); empty uses the workspace's own.

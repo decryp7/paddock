@@ -765,7 +765,7 @@ fn renovate_covers_every_workspace_and_one_npm_workspace_has_one_lock() {
     assert!(extra.is_empty(), "{extra:?}");
     let root = json("package.json");
     let ws: Vec<&str> = root["workspaces"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    for w in ["ui", "apps/shell-demo", "apps/*/app"] {
+    for w in ["ui", "icons", "apps/*/app"] {
         assert!(ws.contains(&w), "{w}");
     }
     let names: Vec<String> = ws
@@ -1001,8 +1001,6 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
     let want: BTreeSet<String> = configs()
         .into_iter()
         .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("cargo").is_some())
-        // The demos left CI with the move to GPUI (23 December 2026): their source and contract stay, no schedule tests them.
-        .filter(|(name, _)| !["shell-demo", "workbench-demo"].contains(&name.as_str()))
         .map(|(name, _)| name)
         .collect();
     assert_eq!(

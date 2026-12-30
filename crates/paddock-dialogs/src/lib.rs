@@ -45,7 +45,6 @@
 
 pub mod contract;
 pub mod edge;
-pub mod expect;
 pub mod placement;
 pub mod registry;
 pub mod size;
@@ -69,9 +68,6 @@ pub use window::{
     show_mechanism,
 };
 
-#[cfg(feature = "probe")]
-#[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
-pub mod probe;
 #[cfg(feature = "tauri")]
 pub mod tauri;
 

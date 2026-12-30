@@ -17,7 +17,7 @@ const SHARED = '[workspace.dependencies]\nversion = "9.9.9"\n\n[workspace.metada
 
 test('tag names: <app>-vX.Y.Z and vX.Y.Z, nothing else', () => {
   assert.deepEqual(parseTag('pitcrew-v1.2.3'), { app: 'pitcrew', version: '1.2.3' });
-  assert.deepEqual(parseTag('shell-demo-v0.1.0-rc.1'), { app: 'shell-demo', version: '0.1.0-rc.1' });
+  assert.deepEqual(parseTag('two-words-v0.1.0-rc.1'), { app: 'two-words', version: '0.1.0-rc.1' });
   assert.deepEqual(parseTag('v0.3.0'), { app: null, version: '0.3.0' });
   for (const bad of ['pitcrew-1.2.3', 'pitcrew-v1.2', 'Pitcrew-v1.2.3', 'pitcrew-v1.2.3;rm', 'v1.2.3 ', '-v1.2.3', 'latest']) assert.throws(() => parseTag(bad), /is not/, bad);
 });
@@ -27,13 +27,10 @@ test('a skip-ci commit is refused, every spelling', () => {
   checkNotSkipCi('fix: skip ci handling in the docs', SHA);
 });
 
-test('the version source must say the tag version (tauri.conf.json, a demo Cargo.toml, crates/Cargo.toml)', () => {
+test('the version source must say the tag version (tauri.conf.json, crates/Cargo.toml)', () => {
   const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
   assert.equal(checkVersion('dyno', 'dyno-v1.1.0', files({ [c]: conf('1.1.0') })), '1.1.0');
   assert.throws(() => checkVersion('dyno', 'dyno-v1.1.0', files({ [c]: conf('1.0.0') })), /says 1\.1\.0, tauri\.conf\.json says 1\.0\.0/);
-  const cargo = 'apps/shell-demo/src-tauri/Cargo.toml';
-  assert.equal(checkVersion('shell-demo', 'shell-demo-v0.1.0', files({ [cargo]: '[package]\nname = "x"\nversion = "0.1.0"\n' })), '0.1.0');
-  assert.throws(() => checkVersion('shell-demo', 'shell-demo-v0.2.0', files({ [cargo]: '[package]\nversion = "0.1.0"\n' })), /Cargo\.toml says 0\.1\.0/);
   // The shared crates: one line of crates/Cargo.toml, and no file below ui/ is asked for.
   const shared = 'crates/Cargo.toml';
   assert.equal(checkVersion(null, 'v0.3.0', files({ [shared]: SHARED })), '0.3.0');

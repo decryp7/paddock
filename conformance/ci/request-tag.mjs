@@ -51,12 +51,9 @@ export function checkVersion(app, tag, read) {
     return sameVersion(tag, /^\[workspace\.metadata\.paddock\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(text)?.[1], shared);
   }
   const conf = `apps/${app}/app/src-tauri/tauri.conf.json`;
-  const cargo = `apps/${app}/src-tauri/Cargo.toml`;
   const confText = read(conf);
   if (confText != null) return sameVersion(tag, JSON.parse(confText).version, 'tauri.conf.json');
-  const cargoText = read(cargo);
-  if (cargoText != null) return sameVersion(tag, /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(cargoText)?.[1], cargo);
-  throw new Error(`no version source for "${app}" (neither ${conf} nor ${cargo}); is "${app}" an app of this repository?`);
+  throw new Error(`no version source for "${app}" (${conf} is missing); is "${app}" an app of this repository?`);
 }
 
 /**

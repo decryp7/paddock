@@ -4,6 +4,8 @@
   (button order native per OS, three width steps, Dyno is monitoring-only, `unexercised` commands under a ratchet),
   recorded below
 - Amended by ADR 0043 (§1's height column and §4.2, §4.3, §4.5: `dialog_measure` and `dialog_ready { epoch, seq }`; forms and viewers remember only their offset).
+- Remark of 30 December 2026, proposed: the window probe of section 6 (`show_probe.rs`, the nightly job `dialog-window-probe`) is deleted with the demo it opened
+  (roadmap 1706). No check opens a real dialog window any more.
 - Date: 2026-10-28
 - Related: rule 17 (every dialog is a real OS window), rules 39, 40, 42, 43; ADR 0008 (long operations), ADR 0009
   (dialog kinds and declared contracts; this ADR amends its §2 and §3), ADR 0012 (app shell), ADR 0016 (dialog window

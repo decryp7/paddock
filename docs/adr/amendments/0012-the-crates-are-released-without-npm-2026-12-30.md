@@ -21,7 +21,8 @@
   (`conformance/ci/request-tag.mjs`) and the publisher both read it there. A missing line is an error, not a default.
 - `./dev packages publish` handles crates only. `--pack` and `--skip-build` are gone. `--versions` names what a tag would publish.
 - `publish.yml` needs no Node and no build of the UI.
-- `paddock-shell` no longer has to carry the version of the npm package. It has its own version, as every crate.
+- The publisher no longer asks that `paddock-shell` carries the version of the npm package. A test of the crate still does, because the window compares
+  the two at its start; it goes with the UI package.
 - `@decryp7/paddock-ui` 0.3.0 stays in the registry as it is.
 
 ## Rejected

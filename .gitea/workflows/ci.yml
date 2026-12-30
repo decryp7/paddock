@@ -852,11 +852,6 @@ jobs:
         name: Tools
         run: ./dev ci run tools tests --kind test
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: new-app templates
-        run: ./dev ci run tools scripts --kind test
-
       # The agent hooks' tests (.claude/hooks/*.test.sh).
       # Blocking since its first green run on the real tree, ci.yml run 9030 (b3ad2dd2d, 2026-11-25; ER-41).
       # A change under .claude/hooks/ marks this job.
@@ -973,8 +968,6 @@ jobs:
       # re-executed test binary that its parent ends with SIGKILL, so its coverage data is never written) and paddock-ipc's (the same); paddock-ipc's endpoint/{unix,windows}.rs are
       # its native glue (OS error paths; the portable surface in endpoint/mod.rs is covered). paddock-chromium's fake browser
       # runs in re-executed test binaries that are often ended by force (no coverage data), like paddock-proc's test child.
-      # paddock-dialogs' `probe.rs` (feature `probe`) is the ADR 0026 section 6 real-window harness: it opens real webview windows and
-      # runs only where there is a window system (PADDOCK_REAL_WINDOWS=1: the `dialog-window-probe` job), so no ordinary test reaches it.
       # The gate (`./dev coverage-gate`, tools/paddock-dev/src/coverage_gate.rs) leaves out only the `#[tauri::command]` attribute lines: llvm-cov charges every
       # region of the macro's generated wrapper to that line, which no test can all reach.
       # A program that is ended by force while it writes leaves a cut or an empty profile. One cut profile fails the merge of all (runs 9011
@@ -1328,10 +1321,8 @@ jobs:
   # One leg per affected app and operating system (ADR 0014 §6): the app's CI contract (apps/<app>/paddock.ci.json) through
   # the shared app-gates action, only the halves the change reaches (rust, ui). Linux (the paddock-ci image) carries the
   # whole contract: prepare, checks, the Rust gates and the UI. An app that lists Windows or macOS in `os` also gets a host
-  # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain). The shell demo
-  # (plan S18) and the workbench demo (X50 W8) are the first legs: their UI is ui/projects/<app> (tested by the ui
-  # jobs), built here because Tauri embeds it (tauri.conf.json frontendDist). A change to a shell crate or to the UI that
-  # breaks an app fails here before a tag. Installers come from <app>-release.yml (an `<app>-v*` tag or a manual run).
+  # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain).
+  # A change to a shell crate or to the UI that breaks an app fails here before a tag. Installers come from <app>-release.yml (an `<app>-v*` tag or a manual run).
   # Host legs: the same physical checkout path and a kept build folder every run (kept-clone, build-folder), the pinned
   # cargo-nextest (host-tools), nothing left behind (host-cleanup).
   app:

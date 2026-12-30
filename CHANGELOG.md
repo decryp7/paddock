@@ -9,8 +9,13 @@ Conventional Commits; one semver tag for the whole repo.
 - A `v*` tag publishes the crates and nothing else. `@decryp7/paddock-ui` stays in the npm registry at 0.3.0 and gets no newer version. `publish.yml` needs no Node.
 - The version of the next `v*` tag stands in `crates/Cargo.toml`, as `version` under `[workspace.metadata.paddock]`, no longer in `ui/projects/paddock-ui/package.json`. The tag request
   and `./dev packages publish` read it there; without the line both refuse and say where it belongs.
-- `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. `paddock-shell` no longer has to carry the tag's version.
+- `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
+
+### The two demo apps are gone (roadmap 1706)
+
+- `apps/shell-demo`, `apps/workbench-demo` and `scripts/new-app.mjs`, which made a new app from them, are deleted. A new app starts from the GPUI kit. The pages of the demos in `ui/projects` stay until the web part goes.
+- `paddock-dialogs` loses the window probe (feature `probe`, module `probe`, test `show_probe`) and `expect`, which only the probe used. The nightly job that ran it opened a demo's window.
 
 ### A conformance run names the new files that it left out (roadmap 1892)
 

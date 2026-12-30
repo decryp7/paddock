@@ -609,7 +609,9 @@ fn the_contract_gives_each_workspace_its_build_flags() {
     let root = repo_root();
     assert_eq!(nextest_args(&root, "crates", false).unwrap(), ["--all-features"]);
     assert_eq!(nextest_args(&root, "tools/paddock-dev", false).unwrap(), Vec::<String>::new());
-    // A demo's tests run under the shared nextest configuration its contract names, relative to its workspace folder.
+    // Tests run under the nextest configuration that the app's contract names, relative to its workspace folder. No app of the tree names
+    // one today, so the kept copy of the demos' contracts is read.
+    let root = root.join("tools/paddock-dev/tests/rule54-demos");
     assert_eq!(
         nextest_args(&root, "apps/shell-demo/src-tauri", true).unwrap(),
         ["--config-file", "../../../crates/.config/nextest-demos.toml"]

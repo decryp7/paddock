@@ -19,15 +19,15 @@ The design principles are PRINCIPLES.md of the engineering playbook.
 crates/          shared Rust crates, one Cargo workspace (crates/Cargo.toml); paddock-slots, paddock-repo-files and
                  paddock-repo-graph are the libraries under tools/paddock-dev
 ui/              @decryp7/paddock-ui, the gallery and the demo UIs (one Angular workspace)
-apps/<app>/      one app each (debrief, dyno, pacenotes, pitcrew, pitwall, sighter, spotter and the two demos), its tree
+apps/<app>/      one app each (debrief, dyno, pacenotes, pitcrew, pitwall, sighter, spotter), its tree
                  unchanged below its folder, its own Cargo workspace and Cargo.lock, and paddock.ci.json (its CI contract)
-conformance/ tsconfig/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, new-app templates
+conformance/ tsconfig/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, templates of repository files
 docs/            family docs: rules, lessons, ADRs, plans, research; an app's docs stay in apps/<app>/docs
 tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo workspace and lockfile; run it with `./dev`, which
                  builds or fetches the binary its inputs name)
-scripts/         family scripts: ./dev plan (CI's plan), new-app.mjs
+scripts/         family scripts
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
-package.json     the one npm workspace and package-lock.json (ui, icons, the demos, apps/*/app)
+package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/app)
 ```
 
 ## Working in the monorepo

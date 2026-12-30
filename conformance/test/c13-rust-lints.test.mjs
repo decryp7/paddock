@@ -83,7 +83,7 @@ const ci = (cargo) => JSON.stringify(cargo === undefined ? {} : { cargo });
 test('C13 probe (ER-33): an app without Rust is "does not apply", an app whose workspace is src-tauri is read there', async () => {
   // Pacenotes and Sighter have no Rust yet: no finding, not "no workspace Cargo.toml"
   assert.deepEqual(await run({ 'paddock.ci.json': ci(undefined), 'README.md': 'x' }), []);
-  // shell-demo and workbench-demo: "cargo": "src-tauri" in their paddock.ci.json
+  // "cargo": "src-tauri" in the app's paddock.ci.json
   const files = {};
   for (const [k, v] of Object.entries(good())) files[`src-tauri/${k}`] = v;
   files['paddock.ci.json'] = ci('src-tauri');
