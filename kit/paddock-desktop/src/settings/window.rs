@@ -224,7 +224,7 @@ impl View {
         cx.spawn_in(window, async move |view, cx| {
             let result = changing.await;
             // The window may be closed by now; the change is made all the same.
-            let _ = view.update_in(cx, |view, window, cx| view.stored(&name, sent, result, window, cx));
+            gpui::if_there(view.update_in(cx, |view, window, cx| view.stored(&name, sent, result, window, cx)));
         })
     }
 
@@ -354,9 +354,10 @@ impl View {
             });
             match asked {
                 // Not asked means that a question is open already, which has come to the front.
+                // conformance: dropped-error — without an answer nobody agreed
                 Ok(Ok(answer)) => matches!(answer.await, Ok(Some(_))),
                 Ok(Err(may)) => may,
-                // The window is closed.
+                // conformance: dropped-error — the window is closed
                 Err(_) => true,
             }
         }))
@@ -684,10 +685,10 @@ impl View {
         });
         let name = name.clone();
         cx.spawn_in(window, async move |view, cx| {
-            // An error means that the program ends.
+            // conformance: dropped-error — nobody answers when the program ends
             let Ok(chosen) = asked.await else { return };
             // The window may be closed by now, and then the person doesn't want the change any more.
-            let _ = view.update_in(cx, |view, window, cx| view.chosen(&name, chosen, window, cx));
+            gpui::if_there(view.update_in(cx, |view, window, cx| view.chosen(&name, chosen, window, cx)));
         })
         .detach();
     }

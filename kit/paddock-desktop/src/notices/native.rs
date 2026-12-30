@@ -68,7 +68,7 @@ impl Toaster for Native {
 
     fn withdraw(&self, notice: NoticeId, cause: &str) {
         // Nobody listens only when the program ends.
-        let _ = self.ask.unbounded_send(Ask::Withdraw(tag(notice, cause)));
+        gpui::if_there(self.ask.unbounded_send(Ask::Withdraw(tag(notice, cause))));
     }
 
     fn subscribe(&self, sink: ClickSink) {

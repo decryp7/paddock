@@ -50,7 +50,7 @@ impl Kept {
                 Some(_) => Happened::DragsElsewhere,
             };
             // A window that closes needs no keyboard.
-            let _ = shown.update(cx, |_, window, cx| {
+            crate::if_there(shown.update(cx, |_, window, cx| {
                 let keyboard = match window.focused(cx) {
                     None => Keyboard::Nowhere,
                     Some(focus) if focus == takes => Keyboard::Here,
@@ -59,7 +59,7 @@ impl Kept {
                 if takes_keyboard(happened, keyboard) {
                     takes.focus(window, cx);
                 }
-            });
+            }));
         };
         Self {
             focus,

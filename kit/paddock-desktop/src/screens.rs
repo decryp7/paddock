@@ -56,6 +56,7 @@ pub fn of_display(id: DisplayId, cx: &App) -> Option<Screen> {
 
 /// What to save to find a window's display again; `None` when the system doesn't say.
 pub fn uuid(window: &Window, cx: &App) -> Option<String> {
+    // conformance: dropped-error — a display whose name the system doesn't say is not found again, and the window opens on the main one
     Some(window.display(cx)?.uuid().ok()?.to_string())
 }
 

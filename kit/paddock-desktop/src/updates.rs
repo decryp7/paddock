@@ -113,7 +113,7 @@ struct Heard(UnboundedSender<News>);
 impl EventSink for Heard {
     fn emit(&self, job: &JobSnapshot) {
         // A program that ends hears nothing more.
-        let _ = self.0.unbounded_send(News::Job(Box::new(job.clone())));
+        gpui::if_there(self.0.unbounded_send(News::Job(Box::new(job.clone()))));
     }
 }
 
@@ -165,7 +165,7 @@ pub fn start(
     let jobs = Arc::new(JobRegistry::new(Arc::new(Heard(tell.clone()))));
     let emit = Box::new(move |_: &UpdateStatus| {
         // A program that ends hears nothing more.
-        let _ = tell.unbounded_send(News::Status);
+        gpui::if_there(tell.unbounded_send(News::Status));
     });
     let (config, installs) = config.parts();
     let updater = Updater::new(config, installs, downloader, records, emit);

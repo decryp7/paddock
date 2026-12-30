@@ -75,10 +75,10 @@ impl Choice {
             let (this, value) = (this.clone(), entry.value.clone());
             let choose = move |_: &mut Window, cx: &mut App| {
                 // Without its field nobody waits for the answer.
-                let _ = this.update(cx, |choice, cx| {
+                crate::if_there(this.update(cx, |choice, cx| {
                     choice.set(&value, cx);
                     cx.emit(Chosen(value.clone()));
-                });
+                }));
             };
             menu::Entry::new(entry.label.clone(), choose)
                 .id(format!("entry-{}", entry.value))

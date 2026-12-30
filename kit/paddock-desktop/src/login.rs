@@ -161,8 +161,10 @@ impl Render for LoginSwitch {
         let label = t("login-switch").replace("{name}", &self.name);
         let below = |id, text: SharedString, color| heard(id, text).text_size(look.text.label.size).text_color(color);
         let state = self.seen.clone();
+        // conformance: dropped-error — the text below the switch says why it is not known
         let unknown = matches!(state, None | Some(Err(_)));
         let switch = Switch::new("login-switch")
+            // conformance: dropped-error — the text below the switch says why it is not known
             .checked(matches!(state, Some(Ok(State::On | State::Waits))))
             .disabled(self.busy || unknown)
             .accessibility_label(label.clone())

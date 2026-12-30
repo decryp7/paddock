@@ -103,6 +103,7 @@ pub(crate) fn starts_again() -> Option<PathBuf> {
 fn this_program() -> Option<PathBuf> {
     std::env::current_exe()
         .inspect_err(|e| log::error!("the program doesn't know its own file: {e}"))
+        // conformance: dropped-error — said in the log above; the switch then says that it is not known
         .ok()
 }
 

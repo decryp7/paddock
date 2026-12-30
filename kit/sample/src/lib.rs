@@ -1,4 +1,5 @@
 //! Paddock Sample: the program that shows every part of the kit. All its data is invented.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 // GPUI's macros write `::gpui::...`; this program names neither GPUI nor GPUI Kit in its Cargo.toml.
 extern crate paddock_kit as gpui;

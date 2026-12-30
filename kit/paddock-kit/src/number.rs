@@ -184,6 +184,7 @@ fn digits(value: f64, unit: usize) -> usize {
 
 fn iso(day: civil::Date) -> Option<Date<icu_calendar::Iso>> {
     let part = |v: i8| u8::try_from(v).ok();
+    // conformance: dropped-error — a day that this calendar cannot hold is the answer None
     Date::try_new_iso(day.year().into(), part(day.month())?, part(day.day())?).ok()
 }
 

@@ -195,10 +195,10 @@ impl View {
         self.asking = Some(cx.spawn(async move |view, cx| {
             let reply = made.await;
             // The window may be closed.
-            let _ = view.update(cx, |view, cx| {
+            gpui::if_there(view.update(cx, |view, cx| {
                 view.report = Some(reply);
                 cx.notify();
-            });
+            }));
         }));
         cx.notify();
     }
@@ -256,10 +256,10 @@ async fn write(
     if place.is_some() {
         there = Some(on_its_way.insert(cx.update(OnTheWay::begin)).writes());
         // The window may be closed.
-        let _ = view.update(cx, |view, cx| {
+        gpui::if_there(view.update(cx, |view, cx| {
             view.saving = Some(Saving::Writes);
             cx.notify();
-        });
+        }));
     }
     *reports.place.get() = place;
     let run = cx.background_executor().spawn(async move {
@@ -283,6 +283,7 @@ async fn tell(ended: SaveOutcome, expired: bool, over: AnyWindowHandle, view: &W
         }
         cx.notify();
     });
+    // conformance: dropped-error — the only failure is that the window is closed
     if let (Err(_), SaveOutcome::Failed { message }) = (shown, ended) {
         save::say_failed(over, message, cx).await;
     }

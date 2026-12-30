@@ -163,6 +163,7 @@ pub(super) mod tests {
     #[test]
     fn time_goes_on_between_two_news_until_the_job_ends() {
         let now = Instant::now();
+        // clock: data — a moment that the test makes up; nothing waits for it
         let later = now + Duration::from_secs(6);
         let mut known = Known::new(job(1, JobState::Running { phase: None }), now);
         assert_eq!(known.elapsed(later), Duration::from_secs(20));

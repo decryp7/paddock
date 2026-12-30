@@ -185,7 +185,7 @@ fn follow<V: 'static>(jobs: &Entity<Jobs>, cx: &mut Context<V>) {
     let (view, jobs) = (cx.entity_id(), jobs.downgrade());
     cx.on_release(move |_, cx| {
         // The jobs may go first when the program ends.
-        let _ = jobs.update(cx, |jobs, _| jobs.shown.remove(&view));
+        gpui::if_there(jobs.update(cx, |jobs, _| _ = jobs.shown.remove(&view)));
     })
     .detach();
 }

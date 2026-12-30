@@ -70,6 +70,7 @@ fn stored(n: f64, size: u64) -> Value {
 
 /// Whether a setting has the same value with both: 85 and 85.0 are one for a setting with fractions.
 pub(super) fn same(field: &SettingField, a: &Value, b: &Value) -> bool {
+    // conformance: dropped-error — a value that the setting refuses is never the same as one that it takes
     a == b || matches!((validate_field(field, a), validate_field(field, b)), (Ok(a), Ok(b)) if a == b)
 }
 

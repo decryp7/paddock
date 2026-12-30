@@ -161,7 +161,7 @@ fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window
             open.update(cx, |dock, cx| dock.put(&id, to, window, cx));
         } else {
             // A window that is gone has no dock either.
-            let _ = host.update(cx, |_, window, cx| open.update(cx, |dock, cx| dock.put(&id, to, window, cx)));
+            gpui::if_there(host.update(cx, |_, window, cx| open.update(cx, |dock, cx| dock.put(&id, to, window, cx))));
         }
     });
 }
@@ -362,6 +362,7 @@ impl Dock {
         let area = self.area.read(cx);
         let trees = Area::ALL.iter().filter_map(|a| area.layout(a.placement()));
         let ids = trees.flat_map(|tree| tree.panels().collect::<Vec<_>>());
+        // conformance: dropped-error — the failure gives the view back: it is no panel of this kind
         ids.filter_map(|id| area.panel(id)?.view().downcast().ok()).collect()
     }
 
@@ -427,7 +428,7 @@ impl Dock {
             Place::PoppedOut => {
                 if let Some(window) = self.window(id, cx) {
                     // One that closes just now docks its panel.
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                    gpui::if_there(window.update(cx, |_, window, _| window.activate_window()));
                 }
             }
         }

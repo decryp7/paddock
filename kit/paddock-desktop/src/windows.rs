@@ -138,7 +138,7 @@ pub fn show<V: Render>(
     let kept = showing.clone();
     cx.spawn(async move |_| {
         // A failure is in the log already (`opened`), and whoever asked for the window has it too.
-        let _ = kept.await;
+        drop(kept.await);
     })
     .detach();
     let named = Named {
@@ -204,11 +204,11 @@ pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
     let may = cx.default_global::<Windows>().asks.get(&window.window_id()).cloned();
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
-        let _ = window.update(cx, |_, w, cx| {
+        gpui::if_there(window.update(cx, |_, w, cx| {
             if may.is_none_or(|may| closes_now(&may, w, cx)) {
                 w.remove_window();
             }
-        });
+        }));
     });
 }
 
@@ -221,7 +221,7 @@ fn asks(cx: &mut App) -> Vec<(AnyWindowHandle, MayClose)> {
 }
 
 fn ask_one(window: AnyWindowHandle, may: &MayClose, cx: &mut App) -> Option<Task<bool>> {
-    // A window that closed since has nothing left to say.
+    // conformance: dropped-error — a window that closed since has nothing left to say
     window.update(cx, |_, w, cx| may(w, cx)).ok().flatten()
 }
 
@@ -250,7 +250,7 @@ pub fn close_window(window: AnyWindowHandle, cx: &mut App) {
     cx.default_global::<Windows>().named.retain(|_, n| n.window != Some(window));
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
-        let _ = window.update(cx, |_, w, _| w.remove_window());
+        gpui::if_there(window.update(cx, |_, w, _| w.remove_window()));
     });
 }
 
@@ -287,7 +287,7 @@ fn bring(window: AnyWindowHandle, cx: &mut App) {
     cx.activate(true);
     cx.defer(move |cx| {
         // The only failure is that the window closed since.
-        let _ = window.update(cx, |_, w, _| w.activate_window());
+        gpui::if_there(window.update(cx, |_, w, _| w.activate_window()));
     });
 }
 
@@ -313,6 +313,7 @@ fn without_animation(_: &Window) {}
 )]
 pub(crate) fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // conformance: dropped-error — a window in memory has no window of the system
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
