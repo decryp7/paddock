@@ -1,4 +1,4 @@
-use gpui::chart::{Axis, Bar, Bars, Chart, Data, Line, Mark, MarkKind, Measure, Reading, Ring, Scale, Sparkline, Style};
+use gpui::chart::{Axis, Bar, Bars, Chart, Data, Line, Mark, MarkKind, Measure, Reading, Ring, Scale, Sparkline};
 use gpui::number::{Region, Thousand};
 use gpui::test::TestWindowExt;
 use gpui::test_support::{Page, start};
@@ -258,8 +258,7 @@ fn the_keys_do_what_the_pointer_does(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_left_key_begins_at_the_newest_reading(cx: &mut TestAppContext) {
     let s = shown(cx, |c| c);
-    let columns = Line::new("a", every_minute()).style(Style::Columns);
-    s.set(0, Data::Lines(vec![columns]));
+    s.set(0, Data::Lines(vec![Line::new("a", every_minute())]));
     s.page.click("chart-plot");
     s.page.press("escape");
     s.page.press("left");
