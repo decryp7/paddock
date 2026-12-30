@@ -56,7 +56,7 @@ pub trait Icon {
     fn place(&self) -> Option<Place>;
     /// Takes it away.
     fn remove(&self);
-    /// Whether the person can see it.
+    /// Whether the person can see it, as far as is known. An icon that isn't there after all says so with [`Event::Gone`].
     fn is_shown(&self) -> bool;
 }
 

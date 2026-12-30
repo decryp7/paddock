@@ -1,12 +1,12 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
+use gpui::{App, AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
 use paddock_desktop::app::lifecycle::PreviousRun;
 use paddock_desktop::app::{self, Open, Program, Spec};
 use paddock_desktop::frame::window_options;
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
-use paddock_desktop::windows;
+use paddock_desktop::windows::{self, Showing};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use std::cell::RefCell;
 use std::path::Path;
@@ -29,7 +29,7 @@ impl Render for Content {
     }
 }
 
-fn show(cx: &mut gpui::App) {
+fn show(cx: &mut App) {
     drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Content)));
 }
 
@@ -51,19 +51,31 @@ type Heard = Rc<RefCell<Vec<Open>>>;
 
 /// The running program. It shows its main window whenever it is asked to open something.
 fn run(cx: &TestAppContext, program: Program) -> (TestAppContext, Heard) {
+    run_with(cx, program, |_| Ok(None))
+}
+
+fn run_with(
+    cx: &TestAppContext,
+    program: Program,
+    begin: impl FnOnce(&mut App) -> gpui::Result<Option<Showing>>,
+) -> (TestAppContext, Heard) {
     // The second start is told from another thread.
     cx.executor().allow_parking();
     let heard = Heard::default();
     let hear = heard.clone();
     let cx = start(cx, Look::new(SPEC.accent), |cx| {
-        program.go_on(
+        let started = program.go_on(
             SPEC,
+            begin,
             move |open, cx| {
                 hear.borrow_mut().push(open);
                 show(cx);
             },
             cx,
         );
+        if let Err(e) = started {
+            app::failed(&SPEC, e.to_string().into(), cx);
+        }
     });
     (cx, heard)
 }
@@ -145,6 +157,20 @@ fn a_program_that_ended_well_is_no_crash_and_frees_the_place(cx: &mut TestAppCon
 fn a_start_that_fails_says_why_in_a_window(cx: &mut TestAppContext) {
     let cx = start(cx, Look::new(SPEC.accent), |cx| app::failed(&SPEC, "The disk is full".into(), cx));
     cx.run_until_parked();
+    let window = cx.read(|cx| windows::get("start-failed", cx)).unwrap();
+    assert!(Page::new("start failed", window, &cx).shows("The disk is full"));
+}
+
+/// The program behind that window isn't set up, so nothing else may open in it.
+#[gpui::test]
+fn a_second_start_after_one_that_failed_opens_nothing(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let program = begin(&[], home.path()).unwrap().unwrap();
+    let (cx, heard) = run_with(cx, program, |_| Err(std::io::Error::other("The disk is full").into()));
+    assert!(begin(&[], home.path()).unwrap().is_none());
+    cx.run_until_parked();
+    assert!(heard.borrow().is_empty());
+    assert_eq!(cx.windows().len(), 1);
     let window = cx.read(|cx| windows::get("start-failed", cx)).unwrap();
     assert!(Page::new("start failed", window, &cx).shows("The disk is full"));
 }

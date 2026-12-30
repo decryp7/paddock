@@ -54,9 +54,9 @@ pub enum InstanceError {
 impl std::fmt::Display for InstanceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Lock(e) => write!(f, "{}: {e}", t("instance-lock")),
+            Self::Lock(e) => write!(f, "{} ({e})", t("instance-lock")),
             Self::Silent(why) => write!(f, "{} ({why})", t("instance-silent")),
-            Self::Unreachable(e) => write!(f, "{}: {e}", t("instance-unreachable")),
+            Self::Unreachable(e) => write!(f, "{} ({e})", t("instance-unreachable")),
         }
     }
 }
@@ -86,7 +86,8 @@ pub struct First {
     pub(crate) held: Held,
 }
 
-/// Dropped, the next start is the first one again. Later ones can't reach this one any more before the lock is free, so none is lost.
+/// Dropped, the next start is the first one again. Later ones can't reach this one any more before the lock is free. One that was answered
+/// in the last moment before is lost: the answer says that this one has taken it over, not that it is shown.
 pub(crate) struct Held {
     _server: LinkServer,
     _lock: HeldLock,

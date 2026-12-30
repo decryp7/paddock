@@ -143,25 +143,18 @@ impl Program {
         Self::get(cx).is_some_and(|p| p.open.hidden) && tray::is_shown(cx)
     }
 
-    /// Makes this the running program. `open` hears what later starts were asked for.
-    pub fn go_on(mut self, spec: Spec, open: impl Fn(Open, &mut App) + 'static, cx: &mut App) {
+    /// Makes this the running program: `start` shows its first window, and `open` hears what later starts were asked for. When `start` fails,
+    /// its error comes back, and a later start shows the reason again.
+    pub fn go_on(
+        mut self,
+        spec: Spec,
+        start: impl FnOnce(&mut App) -> Result<Option<Showing>>,
+        open: impl Fn(Open, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Result<Option<Showing>> {
         let first = self.first.take();
         cx.set_global(self);
-        let mut held = first.map(|First { mut told, held }| {
-            cx.spawn(async move |cx| {
-                while let Some(asked) = told.next().await {
-                    let args = parse_args(asked.args, asked.folder.as_ref().map(Path::new), spec.schemes);
-                    let asked = Open::of(args);
-                    // Counts only: what the person opens stays out of the log.
-                    log::info!("a second start: {} files, {} links", asked.what.paths.len(), asked.what.links.len());
-                    if !asked.is_nothing() {
-                        cx.update(|cx| open(asked, cx));
-                    }
-                }
-            })
-            .detach();
-            held
-        });
+        let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
         cx.on_app_quit(move |cx| {
             // The mark goes first: whoever starts once the place is free would take it for a crash.
             cx.global::<Self>().life.end();
@@ -169,6 +162,26 @@ impl Program {
             async {}
         })
         .detach();
+        let started = start(cx);
+        let failure = started.as_ref().err().map(|e| SharedString::from(format!("{e:#}")));
+        if let Some(mut told) = told {
+            cx.spawn(async move |cx| {
+                while let Some(asked) = told.next().await {
+                    let args = parse_args(asked.args, asked.folder.as_ref().map(Path::new), spec.schemes);
+                    // A folder on a server that is away answers late.
+                    let asked = cx.background_executor().spawn(async move { Open::of(args) }).await;
+                    // Counts only: what the person opens stays out of the log.
+                    log::info!("a second start: {} files, {} links", asked.what.paths.len(), asked.what.links.len());
+                    cx.update(|cx| match &failure {
+                        Some(why) => failed(&spec, why.clone(), cx),
+                        None if asked.is_nothing() => {}
+                        None => open(asked, cx),
+                    });
+                }
+            })
+            .detach();
+        }
+        started
     }
 }
 
@@ -181,10 +194,11 @@ pub fn run(
     start: impl FnOnce(&mut App) -> Result<Option<Showing>> + 'static,
     open: impl Fn(Open, &mut App) + Clone + 'static,
 ) -> ExitCode {
-    let begun = begin(&spec);
-    if let Ok(None) = begun {
-        return ExitCode::SUCCESS;
-    }
+    let begun = match begin(&spec) {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(program)) => Ok(program),
+        Err(e) => Err(e),
+    };
     let app = gpui::application().with_assets(assets);
     app.on_reopen(tray::reopen);
     let (tell, mut told) = unbounded();
@@ -193,12 +207,7 @@ pub fn run(
         let _ = tell.unbounded_send(urls);
     });
     app.run(move |cx| {
-        let started = begun.and_then(|program| {
-            if let Some(program) = program {
-                program.go_on(spec, open.clone(), cx);
-            }
-            start(cx)
-        });
+        let started = begun.and_then(|program| program.go_on(spec, start, open.clone(), cx));
         let showing = match started {
             Ok(showing) => showing,
             Err(e) => {
@@ -217,7 +226,11 @@ pub fn run(
                 return;
             }
             while let Some(urls) = told.next().await {
-                cx.update(|cx| open(Open::of_urls(&urls, spec.schemes), cx));
+                let asked = cx
+                    .background_executor()
+                    .spawn(async move { Open::of_urls(&urls, spec.schemes) })
+                    .await;
+                cx.update(|cx| open(asked, cx));
             }
         })
         .detach();
