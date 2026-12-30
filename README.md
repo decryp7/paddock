@@ -116,8 +116,7 @@ In draw.io choose File, Open Library from, URL, and paste:
 https://dev.decryptology.net/decryp7/paddock/raw/branch/main/diagrams/paddock.xml
 ```
 
-Then apply an app's accent with `node diagrams/tools/apply-accent.mjs <app> <template> <out>`; see
-[`diagrams/README.md`](diagrams/README.md).
+[`diagrams/README.md`](diagrams/README.md) says how to start a new diagram.
 
 ### Use a crate
 

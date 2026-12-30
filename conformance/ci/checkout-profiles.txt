@@ -61,7 +61,6 @@ mention paddock.conformance.json names the screenshot folder C24 checks (conform
 mention docs/repo-graph.toml the repository model's declared inputs (ADR 0117 §3) name docs/design as a glob matched against the tracked list (`git ls-files`), never read from the working tree
 mention apps/dyno/app/src-tauri/src/tray_look.rs doc comment
 mention apps/dyno/crates/dyno-core/ doc comments, and the tray_sheets example writes the design sheets (run by hand)
-mention apps/sighter/docs/diagrams/ the diagram script, run by hand
 mention docs/images/src/ the diagram generators, run by hand
 mention tools/paddock-dev/src/svg_drift.rs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)
 mention tools/paddock-dev/tests/it/svg_drift.rs fixture strings of the drift check's test (the paddock-dev job, Linux)

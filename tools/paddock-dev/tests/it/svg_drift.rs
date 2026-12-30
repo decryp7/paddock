@@ -325,7 +325,7 @@ fn layout_pairs_a_source_with_its_export_and_names_the_command_that_regenerates_
     );
     assert_eq!(
         regenerate("docs/images/src/drawio/p.drawio", &files),
-        "node docs/images/src/integrations.mjs"
+        r#"out=$(mktemp -d) && diagrams/scripts/export-diagrams.sh "$PWD/docs/images/src/drawio" "$out" p && cp "$out/svg/p.svg" docs/images/p.svg"#
     );
     let mut sighter = files.clone();
     sighter.insert("apps/sighter/scripts/export-diagrams.sh".into());

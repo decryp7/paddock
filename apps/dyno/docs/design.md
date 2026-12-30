@@ -1,7 +1,6 @@
 # Dyno design
 
-The design diagrams, one page. The sources are generated from [`docs/diagrams/src`](diagrams/src) into draw.io files in
-[`../diagrams/`](../diagrams) and exported to SVG there; they follow [`diagrams/STYLE.md`](../diagrams/STYLE.md). Dashed boxes and ellipses are
+The design diagrams, one page. The sources are draw.io files in [`../diagrams/`](../diagrams), exported to SVG there; they follow [`diagrams/STYLE.md`](../diagrams/STYLE.md). Dashed boxes and ellipses are
 planned (not built). The text companion is [architecture.md](architecture.md).
 
 > **The web window is gone (30 December 2026, roadmap 1706).** The diagrams show the web version, with its Angular pages in a Tauri shell. They are drawn anew with the GPUI version;

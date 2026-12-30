@@ -7,8 +7,7 @@ copied unchanged.
 
 ## Debrief's colours
 
-Applied with `node diagrams/tools/apply-accent.mjs debrief <template>` from a Paddock checkout; the generators in
-[`src/`](src/README.md) use the same tokens (`app: 'debrief'`). Light / dark, stroke on fill.
+Set them by hand in draw.io after you copied a template. Light / dark, stroke on fill.
 
 | Role | Colours | Use here |
 |---|---|---|
@@ -24,16 +23,16 @@ tag (nothing is planned in the current diagrams); a diagram has at most 12 edges
 large ones are split (containers in three, engine components in four, UI components in three, domain model in four, plugin API in
 three, ingest in two, use cases in four, deployment in three, query sequences in three, plugin sequences in two, live tail in two).
 
-The footer reads "Debrief · updated YYYY-MM-DD": the date in `src/common.mjs` marks the last full redraw of all diagrams, so a
-change to one diagram leaves it alone (a date per diagram is a later change). The 2x PNGs under
+The footer reads "Debrief · updated YYYY-MM-DD": the date marks the last full redraw of all diagrams, so a
+change to one diagram leaves it alone. The 2x PNGs under
 `docs/diagrams/png/` are for local review and are not committed.
 
 ## Overview
 
-`debrief-overview.svg` is hand-drawn by `src/overview.mjs` (a copy of Paddock's `tools/overview.mjs` with Debrief's content). One file
+`debrief-overview.svg` is a hand-made SVG; edit it directly. One file
 serves light and dark through a `prefers-color-scheme` style block, so docs embed it with a plain `<img>` or Markdown image.
 
 ## Changing a diagram
 
-Edit the generator in `src/`, run `src/generate.sh`, run `scripts/export-diagrams.sh`, then look at every changed PNG (and a dark
-render) at README width. The `.drawio` files stay editable in draw.io, but re-running a generator overwrites its diagrams.
+Edit the `.drawio` file in draw.io, run `scripts/export-diagrams.sh`, then look at every changed PNG (and a dark render) at README width.
+The programs that once drew them went with the web apps (roadmap 1706; last at commit `d4a3f7b985`).

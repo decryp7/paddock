@@ -22,7 +22,6 @@
     "cd apps/dyno",
     "node --test scripts/check-wording.test.mjs",
     "node --test scripts/check-shipped.test.mjs",
-    "node --test docs/diagrams/src/*.test.mjs",
     "node scripts/check-wording.mjs",
     "node scripts/check-shipped.mjs",
     "cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring"
@@ -52,8 +51,7 @@
   "graph": {
     "tests": {
       "node-test": [
-        "scripts/*.test.mjs",
-        "docs/diagrams/src/*.test.mjs"
+        "scripts/*.test.mjs"
       ]
     },
     "smoke": {
@@ -63,11 +61,6 @@
         "rustChecks"
       ],
       "nextest": "package(=dyno-core)"
-    },
-    "reads": {
-      "diagrams/tools/code-check.mjs": [
-        "apps/*/docs/diagrams/src/*.mjs"
-      ]
     }
   },
   "hostTests": {},

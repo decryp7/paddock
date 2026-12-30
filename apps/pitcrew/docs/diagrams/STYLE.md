@@ -7,7 +7,7 @@ copied unchanged.
 
 ## Pitcrew's colours
 
-Applied with `node diagrams/tools/apply-accent.mjs pitcrew <template>` from the monorepo root. Light / dark, stroke on fill.
+Set them by hand in draw.io after you copied a template. The programs that once drew them went with the web apps (roadmap 1706; last at commit `d4a3f7b985`). Light / dark, stroke on fill.
 
 | Role | Colours | Use here |
 |---|---|---|

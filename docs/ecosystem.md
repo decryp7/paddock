@@ -14,25 +14,20 @@ jobs and progress, Settings, About and updates, the Storage page, undo, and the 
 Spotter, Dyno and Recce (planned) are the shell with pages. The **Workbench** sits on top of it for the IDE-style apps, Debrief, Pacenotes and
 Sighter: docked panes with the layout planner, the activity bar, the Explorer, the command palette and the AI pane.
 
-Images are generated ([`images/src/ecosystem.mjs`](images/src/ecosystem.mjs),
-[`images/src/integrations.mjs`](images/src/integrations.mjs)). PNG exports for places that cannot render SVG:
+PNG copies of the images for places that cannot render SVG:
 hero [light](images/paddock-ecosystem-light.png?v=2f28e185) and [dark](images/paddock-ecosystem-dark.png?v=ff10f4fa), integrations
 [light](images/paddock-integrations-light.png?v=b166f32d) and [dark](images/paddock-integrations-dark.png?v=cb959d02), hand-offs
-[light](images/paddock-handoffs-light.png?v=e754dcb5) and [dark](images/paddock-handoffs-dark.png?v=ce5abde7). PNGs are
-rendered with Playwright's pinned Chrome for Testing, never the installed Google Chrome ([`images/src/chrome.mjs`](images/src/chrome.mjs); set
-`CHROME` to override).
+[light](images/paddock-handoffs-light.png?v=e754dcb5) and [dark](images/paddock-handoffs-dark.png?v=ce5abde7).
 
-Each app's marketing art (hero banner, feature showcase, how it works, 1280x640 social card) is generated from one data file per app
-in [`images/src/apps/`](images/src/apps/) by [`images/src/app-poster.mjs`](images/src/app-poster.mjs), into the app's own
-`docs/images/` (the apps live in `apps/<app>` in the monorepo: run it with `PADDOCK_APPS=apps`):
-`node docs/images/src/app-poster.mjs <app|all> --png`. Screenshots come from the app's `docs/screenshots`; planned apps use a
-concept mock. 
+The programs that drew these images and each app's marketing art (hero banner, feature showcase, how it works, 1280x640 social card) went
+with the web apps (roadmap 1706; `docs/images/src/` at commit `d4a3f7b985`). The two family drawings (integrations, hand-offs) are draw.io
+files in [`images/src/drawio/`](images/src/drawio/).
 
 Image links carry a version, `images/x.svg?v=<first 8 hex of the file's SHA-256>`, so a regenerated image shows immediately through
-Cloudflare and browser caches (the server caches for an hour and Cloudflare's cache key includes the query string). The generators
-call [`images/src/version-links.mjs`](images/src/version-links.mjs) after writing: it rewrites `src`/`srcset` and Markdown links that
-point at an existing file in an `images` directory in Paddock's README and this page, in the app README the poster wrote into, and in
-the profile README when `PADDOCK_PROFILE` points at its checkout. It is idempotent; to apply it by hand:
+Cloudflare and browser caches (the server caches for an hour and Cloudflare's cache key includes the query string). After changing
+an image run [`images/src/version-links.mjs`](images/src/version-links.mjs): it rewrites `src`/`srcset` and Markdown links that
+point at an existing file in an `images` directory in Paddock's README and this page, and in
+the profile README when `PADDOCK_PROFILE` points at its checkout. It can run twice:
 `node docs/images/src/version-links.mjs <README.md ...>`.
 
 ## Status

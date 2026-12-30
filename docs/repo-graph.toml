@@ -283,8 +283,7 @@ reaches = ["project:conformance", "project:crates"]
 
 [[input]]
 name = "diagram-sources"
-# diagrams/tools: the generators the diagram sources import (Debrief's docs/diagrams/src, `node diagrams/tools/apply-accent.mjs`).
-files = ["diagrams/**/*.xml", "diagrams/scripts/**", "diagrams/tools/**"]
+files = ["diagrams/**/*.xml", "diagrams/scripts/**"]
 reaches = ["project:tools"]
 
 [[input]]

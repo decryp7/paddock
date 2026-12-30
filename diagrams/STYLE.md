@@ -3,7 +3,7 @@
 One look for every Debrief, Pitcrew, Pitwall, Dyno and Spotter diagram: C4, UML, flow and overview drawings. The spec is
 identical in every repo; only the three role colours in "Per-app roles" change. Diagrams are draw.io files (uncompressed XML,
 `.drawio`), exported to theme-aware SVG and a 2x PNG by `scripts/export-diagrams.sh`. Start from `templates/`, load
-`paddock.xml` as the shape library (see [README.md](README.md)), and apply the app's colours with `tools/apply-accent.mjs`.
+`paddock.xml` as the shape library (see [README.md](README.md)), and set the app's colours (table "Per-app roles") by hand.
 
 ## Roles and colours
 
@@ -37,8 +37,7 @@ One accent role per diagram family; everything else is neutral, so the accent re
 | Pacenotes | #576D07 on #EEF0E6 / #8DA74E on #282E23 | #4C5BD4 on #EDEFFB / #8FA3FF on #292D3F | #0072B2 on #E6F1F7 / #56B4E9 on #1F303C |
 | Spotter | #0B7A6E on #E7F2F1 / #2CC4B0 on #193333 | #4C5BD4 on #EDEFFB / #8FA3FF on #292D3F | #0072B2 on #E6F1F7 / #56B4E9 on #1F303C |
 
-The table is generated from `tools/themes.mjs`, which is the source. The kit itself uses a teal placeholder accent (#0E7490);
-`apply-accent.mjs` swaps it, and the core and UI colours, for the app's.
+This table is the source. The kit itself uses a teal placeholder accent (#0E7490); change it, and the core and UI colours, to the app's.
 
 ## Type
 
@@ -94,7 +93,7 @@ The table is generated from `tools/themes.mjs`, which is the source. The kit its
 `scripts/export-diagrams.sh [src [out [name...]]]` (defaults `docs/diagrams`) writes `svg/<name>.svg` (transparent,
 `light-dark()` colours, system fonts, no embedded fonts, no PNG fallbacks) and `png/<name>.png` (2x, light, opaque white).
 Reference the SVG from docs; the PNG is for review and for places that cannot render SVG (it is large: apps git-ignore `png/`). A hand-drawn overview SVG uses the same tokens in a
-`prefers-color-scheme` style block and lives at one path (`tools/overview.mjs` draws one; one SVG serves light and dark READMEs). SVGs follow the viewer's operating-system theme (draw.io's `color-scheme`).
+`prefers-color-scheme` style block and lives at one path (one SVG serves light and dark READMEs). SVGs follow the viewer's operating-system theme (draw.io's `color-scheme`).
 
 Before committing: view every export (light) and a dark render, at README width. Look for labels touching lines or boxes, text
 cut by a box edge, jogs in lines that should be straight, and anything that reads as unfinished.

@@ -7,7 +7,7 @@ copied unchanged.
 
 ## Spotter's colours
 
-Defined for app `spotter` in Paddock's `diagrams/tools/themes.mjs`; the generators in `src/` use it directly. Light / dark, stroke on fill.
+Set them by hand in draw.io after you copied a template. The programs that once drew them went with the web apps (roadmap 1706; last at commit `d4a3f7b985`). Light / dark, stroke on fill.
 
 | Role | Colours | Use here |
 |---|---|---|
@@ -21,5 +21,5 @@ Rules that matter most here: amber, red and green are never role colours; there 
 role's colour, dashed, with a "planned" tag (nothing is planned in the current diagrams); a diagram has at most 12 edges and fits
 1600 × 1200 (sequences 1800 tall).
 
-The footer reads "Spotter · updated YYYY-MM-DD". Update the date in `src/common.mjs` when a diagram changes, then regenerate. The 2x PNGs
+The footer reads "Spotter · updated YYYY-MM-DD". Update the date when a diagram changes. The 2x PNGs
 under `docs/diagrams/png/` are for local review and are not committed.
