@@ -136,12 +136,6 @@ struct App {
     folder: Folder,
 }
 
-fn until(page: &Page, name: &str) {
-    while !page.shows(name) {
-        std::thread::park_timeout(Duration::from_millis(5));
-    }
-}
-
 impl App {
     fn new(cx: &TestAppContext, installs: bool) -> Self {
         Self::in_folder(cx, installs, Rc::new(paddock_testkit::tempdir()))
@@ -223,7 +217,9 @@ impl App {
 
     /// Waits until the page shows this. The work is on threads of its own.
     fn until(&self, name: &str) {
-        until(&self.page, name);
+        while !self.page.shows(name) {
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
     }
 
     fn ready(&self) {
@@ -591,8 +587,10 @@ fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) 
     app.release("9.9.9", "other-key.sig");
     app.page.click("updates-check");
     app.until("updates-download");
-    // The page asks the updater itself, so it can be ahead of the messages.
-    until(&main, "Version 9.9.9 is available.");
+    app.cx.run_until_parked();
+    assert!(main.shows("Version 9.9.9 is available."));
     app.page.click("updates-download");
-    until(&main, "Version 9.9.9 could not be downloaded or installed.");
+    app.until("updates-why");
+    app.cx.run_until_parked();
+    assert!(main.shows("Version 9.9.9 could not be downloaded or installed."));
 }
