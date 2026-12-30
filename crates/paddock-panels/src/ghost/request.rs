@@ -15,7 +15,7 @@ pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ICON_BYTES: usize = 1024;
 const PNG_PREFIX: &str = "data:image/png;base64,";
 
-/// What the ghost page shows (sent to it as JSON).
+/// What the ghost shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GhostContent {

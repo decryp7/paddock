@@ -21,7 +21,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### The workbench, the panels and the live feed need no Tauri (roadmap 1706)
 
 - `paddock-workbench` is the store of the dock's layouts (`layout`) and nothing else: the plugin, its commands and permissions, `Builder` and the dialog contracts are deleted.
-- `paddock-panels` keeps panel ids, places, the record of open panels, the drag preview's state and the forwarding rules. The features `tauri` and `mock-runtime`, `COMMANDS` and
+- `paddock-panels` keeps panel ids, places, the record of open panels and the drag preview's state. What only a page needed is gone too: forwarding
+  state between windows (`sync`), `popout_url` and the preview's page (`ghost::page`). The features `tauri` and `mock-runtime`, `COMMANDS` and
   `PanelErrorCode::InsidePluginHook` are gone.
 - `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone.
 - The GPUI kit opens and closes the windows; what the old edge took care of is in the plan of roadmap 1706, section 9.

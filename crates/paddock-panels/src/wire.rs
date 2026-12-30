@@ -1,13 +1,7 @@
 //! What the UI sends and gets back (camelCase JSON), and the pop-out layer's events.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::fmt;
-
-/// To the host window only: the panel layer's events, one stream. Payload: [`PanelsEvent`].
-pub const PANELS_EVENT: &str = "paddock://panels";
-/// UI state forwarded between the windows of a host. Payload: the message as published.
-pub const UI_SYNC_EVENT: &str = "paddock://ui-sync";
 
 /// What happened to the pop-outs of a host; sent to the host window only.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -75,25 +69,6 @@ pub struct PopOutInfo {
     pub keep_on_top: bool,
 }
 
-/// Which windows of a host get a forwarded message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncScope {
-    /// The host and its pop-outs.
-    Full,
-    /// The host, its pop-outs and its dialogs (theme and formats).
-    Display,
-}
-
-/// A message to forward to the other windows of the sender's host.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SyncPublish {
-    pub scope: SyncScope,
-    /// The message (a JSON object; the receivers parse it again).
-    pub message: Value,
-}
-
 /// The ghost of a tab dragged out of its window, as the UI asks for it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -129,10 +104,6 @@ pub enum PanelErrorCode {
     TooMany,
     /// A bad panel id, title or bounds.
     Invalid,
-    /// A forwarded message is larger than allowed.
-    TooLarge,
-    /// A window forwards messages faster than allowed; this one was dropped.
-    RateLimited,
     /// Not for this window (a pop-out cannot host pop-outs, a pop-out of another host).
     NotAllowed,
     /// The platform refused (the message says how).
@@ -204,14 +175,6 @@ mod tests {
         let b: PopOutBounds =
             serde_json::from_value(json!({ "x": 1, "y": 2, "width": 3, "height": 4 })).unwrap();
         assert_eq!(b.scale, None);
-        assert!(
-            serde_json::from_value::<SyncPublish>(json!({ "scope": "everyone", "message": {} }))
-                .is_err()
-        );
-        let p: SyncPublish =
-            serde_json::from_value(json!({ "scope": "display", "message": { "t": "bye" } }))
-                .unwrap();
-        assert_eq!(p.scope, SyncScope::Display);
     }
 
     #[test]
