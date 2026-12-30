@@ -11,7 +11,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-updater` (breaking): a refused update is `UpdateError::Refused` with a `refusal::Refusal`, one value for every reason on every system. Its `says` gives the sentence. The exit codes of
   `paddock-setup` are its numbers, and `SetupContract::sentence` is gone.
 - `paddock-updater`: `UpdateError::next` gives what helps as steps of the window (try again, check, open releases, quit) and a sentence that names them with the window's own labels.
-- `paddock-updater` (breaking): `UpdatePhase::Failed` has `work`: the check, the download or the install failed. The generated types for the web part stay as they are.
+- `paddock-updater` (breaking): `UpdatePhase::Failed` has `work`: the check, the download or the install failed.
 - A package that was checked and is still there is not fetched again after a failed install. It passes the signature check once more.
 - `paddock-archive`: the readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default.
 
@@ -31,7 +31,6 @@ Conventional Commits; one semver tag for the whole repo.
   relative path, found nothing there and opened nothing, without a word. It is the file's path now.
 - What can't be opened is in `LaunchArgs::not_opened`, with the file's name, where it can't hold a part of a password, and the reason: an address of another computer or of another kind (`smb://`), a damaged
   one, or one more than the limit. `launch::real` says the same of each path that isn't there or can't be reached; `existing` gives the ones that are there, as text.
-  The apps with a web page drop such an address as before, and the log says why.
 
 ### The log can't take what a message says (roadmap 1928)
 

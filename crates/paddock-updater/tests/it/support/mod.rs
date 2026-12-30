@@ -25,7 +25,7 @@ pub fn product() -> Product {
     Product::new("Demo").unwrap()
 }
 
-/// The test key (made and used once with `paddock-setup/examples/sign_update/signing.rs`; the private key is not kept).
+/// The test key (made and used once with `paddock-updater/src/signing.rs`; the private key is not kept).
 pub fn key_text() -> String {
     std::fs::read_to_string(fixture("key.pub")).unwrap()
 }

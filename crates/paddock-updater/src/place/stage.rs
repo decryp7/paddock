@@ -97,8 +97,8 @@ fn sweep(above: &Path, beginning: &OsString) {
             let ours = entry.file_name().as_encoded_bytes().starts_with(beginning);
             let old = ours && {
                 let found = entry.metadata()?;
-                // One from the future is not old: the clock was set back.
                 let age = SystemTime::now().duration_since(found.modified()?);
+                // conformance: dropped-error — one from the future is not old: the clock was set back
                 found.is_dir() && age.is_ok_and(|age| age >= LEFT_BEHIND)
             };
             Ok(old.then(|| entry.path()))

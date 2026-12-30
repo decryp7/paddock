@@ -14,7 +14,7 @@ use crate::tray;
 use crate::updates::Published;
 use crate::windows::{self, Showing};
 use futures::StreamExt;
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::button::{Button, Kind};
 use gpui::select::selectable;
 use gpui::text::t;
@@ -429,7 +429,7 @@ pub fn run(
     }
     let app = gpui::application().with_assets(assets);
     app.on_reopen(tray::reopen);
-    let (tell, mut told) = unbounded();
+    let (tell, told) = unbounded();
     app.on_open_urls(move |urls| {
         // Nobody listens only when the program ends.
         let _ = tell.unbounded_send(urls);
@@ -452,20 +452,25 @@ pub fn run(
                 cx.update(windows::quit);
                 return;
             }
-            while let Some(urls) = told.next().await {
-                let asked = cx
-                    .background_executor()
-                    .spawn(async move { Open::of_urls(&urls, spec.schemes) })
-                    .await;
-                cx.update(|cx| {
-                    not_opened::tell(&asked.not_opened, cx);
-                    open(asked, cx);
-                });
-            }
+            open_urls(told, spec, open, cx).await;
         })
         .detach();
     });
     ExitCode::SUCCESS
+}
+
+/// Opens what macOS tells a running program to open, as long as it tells something.
+pub async fn open_urls(mut told: UnboundedReceiver<Vec<String>>, spec: Spec, open: impl Fn(Open, &mut App), cx: &AsyncApp) {
+    while let Some(urls) = told.next().await {
+        let asked = cx
+            .background_executor()
+            .spawn(async move { Open::of_urls(&urls, spec.schemes) })
+            .await;
+        cx.update(|cx| {
+            not_opened::tell(&asked.not_opened, cx);
+            open(asked, cx);
+        });
+    }
 }
 
 fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Arc<Lifecycle> {
@@ -609,7 +614,7 @@ mod tests {
         let mut asked = String::new();
         let installs = |_: &mut _, id: &str| {
             asked = id.into();
-            crate::updates::Installs::OnlyTells
+            paddock_updater::Installs::OnlyTells
         };
         crate::updates::config_by(&spec(Some(KEY)), "fetched".into(), installs).unwrap();
         assert_eq!(asked, "net.example.test");

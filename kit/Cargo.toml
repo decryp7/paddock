@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 paddock-desktop = { path = "paddock-desktop" }
 paddock-kit = { path = "paddock-kit" }
-# The shared crates, without their `tauri` feature.
+# The shared crates.
 paddock-bundle = { path = "../crates/paddock-bundle" }
 paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }

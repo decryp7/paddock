@@ -137,8 +137,9 @@ fn position(lines: &[String], start: &str) -> usize {
         .unwrap_or_else(|| panic!("no line `{start}` in {lines:#?}"))
 }
 
-// These read the include's text. Nothing runs it any more: the harness for a Windows test VM went with the web apps (roadmap 1706; it stands
-// at commit d4a3f7b985, crates/paddock-setup/nsis/test).
+// These read the include's text. crates/paddock-bundle/tests/it/installer.rs builds an installer from it when PADDOCK_MAKENSIS names the
+// program for that. The older harness for a Windows test VM went with the web apps (roadmap 1706; it stands at commit d4a3f7b985,
+// crates/paddock-setup/nsis/test).
 
 #[test]
 fn an_unsafe_updates_folder_does_not_keep_an_uninstall_from_removing_the_service() {
