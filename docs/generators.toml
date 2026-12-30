@@ -67,6 +67,17 @@ cost = "fast"
 drift_marker = ["needs to be updated", "duplicate key", "cannot update the lock file"]
 
 [[generator]]
+id = "cargo-lock-kit"
+what = "kit/Cargo.lock resolves with --locked (a manifest change, a duplicate key or a shared crate's new dependency leaves it stale)"
+check = ["sh", "-c", "cargo metadata --locked --format-version 1 >/dev/null"]
+regenerate = "cargo metadata --format-version 1 >/dev/null   # without --locked cargo rewrites Cargo.lock; commit it"
+cwd = "kit"
+paths = ["kit/Cargo.toml", "kit/*/Cargo.toml", "kit/Cargo.lock", "crates/Cargo.toml", "crates/*/Cargo.toml"]
+outputs = ["kit/Cargo.lock"]
+cost = "fast"
+drift_marker = ["needs to be updated", "duplicate key", "cannot update the lock file"]
+
+[[generator]]
 id = "cargo-lock-tools-paddock-dev"
 what = "tools/paddock-dev/Cargo.lock resolves with --locked (a manifest change, a duplicate key or a shared crate's new dependency leaves it stale)"
 check = ["sh", "-c", "cargo metadata --locked --format-version 1 >/dev/null"]
