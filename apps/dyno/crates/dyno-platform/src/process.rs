@@ -361,13 +361,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// For a tool that ends by itself, where time is not what the test is about: longer than nextest lets a test run, so a stalled
+    /// machine only makes it slow (CI run 14470: `echo` took over 20 s).
+    const NO_LIMIT: Duration = Duration::from_secs(3600);
+
     #[test]
     fn captures_output_of_a_finished_tool() {
-        let out = run_with_timeout(shell("echo hello && echo oops 1>&2"), Duration::from_secs(20)).unwrap();
+        let out = run_with_timeout(shell("echo hello && echo oops 1>&2"), NO_LIMIT).unwrap();
         assert!(out.status.success());
         assert!(out.stdout().unwrap().contains("hello"));
         assert!(out.stderr().unwrap().contains("oops") && out.stderr_shown().contains("oops"));
-        assert!(output_text(shell("echo hi"), Duration::from_secs(20)).unwrap().contains("hi"));
+        assert!(output_text(shell("echo hi"), NO_LIMIT).unwrap().contains("hi"));
     }
 
     /// Who only asks how the tool ended gets its answer; whoever asks for the text learns that a part is missing.
@@ -387,7 +391,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failing_tool_reports_its_error_output() {
-        let err = output_text(shell("echo bad thing 1>&2 && exit 3"), Duration::from_secs(20)).unwrap_err();
+        let err = output_text(shell("echo bad thing 1>&2 && exit 3"), NO_LIMIT).unwrap_err();
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("bad thing")), "{err:?}");
     }
 
@@ -448,12 +452,9 @@ pub(crate) mod tests {
     fn a_streamed_tool_hands_over_its_lines_as_they_arrive() {
         let hand = Hand::default();
         let mut seen = Vec::new();
-        run_streaming(shell("echo one && echo two"), Duration::from_secs(20), &hand, |l| {
-            seen.push(l.trim().to_string())
-        })
-        .unwrap();
+        run_streaming(shell("echo one && echo two"), NO_LIMIT, &hand, |l| seen.push(l.trim().to_string())).unwrap();
         assert_eq!(seen, ["one", "two"]);
-        let err = run_streaming(shell("echo bad thing 1>&2 && exit 3"), Duration::from_secs(20), &hand, |_| {}).unwrap_err();
+        let err = run_streaming(shell("echo bad thing 1>&2 && exit 3"), NO_LIMIT, &hand, |_| {}).unwrap_err();
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("bad thing")), "{err:?}");
     }
 
