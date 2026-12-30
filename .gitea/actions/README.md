@@ -154,7 +154,7 @@ asked for in `PADDOCK_CI_ORPHAN_DAYS` (default 14; `path` renews a folder's time
 more age out, old-layout ones too). At acquire, with less than `PADDOCK_DISK_REFUSE_GIB` (default 50) free on the CI home's disk,
 idle slots' folders go from the highest slot down until that much is free, and last those of the job's own slot; if that is not
 enough, `./dev disk check` refuses the job. Each build folder's size is judged by `./dev health check`, which the `build-folder` action runs at the start of the job (decision 805; no fixed cap: it warns at 70% disk and at 85% removes the job's own incremental data); what bounds the runners' disks is the slot acquire (it sweeps folders unused for 14 days, evicts idle slots under 50 GiB free and refuses the job when that was not enough, `ci_isolation/slotflow.rs`). The first job of a day that uses a build folder also looks which build files no job used on the last 3 days before today on which the folder was used (`ci_isolation/unused.rs`); its log says how many and how large. They go only with `delete=on` in `conformance/ci/kept-folders.txt`, which is `off` today. The first job in slot
-`s1` renames a kept folder of the old unslotted layout (`target-<name>`, `src/<name>`, `angular/<name>`,
+`s1` renames a kept folder of the old unslotted layout (`target-<name>`, `src/<name>`,
 `test-browser-<name>`, `libduckdb/<name>`, `sccache`, `npm`) to its `-s1` name, so the switch keeps the caches warm and adds no
 copy. Left for a one-time manual removal: the crate job's old `test-browser` folder and Debrief's old `~/.debrief-ci` on
 Windows (other names now).

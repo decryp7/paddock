@@ -10,7 +10,7 @@
 # Node and libduckdb baked in); every Rust job compiles through sccache on local
 # disk (setup-rust: the job's lane or slot folder sccache-<slot>, below the /sccache mount in a container); host runners build from a
 # fixed checkout path (stable-workspace) into a kept build folder set as cargo configuration (the build-folder action),
-# never CARGO_TARGET_DIR, which sccache hashes; npm's and Angular's caches are kept (node-caches).
+# never CARGO_TARGET_DIR, which sccache hashes; npm's cache is kept (node-caches).
 #
 # Runner labels: ubuntu-latest (jobs in the paddock-ci image) and macos-latest (a host runner).
 
