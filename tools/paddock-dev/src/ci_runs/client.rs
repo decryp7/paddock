@@ -1091,6 +1091,34 @@ mod tests {
     use std::sync::atomic::AtomicU32;
     use std::time::Duration;
 
+    /// What the server is asked for and what it says are two things: only a run that says itself that it is green, and of this workflow, counts.
+    #[test]
+    fn the_green_runs_before_one_are_looked_for_on_every_page_and_each_says_so_itself() {
+        let run = |id: u64, path: &str, status: &str, conclusion: &str| json!({"id": id, "path": format!("{path}@refs/heads/x"), "status": status, "conclusion": conclusion});
+        let green = |id| run(id, "ci.yml", "completed", "success");
+        let mut first = vec![
+            green(100),
+            run(90, "ci.yml", "completed", "failure"),
+            run(89, "nightly.yml", "completed", "success"),
+            run(88, "ci.yml", "in_progress", "success"),
+            green(87),
+        ];
+        first.extend((0..PAGE - 5).map(|n| green(200 + n)));
+        let mut f = Fake::default();
+        for (page, runs) in [(1, first), (2, vec![green(87), green(70)])] {
+            let url =
+                format!("https://gitea.invalid/api/v1/repos/o/r/actions/workflows/ci.yml/runs?status=success&limit={PAGE}&page={page}");
+            f.json(&url, json!({"total_count": 52, "workflow_runs": runs}));
+        }
+        let mut ask = |most| {
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "o/r", "t");
+            let runs = c.green_before("ci.yml", 100, most).unwrap();
+            runs.iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ask(5), [87, 70]);
+        assert_eq!(ask(1), [87]);
+    }
+
     /// Fails with a 503 `fail` times (every time when `usize::MAX`), then answers a run; counts the calls.
     struct Flaky {
         fail: usize,

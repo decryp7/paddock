@@ -330,6 +330,11 @@ fn a_program_that_outlived_the_one_of_its_name_makes_the_sum_unknown() {
     assert_eq!([node, sh], ["node Value(1) Value(5000)", "sh Value(1) Value(1000)"]);
     let same = processor(&[step_of(10, None, &[("node", 20, 0, 7), ("node", 21, 20, 7)], Ok(7))]);
     assert_eq!(same, ["node Value(2) Value(7000)"], "all of it is in the first one's");
+    // The two were read a moment apart: a tenth of the sum is no moment.
+    for (below, expected) in [(109, "node Value(2) Value(100000)"), (110, "Not")] {
+        let read = processor(&[step_of(10, None, &[("node", 20, 0, 100), ("node", 21, 20, below)], Ok(200))]);
+        assert!(read[0].contains(expected), "{below}: {read:?}");
+    }
 }
 
 /// More than the step used can't be true: the record then says that a program stood beside the one that started it.

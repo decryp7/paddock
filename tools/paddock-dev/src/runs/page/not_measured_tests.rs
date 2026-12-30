@@ -16,10 +16,18 @@ fn after(change: impl FnOnce(&mut NotMeasured)) -> String {
 }
 
 fn blinds(n: usize) -> Vec<BlindTest> {
-    let befores = [Ok(Before::Also(6)), Ok(Before::NotNamed(6)), Err("no page".into())];
+    let better = Places { looked: 1, blind: 1 };
+    let befores = [
+        Ok(Before::Also(6)),
+        Ok(Before::NotNamed(6)),
+        Err("no page".into()),
+        Ok(Before::Better((6, better))),
+        Ok(Before::OtherReason((6, "no colour".into()))),
+    ];
     let test = |before: &Known<Before>| BlindTest {
         what: "a test".into(),
         why: "no display".into(),
+        places: Places { looked: 0, blind: 2 },
         before: before.clone(),
     };
     befores.iter().cycle().take(n).map(test).collect()
@@ -53,9 +61,11 @@ fn that_nothing_is_missing_is_said_only_when_it_is_so() {
             "What else is missing on this page (1)\na test: no display",
         ),
         (
-            after(|m| m.blind = blind(blinds(3), &[])),
-            "two: 3 tests could not check what they are for. They count as passed there.\nWhich, and why (3)\na test: no display (It could not in run 6 either.)\n\
-             a test: no display (Run 6 does not name it.)\na test: no display (Whether it could before nobody knows: no page.)",
+            after(|m| m.blind = blind(blinds(5), &[])),
+            "two: 5 tests could not check what they are for. They count as passed there.\nWhich, and why (5)\na test: no display (It could not in run 6 either.)\n\
+             a test: no display (Run 6 does not name it.)\na test: no display (Whether it could before nobody knows: no page.)\n\
+             a test: no display (Here it could look in 0 steps and could not in 2. In run 6 it could look in 1 step and could not in 1.)\n\
+             a test: no display (In run 6 it could not either, for another reason: no colour)",
         ),
         (
             after(|m| m.blind = blind(Vec::new(), &["its log was cut"])),

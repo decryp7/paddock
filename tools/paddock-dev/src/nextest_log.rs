@@ -273,6 +273,24 @@ pub fn bound(line: &str) -> Option<Bound> {
     sum.then_some(Bound::Ends)
 }
 
+/// The tests that ended well in the test runs of a log, as `package test`, each as often as it did. The list behind the sum of a run names some
+/// of them a second time and does not count.
+pub fn passes(log: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in log.lines().map(crate::log_text::plain) {
+        match bound(&line) {
+            Some(bound) => inside = bound == Bound::Begins,
+            None if inside => out.extend(ended(&line).filter(|e| e.last != Last::Failed).map(|e| {
+                let ((binary, test), _) = e.test;
+                format!("{} {test}", binary.split("::").next().unwrap_or(&binary))
+            })),
+            None => {}
+        }
+    }
+    out
+}
+
 /// `lines` (ANSI codes removed) without what passed tests printed: a control's error is no error of the step. All of it goes that stands
 /// between a pass and nextest's next line. When none follows, only what nextest indented is known to be the test's: the rest can be the step's own.
 pub fn without_passing_output(lines: Vec<String>) -> Vec<String> {
@@ -597,6 +615,20 @@ mod tests {
     }
 
     /// nextest pads `( 3/12)`: a test numbered below 10 is read like any other.
+    #[test]
+    fn a_test_that_ended_well_is_counted_each_time_and_not_again_behind_the_sum() {
+        let run =
+            |ends: &str| format!("    Starting 2 tests across 1 binary\n{ends}     Summary [   0.5s] 2 tests run: 2 passed, 0 skipped\n");
+        let a = "        PASS [   0.127s] (1/2) box::program leak::a\n";
+        let slow = "        SLOW [> 60.000s] (───) box leak::b\n        PASS [  61.000s] (2/2) box leak::b\n";
+        let log = format!(
+            "{a}{}        SLOW [  61.000s] (2/2) box leak::b\n{}",
+            run(&format!("{a}{slow}")),
+            run(&format!("{a}        FAIL [   0.1s] (2/2) box leak::b\n"))
+        );
+        assert_eq!(passes(&log), ["box leak::a", "box leak::b", "box leak::a"]);
+    }
+
     #[test]
     fn a_failure_numbered_below_ten_in_a_padded_log_is_named() {
         let mut log = String::from("    Starting 12 tests across 1 binary\n");
