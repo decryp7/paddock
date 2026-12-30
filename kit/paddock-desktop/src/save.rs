@@ -61,18 +61,48 @@ pub(crate) fn written(cx: &mut App) -> impl Future<Output = ()> + use<> {
     }
 }
 
-/// Counts a file that somebody else writes among those on their way, until what comes back here is dropped.
-pub(crate) fn on_its_way(cx: &mut App) -> oneshot::Sender<()> {
-    let (there, writing) = oneshot::channel();
-    let done = writing.shared();
-    let written = Writing::new(RefCell::new(Some(done.clone())));
-    let file = OnItsWay {
-        done,
-        failed: Rc::default(),
-        written,
-    };
-    cx.default_global::<Running>().0.push(file);
-    there
+/// A file on its way, until this is dropped.
+pub(crate) struct OnTheWay {
+    _there: oneshot::Sender<()>,
+    failed: Rc<Cell<bool>>,
+    written: Writing,
+}
+
+impl OnTheWay {
+    /// Counts one more file. The person has chosen its place.
+    pub(crate) fn begin(cx: &mut App) -> Self {
+        let (there, done) = oneshot::channel();
+        let way = Self {
+            _there: there,
+            failed: Rc::default(),
+            written: Writing::default(),
+        };
+        cx.default_global::<Running>().0.push(OnItsWay {
+            done: done.shared(),
+            failed: way.failed.clone(),
+            written: way.written.clone(),
+        });
+        way
+    }
+
+    /// The writing begins. It ends when what comes back here is dropped.
+    pub(crate) fn writes(&self) -> oneshot::Sender<()> {
+        let (there, writing) = oneshot::channel();
+        *self.written.borrow_mut() = Some(writing.shared());
+        there
+    }
+
+    /// It failed, and the person hears that in a dialog. False: it is tried again.
+    pub(crate) fn failed(&self, failed: bool) {
+        self.failed.set(failed);
+    }
+}
+
+/// A file that is being written until what comes back here is dropped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn pretend(cx: &mut App) -> impl Sized + use<> {
+    let way = OnTheWay::begin(cx);
+    (way.writes(), way)
 }
 
 /// Nobody waits for them any more.
@@ -181,28 +211,17 @@ async fn run(
     let mut made = None;
     let mut make = Some(make);
     // While this is there, the program doesn't end.
-    let mut on_its_way = None;
-    let failed = Rc::<Cell<bool>>::default();
-    let written = Writing::default();
+    let mut on_its_way: Option<OnTheWay> = None;
     loop {
-        failed.set(false);
+        if let Some(way) = &on_its_way {
+            way.failed(false);
+        }
         let (why, elsewhere) = match cx.update(|cx| ask_where(name, cx)).await {
             Ok(None) => return None,
             Ok(Some(place)) => {
-                if on_its_way.is_none() {
-                    let (done, ended) = oneshot::channel::<()>();
-                    on_its_way = Some(done);
-                    let file = OnItsWay {
-                        done: ended.shared(),
-                        failed: failed.clone(),
-                        written: written.clone(),
-                    };
-                    cx.update(|cx| cx.default_global::<Running>().0.push(file));
-                }
+                let there = on_its_way.get_or_insert_with(|| cx.update(OnTheWay::begin)).writes();
                 let (to, make) = (place.clone(), make.take());
                 let content: Option<Arc<Vec<u8>>> = made.clone();
-                let (there, writing) = oneshot::channel::<()>();
-                *written.borrow_mut() = Some(writing.shared());
                 let writes = cx.background_executor().spawn(async move {
                     let _there = there;
                     let content = match (content, make) {
@@ -226,7 +245,9 @@ async fn run(
             }
             Err(e) => (e, false),
         };
-        failed.set(true);
+        if let Some(way) = &on_its_way {
+            way.failed(true);
+        }
         // The whole reason names the place, and that is the person's. What the system answered is enough here.
         let answered = why
             .chain()
