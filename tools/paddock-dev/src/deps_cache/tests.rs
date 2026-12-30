@@ -465,10 +465,10 @@ fn workspace_folders_come_from_package_json() {
     assert_eq!(
         node_roots(r),
         [
+            "app/node_modules",
             "apps/one/app/node_modules",
             "apps/three/app/node_modules",
-            "node_modules",
-            "app/node_modules"
+            "node_modules"
         ]
     );
 }
