@@ -844,6 +844,11 @@ The release address is `plugins.updater.endpoints[0]` (the `stable` channel) unl
 **Without Tauri** (the GPUI apps): `Updater::new(config, Installs::With(installer) | Installs::OnlyTells, downloader, records, emit)`, then
 `Updates::new` around it. `Updates` starts and cancels the jobs (`start_check`, `start_download`, `cancel`); `updates::background` does the
 work at the start and the automatic checks on a thread of its own, and `Updates::at_exit` stops it and installs what is ready.
+`place::installs` picks the installer from the small file that each package carries (`packaging`): the app folder of macOS, the AppImage, or
+the Debian package through `paddock_setup::ByPkexec`. A copy whose way isn't known only tells of updates.
+
+**When it fails.** `UpdateError::next()` is what helps: the steps that a window can do (`next::Step`) and a sentence with their marks. Draw
+the buttons from `steps` and give the same labels to `Next::text`. `Next::with` takes the steps that this window can't do out of the sentence.
 
 **Per-machine Windows install (ADR 0053).** `Installer::install(&Package, relaunch)`; the app declares
 `UpdatesBuilder::install_scope(InstallScope::PerMachine, Some(install_dir), Some(is_administrator))`, sets the installer to
@@ -943,7 +948,7 @@ The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per f
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
 Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
-the only copy. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+the only copy. The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
