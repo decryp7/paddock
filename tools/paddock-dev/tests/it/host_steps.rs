@@ -567,7 +567,10 @@ fn node_caches_keeps_npm_in_the_slots_folder_on_a_host() {
 
 #[test]
 fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_written() {
-    let seen = same(&|fx| std::fs::create_dir_all(fx.p("no-mount")).unwrap(), &node_caches("Linux", vec![]));
+    let seen = same(
+        &|fx| std::fs::create_dir_all(fx.p("no-mount")).unwrap(),
+        &node_caches("Linux", vec![]),
+    );
     assert!(
         seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/node-caches/npm"),
         "{seen:?}"

@@ -110,10 +110,7 @@ fn keeps_node_cache(text: &str) -> bool {
         }
     }
     all.iter().any(|s| {
-        s["uses"].as_str().is_some_and(|u| u.starts_with("actions/cache"))
-            && s["with"]["path"]
-                .as_str()
-                .is_some_and(|p| p.contains("npm"))
+        s["uses"].as_str().is_some_and(|u| u.starts_with("actions/cache")) && s["with"]["path"].as_str().is_some_and(|p| p.contains("npm"))
     })
 }
 
@@ -219,7 +216,10 @@ fn on_a_tag_the_kit_step_reads_no_kept_cache_and_on_a_branch_it_does() {
     // The same command on a branch names the folder that is kept, so this test sees the difference.
     let (out, written) = run_node_caches("refs/heads/topic");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(written.contains("node-caches/npm") && !written.contains("npm-cache-tag"), "{written}");
+    assert!(
+        written.contains("node-caches/npm") && !written.contains("npm-cache-tag"),
+        "{written}"
+    );
 }
 
 /// What names a kept node cache of a host slot that branch runs fill (npm's download cache; rule 78: a tag

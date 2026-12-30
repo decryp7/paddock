@@ -1008,8 +1008,7 @@ mod tests {
                     json!("true"),
                     json!("true"),
                     json!("p"),
-                    json!("ng build"),
-                    json!("apps/x/app")
+                    json!("ng build")
                 ],
                 vec![
                     json!("windows-latest"),
@@ -1018,7 +1017,6 @@ mod tests {
                     json!("DEMO"),
                     json!("false"),
                     json!("false"),
-                    json!(""),
                     json!(""),
                     json!("")
                 ],
@@ -1029,7 +1027,6 @@ mod tests {
                     json!("DEMO"),
                     json!("false"),
                     json!("false"),
-                    json!(""),
                     json!(""),
                     json!("")
                 ],
