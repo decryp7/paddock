@@ -9,7 +9,7 @@ use crate::job_outcome::JobOutcome;
 use crate::plan_since::{GiteaRuns, RunJob};
 use crate::wait::truncate;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// One run of the list (`GET .../actions/runs`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -502,6 +502,48 @@ fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
 }
 
+/// The most pages of reports to one commit: 1,000 reports. A job reports many times while it runs.
+const REPORT_PAGES: u64 = 20;
+
+/// The last thing that one job of one run reported to its commit (`GET .../commits/<commit>/statuses`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The job: `<workflow> / <job> (<event>)`.
+    pub name: String,
+    /// `success`, `skipped`, `pending`, `failure` or another word of the server.
+    pub state: String,
+    /// The state in the server's words. Only they tell a stopped job from a failed one.
+    pub says: String,
+    /// Its run.
+    pub run: u64,
+    /// The number of its job's page.
+    pub job: u64,
+    /// When.
+    pub at: String,
+}
+
+/// One report to a commit of the repository `repo` on `server`.
+fn report_of(r: &Value, server: &str, repo: &str) -> Result<Report, String> {
+    let text = |key: &str| r[key].as_str().ok_or("a report of a check cannot be read");
+    let name = text("context")?;
+    let page = text("target_url")?;
+    let (of, numbers) = page.split_once("/actions/runs/").unwrap_or_default();
+    let of = of.strip_prefix(server.trim_end_matches('/')).unwrap_or(of).strip_prefix('/');
+    let numbers = numbers
+        .split_once("/jobs/")
+        .filter(|_| of.is_some_and(|of| of.eq_ignore_ascii_case(repo)));
+    let numbers = numbers.and_then(|(run, job)| Some((run.parse().ok()?, job.parse().ok()?)));
+    let (run, job) = numbers.ok_or_else(|| format!("the report of {name} names no run of this repository: {}", truncate(page, 200)))?;
+    Ok(Report {
+        name: name.to_string(),
+        state: text("status")?.to_string(),
+        says: text("description")?.to_string(),
+        run,
+        job,
+        at: text("updated_at")?.to_string(),
+    })
+}
+
 /// One artifact of a run (`GET .../runs/<id>/artifacts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactInfo {
@@ -640,6 +682,67 @@ impl<'a> Client<'a> {
                 all.map_or("an unknown number".into(), |n| n.to_string())
             )),
         }
+    }
+
+    /// What the jobs of `commit` reported to it, each job of each run with its last word, the newest run first. It is all that a token without a
+    /// right to the runs may read of them.
+    ///
+    /// The server's shorter answer, `.../status`, keeps one report for each name. A commit that was pushed as a branch and as main has two runs
+    /// with the same names, and there one hides the other.
+    pub fn reports(&mut self, commit: &str) -> Result<Vec<Report>, String> {
+        // The newest first, whatever the word says: so one that comes in between two pages is seen twice and moves none out of sight.
+        let list = format!("{}/commits/{commit}/statuses?sort=leastindex&limit={PAGE}&page=", self.of_repo());
+        let mut all = BTreeMap::new();
+        // per-item: the answer does not say how many there are, so an empty page is the end.
+        for page in 1.. {
+            if page > REPORT_PAGES {
+                return Err(format!(
+                    "the newest commit has more than {REPORT_PAGES} pages of reports, and only that many are read"
+                ));
+            }
+            let body = self.retry(|c| c.http.get_json(&format!("{list}{page}"), &c.token))?;
+            let listed = body.as_ref().and_then(Value::as_array);
+            let listed = listed.ok_or("the server gave no list of what the checks reported")?;
+            if listed.is_empty() {
+                break;
+            }
+            for r in listed {
+                all.insert(
+                    r["id"].as_u64().ok_or("a report of a check has no number")?,
+                    report_of(r, &self.server, &self.repo)?,
+                );
+            }
+        }
+        // The server numbers the reports to a commit from 1 on.
+        let last = all.last_key_value().map_or(0, |(number, _)| *number);
+        if last != all.len() as u64 {
+            return Err(format!("the server's list of reports holds {} of {last}", all.len()));
+        }
+        let of_job = all.into_values().map(|r| ((r.run, r.name.clone()), r));
+        Ok(of_job.collect::<BTreeMap<_, _>>().into_values().rev().collect())
+    }
+
+    /// The texts of the workflow files at `commit`, each with its name. It needs only the right to read the code.
+    pub fn workflow_texts(&mut self, commit: &str) -> Result<Vec<(String, String)>, String> {
+        const FOLDER: &str = ".gitea/workflows";
+        let url = format!("{}/contents/{FOLDER}?ref={commit}", self.of_repo());
+        let listed = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let listed = listed.ok_or("it has no folder of workflows")?;
+        let listed = listed.as_array().ok_or("the server's list of the workflow files cannot be read")?;
+        let names: Option<Vec<&str>> = listed.iter().map(|f| f["name"].as_str()).collect();
+        let names = names.ok_or("the server's list of the workflow files cannot be read")?;
+        let names: Vec<&str> = names.into_iter().filter(|n| n.ends_with(".yml") || n.ends_with(".yaml")).collect();
+        let urls: Vec<String> = names
+            .iter()
+            .map(|n| format!("{}/raw/{FOLDER}/{}?ref={commit}", self.of_repo(), encode_path(n)))
+            .collect();
+        let texts = self.http.get_text_many(&urls, &self.token);
+        names.iter().zip(texts).map(|(n, text)| Ok((n.to_string(), text?))).collect()
+    }
+
+    /// The address of the repository in the server's API.
+    fn of_repo(&self) -> String {
+        format!("{}/api/v1/repos/{}", self.server.trim_end_matches('/'), self.repo)
     }
 
     /// Whether the repository of the run `id` is private, in the server's own words. Every other answer is an error, one without the word

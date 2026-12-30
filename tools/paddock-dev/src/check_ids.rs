@@ -429,7 +429,40 @@ pub(crate) fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String
     })
 }
 
-/// The text of each blob, by one `git cat-file --batch`.
+/// The id of `path` in each of `commits`, by one `git cat-file --batch-check`: many commits hold few versions of a file, so whoever reads the
+/// texts asks for the ids first and gives each to [`read_blobs`] once. A commit without that file is left out. One that can't be read, or whose
+/// file can't, is an error: nobody knows what stands in it.
+pub(crate) fn blobs_at(exec: &dyn Exec, root: &Path, commits: &[&String], path: &str) -> Result<BTreeSet<String>, CliError> {
+    let mut ids = BTreeSet::new();
+    if commits.is_empty() {
+        return Ok(ids);
+    }
+    let unknown =
+        |commit: &str, why: String| CliError::failure(format!("what {path} holds in the commit {commit:.10} is not known: {why}"));
+    let input: String = commits.iter().map(|c| format!("{c}:{path}\n")).collect();
+    let out = git(exec, root, &["cat-file", "--batch-check"], Some(input.as_bytes()))?;
+    let mut lines = out.lines();
+    for commit in commits {
+        let line = lines.next().ok_or_else(|| unknown(commit, "git gave no answer for it".into()))?;
+        match line.split(' ').collect::<Vec<_>>()[..] {
+            [id, "blob", _] => {
+                ids.insert(id.to_string());
+            }
+            // The same word for a file that the commit doesn't have and for one that this clone has lost: the commit's own list tells.
+            [.., "missing"] => {
+                // per-item: only for commits without the file, which are few and old.
+                let listed = git(exec, root, &["ls-tree", commit, "--", path], None).map_err(|e| unknown(commit, e.text()))?;
+                if !listed.trim().is_empty() {
+                    return Err(unknown(commit, "the commit has the file, and this clone lacks its text".into()));
+                }
+            }
+            _ => return Err(unknown(commit, format!("git says {line:?}"))),
+        }
+    }
+    Ok(ids)
+}
+
+/// The text of each blob, by one `git cat-file --batch`. One that this clone lacks is not in the answer.
 pub(crate) fn read_blobs(exec: &dyn Exec, root: &Path, blobs: &[&String]) -> Result<BTreeMap<String, String>, CliError> {
     let mut texts = BTreeMap::new();
     if blobs.is_empty() {

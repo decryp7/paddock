@@ -208,9 +208,12 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
         "nobody asked for it"
     );
     r.updates.updater.prepare_restart().unwrap();
+    // On Windows the installer starts the new version, so the app must not (`ExitAction::Installed`).
     assert_eq!(
         r.updates.at_exit(),
-        ExitAction::Installed { relaunch: true }
+        ExitAction::Installed {
+            relaunch: !cfg!(windows)
+        }
     );
     assert_eq!(*installer.calls.lock().unwrap(), [true]);
 

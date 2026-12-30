@@ -1,13 +1,13 @@
 // ci-runs-reader: makes the board of the roadmap for a person, with no pass/fail on a commit
 use crate::ci_runs::artifact_upload::ThisRun;
-use crate::ci_runs::board::{PAGE, PrivateRun, Texts, send, shelf};
-use crate::ci_runs::main_state::{Judged, address, main_state};
+use crate::ci_runs::board::{Mains, PAGE, PrivateRun, Texts, send, shelf};
+use crate::ci_runs::main_state::{Judged, address};
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
 use crate::roadmap::{self as own, CiSight, Machine};
 use crate::wait::CurlUntil;
 use crate::worktree::git::Repo;
-use devkit_roadmap::{Links, Repository};
+use devkit_roadmap::Links;
 use paddock_cli::{CliError, Report};
 use paddock_run::mask::Secrets;
 use std::path::PathBuf;
@@ -91,32 +91,17 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     };
     let texts = Texts::read(&own::store(&a.roadmap)?)?.cleared(&root, &env)?;
 
-    let mut http = CurlUntil::after(READING);
-    let by_workflows = |repo: &String| {
-        (
-            repo.clone(),
-            Judged::ByWorkflows {
-                own: own_run.filter(|_| *repo == a.repo),
-            },
-        )
+    let mains = Mains {
+        project: &a.project,
+        lands: Judged::AsLandings {
+            workflow: LANDS,
+            root: &root,
+        },
+        roadmap: &a.repo,
+        own_run,
+        also: &a.also,
     };
-    let lands = Judged::AsLandings {
-        workflow: LANDS,
-        root: &root,
-    };
-    let all = [(a.project.clone(), lands), by_workflows(&a.repo)]
-        .into_iter()
-        .chain(a.also.iter().map(by_workflows));
-    let repositories = all.map(|(repo, by)| Repository {
-        // per-item: each repository has its own list of runs.
-        main: main_state(
-            &mut Client::new(&mut http, &a.server, &repo, &token),
-            &address(&a.server, &repo),
-            by,
-        ),
-        name: repo,
-    });
-    let repositories = repositories.collect();
+    let repositories = mains.read(&mut CurlUntil::after(READING), &a.server, &token);
     let links = Links {
         runs: Ok(format!("{}/actions/runs/", address(&a.server, &a.project))),
         roadmap: shelf(&a.server, &a.repo, &a.roadmap),
