@@ -2,8 +2,9 @@
 
 Spotter watches for new releases anywhere (folders and shares, HTTP listings, JSON APIs, forges, feeds, web pages
 including JavaScript-rendered ones) and tells you the moment one appears: a Rust core (`crates/spotter-core`), source
-adapters (`crates/spotter-sources`), the engine (`crates/spotter-engine`), the renderer (`crates/spotter-render`), a
-Tauri 2 shell (`app/src-tauri`) and an Angular UI (`app/src`). It is part of the Paddock suite and is local only: no
+adapters (`crates/spotter-sources`), the engine (`crates/spotter-engine`), the renderer (`crates/spotter-render`) and
+the part of the app that is not its window (`app/src-tauri`: start, tray, notifications, jobs). The web window is gone (roadmap 1706):
+until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
 <!-- paddock:block rules rev=e9625649 -->
@@ -895,8 +896,7 @@ the time limits of about 100 program calls and answers a class that came back ag
   Tokens and cookies never leave the credential store/profile and are never logged.
 - User regexes only through `user_regex::compile` (length and compiled-size caps). Parsers never panic and enforce
   limits. No `unwrap()`/`expect()` on user data or I/O outside tests. Library errors are typed.
-- Tauri capabilities stay least-privilege; CSP free of `unsafe-eval` and remote origins. External tools and child
-  processes run with timeouts and no console window on Windows. Logs contain no fetched content or secrets.
+- External tools and child processes run with timeouts and no console window on Windows. Logs contain no fetched content or secrets.
 - Persistent state (config, SQLite) is versioned, written atomically and tolerates missing/corrupt files by falling
   back to defaults. Every robustness behaviour has a test that triggers the failure.
 
@@ -938,8 +938,7 @@ All shipped code is Rust plus the Angular UI. `unsafe` is denied workspace-wide.
 
 ## Contracts
 
-The UI-backend contract is `app/src/app/core/api.types.ts` (camelCase JSON), mirrored by `app/src-tauri/src/dto.rs`;
-change both in one commit. Config and state are versioned (`SCHEMA`), with migration and a test.
+The types that a window gets are in `app/src-tauri/src/dto.rs`. Config and state are versioned (`SCHEMA`), with migration and a test.
 
 ## Testing and quality gates
 

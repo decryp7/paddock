@@ -69,14 +69,6 @@ status = "built"
 adr = "0034"
 
   [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/lib.rs", "apps/spotter/app/src-tauri/src/commands.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-  note = "MacosLauncher::LaunchAgent: translocated path and an unidentified Login Items row (Dyno F1/F3), no restore detection (B3)."
-
-  [[mechanism.copy]]
   paths = ["apps/pitwall/app/src-tauri/src/lib.rs", "apps/pitwall/app/src-tauri/src/start_at_login.rs"]
   symbols = ["text:tauri_plugin_autostart"]
   kind = "wiring"
@@ -253,14 +245,6 @@ adr = "0012"
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/lib.rs"]
-  symbols = ["text:tauri_plugin_single_instance::init(|"]
-  kind = "wiring"
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 uses paddock_window::tauri::second_instance."
-
 [[mechanism]]
 id = "window-manager"
 title = "Opening, listing, revealing and closing windows; what closing the last window does"
@@ -332,13 +316,6 @@ adr = "0012"
   delete_by = "pitcrew-v1.1.0"
   note = "Builds the tray by hand with TrayIconBuilder; Pitcrew 1.1 builds it through paddock-window and drops these items."
 
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
-  symbols = ["item:build_menu", "item:create"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Builds the tray by hand with TrayIconBuilder; Spotter 1.0 builds it through paddock-window and drops these items. Its menu model (MenuEntry, menu_model) is Spotter's own content."
-
 [[mechanism]]
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
@@ -349,7 +326,7 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
-  symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top", "item:toggle_popup", "item:fit_popup"]
+  symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
   note = "Spotter 1.0 drops these items for paddock-window's popover (itself ported from Dyno's popover)."
@@ -483,9 +460,10 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/spotter/app/src-tauri/src/updater.rs"]
+  symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
+  note = "The key of the build. Spotter's GPUI version takes the shared updater's UpdateKey."
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src-tauri/src/updater.rs"]

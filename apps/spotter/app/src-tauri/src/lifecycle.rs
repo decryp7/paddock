@@ -1,13 +1,10 @@
-//! Start-up and the long-running parts: opening the engine, the scheduler, pushing state to the windows and the tray,
-//! the OS adapters (toast, opener) and the tray menu's actions. `init` runs in Tauri's `setup`, before any window
-//! asks for anything; it never waits for the UI.
+//! Start-up and the long-running parts: opening the engine, the scheduler, telling the window and the tray about changes, and the clock's
+//! daylight saving. [`start`] runs before any window asks for anything; it never waits for the UI.
 
-use crate::dto::{StatePush, WatchSummaryDto};
-use crate::notifier::{CheckedOpen, OpenLocation, OsToast, ShellNotifier, SystemOpen};
-use crate::state::{resolve_data_dir, AppState, Shared, DATA_DIR_ENV};
-use crate::{applog, credentials, toast, tray};
+use crate::applog;
+use crate::notifier::{OpenLocation, OsToast, ShellNotifier};
+use crate::state::{resolve_data_dir, AppState, Shared};
 use spotter_engine::engine::Change;
-use spotter_engine::notifier::NotificationKind;
 use spotter_engine::secrets::SecretStore;
 use spotter_engine::{Engine, EngineConfig, Scheduler, Services};
 use spotter_render::ChromiumRenderer;
@@ -15,57 +12,6 @@ use spotter_sources::http::Http;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_opener::OpenerExt;
-
-/// The event the UI listens to for the watch list.
-pub const STATE_EVENT: &str = "spotter://state";
-
-/// Notifications through the OS.
-struct TauriToast<R: Runtime>(AppHandle<R>);
-
-impl<R: Runtime> OsToast for TauriToast<R> {
-    fn show(&self, title: &str, body: &str) {
-        if let Err(e) = self.0.notification().builder().title(title).body(body).show() {
-            applog::write(&format!("a notification could not be shown: {e}"));
-        }
-    }
-
-    fn show_for_watch(&self, title: &str, body: &str, kind: NotificationKind, watch_id: &str) {
-        let mut toast = self
-            .0
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .extra(toast::WATCH_KEY, watch_id);
-        if let Some(actions) = toast::action_type_for(kind, Some(watch_id)) {
-            toast = toast.action_type_id(actions);
-        }
-        if let Err(e) = toast.show() {
-            applog::write(&format!("a notification could not be shown: {e}"));
-        }
-    }
-}
-
-/// Opening locations with the system's handler.
-struct TauriOpen<R: Runtime>(AppHandle<R>);
-
-impl<R: Runtime> SystemOpen for TauriOpen<R> {
-    fn url(&self, url: &str) -> Result<(), String> {
-        self.0.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
-    }
-
-    fn path(&self, path: &str) -> Result<(), String> {
-        self.0.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
-    }
-}
-
-/// Opens the location of a release (shared by the command and the toast actions).
-pub fn opener<R: Runtime>(app: &AppHandle<R>) -> Arc<dyn OpenLocation> {
-    Arc::new(CheckedOpen(TauriOpen(app.clone())))
-}
 
 fn local_offset_minutes() -> i32 {
     jiff::tz::TimeZone::system().to_offset(jiff::Timestamp::now()).seconds() / 60
@@ -79,7 +25,7 @@ fn refresh_local_time(clock: &spotter_engine::clock::SystemClock) {
 
 /// Where Spotter keeps its things on this machine, and which version it is.
 pub struct Place {
-    /// The value of [`DATA_DIR_ENV`], when it is set.
+    /// The value of [`DATA_DIR_ENV`](crate::state::DATA_DIR_ENV), when it is set.
     pub override_dir: Option<String>,
     /// The platform's data folder for Spotter.
     pub data_dir: PathBuf,
@@ -173,39 +119,6 @@ async fn forward_changes(on_change: impl Fn(&Engine), engine: Engine, mut rx: to
     }
 }
 
-/// [`start`] with Tauri's folders, notifications and opener.
-pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<Shared, String> {
-    let place = Place {
-        override_dir: std::env::var(DATA_DIR_ENV).ok(),
-        data_dir: app
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("The data folder is not known: {e}"))?,
-        downloads: app.path().download_dir().ok(),
-        version: app.package_info().version.to_string(),
-    };
-    toast::register(app);
-    let desktop = Desktop {
-        toast: Arc::new(TauriToast(app.clone())),
-        opener: opener(app),
-        secrets: Arc::new(credentials::KeyringSecrets::<paddock_secrets::OsVault>::default()),
-    };
-    let handle = app.clone();
-    start(place, desktop, tauri::async_runtime::handle().inner().clone(), move |engine| {
-        push_state(&handle, engine)
-    })
-}
-
-/// Emits the current watches to the windows and refreshes the tray.
-pub fn push_state<R: Runtime>(app: &AppHandle<R>, engine: &Engine) {
-    let watches = engine.list_watches();
-    let payload = StatePush {
-        watches: watches.iter().map(WatchSummaryDto::from).collect(),
-    };
-    let _ = app.emit(STATE_EVENT, payload);
-    tray::update(app, &watches, notifications_paused(engine));
-}
-
 /// Whether notifications are paused right now.
 pub fn notifications_paused(engine: &Engine) -> bool {
     let until = engine.settings().notifications_paused_until;
@@ -214,33 +127,6 @@ pub fn notifications_paused(engine: &Engine) -> bool {
 
 fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
-}
-
-/// A click on a tray menu item.
-pub fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let Some(state) = app.try_state::<Shared>() else { return };
-    let engine = state.engine.clone();
-    match tray::menu_action(id) {
-        Some(tray::MenuAction::Open) => tray::show_main(app, None),
-        Some(tray::MenuAction::Quit) => app.exit(0),
-        Some(tray::MenuAction::CheckAll) => {
-            tauri::async_runtime::spawn(async move {
-                let _ = engine.check_now(None).await;
-            });
-        }
-        Some(tray::MenuAction::PauseNotifications { minutes }) => {
-            let _ = engine.pause_notifications(minutes);
-        }
-        Some(tray::MenuAction::Show(route)) => tray::show_main(app, Some(&route)),
-        None => {}
-    }
-}
-
-/// Stops the background tasks (at exit).
-pub fn stop(app: &AppHandle<impl Runtime>) {
-    if let Some(s) = app.try_state::<Shared>() {
-        s.stop();
-    }
 }
 
 #[cfg(test)]

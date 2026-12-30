@@ -123,7 +123,6 @@ pub const ADOPTING: [(&str, &str); 41] = [
         "apps/pitwall/crates/pitwall-server/src/main.rs",
         "Pitwall (async main, needs a plain fn main first): adopts in 1.1",
     ),
-    ("apps/spotter/app/src-tauri/src/main.rs", "Spotter app: adopts in its next release"),
     (
         "crates/cargo-paddock-plugin/src/main.rs",
         "shared tool: adopts with the next shared batch",
