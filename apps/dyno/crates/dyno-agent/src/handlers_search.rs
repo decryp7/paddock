@@ -19,20 +19,23 @@ pub fn hash_path(shared: &Arc<Shared>, source: HashSource) -> Result<String, Age
     match source {
         HashSource::Path(p) => Ok(p),
         HashSource::Process(target) => {
-            let found = lock(&shared.core)
+            let known = lock(&shared.core)
                 .latest
                 .processes
                 .iter()
                 .find(|p| p.reference() == target)
                 .map(|p| p.exe.clone());
-            match found {
-                None => Err(AgentError::new(ErrorCode::NotFound, "That process has exited.")),
-                Some(None) => Err(AgentError::new(
+            // Not in the newest list is not "gone": an agent that just started has none yet. So the system is asked.
+            let exe = match known {
+                Some(exe) => exe,
+                None => lock(&shared.ports.details).details(target)?.process.exe,
+            };
+            exe.ok_or_else(|| {
+                AgentError::new(
                     ErrorCode::AccessDenied,
                     "The system does not tell Dyno which file this process runs from.",
-                )),
-                Some(Some(exe)) => Ok(exe),
-            }
+                )
+            })
         }
     }
 }
@@ -91,8 +94,32 @@ pub fn handle(shared: &Arc<Shared>, request: Request) -> Result<Reply, AgentErro
 }
 
 #[cfg(test)]
-mod seed_tests {
+mod tests {
     use super::*;
+    use dyno_platform::fake::{process, Fake};
+
+    /// An agent that just started has no list of processes yet. That is not "exited".
+    #[test]
+    fn a_process_that_no_list_holds_yet_is_asked_of_the_system() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let mut runs = process(100, "runner", 1.0);
+        runs.exe = Some("/apps/runner".into());
+        let mut gone = process(101, "gone", 1.0);
+        gone.exe.clone_from(&runs.exe);
+        fake.add_process(runs.clone());
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        assert!(lock(&shared.core).latest.processes.is_empty());
+        let path = |p: &dyno_core::process::ProcessSample| hash_path(&shared, HashSource::Process(p.reference()));
+        assert_eq!(path(&runs).unwrap(), "/apps/runner");
+        assert_eq!(path(&gone).unwrap_err().code, ErrorCode::NotFound);
+    }
 
     #[test]
     fn a_seed_loses_someone_elses_profile_and_the_machine_name_with_the_shared_redactor() {
