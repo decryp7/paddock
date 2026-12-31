@@ -378,7 +378,7 @@ pub fn record_changes(shared: &Shared) {
 /// Boot history and what slowed the last start (runs OS tools).
 pub fn boot_report(shared: &Shared) -> Result<BootReport, AgentError> {
     let x = &shared.extras;
-    let facts = dyno_platform::extras::boot_facts(x.tools().as_ref(), x.os(), computer_started());
+    let facts = dyno_platform::extras::boot_facts(x.tools().as_ref(), x.os());
     let t = now();
     let mut rows: Vec<BootRow> = lock(&shared.core)
         .store
@@ -396,7 +396,7 @@ pub fn boot_report(shared: &Shared) -> Result<BootReport, AgentError> {
     Ok(BootReport {
         boots: rows,
         slowest: facts.steps,
-        last_total_secs: facts.total_secs,
+        system: facts.system,
         verdict,
         steps_unavailable: facts.unavailable,
     })

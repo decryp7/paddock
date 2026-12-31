@@ -7,7 +7,7 @@ use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
-use crate::pages::words::{count, NOTHING};
+use crate::pages::words::{count, moment, NOTHING};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::Reply;
@@ -22,6 +22,7 @@ use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
 };
+use jiff::tz::TimeZone;
 use paddock_desktop::state::Instead;
 
 /// What became of the report.
@@ -169,7 +170,14 @@ impl Inventory {
             return Instead::nothing("no-software", "No software found", more).into_any_element();
         }
         let refused = software.unavailable.as_ref().map(|why| {
-            let words = format!("The list could not be read again: {why}");
+            let words = match software.saved_at {
+                Some(at) => {
+                    let (now, zone) = (data::standing(cx).time(), TimeZone::system());
+                    let from = moment(at, now, &zone, Region::get(cx));
+                    format!("The list is from {from}. Reading it again failed: {why}")
+                }
+                None => format!("Reading the list again failed: {why}"),
+            };
             note("not-read-again", Tone::Warning, words, cx)
         });
         let cut = software.truncated.then(|| {
