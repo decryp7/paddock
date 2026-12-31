@@ -43,7 +43,13 @@ pub fn search_the_hash_of(name: SharedString, path: String, window: &mut Window,
     });
 }
 
-fn open<V: Render>(title: SharedString, window: &Window, cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static) {
+/// Opens a dialog that draws its own buttons.
+pub(crate) fn open<V: Render>(
+    title: SharedString,
+    window: &Window,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
     let closed = dialogs::own(window.window_handle(), title.clone(), cx, build);
     cx.spawn(async move |_| {
         if let Err(why) = closed.await {
@@ -53,20 +59,20 @@ fn open<V: Render>(title: SharedString, window: &Window, cx: &mut App, build: im
     .detach();
 }
 
-fn close(id: &'static str, label: &'static str) -> Button {
+pub(crate) fn close(id: &'static str, label: &'static str) -> Button {
     Button::new(id, Kind::Quiet, label).on_click(|_, window, _| window.remove_window())
 }
 
 /// The buttons at the end of a dialog.
-fn buttons(cx: &App) -> Div {
+pub(crate) fn buttons(cx: &App) -> Div {
     row(Theme::get(cx).space.s2).justify_end()
 }
 
-fn quiet(words: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn quiet(words: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
     text(t.text.body).text_color(t.colors.text_muted).child(words.into())
 }
 
-fn failed(why: SharedString, cx: &App) -> AnyElement {
+pub(crate) fn failed(why: SharedString, cx: &App) -> AnyElement {
     note("dialog-failed", Tone::Danger, why, cx).into_any_element()
 }
