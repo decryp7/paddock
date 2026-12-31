@@ -519,7 +519,7 @@ fn a_program_is_shown_in_its_folder_only_while_it_is_known() {
         _tmp: tmp,
     };
     let (peer, rx) = h.subscriber(LiveDetail::Processes);
-    let live = rx.recv_timeout(Duration::from_secs(60)).expect("a live update");
+    let live = rx.recv_timeout(HANG_GUARD).expect("a live update");
     assert_eq!(live.processes.map(|p| p.len()), Some(3));
     for target in [none_is, before_is, gone_is] {
         assert_eq!(ask_code(&peer, Request::OpenLocation { target }), ErrorCode::NotFound, "{target:?}");
@@ -928,7 +928,7 @@ fn an_alarm_put_aside_until_a_restart_is_back_after_one_or_when_nobody_knows() {
         core.alarms.all().iter().find(|a| a.id == id).unwrap().shelved
     };
     let hears = || loop {
-        let pushed = pushes.recv_timeout(Duration::from_secs(60)).expect("the window hears of it");
+        let pushed = pushes.recv_timeout(HANG_GUARD).expect("the window hears of it");
         if let Message::Alarm(c) = pushed {
             break (c.alarm.id, c.kind);
         }

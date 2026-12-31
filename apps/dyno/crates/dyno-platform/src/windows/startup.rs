@@ -489,6 +489,7 @@ mod tests {
 
     /// Removes the leftovers of an earlier run that was killed: the `HKCU\Software\DynoTest-*` trees whose owner process is gone, or
     /// that are stale with no owner record. A tree of a test that runs right now in another process is never touched.
+    // clock: data — how old a leftover is
     #[allow(unsafe_code)]
     fn sweep() {
         let Ok(Some(software)) = open(HKEY_CURRENT_USER, "Software", REG_SAM_FLAGS(KEY_ENUMERATE_SUB_KEYS.0)) else {

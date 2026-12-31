@@ -419,6 +419,7 @@ mod tests {
             read: u64,
         }
         let pass = |s: &mut Source, secs: u64| {
+            // clock: data — time on the made-up source
             s.now += Duration::from_secs(secs);
             s.came += 100 * secs;
         };

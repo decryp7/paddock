@@ -7,7 +7,6 @@
 
 use dyno_core::wake::{WakeScheduler, WakeTag};
 use dyno_platform::windows::wake_timer::WakeTimers;
-use std::time::{Duration, Instant};
 
 fn now_secs() -> i64 {
     // clock: data — the time of day
@@ -62,6 +61,5 @@ fn a_wake_timer_is_registered_cancelled_and_fires() {
         assert!(waketimers().contains(&exe));
     }
     paddock_testkit::wait_until("the timer to fire", || timers.list().unwrap().is_empty());
-    println!("fired after {:?}", began.elapsed());
     assert!(!waketimers().contains(&exe), "a fired timer is gone from Windows' list");
 }

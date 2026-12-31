@@ -1689,7 +1689,7 @@ mod tests {
         let g = gate.clone();
         fs.on_stat(move |_| g.pass());
         let mut c = cfg(1);
-        c.stat_limit = std::time::Duration::from_millis(0);
+        c.stat_limit = std::time::Duration::ZERO;
         let live = c.live.clone();
         let fs = Arc::new(fs);
         assert!(Walk::start(fs.clone(), fs.root(), "vol", c, Arc::new(Rec::default())).is_err());
@@ -1729,7 +1729,7 @@ mod tests {
         let g = gate.clone();
         fs.on_stat(move |_| g.pass());
         let mut c = cfg(1);
-        c.stat_limit = std::time::Duration::from_millis(0);
+        c.stat_limit = std::time::Duration::ZERO;
         let fs = Arc::new(fs);
         let err = Walk::start(fs.clone(), fs.root(), "vol", c, Arc::new(Rec::default()))
             .err()
@@ -2061,6 +2061,7 @@ mod tests {
         let w = Walk::start(Arc::new(fs), r, "vol", c, rec.clone()).unwrap();
         entered_rx.recv().unwrap();
         assert_eq!(live.count(), 1, "one worker, stuck in the read of a");
+        // clock: data — a time that the test sets back
         let long = Duration::from_secs(60);
         live.still_for(long);
         w.cancel();
@@ -2092,6 +2093,7 @@ mod tests {
     #[test]
     fn a_thread_that_begins_or_ends_is_a_sign_of_life() {
         let live = Arc::new(LiveWorkers::default());
+        // clock: data — a time that the test sets back
         let long = Duration::from_secs(60);
         live.still_for(long);
         let thread = live.enter();

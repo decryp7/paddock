@@ -466,9 +466,9 @@ fn the_stop_waits_for_a_program_that_changes_something() {
     let runs = paddock_testkit::wait_for("the program to start", || {
         Some(paddock_proc::descendants_of(me).expect("the system lists the programs")).filter(|all| !all.is_empty())
     });
-    // clock: matter — the time that the stop gives such a program.
     let stops = std::time::Instant::now();
     h.running.take().unwrap().stop();
+    // clock: absence — a stop that does not wait; a slow machine only makes it longer
     assert!(stops.elapsed() >= Duration::from_secs(2), "the stop waits for it");
     assert!(runs.iter().any(|p| p.confirmed_running()), "and doesn't end it");
     for program in runs {
@@ -593,7 +593,7 @@ fn a_saved_software_list_says_why_it_was_not_read_again() {
         );
         s.extras.wait_background_software();
     }
-    let again = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap();
+    let again = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, HANG_GUARD).unwrap();
     let JobOutput::Software(again) = again else { panic!("software") };
     assert_eq!((again.value().items.len(), again.newer()), (1, &Newer::None));
     assert_eq!(ask(&h).value().items.len(), 1);
@@ -616,8 +616,7 @@ fn a_saved_software_list_says_why_it_was_not_read_again() {
     s.extras.wait_background_software();
     let names = |list: ReadAt<SoftwareInventory>| list.into_value().items.into_iter().map(|item| item.name).collect::<Vec<_>>();
     assert_eq!(names(*ask(&h)), ["curl"], "read a moment ago");
-    let JobOutput::Software(again) = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap()
-    else {
+    let JobOutput::Software(again) = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, HANG_GUARD).unwrap() else {
         panic!("software")
     };
     assert_eq!(names(*again), ["bash", "player"], "a person who reads again gets the system");

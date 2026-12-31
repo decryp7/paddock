@@ -2347,6 +2347,7 @@ mod tests {
 
     /// The last movement on `host` lies longer back than Dyno waits.
     fn nothing_moves_on(r: &Rig, host: &str) {
+        // clock: data — a time that the test sets back
         r.centre.live_on(host).still_for(STUCK_AFTER + Duration::from_secs(1));
     }
 
