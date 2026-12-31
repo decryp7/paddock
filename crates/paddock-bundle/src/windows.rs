@@ -12,6 +12,10 @@ use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// NSIS puts parts of itself into every installer, and they have licences of their own. The text lies beside the app, under this name.
+const LICENCES: &str = include_str!("../licences/nsis.txt");
+const LICENCES_NAME: &str = "nsis.txt";
+
 /// What only Windows needs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +53,10 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
     items.push(Item {
         to: NOTE.into(),
         content: Content::Bytes(Packaging::Setup.note().into()),
+    });
+    items.push(Item {
+        to: LICENCES_NAME.into(),
+        content: Content::Bytes(LICENCES.into()),
     });
     for file in &source.manifest.files {
         // An install ends only the programs that lie beside the app's own.

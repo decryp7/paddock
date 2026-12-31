@@ -133,7 +133,7 @@ impl View {
         view.turn(window, cx);
         let this = cx.weak_entity();
         windows::before_close(window, cx, move |window, cx| {
-            // Without the view there is nothing to lose.
+            // conformance: dropped-error — without the view there is nothing to lose
             this.update(cx, |view, cx| view.finish_all(window, cx)).unwrap_or(None)
         });
         view

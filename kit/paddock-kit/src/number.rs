@@ -190,7 +190,7 @@ fn iso(day: civil::Date) -> Option<Date<icu_calendar::Iso>> {
 
 fn clock(time: civil::Time) -> Time {
     let part = |v: i8| u8::try_from(v).unwrap_or_default();
-    // A time of jiff is always a time of day, so the start of the day is never taken.
+    // conformance: dropped-error — a time of jiff is always a time of day, so the start of the day is never taken
     Time::try_new(part(time.hour()), part(time.minute()), part(time.second()), 0).unwrap_or(Time::start_of_day())
 }
 

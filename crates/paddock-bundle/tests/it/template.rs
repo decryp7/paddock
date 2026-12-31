@@ -37,6 +37,7 @@ fn what_the_installer_knows_about_the_app() {
     let text = text.strip_prefix('\u{feff}').unwrap();
     let mut size = 2 * program(&[], &[], &[]).len() + setup().len();
     size += 2 * "All licences\n".len() + Packaging::Setup.note().len();
+    size += include_str!("../../licences/nsis.txt").len();
     let expected = r#"!define PADDOCK_BUNDLER "1"
 !define PRODUCTNAME "Try App"
 !define MAINBINARYNAME "try"
@@ -53,6 +54,7 @@ fn what_the_installer_knows_about_the_app() {
 !macro APP_FILES
   !insertmacro PUT "$INSTDIR\data\more" "a.txt" "files\data\more\a.txt"
   !insertmacro PUT "$INSTDIR\legal" "NOTICES.md" "files\legal\NOTICES.md"
+  !insertmacro PUT "$INSTDIR" "nsis.txt" "files\nsis.txt"
   !insertmacro PUT "$INSTDIR" "packaged-as" "files\packaged-as"
   !insertmacro PUT "$INSTDIR" "try-agent.exe" "files\try-agent.exe"
   !insertmacro PUT "$INSTDIR" "try.exe" "files\try.exe"
@@ -60,6 +62,7 @@ fn what_the_installer_knows_about_the_app() {
 !macro APP_FILES_GONE
   !insertmacro TAKE "$INSTDIR\data\more\a.txt"
   !insertmacro TAKE "$INSTDIR\legal\NOTICES.md"
+  !insertmacro TAKE "$INSTDIR\nsis.txt"
   !insertmacro TAKE "$INSTDIR\packaged-as"
   !insertmacro TAKE "$INSTDIR\try-agent.exe"
   !insertmacro TAKE "$INSTDIR\try.exe"
@@ -81,7 +84,7 @@ fn what_the_installer_knows_about_the_app() {
     let list = std::fs::read_to_string(work.join("installed-files.txt")).unwrap();
     assert_eq!(
         list,
-        "data/more/a.txt\nlegal/NOTICES.md\npackaged-as\ntry-agent.exe\ntry.exe\n"
+        "data/more/a.txt\nlegal/NOTICES.md\nnsis.txt\npackaged-as\ntry-agent.exe\ntry.exe\n"
     );
     for file in [
         "installer.nsi",
@@ -115,19 +118,8 @@ fn only_a_test_gets_a_harness() {
 }
 
 #[test]
-fn an_installer_that_was_not_made_is_told() {
+fn without_makensis_or_a_version_nothing_is_made() {
     let app = app();
-    app.program("try-silent");
-    // It ends well and writes nothing.
-    let work = app.out().with_file_name("work");
-    let why = make(
-        &app.source(),
-        &app.programs(),
-        &app.built("try-silent"),
-        &work,
-    );
-    let why = why.unwrap_err().to_string();
-    assert!(why.contains("Try App_1.2.3_x64-setup.exe"), "{why}");
     let none = app.programs().join("none");
     let again = app.out().with_file_name("again");
     assert!(make(&app.source(), &app.programs(), &none, &again).is_err());

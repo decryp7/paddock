@@ -6,7 +6,7 @@ use crate::linux::{self, LIBC, Linux, home, make_links, of, open_folders, take_l
 use crate::manifest::SETUP;
 use crate::ran;
 use crate::stage::{BundleError, Content, Item, Source, files, set_rights, unread, unwritten};
-use paddock_proc::{Limits, Outcome, command, run_bounded};
+use paddock_proc::{Limits, Outcome, Output, command, run_bounded};
 use paddock_updater::packaging::{Packaging, policy};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -348,18 +348,19 @@ fn without_updates(linux: &Linux) -> String {
 fn script_problem(path: &Path, name: &str) -> Result<Option<Finding>, BundleError> {
     let mut asked = command("/bin/sh");
     asked.arg("-n").arg(path);
-    let refused =
-        |why: String| BundleError::Refused(format!("The shell can't look at {name}: {why}"));
-    let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
+    run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| e.to_string())
+        .and_then(|out| judged(&out))
+        .map(|said| said.map(|what| Finding::new(Fault::Changed, name, what)))
+        .map_err(|why| BundleError::Refused(format!("The shell can't look at {name}: {why}")))
+}
+
+/// What the shell found, if anything. One that didn't end by itself has judged nothing: without a code it was killed.
+fn judged(out: &Output) -> Result<Option<String>, String> {
     match out.outcome {
         Outcome::Exited(status) if status.success() => Ok(None),
-        // Without a code it was killed, and has judged nothing.
-        Outcome::Exited(status) if status.code().is_some() => Ok(Some(Finding::new(
-            Fault::Changed,
-            name,
-            out.stderr().last_words(),
-        ))),
-        _ => Err(refused(ran::end(&out))),
+        Outcome::Exited(status) if status.code().is_some() => Ok(Some(out.stderr().last_words())),
+        _ => Err(ran::end(out)),
     }
 }
 
@@ -398,6 +399,20 @@ mod tests {
         let wanted = "Package: paddock-sample\nVersion: 1.2.0\nArchitecture: amd64\nMaintainer: example.net\nInstalled-Size: 7\nSection: devel\n\
              Priority: optional\nDepends: libc6 (>= 2.35), libgcc-s1\nRecommends: libvulkan1\nConflicts: old-sample\nDescription: Shows & tells\n";
         assert_eq!(control(&source, linux, 7, Some(linux.glibc)), wanted);
+    }
+
+    #[test]
+    fn a_shell_that_did_not_end_by_itself_has_found_no_fault() {
+        let after = |outcome| judged(&Output::fake(outcome, "", "line 2: syntax error"));
+        assert_eq!(after(Outcome::fake_exit(0)), Ok(None));
+        let found = after(Outcome::fake_exit(2));
+        assert_eq!(found, Ok(Some("line 2: syntax error".into())));
+        assert!(after(Outcome::TimedOut).is_err());
+        #[cfg(unix)]
+        {
+            let killed = std::os::unix::process::ExitStatusExt::from_raw(9);
+            assert!(after(Outcome::Exited(killed)).is_err());
+        }
     }
 
     #[test]

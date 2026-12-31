@@ -120,7 +120,7 @@ pub const VARIANTS: [Variant; 3] = [
     },
 ];
 
-/// The `PADDOCK_SETUP_*` build environment of one test program (`crates/paddock-setup/build.rs` and `src/lib.rs` read them). The key
+/// The build environment of one test program (`crates/paddock-setup/build.rs` and `src/lib.rs` read them). The key
 /// loses any whitespace, as the release staging does.
 pub fn build_env(key: &str, version: &str) -> BTreeMap<String, String> {
     [
@@ -128,7 +128,7 @@ pub fn build_env(key: &str, version: &str) -> BTreeMap<String, String> {
         (declared::PADDOCK_SETUP_PRODUCT.name, PRODUCT.to_string()),
         (declared::PADDOCK_SETUP_MAIN.name, MAIN.to_string()),
         (declared::PADDOCK_SETUP_TEST_VERSION.name, version.to_string()),
-        (declared::PADDOCK_SETUP_UPDATE_KEY.name, key.split_whitespace().collect()),
+        (declared::PADDOCK_UPDATE_PUBKEY.name, key.split_whitespace().collect()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -1150,7 +1150,7 @@ mod tests {
     #[test]
     fn the_build_environment_and_the_artifact_reader() {
         let env = build_env(" AB\nCD ", "0.1.0");
-        assert_eq!(env["PADDOCK_SETUP_UPDATE_KEY"], "ABCD");
+        assert_eq!(env["PADDOCK_UPDATE_PUBKEY"], "ABCD");
         assert_eq!(env["PADDOCK_SETUP_PRODUCT"], "PaddockSetupTest");
         assert_eq!(env["PADDOCK_SETUP_IDENTIFIER"], "net.decryptology.paddock-setup-test");
         assert_eq!(env["PADDOCK_SETUP_MAIN"], "paddock-setup.exe");
