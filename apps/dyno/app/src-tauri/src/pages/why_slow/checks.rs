@@ -12,7 +12,10 @@ use std::time::Duration;
 
 /// An agent that has only just begun knows nothing yet. It is asked again this soon, and so often.
 pub(super) const SOON: Duration = Duration::from_secs(1);
-const TIMES: usize = 30;
+pub(super) const TIMES: u32 = 30;
+/// What it says when none of them brought anything.
+pub(super) const NEVER_MEASURED: &str =
+    "Dyno has not measured this computer yet, although it asked for half a minute. Try again; if that doesn't help, restart Dyno.";
 
 /// Every check of this run, and the one that runs.
 pub(crate) struct Checks {
@@ -76,14 +79,14 @@ impl Checks {
                 let mut too_early = false;
                 let answer = answer.and_then(|found| {
                     too_early = matches!(found, Reading::Unavailable(_));
-                    known(found)
+                    match found {
+                        Reading::Unavailable(_) => Err(CommandError::new(ErrorCode::Internal, NEVER_MEASURED)),
+                        found => known(found),
+                    }
                 });
+                // It still checks, and says so, until the first sample is there.
                 if !too_early || left == 0 {
                     break answer;
-                }
-                // The reason shows until the first sample is there.
-                if checks.update(cx, |checks, cx| checks.came(answer, cx)).is_err() {
-                    return;
                 }
                 cx.background_executor().timer(SOON).await;
             };

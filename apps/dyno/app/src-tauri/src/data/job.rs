@@ -557,11 +557,27 @@ mod tests {
         let stage = Stage::new(cx);
         let goes_on = held(&stage);
         let first = told(&stage, begins(&stage)).unwrap();
-        // Both questions are on their way together.
+        // The answer names the first job, which was cancelled, and the agent has not heard of that yet.
+        let (hears_it, it_hears) = oneshot::channel::<()>();
+        let heard = stage.cx.update(|cx| {
+            let heard = cx.foreground_executor().spawn(async move { it_hears.await.unwrap_or(()) }).shared();
+            let of = Of::new(super::super::standing(cx).agent.unwrap(), first.id.0);
+            waits(cx, |waits| waits.cancelled.push_back((of, heard.clone())));
+            heard
+        });
+        let known = heard.strong_count();
         let again = hears(begins(&stage), &stage.cx);
-        drop(first);
+        stage.until("the answer is here", || again.borrow().is_some() || heard.strong_count() > known);
+        let first = {
+            let id = first.id;
+            drop(first);
+            id
+        };
+        stage.until("the agent has cancelled it", || is_cancelled(&stage, first.0));
+        drop(hears_it);
         stage.until("it is answered", || again.borrow().is_some());
         let second = again.take().unwrap().unwrap();
+        assert_ne!(second.id, first);
         assert!(!is_cancelled(&stage, second.id.0));
         let ends = hears(second.ends, &stage.cx);
         drop(goes_on);

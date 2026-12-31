@@ -457,6 +457,10 @@ fn an_old_answer_never_stands_for_what_is_so_now() {
             assert!(matches!(state, Some(WidgetState::Error { .. })), "{kind:?}");
         }
     }
+    known.sees([DashboardWidget::new(DashboardKind::Events, Metric::CpuTotal)].iter());
+    known.due(std::time::Instant::now());
+    let asked = stands(DashboardKind::Events, Metric::CpuTotal, &known);
+    assert!(asked.is_none(), "the newer answer says whether there is still nothing");
     let refused = || made::answer(1, Err(CommandError::internal("No answer.")));
     known.came(Topic::Anomalies, HistoryRange::Day, refused());
     known.came(Topic::Alerts, HistoryRange::Day, refused());

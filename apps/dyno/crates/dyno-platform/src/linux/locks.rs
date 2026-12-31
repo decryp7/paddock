@@ -182,22 +182,19 @@ mod tests {
 
     #[test]
     fn other_users_processes_are_explained_when_nothing_else_is_found() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = paddock_testkit::private_tempdir().unwrap();
         let f = dir.path().join("x");
         std::fs::write(&f, "").unwrap();
+        // No account can list this one, the administrator's neither, as whom CI runs the tests.
         let proc = dir.path().join("proc");
-        std::fs::create_dir_all(proc.join("500/fd")).unwrap();
-        std::fs::set_permissions(proc.join("500/fd"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::create_dir_all(proc.join("500")).unwrap();
+        std::fs::write(proc.join("500/fd"), "").unwrap();
         let mut l = LinuxLocks::new(HostPaths::under(dir.path()), Duration::from_secs(5));
         let r = l.lockers(&f);
-        std::fs::set_permissions(proc.join("500/fd"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        if crate::linux::sys::effective_uid() != 0 {
-            assert!(
-                matches!(&r, Err(PlatformError::AccessDenied(m)) if m.contains("1 process of other accounts")),
-                "{r:?}"
-            );
-        }
+        assert!(
+            matches!(&r, Err(PlatformError::AccessDenied(m)) if m.contains("1 process of other accounts")),
+            "process 500 is counted: {r:?}"
+        );
     }
 
     #[test]

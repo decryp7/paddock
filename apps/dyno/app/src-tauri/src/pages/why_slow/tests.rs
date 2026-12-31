@@ -53,24 +53,39 @@ fn a_check_that_failed_says_why(cx: &mut TestAppContext) {
     stage.until("the reason is there", || main.shows("why-again"));
 }
 
-/// Nothing measured is not nothing found. The first sample brings the result without a click.
+/// Nothing measured is not nothing found. It checks until the first sample is there, and promises nothing when none comes.
 #[gpui::test]
 fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
+    const NOTHING_FOUND: &str = "Found nothing that slows your computer down";
     let stage = Stage::new(cx);
     let main = stage.main();
     stage.agent_goes();
     let held = stage.agent.fake.hold_samples();
     stage.next_agent();
     main.click("why-slow");
-    stage.until("it says that it is too early", || main.shows("why-again"));
-    assert!(main.shows(NOT_MEASURED_YET) && !main.shows("Found nothing that slows your computer down"));
+    stage.until("it checks", || main.shows("Checking..."));
+    assert!(!main.shows("why-again") && !main.shows(NOT_MEASURED_YET) && !main.shows(NOTHING_FOUND));
+    let waited = std::cell::Cell::new(0);
+    stage.until("it gave up", || {
+        let gave_up = main.shows(checks::NEVER_MEASURED);
+        if !gave_up {
+            stage.cx.executor().advance_clock(checks::SOON);
+            waited.set(waited.get() + 1);
+        }
+        gave_up
+    });
+    assert!(waited.get() >= checks::TIMES - 1, "it waited {} times", waited.get());
+    assert!(main.shows("Run again") && !main.shows(NOTHING_FOUND));
+    main.click("why-again");
+    stage.until("it checks again", || main.shows("Checking..."));
     drop(held);
     stage.until("the agent has a sample", || {
         matches!(stage.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
     });
-    stage.cx.executor().advance_clock(checks::SOON);
-    stage.until("the result came", || main.shows("Found nothing that slows your computer down"));
-    assert!(!main.shows(NOT_MEASURED_YET));
+    stage.until("the result came", || {
+        stage.cx.executor().advance_clock(checks::SOON);
+        main.shows(NOTHING_FOUND)
+    });
 }
 
 /// Without the agent the page says that it is old, and another agent checks again.
