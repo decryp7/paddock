@@ -324,6 +324,8 @@ fn events_stand_with_the_newest_first() {
         detail: String::new(),
     };
     came(&mut known, Topic::Activities, Found::Activities(Vec::new()));
+    known.sees([DashboardWidget::new(DashboardKind::Events, Metric::CpuTotal)].iter());
+    known.due(std::time::Instant::now());
     let half = stands(DashboardKind::Events, Metric::CpuTotal, &known);
     assert!(half.is_none(), "the alerts are not known yet");
     came(&mut known, Topic::Alerts, Found::Alerts(Vec::new()));
@@ -419,7 +421,7 @@ fn an_answer_never_counts_for_another_range() {
         Found::History(Box::new(history(|h| h.top_consumers = vec![consumer])))
     };
     let now = made::standing(1);
-    let first = |known: &Known| match known.history().shows(&now) {
+    let first = |known: &Known| match all(known.history()).shows(&now) {
         Shows::Now(history) => Some(consumers(history, &region())[0].name.clone()),
         _ => None,
     };
@@ -458,6 +460,32 @@ fn an_old_answer_never_stands_for_what_is_so_now() {
     }
 }
 
+/// The value stays, with the time it is from and why there is no newer one.
+#[test]
+fn an_old_answer_stays_in_sight_with_its_time_and_its_reason() {
+    let mut known = known(|_| {});
+    let alert = crate::testrig::alert("full");
+    came(&mut known, Topic::Activities, Found::Activities(Vec::new()));
+    came(&mut known, Topic::Alerts, Found::Alerts(vec![alert]));
+    let why = |known: &Known, standing: &Standing| {
+        let widget = DashboardWidget::new(DashboardKind::Events, Metric::CpuTotal);
+        let Some(WidgetState::Ready { value, stale_since, .. }) = at(&widget, known, standing) else {
+            panic!("the event stays")
+        };
+        let why = match value {
+            Shown::Old(_, why, _) => Some(why.to_string()),
+            _ => None,
+        };
+        (stale_since.is_some(), why)
+    };
+    assert_eq!(why(&known, &made::standing(1)), (false, None));
+    // Above the page stands that the agent is away.
+    assert_eq!(why(&known, &made::away(1, "It is away.")), (true, None));
+    let refused = made::answer(1, Err(CommandError::internal("No answer.")));
+    known.came(Topic::Alerts, HistoryRange::Day, refused);
+    assert_eq!(why(&known, &made::standing(1)), (true, Some("No answer.".into())));
+}
+
 /// A value of the readings is an old one while the agent is away, and the page above says why.
 #[test]
 fn every_value_of_the_readings_is_old_while_the_agent_is_away() {
@@ -483,14 +511,16 @@ fn what_is_usual_is_not_said_from_an_old_answer() {
         learning: Learning::Ready { days: 14 },
         items: Vec::new(),
     });
-    let mut live = Live::default();
+    let mut live = Live::counting(crate::data::Counts::each(std::time::Duration::from_secs(60)));
     live.came(made::answer(1, Ok(overview)));
-    let said = |live: &Live<Box<BaselineOverview>>, standing| is_usual(live.shows(&standing).map(|v| &**v), &TimeZone::UTC, &region());
+    let said = |live: &Live<Box<BaselineOverview>>, standing| is_usual(all(live).shows(&standing).map(|v| &**v), &TimeZone::UTC, &region());
     let Some(Usual::Line(line)) = said(&live, made::standing(1)) else {
         panic!("a line")
     };
     assert!(line.starts_with("Everything looks usual"));
     assert_eq!(said(&live, made::away(1, "It is away.")), None);
+    let hour = std::time::Duration::from_secs(3600);
+    assert_eq!(said(&live, made::later(1, hour)), None, "it was asked an hour ago");
     let refused: Answer<Box<BaselineOverview>> = made::answer(1, Err(CommandError::internal("No answer.")));
     live.came(refused);
     let Some(Usual::Line(line)) = said(&live, made::standing(1)) else {

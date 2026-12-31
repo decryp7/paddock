@@ -56,8 +56,7 @@ impl Past {
         let known = &source.read(cx).known;
         let (range, drive) = (known.chosen.range, known.chosen.drive.clone());
         // The widget around the chart says when it is an old one.
-        let shows = known.history().shows(&data::standing(cx));
-        let (data::Shows::Now(history) | data::Shows::Renews(history, _) | data::Shows::Old(history, ..)) = shows else {
+        let Some(history) = data::all(known.history()).shows(&data::standing(cx)).however_old() else {
             return;
         };
         let history = history.clone();
