@@ -164,6 +164,8 @@ pub(crate) struct FakeLogin {
     /// A registration is in a step of the system that no cancel ends: it goes on until this is true.
     pub step: Option<Arc<AtomicBool>>,
     pub marker: Option<PathBuf>,
+    /// What the system says about the app's own item.
+    pub item: paddock_desktop::login::Memory,
     pub files: paddock_service::testing::FakeSystem,
 }
 
@@ -177,6 +179,7 @@ impl FakeLogin {
             waits: false,
             step: None,
             marker: Some(dir.join("first-run")),
+            item: paddock_desktop::login::Memory::default(),
             files: paddock_service::testing::FakeSystem::default(),
         }
     }
@@ -249,7 +252,7 @@ impl AgentService for Item {
 impl Autostart for Item {
     fn set(&mut self, on: bool) -> Result<(), String> {
         self.did(&format!("{on}"));
-        Ok(())
+        paddock_desktop::login::Item::set(&mut self.login.item, on)
     }
 }
 
@@ -265,6 +268,9 @@ impl LoginSystem for FakeLogin {
     }
     fn location(&self) -> Result<(), String> {
         self.refused.clone().map_or(Ok(()), Err)
+    }
+    fn app_item(&self) -> Box<dyn paddock_desktop::login::Item> {
+        Box::new(self.item.clone())
     }
     fn first_run_marker(&self) -> Option<PathBuf> {
         self.marker.clone()

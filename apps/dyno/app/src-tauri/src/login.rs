@@ -136,6 +136,9 @@ type Change = (
     crate::service_ops::Operation,
 );
 
+/// Whoever asked how the last change ends.
+type Asker = std::sync::mpsc::Sender<Result<(), String>>;
+
 /// Applying the Start-at-login switch takes seconds (a registration can wait for the lock another registration holds, and each
 /// cycle waits for the OS), so the save returns at once and one worker does it (ER-17); it reports as a job, which the shell's
 /// Jobs view and notices already show (`paddock://jobs`). A change made while one runs is not dropped: it waits its turn, and a
@@ -147,9 +150,23 @@ pub struct SwitchWorker {
     /// The change that waits for the running one. It is taken, and `busy` cleared when there is none, under this one lock, so a
     /// change made at that moment is never left waiting.
     queued: std::sync::Arc<std::sync::Mutex<Option<Change>>>,
+    /// Who waits for the last change to end.
+    waiting: std::sync::Arc<std::sync::Mutex<Vec<Asker>>>,
 }
 
 impl SwitchWorker {
+    /// How the last change ends, told once when nothing runs or waits any more. Ask before the change is made.
+    pub fn outcome(&self) -> std::sync::mpsc::Receiver<Result<(), String>> {
+        let (tell, told) = std::sync::mpsc::channel();
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner()).push(tell);
+        told
+    }
+
+    /// Whether a change runs or waits.
+    pub fn busy(&self) -> bool {
+        self.busy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Asks the running change to stop at its next step (the registration, a lock wait or the wait for the service).
     pub fn cancel(&self) {
         if let Some(cancel) = self.cancel.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
@@ -158,13 +175,15 @@ impl SwitchWorker {
     }
 }
 
-/// One change as a job: registered, run and ended `Done`, `Failed` with the message the work returned, or `Cancelled`.
-fn run_change((register, work, operation): Change) {
+/// One change as a job: registered, run and ended `Done`, `Failed` with the message the work returned, or `Cancelled`. The error says what
+/// the work said; one that was cancelled is none.
+fn run_change((register, work, operation): Change) -> Result<(), String> {
     let cancel = operation.cancel();
     if cancel.is_cancelled() {
         log::info!(target: "dyno", "a Start at login change was cancelled before it began (Quit)");
-        return;
+        return Ok(());
     }
+    let mut said = Ok(());
     let job = register();
     let flag = cancel.clone();
     // Cancel in the Jobs view reaches the work the way a quit does: this operation's own token, which the service checks.
@@ -173,13 +192,16 @@ fn run_change((register, work, operation): Change) {
         ctx.phase(paddock_jobs::Phase::discovering("service", "Setting up the background service"));
         ctx.check()?;
         let result = work(&cancel);
+        said.clone_from(&result);
         // A cancel that came during the work ends the job as cancelled, whatever the work made of it (the
         // record says what was registered; the next start puts the rest right).
         if cancel.is_cancelled() {
+            said = Ok(());
             return Err(paddock_jobs::JobError::Cancelled(paddock_jobs::CancelReason::User));
         }
         result.map_err(paddock_jobs::JobError::Failed)
     });
+    said
 }
 
 impl SwitchWorker {
@@ -207,19 +229,24 @@ impl SwitchWorker {
                 return Ok(());
             }
         }
-        let (busy, queue, slot) = (self.busy.clone(), self.queued.clone(), self.cancel.clone());
+        let (busy, queue, slot, waiting) = (self.busy.clone(), self.queued.clone(), self.cancel.clone(), self.waiting.clone());
         let spawned = std::thread::Builder::new().name("dyno-login-switch".into()).spawn(move || {
             let mut next = Some(change);
             while let Some(change) = next.take() {
                 *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(change.2.cancel());
                 // A change that panics (even while registering its job) ends that change only: the worker goes on with the next one
                 // and is never left busy.
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_change(change))).is_err() {
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_change(change))).unwrap_or_else(|_| {
                     log::warn!(target: "dyno", "a Start at login change panicked; it is dropped, the next one runs");
-                }
+                    Err("The change of start at login broke off. Try again.".into())
+                });
                 let mut queued = queue.lock().unwrap_or_else(|p| p.into_inner());
                 next = queued.take();
                 if next.is_none() {
+                    for one in waiting.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+                        // conformance: dropped-error — whoever asked has gone meanwhile
+                        let _ = one.send(ended.clone());
+                    }
                     busy.store(false, std::sync::atomic::Ordering::SeqCst);
                 }
             }
@@ -883,6 +910,8 @@ pub trait LoginSystem: Send + Sync {
     /// # Errors
     /// It may not, with what to do.
     fn location(&self) -> Result<(), String>;
+    /// What the system says about the app's own login item, for the switch in the settings. It is never changed through this one.
+    fn app_item(&self) -> Box<dyn paddock_desktop::login::Item>;
     /// The file that says that the first run was done; `None` when there is no folder for it.
     fn first_run_marker(&self) -> Option<PathBuf>;
     /// The files and commands that the first run's marker and a stop work through. With a `limit` each command ends after it.
@@ -906,6 +935,9 @@ impl LoginSystem for ThisSystem {
     }
     fn location(&self) -> Result<(), String> {
         current_location()
+    }
+    fn app_item(&self) -> Box<dyn paddock_desktop::login::Item> {
+        Box::new(paddock_desktop::login::Native::of(APP_ITEM))
     }
     fn first_run_marker(&self) -> Option<PathBuf> {
         crate::window_data_dir().map(|d| d.join(FIRST_RUN_MARKER))
@@ -1693,6 +1725,61 @@ mod tests {
                 .as_deref(),
             Some("the home folder or the app's folder cannot be found")
         );
+    }
+
+    /// The entries of the installed Dyno, as it writes them: neither read as ours nor changed.
+    #[test]
+    fn the_installed_dynos_login_item_is_never_read_as_ours_or_changed() {
+        use paddock_service::port::System as _;
+        assert_eq!(
+            (APP_ITEM.name, APP_ITEM.file_stem, APP_ITEM.run_value),
+            (names::NAME, names::NAME, LOGIN.window_value)
+        );
+        const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const INSTALLED: &str = r#""C:\Program Files\Dyno\dyno-app.exe" --hidden"#;
+        let sys = paddock_service::testing::FakeSystem::new();
+        sys.emulate_run_registry();
+        let installed = |sys: &paddock_service::testing::FakeSystem| {
+            let found = sys.clone().run("reg", &["query", RUN, "/v", "Dyno"]).unwrap();
+            found.stdout.contains(INSTALLED)
+        };
+        sys.clone()
+            .run("reg", &["add", RUN, "/v", "Dyno", "/t", "REG_SZ", "/d", INSTALLED, "/f"])
+            .unwrap();
+        assert!(installed(&sys), "the stand-in keeps it");
+        let mut run = APP_ITEM
+            .windows_run(
+                Ok(r"C:\Program Files\Paddock Dyno\paddock-dyno.exe".into()),
+                Box::new(sys.clone()),
+                Box::new(NotElevated),
+            )
+            .unwrap();
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let file = std::path::Path::new("/home/u/.config/autostart/Dyno.desktop");
+        let text = "[Desktop Entry]\nType=Application\nName=Dyno\nExec=\"/usr/bin/dyno-app\" \"--hidden\"\n";
+        sys.put_file(file, text);
+        let mut xdg = APP_ITEM
+            .xdg(
+                Some("/home/u/.config".into()),
+                Ok("/opt/dyno/paddock-dyno".into()),
+                Box::new(sys.clone()),
+            )
+            .unwrap();
+        assert_eq!((run.is_on(), xdg.is_on()), (Ok(false), Ok(false)), "it is the other one's");
+        for on in [true, false] {
+            run.set(on).unwrap();
+            xdg.set(on).unwrap();
+            assert_eq!((run.is_on(), xdg.is_on()), (Ok(on), Ok(on)));
+            assert!(installed(&sys), "changed when set to {on}");
+            assert_eq!(sys.file(file).as_deref(), Some(text));
+        }
+    }
+
+    struct NotElevated;
+    impl paddock_service::login::Elevation for NotElevated {
+        fn is_full(&mut self) -> bool {
+            false
+        }
     }
 
     // ---- the Settings switch while a change runs, a cancel in the middle of one, and a stale app item

@@ -594,18 +594,18 @@ mod tests {
     /// Both Dynos read the same environment, and this one writes in no folder of the one that was installed before it.
     #[test]
     fn nothing_is_written_in_a_folder_of_the_installed_dyno() {
-        let old_folder = "/old";
+        let of = |name| paddock_testkit::path::abs(["home", name]);
+        let old_folder = of("old");
         let home = MapVars::new()
-            .with("HOME", "/home/u")
-            .with("USERPROFILE", "/home/u")
-            .with("APPDATA", "/home/u/roaming")
-            .with("LOCALAPPDATA", "/home/u/local")
-            .with("DYNO_DATA_DIR", old_folder);
-        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let d = Dirs::resolve(&home, Path::new("/none")).unwrap();
+            .with("HOME", of("u"))
+            .with("USERPROFILE", of("u"))
+            .with("APPDATA", of("u").join("roaming"))
+            .with("LOCALAPPDATA", of("u").join("local"))
+            .with("DYNO_DATA_DIR", &old_folder);
+        let d = Dirs::resolve(&home, &of("none")).unwrap();
         for one in [d.root().to_path_buf(), d.cache_folder(), d.logs()] {
             assert!(
-                !one.starts_with(old_folder),
+                !one.starts_with(&old_folder),
                 "the installed Dyno's variable moves nothing here: {one:?}"
             );
             for part in one.components() {

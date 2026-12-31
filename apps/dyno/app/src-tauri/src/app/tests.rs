@@ -46,6 +46,7 @@ pub(crate) struct Stage {
     pub toaster: Arc<FakeToaster>,
     /// Whether the agent's own readings reach the windows.
     pub readings: Arc<Mutex<bool>>,
+    pub login: FakeLogin,
     tmp: paddock_testkit::PrivateTemp,
 }
 
@@ -73,7 +74,7 @@ impl Stage {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
-            login: Arc::new(login),
+            login: Arc::new(login.clone()),
             front: Arc::new(Door { front, open }),
             pixels: Arc::new(NoPixels),
             hub,
@@ -90,6 +91,7 @@ impl Stage {
             agent,
             toaster,
             readings,
+            login,
             tmp,
         };
         stage.until("the agent answers", || stage.link().connected());
@@ -340,4 +342,93 @@ fn twenty_rounds_through_all_places_leave_nothing_behind(cx: &mut TestAppContext
         main.vanish();
         stage.cx.run_until_parked();
     });
+}
+
+/// The settings at "start at login". The shell has heard Dyno's settings before, else a click would meet the first run.
+fn at_login_settings(stage: &Stage) -> Page {
+    stage.until("the settings were heard", || changes(stage).contains(&"app item false".into()));
+    drop(stage.cx.update(settings::show));
+    let page = stage.window("settings");
+    page.click(paddock_desktop::login::SECTION);
+    stage.cx.run_until_parked();
+    page
+}
+
+fn says_it_starts_at_login(stage: &Stage) -> bool {
+    match stage.link().call(Request::Settings).unwrap() {
+        Reply::Settings(s) => s.launch_at_login,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Everything that was registered or removed.
+fn changes(stage: &Stage) -> Vec<String> {
+    let mut all = crate::testrig::noted(&stage.login.log);
+    all.retain(|l| ["service install", "service uninstall", "app item true", "app item false"].contains(&l.as_str()));
+    all
+}
+
+/// Nothing is on until the person turns it on, and then the setting, the service and the login item say the same.
+#[gpui::test]
+fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = at_login_settings(&stage);
+    assert!(!says_it_starts_at_login(&stage));
+    let before = changes(&stage).len();
+    assert_eq!(changes(&stage), ["app item false"], "only a leftover is taken away");
+    page.click("login-switch");
+    stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
+    stage.cx.run_until_parked();
+    assert!(says_it_starts_at_login(&stage));
+    assert_eq!(changes(&stage)[before..], ["service install", "app item true"]);
+    page.click("login-switch");
+    stage.until("it is off", || {
+        stage.login.item.now().state == Ok(paddock_desktop::login::State::Off)
+    });
+    assert!(!says_it_starts_at_login(&stage));
+    assert_eq!(changes(&stage)[before + 2..], ["service uninstall", "app item false"]);
+}
+
+/// The person switched it off in the system's own settings. Dyno shows that, leaves it so, and the switch still works although Dyno's
+/// setting says "on" already.
+#[gpui::test]
+fn start_at_login_switched_off_stays_off(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = at_login_settings(&stage);
+    page.click("login-switch");
+    stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
+    stage.cx.run_until_parked();
+    stage.login.item.now().state = Ok(paddock_desktop::login::State::Off);
+    let before = changes(&stage).len();
+    // Any answer with the settings is a chance to register it again.
+    assert!(says_it_starts_at_login(&stage));
+    let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+    commands.ask(Request::Settings).unwrap();
+    stage.shell().replay_status();
+    assert_eq!(changes(&stage).len(), before, "nobody asked for it");
+    page.vanish();
+    let page = at_login_settings(&stage);
+    page.click("login-switch");
+    stage.until("it is on again", || {
+        stage.login.item.now().state == Ok(paddock_desktop::login::State::On)
+    });
+    assert_eq!(changes(&stage)[before..], ["service install", "app item true"]);
+}
+
+/// What stands at the switch when the system refuses the login item.
+const REFUSED: &str = "Your settings are saved, but Paddock Dyno could not be added to the login items: the system said no.";
+
+/// Why it did not work stands at the switch. The next click tries it again, although Dyno's setting says "on" already.
+#[gpui::test]
+fn a_refused_start_at_login_says_why(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = at_login_settings(&stage);
+    stage.login.item.now().refused = Some("the system said no".into());
+    page.click("login-switch");
+    stage.until("the reason is there", || page.shows(REFUSED));
+    assert!(says_it_starts_at_login(&stage));
+    stage.login.item.now().refused = None;
+    page.click("login-switch");
+    stage.until("it is on", || !page.shows(REFUSED));
+    assert_eq!(stage.login.item.now().state, Ok(paddock_desktop::login::State::On));
 }

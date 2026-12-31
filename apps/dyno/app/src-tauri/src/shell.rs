@@ -460,36 +460,68 @@ impl Shell {
                 Ok(())
             }
             Some(p) if p == wanted => Ok(()),
-            Some(_) => {
-                // The save returns at once; one worker applies it and reports as a job (ER-17). What was asked is recorded first
-                // (a second save sees it, and it decides what a quit does), then the agent is handed over to the service just
-                // registered, or taken back from the one just removed; a change that fails or is cancelled puts the old value back,
-                // and a death in between is put right at the next start (`wanted`).
-                let (login, link, value) = (self.login.clone(), link.clone(), self.launch_at_login.clone());
-                *lock(&value) = Some(wanted);
-                // The Jobs view lists this job with the agent's, and its Cancel stops it.
-                let jobs = self.jobs.clone();
-                let register = move || jobs.register("start-at-login", "Start Dyno at login", None);
-                let on_done = value.clone();
-                let started = self.login_switch.start(&self.ops, register, move |cancel| {
-                    let mut service = login.service(cancel.clone());
-                    let mut plain = login.autostart();
-                    let result = login::apply_switch_change(
-                        wanted,
-                        login.location(),
-                        service.as_mut(),
-                        plain.as_mut(),
-                        cancel,
-                        &on_done,
-                        previous,
-                    );
-                    login::tell_link(&link, service.as_mut());
-                    link.refresh_service();
-                    result
-                });
-                login::undo_if_refused(started, &value, wanted, previous)
-            }
+            Some(_) => self.change_login(wanted, previous, link),
         }
+    }
+
+    /// Changes start at login with the system, on a thread of its own.
+    fn change_login(&self, wanted: bool, previous: Option<bool>, link: &Arc<AgentLink>) -> Result<(), String> {
+        // The save returns at once; one worker applies it and reports as a job (ER-17). What was asked is recorded first
+        // (a second save sees it, and it decides what a quit does), then the agent is handed over to the service just
+        // registered, or taken back from the one just removed; a change that fails or is cancelled puts the old value back,
+        // and a death in between is put right at the next start (`wanted`).
+        let (login, link, value) = (self.login.clone(), link.clone(), self.launch_at_login.clone());
+        *lock(&value) = Some(wanted);
+        // The Jobs view lists this job with the agent's, and its Cancel stops it.
+        let jobs = self.jobs.clone();
+        let register = move || jobs.register("start-at-login", "Start Dyno at login", None);
+        let on_done = value.clone();
+        let started = self.login_switch.start(&self.ops, register, move |cancel| {
+            let mut service = login.service(cancel.clone());
+            let mut plain = login.autostart();
+            let result = login::apply_switch_change(
+                wanted,
+                login.location(),
+                service.as_mut(),
+                plain.as_mut(),
+                cancel,
+                &on_done,
+                previous,
+            );
+            login::tell_link(&link, service.as_mut());
+            link.refresh_service();
+            result
+        });
+        login::undo_if_refused(started, &value, wanted, previous)
+    }
+
+    /// Start at login as the person's switch wants it, with its end. Blocking: it asks the agent and waits for the system.
+    ///
+    /// # Errors
+    /// Why it was not changed.
+    pub fn switch_login(&self, on: bool, commands: &crate::commands::Commands, link: &Arc<AgentLink>) -> Result<(), String> {
+        let ended = self.login_switch.outcome();
+        let ask = |request| commands.ask(request).map_err(|e| e.message);
+        let not_an_answer = || "Dyno's agent gave another answer than its settings. Quit Dyno and open it again.".to_string();
+        let Reply::Settings(mut settings) = ask(Request::Settings)? else {
+            return Err(not_an_answer());
+        };
+        // Saved first: the service's own manager reads there whether it is wanted.
+        if settings.launch_at_login != on {
+            settings.launch_at_login = on;
+            let base_revision = Some(settings.revision);
+            ask(Request::SaveSettings { settings, base_revision })?;
+        }
+        if !self.login_switch.busy() {
+            if let Ok(ended) = ended.try_recv() {
+                return ended;
+            }
+            // The settings had it already, and the system says something else: the person switched it off there.
+            self.change_login(on, Some(on), link)?;
+        }
+        ended
+            .recv()
+            .map_err(|_| "Whether start at login was changed is not known. Look again in a moment.".to_string())?
     }
 
     /// Pushes the current agent status again. A window that opens later (the tray dropdown, a reopened main window)
