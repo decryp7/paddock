@@ -1,5 +1,6 @@
 //! What the pages are made of. These parts move into the kit when others need them.
 
+use crate::data::{Live, Shows, Standing};
 use gpui::component::{Icon, IconName};
 use gpui::theme::{TextSize, Theme};
 use gpui::{div, px, App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful, Styled};
@@ -101,4 +102,11 @@ pub(crate) fn badge(words: impl Into<SharedString>, tone: Tone, cx: &App) -> Div
         .bg(back)
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
+}
+/// The value, also an old one. The page says beside it how current it is.
+pub(super) fn last<T>(live: &Live<T>) -> Option<&T> {
+    match live.shows(&Standing::default()) {
+        Shows::Now(value) | Shows::Renews(value, _) | Shows::Old(value, ..) => Some(value),
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => None,
+    }
 }
