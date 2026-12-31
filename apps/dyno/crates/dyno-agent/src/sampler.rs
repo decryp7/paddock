@@ -796,6 +796,44 @@ mod tests {
         (alarms, alerts)
     }
 
+    /// The tracker starts empty after a restart, so only the tick itself can say how the throttling alarm of the run before stands.
+    #[test]
+    fn a_tick_tells_a_throttling_alarm_of_an_earlier_run_how_it_stands() {
+        let (shared, mut sampler, _pending, _rx, _tmp) = refused_alerts_rig();
+        {
+            let mut core = lock(&shared.core);
+            let core = &mut *core;
+            let raise = dyno_core::alarms::AlarmEvent::Raise {
+                rule: "throttling:cpu".into(),
+                key: "throttling:cpu".into(),
+                severity: dyno_core::health::Severity::Warning,
+                title: "Of an earlier run".into(),
+                detail: String::new(),
+                value: None,
+                metric: None,
+                ttl_ms: None,
+                at: now(),
+            };
+            assert_eq!(core.alarms.apply(&core.store, raise).len(), 1);
+        }
+        for seconds in (1..=30).rev() {
+            let at = now().minus(seconds * 1_000);
+            let mut sample = sampler.sensors.sample(at).unwrap();
+            sample.at = at;
+            shared.hardware.on_sample(&sample);
+        }
+        let says = shared.hardware.calm().expect("half a minute without throttling");
+        sampler.tick(&shared);
+        let alarm = lock(&shared.core)
+            .alarms
+            .all()
+            .into_iter()
+            .find(|a| a.rule == "throttling:cpu")
+            .unwrap();
+        assert_eq!(!alarm.state.holds(), says == dyno_core::alarms::feed::Condition::Over, "{alarm:?}");
+        assert!(!alarm.state.holds() || alarm.not_known_since.is_some(), "{alarm:?}");
+    }
+
     /// Sixth review (rule 85): the alarm is the user's main signal, so a broken alerts table must not silence it. The alarm
     /// change is its own savepoint, stored and announced; the alert's rows are a second one, tried under the cap. With the
     /// alerts table refusing for 20 ticks the alarm is raised once and repeats at most MAX_RECORD_TRIES times.
