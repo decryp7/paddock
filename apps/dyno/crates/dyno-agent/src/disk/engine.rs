@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 /// Unreachable folders in a row (no folder read well between them) after which the volume counts as lost although its root answers.
 pub const MAX_UNREACHABLE_IN_A_ROW: u32 = 8;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -54,10 +55,22 @@ pub enum RetryError {
 }
 
 /// Counts the walk's threads still alive, so a host with threads stuck in dead calls can be refused more work.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LiveWorkers {
     count: Mutex<usize>,
     zero: Condvar,
+    /// When one last began or ended, or was told to stop.
+    moved: Mutex<Instant>,
+}
+
+impl Default for LiveWorkers {
+    fn default() -> Self {
+        LiveWorkers {
+            count: Mutex::default(),
+            zero: Condvar::new(),
+            moved: Mutex::new(Instant::now()),
+        }
+    }
 }
 
 impl LiveWorkers {
@@ -74,8 +87,19 @@ impl LiveWorkers {
         }
     }
 
+    /// How long no thread has begun, ended or been told to stop.
+    pub fn quiet_for(&self) -> Duration {
+        lock(&self.moved).elapsed()
+    }
+
+    /// Threads were told to stop: from now on they have time to end.
+    pub fn stopping(&self) {
+        *lock(&self.moved) = Instant::now();
+    }
+
     /// Counts one more live thread until the guard is dropped.
     pub fn enter(self: &Arc<Self>) -> LiveGuard {
+        *lock(&self.moved) = Instant::now();
         *lock(&self.count) += 1;
         LiveGuard(self.clone())
     }
@@ -86,6 +110,7 @@ pub struct LiveGuard(Arc<LiveWorkers>);
 
 impl Drop for LiveGuard {
     fn drop(&mut self) {
+        *lock(&self.0.moved) = Instant::now();
         let mut c = lock(&self.0.count);
         *c -= 1;
         if *c == 0 {
@@ -549,6 +574,7 @@ impl Walk {
             self.stopped.store(true, Ordering::SeqCst);
             self.restore_reopened();
         }
+        self.cfg.live.stopping();
         // The hook first, then the outcome: whoever sees the outcome can rely on the final event having been sent.
         self.hooks.ended(self, &end);
         *lock(&self.end.0) = Some(end);

@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 /// Scans running at once.
 pub const MAX_RUNNING: usize = 2;
@@ -42,7 +43,14 @@ pub const RELIST_EVERY: u64 = 5;
 const MOVED_FRACTION: f64 = 0.01;
 
 /// Threads of one server still inside calls that never returned before a new scan of it is refused.
-pub const MAX_ABANDONED_PER_HOST: usize = 4;
+const MAX_ABANDONED_PER_HOST: usize = 4;
+
+/// Threads of stopped scans and searches count as stuck when none of them has ended for this long: as long as Dyno waits for any program
+/// that gives no sign of life. Until then they are only slow, and a new scan or search begins beside them.
+const STUCK_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// The most threads of stopped scans and searches that a new one begins beside.
+const MAX_STOPPING_PER_HOST: usize = 4 * MAX_READ_THREADS as usize;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -54,8 +62,8 @@ pub struct HostThreads {
     pub host: String,
     /// Its live walk threads: the finder adds the threads of a cancelled search to it until they return.
     pub live: Arc<LiveWorkers>,
-    /// Threads of it stuck in calls that never returned, at the moment of asking.
-    pub abandoned: usize,
+    /// Why it gets no new search now.
+    pub refused: Option<String>,
 }
 
 /// Where status events go.
@@ -428,6 +436,8 @@ pub struct DiskCentre {
     next: AtomicU64,
     scans: Mutex<Vec<Arc<Entry>>>,
     live: Mutex<HashMap<String, Arc<LiveWorkers>>>,
+    /// [`STUCK_AFTER`], which a test may change.
+    stuck_after: Mutex<Duration>,
     /// Hands finished passes to the saved-maps cache.
     keeper: Arc<Keeper>,
     /// A counter that orders the use of kept scans.
@@ -518,6 +528,7 @@ impl DiskCentre {
             next: AtomicU64::new(1),
             scans: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
+            stuck_after: Mutex::new(STUCK_AFTER),
             keeper,
             tick: AtomicU64::new(0),
         }
@@ -994,12 +1005,8 @@ impl DiskCentre {
         }
         if threads_needed {
             // Threads of this host that are alive although no running scan owns them: stuck in calls that never returned.
-            let abandoned = self.abandoned_among(&scans, host);
-            if abandoned >= MAX_ABANDONED_PER_HOST {
-                return Err(err(
-                    ErrorCode::Busy,
-                    format!("{host} still has {abandoned} reads that have not returned, so Dyno will not start another scan of it. Restarting Dyno clears it."),
-                ));
+            if let Some(why) = self.refusal(&scans, host) {
+                return Err(err(ErrorCode::Busy, why));
             }
         }
         starting.insert(key.to_string());
@@ -1015,12 +1022,26 @@ impl DiskCentre {
     }
 
     /// For the file finder: the host the folder lives on, that host's live-thread count (a cancelled search whose threads are
-    /// still inside a call that does not return stays in it until they do) and how many threads of it are stuck right now.
+    /// still inside a call that does not return stays in it until they do) and why it gets no new search, if it gets none.
     pub fn host_threads(&self, path: &Path) -> HostThreads {
         let host = self.folder_host(&path.to_string_lossy());
         let live = lock(&self.live).entry(host.clone()).or_default().clone();
-        let abandoned = self.abandoned_among(&lock(&self.scans), &host);
-        HostThreads { host, live, abandoned }
+        let refused = self.refusal(&lock(&self.scans), &host);
+        HostThreads { host, live, refused }
+    }
+
+    /// Why `host` gets no new scan and no new search now, for both alike: too many threads of stopped ones are in calls that never
+    /// returned, or a great many have not returned yet.
+    fn refusal(&self, scans: &[Arc<Entry>], host: &str) -> Option<String> {
+        let live = lock(&self.live).entry(host.to_string()).or_default().clone();
+        let stopped = self.abandoned_among(scans, host);
+        if stopped >= MAX_ABANDONED_PER_HOST && live.quiet_for() >= *lock(&self.stuck_after) {
+            return Some(format!(
+                "{host} still has {stopped} reads that have not returned, so Dyno will not start another scan or search there. Restarting Dyno clears it."
+            ));
+        }
+        (stopped >= MAX_STOPPING_PER_HOST)
+            .then(|| format!("{host} still has {stopped} reads of stopped scans and searches. Try again when they have returned."))
     }
 
     fn release(&self, key: &str) {
@@ -2321,9 +2342,17 @@ mod tests {
         let b = r.centre.start(DiskTarget::Volume { id: "s2".into() }).unwrap();
         gate.wait_arrived(4);
         r.centre.cancel(b.scan).unwrap();
+        // Reads that were only just stopped are slow, not stuck.
+        let c = r.centre.start(DiskTarget::Volume { id: "s3".into() }).unwrap();
+        gate.wait_arrived(6);
+        r.centre.cancel(c.scan).unwrap();
+        assert_eq!(r.centre.host_threads(&root.join("s1")).refused, None, "nor for a search");
+        // Nothing has moved for as long as Dyno waits.
+        *lock(&r.centre.stuck_after) = Duration::ZERO;
         let refused = r.centre.start(DiskTarget::Volume { id: "s3".into() }).unwrap_err();
         assert_eq!(refused.code, ErrorCode::Busy);
-        assert!(refused.message.contains("nas.local") && refused.message.contains("4 reads"));
+        assert!(refused.message.contains("nas.local") && refused.message.contains("6 reads"));
+        assert_eq!(r.centre.host_threads(&root.join("s1")).refused, Some(refused.message));
         gate.open();
         let lw = lock(&r.centre.live).get("nas.local").unwrap().clone();
         lw.wait_zero();
@@ -2331,6 +2360,12 @@ mod tests {
             r.centre.start(DiskTarget::Volume { id: "s3".into() }).is_ok(),
             "once the reads return, scans start again"
         );
+        // However fast somebody stops and starts, the threads have an end.
+        *lock(&r.centre.stuck_after) = Duration::MAX;
+        let many: Vec<_> = (0..MAX_STOPPING_PER_HOST + 2).map(|_| lw.enter()).collect();
+        let why = r.centre.host_threads(&root.join("s1")).refused.unwrap();
+        assert!(why.contains("Try again when they have returned"), "{why}");
+        drop(many);
     }
 
     #[test]
