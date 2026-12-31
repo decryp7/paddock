@@ -2,14 +2,14 @@
 //! samples and the current apps.
 //!
 //! Each detector scores its cause 0–1; causes under [`MIN_CONFIDENCE`] are dropped. With none left the answer is
-//! "nothing is slowing it down", with the numbers that show it.
+//! "nothing is slowing it down", with the numbers that show it and with what could not be measured.
 
 use crate::anomaly::Evidence;
 use crate::grouping::{file_name, AppGroup};
 use crate::hardware::{Confidence, OsThrottle};
-use crate::metrics::{derive_pressure, DiskRates, MemoryPressure, Reading, SystemSample};
+use crate::metrics::{derive_pressure, DiskRates, DiskSample, MemoryPressure, Reading, SystemSample};
 use crate::process::ProcessSample;
-use crate::throttle::{self, ThrottleInput};
+use crate::throttle::{self, ThrottleInput, ThrottleReading, Verdict};
 use crate::time::Timestamp;
 use crate::units::{bytes, storage};
 use serde::{Deserialize, Serialize};
@@ -188,6 +188,44 @@ fn avg(samples: &[SystemSample], f: impl Fn(&SystemSample) -> f32) -> f32 {
     }
 }
 
+/// The average of the samples that have the value. When none has it, the newest one says why.
+fn measured(samples: &[SystemSample], f: impl Fn(&SystemSample) -> Reading<f32>) -> Reading<f32> {
+    let read: Vec<_> = samples.iter().map(f).collect();
+    let values: Vec<f32> = read.iter().filter_map(|r| r.value().copied()).collect();
+    if values.is_empty() {
+        return read
+            .into_iter()
+            .next_back()
+            .unwrap_or_else(|| Reading::unavailable(NOT_MEASURED_YET));
+    }
+    Reading::Available(values.iter().sum::<f32>() / values.len() as f32)
+}
+
+/// How long the disk's queue was, and how busy it was in percent.
+fn disk_load(input: &Input<'_>) -> (Reading<f32>, Reading<f32>) {
+    (
+        measured(input.samples, |s| s.disk_io.queue.clone()),
+        measured(input.samples, |s| s.disk_io.busy.clone()),
+    )
+}
+
+fn gpu_load(input: &Input<'_>) -> Reading<f32> {
+    measured(input.samples, |s| s.gpu.clone().map(|g| g.utilization))
+}
+
+fn system_volume<'a>(input: &Input<'a>) -> Option<&'a DiskSample> {
+    let volumes = &input.samples.last()?.disks;
+    volumes.iter().find(|d| d.id.eq_ignore_ascii_case(input.system_disk))
+}
+
+/// The value in words, or why it isn't known.
+fn shown<T>(value: &Reading<T>, words: impl Fn(&T) -> String) -> String {
+    match value {
+        Reading::Available(v) => words(v),
+        Reading::Unavailable(why) => format!("not known ({})", why.trim_end_matches('.')),
+    }
+}
+
 fn app_kind(g: &AppGroup, by_pid: &HashMap<u32, &ProcessSample>) -> Option<CauseKind> {
     let names: Vec<String> = g
         .pids
@@ -245,19 +283,7 @@ pub fn diagnose(input: &Input<'_>) -> Reading<Diagnosis> {
     causes.retain(|c| c.confidence >= MIN_CONFIDENCE);
     causes.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
     if causes.is_empty() {
-        let cpu = avg(input.samples, |s| s.cpu.total);
-        let mem = avg(input.samples, |s| s.memory_percent());
-        causes.push(Cause {
-            kind: CauseKind::NothingWrong,
-            title: "Found nothing that slows your computer down".into(),
-            explanation: "CPU, memory and disk all have room to spare. If something felt slow, it may have been brief: \
-                          the history charts show the last hour, and Dyno keeps watching."
-                .into(),
-            confidence: 1.0,
-            evidence: vec![Evidence::new("CPU", pct(cpu)), Evidence::new("Memory in use", pct(mem))],
-            hints: vec![],
-            involved: vec![],
-        });
+        causes.push(nothing_wrong(input));
     }
     Reading::Available(Diagnosis {
         at: input.now,
@@ -265,6 +291,72 @@ pub fn diagnose(input: &Input<'_>) -> Reading<Diagnosis> {
         headline: causes[0].title.clone(),
         causes,
     })
+}
+
+/// No cause was found. It names only what was measured, and it is as sure as the part of the checks that could be made.
+fn nothing_wrong(input: &Input<'_>) -> Cause {
+    const FULL: f32 = 90.0;
+    let cpu = avg(input.samples, |s| s.cpu.total);
+    let (queue, busy) = disk_load(input);
+    let disk = match (&busy, &queue) {
+        (Reading::Available(busy), Reading::Available(queue)) => Reading::Available(format!("{} busy, queue {queue:.1}", pct(*busy))),
+        (Reading::Available(busy), _) => Reading::Available(format!("{} busy", pct(*busy))),
+        (_, Reading::Available(queue)) => Reading::Available(format!("queue {queue:.1}")),
+        (Reading::Unavailable(why), _) => Reading::unavailable(why.clone()),
+    };
+    let volume = system_volume(input).map(|d| format!("{} ({})", storage(d.free), pct(crate::metrics::percent(d.free, d.total))));
+    let speed = throttling(input);
+    let speed = match speed.verdict {
+        Verdict::CannotTell => Reading::Unavailable(speed.explanation),
+        _ => Reading::Available(speed.headline),
+    };
+    let have_room = [("CPU", cpu < FULL), ("memory", true), ("disk", disk.value().is_some())];
+    let checks: [(&str, Reading<String>); 6] = [
+        ("CPU", Reading::Available(pct(cpu))),
+        ("Memory in use", Reading::Available(pct(avg(input.samples, |s| s.memory_percent())))),
+        ("Disk", disk),
+        (
+            "Free on the system disk",
+            volume.map_or_else(
+                || Reading::unavailable("The system disk is not among the volumes that Dyno sees"),
+                Reading::Available,
+            ),
+        ),
+        ("Processor speed", speed),
+        ("Graphics card", gpu_load(input).map(pct)),
+    ];
+    let known = checks.iter().filter(|(_, value)| value.value().is_some()).count();
+    let left_out = if known == checks.len() {
+        ""
+    } else {
+        " Not everything could be measured: the list says what, and why."
+    };
+    let mut room = match have_room.iter().filter(|(_, has)| *has).map(|(name, _)| *name).collect::<Vec<_>>()[..] {
+        [one, two, three] => format!("{one}, {two} and {three} all have"),
+        [one, two] => format!("{one} and {two} have"),
+        ref few => format!("{} has", few.concat()),
+    };
+    room[..1].make_ascii_uppercase();
+    let title = if cpu < FULL {
+        "Found nothing that slows your computer down"
+    } else {
+        "The processor is busy, but by no single app"
+    };
+    Cause {
+        kind: CauseKind::NothingWrong,
+        title: title.into(),
+        explanation: format!(
+            "{room} room to spare.{left_out} If something felt slow, it may have been brief: the history charts show the last hour, \
+             and Dyno keeps watching."
+        ),
+        confidence: known as f32 / checks.len() as f32,
+        evidence: checks
+            .iter()
+            .map(|(name, value)| Evidence::new(*name, shown(value, String::clone)))
+            .collect(),
+        hints: vec![],
+        involved: vec![],
+    }
 }
 
 fn cpu_causes(input: &Input<'_>, by_pid: &HashMap<u32, &ProcessSample>, out: &mut Vec<Cause>) {
@@ -391,12 +483,14 @@ fn memory_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
 }
 
 fn disk_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
-    let queue = avg(input.samples, |s| s.disk_io.queue.value().copied().unwrap_or(0.0));
-    let busy = avg(input.samples, |s| s.disk_io.busy.value().copied().unwrap_or(0.0));
-    if queue < 2.0 && busy < 90.0 {
+    let (queue, busy) = disk_load(input);
+    let known = |r: &Reading<f32>| r.value().copied();
+    if known(&queue).is_none_or(|q| q < 2.0) && known(&busy).is_none_or(|b| b < 90.0) {
         return;
     }
-    let confidence = ((queue / 6.0).max((busy - 70.0) / 30.0)).clamp(0.0, 0.95);
+    let by_queue = known(&queue).map_or(0.0, |q| q / 6.0);
+    let by_time = known(&busy).map_or(0.0, |b| (b - 70.0) / 30.0);
+    let confidence = by_queue.max(by_time).clamp(0.0, 0.95);
     let moved: Vec<DiskRates> = input.samples.iter().filter_map(|s| s.disk_io.rates.value().copied()).collect();
     let mean = |of: fn(&DiskRates) -> f64| format!("{}/s", bytes((moved.iter().map(of).sum::<f64>() / moved.len() as f64) as u64));
     let read_and_written = if moved.is_empty() {
@@ -405,8 +499,8 @@ fn disk_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
         format!("{} / {}", mean(|r| r.read_bps), mean(|r| r.write_bps))
     };
     let mut evidence = vec![
-        Evidence::new("Disk queue", format!("{queue:.1}")),
-        Evidence::new("Disk busy", pct(busy)),
+        Evidence::new("Disk queue", shown(&queue, |q| format!("{q:.1}"))),
+        Evidence::new("Disk busy", shown(&busy, |b| pct(*b))),
         Evidence::new("Reading / writing", read_and_written),
     ];
     if let Some(top) = input
@@ -433,7 +527,8 @@ fn disk_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
     });
 }
 
-fn thermal_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
+/// Whether the processor runs slower than it could.
+fn throttling(input: &Input<'_>) -> ThrottleReading {
     let window: Vec<ThrottleInput> = input
         .samples
         .iter()
@@ -442,8 +537,12 @@ fn thermal_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
         .rev()
         .map(|s| ThrottleInput::from_sample(s, input.throttle.power_saver, input.throttle.os))
         .collect();
-    let reading = throttle::detect(&window);
-    if !matches!(reading.verdict, throttle::Verdict::Throttled { .. }) {
+    throttle::detect(&window)
+}
+
+fn thermal_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
+    let reading = throttling(input);
+    if !matches!(reading.verdict, Verdict::Throttled { .. }) {
         return;
     }
     out.push(Cause {
@@ -462,10 +561,7 @@ fn thermal_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
 }
 
 fn space_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
-    let Some(last) = input.samples.last() else { return };
-    let Some(d) = last.disks.iter().find(|d| d.id.eq_ignore_ascii_case(input.system_disk)) else {
-        return;
-    };
+    let Some(d) = system_volume(input) else { return };
     let free_pct = crate::metrics::percent(d.free, d.total);
     if free_pct >= 5.0 && d.free >= 5 << 30 {
         return;
@@ -484,10 +580,9 @@ fn space_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
 }
 
 fn gpu_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
-    let util = avg(input.samples, |s| s.gpu.value().map_or(0.0, |g| g.utilization));
-    if util < 90.0 {
+    let Some(util) = gpu_load(input).value().copied().filter(|u| *u >= 90.0) else {
         return;
-    }
+    };
     out.push(Cause {
         kind: CauseKind::GpuBusy,
         title: "The graphics card is at its limit".into(),
@@ -559,6 +654,93 @@ mod tests {
             empty.asks(),
             Reading::unavailable(NOT_MEASURED_YET),
             "nothing measured is not nothing found"
+        );
+    }
+
+    /// It said that the disk has room to spare, with full confidence, also when nobody had measured the disk.
+    #[test]
+    fn what_was_not_measured_is_named_and_makes_it_less_sure() {
+        let value = |d: &Diagnosis, label: &str| {
+            let evidence = d.causes[0].evidence.iter().find(|e| e.label == label);
+            evidence
+                .map(|e| e.value.clone())
+                .unwrap_or_else(|| panic!("{label}: {:?}", d.causes[0].evidence))
+        };
+        let gpu = |utilization| {
+            Reading::Available(GpuSample {
+                name: "RTX".into(),
+                utilization,
+                memory_used: 0,
+                memory_total: 0,
+            })
+        };
+        let mut c = Case::new();
+        c.each(|s| s.gpu = gpu(4.0));
+        let all = c.run();
+        let said = &all.causes[0];
+        assert!(
+            said.explanation.starts_with("CPU, memory and disk all have room to spare. If"),
+            "{said:?}"
+        );
+        assert_eq!((said.confidence, said.evidence.len()), (1.0, 6));
+        assert_eq!(
+            (&*value(&all, "Disk"), &*value(&all, "Graphics card")),
+            ("3% busy, queue 0.1", "4%")
+        );
+
+        c.each(|s| {
+            s.disk_io.queue = Reading::unavailable("No queue.");
+            s.disk_io.busy = Reading::unavailable("This Mac reports no disk statistics.");
+        });
+        let without = c.run();
+        let said = &without.causes[0];
+        assert_eq!(said.kind, CauseKind::NothingWrong);
+        assert!(
+            said.explanation
+                .starts_with("CPU and memory have room to spare. Not everything could be measured"),
+            "{said:?}"
+        );
+        assert_eq!(value(&without, "Disk"), "not known (This Mac reports no disk statistics)");
+        assert!((said.confidence - 5.0 / 6.0).abs() < 0.001, "{said:?}");
+
+        // A processor that is full has no room, and neither what is free nor the graphics card is guessed.
+        c.each(|s| {
+            s.cpu.total = 99.0;
+            s.cpu.frequency_mhz = 0;
+            s.gpu = Reading::unavailable("No counters");
+            s.disks.clear();
+        });
+        let little = c.run();
+        assert_eq!(little.headline, "The processor is busy, but by no single app");
+        assert!(little.causes[0].explanation.starts_with("Memory has room to spare."), "{little:?}");
+        assert_eq!(value(&little, "Graphics card"), "not known (No counters)");
+        for label in ["Free on the system disk", "Processor speed"] {
+            assert!(value(&little, label).starts_with("not known ("), "{label}");
+        }
+        assert!((little.causes[0].confidence - 2.0 / 6.0).abs() < 0.001, "{little:?}");
+    }
+
+    /// The seconds without a value counted as 0 and made a full disk look calm.
+    #[test]
+    fn a_full_disk_is_found_from_the_seconds_that_were_measured() {
+        let mut c = Case::new();
+        for (n, s) in c.samples.iter_mut().enumerate() {
+            let read = |v| {
+                if n % 2 == 0 {
+                    Reading::Available(v)
+                } else {
+                    Reading::unavailable("Not yet")
+                }
+            };
+            s.disk_io.queue = Reading::unavailable("This OS reports no disk queue length");
+            s.disk_io.busy = read(99.0);
+        }
+        let d = c.run();
+        assert_eq!(d.causes[0].kind, CauseKind::DiskQueue);
+        let value = |label: &str| d.causes[0].evidence.iter().find(|e| e.label == label).unwrap().value.as_str();
+        assert_eq!(
+            (value("Disk busy"), value("Disk queue")),
+            ("99%", "not known (This OS reports no disk queue length)")
         );
     }
 
