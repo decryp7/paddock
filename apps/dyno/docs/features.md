@@ -181,7 +181,7 @@ saying why, never an empty screen.
 </picture>
 
 **Built** (view only). `Health` returns a score and grade with reasons (no fix buttons). `StartupEntries` lists what starts at
-login (Windows: not wired yet; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
+login (Windows: Run and RunOnce entries and Startup folders, not sign-in tasks and Store apps; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
 the operating system's entries. Dyno does not enable or disable an entry.
 
 ## Throttling, hardware life and what is normal
@@ -431,6 +431,7 @@ this" via Pitwall (WP-17), suite tie-ins (WP-30), session recording to CSV or Pa
 | | Windows 10 / 11 | macOS 13+ | Linux (systemd) |
 | --- | --- | --- | --- |
 | Sensors | CPU, memory, disk, network through performance counters | sysinfo plus memory pressure, GPU | sysinfo plus PSI, diskstats, hwmon, GPU |
-| Details, locks, startup, facts | not wired yet | built | built |
+| Start-up entries, facts | built | built | built |
+| Details, locks | not wired yet | built | built |
 | Agent at login | per-user Run entry | launch agent (`SMAppService`) | systemd user unit |
 | Installer | NSIS | `.dmg` (ad-hoc signed) | `.deb`, AppImage |

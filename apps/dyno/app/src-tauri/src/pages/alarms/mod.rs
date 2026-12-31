@@ -19,7 +19,7 @@ mod tests;
 /// Where the rules stand among the tabs.
 const RULES: usize = 2;
 
-static TABS: [Tab; 3] = [
+pub(super) static TABS: [Tab; 3] = [
     Tab {
         id: "tab-active",
         name: "Active",

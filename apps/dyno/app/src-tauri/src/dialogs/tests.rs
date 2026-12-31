@@ -6,6 +6,7 @@ use crate::front::fake::FakeDesk;
 use dyno_core::jobs::{JobKind, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::process::{Locker, ProcessRef};
+use dyno_core::read_via::ReadVia;
 use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, FakeOp};
 use gpui::test_support::Page;
@@ -72,6 +73,39 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     stage.until("the reason is there", || {
         page.shows("lockers-reason") && page.shows("lockers-above")
     });
+    page.click("lockers-close");
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
+/// Who found the programs, with the way out that each reason has (610).
+#[gpui::test]
+fn the_line_about_the_helper_leads_to_what_helps(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let holds = |via| {
+        let one = Locker::new(editor(), "editor".into(), None).with_via(via);
+        stage.agent.fake.with(|s| s.lockers.insert(path("made/up").into(), vec![one]));
+    };
+    let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
+    page.type_text(&path("made/up"));
+    for (via, label) in [
+        (ReadVia::needs_admin("Why"), "Turn on administrator readings"),
+        (ReadVia::needs_update("Why"), "Update the helper"),
+    ] {
+        holds(via);
+        page.click("lockers-find");
+        stage.until("the reason is there", || page.shows(label));
+        page.click("lockers-source-step");
+        let settings = stage.window("settings");
+        stage.until("its settings are there", || settings.shows("Not available here"));
+        settings.vanish();
+    }
+    holds(ReadVia::retry("Why"));
+    page.click("lockers-find");
+    stage.until("it can be tried again", || page.shows("Try again"));
+    holds(ReadVia::Helper);
+    page.click("lockers-source-step");
+    stage.until("the helper read it", || page.shows("lockers-source-helper"));
+    assert!(page.shows("editor (PID 10)") && !page.shows("lockers-source-step"));
     page.click("lockers-close");
     stage.until("it is closed", || dialog(&stage).is_none());
 }

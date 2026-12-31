@@ -59,6 +59,7 @@ pub struct Copied {
     pub measured: bool,
     pub wakes: u32,
     pub wol_devices: u32,
+    pub muted: u32,
     pub rows: Vec<TableRows>,
     pub missing: Vec<String>,
     pub unknown: Vec<String>,
@@ -89,6 +90,7 @@ pub fn copy(conn: &Connection, store: &Store) -> Result<Copied, NotTaken> {
         measured,
         wakes: if has(WAKES) { wakes(store)? } else { 0 },
         wol_devices: if has(DEVICES) { count(conn, DEVICES).map_err(why)? } else { 0 },
+        muted: 0,
         rows: Vec::new(),
         missing: Vec::new(),
         unknown: Vec::new(),
@@ -124,7 +126,7 @@ pub fn copy(conn: &Connection, store: &Store) -> Result<Copied, NotTaken> {
         });
     }
     marks(conn, own_start.is_none()).map_err(why)?;
-    mutes(store)?;
+    copied.muted = mutes(store)?;
     let known =
         |name: &str| TABLES.iter().any(|t| t.name == name) || [META, DEVICES, WAKES, ALARMS, ALARM_EVENTS, RECORDINGS].contains(&name);
     copied.unknown = there.into_iter().filter(|name| !known(name)).collect();
@@ -220,10 +222,12 @@ fn wakes(store: &Store) -> Result<u32, NotTaken> {
     Ok(count)
 }
 
-/// An alarm that the user has silenced stays silent, beside those that were silenced here.
-fn mutes(store: &Store) -> Result<(), NotTaken> {
+/// An alarm that the user has silenced stays silent, beside those that were silenced here. How many the earlier Dyno had.
+fn mutes(store: &Store) -> Result<u32, NotTaken> {
     let mut muted = store.muted_rules().map_err(stored)?;
-    for rule in store.earlier_muted_rules().map_err(stored)? {
+    let earlier = store.earlier_muted_rules().map_err(stored)?;
+    let count = earlier.len() as u32;
+    for rule in earlier {
         if !muted.contains(&rule) {
             muted.push(rule);
         }
@@ -231,7 +235,7 @@ fn mutes(store: &Store) -> Result<(), NotTaken> {
     if !muted.is_empty() {
         store.set_muted_rules(&muted).map_err(stored)?;
     }
-    Ok(())
+    Ok(count)
 }
 
 /// Since when Dyno learns, and how far the measurements were summed up.

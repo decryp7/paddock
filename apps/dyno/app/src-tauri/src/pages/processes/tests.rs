@@ -380,12 +380,14 @@ mod page {
     use super::super::details::OFTEN;
     use super::*;
     use crate::app::tests::Stage;
+    use crate::data::tests::{shut, tell};
+    use crate::front::Push;
     use dyno_core::network::{Proto, SocketRow, SocketState};
     use dyno_core::ports::PlatformError;
     use dyno_core::process::{ListOrReason, ParentLink, SignatureInfo};
     use dyno_platform::fake::{details_of, FakeOp};
     use gpui::test_support::Page;
-    use gpui::TestAppContext;
+    use gpui::{px, TestAppContext};
 
     fn stage(cx: &TestAppContext, processes: Vec<ProcessSample>) -> (Stage, Page) {
         let stage = Stage::new(cx);
@@ -777,6 +779,70 @@ mod page {
         stage.cx.update(|cx| crate::pages::processes::find("20", cx));
         stage.cx.run_until_parked();
         assert!(!main.shows(&row("editor", "30")) && main.shows(&row("player", "5")));
+    }
+
+    /// Who read the list, with the way out that each reason has (610).
+    #[gpui::test]
+    fn the_line_about_the_helper_leads_to_what_helps(cx: &mut TestAppContext) {
+        let all = vec![process(10, "editor", 30.0)];
+        let (stage, main) = stage(cx, all.clone());
+        stage.until("the list is there", || main.shows("row-0"));
+        shut(&stage);
+        let read_by = |via: ReadVia, hint: Option<&str>| {
+            let mut now = update(all.clone(), None);
+            (now.via.processes, now.via.processes_hint) = (via, hint.map(String::from));
+            tell(&stage, Push::Live(Box::new(now)));
+        };
+        for (via, label) in [
+            (ReadVia::needs_admin("Why"), "Turn on administrator readings"),
+            (ReadVia::needs_update("Why"), "Update the helper"),
+        ] {
+            read_by(via, None);
+            assert!(main.shows(label));
+            main.click("processes-source-step");
+            let settings = stage.window("settings");
+            stage.until("its settings are there", || settings.shows("Not available here"));
+            settings.vanish();
+        }
+        // Nobody else takes the wish: the agent measures nothing meanwhile.
+        let hold = stage.agent.fake.hold_samples();
+        assert!(hold.wait_parked(paddock_testkit::HANG_GUARD));
+        let is_asked = || stage.agent.shared().take_processes_asked();
+        is_asked();
+        read_by(ReadVia::retry("Why"), None);
+        main.click("processes-source-step");
+        stage.until("the helper is asked again", is_asked);
+        drop(hold);
+        read_by(ReadVia::Helper, None);
+        assert!(main.shows("processes-source-helper") && !main.shows("processes-source-step"));
+        read_by(ReadVia::Local, Some("The helper reads more."));
+        assert!(main.shows("The helper reads more.") && !main.shows("processes-source-step"));
+        read_by(ReadVia::Local, None);
+        assert!(!main.shows("The helper reads more."));
+    }
+
+    /// The last of many is reached in a small window, and no button is cut, with the details and without them (606).
+    #[gpui::test]
+    fn a_long_list_fits_a_small_window(cx: &mut TestAppContext) {
+        let many = (1..=200).map(|n| process(n, &format!("p{n:03}"), 1.0)).collect();
+        let (stage, main) = stage(cx, many);
+        main.resize(900.0, 600.0);
+        main.click("All");
+        stage.until("the list is there", || main.shows("row-1"));
+        let inside = |name: &str| {
+            let at = main.bounds(name).unwrap_or_else(|| panic!("{name} is missing"));
+            assert!(at.right() <= px(900.0) && at.bottom() <= px(600.0), "{name}: {at:?}");
+        };
+        for button in ["Apps", "Tree", "All", "filter", "lockers"] {
+            inside(button);
+        }
+        assert!(!main.shows("row-199"));
+        main.click("row-0").press("end");
+        inside("row-199");
+        inside("details-name");
+        main.press("escape");
+        assert!(!main.shows("details-name"));
+        inside("row-199");
     }
 
     /// At many places from the top to the end, with a list as long as a large server has.
