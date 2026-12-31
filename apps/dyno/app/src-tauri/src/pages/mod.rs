@@ -11,6 +11,7 @@ pub mod disk_map;
 pub mod extras;
 pub mod firewall;
 pub mod inventory;
+pub mod issues;
 pub mod lifespan;
 pub(crate) mod lines;
 mod lists;
@@ -101,12 +102,13 @@ pub const PLACES: [Place; 21] = [
         IconName::Sun,
         "When the processor had to slow down, and why.",
     ),
-    later(
-        "issues",
-        "Issues",
-        IconName::TriangleAlert,
-        "Crashes, hangs and new programs, day by day.",
-    ),
+    Place {
+        id: "issues",
+        name: "Issues",
+        icon: IconName::TriangleAlert,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| issues::Issues::new(window, cx)).into()),
+    },
     Place {
         id: "inventory",
         name: "Inventory",
