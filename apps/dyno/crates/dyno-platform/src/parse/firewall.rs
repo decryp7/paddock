@@ -3,7 +3,8 @@
 //! output. Rule addresses are data for the answer only: nothing here logs them.
 
 use dyno_core::firewall::{
-    clip, FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, Networks, ProfileState, RuleAction, RuleDirection, RuleSource,
+    clip, FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, Networks, ProfileState, RuleAction, RuleDirection, RuleLimit,
+    RuleSource,
 };
 use dyno_core::metrics::Reading;
 use serde_json::Value;
@@ -78,9 +79,21 @@ pub fn parse_alf_switch(text: &str) -> Option<bool> {
     }
 }
 
-/// `socketfilterfw --listapps`: "N :  /path/App.app" followed by "( Allow incoming connections )" or "( Block ... )". With the number
-/// of apps that have no such line.
-pub fn parse_alf_apps(text: &str) -> (Vec<FirewallRule>, u32) {
+/// The apps of the Application Firewall.
+struct AlfApps {
+    rules: Vec<FirewallRule>,
+    /// Apps without a word on what holds for them.
+    silent: u32,
+    /// Apps that the head counts and the list doesn't have.
+    missing: u32,
+}
+
+/// `socketfilterfw --listapps`: "Total number of apps = N", and for each "1 :  /path/App.app" followed by "( Allow incoming connections )"
+/// or "( Block ... )". `None` without that head: nobody knows then what the answer says.
+fn parse_alf_apps(text: &str) -> Option<AlfApps> {
+    let lower = text.to_ascii_lowercase();
+    let head = lower.split_once("number of apps =")?.1.split_whitespace().next()?;
+    let told: u32 = head.parse().ok()?;
     let mut out: Vec<FirewallRule> = Vec::new();
     let mut apps = 0_u32;
     let mut path: Option<String> = None;
@@ -111,8 +124,11 @@ pub fn parse_alf_apps(text: &str) -> (Vec<FirewallRule>, u32) {
             }
         }
     }
-    let silent = apps.saturating_sub(u32::try_from(out.len()).unwrap_or(u32::MAX));
-    (out, silent)
+    Some(AlfApps {
+        silent: apps.saturating_sub(u32::try_from(out.len()).unwrap_or(u32::MAX)),
+        missing: told.saturating_sub(apps),
+        rules: out,
+    })
 }
 
 /// The Application Firewall as a view from the four outputs. Only the first has to be there: what one of the others could not say
@@ -126,12 +142,18 @@ pub fn alf_view(
     let enabled = parse_alf_global_state(global).ok_or_else(|| FirewallParseError::Unrecognised(first_line(global)))?;
     let mut v = FirewallSource::new(RuleSource::ApplicationFirewall);
     match apps {
-        Reading::Available(text) => {
-            let (rules, silent) = parse_alf_apps(&text);
-            v = v
-                .with_rules(rules)
-                .leaving_out(Some(silent), "macOS does not say what holds for the program.");
-        }
+        Reading::Available(text) => match parse_alf_apps(&text) {
+            Some(apps) => {
+                v = v
+                    .with_rules(apps.rules)
+                    .leaving_out(Some(apps.silent), "macOS does not say what holds for the program.")
+                    .leaving_out(Some(apps.missing), "Dyno does not understand what macOS says about it.");
+            }
+            None => {
+                let why = FirewallParseError::Unrecognised(first_line(&text)).to_string();
+                (v.rules, v.rule_count) = (Reading::unavailable(why.as_str()), Reading::unavailable(why));
+            }
+        },
         Reading::Unavailable(why) => (v.rules, v.rule_count) = (Reading::unavailable(why.as_str()), Reading::unavailable(why)),
     }
     v.states.push(ProfileState {
@@ -238,18 +260,61 @@ fn pf_rule(line: &str, action: RuleAction, name: String) -> Option<FirewallRule>
     })
 }
 
-/// `pfctl -s rules`: one rule per line, and how many of them have a condition that is not understood. Lines that are not filter rules
-/// (anchors, `scrub`, `set`, ALTQ notices) are skipped.
+/// Whether an anchor holds for all traffic: it has no other word than its name. Otherwise its rules hold only for what it names.
+fn pf_anchor_is_open(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("anchor") else { return false };
+    let rest = rest.trim_start();
+    // The name may hold a blank. An anchor inside another one can have no name.
+    let rest = match rest.strip_prefix('"') {
+        Some(name) => name.split_once('"').map(|(_, rest)| rest),
+        None => Some(rest),
+    };
+    rest.is_some_and(|rest| rest.split_whitespace().all(|word| matches!(word, "all" | "{")))
+}
+
+/// Lines of `pfctl -s rules` that filter nothing: they lead to rules, tidy packets or slow them down, or say something about pfctl.
+const PF_OTHER_LINES: [&str; 9] = [
+    "anchor",
+    "no",
+    "scrub",
+    "scrub-anchor",
+    "dummynet",
+    "dummynet-anchor",
+    "set",
+    "No",
+    "ALTQ",
+];
+
+/// `pfctl -a '*' -s rules`: one rule per line, those of an anchor in a block of braces, and how many rules are not understood or stand in
+/// a block that holds only for some traffic.
 pub fn parse_pf_rules(text: &str) -> (Vec<FirewallRule>, u32) {
     let (mut out, mut left_out) = (Vec::new(), 0_u32);
-    for line in text.lines().take(MAX_ITEMS) {
-        let action = match line.split_whitespace().next() {
-            Some("pass") => RuleAction::Allow,
-            Some("block") => RuleAction::Block,
-            _ => continue,
+    // For each block around this line, whether its rules hold for all traffic.
+    let mut blocks: Vec<bool> = Vec::new();
+    for line in text.lines().take(MAX_ITEMS).map(str::trim) {
+        let first = line.split_whitespace().next();
+        let action = match first {
+            None => continue,
+            Some("}") => {
+                blocks.pop();
+                continue;
+            }
+            Some("pass") => Some(RuleAction::Allow),
+            Some("block") => Some(RuleAction::Block),
+            Some(other) if PF_OTHER_LINES.contains(&other) => {
+                if line.ends_with('{') {
+                    blocks.push(blocks.last() != Some(&false) && pf_anchor_is_open(line));
+                }
+                continue;
+            }
+            Some(_) => None,
         };
         let place = out.len() + left_out as usize + 1;
-        match pf_rule(line, action, format!("pf rule {place}")) {
+        let holds = blocks.last() != Some(&false);
+        match action
+            .filter(|_| holds)
+            .and_then(|action| pf_rule(line, action, format!("pf rule {place}")))
+        {
             Some(rule) => out.push(rule),
             None => left_out = left_out.saturating_add(1),
         }
@@ -257,7 +322,7 @@ pub fn parse_pf_rules(text: &str) -> (Vec<FirewallRule>, u32) {
     (out, left_out)
 }
 
-/// `pfctl -s info` plus `pfctl -s rules` (and the anchors' rules, appended) as a view.
+/// `pfctl -s info` plus `pfctl -a '*' -s rules` as a view.
 pub fn pf_view(info: &str, rules: &str) -> Result<FirewallSource, FirewallParseError> {
     if rules.len() > MAX_PF_BYTES {
         return Err(FirewallParseError::TooLarge);
@@ -302,7 +367,7 @@ fn nft_text(v: &Value) -> Option<String> {
 
 /// A list of values; `None` when Dyno does not know the form of one of them, because a list without it would name less than the rule.
 fn nft_list(items: &[Value]) -> Option<String> {
-    let known: Option<Vec<String>> = items.iter().take(32).map(nft_text).collect();
+    let known: Option<Vec<String>> = items.iter().map(nft_text).collect();
     Some(clip(&known?.join(",")))
 }
 
@@ -423,18 +488,17 @@ fn nft_policy(p: &Value) -> Reading<Option<RuleAction>> {
     }
 }
 
-/// Whether nftables filters. It has no switch, so nobody can say "off": it counts as on when a chain blocks or a rule decides something.
-fn nft_filters(v: &FirewallSource) -> Reading<bool> {
-    let decides = v.rules.value().is_some_and(|rules| !rules.is_empty());
+/// Whether nftables filters. It has no switch, so nobody can say "off": it counts as on when a chain or a rule blocks something.
+fn nft_filters(v: &FirewallSource, a_rule_blocks: bool) -> Reading<bool> {
     let defaults = [&v.default_in, &v.default_out];
-    if decides || defaults.iter().any(|p| p.value() == Some(&Some(RuleAction::Block))) {
+    if a_rule_blocks || defaults.iter().any(|p| p.value() == Some(&Some(RuleAction::Block))) {
         return Reading::Available(true);
     }
     if !v.left_out.is_empty() {
         return Reading::unavailable("nftables has no switch, and Dyno can't show the rules that it has.");
     }
     let unknown = defaults.into_iter().find_map(|p| p.unavailable_reason());
-    Reading::unavailable(unknown.unwrap_or("nftables has no switch, and it has no rule and no default that blocks something."))
+    Reading::unavailable(unknown.unwrap_or("nftables has no switch, and Dyno finds no rule and no default that blocks something."))
 }
 
 /// A chain of one table: its family, its table and its name.
@@ -492,6 +556,7 @@ pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
             NftRule::NotUnderstood => not_understood += 1,
         }
     }
+    let a_rule_blocks = rules.iter().any(|r| r.action == Reading::Available(RuleAction::Block));
     let mut view = view
         .with_rules(rules)
         .leaving_out(Some(not_understood), NOT_UNDERSTOOD)
@@ -505,7 +570,7 @@ pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
     }
     view.states.push(ProfileState {
         profile: FirewallProfile::All,
-        enabled: nft_filters(&view),
+        enabled: nft_filters(&view, a_rule_blocks),
     });
     Ok(view)
 }
@@ -531,7 +596,7 @@ fn nft_reached<'a>(rules: &[(NftChain<'a>, &'a Value)], from: HashSet<NftChain<'
 
 // ---------------------------------------------------------------- Windows
 
-/// The properties of an `INetFwRule` as COM gives them, for the pure mapping below. A property that Windows would not give is
+/// The properties of an `INetFwRule` and `INetFwRule3` as COM gives them, for the pure mapping below. A property that Windows would not give is
 /// `Unavailable`; an empty text is one that the rule leaves open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawWinRule {
@@ -559,6 +624,22 @@ pub struct RawWinRule {
     pub service: Reading<String>,
     /// `Protocol`: an IANA number, 256 for any.
     pub protocol: Reading<i32>,
+    /// `LocalAppPackageId`: the security identifier of an app package.
+    pub package: Reading<String>,
+    /// `LocalUserOwner`: the security identifier of an account.
+    pub owner: Reading<String>,
+    /// `LocalAddresses`; `*` means any.
+    pub local_addresses: Reading<String>,
+    /// `InterfaceTypes`: "All", or some of "RemoteAccess", "Wireless" and "Lan".
+    pub interface_types: Reading<String>,
+    /// Whether `Interfaces` names some.
+    pub names_interfaces: Reading<bool>,
+    /// `IcmpTypesAndCodes`; `*` means any.
+    pub icmp_types: Reading<String>,
+    /// Whether `SecureFlags` or one of the lists of authorised accounts and computers asks who the other side is.
+    pub asks_identity: Reading<bool>,
+    /// Whether it is only for some users of this computer.
+    pub names_accounts: Reading<bool>,
 }
 
 /// All the kinds of network in the mask of `NET_FW_PROFILE_TYPE2`.
@@ -606,6 +687,45 @@ fn win_ports(local: &Reading<String>, remote: &Reading<String>) -> Reading<Optio
     Reading::Available((!named.is_empty()).then(|| clip(&named.join("; "))))
 }
 
+/// `NET_FW_ACTION` of icftypes.h: 0 block, 1 allow.
+pub fn win_action(n: i32) -> Reading<RuleAction> {
+    match n {
+        0 => Reading::Available(RuleAction::Block),
+        1 => Reading::Available(RuleAction::Allow),
+        _ => Reading::unavailable(format!("Windows gave an action that Dyno does not know: {n}")),
+    }
+}
+
+/// `NET_FW_RULE_DIRECTION` of icftypes.h: 1 in, 2 out.
+fn win_direction(n: i32) -> Reading<RuleDirection> {
+    match n {
+        1 => Reading::Available(RuleDirection::In),
+        2 => Reading::Available(RuleDirection::Out),
+        _ => Reading::unavailable(format!("Windows gave a direction that Dyno does not know: {n}")),
+    }
+}
+
+/// Everything that a rule asks for beside what has a field of its own. One that could not be read leaves all of it not known.
+fn win_limits(r: &RawWinRule) -> Result<Vec<RuleLimit>, String> {
+    fn read<T: Clone>(of: &Reading<T>) -> Result<T, String> {
+        match of {
+            Reading::Available(v) => Ok(v.clone()),
+            Reading::Unavailable(why) => Err(why.clone()),
+        }
+    }
+    let types = read(&win_named(&r.interface_types))?.filter(|t| !t.eq_ignore_ascii_case("all"));
+    let texts = [
+        read(&win_named(&r.owner))?.map(RuleLimit::Account),
+        read(&win_named(&r.local_addresses))?.map(RuleLimit::LocalAddresses),
+        types.map(RuleLimit::InterfaceTypes),
+        read(&win_named(&r.icmp_types))?.map(RuleLimit::IcmpTypes),
+        read(&r.names_interfaces)?.then_some(RuleLimit::Interfaces),
+        read(&r.asks_identity)?.then_some(RuleLimit::Identity),
+        read(&r.names_accounts)?.then_some(RuleLimit::LocalAccounts),
+    ];
+    Ok(texts.into_iter().flatten().collect())
+}
+
 /// Maps one Windows rule.
 pub fn map_windows_rule(r: &RawWinRule) -> FirewallRule {
     FirewallRule {
@@ -613,27 +733,19 @@ pub fn map_windows_rule(r: &RawWinRule) -> FirewallRule {
             Reading::Available(n) => clip(n),
             Reading::Unavailable(_) => "(name not known)".into(),
         },
-        direction: r.direction.clone().map(|d| match d {
-            1 => RuleDirection::In,
-            2 => RuleDirection::Out,
-            _ => RuleDirection::Any,
-        }),
-        action: r.action.clone().map(|a| if a == 0 { RuleAction::Block } else { RuleAction::Allow }),
+        direction: r.direction.clone().and_then(win_direction),
+        action: r.action.clone().and_then(win_action),
         enabled: r.enabled.clone(),
         program: win_named(&r.application),
         ports: win_ports(&r.local_ports, &r.remote_ports),
         addresses: win_named(&r.addresses),
-        networks: match &r.profiles {
-            Reading::Available(mask) => win_networks(*mask),
-            Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
-        },
+        networks: r.profiles.clone().and_then(win_networks),
         source: RuleSource::WindowsFirewall,
         group: win_named(&r.group),
         service: win_named(&r.service),
-        protocol: match &r.protocol {
-            Reading::Available(n) => win_protocol(*n),
-            Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
-        },
+        protocol: r.protocol.clone().and_then(win_protocol),
+        package: win_named(&r.package),
+        limits: Reading::from_result(win_limits(r)),
     }
 }
 
@@ -657,6 +769,14 @@ pub(crate) mod fixtures {
             group: open(),
             service: open(),
             protocol: Reading::Available(256),
+            package: open(),
+            owner: open(),
+            local_addresses: Reading::Available("*".into()),
+            interface_types: Reading::Available("All".into()),
+            names_interfaces: Reading::Available(false),
+            icmp_types: open(),
+            asks_identity: Reading::Available(false),
+            names_accounts: Reading::Available(false),
         }
     }
 }
@@ -747,7 +867,20 @@ mod tests {
             "not one of them says that there is none"
         );
         let read = alf_view(on, text("Block all DISABLED!"), text("Stealth mode disabled"), text("")).unwrap();
-        assert_eq!((read.rules, read.rule_count), (said(vec![]), said(0)), "read, and there are none");
+        assert!(
+            read.rules.value().is_none() && read.rule_count.value().is_none(),
+            "no head, so nobody knows"
+        );
+        let of = |apps: &str| alf_view(on, unread(), unread(), text(apps)).unwrap();
+        let none = of("ALF: total number of apps = 0 \n");
+        assert_eq!(
+            (none.rules, none.rule_count, none.left_out),
+            (said(vec![]), said(0), vec![]),
+            "read, and there are none"
+        );
+        // A macOS that writes the lines in another way.
+        let other = of(&APPS.replace(" :  ", " -> "));
+        assert_eq!((&other.rule_count, other.left_out[0].count), (&said(0), Some(3)));
     }
 
     // The forms are those of `pfctl -s rules` for rules of the grammar in pf.conf(5).
@@ -804,6 +937,23 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         }
         let only_one_family = parse_pf_rules("block drop in inet6 all").0;
         assert_eq!(only_one_family[0].addresses, names("Any IPv6 address"));
+    }
+
+    /// The form is that of pfctl(8), `-a '*'`: the rules of an anchor stand in braces after its line.
+    #[test]
+    fn rules_of_a_pf_anchor_hold_only_where_the_anchor_holds() {
+        let text = "block drop in all\nanchor \"my own\" all {\n  pass in proto tcp from any to any port = 22\n  anchor all {\n    \
+                    pass out all\n  }\n}\nanchor \"vpn\" on utun3 all {\n  pass all\n  anchor \"in it\" all {\n    pass in all\n  }\n}\n\
+                    scrub-anchor \"x\" all fragment reassemble {\n  scrub in all\n}\nblock drop out all\n";
+        let (rules, left_out) = parse_pf_rules(text);
+        let places: Vec<_> = rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(places, ["pf rule 1", "pf rule 2", "pf rule 3", "pf rule 6"]);
+        assert_eq!(left_out, 2, "those of the VPN");
+        assert_eq!(
+            parse_pf_rules("deny in all\nblock drop in all\n").1,
+            1,
+            "a word that pf did not have before"
+        );
     }
 
     /// The structures are those of libnftables-json(5); the rule for port 22 is the one of its section "Command objects".
@@ -883,6 +1033,16 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         }
         let v = nft(&[("in", "filter", "input", "accept")], &[("in", &port("==", r#"{"set":[22,80]}"#))]);
         assert_eq!((&listed(&v)[0].ports, left_out(&v)), (&names("tcp dport 22,80"), vec![]));
+        let of = |n: usize| {
+            let many = vec!["22"; n].join(",");
+            let v = nft(
+                &[("in", "filter", "input", "accept")],
+                &[("in", &port("==", &format!(r#"{{"set":[{many}]}}"#)))],
+            );
+            listed(&v)[0].ports.value().cloned().flatten().unwrap()
+        };
+        assert_eq!(of(40).matches("22").count(), 40);
+        assert!(of(400).ends_with('…'), "a list that was cut says so");
     }
 
     /// `ufw` and Docker have their rules in chains that the first ones lead to.
@@ -945,6 +1105,10 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             let v = nft(&chains, &[]);
             assert_eq!(v.default_in.value().copied(), default_in, "{chains:?}");
             assert_eq!(v.states[0].enabled.value().copied(), on, "{chains:?}");
+        }
+        for (rule, on) in [(r#"{"accept":null}"#, None), (r#"{"drop":null}"#, Some(true))] {
+            let v = nft(&[filter("accept")], &[("a", rule)]);
+            assert_eq!(v.states[0].enabled.value().copied(), on, "{rule}");
         }
         let v = nft(&[filter("accept")], &[]);
         assert!(v.states[0].enabled.unavailable_reason().unwrap().contains("no switch"));
@@ -1039,7 +1203,8 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             .into_iter()
             .flatten()
             {
-                let rules = listed(&v);
+                // Without its head the list of apps is not known.
+                let rules = v.rules.value().map_or(&[][..], Vec::as_slice);
                 assert!(rules.len() <= dyno_core::firewall::MAX_FIREWALL_RULES && rules.iter().all(|r| r.name.chars().count() <= 256));
             }
         }
@@ -1088,6 +1253,35 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         );
     }
 
+    /// Windows makes such rules for its Store apps: without the package each looks open to every program.
+    #[test]
+    fn a_windows_rule_keeps_every_limit_that_it_has() {
+        let open = map_windows_rule(&win_rule("a"));
+        assert_eq!((open.package, open.limits), (said(None), said(vec![])));
+        let r = map_windows_rule(&RawWinRule {
+            package: text("S-1-15-2-1"),
+            owner: text("S-1-5-21-1"),
+            local_addresses: text("192.0.2.1"),
+            interface_types: text("Wireless,Lan"),
+            names_interfaces: said(true),
+            icmp_types: text("8:*"),
+            asks_identity: said(true),
+            names_accounts: said(true),
+            ..win_rule("a")
+        });
+        assert_eq!(r.package, names("S-1-15-2-1"));
+        let limits = vec![
+            RuleLimit::Account("S-1-5-21-1".into()),
+            RuleLimit::LocalAddresses("192.0.2.1".into()),
+            RuleLimit::InterfaceTypes("Wireless,Lan".into()),
+            RuleLimit::IcmpTypes("8:*".into()),
+            RuleLimit::Interfaces,
+            RuleLimit::Identity,
+            RuleLimit::LocalAccounts,
+        ];
+        assert_eq!(r.limits, said(limits));
+    }
+
     /// The mask is `NET_FW_PROFILE_TYPE2` of icftypes.h: 1 domain, 2 private, 4 public, 0x7FFFFFFF all.
     #[test]
     fn a_windows_rule_holds_in_all_the_networks_of_its_mask() {
@@ -1113,7 +1307,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
     #[test]
     fn a_property_windows_would_not_give_is_not_known_and_only_that_one() {
         type Spoil = fn(&mut RawWinRule);
-        let rows: [(&str, Spoil); 11] = [
+        let rows: [(&str, Spoil); 19] = [
             ("direction", |r| r.direction = unread()),
             ("action", |r| r.action = unread()),
             ("enabled", |r| r.enabled = unread()),
@@ -1125,6 +1319,14 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             ("group", |r| r.group = unread()),
             ("service", |r| r.service = unread()),
             ("protocol", |r| r.protocol = unread()),
+            ("package", |r| r.package = unread()),
+            ("limits", |r| r.owner = unread()),
+            ("limits", |r| r.local_addresses = unread()),
+            ("limits", |r| r.interface_types = unread()),
+            ("limits", |r| r.names_interfaces = unread()),
+            ("limits", |r| r.icmp_types = unread()),
+            ("limits", |r| r.asks_identity = unread()),
+            ("limits", |r| r.names_accounts = unread()),
         ];
         for (field, spoil) in rows {
             let mut raw = win_rule("a");
@@ -1146,5 +1348,12 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         });
         assert_eq!(odd.name, "(name not known)");
         assert!(odd.protocol.unavailable_reason().unwrap().contains("-3"));
+        let new = map_windows_rule(&RawWinRule {
+            action: said(7),
+            direction: said(8),
+            ..win_rule("a")
+        });
+        assert!(new.action.unavailable_reason().unwrap().contains('7'), "not allowed");
+        assert!(new.direction.unavailable_reason().unwrap().contains('8'));
     }
 }

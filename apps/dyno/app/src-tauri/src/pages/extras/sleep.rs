@@ -28,7 +28,7 @@ pub(super) struct Sleep {
 
 /// What keeps it awake.
 #[derive(Debug, Clone, PartialEq)]
-struct Awake;
+pub(super) struct Awake;
 
 impl Question for Awake {
     type Answer = SleepReport;
@@ -112,7 +112,12 @@ impl Sleep {
                 } else {
                     why
                 };
-                Instead::away("no-blockers", "Could not read what keeps this computer awake", why.to_owned()).into_any_element()
+                Instead::away(
+                    "blockers-not-known",
+                    "Could not read what keeps this computer awake",
+                    why.to_owned(),
+                )
+                .into_any_element()
             }
             ListOrReason::Items { items, .. } if items.is_empty() => Instead::nothing(
                 "no-blockers",
@@ -127,7 +132,9 @@ impl Sleep {
                 .into_any_element(),
         };
         let wakes = match &report.wakes {
-            Reading::Unavailable(why) => Instead::away("no-wakes", "Could not read the recent wakes", why.clone()).into_any_element(),
+            Reading::Unavailable(why) => {
+                Instead::away("wakes-not-known", "Could not read the recent wakes", why.clone()).into_any_element()
+            }
             Reading::Available(log) if log.events.is_empty() => Instead::nothing(
                 "no-wakes",
                 "No wakes recorded",

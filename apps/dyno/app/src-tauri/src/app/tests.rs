@@ -70,6 +70,56 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
+/// Says where everything stood when a wait gave up: what the app and its agent logged, and on Linux what each thread waits for. A start
+/// that hangs now and then is seen once in a thousand runs, and then this is all there is (671).
+struct Tells<'a>(&'a InProcess);
+
+impl Drop for Tells<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", where_it_stands(self.0));
+        }
+    }
+}
+
+/// The first 100 lines and the last 100: the agent logs each second, and after minutes of waiting its start is long gone from the end.
+fn both_ends(log: &[(std::time::Duration, String)]) -> String {
+    let line = |(at, line): &(std::time::Duration, String)| format!("  +{:.3} {line}\n", at.as_secs_f64());
+    let (start, rest) = log.split_at(log.len().min(100));
+    let (between, end) = rest.split_at(rest.len().saturating_sub(100));
+    let left_out = (!between.is_empty()).then(|| format!("  ({} lines are left out)\n", between.len()));
+    start.iter().map(line).chain(left_out).chain(end.iter().map(line)).collect()
+}
+
+fn where_it_stands(agent: &InProcess) -> String {
+    let mut says = format!("where it stands: the agent runs: {}. The log:\n", agent.running_now());
+    says.push_str(&both_ends(&crate::logging::testlog::timed()));
+    #[cfg(target_os = "linux")]
+    {
+        use std::fmt::Write as _;
+        // A thread in state D waits for a disk; what it waits in stands beside it, when the system tells.
+        says.push_str("The threads (name, state, waits in):\n");
+        for thread in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let of = |what: &str| std::fs::read_to_string(thread.path().join(what)).unwrap_or_else(|e| e.to_string());
+            let status = of("status");
+            let state = status.lines().find(|l| l.starts_with("State:")).unwrap_or("State: not known");
+            writeln!(
+                says,
+                "  {} | {state} | {} | {}",
+                of("comm").trim(),
+                of("wchan"),
+                of("syscall").trim()
+            )
+            .unwrap();
+        }
+        for file in ["loadavg", "pressure/io", "pressure/cpu", "pressure/memory"] {
+            let read = std::fs::read_to_string(Path::new("/proc").join(file));
+            writeln!(says, "{file}: {}", read.unwrap_or_else(|e| e.to_string()).trim()).unwrap();
+        }
+    }
+    says
+}
+
 /// The clock of the windows, which stands still until the test moves it: the shell and the pages see the same time.
 struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
 
@@ -130,6 +180,8 @@ impl Stage {
     }
 
     fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+        // From here on the log is kept, for a wait that gives up.
+        drop(crate::logging::testlog::timed());
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -220,6 +272,7 @@ impl Stage {
     pub fn has_measured(&self) {
         use dyno_core::metrics::Reading;
         use dyno_core::protocol::{Reply, Request};
+        let _tells = Tells(&self.agent);
         wait_until("the agent has a sample", || {
             matches!(self.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
         });
@@ -266,6 +319,7 @@ impl Stage {
 
     /// Lets the windows work until this holds.
     pub fn until(&self, what: &str, holds: impl Fn() -> bool) {
+        let _tells = Tells(&self.agent);
         wait_until(what, || {
             self.cx.run_until_parked();
             holds()
@@ -356,6 +410,41 @@ fn the_folder_is_checked_before_anything_is_read() {
     assert!(matches!(&did_refused[..], [why] if why.contains("chmod go-w")), "{did_refused:?}");
     let (code, did_own) = start(&tmp.path().join("own"));
     assert_eq!((code, did_own), (format!("{:?}", ExitCode::SUCCESS), vec!["windows".to_string()]));
+}
+
+/// A wait gives up after minutes, and the start still stands in what it says.
+#[test]
+fn a_long_log_keeps_its_start_and_its_end() {
+    let log = |n: u64| -> Vec<_> { (0..n).map(|i| (std::time::Duration::from_secs(i), format!("line {i}"))).collect() };
+    let said = both_ends(&log(1000));
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 201);
+    assert_eq!((lines[0], lines[99]), ("  +0.000 line 0", "  +99.000 line 99"));
+    assert_eq!((lines[100], lines[101]), ("  (800 lines are left out)", "  +900.000 line 900"));
+    assert_eq!(lines[200], "  +999.000 line 999");
+    assert_eq!(both_ends(&log(200)).lines().count(), 200, "nothing is left out");
+    assert_eq!(both_ends(&[]), "");
+}
+
+/// A wait that gives up says how far the start came.
+#[gpui::test]
+fn the_report_of_a_wait_names_each_step_of_the_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let says = where_it_stands(&stage.agent);
+    for step in [
+        "the agent runs: yes",
+        "starting the agent",
+        "Agent lock taken",
+        "Agent store open",
+        "Agent file read for its build id",
+        "Agent endpoint bound",
+        "connected to the agent",
+    ] {
+        assert!(says.contains(step), "{step}: {says}");
+    }
+    assert_eq!(says.contains("The threads"), cfg!(target_os = "linux"), "{says}");
+    stage.agent_goes();
+    assert!(where_it_stands(&stage.agent).contains("the agent runs: no, it has ended"));
 }
 
 #[gpui::test]

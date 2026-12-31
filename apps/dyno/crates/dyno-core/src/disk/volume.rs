@@ -342,8 +342,15 @@ pub fn classify(m: &RawMount, traits: &MediaTraits, capacity: Option<(u64, u64)>
 }
 
 /// Parses `/proc/self/mountinfo`: one [`RawMount`] per line, lines it cannot read are skipped.
-pub fn parse_mountinfo(text: &str) -> Vec<RawMount> {
-    text.lines().filter_map(parse_mountinfo_line).collect()
+///
+/// # Errors
+/// It can read none. `/` is always there.
+pub fn parse_mountinfo(text: &str) -> Result<Vec<RawMount>, String> {
+    let mounts: Vec<RawMount> = text.lines().filter_map(parse_mountinfo_line).collect();
+    if mounts.is_empty() {
+        return Err(crate::metrics::not_understood("/proc/self/mountinfo"));
+    }
+    Ok(mounts)
 }
 
 /// The mount with this id (the first field of `/proc/self/mountinfo`, `mnt_id` of an open file).
@@ -593,7 +600,10 @@ mod tests {
 bad line without separator
 7 8 9 - ext4
 ";
-        let m = parse_mountinfo(text);
+        for unread in ["", "something else\n"] {
+            assert!(parse_mountinfo(unread).is_err());
+        }
+        let m = parse_mountinfo(text).unwrap();
         assert_eq!(m.len(), 4, "the unreadable lines are skipped");
         assert_eq!(m[0].mount, "/");
         assert_eq!(m[0].device.as_deref(), Some("259:2"));

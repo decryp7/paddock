@@ -107,7 +107,7 @@ use serde::{Deserialize, Serialize};
 /// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
 /// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
 /// `StartupEntry.impact` is gone: nothing ever measured what a start costs.
-/// `Reply::AlarmList` holds the alarms that were asked for, and why some may be missing.
+/// `Reply::AlarmList` holds the alarms that were asked for, and why some may be missing. `Reply::WolCandidates` says what it left out.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -1039,7 +1039,7 @@ pub enum Reply {
     /// The Wake-on-LAN list.
     Wol(Box<crate::wol::WolView>),
     /// Neighbour-table entries not yet saved.
-    WolCandidates(Vec<crate::wol::Neighbour>),
+    WolCandidates(crate::wol::Neighbours),
     /// This PC's Wake-on-LAN readiness.
     WolReadiness(Box<crate::wol::ThisPcWol>),
     /// The scheduled wakes.
@@ -1445,13 +1445,16 @@ mod tests {
                 devices: vec![],
                 can_send: crate::power::Capability::Known,
             })),
-            Reply::WolCandidates(vec![Neighbour {
-                name: Reading::Available(None),
-                mac: Mac([2, 0, 0x5e, 0x10, 0, 1]),
-                ip: "192.0.2.40".into(),
-                interface: "en0".into(),
-                state: NeighbourState::Reachable,
-            }]),
+            Reply::WolCandidates(crate::wol::Neighbours {
+                entries: vec![Neighbour {
+                    name: Reading::Available(None),
+                    mac: Mac([2, 0, 0x5e, 0x10, 0, 1]),
+                    ip: "192.0.2.40".into(),
+                    interface: "en0".into(),
+                    state: NeighbourState::Reachable,
+                }],
+                left_out: Some("no IPv6".into()),
+            }),
             Reply::WolReadiness(Box::default()),
             Reply::JobOutput(Box::new(crate::jobs::JobOutput::Wol(Box::new(crate::wol::WolOutcome {
                 sent: vec![],

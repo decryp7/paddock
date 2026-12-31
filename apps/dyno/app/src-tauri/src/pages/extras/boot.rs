@@ -30,7 +30,7 @@ pub(super) struct Boot {
 
 /// How the computer started.
 #[derive(Debug, Clone, PartialEq)]
-struct Starts;
+pub(super) struct Starts;
 
 impl Question for Starts {
     type Answer = BootReport;
