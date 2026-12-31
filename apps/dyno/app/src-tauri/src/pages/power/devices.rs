@@ -175,29 +175,14 @@ impl Devices {
         }
     }
 
-    fn removes(&mut self, device: &WolDevice, window: &Window, cx: &mut Context<Self>) {
+    fn removes(device: &WolDevice, window: &Window, cx: &mut Context<Self>) {
         let question = dialogs::Question {
             title: format!("Remove \"{}\"?", device.name).into(),
             message: "Dyno forgets its address and its password. The computer itself doesn't change.".into(),
             choices: vec![Choice::new("remove", "Remove computer").destroys()],
         };
-        let (asked, id) = (dialogs::ask(window.window_handle(), question, cx), device.id);
-        cx.spawn(async move |tab, cx| {
-            let answer = asked.await;
-            // conformance: dropped-error — the person left the page
-            let _ = tab.update(cx, |tab: &mut Self, cx| match answer {
-                Ok(Some(_)) if tab.removes.begins() => {
-                    let begun = data::act(Request::WolRemove { id }, |r| matches!(r, Reply::Wol(_)).then_some(()), cx);
-                    Does::waits(begun, |tab: &mut Self| &mut tab.removes, |_, _, _| {}, cx);
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tab.removes.problem = Some(e.to_string());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let remove = Request::WolRemove { id: device.id };
+        Does::once_sure(question, remove, |tab: &mut Self| &mut tab.removes, window, cx);
     }
 
     fn device(&self, device: &WolDevice, off: bool, cx: &Context<Self>) -> Div {
@@ -234,7 +219,7 @@ impl Devices {
             .child(
                 button("remove-device", Kind::Quiet, "Remove")
                     .off(busy || self.removes.now)
-                    .on_click(cx.listener(move |tab, _, window, cx| tab.removes(&removes, window, cx))),
+                    .on_click(cx.listener(move |_, _, window, cx| Self::removes(&removes, window, cx))),
             );
         column(t.space.s2)
             .child(words)

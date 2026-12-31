@@ -460,3 +460,130 @@ fn each_setting_of_this_computer_has_its_verdict(cx: &mut TestAppContext) {
     });
     assert!(main.shows("BIOS or UEFI setting") && main.shows("Not known") && !main.shows("Fine"));
 }
+
+fn schedules(stage: &Stage) -> Vec<dyno_core::power::schedule::WakeSchedule> {
+    match stage.link().call(Request::PowerWakes).unwrap() {
+        Reply::PowerWakes(view) => view.rows.into_iter().map(|row| row.entry).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn wakes(
+    route: dyno_core::power::schedule::WakeRouteState,
+    state: dyno_core::power::schedule::RowState,
+) -> dyno_core::power::schedule::WakesView {
+    dyno_core::power::schedule::WakesView {
+        rows: vec![dyno_core::power::schedule::WakeRow {
+            entry: dyno_core::power::schedule::WakeSchedule {
+                id: 1,
+                name: "Morning".into(),
+                stay_awake_minutes: Some(30),
+                ..Default::default()
+            },
+            state,
+        }],
+        route,
+    }
+}
+
+#[gpui::test]
+fn a_schedule_is_added_on_chosen_days_changed_and_removed(cx: &mut TestAppContext) {
+    use dyno_core::power::schedule::Repeat;
+    let (stage, main) = power(cx, "tab-schedule");
+    stage.until("the schedules are known", || main.shows("no-schedules"));
+    main.click("turn-on");
+    stage.until("scheduled wake is on", || !main.shows("wake-off"));
+    main.click("add-schedule");
+    let form = dialog(&stage, &main);
+    form.click("schedule-name").type_text("Morning");
+    replaces(&form, "schedule-at", "6:30");
+    form.press("enter");
+    closed(&stage, &main);
+    let saved = schedules(&stage).remove(0);
+    assert_eq!(
+        (saved.minute_of_day, saved.repeat, saved.stay_awake_minutes),
+        (390, Repeat::Daily, Some(30))
+    );
+
+    let changed = dyno_core::power::schedule::WakeInput {
+        repeat: Repeat::Days { mask: 0 },
+        ..super::schedule_model::of(&saved)
+    };
+    stage.cx.update(|cx| {
+        cx.defer(move |cx| {
+            let window = main_window(cx);
+            window
+                .update(cx, |_, window, cx| super::schedule_form::show(changed, window, cx))
+                .unwrap();
+        });
+    });
+    let form = dialog(&stage, &main);
+    form.click("schedule-name").press("enter");
+    assert!(form.shows("schedule-repeat-wrong"), "no day is chosen");
+    form.click("workdays").click("day-0").click("schedule-name").press("enter");
+    closed(&stage, &main);
+    assert_eq!(schedules(&stage)[0].repeat, Repeat::Days { mask: 0b001_1110 });
+
+    main.click("remove-schedule-1");
+    dialog(&stage, &main).click("Remove schedule");
+    stage.until("it is gone", || main.shows("no-schedules"));
+    assert!(schedules(&stage).is_empty());
+}
+
+fn main_window(cx: &gpui::App) -> gpui::AnyWindowHandle {
+    paddock_desktop::windows::get("main", cx).unwrap()
+}
+
+/// Turned off, nothing can be added, and one button turns it on.
+#[gpui::test]
+fn turned_off_a_schedule_is_paused(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-schedule");
+    stage.until("it says so", || main.shows("wake-off"));
+    main.click("add-schedule");
+    stage.cx.run_until_parked();
+    assert!(stage
+        .cx
+        .read(|cx| paddock_desktop::dialogs::blocking(main.window().window_id(), cx))
+        .is_none());
+}
+
+#[gpui::test]
+fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
+    use dyno_core::power::schedule::{RowState, WakeRouteState};
+    let on = serde_json::json!({ "power": { "wake": { "enabled": true } } });
+    let stage = Stage::with_settings(cx, &on);
+    let main = stage.main();
+    main.resize(1200.0, 1600.0);
+    main.click("power").click("tab-schedule");
+    stage.until("the schedules are known", || main.shows("no-schedules"));
+    let sent = |route, state| {
+        stage.shell().wakes_changed(wakes(route, state));
+        stage.cx.run_until_parked();
+    };
+    let failed = || RowState::Failed {
+        why: "It was refused.".into(),
+    };
+    sent(WakeRouteState::HelperReady, failed());
+    assert!(main.shows("Not set") && main.shows("not-set") && main.shows("set-again-1"));
+    main.click("set-again-1");
+    // The agent of this test has no such schedule, and what it says stands on the page.
+    stage.until("the agent was asked", || main.shows("problem"));
+    let reason = || "No helper.".to_owned();
+    sent(WakeRouteState::NeedsHelper { reason: reason() }, RowState::NeedsHelper);
+    assert!(main.shows("Needs the helper") && main.shows("open-helper") && !main.shows("set-again-1"));
+    // Where nothing can set a wake, trying again changes nothing.
+    sent(WakeRouteState::Unavailable { reason: reason() }, failed());
+    assert!(main.shows("route") && !main.shows("set-again-1") && !main.shows("open-helper"));
+    main.click("add-schedule");
+    stage.cx.run_until_parked();
+    assert!(stage
+        .cx
+        .read(|cx| paddock_desktop::dialogs::blocking(main.window().window_id(), cx))
+        .is_none());
+    let agent = WakeRouteState::Agent {
+        note: "Windows wakes it.".into(),
+        cant_tell: vec!["Dyno can't tell about wake timers.".into()],
+    };
+    sent(agent, RowState::Paused);
+    assert!(main.shows("Dyno can't tell about wake timers.") && main.shows("Paused"));
+}

@@ -105,14 +105,7 @@ impl Form {
         }
         if self.saves.begins() {
             let begun = data::act(Request::WolSave { device }, |r| matches!(r, Reply::Wol(_)).then_some(()), cx);
-            let window = window.window_handle();
-            let then = move |form: &mut Self, _: data::Outcome<()>, cx: &mut Context<Self>| {
-                if form.saves.problem.is_none() {
-                    // conformance: dropped-error — the person closed the window already
-                    cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
-                }
-            };
-            Does::waits(begun, |form: &mut Self| &mut form.saves, then, cx);
+            Does::closes(begun, |form: &mut Self| &mut form.saves, window, cx);
         }
     }
 }

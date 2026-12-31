@@ -20,6 +20,7 @@ use gpui::{
     div, px, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Global, IntoElement, ParentElement, Render,
     SharedString, Stateful, Styled, Subscription, Task, Window,
 };
+use paddock_desktop::dialogs::{self, Question};
 use paddock_desktop::settings;
 use std::time::Duration;
 
@@ -30,12 +31,15 @@ mod devices;
 mod devices_model;
 mod energy;
 mod energy_model;
+mod schedule;
+mod schedule_form;
+mod schedule_model;
 mod sleep;
 mod sleep_model;
 #[cfg(test)]
 mod tests;
 
-static TABS: [Tab; 4] = [
+static TABS: [Tab; 5] = [
     Tab {
         id: "tab-awake",
         name: "Keep awake",
@@ -56,14 +60,20 @@ static TABS: [Tab; 4] = [
         name: "Wake devices",
         opens: |_, cx| cx.new(devices::Devices::new).into(),
     },
+    Tab {
+        id: "tab-schedule",
+        name: "Schedule",
+        opens: |_, cx| cx.new(schedule::Schedule::new).into(),
+    },
 ];
 
 /// What the tabs are for, in their order.
-const ABOUT: [&str; 4] = [
+const ABOUT: [&str; 5] = [
     "Keep your computer awake when you ask. Dyno holds it for you and lets go when the time is up, the program quits or you stop it.",
     "Sleep, hibernate or shut down when you are away, with a warning and a Cancel first. Off until you turn it on.",
     "How long this computer was on and asleep, and an estimate of the energy from the numbers you give.",
     "Wake computers on your network that are asleep or off, by sending them a Wake-on-LAN packet.",
+    "Wake this computer at a time you choose, and then stay awake, wake other computers or run a job.",
 ];
 
 /// The page.
@@ -242,6 +252,39 @@ impl Does {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The same for a form in a window of its own: it closes once it is saved, and else stays with what was typed.
+    fn closes<V: 'static, T: 'static>(begun: Task<Outcome<T>>, does: fn(&mut V) -> &mut Does, window: &Window, cx: &mut Context<V>) {
+        let window = window.window_handle();
+        let then = move |form: &mut V, _, cx: &mut Context<V>| {
+            if does(form).problem.is_none() {
+                // conformance: dropped-error — the person closed the window already
+                cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
+            }
+        };
+        Self::waits(begun, does, then, cx);
+    }
+
+    /// Asks the person first, and sends `request` when they choose anything but "Cancel".
+    fn once_sure<V: 'static>(question: Question, request: Request, does: fn(&mut V) -> &mut Does, window: &Window, cx: &mut Context<V>) {
+        let asked = dialogs::ask(window.window_handle(), question, cx);
+        cx.spawn(async move |tab, cx| {
+            let answer = asked.await;
+            // conformance: dropped-error — the person left the page
+            let _ = tab.update(cx, |tab: &mut V, cx| match answer {
+                Ok(Some(_)) if does(tab).begins() => {
+                    let done = |reply| matches!(reply, Reply::Wol(_) | Reply::PowerWakes(_)).then_some(());
+                    Self::waits(data::act(request, done, cx), does, |_, _, _| {}, cx);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    does(tab).problem = Some(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The person can do the next thing, or not yet.
