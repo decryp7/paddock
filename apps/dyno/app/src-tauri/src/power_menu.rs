@@ -49,7 +49,7 @@ pub struct Menu {
     pub busy: Vec<Entry>,
     /// "Until a program quits": the busiest programs now.
     pub programs: Vec<Entry>,
-    /// While a sleep or shut down countdown runs: "Cancel sleep" and "Snooze 30 minutes" (empty otherwise).
+    /// While a sleep or shut down countdown runs: "Cancel sleep" and "Snooze 30 minutes". While one is snoozed: only the first.
     pub countdown: Vec<Entry>,
     /// The countdown's line ("Will sleep at 14:05:30"), when one runs; the other header lines are about keeping awake.
     pub countdown_header: Option<String>,
@@ -215,6 +215,12 @@ pub fn menu(view: &PowerView, programs: &[Program], display: bool, zone: &TimeZo
         enabled: usable,
         checked: display,
     };
+    let cancel = |verb: &str| Entry {
+        id: CANCEL_IDLE.into(),
+        text: format!("Cancel {verb}"),
+        enabled: true,
+        checked: false,
+    };
     let (countdown_header, countdown) = match &view.idle {
         IdleView::Countdown { action, deadline, .. } => {
             let verb = action.verb();
@@ -225,12 +231,7 @@ pub fn menu(view: &PowerView, programs: &[Program], display: bool, zone: &TimeZo
             (
                 Some(text),
                 vec![
-                    Entry {
-                        id: CANCEL_IDLE.into(),
-                        text: format!("Cancel {verb}"),
-                        enabled: true,
-                        checked: false,
-                    },
+                    cancel(verb),
                     Entry {
                         id: SNOOZE_IDLE.into(),
                         text: "Snooze 30 minutes".into(),
@@ -241,7 +242,14 @@ pub fn menu(view: &PowerView, programs: &[Program], display: bool, zone: &TimeZo
             )
         }
         IdleView::Acting { action, .. } => (Some(format!("Waiting for the system to {}", action.verb())), Vec::new()),
-        _ => (None, Vec::new()),
+        _ => match &view.timed.snoozed {
+            Some(snoozed) => {
+                let verb = snoozed.action.verb();
+                let until = clock_time(snoozed.until, zone).unwrap_or_else(|| "a time that is not known".into());
+                (Some(format!("Will {verb}, snoozed until {until}")), vec![cancel(verb)])
+            }
+            None => (None, Vec::new()),
+        },
     };
     Menu {
         header,
@@ -597,6 +605,17 @@ mod tests {
         let m = menu(&v, &[], false, &TimeZone::UTC);
         assert_eq!(m.countdown_header.as_deref(), Some("Waiting for the system to sleep"));
         assert!(m.countdown.is_empty());
+        v = view(AwakeView::Off, Capability::Known);
+        v.timed.snoozed = Some(dyno_core::power::timed::TimedSnooze {
+            action: IdleAction::ShutDown,
+            until: Timestamp(1_800_000),
+        });
+        let m = menu(&v, &[], false, &TimeZone::UTC);
+        assert_eq!(m.countdown_header.as_deref(), Some("Will shut down, snoozed until 00:30:00"));
+        assert_eq!(
+            m.countdown.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            ["Cancel shut down"]
+        );
         let quiet = menu(&view(AwakeView::Off, Capability::Known), &[], false, &TimeZone::UTC);
         assert!(quiet.countdown_header.is_none() && quiet.countdown.is_empty());
         let keep = KeepAwakeSettings::default();

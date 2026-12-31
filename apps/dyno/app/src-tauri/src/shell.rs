@@ -529,7 +529,8 @@ impl Shell {
         };
         self.ask_from_the_menu(id.to_string(), request, move |me, why| {
             if title.is_empty() {
-                me.countdown_not_stopped(why)
+                let snoozed = || menu_failed("The snoozed action was not cancelled", why);
+                me.countdown_not_stopped(why).or_else(|| me.has_snoozed().then(snoozed))
             } else {
                 Some(menu_failed(title, why))
             }
@@ -624,6 +625,11 @@ impl Shell {
     /// The message that the countdown may go on, although the person wanted to stop it. `None`: the last that the agent said is that none runs.
     pub(crate) fn countdown_not_stopped(&self, why: &str) -> Option<paddock_health::notify::centre::NewNotice> {
         countdown_end(lock(&self.power).as_ref()?).map(|deadline| may_still_count(deadline, why))
+    }
+
+    /// Whether the agent said last that a planned action is snoozed.
+    fn has_snoozed(&self) -> bool {
+        lock(&self.power).as_ref().is_some_and(|view| view.timed.snoozed.is_some())
     }
 
     /// Whether the agent's first answers were heard: power, Wake-on-LAN, settings, and what follows from them at a start.
