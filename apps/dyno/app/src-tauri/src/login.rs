@@ -522,7 +522,7 @@ impl LinuxService {
 impl paddock_service::login::LoginService for LinuxService {
     /// Registers the unit without waiting for the agent to answer (the link waits for it and falls back to one of its own).
     fn install(&mut self) -> Result<(), String> {
-        if self.in_appimage {
+        if self.in_appimage && !dyno_core::left_out(8) {
             log::info!("start at login: {}", dyno_agent::service::linux::NOT_FROM_AN_APPIMAGE);
             return Ok(());
         }
@@ -544,7 +544,7 @@ impl AgentService for LinuxService {
     /// After an update (or a moved program) the unit is written again once; what the user disabled is left alone and nothing is
     /// registered that the user never turned on.
     fn repair(&mut self, agent_answers: AnswerFn) -> Result<bool, String> {
-        if self.in_appimage {
+        if self.in_appimage && !dyno_core::left_out(9) {
             return Ok(false);
         }
         // The app's own agent keeps a refused unit from being replaced while the app measures; it never settles anything.
@@ -899,7 +899,9 @@ fn known_or_said(
 
 /// The file that is still there at the next login: the AppImage itself for a program inside a mounted one.
 fn lasting_file(exe: PathBuf, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
-    paddock_env::appimage::runs_from(&exe, env).unwrap_or(exe)
+    paddock_env::appimage::runs_from(&exe, env)
+        .filter(|_| !dyno_core::left_out(12))
+        .unwrap_or(exe)
 }
 
 /// The app's own login item ([`APP_ITEM`]): `SMAppService.mainApp` on macOS, the per-user `Run` value on Windows (never

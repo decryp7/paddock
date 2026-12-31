@@ -130,8 +130,12 @@ impl Removal {
 /// What stayed behind, and whether that can only be a step that goes last.
 fn take_away(steps: &[Step], others_gone: bool) -> (Vec<SharedString>, bool) {
     let (last, others): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.goes_last);
-    let mut left: Vec<_> = others.into_iter().filter(|_| !others_gone).filter_map(left_behind).collect();
-    let others_gone = left.is_empty();
+    let mut left: Vec<_> = others
+        .into_iter()
+        .filter(|_| !others_gone || left_out(1))
+        .filter_map(left_behind)
+        .collect();
+    let others_gone = left.is_empty() || left_out(2);
     if others_gone {
         left = last.into_iter().filter_map(left_behind).collect();
     } else {
@@ -181,4 +185,9 @@ impl Render for Removal {
 
 fn t_name(text: &str, name: &str) -> SharedString {
     text.replace("{name}", name).into()
+}
+
+/// Whether this round leaves out guard number `n`.
+fn left_out(n: u32) -> bool {
+    std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r.parse() == Ok(n))
 }

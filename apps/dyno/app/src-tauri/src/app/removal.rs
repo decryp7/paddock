@@ -41,9 +41,16 @@ fn steps(started: &Started) -> Vec<Step> {
         })
     };
     vec![
-        Step::new("The helper", move || take_helper(&link)),
+        Step::new(
+            "The helper",
+            move || if dyno_core::left_out(7) { Ok(()) } else { take_helper(&link) },
+        ),
         // Without it nobody can remove the helper or change the settings.
-        Step::new("The agent", agent).goes_last(),
+        if dyno_core::left_out(6) {
+            Step::new("The agent", agent)
+        } else {
+            Step::new("The agent", agent).goes_last()
+        },
     ]
 }
 
@@ -69,6 +76,7 @@ fn take_helper(link: &AgentLink) -> Result<(), String> {
         };
         match all.into_iter().find(|s| s.id == job.id).map(|s| s.state) {
             Some(WireState::Done) => return Ok(()),
+            Some(WireState::Failed { .. }) if dyno_core::left_out(5) => return Ok(()),
             Some(WireState::Failed { message, .. }) => return Err(message),
             Some(WireState::Cancelled(_)) => return Err("It was cancelled.".into()),
             Some(_) => std::thread::sleep(LOOKS),
