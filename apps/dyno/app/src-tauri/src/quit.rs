@@ -1117,14 +1117,16 @@ mod tests {
     }
 
     /// A process of its own that runs until it is ended (a stand-in for the agent).
-    // A test stand-in for the agent, ended by the test itself: the app's bounded, console-less spawn helper is for real children.
-    #[allow(clippy::disallowed_methods)]
-    fn long_process() -> std::process::Child {
+    /// A process that stands for the agent. It outlives every test, and it ends with the value.
+    fn long_process() -> paddock_testkit::process::TestChild {
         #[cfg(unix)]
-        let child = std::process::Command::new("sleep").arg("60").spawn();
+        let (program, args) = ("sleep", &["1200"][..]);
         #[cfg(windows)]
-        let child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).spawn();
-        child.expect("a test process")
+        let (program, args) = ("ping", &["-n", "1200", "127.0.0.1"][..]);
+        paddock_testkit::TestCommand::new(program)
+            .args(args)
+            .spawn()
+            .expect("a test process")
     }
 
     #[test]
