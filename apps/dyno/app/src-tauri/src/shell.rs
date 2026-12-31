@@ -58,11 +58,12 @@ pub(crate) fn notice_severity(alarm: dyno_core::health::Severity) -> paddock_hea
     }
 }
 
-/// The metrics with an alarm, for the log. A program's name is the user's own, so it only says that it is one.
+/// The metrics with an alarm, for the log. The names of programs and counters are the user's own, so they stay out.
 fn marked(metrics: &[dyno_core::widgets::Metric]) -> String {
     use dyno_core::widgets::Metric;
     let names = metrics.iter().map(|m| match m {
         Metric::Process(_) => "a program".to_owned(),
+        Metric::PerfCounter(_) => "a counter".to_owned(),
         m => format!("{m:?}"),
     });
     let names: Vec<String> = names.collect();
