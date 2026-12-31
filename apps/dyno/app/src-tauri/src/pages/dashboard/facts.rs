@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::data::{Answer, Live, Shows, Standing};
+use crate::data::{all, Answer, Counts, Live, Shows, Standing};
 use crate::dto::CommandError;
 
 /// A graph shows at most an hour.
@@ -58,6 +58,14 @@ impl Topic {
             Topic::Activities | Topic::Alerts | Topic::LastHour => return None,
         };
         Some(Duration::from_secs(seconds))
+    }
+
+    /// A place for its answer.
+    fn live<T>(self) -> Live<T> {
+        match self {
+            Topic::Activities | Topic::Alerts => Live::told(),
+            _ => Live::counting(self.each().map_or(Counts::Once, Counts::each)),
+        }
     }
 
     /// What a widget needs beside the readings.
@@ -135,7 +143,6 @@ impl Default for Chosen {
 }
 
 /// All that the page knows.
-#[derive(Default)]
 pub(super) struct Known {
     pub now: Live<LiveUpdate>,
     /// The engine's time: that of its newest reading.
@@ -162,6 +169,32 @@ pub(super) struct Known {
     paths: Vec<String>,
 }
 
+impl Default for Known {
+    fn default() -> Self {
+        Self {
+            now: Live::told(),
+            at: 0,
+            health: Topic::Health.live(),
+            week: Topic::Week.live(),
+            diagnosis: Topic::Diagnosis.live(),
+            anomalies: Topic::Anomalies.live(),
+            activities: Topic::Activities.live(),
+            alerts: Topic::Alerts.live(),
+            usual: Topic::Usual.live(),
+            counters: Topic::Counters.live(),
+            history: HashMap::new(),
+            unasked: Topic::History.live(),
+            drives: Vec::new(),
+            chosen: Chosen::default(),
+            arranging: false,
+            past: HashMap::new(),
+            asked: HashMap::new(),
+            wanted: BTreeSet::new(),
+            paths: Vec::new(),
+        }
+    }
+}
+
 impl Known {
     /// The engine's time: that of its newest reading.
     pub fn time(&self) -> i64 {
@@ -175,7 +208,9 @@ impl Known {
 
     /// Remembers the past of what is measured, when a new reading came.
     pub fn heard(&mut self, standing: &Standing) {
-        let Shows::Now(update) = self.now.shows(standing) else { return };
+        let Shows::Now(update) = all(&self.now).shows(standing) else {
+            return;
+        };
         self.at = update.system.at.millis();
         let new: Vec<Metric> = Metric::CHOICES.into_iter().filter(|m| !self.past.contains_key(m)).collect();
         for metric in new {
@@ -245,7 +280,31 @@ impl Known {
             }
             due
         });
+        for topic in &topics {
+            self.asks(*topic);
+        }
         topics.into_iter().collect()
+    }
+
+    /// Its place says that an answer is on its way, where none is there.
+    fn asks(&mut self, topic: Topic) {
+        match topic {
+            Topic::Health => self.health.asks_quietly(),
+            Topic::Week => self.week.asks_quietly(),
+            Topic::Diagnosis => self.diagnosis.asks_quietly(),
+            Topic::Anomalies => self.anomalies.asks_quietly(),
+            Topic::Activities => self.activities.asks_quietly(),
+            Topic::Alerts => self.alerts.asks_quietly(),
+            Topic::Usual => self.usual.asks_quietly(),
+            Topic::Counters => self.counters.asks_quietly(),
+            // It has no place of its own.
+            Topic::LastHour => {}
+            Topic::History => self.past_of(self.chosen.range).asks_quietly(),
+        }
+    }
+
+    fn past_of(&mut self, range: HistoryRange) -> &mut Live<Rc<History>> {
+        self.history.entry(range).or_insert_with(|| Topic::History.live())
     }
 
     pub fn is_asking(&self, topic: Topic) -> bool {
@@ -296,7 +355,8 @@ impl Known {
             }
             Topic::History => {
                 let drives = &mut self.drives;
-                self.history.entry(range).or_default().came(answer.and_then(|found| {
+                let place = self.history.entry(range).or_insert_with(|| Topic::History.live());
+                place.came(answer.and_then(|found| {
                     let Found::History(history) = found else { return Err(another()) };
                     *drives = history.disk_trends.iter().map(|t| t.disk.clone()).collect();
                     Ok(Rc::from(history))

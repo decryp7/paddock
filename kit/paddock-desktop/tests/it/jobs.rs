@@ -327,6 +327,8 @@ struct Agent {
     cancels: Rc<RefCell<Vec<Answer<()>>>>,
     /// What a page waits for.
     awaited: Rc<Cell<Option<JobId>>>,
+    /// What it does by itself.
+    own: Rc<Cell<Option<JobId>>>,
 }
 
 fn answer<T: Send + 'static>(to: &RefCell<Vec<Answer<T>>>, cx: &App) -> Task<Result<T, SharedString>> {
@@ -346,6 +348,10 @@ impl Owner for Agent {
 
     fn is_awaited(&self, job: &JobSnapshot, _: &App) -> bool {
         self.awaited.get() == Some(job.id)
+    }
+
+    fn is_asked_for(&self, job: &JobSnapshot, _: &App) -> bool {
+        self.own.get() != Some(job.id)
     }
 }
 
@@ -411,6 +417,26 @@ fn a_page_that_waits_for_a_job_says_its_end_itself(cx: &mut TestAppContext) {
     agent.awaited.set(Some(JobId(1)));
     seen.jobs(|jobs, cx| jobs.hear([ends("Copy recordings", 1), ends("Copy reports", 2)], cx));
     assert!(!seen.page.shows("Copy recordings: done") && seen.page.shows("Copy reports: done"));
+}
+
+#[gpui::test]
+fn what_nobody_asked_for_is_told_only_when_it_failed(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    let ends = |title: &str, id, end: Result<(), JobError>| {
+        let job = told(title, |job| drop(job.run(|_| end))).pop().unwrap();
+        JobSnapshot { id: JobId(id), ..job }
+    };
+    agent.own.set(Some(JobId(1)));
+    let news = [ends("Tidy up", 1, Ok(())), ends("Copy reports", 2, Ok(()))];
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(!seen.page.shows("Tidy up: done") && seen.page.shows("Copy reports: done"));
+    agent.own.set(Some(JobId(3)));
+    let news = [ends("Tidy up", 3, Err(JobError::Failed("The disk is full.".into())))];
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(seen.page.shows("Tidy up failed"));
 }
 
 #[gpui::test]

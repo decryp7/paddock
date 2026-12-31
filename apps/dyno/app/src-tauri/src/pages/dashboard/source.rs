@@ -48,7 +48,10 @@ impl Source {
         }
         cx.on_release(|source, cx| {
             let known = &mut source.known;
-            let (chosen, diagnosis) = (std::mem::take(&mut known.chosen), std::mem::take(&mut known.diagnosis));
+            let (chosen, diagnosis) = (
+                std::mem::take(&mut known.chosen),
+                std::mem::replace(&mut known.diagnosis, Live::counting(data::Counts::Once)),
+            );
             cx.set_global(Left { chosen, diagnosis });
         })
         .detach();

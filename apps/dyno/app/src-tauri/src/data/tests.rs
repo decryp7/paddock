@@ -52,7 +52,7 @@ fn shut(stage: &Stage) {
 }
 
 /// The agent stays connected and measures nothing more.
-fn silence(stage: &Stage) -> SampleHold {
+pub(super) fn silence(stage: &Stage) -> SampleHold {
     let hold = stage.agent.fake.hold_samples();
     assert!(hold.wait_parked(HANG), "the agent waits for the sensors");
     stage.cx.run_until_parked();
@@ -370,4 +370,28 @@ fn a_program_that_ends_answers_an_open_question(cx: &mut TestAppContext) {
     });
     cx.update(gpui::App::shutdown);
     assert_eq!(told.recv_timeout(HANG).unwrap(), None);
+}
+
+/// "In 3 hours" and "Last known" change by themselves, although nothing comes.
+#[gpui::test]
+fn the_windows_are_drawn_again_without_news(cx: &mut TestAppContext) {
+    struct Counts(Rc<RefCell<u32>>);
+    impl Render for Counts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            *self.0.borrow_mut() += 1;
+            div()
+        }
+    }
+    let stage = Stage::new(cx);
+    let drawn = Rc::new(RefCell::new(0));
+    let counts = drawn.clone();
+    let show = move |cx: &mut App| windows::show("counts", WindowOptions::default(), cx, |_, cx| cx.new(|_| Counts(counts)));
+    drop(stage.cx.update(show));
+    stage.cx.run_until_parked();
+    let before = *drawn.borrow();
+    stage.cx.run_until_parked();
+    assert_eq!(*drawn.borrow(), before, "nothing else draws it");
+    stage.cx.executor().advance_clock(CLOCK);
+    stage.cx.run_until_parked();
+    assert!(*drawn.borrow() > before);
 }

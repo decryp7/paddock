@@ -4,7 +4,7 @@ use super::{act_on, Anew, Answer, Of, Outcome};
 use crate::app;
 use crate::dto::CommandError;
 use crate::link::AgentRun;
-use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::jobs::{JobKind, JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
 use futures::channel::oneshot;
 use futures::future::{select, Either, Shared};
@@ -24,19 +24,38 @@ pub struct Begun<T> {
     pub ends: Task<Option<Answer<T>>>,
 }
 
+/// Which message the person gets about the end of a job that no page in front of them waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// They asked for it, so also that it is done.
+    HowItEnded,
+    /// It only looks whether something newer is there.
+    WhenItFailed,
+}
+
 /// Has the agent do `spec`. `read` takes the result apart; a result of another kind is an error. Whoever drops the task, or [`Begun`],
 /// doesn't wait any more, also when the agent has not answered yet.
 /// The agent does the same work only once at a time, so two that ask for the same get one job. The last one that leaves cancels it.
-pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, cx: &mut App) -> Task<Result<Begun<T>, CommandError>> {
+pub fn run<T: Send + 'static>(
+    spec: JobSpec,
+    read: fn(JobOutput) -> Option<T>,
+    told_of: Told,
+    cx: &mut App,
+) -> Task<Result<Begun<T>, CommandError>> {
     let (tell, told) = oneshot::channel();
     // It goes on when nobody waits any more: somebody has to cancel the job then.
     let kind = spec.kind().slug();
-    waits(cx, |waits| waits.asks(kind));
+    waits(cx, |waits| waits.asks(kind, told_of));
     cx.spawn(async move |cx| {
         let (job, of) = match begins(spec, cx).await {
             Ok(begun) => begun,
             Err(e) => {
-                cx.update(|cx| waits(cx, |waits| waits.is_answered(kind)));
+                cx.update(|cx| {
+                    waits(cx, |waits| {
+                        waits.is_answered(kind);
+                        waits.is_over(kind, told_of);
+                    })
+                });
                 // Nobody waits for the reason any more.
                 let _ = tell.send(Err(e));
                 return;
@@ -59,9 +78,19 @@ pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, c
         let _ = tell.send(Ok(Begun { id, ends }));
         let ended = match select(ended, brings.cancellation()).await {
             Either::Left((ended, _)) => ended,
-            Either::Right(_) => return cx.update(|cx| leaves(of, cx)),
+            Either::Right(_) => {
+                return cx.update(|cx| {
+                    waits(cx, |waits| waits.is_over(kind, told_of));
+                    leaves(of, cx);
+                })
+            }
         };
-        cx.update(|cx| waits(cx, |waits| waits.leaves(&of)));
+        cx.update(|cx| {
+            waits(cx, |waits| {
+                waits.is_over(kind, told_of);
+                waits.leaves(&of);
+            })
+        });
         let result = match ended {
             Ok(Ended::Done) => Some(cx.update(|cx| result(of, read, cx)).await),
             Ok(Ended::Cancelled) => None,
@@ -85,13 +114,29 @@ pub(super) struct Waits {
     waiting: HashMap<Of<u64>, usize>,
     /// The kinds of jobs that were asked for, before their number is known. A short one may end before the answer is here.
     asked: HashMap<&'static str, usize>,
+    /// The kinds of jobs that only look whether something newer is there.
+    silent: HashMap<&'static str, usize>,
     /// The jobs that were cancelled here because nobody waited any more, and when the agent has heard of it.
     cancelled: VecDeque<(Of<u64>, Shared<Task<()>>)>,
 }
 
 impl Waits {
-    fn asks(&mut self, kind: &'static str) {
+    fn asks(&mut self, kind: &'static str, told: Told) {
         *self.asked.entry(kind).or_default() += 1;
+        if told == Told::WhenItFailed {
+            *self.silent.entry(kind).or_default() += 1;
+        }
+    }
+
+    /// The job has ended, or nobody waits for it any more.
+    fn is_over(&mut self, kind: &'static str, told: Told) {
+        if let Some(silent) = self.silent.get_mut(kind).filter(|_| told == Told::WhenItFailed) {
+            *silent = silent.saturating_sub(1);
+        }
+    }
+
+    fn is_silent(&self, job: &JobSnapshot) -> bool {
+        self.silent.get(&*job.kind.0).is_some_and(|silent| *silent > 0)
     }
 
     fn is_answered(&mut self, kind: &'static str) {
@@ -210,6 +255,14 @@ impl jobs::Owner for AgentsJobs {
     fn is_awaited(&self, job: &JobSnapshot, cx: &App) -> bool {
         super::link(cx).read(cx).waits.is_awaited(job, self.whose.borrow().as_ref())
     }
+
+    /// The agent's upkeep is asked for only when a page waits for it.
+    fn is_asked_for(&self, job: &JobSnapshot, cx: &App) -> bool {
+        if super::link(cx).read(cx).waits.is_silent(job) {
+            return false;
+        }
+        !JobKind::from_slug(&job.kind.0).is_some_and(JobKind::is_upkeep) || self.is_awaited(job, cx)
+    }
 }
 
 /// Follows the agent's jobs, for the status bar and for [`run`].
@@ -282,7 +335,7 @@ mod tests {
     use dyno_core::time::Timestamp;
     use dyno_core::weblinks::HashSource;
     use gpui::TestAppContext;
-    use paddock_jobs::JobState;
+    use paddock_jobs::{JobError, JobState};
 
     const BLOCKER: &str = "WHO UID USER PID COMM WHAT WHY MODE\nPlayer 1000 sam 2210 player sleep Playing audio block\n";
 
@@ -317,7 +370,7 @@ mod tests {
     }
 
     fn begins(stage: &Stage) -> Task<Result<Begun<SleepReport>, CommandError>> {
-        stage.cx.update(|cx| run(JobSpec::SleepBlockers, sleep, cx))
+        stage.cx.update(|cx| run(JobSpec::SleepBlockers, sleep, Told::HowItEnded, cx))
     }
 
     /// A tool of the agent that answers when the sender is dropped.
@@ -334,7 +387,13 @@ mod tests {
         let begun = told(&stage, begins(&stage)).unwrap();
         let report = brought(told(&stage, begun.ends)).unwrap().unwrap();
         assert_eq!(report.blockers.len(), 1, "{report:?}");
-        let begun = told(&stage, stage.cx.update(|cx| run::<()>(JobSpec::SleepBlockers, |_| None, cx))).unwrap();
+        let begun = told(
+            &stage,
+            stage
+                .cx
+                .update(|cx| run::<()>(JobSpec::SleepBlockers, |_| None, Told::HowItEnded, cx)),
+        )
+        .unwrap();
         let why = brought(told(&stage, begun.ends)).unwrap().unwrap_err().message;
         assert_eq!(why, "The agent gave the result of another job. Try again.");
     }
@@ -347,7 +406,10 @@ mod tests {
             mode: FinderMode::Large,
             min_bytes: 1,
         };
-        let refused = told(&stage, stage.cx.update(|cx| run(JobSpec::FindFiles { query }, Some, cx)));
+        let refused = told(
+            &stage,
+            stage.cx.update(|cx| run(JobSpec::FindFiles { query }, Some, Told::HowItEnded, cx)),
+        );
         assert_eq!(
             refused.err().unwrap().message,
             "Choose the folder with the Choose folder button first."
@@ -357,7 +419,11 @@ mod tests {
             started: Some(Timestamp(1)),
         };
         let source = HashSource::Process(gone);
-        let begun = told(&stage, stage.cx.update(|cx| run(JobSpec::FileHash { source }, Some, cx))).unwrap();
+        let begun = told(
+            &stage,
+            stage.cx.update(|cx| run(JobSpec::FileHash { source }, Some, Told::HowItEnded, cx)),
+        )
+        .unwrap();
         let why = brought(told(&stage, begun.ends)).unwrap().unwrap_err().message;
         let jobs = stage.agent.shared().jobs.statuses();
         let job = JobSnapshot::from(jobs.into_iter().find(|j| j.id == begun.id.0).unwrap());
@@ -367,8 +433,11 @@ mod tests {
     #[gpui::test]
     fn a_cancelled_job_brings_nothing(cx: &mut TestAppContext) {
         let stage = Stage::new(cx);
-        let goes_on = held(&stage);
+        let (tools, goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+        stage.agent.tools("linux", tools.clone());
         let begun = told(&stage, begins(&stage)).unwrap();
+        // Cancelled before that, the job would end at once.
+        stage.until("the tool runs", || tools.have_begun());
         let (id, ends) = (begun.id, hears(begun.ends, &stage.cx));
         stage.cx.update(|cx| app::jobs(cx).update(cx, |jobs, cx| jobs.cancel(id, cx)));
         stage.until("the agent heard of it", || is_cancelled(&stage, id.0));
@@ -405,6 +474,40 @@ mod tests {
         stage.until("the agent's own is told", is_told);
     }
 
+    /// The agent keeps its lists ready by itself. The person hears of it when that failed.
+    #[gpui::test]
+    fn the_upkeep_of_the_agent_is_told_only_when_it_fails(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.main().click("alarms");
+        let ends = |id, kind: JobKind, end: Result<(), JobError>| {
+            #[derive(Default)]
+            struct Last(std::sync::Mutex<Option<JobSnapshot>>);
+            impl jobs::EventSink for Last {
+                fn emit(&self, job: &JobSnapshot) {
+                    *self.0.lock().unwrap() = Some(job.clone());
+                }
+            }
+            let last = std::sync::Arc::new(Last::default());
+            let job = jobs::JobRegistry::new(last.clone()).register(kind.slug(), kind.title(), None);
+            // Its end is in the snapshot.
+            drop(job.run(|_| end));
+            let job = last.0.lock().unwrap().take().unwrap();
+            stage
+                .cx
+                .update(|cx| app::jobs(cx).update(cx, |jobs, cx| jobs.hear([JobSnapshot { id: JobId(id), ..job }], cx)));
+            stage.cx.run_until_parked();
+        };
+        ends(7001, JobKind::RebuildIntel, Ok(()));
+        ends(7002, JobKind::SleepBlockers, Ok(()));
+        assert!(!stage.main().shows("Preparing your IP lists: done") && stage.main().shows("Reading sleep blockers: done"));
+        ends(
+            7003,
+            JobKind::RebuildIntel,
+            Err(JobError::Failed("The list could not be read.".into())),
+        );
+        assert!(stage.main().shows("Preparing your IP lists failed"));
+    }
+
     /// The page may go before the agent has answered, and after it.
     #[gpui::test]
     fn a_job_that_nobody_waits_for_is_cancelled(cx: &mut TestAppContext) {
@@ -438,7 +541,10 @@ mod tests {
         assert_eq!(first.id, second.id, "the agent does it once");
         drop(first);
         stage.cx.run_until_parked();
-        assert!(!is_cancelled(&stage, second.id.0), "the other one still waits");
+        // A wrong cancel may still be on its way to the agent, so it is looked for where it begins.
+        let cancels = stage.cx.update(|cx| waits(cx, |waits| waits.cancelled.len()));
+        assert_eq!(cancels, 0, "the other one still waits");
+        assert!(!is_cancelled(&stage, second.id.0));
         let ends = hears(second.ends, &stage.cx);
         drop(goes_on);
         stage.until("it ended", || ends.borrow().is_some());

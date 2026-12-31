@@ -41,6 +41,11 @@ pub trait Owner: 'static {
     fn is_awaited(&self, _job: &JobSnapshot, _cx: &App) -> bool {
         false
     }
+
+    /// Whether the person asked for this job. What the program does by itself needs no message when it went well, only when it didn't.
+    fn is_asked_for(&self, _job: &JobSnapshot, _cx: &App) -> bool {
+        true
+    }
 }
 
 impl Owner for Arc<JobRegistry> {
@@ -279,6 +284,7 @@ impl Jobs {
                 let why = known.lost.map(|lost| words::why(lost).into());
                 (NoticeSeverity::Warning, t("job-told-lost"), why)
             }
+            JobState::Done if !self.owner.is_asked_for(&known.job, cx) => return,
             JobState::Done => (NoticeSeverity::Success, t("job-told-done"), known.job.subject.clone()),
             JobState::Failed { message, .. } => (NoticeSeverity::Error, t("job-told-failed"), Some(message.clone())),
             JobState::Cancelled {

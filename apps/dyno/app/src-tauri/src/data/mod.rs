@@ -1,20 +1,24 @@
 //! What the windows know of the agent, and the only way to it.
 //!
-//! A page says how a value is asked for ([`Live::asked`], or an [`Asker`] for a model of its own), hears news of one kind ([`news`]), and
+//! A page says how a value is asked for (a [`Question`] in an [`Asked`], or an [`Asker`] for a model of its own), hears news of one kind ([`news`]), and
 //! does something ([`act`]). It keeps what comes in a [`Live`]. That another agent came or that news was lost is heard only in here: then
 //! everything is asked for again. Nothing here waits on the window's thread.
 
+mod asked;
 mod bridge;
 pub mod job;
 mod live;
 mod pulse;
+#[cfg(test)]
+mod words_of_now;
 
+pub use asked::{Asked, Came, From, How, Question};
 pub(crate) use bridge::Bridge;
 use bridge::Missed;
 pub use bridge::Toast;
 #[cfg(test)]
 pub(crate) use live::made;
-pub use live::{draw, Answer, Live, Of, Outcome, Shows, Standing};
+pub use live::{all, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
 
 use crate::agent_start::Started;
 use crate::background;
@@ -49,6 +53,8 @@ use std::time::Duration;
 
 /// How often it is looked whether news still comes, while somebody watches.
 const LOOKS: Duration = Duration::from_secs(1);
+/// How often the windows are drawn again without news: "in 3 hours" and "Open now, until 14:00" change by themselves.
+const CLOCK: Duration = Duration::from_secs(30);
 
 /// Readings that the pages wait for don't come, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +157,15 @@ pub(crate) fn start(bridge: Arc<Bridge>, mut called: UnboundedReceiver<()>, star
                 return;
             }
         }
+    })
+    .detach();
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(CLOCK).await;
+        cx.update(|cx| {
+            if !cx.windows().is_empty() {
+                cx.refresh_windows();
+            }
+        });
     })
     .detach();
     behind
@@ -313,6 +328,7 @@ pub fn standing(cx: &App) -> Standing {
         // Between two connections it is still the one before.
         agent: link.started.link.connection().or_else(|| link.known.clone()).map(|c| c.agent),
         away: link.pulse.away().map(Into::into),
+        now: jiff::Timestamp::now(),
     }
 }
 
@@ -366,18 +382,19 @@ type Place<V, T> = fn(&mut V) -> &mut Live<T>;
 impl<T: 'static> Live<T> {
     /// A value that comes by itself with the readings, for as long as its page is there.
     ///
-    /// `place` is where the page keeps it, and `read` takes it out of the readings (`None`: they don't have it this time;
-    /// when that goes on, the page says so). `then` is called after each new value, for a page that hands it on.
-    pub fn new<V: 'static>(
+    /// `place` is where the page keeps it, and `read` takes it out of the readings: an `Option`, or a measurement that the computer may not
+    /// have, as the agent gives it ([`Taken`]). `then` is called after each new value, for a page that hands it on.
+    pub fn new<V: 'static, R: Into<Taken<T>>>(
         detail: LiveDetail,
         cx: &mut Context<V>,
         place: Place<V, T>,
-        read: impl Fn(&LiveUpdate) -> Option<T> + 'static,
+        read: impl Fn(&LiveUpdate) -> R + 'static,
         then: impl Fn(&mut V, &mut Context<V>) + 'static,
     ) -> Live<T> {
         let link = link(cx).clone();
         let watched = link.update(cx, |link, cx| link.watch(detail, cx));
-        let mut live = Live::default();
+        // That none comes any more is heard below.
+        let mut live = Live::told();
         match link.read(cx).pulse.trouble() {
             Some(why) => live.troubled(Trouble::Away(why.to_string().into())),
             None => live.asks(),
@@ -387,16 +404,22 @@ impl<T: 'static> Live<T> {
             let now = cx.background_executor().now();
             let live = place(page);
             let since = *live.since.get_or_insert(now);
-            if let Some(value) = read(update) {
-                live.since = Some(now);
+            match read(update).into() {
                 // Only the agent of the newest connection sends readings.
-                live.came(Answer::new(Ok(value), standing(cx).agent));
-                then(page, cx);
-                cx.notify();
-            } else if freshness_of(now.saturating_duration_since(since), comes_each(detail, &update.overhead)) == Freshness::Stale {
-                live.troubled(Trouble::Away(MISSING.into()));
-                cx.notify();
+                Taken::Is(value) => live.came(Answer::new(Ok(value), standing(cx).agent)),
+                // The next reading comes by itself, so nothing is there to try again.
+                Taken::None(why) | Taken::Never(why) => live.is_none(Trouble::Never(why.into())),
+                Taken::Missing => {
+                    if freshness_of(now.saturating_duration_since(since), comes_each(detail, &update.overhead)) == Freshness::Stale {
+                        live.troubled(Trouble::Away(MISSING.into()));
+                        cx.notify();
+                    }
+                    return;
+                }
             }
+            live.since = Some(now);
+            then(page, cx);
+            cx.notify();
         });
         let away = cx.subscribe(&news, move |page, _, Away(why): &Away, cx| {
             let live = place(page);
@@ -414,79 +437,6 @@ impl<T: 'static> Live<T> {
         live._hears = vec![came, away, again, cx.observe(&link, |_, _, cx| cx.notify())];
         live
     }
-
-    /// A value that is asked for: now, when another agent came or news was lost, and whenever the page wants ([`Live::again`]).
-    ///
-    /// `place` is where the page keeps it, `request` makes the question of what the page shows then, `read` takes the answer apart, and
-    /// `then` is called after each answer, for a page that hands it on.
-    pub fn asked<V: 'static>(
-        cx: &mut Context<V>,
-        place: Place<V, T>,
-        request: impl Fn(&V) -> Request + 'static,
-        read: fn(Reply) -> Option<T>,
-        then: impl Fn(&mut V, &mut Context<V>) + 'static,
-    ) -> Live<T>
-    where
-        T: Send,
-    {
-        let page = cx.weak_entity();
-        let (request, then) = (Rc::new(request), Rc::new(then));
-        let asks: live::AsksAgain = Rc::new(move |loud, cx| {
-            let (page, request, then) = (page.clone(), request.clone(), then.clone());
-            // The page may be asking from within itself, or not be there yet.
-            cx.defer(move |cx| {
-                // conformance: dropped-error — a page that was left has no question
-                let _ = page.update(cx, |page, cx| puts(page, place, request(page), loud, read, then, cx));
-            });
-        });
-        asks(true, cx);
-        let link = link(cx).clone();
-        let news = link.read(cx).news.clone();
-        let again = asks.clone();
-        let mut live = Live::default();
-        live.asks_again = Some(asks);
-        live._hears = vec![
-            cx.subscribe(&news, move |_, _, _: &Anew, cx| again(false, cx)),
-            cx.observe(&link, |_, _, cx| cx.notify()),
-        ];
-        live
-    }
-}
-
-/// Puts the question of a [`Live::asked`], and its answer in its place.
-fn puts<V: 'static, T: Send + 'static>(
-    page: &mut V,
-    place: Place<V, T>,
-    request: Request,
-    loud: bool,
-    read: fn(Reply) -> Option<T>,
-    then: Rc<impl Fn(&mut V, &mut Context<V>) + 'static>,
-    cx: &mut Context<V>,
-) {
-    let live = place(page);
-    if loud {
-        live.asks();
-        cx.notify();
-    }
-    live.open = true;
-    live.question += 1;
-    let question = live.question;
-    let answer = answer_to(request, None, read, cx);
-    cx.spawn(async move |page, cx| {
-        let answer = answer.await;
-        // conformance: dropped-error — a page that was left needs no answer
-        let _ = page.update(cx, |page, cx| {
-            let live = place(page);
-            // Else the page shows something else meanwhile, and asked for that.
-            if live.question == question {
-                live.open = false;
-                live.came(answer);
-                then(page, cx);
-                cx.notify();
-            }
-        });
-    })
-    .detach();
 }
 
 /// Asks for a model that decides itself what it needs. It is made with what the page asks when everything has to be asked again, so no
@@ -527,7 +477,7 @@ impl Asker {
 }
 
 /// Does something for the person that only the agent can: start, cancel, open, save. For a value that a page shows there are
-/// [`Live::asked`] and [`Asker`].
+/// [`Asked`] and [`Asker`].
 pub fn act<T: Send + 'static>(request: Request, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Outcome<T>> {
     let done = answer_to(request, None, read, cx);
     cx.foreground_executor().spawn(async move { Outcome(done.await) })
