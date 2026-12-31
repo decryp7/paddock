@@ -10,9 +10,7 @@ pub mod dashboard;
 pub mod disk_map;
 pub(crate) mod exports;
 pub mod extras;
-pub mod firewall;
-pub mod inventory;
-pub mod lifespan;
+pub mod health;
 pub(crate) mod lines;
 mod lists;
 mod map;
@@ -182,12 +180,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|_, cx| cx.new(recorder::Recorder::new).into()),
     },
-    later(
-        "health",
-        "Health",
-        IconName::Heart,
-        "How well the computer is, with the reasons, and what starts at sign-in.",
-    ),
+    Place {
+        id: "health",
+        name: "Health",
+        icon: IconName::Heart,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(health::Health::new).into()),
+    },
     Place {
         id: "power",
         name: "Power",

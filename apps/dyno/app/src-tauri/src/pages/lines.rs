@@ -83,6 +83,14 @@ pub(crate) fn marked(said: &'static str, tone: Tone) -> Cell {
     }
 }
 
+/// Words with a place in an order that is not the alphabet's.
+pub(crate) fn ranked(rank: i32, cell: Cell) -> Cell {
+    Cell {
+        number: Some(rank.into()),
+        ..cell
+    }
+}
+
 /// The path of a file: its name comes first, and the whole path is copied.
 pub(crate) fn file(path: &str) -> Cell {
     Cell {

@@ -11,6 +11,8 @@ mod source;
 mod tiles;
 mod view;
 
+pub(crate) use model::score;
+pub(crate) use tiles::draw_score;
 pub use view::Dashboard;
 
 /// How well the computer does, in a colour and a word.
