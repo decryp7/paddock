@@ -77,7 +77,8 @@ fn lands(main: &str, branch: &str) -> String {
 
 /// Main undid a merge that had landed, in the shape of a merge by hand (`main`) and of a landing (`l-main`); each other branch is a shape.
 fn build(b: &Path, _: &Path) {
-    git(b, &["init", "-q", "-b", "main"]);
+    git(b, &["init", "-q", "-b", "main", "--template="]);
+    git(b, &["config", "core.logAllRefUpdates", "false"]);
     paddock_testkit::git_fixture::lf_only(b);
     commit(b, "base.txt", "base");
     git(b, &["tag", "base"]);
@@ -437,6 +438,10 @@ fn build(b: &Path, _: &Path) {
     commit(b, "topic.txt", "feat: topic");
     merge(b, "u-main", "Merge main into unread");
     git(b, &["checkout", "-q", "main"]);
+    // Every test copies this repository file by file, and many do it at the same moment. Packed, without hooks and reflogs, it is 20 files
+    // and not 464 (docs/benchmarks.md, "The merge check's lost-work tests").
+    git(b, &["repack", "-adq"]);
+    git(b, &["pack-refs", "--all"]);
 }
 
 fn repo() -> tempfile::TempDir {
@@ -482,7 +487,7 @@ struct Shape {
 }
 
 /// One merge, several and a range give the same answer for every shape, and red means that the work is gone. A shape is a test of its own,
-/// because each costs up to forty seconds on the Windows runner; written here, it can't be left out.
+/// because each starts `./dev` three or four times, which takes time on a busy Windows PC; written here, it can't be left out.
 macro_rules! every_way_to_ask_gives_the_same_answer {
     ($($name:ident => $tip:literal, $main:literal, $merges:expr, $lost:literal, $there:literal, $why:literal;)+) => {
         mod every_way_to_ask_gives_the_same_answer {
@@ -684,7 +689,7 @@ fn ways(text: &str) -> Ways {
 }
 
 /// Every form in which work is refused, each with the ways out that are tried from it: what origin's main is, the branch, and how it was
-/// asked. A form and a way are a test of their own, because one costs up to forty-five seconds on the Windows runner.
+/// asked. A form and a way are a test of their own, because one starts `./dev` up to eight times, which takes time on a busy Windows PC.
 macro_rules! refused {
     ($($form:ident($main:literal, $tip:literal, $ask:expr): $($way:ident)+;)+) => {
         $(mod $form {
