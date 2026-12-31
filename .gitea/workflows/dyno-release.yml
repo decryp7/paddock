@@ -111,7 +111,7 @@ jobs:
           case "$GITHUB_REF" in
             refs/tags/*)
               # A run by hand is a rehearsal. On a tag it would have the real key and publish beside the tag's own run.
-              if [ "$GITHUB_EVENT_NAME" = never ]; then
+              if [ "$GITHUB_EVENT_NAME" != push ]; then
                 echo "::error::A release starts from its tag alone, never by hand on it. Next: open the run that the tag started and run its failed jobs again; for a rehearsal, start this from a branch."
                 exit 1
               fi
