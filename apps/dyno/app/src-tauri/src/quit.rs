@@ -5,6 +5,7 @@
 //! Pure over the [`System`] port and plain closures: the tests use the shared fakes and a temporary folder, never the real
 //! launchd, systemd or the user's Dyno (ER-14).
 
+use crate::limits::at_most;
 use crate::link::ServiceState;
 use paddock_service::stop::{stop, StopError, StopMechanism, StopTimings, Stopped};
 use paddock_service::System;
@@ -285,7 +286,7 @@ impl LiveAgent {
         LiveAgent {
             dirs,
             target: None,
-            wait: StopTimings::default().gone_wait,
+            wait: at_most(StopTimings::default().gone_wait),
             pause: Box::new(|| std::thread::sleep(Duration::from_millis(100))),
         }
     }
@@ -437,7 +438,7 @@ pub fn longest_quit(timings: StopTimings) -> Duration {
 /// An agent may still run, and why. The app ends all the same.
 pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, String> {
     let timings = StopTimings {
-        gone_wait: timings.gone_wait.saturating_sub(end_what_needs_dyno(&steps.link)),
+        gone_wait: at_most(timings.gone_wait.saturating_sub(end_what_needs_dyno(&steps.link))),
         ..timings
     };
     let ((), work_ended) = close(steps, |_| ());
@@ -574,7 +575,7 @@ impl StopSteps for ThisDyno {
     }
     fn end_service_work(&mut self) -> bool {
         self.ops.quit();
-        self.ops.wait(REPAIR_END_WAIT)
+        self.ops.wait(at_most(REPAIR_END_WAIT))
     }
     fn quit_link(&mut self) {
         self.link.quit();
@@ -585,7 +586,10 @@ impl StopSteps for ThisDyno {
             sys.as_mut(),
             service,
             &mut LiveAgent::new(self.link.dirs.clone()),
-            StopTimings::default(),
+            StopTimings {
+                gone_wait: at_most(StopTimings::default().gone_wait),
+                ..StopTimings::default()
+            },
         )
     }
 }
@@ -1116,7 +1120,6 @@ mod tests {
         assert_eq!(LiveAgent::new(dirs).ask_to_exit(), Ok(false));
     }
 
-    /// A process of its own that runs until it is ended (a stand-in for the agent).
     /// A process that stands for the agent. It outlives every test, and it ends with the value.
     fn long_process() -> paddock_testkit::process::TestChild {
         #[cfg(unix)]
@@ -1223,11 +1226,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let blocker = dir.join("data");
         std::fs::write(&blocker, "a file where the data folder should be").unwrap();
-        let e = LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker))
-            // clock: expires — nobody lets go of the data folder
-            .with_wait(Duration::from_millis(100))
-            .ask_to_exit()
-            .unwrap_err();
+        let e = LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker)).ask_to_exit().unwrap_err();
         assert!(e.contains("could not be looked at"), "{e}");
         let e = LeftAgent(LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker))).gone().unwrap_err();
         assert!(e.contains("could not be looked at"), "{e}");
