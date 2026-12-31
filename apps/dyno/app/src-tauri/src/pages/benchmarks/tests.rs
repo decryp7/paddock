@@ -319,6 +319,26 @@ fn the_drive_of_a_result_is_the_one_with_its_identity() {
     }
 }
 
+/// Two drives can be folders of one share, and the test file goes into the one that was tested.
+#[test]
+fn of_two_folders_of_one_share_the_one_with_the_name_is_meant() {
+    let of_the_share = |name| Volume {
+        identity: Some("nas/media".into()),
+        ..share(name)
+    };
+    let there = ["Films", "Music"].map(of_the_share);
+    let music = KindResult {
+        device: Some("Music".into()),
+        drive: Some("nas/media".into()),
+        ..result(Disk, BenchStatus::Failed { reason: "No.".into() })
+    };
+    let found = |there| drive_of(Some(there), &music).map(|v| v.name.as_str());
+    assert_eq!(found(&there), Ok("Music"));
+    // Only the other folder is there: nothing is written into it.
+    let why = found(&there[..1]).unwrap_err().asked_again();
+    assert!(why.contains("Music is not there any more"), "{why}");
+}
+
 /// Another list of the agent may give the same number to another adapter.
 #[test]
 fn what_is_gone_is_not_chosen_any_more() {

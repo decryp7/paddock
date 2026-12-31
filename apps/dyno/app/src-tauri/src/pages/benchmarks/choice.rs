@@ -122,7 +122,8 @@ impl<T: Into<String>> From<T> for No {
     }
 }
 
-/// The drive that a result is of. `volumes`: the drives that are there now, when they are known.
+/// The drive that a result is of. `volumes`: the drives that are there now, when they are known. A drive that has another name or place now is
+/// found by its identity. Two network drives can be folders of one share, with one identity, so there the name counts too.
 ///
 /// # Errors
 /// It isn't there, or the result doesn't say which one it was, in words.
@@ -130,9 +131,11 @@ pub(super) fn drive_of<'a>(volumes: Option<&'a [Volume]>, result: &KindResult) -
     let (Some(name), Some(identity)) = (&result.device, &result.drive) else {
         return Err("The result doesn't say for sure which drive it was. Choose the drive above and run the test again.".into());
     };
-    let mut volumes = volumes.ok_or(UNKNOWN)?.iter();
-    volumes
-        .find(|v| v.identity.as_ref() == Some(identity))
+    let same = |v: &&Volume| v.identity.as_ref() == Some(identity);
+    let volumes = volumes.ok_or(UNKNOWN)?.iter().filter(same);
+    let named = volumes.clone().find(|v| v.name == *name);
+    named
+        .or_else(|| volumes.clone().find(|v| !matches!(v.location, VolumeLocation::Network { .. })))
         .ok_or_else(|| format!("{name} is not there any more. Connect it and try again.").into())
 }
 
