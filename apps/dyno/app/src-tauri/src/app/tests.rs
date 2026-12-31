@@ -801,6 +801,28 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
     assert_eq!(changes(&stage)[before + 2..], ["service uninstall", "app item false"]);
 }
 
+/// A person learns here what goes on after Quit: a planned sleep comes only while something of Dyno runs.
+#[gpui::test]
+fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
+    for os in ["macos", "linux"] {
+        let says = super::what_quitting_ends(os);
+        assert!(
+            says.contains("goes on measuring after you quit it, and planned sleep still comes"),
+            "{says}"
+        );
+        assert!(says.contains("Without it, both stop"), "{says}");
+    }
+    let says = super::what_quitting_ends("windows");
+    assert!(
+        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+        "{says}"
+    );
+    let stage = Stage::new(cx);
+    let page = at_login_settings(&stage);
+    let says = super::what_quitting_ends(std::env::consts::OS);
+    assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
+}
+
 /// The next start, with Dyno's setting on. What the Task Manager switched off stays off, and the page says so. An entry that is gone comes back
 /// on Windows, where cleaners take it; elsewhere it stays away.
 #[gpui::test]

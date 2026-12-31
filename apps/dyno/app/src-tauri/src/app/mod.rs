@@ -207,10 +207,23 @@ pub(crate) fn show(cx: &mut App) -> Showing {
     })
 }
 
+/// What goes on after Quit. Only a service that the system runs keeps the agent, and Windows has none (`quit::keeps_measuring`).
+fn what_quitting_ends(os: &str) -> &'static str {
+    match os {
+        "windows" => "When you quit Dyno, it stops measuring, and planned sleep doesn't come until you open it again.",
+        _ => {
+            "With it, Dyno also goes on measuring after you quit it, and planned sleep still comes. Without it, both stop until you open \
+             Dyno again."
+        }
+    }
+}
+
 fn start_settings(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
-    settings.register(Arc::new(paddock_desktop::login::section()))?;
+    let login = paddock_desktop::login::section();
+    let about = format!("{} {}", login.description, what_quitting_ends(std::env::consts::OS));
+    settings.register(Arc::new(login.describe(about)))?;
     settings.register(Arc::new(ai_access::section()))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
