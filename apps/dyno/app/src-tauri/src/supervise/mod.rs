@@ -264,6 +264,7 @@ mod tests {
         assert_eq!(transitions.steps(), 2);
         // The owner ended: a waiter for a state that never comes stops waiting.
         assert_eq!(transitions.wait_until(|s| *s > 100), 3);
+        // clock: expires — the owner, which is gone
         assert!(transitions.wait_until_for(Duration::from_millis(1), |s| *s > 100).is_none());
     }
 
@@ -297,6 +298,7 @@ mod tests {
         let (tx, rx) = channel();
         let transitions = Transitions::new(0);
         let owner = run_owner("t", Counter(0), rx, transitions.clone(), |_| (), |_| {}).unwrap();
+        // clock: data — the pace of the ticks; their number decides
         let ticker = spawn_ticker("tick", Duration::from_millis(1), tx, || 1, transitions.clone()).unwrap();
         owner.join().unwrap();
         ticker.join().unwrap();

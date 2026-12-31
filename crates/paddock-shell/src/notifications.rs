@@ -56,13 +56,9 @@ pub fn schema() -> SettingsSection {
             )
             .describe("A message you can already see in the window in front never notifies."),
         )
-        .field(SettingField::new("quietHoursOn", "Quiet hours", FieldKind::Bool, false).describe("Hold system notifications at night."))
+        .field(SettingField::new("quietHoursOn", "Quiet hours", FieldKind::Bool, false).describe("Hold system notifications at night. A failure that stops the work still notifies."))
         .field(SettingField::new("quietStart", "Quiet from", time(), "22:00").describe("Local time, 24-hour (HH:MM)."))
         .field(SettingField::new("quietEnd", "Quiet until", time(), "07:00").describe("Local time; before the start means it ends the next morning."))
-        .field(
-            SettingField::new("criticalInQuietHours", "Critical failures break the quiet", FieldKind::Bool, d.critical_in_quiet_hours)
-                .describe("A failure that stops the work still notifies during quiet hours."),
-        )
         .field(
             SettingField::new("cooldownSecs", "Same problem again after", int(&COOLDOWN_SECS, "seconds"), i64::from(d.cooldown_secs))
                 .describe("A problem that already notified stays quiet for this long, however often it repeats."),
@@ -101,9 +97,6 @@ pub fn from_values(values: &ValidValues) -> OsSettings {
     OsSettings {
         level,
         quiet_hours,
-        critical_in_quiet_hours: values
-            .bool("criticalInQuietHours")
-            .unwrap_or(d.critical_in_quiet_hours),
         cooldown_secs: number("cooldownSecs", d.cooldown_secs),
         burst: number("burst", d.burst),
         burst_window_secs: number("burstWindowSecs", d.burst_window_secs),
@@ -192,6 +185,36 @@ mod tests {
     #[test]
     fn values_that_cannot_be_read_fall_back_to_the_defaults() {
         assert_eq!(from_values(&ValidValues::default()), OsSettings::default());
+    }
+
+    /// An earlier version had one setting more. Its stored value is no trouble for the others.
+    #[test]
+    fn a_stored_value_of_a_setting_that_is_gone_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let earlier = schema().field(SettingField::new(
+            "criticalInQuietHours",
+            "Critical failures break the quiet",
+            FieldKind::Bool,
+            true,
+        ));
+        let first = Settings::open(&file);
+        first
+            .register(section(earlier, |_: &ValidValues| Ok(())))
+            .unwrap();
+        let kept = json!({ "burst": 7, "criticalInQuietHours": false });
+        assert!(first.set(NOTIFICATIONS, &kept).unwrap().applied);
+        let shared = SharedOsSettings::default();
+        Settings::open(&file)
+            .register(notifications_section(shared.clone()))
+            .unwrap();
+        assert_eq!(
+            shared.get(),
+            OsSettings {
+                burst: 7,
+                ..OsSettings::default()
+            }
+        );
     }
 
     #[test]

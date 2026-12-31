@@ -8,7 +8,7 @@
 //! - a `mod fake` or `mod testing`;
 //! - an `impl` of a trait for a type named `Fake*`, `Stub*` or `Scripted*`.
 //!
-//! The shipped set is not hand-kept: the package of every program that `windows/per-machine.json` of the app lists (the helper
+//! The shipped set is not hand-kept: the package of every program that the app's `bundle.toml` lists (the helper
 //! included), plus their normal path dependencies inside `apps/dyno` (read from `cargo metadata`). Family crates are out of scope.
 //! Known limits: it does not look into inherent `impl` blocks (`impl X { pub fn fake() }`) or `macro_rules!` output, and family
 //! crates (`paddock_jobs::FakeClock`, `FakeSystemd`, `FakeWire`, `FakeToaster`) are a follow-up (ADR 0033 review P2-4).
@@ -463,21 +463,21 @@ fn workspace() -> (PathBuf, BTreeMap<String, Package>) {
     (dyno, packages)
 }
 
-/// The package of each installed program (`programs` of `windows/per-machine.json`), and every normal path dependency inside `apps/dyno`.
+/// The package of each program that `bundle.toml` puts into the packages, and every normal path dependency inside `apps/dyno`.
 fn shipped_set() -> BTreeSet<String> {
     let (dyno, packages) = workspace();
-    let installer: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dyno.join("app/src-tauri/windows/per-machine.json")).unwrap()).unwrap();
+    let manifest: toml::Table = std::fs::read_to_string(dyno.join("app/src-tauri/bundle.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let side = manifest["side_programs"].as_array().unwrap();
     let mut todo = Vec::new();
-    for program in installer["programs"].as_array().unwrap() {
+    for program in side.iter().chain([&manifest["program"]]) {
         let program = program.as_str().unwrap();
-        // The app is a library until the GPUI version, so its package is found by its name and not by a program.
-        let owner = packages
-            .iter()
-            .find(|(name, p)| p.bins.iter().any(|b| b == program) || (program == "dyno-app" && *name == program));
+        let owner = packages.iter().find(|(_, p)| p.bins.iter().any(|b| b == program));
         todo.push(
             owner
-                .unwrap_or_else(|| panic!("no package builds the installed program {program}"))
+                .unwrap_or_else(|| panic!("no package builds the program {program} of bundle.toml"))
                 .0
                 .clone(),
         );

@@ -21,6 +21,7 @@ use dyno_core::helper_processes::{OwnerKind, ProcState, ProcessEntry, ProcessPag
 use dyno_core::helper_requests::{ProcessQuery, RequestClass, MAX_PROCESS_PAGE};
 use dyno_core::metrics::Reading;
 use dyno_core::others::{OtherUsers, ProcessProvenance};
+use dyno_core::per_second::{per_second, Look};
 use dyno_core::ports::{PlatformError, ProcessSource};
 use dyno_core::process::{Measured, Owner, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, UnavailableReason};
 use dyno_core::read_via::ReadVia;
@@ -160,17 +161,23 @@ fn key_of(e: &ProcessEntry) -> Option<(Pid, i64)> {
 /// or no time passed. A counter that went backwards (a reused handle) is not a rate.
 pub fn rates_between(before: &ProcessEntry, now: &ProcessEntry, dt: Duration, cores: usize) -> Option<Rates> {
     let (a, b) = (key_of(before)?, key_of(now)?);
-    let secs = dt.as_secs_f64();
-    if a != b || secs <= 0.0 {
+    if a != b || dt.is_zero() {
         return None;
     }
-    let per_second = |x: Option<u64>, y: Option<u64>| Some(y?.checked_sub(x?)? as f64 / secs);
-    let cpu = per_second(before.cpu_time_ms, now.cpu_time_ms)
+    let rate = |x: Option<u64>, y: Option<u64>| {
+        let look = |of, count: u64| Look {
+            of,
+            counts: [count as f64],
+        };
+        let [rate] = per_second(x.map(|x| look(&a, x)), look(&b, y?), dt).ok()?;
+        Some(rate)
+    };
+    let cpu = rate(before.cpu_time_ms, now.cpu_time_ms)
         .map(|ms_per_s| (ms_per_s / 1_000.0 / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32);
     Some(Rates {
         cpu,
-        read_bps: per_second(before.disk_read_bytes, now.disk_read_bytes),
-        write_bps: per_second(before.disk_written_bytes, now.disk_written_bytes),
+        read_bps: rate(before.disk_read_bytes, now.disk_read_bytes),
+        write_bps: rate(before.disk_written_bytes, now.disk_written_bytes),
     })
 }
 
@@ -200,8 +207,14 @@ pub fn sample_of(e: &ProcessEntry, rates: Option<Rates>) -> ProcessSample {
         (_, OwnerKind::System) => Measured::Value("SYSTEM".into()),
         _ => Measured::unavailable(UnavailableReason::NotSupported),
     };
-    // The first sweep has no earlier one to compare with: the rate is "not read yet", never 0.
-    let or_unread = |v: Option<f64>| v.map_or(Measured::unavailable(UnavailableReason::NotSupported), Measured::Value);
+    // The first sweep has no earlier one to compare with: the rate is "not read yet", never 0. Without a counter there is never one.
+    let why = |count: Option<u64>| {
+        if count.is_some() {
+            UnavailableReason::NotYet
+        } else {
+            UnavailableReason::NotSupported
+        }
+    };
     ProcessSample {
         pid: e.pid,
         parent: e.parent,
@@ -210,12 +223,16 @@ pub fn sample_of(e: &ProcessEntry, rates: Option<Rates>) -> ProcessSample {
         user: account,
         cpu: rates
             .and_then(|r| r.cpu)
-            .map_or(Measured::unavailable(UnavailableReason::NotSupported), Measured::Value),
+            .map_or_else(|| Measured::unavailable(why(e.cpu_time_ms)), Measured::Value),
         memory: e
             .memory_bytes
             .map_or(Measured::unavailable(UnavailableReason::NotPermitted), Measured::Value),
-        disk_read_bps: or_unread(rates.and_then(|r| r.read_bps)),
-        disk_write_bps: or_unread(rates.and_then(|r| r.write_bps)),
+        disk_read_bps: rates
+            .and_then(|r| r.read_bps)
+            .map_or_else(|| Measured::unavailable(why(e.disk_read_bytes)), Measured::Value),
+        disk_write_bps: rates
+            .and_then(|r| r.write_bps)
+            .map_or_else(|| Measured::unavailable(why(e.disk_written_bytes)), Measured::Value),
         started: e.started.map_or(Measured::unavailable(UnavailableReason::NotSupported), |s| {
             Measured::Value(Timestamp(s.saturating_mul(1_000)))
         }),
@@ -232,11 +249,15 @@ pub fn others_of(
 ) -> OtherUsers {
     let cpu = before
         .and_then(|(b, dt)| {
-            let secs = dt.as_secs_f64();
-            let ms = total.cpu_time_ms.checked_sub(b.cpu_time_ms)?;
-            (secs > 0.0).then(|| (ms as f64 / 1_000.0 / secs / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32)
+            // All other accounts together are always the same thing.
+            let look = |ms: u64| Look {
+                of: &(),
+                counts: [ms as f64],
+            };
+            let [ms_per_s] = per_second(Some(look(b.cpu_time_ms)), look(total.cpu_time_ms), dt).ok()?;
+            Some((ms_per_s / 1_000.0 / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32)
         })
-        .map_or(Measured::unavailable(UnavailableReason::NotSupported), Measured::Value);
+        .map_or(Measured::unavailable(UnavailableReason::NotYet), Measured::Value);
     OtherUsers {
         count: total.processes,
         cpu,

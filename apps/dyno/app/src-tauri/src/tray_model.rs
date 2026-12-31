@@ -161,58 +161,6 @@ pub fn parse_items(text: &str) -> Vec<ItemSpec> {
     out
 }
 
-/// What changing the icons from `current` to `wanted` takes. The OS icon belongs to the item's id (its identity, and on Windows
-/// its pin and its place among the pinned icons; on macOS its saved position), and nothing else of the spec is native: only items
-/// that are gone are removed, only new ids are made, and an item whose style, format, label or metric changed keeps its icon and
-/// is repainted with its next frame.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SyncPlan {
-    /// Ids to remove, sorted.
-    pub remove: Vec<String>,
-    /// Specs to make, in `wanted` order.
-    pub create: Vec<ItemSpec>,
-    /// Specs that changed on an icon that stays, in `wanted` order.
-    pub update: Vec<ItemSpec>,
-}
-
-/// The [`SyncPlan`] from the icons now there to the wanted specs.
-pub fn plan_sync(current: &std::collections::HashMap<String, ItemSpec>, wanted: &[ItemSpec]) -> SyncPlan {
-    let mut remove: Vec<String> = current.keys().filter(|id| !wanted.iter().any(|w| &w.id == *id)).cloned().collect();
-    remove.sort();
-    let create = wanted.iter().filter(|w| !current.contains_key(&w.id)).cloned().collect();
-    let update = wanted
-        .iter()
-        .filter(|w| current.get(&w.id).is_some_and(|old| old != *w))
-        .cloned()
-        .collect();
-    SyncPlan { remove, create, update }
-}
-
-/// What one drawn frame costs the native icon. The picture is set in ONE call when it changed (a second call renders the
-/// status item twice and flickers on macOS, where `set_icon` and then `set_icon_as_template` did exactly that) and not at
-/// all when only the tooltip changed (each set redraws the item; an idle Dyno's window-server cost was mostly these redraws,
-/// docs/performance.md 2026-11-03), the tooltip is sent only when its text changed, and the saved position is refreshed on
-/// the first draw and every 30th.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaintOps {
-    /// Calls that set the picture: 1 when it changed, else 0.
-    pub image_sets: u8,
-    /// Whether the tooltip is sent.
-    pub tooltip: bool,
-    /// Whether the macOS position copy is refreshed.
-    pub save_position: bool,
-}
-
-/// The [`PaintOps`] of the `count`th draw (1-based) of an item whose tooltip was `previous`; `picture_changed` says whether
-/// its picture differs from the one last set (true for the first draw).
-pub fn paint_ops(previous: &str, tooltip: &str, picture_changed: bool, count: u64) -> PaintOps {
-    PaintOps {
-        image_sets: u8::from(picture_changed),
-        tooltip: previous != tooltip,
-        save_position: crate::tray_identity::should_save_position(count),
-    }
-}
-
 /// The longest tooltip in UTF-16 units that every platform shows whole: the Windows notification area keeps 127 (its `szTip` holds 128
 /// with the terminating zero); macOS and the status-notifier hosts have no such limit but a long tip is unreadable anyway.
 pub const TOOLTIP_MAX_UNITS: usize = 127;
@@ -228,6 +176,8 @@ pub enum TipState {
     Unavailable,
     /// The agent is not running, so there is no reading.
     AgentAway,
+    /// The agent is connected, and its last reading is too old.
+    AgentSilent,
     /// The per-core bars: the total and the busiest core, in percent.
     Cores {
         /// The CPU total.
@@ -243,9 +193,10 @@ pub enum TipState {
 pub fn item_tooltip(name: &str, state: &TipState) -> String {
     let text = match state {
         TipState::Value(v) => format!("{name} {v}"),
-        TipState::Alert(v) => format!("{name} {v} (alert: above its limit)"),
+        TipState::Alert(v) => format!("{name} {v} (alarm)"),
         TipState::Unavailable => format!("{name} is not available on this computer"),
         TipState::AgentAway => format!("{name}: the agent is not running"),
+        TipState::AgentSilent => format!("{name}: the agent sends nothing new"),
         TipState::Cores { total, busiest } => format!("{name} {total:.0}% · busiest core {busiest:.0}%"),
     };
     fit_units(&text, TOOLTIP_MAX_UNITS)
@@ -339,7 +290,7 @@ impl Env {
         {
             Env {
                 platform: Platform::Pixels,
-                px: crate::tray::native_icon_px(),
+                px: crate::tray_edge::icon_px(),
                 text: std::sync::Arc::new(dyno_core::tray::text::BoxText),
             }
         }
@@ -437,21 +388,15 @@ impl TrayItems {
         true
     }
 
-    /// The frame of every item as unavailable (the agent is away), and forgets what was drawn so the live pictures return.
-    pub fn unavailable_frames(&mut self, dark: bool) -> Vec<(String, Frame)> {
+    /// The frame of every item as unavailable (`why`: the agent is away or silent), and forgets what was drawn so the live pictures return.
+    pub fn unavailable_frames(&mut self, dark: bool, why: &TipState) -> Vec<(String, Frame)> {
         let out = (0..self.specs.len())
             .map(|i| {
                 let spec = self.specs[i].clone();
                 let name = self.name(&spec);
                 (
                     spec.id.clone(),
-                    self.frame(
-                        &spec,
-                        &Sample::default(),
-                        Visual::Unavailable,
-                        dark,
-                        item_tooltip(&name, &TipState::AgentAway),
-                    ),
+                    self.frame(&spec, &Sample::default(), Visual::Unavailable, dark, item_tooltip(&name, why)),
                 )
             })
             .collect();
@@ -508,7 +453,7 @@ impl TrayItems {
             (None, Metric::NetworkUp | Metric::NetworkDown) => ((value / self.net_peak) * 100.0).clamp(0.0, 100.0) as f32,
             // The combined item scales by its busier direction against the busiest second seen in either.
             (None, Metric::NetworkBoth) => {
-                let (rx, tx) = u.system.network_totals();
+                let (rx, tx) = u.system.network_totals().value().copied()?;
                 ((rx.max(tx) / self.net_peak) * 100.0).clamp(0.0, 100.0) as f32
             }
             (None, Metric::MemoryPressure) => match u.pressure {
@@ -539,8 +484,8 @@ impl TrayItems {
 
     /// The pictures that changed since the last call, as `(item id, frame)`.
     pub fn frames(&mut self, u: &LiveUpdate, dark_taskbar: bool) -> Vec<(String, Frame)> {
-        let (rx, tx) = u.system.network_totals();
-        self.net_peak = (self.net_peak * 0.995).max(rx).max(tx).max(NET_FLOOR);
+        let busiest = u.system.network_totals().value().map_or(0.0, |(rx, tx)| rx.max(*tx));
+        self.net_peak = (self.net_peak * 0.995).max(busiest).max(NET_FLOOR);
         let mut changed = Vec::new();
         for i in 0..self.specs.len() {
             let frame = self.draw(i, u, dark_taskbar);
@@ -619,7 +564,8 @@ impl TrayItems {
     fn draw(&mut self, i: usize, u: &LiveUpdate, dark: bool) -> Frame {
         let spec = self.specs[i].clone();
         let name = self.name(&spec);
-        let (down, up) = u.system.network_totals();
+        // Without them the item says that it is not known, and draws neither.
+        let (down, up) = u.system.network_totals().value().copied().unwrap_or_default();
         let cores = u.system.cpu.per_core.clone();
         let now = u.system.at.0;
         if spec.glyph == Glyph::CoreBars {
@@ -743,14 +689,16 @@ mod tests {
         }
     }
 
+    /// One interface that receives and sends so much.
+    fn moves(rx_bps: f64, tx_bps: f64) -> Reading<Vec<NetworkSample>> {
+        let name = "en0".into();
+        Reading::Available(vec![NetworkSample { name, rx_bps, tx_bps }])
+    }
+
     fn update(cpu: f32) -> LiveUpdate {
         let mut system = quiet_sample(Timestamp(0));
         system.cpu.total = cpu;
-        system.network = vec![NetworkSample {
-            name: "en0".into(),
-            rx_bps: 0.0,
-            tx_bps: 0.0,
-        }];
+        system.network = moves(0.0, 0.0);
         LiveUpdate {
             system,
             pressure: dyno_core::metrics::MemoryPressure::Normal,
@@ -778,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn a_style_change_keeps_the_id_remakes_that_icon_and_its_picture_differs() {
+    fn a_style_change_keeps_the_id_and_its_picture_differs() {
         use paddock_widgets::{apply, Edit, Layout, PlacementId};
         let before = Layout::defaults::<MenuBarCatalogue>();
         let id = before.placements[0].id.clone();
@@ -792,13 +740,10 @@ mod tests {
         .expect("the engine changes the style in place");
         assert_eq!(after.placements[0].id, id, "the id, and so the tray icon's identity, stays");
         let (old, new) = (items_from_settings(&before.placements), items_from_settings(&after.placements));
-        let current: std::collections::HashMap<String, ItemSpec> = old.iter().map(|s| (s.id.clone(), s.clone())).collect();
-        let plan = plan_sync(&current, &new);
-        // The OS icon stays (on Windows its pin and its place among the pinned icons go with the icon, not with a new one made
-        // with the same GUID): nothing is removed or made, the changed item is repainted.
-        assert!(plan.remove.is_empty() && plan.create.is_empty(), "{plan:?}");
-        assert_eq!(plan.update.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
-        assert_eq!(PlacementId::new(&plan.update[0].id).expect("an id"), id);
+        // The system keeps the icon's place under its id.
+        let ids = |specs: &[ItemSpec]| specs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&old), ids(&new));
+        assert_eq!(PlacementId::new(&new[0].id).expect("an id"), id);
         for env in [win_env(16), win_env(24), mac_env()] {
             let picture = |specs: &[ItemSpec]| {
                 let mut t = TrayItems::new(specs.to_vec(), env.clone());
@@ -863,6 +808,7 @@ mod tests {
         assert_eq!(accent_columns(&swapped.look, true), 7, "six recent updates and this one");
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_throttle_lets_one_event_through_per_interval() {
         let mut t = Throttle::new(Duration::from_millis(500));
@@ -938,18 +884,6 @@ mod tests {
         assert_eq!(items.frames(&update(10.0), true).len(), 8, "every item draws");
         let text = (0..usize::from(MAX_ITEMS) + 5).map(|_| "cpu:ring").collect::<Vec<_>>().join(",");
         assert_eq!(parse_items(&text).len(), usize::from(MAX_ITEMS));
-    }
-
-    #[test]
-    fn a_frame_sets_the_picture_once_and_the_tooltip_only_when_it_changed() {
-        let first = paint_ops("", "Dyno CPU 5%", true, 1);
-        assert_eq!((first.image_sets, first.tooltip, first.save_position), (1, true, true));
-        let same = paint_ops("Dyno CPU 5%", "Dyno CPU 5%", true, 2);
-        assert_eq!((same.image_sets, same.tooltip, same.save_position), (1, false, false));
-        assert!(paint_ops("Dyno CPU 5%", "Dyno CPU 6%", true, 3).tooltip);
-        // Only the tooltip changed: the picture is not set again (each set redraws the status item).
-        let tip_only = paint_ops("Dyno CPU 5%", "Dyno CPU 6%", false, 4);
-        assert_eq!((tip_only.image_sets, tip_only.tooltip), (0, true));
     }
 
     #[test]
@@ -1057,9 +991,9 @@ mod tests {
         m.set_alarmed(vec![Metric::CpuTotal]);
         let f = m.frames(&update(95.0), true);
         let cpu = &f.iter().find(|(id, _)| id == "c").unwrap().1.tooltip;
-        assert!(cpu.contains("CPU") && cpu.contains("alert"), "{cpu}");
+        assert!(cpu.contains("CPU") && cpu.contains("(alarm)"), "{cpu}");
         let mem = &f.iter().find(|(id, _)| id == "m").unwrap().1.tooltip;
-        assert!(!mem.contains("alert"), "{mem}");
+        assert!(!mem.contains("(alarm)"), "{mem}");
     }
 
     #[test]
@@ -1131,8 +1065,7 @@ mod tests {
         let tick = |k: f32| {
             let mut u = update(40.0);
             u.system.cpu.per_core = vec![k, 100.0 - k, k / 2.0, 3.0];
-            u.system.network[0].rx_bps = f64::from(k) * 1_000.0;
-            u.system.network[0].tx_bps = f64::from(k) * 500.0;
+            u.system.network = moves(f64::from(k) * 1_000.0, f64::from(k) * 500.0);
             u
         };
         m.frames(&tick(10.0), true);
@@ -1146,29 +1079,6 @@ mod tests {
             masks,
             "no item rendered again"
         );
-    }
-
-    #[test]
-    fn only_items_that_come_or_go_are_made_or_removed_and_a_changed_one_keeps_its_icon() {
-        use std::collections::HashMap;
-        let a = ItemSpec::new("cpu-1", Metric::CpuTotal, Glyph::Ring);
-        let b = ItemSpec::new("memory-2", Metric::Memory, Glyph::Number);
-        let c = ItemSpec::new("swap-3", Metric::Swap, Glyph::Bars);
-        let current: HashMap<String, ItemSpec> = [&a, &b, &c].iter().map(|s| (s.id.clone(), (*s).clone())).collect();
-        assert_eq!(
-            plan_sync(&current, &[a.clone(), b.clone(), c.clone()]),
-            SyncPlan::default(),
-            "nothing changed"
-        );
-        let b2 = ItemSpec::new("memory-2", Metric::Memory, Glyph::Graph);
-        let mut a2 = a.clone();
-        a2.metric = Metric::GpuLoad;
-        let d = ItemSpec::new("gpu-4", Metric::GpuLoad, Glyph::Ring);
-        let plan = plan_sync(&current, &[a2.clone(), b2.clone(), d.clone()]);
-        assert_eq!(plan.remove, ["swap-3"], "only the item that is gone");
-        assert_eq!(plan.create, [d], "only the new item");
-        assert_eq!(plan.update, [a2, b2], "a new style or metric on the same id keeps the icon");
-        assert_eq!(plan_sync(&HashMap::new(), std::slice::from_ref(&a)).create, [a]);
     }
 
     #[test]
@@ -1244,8 +1154,7 @@ mod tests {
     #[test]
     fn readings_are_clamped_named_and_network_is_relative_to_the_busiest_second() {
         let mut u = update(250.0);
-        u.system.network[0].rx_bps = 5_000_000.0;
-        u.system.network[0].tx_bps = 1_000_000.0;
+        u.system.network = moves(5_000_000.0, 1_000_000.0);
         let mut m = TrayItems::new(
             vec![
                 item("c", Metric::CpuTotal, Glyph::Number),
@@ -1267,8 +1176,7 @@ mod tests {
     #[test]
     fn the_combined_network_item_says_both_rates_and_follows_either() {
         let mut u = update(250.0);
-        u.system.network[0].rx_bps = 5_000_000.0;
-        u.system.network[0].tx_bps = 1_000_000.0;
+        u.system.network = moves(5_000_000.0, 1_000_000.0);
         let mut m = TrayItems::new(vec![item("n", Metric::NetworkBoth, Glyph::Number)], win_env(32));
         let first = m.frames(&u, true);
         assert!(
@@ -1276,9 +1184,9 @@ mod tests {
             "{}",
             first[0].1.tooltip
         );
-        u.system.network[0].tx_bps = 3_000_000.0;
+        u.system.network = moves(5_000_000.0, 3_000_000.0);
         assert_eq!(m.frames(&u, true).len(), 1, "an upload change redraws the item");
-        u.system.network[0].rx_bps = 2_000_000.0;
+        u.system.network = moves(2_000_000.0, 3_000_000.0);
         assert_eq!(m.frames(&u, true).len(), 1, "a download change redraws the item");
     }
 
@@ -1307,10 +1215,7 @@ mod tests {
     #[test]
     fn the_tooltip_builder_names_the_metric_its_value_and_the_alarm() {
         assert_eq!(item_tooltip("CPU", &TipState::Value("34%".into())), "CPU 34%");
-        assert_eq!(
-            item_tooltip("Disk C:", &TipState::Alert("81%".into())),
-            "Disk C: 81% (alert: above its limit)"
-        );
+        assert_eq!(item_tooltip("Disk C:", &TipState::Alert("81%".into())), "Disk C: 81% (alarm)");
         assert_eq!(item_tooltip("GPU", &TipState::Unavailable), "GPU is not available on this computer");
         assert_eq!(item_tooltip("CPU", &TipState::AgentAway), "CPU: the agent is not running");
         assert_eq!(
@@ -1331,7 +1236,10 @@ mod tests {
         let mut spec = item("t", Metric::GpuLoad, Glyph::Number);
         spec.label = "Hot".into();
         let mut m = TrayItems::new(vec![spec.clone()], win_env(32));
-        assert!(m.unavailable_frames(true)[0].1.tooltip.starts_with("Hot"), "agent away");
+        assert!(
+            m.unavailable_frames(true, &TipState::AgentAway)[0].1.tooltip.starts_with("Hot"),
+            "agent away"
+        );
         let mut u = update(40.0);
         u.system.gpu = Reading::Unavailable("x".into());
         assert!(m.frames(&u, true)[0].1.tooltip.starts_with("Hot is not available"));
@@ -1355,7 +1263,7 @@ mod tests {
                     .unwrap_or_default()
             })
             .collect();
-        assert!(tips.iter().any(|t| t.starts_with("Hot ") && t.contains("alert")), "{tips:?}");
+        assert!(tips.iter().any(|t| t.starts_with("Hot ") && t.contains("(alarm)")), "{tips:?}");
     }
 
     #[test]
@@ -1375,6 +1283,7 @@ mod tests {
             name: "Chrome".into(),
             exe: None,
             pids: vec![],
+            started: None,
             cpu: dyno_core::process::Measured::Value(33.0),
             memory: dyno_core::process::Measured::Value(0),
             disk_bps: dyno_core::process::Measured::Value(0.0),
