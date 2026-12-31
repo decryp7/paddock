@@ -11,6 +11,8 @@ struct Span {
     source: IssueSourceId,
     from: Timestamp,
     to: Timestamp,
+    /// Nothing of the log was missing then.
+    is_whole: bool,
 }
 
 /// How much of a time was read.
@@ -31,11 +33,16 @@ pub enum Known {
 pub struct ReadTimes(Vec<Span>);
 
 impl ReadTimes {
-    /// This log was read from `from` to `to`.
-    pub fn add(&mut self, source: IssueSourceId, from: Timestamp, to: Timestamp) {
-        let mut new = Span { source, from, to };
+    /// This log was read from `from` to `to`; `is_whole`: nothing of it was missing.
+    pub fn add(&mut self, source: IssueSourceId, from: Timestamp, to: Timestamp, is_whole: bool) {
+        let mut new = Span {
+            source,
+            from,
+            to,
+            is_whole,
+        };
         self.0.retain(|old| {
-            let meets = old.source == source && old.from <= new.to && old.to >= new.from;
+            let meets = old.source == source && old.is_whole == is_whole && old.from <= new.to && old.to >= new.from;
             if meets {
                 new.from = new.from.min(old.from);
                 new.to = new.to.max(old.to);
@@ -43,6 +50,15 @@ impl ReadTimes {
             !meets
         });
         self.0.push(new);
+    }
+
+    /// The first moment from `from` on that nobody read whole of this log.
+    pub fn first_gap(&self, source: IssueSourceId, from: Timestamp) -> Timestamp {
+        // Two whole times of one log never meet, so at most one holds `from`.
+        self.0
+            .iter()
+            .find(|s| s.source == source && s.is_whole && s.from <= from && s.to > from)
+            .map_or(from, |s| s.to)
     }
 
     /// Forgets what ended before `at`.
@@ -70,7 +86,7 @@ impl ReadTimes {
                 .peekable();
             if spans.peek().is_none() {
                 Known::Nothing
-            } else if spans.any(|s| s.from <= from && s.to >= end(s)) {
+            } else if spans.any(|s| s.is_whole && s.from <= from && s.to >= end(s)) {
                 Known::Whole
             } else {
                 Known::Part
@@ -99,7 +115,7 @@ mod tests {
         assert_eq!(of(&read, &[MacLog], 0, 10), Known::Nothing);
         assert_eq!(of(&read, &[], 0, 10), Known::Nothing, "without a log nothing is known");
 
-        read.add(MacLog, Timestamp(10), Timestamp(20));
+        read.add(MacLog, Timestamp(10), Timestamp(20), true);
         for (from, to, known) in [
             (0, 10, Known::Nothing),
             (0, 11, Known::Part),
@@ -111,9 +127,9 @@ mod tests {
         }
         assert_eq!(of(&read, &[MacLog, MacReports], 10, 20), Known::Part, "the other log was not read");
 
-        read.add(MacLog, Timestamp(30), Timestamp(40));
+        read.add(MacLog, Timestamp(30), Timestamp(40), true);
         assert_eq!(of(&read, &[MacLog], 10, 40), Known::Part, "nobody read what is between");
-        read.add(MacLog, Timestamp(18), Timestamp(30));
+        read.add(MacLog, Timestamp(18), Timestamp(30), true);
         assert_eq!(of(&read, &[MacLog], 10, 40), Known::Whole);
         assert_eq!(read.0.len(), 1, "times that meet are one");
 
@@ -125,7 +141,26 @@ mod tests {
             "the last read was yesterday"
         );
 
+        assert_eq!(read.first_gap(MacLog, Timestamp(12)), Timestamp(40));
+        for (from, gap) in [(5, 5), (40, 40), (41, 41)] {
+            assert_eq!(read.first_gap(MacLog, Timestamp(from)), Timestamp(gap));
+        }
+        assert_eq!(read.first_gap(MacReports, Timestamp(12)), Timestamp(12));
+
         read.forget_before(Timestamp(41));
         assert_eq!(read, ReadTimes::default());
+    }
+
+    /// A log that was read without a part of it is not nothing, and never all.
+    #[test]
+    fn a_log_of_which_a_part_was_missing_is_known_in_part() {
+        let mut read = ReadTimes::default();
+        read.add(MacLog, Timestamp(0), Timestamp(20), false);
+        assert_eq!(read.of(&[MacLog], Timestamp(5), Timestamp(10)), Known::Part);
+        assert_eq!(read.of_today(&[MacLog], Timestamp(5)), Known::Part);
+        assert_eq!(read.first_gap(MacLog, Timestamp(5)), Timestamp(5), "it is read again");
+        read.add(MacLog, Timestamp(5), Timestamp(10), true);
+        assert_eq!(read.of(&[MacLog], Timestamp(5), Timestamp(10)), Known::Whole);
+        assert_eq!(read.of(&[MacLog], Timestamp(5), Timestamp(11)), Known::Part);
     }
 }

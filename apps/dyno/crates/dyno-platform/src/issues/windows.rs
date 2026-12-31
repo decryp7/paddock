@@ -4,13 +4,13 @@
 //! the query and the classification.
 
 use super::{timeout_for, ToolRunner};
-use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, MAX_PER_READ};
+use dyno_core::issues::{why_unread, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::time::Timestamp;
 
 /// Most events asked for per channel.
-const MAX_EVENTS: u32 = 300;
+const MAX_EVENTS: usize = 300;
 
 /// One curated event: where it is logged, who logs it, which ids, and what it means.
 pub struct Rule {
@@ -161,56 +161,88 @@ impl WindowsEvents {
     }
 }
 
+/// Whether this Windows has the log of that name. Asked by the names themselves: the words of an error are in the language of Windows.
+fn has_channel(runner: &dyn ToolRunner, channel: &str) -> Result<bool, PlatformError> {
+    let names = runner.run("wevtutil.exe", &["el".to_owned()], timeout_for(1))?;
+    let mut names = names.lines().map(str::trim).filter(|name| !name.is_empty()).peekable();
+    if names.peek().is_none() {
+        return Err(PlatformError::Failed(not_understood("wevtutil")));
+    }
+    Ok(names.any(|name| name.eq_ignore_ascii_case(channel)))
+}
+
+impl WindowsEvents {
+    /// The curated events of one channel. `None`: this Windows doesn't have it, as some editions have no update log.
+    fn channel(&self, channel: &str, ms: i64, hours: u32) -> Result<Option<Events>, PlatformError> {
+        let args = vec![
+            "qe".to_string(),
+            channel.to_string(),
+            format!("/q:{}", query(channel, ms)),
+            format!("/c:{MAX_EVENTS}"),
+            "/rd:true".into(),
+            "/f:RenderedXml".into(),
+        ];
+        match self.runner.run("wevtutil.exe", &args, timeout_for(hours)) {
+            Ok(text) => parse_events(&text).map(Some).map_err(PlatformError::Failed),
+            Err(PlatformError::Failed(why)) => match has_channel(self.runner.as_ref(), channel) {
+                Ok(false) => Ok(None),
+                Ok(true) => Err(PlatformError::Failed(why)),
+                Err(e) => {
+                    log::warn!(Channel = channel; "whether this Windows has the event log could not be read: {e}");
+                    Err(PlatformError::Failed(why))
+                }
+            },
+            Err(e) => Err(e),
+        }
+    }
+}
+
 impl IssueSource for WindowsEvents {
     fn id(&self) -> IssueSourceId {
         IssueSourceId::WindowsEvents
     }
 
-    fn read(&self, since: Timestamp, until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
         let ms = until.since(since).max(1) + 60_000;
         let hours = super::hours_back(since, until);
         let mut out = Vec::new();
+        let mut from = since;
+        let mut missing = Vec::new();
         let mut failure: Option<PlatformError> = None;
-        let mut readable = 0;
+        let mut is_read = false;
         for channel in channels() {
-            let args = vec![
-                "qe".to_string(),
-                channel.to_string(),
-                format!("/q:{}", query(channel, ms)),
-                format!("/c:{MAX_EVENTS}"),
-                "/rd:true".into(),
-                "/f:RenderedXml".into(),
-            ];
-            match self.runner.run("wevtutil.exe", &args, timeout_for(hours)) {
-                Ok(text) => match parse_events(&text) {
-                    Ok(events) => {
-                        readable += 1;
-                        out.extend(events.into_iter().filter(|i| i.at >= since && i.at <= until));
+            match self.channel(channel, ms, hours) {
+                Ok(None) => {}
+                Ok(Some(events)) => {
+                    is_read = true;
+                    if events.unread > 0 {
+                        missing.push(format!(
+                            "{} of {} events of the {channel} log could not be understood.",
+                            events.unread, events.count
+                        ));
                     }
-                    Err(why) => {
-                        log::warn!(Channel = channel; "the event log could not be read: {why}");
-                        failure.get_or_insert(PlatformError::Failed(why));
+                    // As many as were asked for: older ones were left out.
+                    if let Some(oldest) = events.oldest.filter(|_| events.count >= MAX_EVENTS) {
+                        from = from.max(Timestamp(oldest.millis() + 1));
                     }
-                },
-                // The update channel is absent on some editions; that is not a failure of the whole source.
-                Err(PlatformError::Failed(m)) if m.contains("not found") || m.contains("0x3ff") => readable += 1,
-                Err(PlatformError::Failed(m)) if m.contains("Access is denied") => {
-                    failure.get_or_insert(PlatformError::AccessDenied(format!(
-                        "Windows would not let Dyno read the {channel} log. Add this account to the Event Log Readers group."
-                    )));
+                    out.extend(events.issues.into_iter().filter(|i| i.at >= since && i.at <= until));
                 }
                 Err(e) => {
-                    failure.get_or_insert(e);
+                    log::warn!(Channel = channel; "the event log could not be read: {e}");
+                    missing.push(format!("The {channel} log could not be read: {}", why_unread(&e)));
+                    failure.get_or_insert(match e {
+                        PlatformError::Failed(why) => PlatformError::Failed(format!(
+                            "{why} If Windows refuses it, add this account to the Event Log Readers group."
+                        )),
+                        other => other,
+                    });
                 }
             }
         }
-        if readable == 0 {
-            return Err(failure.unwrap_or_else(|| PlatformError::Failed("No Windows event log could be read.".into())));
+        if !is_read {
+            return Err(failure.unwrap_or_else(|| PlatformError::Failed("This Windows has none of the event logs that Dyno reads.".into())));
         }
-        out.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
-        out.dedup_by(|a, b| a.id == b.id);
-        out.truncate(MAX_PER_READ);
-        Ok(out)
+        Ok(LogRead::all(out, from).without((!missing.is_empty()).then(|| missing.join(" "))))
     }
 }
 
@@ -293,21 +325,40 @@ pub fn render_source_events(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every curated event in `wevtutil ... /f:RenderedXml` output. Pure. One malformed event among good ones is skipped.
+/// What `wevtutil` told of one channel.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Events {
+    /// The curated ones.
+    pub issues: Vec<Issue>,
+    /// How many events there were.
+    pub count: usize,
+    /// How many of them have no provider, number or time that Dyno can read.
+    pub unread: usize,
+    /// The time of the oldest.
+    pub oldest: Option<Timestamp>,
+}
+
+/// The events in `wevtutil ... /f:RenderedXml` output. Pure.
 ///
 /// # Errors
 /// It says something, and no event in it can be read.
-pub fn parse_events(text: &str) -> Result<Vec<Issue>, String> {
+pub fn parse_events(text: &str) -> Result<Events, String> {
     let events: Vec<&str> = text
         .split("<Event ")
         .skip(1)
         .map(|chunk| chunk.split("</Event>").next().unwrap_or(chunk))
         .collect();
+    let times: Vec<Timestamp> = events.iter().filter_map(|xml| event_head(xml)).map(|(.., at)| at).collect();
     let said_nothing = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty();
-    if !said_nothing && !events.iter().any(|xml| event_head(xml).is_some()) {
+    if !said_nothing && times.is_empty() {
         return Err(not_understood("wevtutil"));
     }
-    Ok(events.into_iter().filter_map(event_issue).collect())
+    Ok(Events {
+        count: events.len(),
+        unread: events.len() - times.len(),
+        oldest: times.into_iter().min(),
+        issues: events.into_iter().filter_map(event_issue).collect(),
+    })
 }
 
 /// Who wrote an event, its number and its time.
@@ -466,7 +517,10 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
 
     #[test]
     fn crashes_services_and_unknowns() {
-        let issues = parse_events(&format!("{CRASH}\n{SERVICE}\n{OTHER}\n<Event garbage")).unwrap();
+        let events = parse_events(&format!("{CRASH}\n{SERVICE}\n{OTHER}\n<Event garbage")).unwrap();
+        assert_eq!((events.count, events.unread), (4, 1));
+        let issues = events.issues;
+        assert_eq!(events.oldest, Some(issues[0].at));
         assert_eq!(issues.len(), 2);
         let c = &issues[0];
         assert_eq!((c.kind, c.app.as_str()), (IssueKind::AppCrash, "chrome"));
@@ -481,7 +535,7 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
             "{}",
             s.evidence
         );
-        assert_eq!(parse_events("\r\n"), Ok(vec![]));
+        assert_eq!(parse_events("\r\n"), Ok(Events::default()));
         for unread in ["garbage", "<Event garbage", "<Event xmlns='x'><System/></Event>"] {
             assert!(parse_events(unread).is_err(), "{unread}");
         }
@@ -490,18 +544,18 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
     #[test]
     fn events_without_a_name_get_a_general_title() {
         let xml = r#"<Event x><System><Provider Name='Service Control Manager'/><EventID>7000</EventID><TimeCreated SystemTime='2026-10-22T11:00:00Z'/></System></Event>"#;
-        let i = &parse_events(xml).unwrap()[0];
+        let i = &parse_events(xml).unwrap().issues[0];
         assert_eq!(i.title, "A service did not start");
         let xml = r#"<Event x><System><Provider Name='Application Hang'/><EventID>1002</EventID><TimeCreated SystemTime='2026-10-22T11:00:00Z'/></System></Event>"#;
-        assert_eq!(parse_events(xml).unwrap()[0].title, "A program stopped responding");
+        assert_eq!(parse_events(xml).unwrap().issues[0].title, "A program stopped responding");
     }
 
     #[test]
     fn the_same_record_has_the_same_id() {
-        assert_eq!(parse_events(CRASH).unwrap()[0].id, parse_events(CRASH).unwrap()[0].id);
+        assert_eq!(parse_events(CRASH).unwrap().issues[0].id, parse_events(CRASH).unwrap().issues[0].id);
         assert_ne!(
-            parse_events(CRASH).unwrap()[0].id,
-            parse_events(&CRASH.replace("4242", "4243")).unwrap()[0].id
+            parse_events(CRASH).unwrap().issues[0].id,
+            parse_events(&CRASH.replace("4242", "4243")).unwrap().issues[0].id
         );
     }
 
@@ -591,7 +645,8 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
         let (r, calls) = reader(vec![Ok(CRASH.into()), Ok(SERVICE.into()), Ok(String::new())]);
         let got = r.read(t.minus(DAY), t.plus(HOUR)).unwrap();
-        assert_eq!(got.len(), 2);
+        assert_eq!((got.issues.len(), got.from, got.missing), (2, t.minus(DAY), None));
+        let got = got.issues;
         assert!(got[0].at >= got[1].at, "newest first");
         let calls = calls.calls.lock().unwrap();
         assert_eq!(calls.len(), 3);
@@ -599,30 +654,61 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         assert!(calls[0].1.contains(&"/f:RenderedXml".to_string()) && calls[0].1.contains(&"/rd:true".to_string()));
         // A window that excludes them returns nothing.
         let (r, _) = reader(vec![Ok(CRASH.into()), Ok(SERVICE.into()), Ok(String::new())]);
-        assert!(r.read(t.plus(DAY), t.plus(2 * DAY)).unwrap().is_empty());
+        assert!(r.read(t.plus(DAY), t.plus(2 * DAY)).unwrap().issues.is_empty());
+    }
+
+    /// As CI run 14797 (Windows, `wevtutil qe`) says it, first line. It ends with 5 and 15007.
+    fn refused() -> Result<String, PlatformError> {
+        Err(PlatformError::Failed("wevtutil.exe failed: Access is denied.".into()))
+    }
+
+    fn not_there() -> Result<String, PlatformError> {
+        // Another Windows says it in another language.
+        Err(PlatformError::Failed(
+            "wevtutil.exe failed: Der angegebene Kanal wurde nicht gefunden.".into(),
+        ))
+    }
+
+    const NAMES: &str = "Application\r\nSecurity\r\nSystem\r\nMicrosoft-Windows-WindowsUpdateClient/Operational\r\n";
+
+    #[test]
+    fn a_channel_that_this_windows_has_not_is_no_gap_and_a_refused_one_is() {
+        let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
+        let read = |answers| reader(answers).0.read(t.minus(DAY), t.plus(HOUR));
+        let absent = read(vec![
+            Ok(CRASH.into()),
+            Ok(String::new()),
+            not_there(),
+            Ok("Application\r\nSystem\r\n".into()),
+        ])
+        .unwrap();
+        assert_eq!((absent.issues.len(), absent.missing), (1, None));
+        // One channel is readable: what the other would have told is not known.
+        for names in [Ok(NAMES.into()), refused(), Ok(String::new())] {
+            let part = read(vec![Ok(CRASH.into()), refused(), names, Ok(String::new())]).unwrap();
+            assert_eq!(part.issues.len(), 1);
+            let missing = part.missing.unwrap();
+            assert!(missing.starts_with("The System log could not be read:"), "{missing}");
+        }
+        let garbled = read(vec![Ok(format!("{CRASH}<Event garbage")), Ok("garbage".into()), Ok(String::new())]).unwrap();
+        let missing = garbled.missing.unwrap();
+        assert!(
+            missing.contains("1 of 2 events of the Application log") && missing.contains("The System log could not be read"),
+            "{missing}"
+        );
     }
 
     #[test]
-    fn a_missing_update_channel_is_not_a_failure_but_no_readable_channel_is() {
-        let (r, _) = reader(vec![
-            Ok(CRASH.into()),
-            Ok(String::new()),
-            Err(PlatformError::Failed(
-                "wevtutil.exe failed: The specified channel could not be found. not found".into(),
-            )),
-        ]);
+    fn no_readable_channel_is_an_error() {
         let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
-        assert_eq!(r.read(t.minus(DAY), t.plus(HOUR)).unwrap().len(), 1);
-        let (r, _) = reader(vec![
-            Err(PlatformError::Failed("Access is denied.".into())),
-            Err(PlatformError::Failed("Access is denied.".into())),
-            Err(PlatformError::Failed("Access is denied.".into())),
-        ]);
+        let names = || Ok(NAMES.to_owned());
+        let (r, _) = reader(vec![refused(), names(), refused(), names(), refused(), names()]);
         let e = r.read(t.minus(DAY), t).unwrap_err();
-        assert!(
-            matches!(&e, PlatformError::AccessDenied(m) if m.contains("Event Log Readers")),
-            "{e}"
-        );
+        assert!(matches!(&e, PlatformError::Failed(m) if m.contains("Event Log Readers")), "{e}");
+        // A log that is not there is none that was read.
+        let few = || Ok("Application\r\nSystem\r\n".to_owned());
+        let (r, _) = reader(vec![refused(), names(), refused(), names(), not_there(), few()]);
+        assert!(r.read(t.minus(DAY), t).is_err());
         let (r, _) = reader(vec![
             Err(PlatformError::Unsupported("wevtutil.exe is not available on this computer.".into())),
             Err(PlatformError::Timeout("x".into())),
@@ -630,5 +716,22 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         ]);
         assert!(matches!(r.read(t.minus(DAY), t).unwrap_err(), PlatformError::Unsupported(_)));
         assert_eq!(r.id(), IssueSourceId::WindowsEvents);
+    }
+
+    #[test]
+    fn a_full_answer_covers_a_shorter_time() {
+        let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
+        let (r, _) = reader(vec![Ok(CRASH.repeat(MAX_EVENTS)), Ok(String::new()), Ok(String::new())]);
+        let read = r.read(t.minus(DAY), t.plus(HOUR)).unwrap();
+        assert_eq!(read.from, read.issues[0].at.plus(1), "there may be more as old as the oldest");
+    }
+
+    /// The names of the logs, from the real tool: what decides whether a log is absent or refused.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_tool_knows_which_logs_there_are() {
+        let runner = crate::runner::SystemRunner;
+        assert_eq!(has_channel(&runner, "System"), Ok(true));
+        assert_eq!(has_channel(&runner, "No-Such-Channel/Operational"), Ok(false));
     }
 }

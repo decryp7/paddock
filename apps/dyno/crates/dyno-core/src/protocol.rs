@@ -1655,6 +1655,7 @@ mod tests {
                 path: "/x.jsonl".into(),
                 bytes: 1,
                 count: 1,
+                is_whole: true,
             }),
             Reply::DiagnosticsFiles(Box::default()),
             Reply::RecorderSnapshot(Box::new(crate::recorder::RecorderSnapshot::new(
