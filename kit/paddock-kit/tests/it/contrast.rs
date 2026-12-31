@@ -367,13 +367,7 @@ fn the_first_series_are_told_from_the_accent() {
         for (scheme, t) in with(accent) {
             for (n, series) in t.colors.chart().iter().take(5).enumerate() {
                 let far = distance(plain(*series), plain(t.accent.fill));
-                // The fifth line is an orange too. In a light window only its place tells it from an orange accent.
-                let limit = if (name, n, scheme.0) == ("orange", 4, Scheme::Light) {
-                    7.0
-                } else {
-                    15.0
-                };
-                at_least(limit, far, &format!("series {} and the accent {name}", n + 1), scheme);
+                at_least(15.0, far, &format!("series {} and the accent {name}", n + 1), scheme);
             }
         }
     }
