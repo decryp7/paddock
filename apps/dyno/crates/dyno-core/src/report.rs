@@ -275,8 +275,18 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
     }
 }
 
+impl WeeklyReport {
+    /// What there is none of in a week with [`Self::nothing_to_report`]. Alarms only when that is known.
+    pub fn has_none(&self) -> &'static str {
+        match self.alarms.value() {
+            Some(Counted { left_out: None, .. }) => "Dyno has no history and no alarms of this week.",
+            _ => "Dyno has no history of this week.",
+        }
+    }
+}
+
 fn nothing(r: &WeeklyReport) -> String {
-    let mut says = "Nothing to report for this week: Dyno has no history and no alarms of it.".to_owned();
+    let mut says = format!("Nothing to report. {}", r.has_none());
     for (name, seen) in [("App crashes", &r.crashes), ("Alarms", &r.alarms)] {
         if !matches!(seen.value(), Some(Counted { left_out: None, .. })) {
             says += &format!(" {name}: {}.", seen_words(seen));
@@ -755,7 +765,10 @@ mod tests {
         let r = weekly(input(&[]));
         assert!(r.nothing_to_report);
         let md = to_markdown(&r, UTC);
-        assert!(md.contains("Nothing to report"));
+        assert!(
+            md.contains("Nothing to report. Dyno has no history and no alarms of this week."),
+            "{md}"
+        );
         assert!(!md.contains("## Highlights"));
         assert!(to_html(&r, UTC).contains("Nothing to report"));
         assert!(!to_markdown(&r, UTC).contains("App crashes"));
@@ -773,7 +786,8 @@ mod tests {
         let r = weekly(i);
         assert!(r.nothing_to_report);
         for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
-            assert!(text.contains("Alarms: not known (Not kept so long)."), "{text}");
+            let says = "Nothing to report. Dyno has no history of this week. Alarms: not known (Not kept so long).";
+            assert!(text.contains(says), "{text}");
         }
         // Any one thing makes it a report.
         let mut i = input(&[]);
