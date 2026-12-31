@@ -188,9 +188,10 @@ pub fn parse_systemd_blame(text: &str) -> Vec<BootStep> {
     out
 }
 
-/// One `<Event>` of the Diagnostics-Performance log as `wevtutil qe ... /f:xml` prints it: its id and `Name`d data.
+/// One `<Event>` as `wevtutil qe ... /f:xml` prints it: its id, when it was written and its `Name`d data.
 struct XmlEvent<'a> {
     id: u32,
+    written: Option<&'a str>,
     data: Vec<(&'a str, &'a str)>,
 }
 
@@ -205,13 +206,17 @@ fn xml_events(xml: &str) -> Vec<XmlEvent<'_>> {
             .and_then(|(_, r)| r.split('<').next())
             .and_then(|n| n.trim().parse().ok());
         let Some(id) = id else { continue };
+        let written = block
+            .split_once("SystemTime='")
+            .and_then(|(_, r)| r.split_once('\''))
+            .map(|(at, _)| at);
         let mut data = Vec::new();
         for part in block.split("<Data Name='").skip(1) {
             let Some((name, rest)) = part.split_once("'>") else { continue };
             let value = rest.split("</Data>").next().unwrap_or("");
             data.push((name, value));
         }
-        out.push(XmlEvent { id, data });
+        out.push(XmlEvent { id, written, data });
     }
     out
 }
@@ -277,6 +282,38 @@ pub fn parse_windows_boots(xml: &str, time: impl Fn(&str) -> Option<Timestamp>) 
     }
 }
 
+/// When Windows was switched on or restarted last, from the events 27 of `Microsoft-Windows-Kernel-Boot`, the newest first. Nothing: the
+/// log holds no start. An error: the newest event can't be read, so an older one may not be the last start.
+///
+/// The counter of the time since the start goes on over a shutdown with Fast Startup, which is on by default: Windows then hibernates its
+/// kernel (<https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/fast-startup-causes-system-hibernation-shutdown-fail>).
+/// `BootType` is 0 after a full shutdown or a restart, 1 after a shutdown with Fast Startup, and 2 after hibernation, which is no start.
+/// Microsoft doesn't describe the event; guides agree on these numbers
+/// (<https://www.elevenforum.com/t/check-if-last-boot-was-from-fast-startup-hibernate-restart-or-shutdown-in-windows-11.45563>), and one
+/// report says that some Windows 11 leaves it out after Fast Startup (<https://learn.microsoft.com/en-us/answers/questions/635753/>). All
+/// read 31 December 2026. Whoever asks takes the counter's time then, which is right or too early, never too late.
+pub fn parse_windows_starts(xml: &str, time: impl Fn(&str) -> Option<Timestamp>) -> Result<Option<Timestamp>, String> {
+    for e in xml_events(xml).iter().filter(|e| e.id == 27) {
+        let kind = data(e, "BootType").unwrap_or_default();
+        match kind.trim_start_matches("0x") {
+            "2" => {}
+            "0" | "1" => {
+                let at = e.written.and_then(&time);
+                return at
+                    .map(Some)
+                    .ok_or_else(|| "The time of the last start in Windows' log can't be read.".into());
+            }
+            _ => {
+                return Err(format!(
+                    "Dyno doesn't know the kind of start \"{}\" in Windows' log.",
+                    clip(kind, 20)
+                ))
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// `kern.boottime: { sec = 1792628306, usec = 91888 } Thu Oct 22 08:18:26 2026`: when the computer started.
 pub fn parse_macos_boottime(text: &str) -> Option<Timestamp> {
     let sec = text.split("sec =").nth(1)?.split(',').next()?.trim().parse::<i64>().ok()?;
@@ -316,6 +353,27 @@ pub fn verdict(boots: &[BootRow]) -> Option<Compared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_of_windows_is_told_from_the_end_of_hibernation() {
+        let event = |kind: &str, at: &str| {
+            format!(
+                "<Event xmlns='x'><System><EventID>27</EventID><TimeCreated SystemTime='{at}'/></System><EventData>\
+                 <Data Name='BootType'>{kind}</Data></EventData></Event>\n"
+            )
+        };
+        let of = |xml: String| parse_windows_starts(&xml, |at| at.parse().ok().map(Timestamp));
+        assert_eq!(of(String::new()), Ok(None));
+        assert_eq!(of(event("2", "9") + &event("0x2", "8")), Ok(None), "it only woke up");
+        assert_eq!(
+            of(event("0x2", "9") + &event("0x1", "7") + &event("0", "5")),
+            Ok(Some(Timestamp(7)))
+        );
+        assert_eq!(of(event("0", "9") + &event("1", "7")), Ok(Some(Timestamp(9))));
+        // An older start is not taken for the last one.
+        assert!(of(event("1", "soon") + &event("0", "5")).is_err());
+        assert!(of(event("7", "9") + &event("0", "5")).unwrap_err().contains("\"7\""));
+    }
 
     #[test]
     fn systemd_durations() {

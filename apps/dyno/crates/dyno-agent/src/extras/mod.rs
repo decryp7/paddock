@@ -36,6 +36,8 @@ const SETTLE_CPU: f32 = 30.0;
 const SETTLE_HOLD_MS: i64 = 30 * SECOND;
 /// A boot is recorded only when the agent starts this soon after it (otherwise the agent was merely restarted).
 const BOOT_WINDOW_MS: i64 = 15 * 60 * SECOND;
+/// Two times that are no further apart are the same start: clocks differ a little, and a log is written a moment later.
+const SAME_START_MS: i64 = 5 * 60 * SECOND;
 
 const KEY_SOFTWARE: &str = "changes.software";
 const KEY_STARTUP: &str = "changes.startup";
@@ -403,8 +405,38 @@ fn save_inventory(shared: &Shared, path: &str, format: InventoryFormat) -> Resul
     })
 }
 
-/// When the computer started, when the system says it.
-fn computer_started() -> Option<Timestamp> {
+/// The last start of the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Started {
+    pub at: Timestamp,
+    /// The counter began then. No: only the log has this start, and how exactly it tells the moment nobody has measured.
+    pub is_exact: bool,
+}
+
+/// The newer of the two: the counter of Windows goes on over a shutdown with Fast Startup, and the log then has the start.
+fn newest_start(counter: Option<Timestamp>, log: Option<Timestamp>) -> Option<Started> {
+    let exact = |at| Started { at, is_exact: true };
+    let logged = |at| Started { at, is_exact: false };
+    match (counter, log) {
+        (Some(began), Some(at)) if at.since(began) > SAME_START_MS => Some(logged(at)),
+        (Some(began), _) => Some(exact(began)),
+        (None, at) => at.map(logged),
+    }
+}
+
+/// When the computer was switched on or restarted last, when the system says it. On Windows this runs a tool that reads the log, so it
+/// belongs on a thread that nobody waits for.
+pub(crate) fn computer_started(tools: &dyn ToolRunner, os: &str) -> Option<Started> {
+    let log = dyno_platform::extras::logged_start(tools, os)
+        .inspect_err(|why| log::warn!("the last start may be older than the computer's: {why}"))
+        // conformance: dropped-error — it is in the log, and the counter is right or too early
+        .ok()
+        .flatten();
+    newest_start(counter_began(), log)
+}
+
+/// When the system's counter of the time since the start began.
+fn counter_began() -> Option<Timestamp> {
     let secs = sysinfo::System::boot_time()
         .inspect_err(|why| log::warn!("the time when the computer started is unavailable (sysinfo): {why}"))
         .ok()?;
@@ -412,45 +444,56 @@ fn computer_started() -> Option<Timestamp> {
     (millis > 0).then_some(Timestamp(millis))
 }
 
+/// How long the start took until Dyno ran, `None` when nobody knows it. Nothing at all: Dyno did not start soon after the computer, so this
+/// is no start to record.
+fn took(boot: Started, dyno: Timestamp) -> Option<Option<f32>> {
+    let millis = dyno.since(boot.at);
+    (0..=BOOT_WINDOW_MS)
+        .contains(&millis)
+        .then_some(boot.is_exact.then_some(millis as f32 / 1000.0))
+}
+
 /// Records this boot (once) and finds when the desktop settled after login, so Boot analysis has a history. Runs once at
 /// agent start; a restart of the agent in the middle of a session records nothing.
 fn record_boot(shared: &Shared) {
-    let Some(Timestamp(boot_ms)) = computer_started() else {
+    let Some(boot) = computer_started(shared.extras.tools().as_ref(), shared.extras.os()) else {
         log::warn!("this boot is not recorded");
         return;
     };
     let started = now();
-    if started.millis() - boot_ms > BOOT_WINDOW_MS || started.millis() < boot_ms {
-        return;
-    }
-    let at = Timestamp(boot_ms);
+    let Some(took) = took(boot, started) else { return };
+    let at = boot.at;
     {
         let core = lock(&shared.core);
         // The OS clock jitters by a second between reads on some systems: the same boot is one row.
-        let recent = core
-            .store
-            .boots(at.minus(5 * 60 * SECOND), at.plus(5 * 60 * SECOND))
-            .unwrap_or_default();
-        if !recent.is_empty() {
-            return;
+        match core.store.boots(at.minus(SAME_START_MS), at.plus(SAME_START_MS)) {
+            Ok(recent) if recent.is_empty() => {}
+            Ok(_) => return,
+            Err(e) => {
+                log::error!("this boot is not recorded, because the earlier ones could not be read: {e}");
+                return;
+            }
         }
         let record = BootRecord {
             at,
-            boot_secs: Some(((started.millis() - boot_ms) as f32) / 1000.0),
+            boot_secs: took,
             ready_secs: None,
         };
-        if core.store.put_boot(&record).is_err() {
+        if let Err(e) = core.store.put_boot(&record) {
+            log::error!("this boot could not be recorded: {e}");
             return;
         }
     }
+    let Some(took) = took else { return };
     let mut tracker = SettleTracker::new(started, SETTLE_CPU, SETTLE_HOLD_MS);
     let deadline = Instant::now() + SETTLE_WITHIN;
     while Instant::now() < deadline && !shared.stopped() {
         let cpu = lock(&shared.core).recent.back().map(|s| (s.at, s.cpu.total));
         if let Some((sample_at, total)) = cpu {
             if let Some(secs) = tracker.observe(sample_at, total) {
-                let secs = secs + ((started.millis() - boot_ms) as f32) / 1000.0;
-                let _ = lock(&shared.core).store.set_boot_ready(at, secs);
+                if let Err(e) = lock(&shared.core).store.set_boot_ready(at, took + secs) {
+                    log::error!("how long this boot took could not be recorded: {e}");
+                }
                 return;
             }
         }
@@ -487,5 +530,37 @@ pub fn run(shared: &Arc<Shared>) {
             // Closed: look again in a few minutes.
             wait(shared, Duration::from_secs(5 * 60));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: i64 = 60 * SECOND;
+
+    /// On a PC with Fast Startup the counter goes on for weeks (889, 1980).
+    #[test]
+    fn the_last_start_is_the_newer_of_counter_and_log() {
+        let (old, new) = (Timestamp(0), Timestamp(21 * DAY));
+        let start = |at, is_exact| Some(Started { at, is_exact });
+        assert_eq!(newest_start(Some(old), Some(new)), start(new, false));
+        assert_eq!(newest_start(Some(new), Some(old)), start(new, true), "the log has no newer one");
+        assert_eq!(newest_start(Some(new), Some(new.plus(20 * SECOND))), start(new, true), "one start");
+        assert_eq!(newest_start(Some(new), None), start(new, true));
+        assert_eq!(newest_start(None, Some(new)), start(new, false));
+        assert_eq!(newest_start(None, None), None);
+    }
+
+    #[test]
+    fn a_start_is_recorded_soon_after_it_and_its_length_only_when_it_is_known() {
+        let boot = |is_exact| Started {
+            at: Timestamp(DAY),
+            is_exact,
+        };
+        assert_eq!(took(boot(true), Timestamp(DAY + MINUTE)), Some(Some(60.0)));
+        assert_eq!(took(boot(false), Timestamp(DAY + MINUTE)), Some(None));
+        assert_eq!(took(boot(true), Timestamp(DAY + 16 * MINUTE)), None, "only Dyno was started again");
+        assert_eq!(took(boot(true), Timestamp(DAY - 1)), None);
     }
 }

@@ -134,6 +134,24 @@ fn windows_time(text: &str) -> Option<Timestamp> {
     Some(Timestamp(at.as_millisecond()))
 }
 
+/// When the computer was switched on or restarted last, as the system's log says it. Nothing: this system has no such log, or no start is in
+/// it. Only Windows needs it ([`boot::parse_windows_starts`] says why).
+pub fn logged_start(r: &dyn ToolRunner, os: &str) -> Result<Option<Timestamp>, String> {
+    if os != "windows" {
+        return Ok(None);
+    }
+    let args = [
+        "qe",
+        "System",
+        "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and (EventID=27)]]",
+        "/c:64",
+        "/rd:true",
+        "/f:xml",
+    ];
+    let log = run(r, "wevtutil", &args, SLOW).map_err(|e| why("wevtutil", &e))?;
+    boot::parse_windows_starts(&log, windows_time)
+}
+
 /// Reads the boot facts.
 pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
     let mut f = BootFacts {
@@ -442,6 +460,23 @@ mod tests {
         assert_eq!(f.started_at, Some(Timestamp(1_792_628_306_000)));
         assert!(f.unavailable.unwrap().contains("macOS keeps no record"));
         assert!(boot_facts(&Scripted::new(vec![]), "plan9").unavailable.is_some());
+    }
+
+    #[test]
+    fn only_windows_is_asked_for_the_start_in_its_log() {
+        let one = "<Event xmlns='x'><System><EventID>27</EventID><TimeCreated SystemTime='2026-12-31T07:00:00.5Z'/></System>\
+                   <EventData><Data Name='BootType'>1</Data></EventData></Event>";
+        let r = Scripted::new(vec![ok(one)]);
+        assert_eq!(logged_start(&r, "windows"), Ok(windows_time("2026-12-31T07:00:00.5Z")));
+        assert!(r.calls.lock().unwrap()[0].1.iter().any(|a| a.contains("EventID=27")));
+        assert!(logged_start(&Scripted::new(vec![fail("denied")]), "windows")
+            .unwrap_err()
+            .contains("denied"));
+        for os in ["macos", "linux"] {
+            let r = Scripted::new(vec![]);
+            assert_eq!(logged_start(&r, os), Ok(None));
+            assert!(r.calls.lock().unwrap().is_empty(), "{os}");
+        }
     }
 
     /// The page never says a wrong reason: nothing written, no date that can be read, and a tool that failed are three things (405).
