@@ -24,7 +24,7 @@
 
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
 - Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
-- Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running or can't open a window, it doesn't shut down, and it says so at its next start.
+- Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.
 - The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.
 - Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.
 - An administrator helper that you switched off in the system's settings stays off when Dyno updates or repairs it. Only "Turn on" switches it on again. A helper that is switched off, or whose service is gone, now shows as "Off" with "Turn on" on every system; before, Windows and macOS said "Not running".
