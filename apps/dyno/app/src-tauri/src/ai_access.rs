@@ -496,6 +496,7 @@ impl Page {
         column(look.space.s2)
             .child(
                 Field::text("ai-key-client", "New key for", &self.client, cx)
+                    .on(look.colors.bg)
                     .about(about)
                     .wrong(self.no_key.clone()),
             )
