@@ -338,11 +338,18 @@ impl Drawing<'_> {
         let t = Theme::get(cx);
         let (tone, word) = words::level(alarm.level);
         let seen = alarm.acknowledged.then(|| muted("acknowledged", cx));
+        let when = match alarm.not_known_since {
+            Some(since) => format!(
+                "Not known since {}",
+                say::moment(Timestamp(since), self.now, self.zone, Region::get(cx))
+            ),
+            None => say::ago(Timestamp(alarm.since), self.now),
+        };
         let head = row(t.space.s1)
             .child(badge(word, tone, cx))
             .children(seen)
             .child(div().flex_1())
-            .child(muted(say::ago(Timestamp(alarm.since), self.now), cx))
+            .child(muted(when, cx).min_w(px(0.0)).truncate())
             .child(Icon::new(IconName::ChevronRight).size(px(12.0)).text_color(t.colors.text_muted));
         let area = self
             .leads(format!("{id}-{}", alarm.id).into(), Page::Alarms, cx)
