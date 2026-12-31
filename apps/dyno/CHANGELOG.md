@@ -69,6 +69,7 @@
 - "Try again" beside the traffic of the programs asks the administrator helper at once. Before, the click did nothing for up to a minute.
 - A volume that is mounted just as Dyno finishes listing the volumes is no longer missed until the next listing (up to several minutes): the event that arrives at that moment lists them once more.
 - Editing an IP list right after you cancelled the rebuild of the match index now rebuilds it, instead of being counted as covered by the rebuild you cancelled.
+- A laptop with two batteries shows the charge of both together, and alarms use it too: Dyno read only the first one. "On battery" follows the charger, because one battery can be emptied while the other is filled. When one of the two can't be read, the dashboard says so, and alarms wait.
 
 ### Security
 

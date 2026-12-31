@@ -898,6 +898,7 @@ fn on_battery_the_person_is_asked_first(cx: &mut TestAppContext) {
         health: 100.0,
         cycles: None,
         seconds_to_empty: None,
+        missing: None,
     }));
     stage.agent.fake.push_sample(sample);
     let main = page_with(&stage, Measures::until_stopped());

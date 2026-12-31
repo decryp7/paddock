@@ -875,6 +875,7 @@ fn sensors(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
             "healthPercent": r1(f64::from(b.health)),
             "cycles": b.cycles,
             "secondsToEmpty": b.seconds_to_empty,
+            "note": b.missing,
         })
     });
     let gpu = reading(

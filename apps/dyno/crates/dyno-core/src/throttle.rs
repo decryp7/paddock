@@ -847,6 +847,7 @@ mod tests {
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
+            missing: None,
         }));
         s.temperatures = Reading::Available(vec![Temperature {
             label: "CPU".into(),

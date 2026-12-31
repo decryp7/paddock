@@ -541,6 +541,7 @@ mod tests {
             health: 55.0,
             cycles: Some(900),
             seconds_to_empty: None,
+            missing: None,
         }));
         s.memory.available = 256 << 20;
         s.memory.pressure = Reading::unavailable("n/a");
@@ -613,6 +614,7 @@ mod tests {
             health: 75.0,
             cycles: None,
             seconds_to_empty: None,
+            missing: None,
         }));
         s.memory.pressure = Reading::Available(MemoryPressure::Elevated);
         s.uptime_secs = 9 * 86_400;

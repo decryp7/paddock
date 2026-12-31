@@ -577,6 +577,7 @@ fn a_battery_that_cannot_be_read_is_not_plugged_in() {
             health: 100.0,
             cycles: None,
             seconds_to_empty: None,
+            missing: None,
         }))
     };
     for (battery, blocks) in [

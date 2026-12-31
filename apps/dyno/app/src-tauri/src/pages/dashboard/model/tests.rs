@@ -619,13 +619,14 @@ fn a_temperature_that_only_the_helper_reads_says_so() {
 #[test]
 fn a_battery_says_how_it_is_used() {
     use dyno_core::metrics::BatterySample;
-    let word = |source, charge| {
+    let word = |source, charge, missing: Option<&str>| {
         let battery = BatterySample {
             charge,
             source,
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
+            missing: missing.map(str::to_owned),
         };
         let known = known(|u| u.system.battery = Reading::Available(Some(battery)));
         let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::Battery);
@@ -643,8 +644,10 @@ fn a_battery_says_how_it_is_used() {
         (PowerSource::Ac, 100.0),
         (PowerSource::NotKnown, 100.0),
     ]
-    .map(|(s, c)| word(s, c));
+    .map(|(s, c)| word(s, c, None));
     assert_eq!(words, ["On battery", "Plugged in", "Full", "Not known if plugged in"].map(Some));
+    let half = word(PowerSource::Battery, 80.0, Some("1 of 2 could not be read"));
+    assert_eq!(half, Some("Not all batteries could be read"));
 }
 
 /// A computer that doesn't tell the load of each core.
