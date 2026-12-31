@@ -452,6 +452,61 @@ mod tests {
         }
     }
 
+    /// A window that subscribes gets the newest reading at once. One that the sampler takes in that moment is newer, so it has to come after it:
+    /// else the window goes back to the older one, and stays there until the next.
+    #[test]
+    fn a_new_subscription_never_goes_back_to_an_older_reading() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, sensors, processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let detail = Arc::new(std::sync::atomic::AtomicU8::new(1));
+        lock(&shared.subs).push(crate::agent::Sub {
+            id: 1,
+            detail: detail.clone(),
+            tx,
+            scans: Default::default(),
+            volumes: Default::default(),
+            jobs: Default::default(),
+            pending: Default::default(),
+        });
+        let sampler = std::cell::RefCell::new(Sampler::new(sensors, processes));
+        let overhead = Overhead {
+            agent: None,
+            sampling_interval_ms: 2_000,
+            process_interval_ms: 10_000,
+        };
+        let measures = |second: i64| {
+            let t = Timestamp(HOUR + second * 1_000);
+            sampler.borrow_mut().record(&shared, &quiet_sample(t), None, overhead, t);
+        };
+        measures(1);
+        // The sampler's thread waits for the core as long as somebody else has it.
+        let waits = std::cell::Cell::new(false);
+        let between = || match shared.core.try_lock().map(drop) {
+            Ok(()) => measures(2),
+            Err(_) => waits.set(true),
+        };
+        crate::handlers::subscribe_with(&shared, &crate::handlers::Conn { detail }, LiveDetail::Summary, &between).unwrap();
+        if waits.get() {
+            measures(2);
+        }
+        let came: Vec<i64> = rx
+            .try_iter()
+            .filter_map(|m| match m {
+                Message::Live(live) => Some((live.system.at.millis() - HOUR) / 1_000),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(came, [1, 1, 2]);
+    }
+
     /// A tick that raises an alarm, with a connected app listening; `refuse` makes the tick's commit fail. Returns the alarm
     /// messages the app was sent and the alarms stored.
     fn tick_with_alarm(refuse: bool) -> (usize, usize) {
