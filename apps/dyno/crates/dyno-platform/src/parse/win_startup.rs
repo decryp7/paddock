@@ -7,7 +7,7 @@
 
 use crate::parse::lnk::parse_lnk;
 use crate::parse::startup_approved::approved_state;
-use dyno_core::ports::Unread;
+use dyno_core::ports::{Missing, Unread};
 use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use std::collections::HashMap;
 
@@ -260,7 +260,7 @@ pub type ApprovedValues = HashMap<String, Vec<u8>>;
 pub struct Reads {
     /// The Run and RunOnce keys.
     pub registry: HashMap<RegSource, Result<RunKeyRead, String>>,
-    /// The `StartupApproved` keys; one that cannot be read leaves its entries enabled, which is what Windows does.
+    /// The `StartupApproved` keys. When one cannot be read, nobody knows which of its entries are on.
     pub approved: HashMap<(Hive, ApprovedKey), Result<ApprovedValues, String>>,
     /// The Startup folders.
     pub folders: HashMap<FolderKind, Result<FolderRead, String>>,
@@ -350,7 +350,7 @@ pub fn expand_env(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<St
 fn approved_state_of(reads: &Reads, hive: Hive, key: Option<ApprovedKey>, name: &str) -> StartupState {
     let Some(key) = key else { return StartupState::Enabled };
     let Some(Ok(values)) = reads.approved.get(&(hive, key)) else {
-        return StartupState::Enabled;
+        return StartupState::NotKnown;
     };
     values
         .get(&name.to_lowercase())
@@ -496,6 +496,18 @@ pub fn assemble(reads: &Reads, env: &dyn Fn(&str) -> Option<String>) -> Assemble
         finish(&mut out, kind.log_name(), kind.sentence_name(), got.as_ref());
     }
     out.all_failed = total > 0 && failed == total;
+    if out.entries.iter().any(|e| e.state == StartupState::NotKnown) {
+        let whys = reads.approved.values().filter_map(|read| read.as_ref().err());
+        let whys: std::collections::BTreeSet<&str> = whys.map(String::as_str).collect();
+        let why = match whys.is_empty() {
+            true => "it was not read".to_string(),
+            false => whys.into_iter().collect::<Vec<_>>().join(", "),
+        };
+        out.unavailable.push(Unread {
+            missing: Missing::OnOff,
+            why: format!("Windows did not tell of every item whether it is on: {why}."),
+        });
+    }
     out
 }
 
@@ -539,6 +551,11 @@ mod tests {
         }
         for f in FolderKind::ALL {
             r.folders.insert(f, Ok(FolderRead::default()));
+        }
+        for hive in [Hive::User, Hive::Machine] {
+            for key in [ApprovedKey::Run, ApprovedKey::Run32, ApprovedKey::StartupFolder] {
+                r.approved.insert((hive, key), Ok(ApprovedValues::new()));
+            }
         }
         r
     }
@@ -594,14 +611,24 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_approved_key_leaves_entries_enabled_and_is_not_a_missing_source() {
+    fn nobody_knows_what_is_on_when_its_key_is_unreadable() {
         let mut r = quiet();
-        r.registry.insert(HKCU_RUN, key(vec![s("A", "C:\\a.exe")]));
         r.approved
             .insert((Hive::User, ApprovedKey::Run), Err("access denied (error 5)".into()));
+        assert!(assemble(&r, &env).unavailable.is_empty(), "it governs nothing here");
+        r.registry.insert(HKCU_RUN, key(vec![s("A", "C:\\a.exe")]));
+        r.registry.insert(HKCU_ONCE, key(vec![s("Once", "C:\\o.exe")]));
+        r.registry.insert(HKLM_RUN, key(vec![s("B", "C:\\b.exe")]));
         let a = assemble(&r, &env);
-        assert_eq!(find(&a, "reg:HKCU:run:64:A").state, StartupState::Enabled);
-        assert!(a.unavailable.is_empty());
+        let state = |id| find(&a, id).state;
+        assert_eq!(state("reg:HKCU:run:64:A"), StartupState::NotKnown);
+        assert_eq!(state("reg:HKLM:run:64:B"), StartupState::Enabled, "its key was read");
+        let missing: Vec<_> = a.unavailable.iter().map(|u| (&u.missing, u.why.as_str())).collect();
+        let why = "Windows did not tell of every item whether it is on: access denied (error 5).";
+        assert_eq!(missing, [(&Missing::OnOff, why)]);
+        // A key that nobody read is no answer either.
+        r.approved.remove(&(Hive::User, ApprovedKey::Run));
+        assert_eq!(find(&assemble(&r, &env), "reg:HKCU:run:64:A").state, StartupState::NotKnown);
     }
 
     #[test]

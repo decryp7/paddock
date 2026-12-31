@@ -181,7 +181,7 @@ pub trait FileLocks: Send {
 pub enum Missing {
     /// The items of this part. Its name is always the same, so two lists can be compared.
     Items(String),
-    /// Whether an item is on: one that is off can be there as on.
+    /// Whether an item is on. Some are there as [`crate::startup::StartupState::NotKnown`].
     OnOff,
 }
 

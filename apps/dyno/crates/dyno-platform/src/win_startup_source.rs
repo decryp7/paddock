@@ -87,7 +87,6 @@ impl<R: RegistryView, F: FolderList> StartupItems for WinStartup<R, F> {
         for (hive, key) in APPROVED {
             let read = self.registry.approved(hive, key);
             if let Err(why) = &read {
-                // The entries stay enabled, which is what Windows does; the list is still whole, so this is not an `unavailable` sentence.
                 log::warn!(target: "dyno::startup", "Startup approvals unreadable: Key={key:?} Hive={hive:?} Reason={why}");
             }
             reads.approved.insert((hive, key), read);
@@ -271,13 +270,13 @@ mod tests {
         off.insert("off".into(), vec![0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         reg.approved.lock().unwrap().insert((Hive::User, ApprovedKey::Run), Ok(off));
         assert_eq!(w.list().unwrap()[0].state, StartupState::Disabled);
-        // An approvals key that cannot be read leaves it enabled and does not make the list partial.
+        // Nobody knows what an approvals key says that cannot be read.
         reg.approved
             .lock()
             .unwrap()
             .insert((Hive::User, ApprovedKey::Run), Err("access denied (error 5)".into()));
-        assert_eq!(w.list().unwrap()[0].state, StartupState::Enabled);
-        assert!(w.unavailable().is_empty());
+        assert_eq!(w.list().unwrap()[0].state, StartupState::NotKnown);
+        assert_eq!(w.unavailable()[0].missing, dyno_core::ports::Missing::OnOff);
     }
 
     #[test]

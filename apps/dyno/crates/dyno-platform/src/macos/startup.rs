@@ -238,7 +238,7 @@ impl LaunchAgents {
         }
     }
 
-    fn read_dir(dir: &Path, location: StartupLocation, disabled: &[(String, bool)], out: &mut Vec<StartupEntry>) -> Folder {
+    fn read_dir(dir: &Path, location: StartupLocation, disabled: Option<&[(String, bool)]>, out: &mut Vec<StartupEntry>) -> Folder {
         let mut folder = Folder::default();
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
@@ -291,9 +291,14 @@ fn btm_entry(item: &BtmItem) -> StartupEntry {
     }
 }
 
-fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String, bool)]) -> StartupEntry {
-    let override_state = disabled.iter().find(|(l, _)| *l == agent.label).map(|(_, d)| *d);
-    let is_disabled = override_state.unwrap_or(agent.disabled);
+fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: Option<&[(String, bool)]>) -> StartupEntry {
+    let state = match disabled {
+        None => StartupState::NotKnown,
+        Some(all) => match all.iter().find(|(l, _)| *l == agent.label).map_or(agent.disabled, |(_, d)| *d) {
+            true => StartupState::Disabled,
+            false => StartupState::Enabled,
+        },
+    };
     let command = agent.command();
     let prefix = if location == StartupLocation::UserLaunchAgent {
         "user"
@@ -306,29 +311,25 @@ fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String,
         exe: agent.executable().map(str::to_string).or_else(|| exe_of_command(&command)),
         command,
         location,
-        state: if is_disabled {
-            StartupState::Disabled
-        } else {
-            StartupState::Enabled
-        },
+        state,
     }
 }
 
 impl StartupItems for LaunchAgents {
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError> {
         let started = self.clock.monotonic();
-        // Without launchctl's answer, the plist's own Disabled key is all we know.
+        // launchctl's answer goes before a plist's own Disabled key: without it nobody knows.
         let mut unavailable = Vec::new();
         let asked = self.launchctl.print_disabled();
         let disabled = match asked.and_then(|t| parse_print_disabled(&t).map_err(PlatformError::Failed)) {
-            Ok(disabled) => disabled,
+            Ok(disabled) => Some(disabled),
             Err(e) => {
-                log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; the plists' own Disabled keys are used");
+                log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; which launch agents are on is not known");
                 unavailable.push(Unread {
                     missing: Missing::OnOff,
-                    why: format!("An item that was turned off can show as on here: {e}"),
+                    why: format!("macOS did not tell which launch agents are on: {e}"),
                 });
-                Vec::new()
+                None
             }
         };
         let mut out = Vec::new();
@@ -339,7 +340,7 @@ impl StartupItems for LaunchAgents {
         ] {
             let Some(d) = dir else { continue };
             let before = out.len();
-            let f = Self::read_dir(d, location, &disabled, &mut out);
+            let f = Self::read_dir(d, location, disabled.as_deref(), &mut out);
             log::info!(Source = what, Files = f.files, Skipped = f.skipped, Listed = out.len() - before; "Startup items: launch agent folder read");
             if let Some(why) = f.unreadable {
                 log::warn!(Source = what, Error = why.as_str(); "Startup items: a launch agent folder could not be read");
@@ -514,6 +515,23 @@ mod tests {
             (list[3].location.clone(), list[3].state),
             (StartupLocation::LoginItem, StartupState::Enabled)
         );
+    }
+
+    #[test]
+    fn without_launchctl_nobody_knows_which_agents_are_on() {
+        let (_d, mut la) = setup();
+        la.launchctl = Box::new(Fake {
+            disabled_text: "launchctl: unknown".into(),
+        });
+        let list = la.list().unwrap();
+        let states: Vec<_> = list.iter().map(|e| e.state).collect();
+        let unknown = StartupState::NotKnown;
+        assert_eq!(
+            states,
+            [unknown, unknown, unknown, StartupState::Enabled],
+            "the login item has its own answer"
+        );
+        assert!(la.unavailable().iter().any(|u| u.missing == Missing::OnOff));
     }
 
     #[test]
