@@ -36,6 +36,20 @@ Dyno has two things called "bench":
 
 ## Results (newest first)
 
+### 2026-12-31, reading the details of a process again while they are open (roadmap 937)
+
+- **What:** one answer to `ProcessDetails` (files, parents, libraries, signature), to decide how often the open panel may ask again.
+- **Where:** `feat/dyno-gpui-processes` at `946aa6fd7e`, a test build that was not kept, Apple M4 Pro (14 cores), macOS 27.3.1, 1-minute load 9. Every process of
+  the account that ran: 738.
+
+| Reading | Median | 90th percentile | Longest |
+|---|---|---|---|
+| The first of a process | 12.7 ms | 16.7 ms | 132 ms |
+| Again | 0.93 ms | 3.2 ms | 116 ms |
+| The whole process list, for comparison | 25.6 ms | | |
+
+- **Decision:** the panel asks every 5 seconds. **Not measured:** Windows and Linux.
+
 ### 2026-11-19, tick state with 5,000 alarms (ADR 0108 WP-1 review)
 
 - **What:** the cost of the store-writer contract (Dyno ADR 0008, "Store writers") on the sampler's path, under the core
