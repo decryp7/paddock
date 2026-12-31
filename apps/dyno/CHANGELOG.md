@@ -52,6 +52,7 @@
 - A program that starts at login shows "not known" when the system doesn't tell whether it is on, with the reason. Before, one that was turned off could show as on.
 - On Linux, the popup no longer says "Offline now." for a moment when the only network connection has just come up.
 - A test of waking another computer says so when Dyno could not look whether it answers. Before, it said "No answer".
+- When macOS or Linux does not say whether the background service runs, "Quit" leaves the service's agent alone, and the menu does not say "stops measuring". Before, Dyno ended the agent, and the system had to start it again.
 - When Dyno is closed or updated while it warns that the computer is about to sleep or shut down, it says afterwards that this was not carried out. Before, a planned shutdown was gone without a word, or, where the agent goes on after "Quit", the computer went down although nobody could cancel it any more.
 - Quitting Dyno no longer waits for a search through the system's logs that runs in the background. On Windows and Linux, Cancel now stops such a search at once too.
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
