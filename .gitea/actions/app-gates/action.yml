@@ -43,6 +43,9 @@ inputs:
   tests-only:
     description: "'true': a rerun of the failed tests of an earlier run (ci.yml's since_run input; `filter` names them): the Rust half runs only nextest, not fmt, clippy or deny, which passed then. Empty or 'false': every gate."
     default: ""
+  first:
+    description: "A filterset of the tests of this leg that failed in the branch's last red run (ci.yml's input `failed_first`): they run before the checks. When one fails again the job ends there; else the leg runs whole, these tests included. Empty: none."
+    default: ""
   display:
     description: "'true' runs the tests on Linux under a virtual display and a session bus (xvfb-run, dbus-run-session): an app whose tests open a real (off-screen) browser window."
     default: "false"
@@ -58,6 +61,29 @@ runs:
         ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" prepare
+
+    - name: Failed last time (${{ inputs.app }})
+      if: inputs.first != '' && inputs.rust == 'true' && inputs.cargo != ''
+      shell: bash
+      # The folder of the Rust step below, so that both build the same.
+      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.cargo }}
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
+        CARGO_DIR: ${{ inputs.cargo }}
+        FIRST: ${{ inputs.first }}
+        FILTER: ${{ inputs.filter }}
+        DISPLAY_TESTS: ${{ inputs.display }}
+        HOST_PACKAGES: ${{ inputs.host-packages }}
+        HOST_FILTER: ${{ inputs.host-filter }}
+      run: |
+        # What this leg tests, as the Rust step has it.
+        packages=""; filter=$FILTER
+        if [ "$RUNNER_OS" != Linux ]; then
+          packages=$HOST_PACKAGES
+          if [ -n "$HOST_FILTER" ]; then filter="${FILTER:+($FILTER) & }($HOST_FILTER)"; fi
+        fi
+        display=(); if [ "$DISPLAY_TESTS" = true ]; then display=(--display); fi
+        "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci failed-first --workspace "$CARGO_DIR" --first "$FIRST" --filter "$filter" --packages "$packages" ${display[@]+"${display[@]}"}
 
     - name: Checks (${{ inputs.app }})
       if: inputs.checks != ''

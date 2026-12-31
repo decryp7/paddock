@@ -138,6 +138,7 @@ Commands:
   dispatch             Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in flight on the workflow's macOS or Windows runner
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
   rerun-check          In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
+  failed-first         Runs the tests of a CI leg that failed in the branch's last red run, before everything else of the leg. When one fails again it ends the job (exit 5); else the leg goes on and runs everything, these tests included. A test that is gone is a warning
   nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
 
@@ -1192,23 +1193,22 @@ Arguments:
   <WORKFLOW>  The workflow file in `.gitea/workflows` (`debrief.yml`)
 
 Options:
-      --json                  Write exactly one JSON object to standard output (errors included)
-      --ref <REF>             The branch or tag to run it on
-      --trial <BRANCH>        The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
-      --onto <REF>            With --trial: merge onto this ref (for example `origin/feat/x`) instead of origin/main
-      --trial-dir <DIR>       With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
-      --reland <REVERT>       With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
-      --activate <APPS>       With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
-      --input <KEY=VALUE>     A workflow input, `key=value` (repeat for more)
-      --max <DURATION>        The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (a landing and rule 54 first, two trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
-      --interval <DURATION>   How often to look (default 15s)
-      --repo <REPO>           The repository [default: decryp7/paddock]
-      --server <SERVER>       The Gitea server [default: https://dev.decryptology.net]
-      --root <ROOT>           The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
-      --landing               Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
-      --main <COMMIT>         With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands
-      --full-anyway <REASON>  Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
-  -h, --help                  Print help
+      --json                 Write exactly one JSON object to standard output (errors included)
+      --ref <REF>            The branch or tag to run it on
+      --trial <BRANCH>       The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha. The tests that failed in the last trial run first in each job, and then everything. The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
+      --onto <REF>           With --trial: merge onto this ref (for example `origin/feat/x`) instead of origin/main
+      --trial-dir <DIR>      With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
+      --reland <REVERT>      With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
+      --activate <APPS>      With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
+      --input <KEY=VALUE>    A workflow input, `key=value` (repeat for more)
+      --max <DURATION>       The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (a landing and rule 54 first, two trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
+      --interval <DURATION>  How often to look (default 15s)
+      --repo <REPO>          The repository [default: decryp7/paddock]
+      --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
+      --root <ROOT>          The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
+      --landing              Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
+      --main <COMMIT>        With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands
+  -h, --help                 Print help
 
 === ci trial-prune
 Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
@@ -1233,6 +1233,25 @@ Options:
       --json             Write exactly one JSON object to standard output (errors included)
       --listed <FILE>    The output of `cargo nextest list --message-format json -E <filter>` (same selection as the run), a file
   -h, --help             Print help
+
+=== ci failed-first
+Runs the tests of a CI leg that failed in the branch's last red run, before everything else of the leg. When one fails again it ends the job (exit 5); else the leg goes on and runs everything, these tests included. A test that is gone is a warning
+
+Usage: dev ci failed-first [OPTIONS] --workspace <WORKSPACE> --first <FIRST> [-- <MORE>...]
+
+Arguments:
+  [MORE]...  More arguments of nextest (`--locked`)
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root: its contract names the build flags of its tests
+      --first <FIRST>          The tests, as the plan wrote them into the leg's field `first`
+      --packages <PACKAGES>    The packages that the leg tests, separated by spaces; empty: all of the workspace [default: ""]
+      --filter <FILTER>        The filterset of the leg: a test that it leaves out does not go first. Empty: none [default: ""]
+      --must-look              As `./dev ci step --must-look`
+      --obey-file-rights       As `./dev ci step --obey-file-rights`
+      --display                On Linux the tests run under a virtual display and a session bus, as an app's do
+  -h, --help                   Print help
 
 === ci nightly-ack
 Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read

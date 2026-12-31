@@ -1,4 +1,4 @@
-// ci-runs-reader: ./dev land waits on a run still going, reads a finished run's conclusion and failed jobs (rerun once on infra), and the failed-first guard's chain; its verdict is the one landing reader (verdict_landing_at)
+// ci-runs-reader: ./dev land waits on a run still going, reads a finished run's conclusion and failed jobs (rerun once on infra); its verdict is the one landing reader (verdict_landing_at)
 //! The real world of `./dev land` ([`super::Ports`]): git in the invoking checkout and in a landing worktree of its own, the Gitea API
 //! through the one landing reader, and the tool's own commands. No decision lives here; they are in the parent module.
 //!
@@ -15,10 +15,10 @@
 
 use super::slot;
 use super::{
-    CiState, Due, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, RunWait, Until, preflight,
+    CiState, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, RunWait, Until, preflight,
 };
 use crate::ci_runs::client::{Client, RunInfo};
-use crate::ci_runs::{dispatch_guards, rule54, verdict};
+use crate::ci_runs::{rule54, verdict};
 use crate::ci_tool::build_limits;
 use crate::git_ask;
 use crate::input_hash;
@@ -456,9 +456,9 @@ impl Real {
         self
     }
 
-    /// The call that starts a run of this landing, or with `since` its failed-only round: both name the main that the branch was made ready for.
-    fn landing_run(&self, branch: &str, since: Option<u64>) -> Vec<String> {
-        super::dispatch_args(branch, self.on_main.as_deref(), since)
+    /// The call that starts the run of this landing: it names the main that the branch was made ready for.
+    fn landing_run(&self, branch: &str) -> Vec<String> {
+        super::dispatch_args(branch, self.on_main.as_deref())
     }
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
@@ -1269,7 +1269,7 @@ impl Ports for Real {
             s.record_untracked();
         }
         let wt = self.wt()?.to_path_buf();
-        let args = self.landing_run(branch, None);
+        let args = self.landing_run(branch);
         let ran = self.own(
             "dispatch",
             &wt,
@@ -1339,56 +1339,6 @@ impl Ports for Real {
         } else {
             Err(ran.why("wait --ci-run"))
         }
-    }
-
-    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String> {
-        let token = self.client_token()?;
-        let mut http = CurlHttp;
-        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
-        // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
-        let runs = dispatch_guards::read_runs(&mut client, "ci.yml", branch)?;
-        match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
-            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(full, newest_red)| Due {
-                run: newest_red,
-                head: full.head.clone(),
-            })),
-            dispatch_guards::Finding::NotMeasured(why) => Err(why),
-            _ => Ok(None),
-        }
-    }
-
-    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
-        // The one answer, shared with the failed-first guard: the guard must let a full run go that this skips the round for.
-        let held = crate::ci_runs::dispatch_guards::only_main_merges(&self.root, from, to)?;
-        eprintln!("land: {}", held.as_deref().unwrap_or("the branch changed something of its own"));
-        Ok(held.is_some())
-    }
-
-    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, NoRun> {
-        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
-        if let Some(s) = self.slot.as_mut() {
-            s.record_untracked();
-        }
-        let wt = self.wt()?.to_path_buf();
-        let args = self.landing_run(branch, Some(since));
-        let ran = self.own(
-            "round",
-            &wt,
-            &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            Time::Told(self.max),
-        )?;
-        run_of(&ran, "ci dispatch (failed-only round)")
-    }
-
-    fn run_green(&mut self, run: u64) -> Result<bool, String> {
-        let token = self.client_token()?;
-        let mut http = CurlHttp;
-        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
-        let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
-        if info.status != "completed" {
-            return Err(format!("run {run} is {} after its wait", info.status));
-        }
-        Ok(info.conclusion == "success")
     }
 
     fn faults(&mut self, run: u64) -> Faults {
@@ -1878,10 +1828,10 @@ mod tests {
         r
     }
 
-    /// What the tool is really started with: the main that the branch was made ready for in both, and the red run in a failed-only round.
+    /// What the tool is really started with: the main that the branch was made ready for.
     #[cfg(unix)]
     #[test]
-    fn the_two_starts_of_a_run_hand_the_tool_their_main_and_the_red_run() {
+    fn the_start_of_a_run_hands_the_tool_its_main() {
         let (d, beside) = (repo(), tempfile::tempdir().unwrap());
         let mut p = ports_at(d.path(), &beside.path().join("logs"));
         p.tool = beside.path().join("tool");
@@ -1890,7 +1840,6 @@ mod tests {
         paddock_testkit::exe::write_program(&p.tool, text).unwrap();
         p.on_main = Some("abc1234".into());
         assert_eq!(p.dispatch("fix/x", "head"), Ok(7));
-        assert_eq!(p.dispatch_round("fix/x", "head", 41), Ok(7));
         assert!(
             p.wait(7, Until::FirstRed, Duration::from_secs(60)).is_err(),
             "it says nothing of an end"
@@ -1904,7 +1853,6 @@ mod tests {
             lines,
             [
                 format!("{start} --max 2m"),
-                format!("{start} --input since_run=41 --max 2m"),
                 "wait --ci-run 7 --max 1m".into(),
                 "ci rule54 --train origin/fix/x --gates --max 2m".into()
             ]
@@ -2537,18 +2485,16 @@ mod tests {
         (d, origin)
     }
 
-    /// Both runs of a landing name the main it fetched: `ci dispatch --landing` judges by that one whether land would still add a commit.
+    /// The run of a landing names the main it fetched: `ci dispatch --landing` judges by that one whether land would still add a commit.
     #[test]
-    fn the_run_and_the_failed_only_round_name_the_main_that_was_fetched() {
+    fn the_run_names_the_main_that_was_fetched() {
         let (d, _origin) = repo_with_origin();
         let logs = tempfile::tempdir().unwrap();
         let mut p = ports_at(d.path(), logs.path());
         let main = p.fetch().unwrap();
-        for since in [None, Some(7)] {
-            let args = p.landing_run("fix/x", since);
-            let at = args.iter().position(|a| a == "--main").expect("--main");
-            assert_eq!(args[at + 1], main, "{args:?}");
-        }
+        let args = p.landing_run("fix/x");
+        let at = args.iter().position(|a| a == "--main").expect("--main");
+        assert_eq!(args[at + 1], main, "{args:?}");
     }
 
     /// The nightly ran on main, so its red jobs are sorted with main's apps, not with those of the tree that is about to land.

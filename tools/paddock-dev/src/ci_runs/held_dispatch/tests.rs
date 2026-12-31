@@ -90,7 +90,7 @@ fn send(server: &mut Server, root: &Path, git_ref: &str) -> (Result<Sent, String
 }
 
 #[test]
-fn the_dispatch_sends_a_token_runs_the_guards_and_returns_the_run_that_carries_it() {
+fn the_dispatch_sends_a_token_and_returns_the_run_that_carries_it() {
     let root = checkout();
     let mut server = Server {
         posted: Vec::new(),
@@ -106,8 +106,6 @@ fn the_dispatch_sends_a_token_runs_the_guards_and_returns_the_run_that_carries_i
     let token = server.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string();
     assert!(token.ends_with(".member"), "{token}");
     assert_eq!(server.posted[0]["ref"], "feat/f");
-    // A branch that is not a train has no guard (the guards are the train's: the next test).
-    assert!(!log.contains("guard"), "{log}");
     // A server that never lists the run: the dispatch was sent once and is lost, never "the newest run".
     let mut silent = Server {
         posted: Vec::new(),

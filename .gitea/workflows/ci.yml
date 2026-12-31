@@ -47,6 +47,10 @@ on:
         description: "Rerun only what failed in this finished ci.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, and inside a job that failed only in nextest only its failed tests (./dev plan --since-run; ER-10). Passed jobs do not run; a full run before landing catches the rest."
         required: false
         default: ""
+      failed_first:
+        description: "The API id of an earlier ci.yml run: in each job, the tests that failed there run first, and then everything. ./dev ci dispatch fills it in with the branch's last red run; leave it empty"
+        required: false
+        default: ""
   # nightly.yml: everything, for the foundation and the apps docs/ci-active-apps.toml has in the nightly; weekly-apps.yml: one app's legs (`app`).
   workflow_call:
     inputs:
@@ -238,6 +242,8 @@ jobs:
           PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
           # The rerun reads the earlier run's jobs and logs through the API (tools/paddock-dev/src/plan_since.rs).
           PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
+          # The run whose failed tests go first in each leg; every leg still runs whole (tools/paddock-dev/src/plan_first.rs).
+          PLAN_FAILED_FIRST: ${{ github.event.inputs.failed_first }}
           # The scope of a rerun planner's reading of this run (plan_since::MODE_LINE). It is not the verdict: `./dev plan --ci` prints
           # the line `plan scope: {json}` (ADR 0113), what the run does against what a push to main does, and `./dev ci verdict`
           # compares them. No line of this workflow decides "complete".
@@ -398,6 +404,20 @@ jobs:
       - uses: ./.gitea/actions/gitleaks
         with:
           only-fetch: true
+
+      # The tests of this leg that failed in the branch's last red run, before everything else (input `failed_first`; ./dev plan --ci names them in
+      # `matrix.first`, roadmap 1994). When one fails again the job ends here; else the leg runs whole, these tests included.
+      - name: Failed last time
+        if: ${{ matrix.first }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        env:
+          FIRST: ${{ matrix.first }}
+          # What the leg tests: its own filter, or the one of its machine.
+          LEG_FILTER: ${{ matrix.filter || matrix.test_filter }}
+        run: |
+          # As in the step "Tests" below: a test that could not look is no pass, but for macOS.
+          must=(--must-look); if [ "$RUNNER_OS" = macOS ]; then must=(); fi
+          ../../dev ci failed-first --workspace tools/paddock-dev --first "$FIRST" --filter "$LEG_FILTER" --obey-file-rights ${must[@]+"${must[@]}"} -- --locked
 
       # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
       # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
@@ -669,6 +689,20 @@ jobs:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+
+      # The tests of this leg that failed in the branch's last red run, before everything else (input `failed_first`; ./dev plan --ci names them in
+      # `matrix.first`, roadmap 1994). When one fails again the job ends here; else the leg runs whole, these tests included.
+      - name: Failed last time
+        if: ${{ matrix.first }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
+        env:
+          FIRST: ${{ matrix.first }}
+          # What the leg tests: its own filter, or the one of its machine.
+          LEG_FILTER: ${{ matrix.filter || matrix.test_filter }}
+        run: |
+          # As in the step "Tests" below: a test that could not look is no pass, but for Windows.
+          must=(--must-look); if [ "$RUNNER_OS" = Windows ]; then must=(); fi
+          ../dev ci failed-first --workspace kit --first "$FIRST" --filter "$LEG_FILTER" ${must[@]+"${must[@]}"} -- --locked
 
       # Twice: a program of ours is built without the feature `test-support`, the tests with it.
       - name: Clippy, every feature
@@ -1243,6 +1277,30 @@ jobs:
       # per version); the step fails when the runner has another version.
       - uses: ./.gitea/actions/host-tools
 
+      # The build chromium.toml pins, on the host runners (the Linux image has it): checked against its SHA-256 and kept in a
+      # folder that outlives the job, so it is downloaded once per pin. Sets CHROMIUM_TEST_PATH.
+      - name: Chrome for Testing (macOS, Windows)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Linux' }}
+        uses: ./.gitea/actions/install-test-browser
+        with:
+          catalogue: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates/paddock-chromium/src/chromium.toml
+          env-prefix: PADDOCK
+          dir: ${{ env.PADDOCK_TEST_BROWSER_DIR }}
+
+      # The tests of this leg that failed in the branch's last red run, before everything else (input `failed_first`; ./dev plan --ci names them in
+      # `matrix.first`, roadmap 1994). When one fails again the job ends here; else the leg runs whole, these tests included.
+      - name: Failed last time
+        if: ${{ matrix.first }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        env:
+          PADDOCK_REQUIRE_TEST_BROWSER: "1"
+          PADDOCK_TEST_BROWSER_LOG: ${{ runner.os == 'Windows' && format('{0}/chrome-logs', runner.temp) || '' }}
+          FIRST: ${{ matrix.first }}
+          # What the leg tests: its own filter, or the one of its machine.
+          LEG_FILTER: ${{ matrix.filter || matrix.test_filter }}
+          LEG_PACKAGES: ${{ !matrix.filter && matrix.test_packages || '' }}
+        run: ../dev ci failed-first --workspace crates --first "$FIRST" --filter "$LEG_FILTER" --packages "$LEG_PACKAGES" --obey-file-rights
+
       # Whole-workspace steps: one build per feature set instead of one per crate (each `-p X --all-features` resolved its own
       # features and rebuilt the shared dependencies). Every step runs even after another failed; nextest and clippy name
       # the crate of every failure. `./dev packages publish` (the crate-coverage query) and conformance C37 fail when a workspace member is left out.
@@ -1258,16 +1316,6 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: ../dev check dropped-errors
-
-      # The build chromium.toml pins, on the host runners (the Linux image has it): checked against its SHA-256 and kept in a
-      # folder that outlives the job, so it is downloaded once per pin. Sets CHROMIUM_TEST_PATH.
-      - name: Chrome for Testing (macOS, Windows)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Linux' }}
-        uses: ./.gitea/actions/install-test-browser
-        with:
-          catalogue: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates/paddock-chromium/src/chromium.toml
-          env-prefix: PADDOCK
-          dir: ${{ env.PADDOCK_TEST_BROWSER_DIR }}
 
       # Every crate's tests with every feature (paddock-chromium against its fake browser and against Chrome for Testing: CHROMIUM_TEST_PATH, never an
       # installed browser, rule 7; a missing browser fails instead of skipping). On Linux the coverage job (crates) runs
@@ -1574,6 +1622,7 @@ jobs:
           notices: ${{ matrix.notices }}
           filter: ${{ matrix.filter }}
           tests-only: ${{ matrix.tests_only }}
+          first: ${{ matrix.first }}
           graph-filter: ${{ matrix.graph_filter }}
           display: ${{ matrix.display }}
 

@@ -15,9 +15,9 @@ const MEANING: &[&str] = &[
     "whole job: the group's green jobs do not run at all, their build included. That is an upper limit: a cache of test results saves no build.",
     "trusted today: only the tests of the packages the cache would skip today, between the least and the most, because the logs count these",
     "packages and do not name them.",
-    "stop at the first red, freed only: the jobs it cuts run in the round after it, and that cost is taken off; a negative number means the landing",
-    "takes longer. \"round rebuilt\": the landing's next run was a full one; today a failed-only round comes first, and it is built here from the red",
-    "run. \"at most\": another red job was cut too, which the next round would have found only then.",
+    // says-none: what the words of the list mean
+    "stop at the first red, freed only: the jobs it cuts run in the run after it, and what that run did not do anyway is taken off; a negative",
+    "number means the landing takes longer. \"at most\": another red job was cut too, which the next run would have found only then.",
 ];
 
 fn percent(part: Micros, all: Micros) -> i64 {
@@ -48,7 +48,7 @@ fn reasons_json(of: &[(String, String)]) -> Value {
 fn run_json(r: &RunView) -> Value {
     json!({
         "run": r.run, "firstRed": r.first_red, "lengthMicros": r.length, "replayOffMicros": r.replay_off, "leftOut": save_json(r.left_out),
-        "stopAtRedFreed": r.stop_at_red.json(|t| json!(t)), "roundRebuilt": r.round_rebuilt, "stopAtRedIsAtMost": r.hidden_reds,
+        "stopAtRedFreed": r.stop_at_red.json(|t| json!(t)), "stopAtRedIsAtMost": r.hidden_reds,
         "groups": r.groups.iter().map(|g| json!({
             "group": g.group, "whole": save_json(g.whole), "trusted": g.trusted.json(range_json),
             "nothingToday": reasons_json(&g.nothing), "jobsNotMeasured": reasons_json(&g.gaps),
@@ -109,16 +109,11 @@ fn savings(r: &RunView) -> Vec<String> {
     };
     let at_most = if r.hidden_reds.is_empty() { "" } else { "at most " };
     out.push(format!(
-        "  stop at the first red job ({job}): {}{}",
-        r.stop_at_red.text(|t| format!("{at_most}{}, freed", freed(*t, error))),
-        rebuilt(r)
+        "  stop at the first red job ({job}): {}",
+        r.stop_at_red.text(|t| format!("{at_most}{}, freed", freed(*t, error)))
     ));
     out.extend(r.hidden_reds.iter().map(|j| format!("    found only in the next round: {j}")));
     out
-}
-
-fn rebuilt(r: &RunView) -> &'static str {
-    if r.round_rebuilt { ", round rebuilt" } else { "" }
 }
 
 /// One run's answer for a person.
@@ -432,12 +427,7 @@ fn below(l: &Last) -> Vec<String> {
                 [] => String::new(),
                 reds => format!(" at most, for {} would have been found only in the next round", reds.join(" and ")),
             };
-            Some(format!(
-                "{} ({}, {saved} saved{hidden}{})",
-                r.run,
-                r.first_red.as_ref()?,
-                rebuilt(r)
-            ))
+            Some(format!("{} ({}, {saved} saved{hidden})", r.run, r.first_red.as_ref()?))
         })
         .collect();
     out.push(format!(

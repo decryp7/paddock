@@ -931,3 +931,51 @@ mod processes {
         paddock_testkit::wait::wait_until("the end of the step's command", || !command.confirmed_running());
     }
 }
+
+/// `ci failed-first` with the real program and a `cargo` that answers from files: whether a record is kept or not, a test that fails again ends
+/// the job, and one that is gone does not keep the others from running. Without a record a step used to become its command, and with it the
+/// answer of the first command was the answer of all.
+#[cfg(unix)]
+#[test]
+fn a_test_that_fails_again_ends_the_job_with_and_without_a_record() {
+    let cargo = r#"#!/bin/sh
+echo "$*" >> "$ASKED"
+case "$*" in
+  *--no-run*) exit 0 ;;
+  *"nextest list"*) echo '{"test-count":1,"rust-suites":{"a::it":{"binary-id":"a::it","status":"listed","testcases":{"x":{"ignored":false,"filter-match":{"status":"matches"}}}}}}' ;;
+  *) echo "running x"; exit "$ENDS" ;;
+esac
+"#;
+    for recorded in [true, false] {
+        for (ends, code) in [("100", 5), ("0", 0)] {
+            let job = Job::new();
+            let (bin, asked, later) = (job.dir.path().join("bin"), job.dir.path().join("asked"), job.dir.path().join("env"));
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+            paddock_testkit::exe::write_program(bin.join("cargo"), cargo).unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone()).chain(std::env::split_paths(&paddock_dev::process_env::var("PATH").unwrap())),
+            )
+            .unwrap();
+            let first = "(binary_id(=a::it) & test(=x)) | (binary_id(=gone) & test(=y))";
+            let mut c = job.ci(recorded);
+            c.args(["failed-first", "--workspace", "w", "--first", first, "--filter", "test(x)"])
+                .env("PATH", path)
+                .env("ASKED", &asked)
+                .env("ENDS", ends)
+                .env("GITHUB_ENV", &later);
+            let out = c.output().unwrap();
+            let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+            assert_eq!(shell_code(out.status), code, "recorded {recorded}: {said}");
+            let red = code == 5;
+            let told = std::fs::read_to_string(&later).unwrap_or_default();
+            assert_eq!(told.contains("PADDOCK_JOB_ABORTED=1"), red, "{told:?}: {said}");
+            assert_eq!(said.contains("::error::failed (exit 100): cargo nextest run"), red, "{said}");
+            assert!(said.contains("gone y failed last time and is not in this leg"), "{said}");
+            // nextest refuses a filter that names a program that is not there, so the tests of the earlier run never reach it unread.
+            let asked = std::fs::read_to_string(&asked).unwrap();
+            assert_eq!(asked.lines().count(), 3, "{asked}");
+            assert!(!asked.contains("gone"), "{asked}");
+        }
+    }
+}

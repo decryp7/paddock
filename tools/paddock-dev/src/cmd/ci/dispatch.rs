@@ -1,6 +1,6 @@
-// ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_runs, trial_round), never for a verdict
+// ci-runs-reader: which run of the branch failed last (`failed_first`), so that its failed tests go first; no verdict
 use crate::ci_runs::tool_clone::{OpenError, ToolClone};
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, landing, token_that_can, trial};
+use crate::ci_runs::{SERVER, dispatch, dispatch_queue, failed_first, landing, token_that_can, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -21,8 +21,7 @@ pub(crate) struct Args {
     git_ref: Option<String>,
     /// The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the
     /// tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and
-    /// dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead,
-    /// and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in
+    /// dispatch it with `base` = the target's sha. The tests that failed in the last trial run first in each job, and then everything. The branch's one CI run (rule 50 (a)); the scratch clone lives in
     /// the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access.
     #[arg(long, value_name = "BRANCH")]
     trial: Option<String>,
@@ -71,10 +70,6 @@ pub(crate) struct Args {
     /// branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands.
     #[arg(long, value_name = "COMMIT", requires = "landing")]
     main: Option<String>,
-    /// Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last
-    /// full run is red and no failed-only round is green on the head. The reason is logged.
-    #[arg(long, value_name = "REASON")]
-    full_anyway: Option<String>,
 }
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
@@ -175,30 +170,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         begun = crate::wait::begin(max);
         let (g, trial_ref, base) = trial_merge(a, &root, branch, &token)?;
         git_ref = trial_ref.clone();
-        // User decision 759 (3): after a red trial, this trial is that run's failed-only round first; the whole trial follows once a
-        // round is green. The runs are read with the failed-first guard's own reader; unreadable runs leave the whole trial (logged).
-        let round = if dispatch_guards::takes_since_run(&a.workflow, &read) && !inputs.iter().any(|i| i.starts_with("since_run=")) {
-            let mut client = crate::ci_runs::client::Client::new(&mut begun.http, &a.server, &a.repo, &token);
-            match dispatch_guards::read_runs(&mut client, &a.workflow, &trial_ref) {
-                Ok(runs) => dispatch_guards::trial_round(&runs),
-                Err(e) => {
-                    eprintln!("::warning::trial: the earlier runs of {trial_ref} could not be read ({e}); dispatching the whole trial");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        match round {
-            Some(red) => {
-                eprintln!(
-                    "::notice::trial: the last trial of {branch} is red (run {red}): this trial is its failed-only round (since_run={red}); \
-                     dispatch the trial again once it is green for the whole trial (user decision 759)"
-                );
-                inputs.push(format!("since_run={red}"));
-            }
-            None => inputs.push(format!("base={base}")),
-        }
+        inputs.push(format!("base={base}"));
         trial = Some((g, trial_ref));
     }
     if let Some(t) = &turn {
@@ -229,15 +201,15 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     )
     .map_err(|e| CliError::usage(e).with_hint(hint))?;
     req.landing = a.landing;
-    if a.full_anyway.as_deref().is_some_and(|r| r.trim().is_empty()) {
-        return Err(CliError::usage("--full-anyway needs a reason.").with_hint("Say why, for example --full-anyway \"test renamed\"."));
+    // The tests that failed last on this branch go first in the run (roadmap 1994).
+    {
+        let mut client = crate::ci_runs::client::Client::new(&mut begun.http, &a.server, &a.repo, &token);
+        let first = failed_first::of(&mut client, &req.workflow, &read, &req.git_ref, &req.inputs, &mut |l| {
+            eprintln!("{l}")
+        });
+        req.inputs
+            .extend(first.map(|run| (failed_first::INPUT.to_string(), run.to_string())));
     }
-    // The guard, before anything waits or is sent: failed-first on any branch (user decision 759); `dispatch_guards::applies` picks it.
-    let guards = if trial.is_none() {
-        guards_of(a, &mut begun.http, &root, &read, &token, &req)?
-    } else {
-        Vec::new()
-    };
     // Guard A6 (ER-51): the run is found by the token this dispatch sends, never as "the newest run".
     let dispatch_id = declare_token(&mut req, a.landing, &read).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // ER-51: one of the two callers of the raw dispatch; the run it starts is then found by its dispatch token (find_run below).
@@ -289,7 +261,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     dispatch::DISPATCH_ID
                 );
                 return Ok(Report::new(
-                    serde_json::json!({"dispatched": true, "waitedMs": waited.as_millis() as u64, "run": null, "guards": guards}),
+                    serde_json::json!({"dispatched": true, "waitedMs": waited.as_millis() as u64, "run": null}),
                     sent,
                 ));
             };
@@ -313,7 +285,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             );
             match found {
                 Ok(run) => Ok(Report::new(
-                    serde_json::json!({"dispatched": true, "waitedMs": waited.as_millis() as u64, "run": run, "dispatchId": id, "guards": guards}),
+                    serde_json::json!({"dispatched": true, "waitedMs": waited.as_millis() as u64, "run": run, "dispatchId": id}),
                     format!("{sent}\nrun {run}"),
                 )),
                 Err(why) => {
@@ -392,30 +364,6 @@ fn wait_for_turn(
             Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
         }
     }
-}
-
-/// The guards of a dispatch ([`dispatch_guards::check`]) with the coordinator's overrides; a blocking refusal ends the command
-/// (exit 4, or 6 when the guard could not look).
-fn guards_of(
-    a: &Args,
-    http: &mut dyn crate::http::Http,
-    root: &std::path::Path,
-    read: dispatch::ReadWorkflow<'_>,
-    token: &str,
-    req: &dispatch::Request,
-) -> Result<Vec<serde_json::Value>, CliError> {
-    let target = dispatch::Target {
-        server: &a.server,
-        repo: &a.repo,
-        token,
-    };
-    let overrides = dispatch_guards::Overrides {
-        full_anyway: a.full_anyway.as_deref(),
-    };
-    dispatch_guards::check(http, &target, root, read, req, overrides, &mut std::io::stderr()).map_err(|s| {
-        CliError::new(if s.not_measured { Exit::NotMeasured } else { Exit::Refused }, s.message)
-            .with_hint("The ::error:: line above names the next step.")
-    })
 }
 
 /// The clone of the trials in `scratch`. The trial waits for it, and its push holds while Gitea is down, for at most this command's own `--max`

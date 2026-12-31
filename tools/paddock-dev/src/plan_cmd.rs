@@ -736,6 +736,10 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if narrow {
         log("narrowed to the packages the change reaches (a member run; the final head's full run tests the rest)");
     }
+    // After the scope is declared: what goes first changes nothing of what runs.
+    if !reused {
+        failed_first(env, &mut outputs);
+    }
     crate::plan_ci::matrix_gaps(&outputs).map_err(fail)?;
     if let Some(path) = env("GITHUB_OUTPUT") {
         append(&path, &outputs.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
@@ -911,18 +915,50 @@ fn workflow_text(root: &Path, file: &str) -> Option<String> {
 
 /// Reads a finished run of this repository and decides what of it reruns; its phases go to the log (standard error).
 pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64) -> Result<SincePlan, String> {
+    let all_jobs = crate::ci_runs::client::rerun_jobs;
+    with_runs(env, |runs| {
+        crate::plan_since::since_run(runs, all_jobs, id, &|f| workflow_text(root, f), &mut |l| crate::log_text::eline(l))
+    })
+}
+
+/// Hands the runs of this repository on the server to `ask`.
+fn with_runs<T>(env: &dyn Fn(&str) -> Option<String>, ask: impl FnOnce(&mut GiteaRuns<'_>) -> Result<T, String>) -> Result<T, String> {
     let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN")
         .filter(|t| !t.is_empty())
         .or_else(|| env("GITEA_TOKEN"))
         .unwrap_or_default();
-    let mut http = CurlHttp;
-    let mut runs = GiteaRuns::new(&mut http, &server, &repo, token);
-    let all_jobs = crate::ci_runs::client::rerun_jobs;
-    crate::plan_since::since_run(&mut runs, all_jobs, id, &|f| workflow_text(root, f), &mut |l| {
-        crate::log_text::eline(l)
-    })
+    ask(&mut GiteaRuns::new(&mut CurlHttp, &server, &repo, token))
+}
+
+/// Gives each leg of `outputs` its tests that failed in the run that [`crate::plan_first::ENV`] names. It only saves time: what can't be read is
+/// said, and the legs keep their usual order.
+fn failed_first(env: &dyn Fn(&str) -> Option<String>, outputs: &mut [(String, String)]) {
+    let asked = env(crate::plan_first::ENV).unwrap_or_default();
+    let asked = asked.trim();
+    if asked.is_empty() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let read = || {
+        let id: u64 = asked.parse().map_err(|_| format!("{asked:?} is no run number"))?;
+        with_runs(env, |runs| {
+            crate::plan_since::failed_tests(runs, crate::ci_runs::client::rerun_jobs, id)
+        })
+    };
+    let lines = match read() {
+        Ok(red) => crate::plan_first::add(outputs, &red),
+        Err(why) => vec![format!(
+            "::warning::plan: which tests failed last is not known ({why}); everything runs in its usual order"
+        )],
+    };
+    // A workflow command is read from standard output.
+    lines.iter().for_each(|l| crate::log_text::oline(l));
+    crate::log_text::eline(&format!(
+        "plan: run {asked} was read for its failed tests in {:.1} s",
+        started.elapsed().as_secs_f64()
+    ));
 }
 
 /// Appends the outputs and the summary of a `--ci` run to the files the workflow names.

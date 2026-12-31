@@ -427,8 +427,18 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
     })
 }
 
-/// `dev ci step`: the exit code of the command, whatever became of its record.
+/// `dev ci step`: the exit code of the command, whatever became of its record. Without a record this process becomes the command.
 pub fn run(args: &StepArgs) -> i32 {
+    step(args, args.must())
+}
+
+/// The same for a caller that goes on after the command: it gets the exit code in every case.
+pub fn run_and_return(args: &StepArgs) -> i32 {
+    step(args, true)
+}
+
+/// Runs the step; `wait` says whether this process has to be there after a command without a record.
+fn step(args: &StepArgs, wait: bool) -> i32 {
     let get = crate::process_env::var;
     let dir = crate::log_text::or_warn(std::env::current_dir(), "the folder of this step is not known").unwrap_or_default();
     let held = |argv: &[String]| {
@@ -455,7 +465,7 @@ pub fn run(args: &StepArgs) -> i32 {
         command
     };
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
-    let unrecorded = |command, told| unrecorded(command, &program, told, args.must(), &after);
+    let unrecorded = |command, told| unrecorded(command, &program, told, wait, &after);
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
         return unrecorded(command(&args.command), None);
     };
@@ -495,16 +505,16 @@ pub fn run(args: &StepArgs) -> i32 {
 }
 
 /// Runs a command that has no record. This process becomes it, and nobody is left to read which tests could not look: only a step that needs
-/// the answer (`must_look`) waits for the command, and `after` turns its code into the step's.
+/// the answer (`wait`) stays for the command's end, and `after` turns its code into the step's.
 #[cfg_attr(not(unix), expect(unused_variables, reason = "only a Unix process can become its command"))]
-fn unrecorded(command: Command, program: &str, told: Option<Told>, must_look: bool, after: &dyn Fn(i32) -> i32) -> i32 {
+fn unrecorded(command: Command, program: &str, told: Option<Told>, wait: bool, after: &dyn Fn(i32) -> i32) -> i32 {
     // One that came while the record was tried: the command has not started, so it never does.
     if let Some(signal) = told.as_ref().and_then(Told::next) {
         Told::end_by(signal);
         return paddock_run::exit::SIGNAL + signal;
     }
     #[cfg(unix)]
-    if !must_look {
+    if !wait {
         return bare(command, program);
     }
     after(waited(command, program, &told.unwrap_or_else(Told::listen)))

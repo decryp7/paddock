@@ -53,17 +53,13 @@ mod tests;
 
 use events::{Events, Outcome};
 
-/// The arguments of `./dev ci dispatch` for the landing run of `branch` (`since`: the failed-only round of that run, ER-10). Both carry
+/// The arguments of `./dev ci dispatch` for the landing run of `branch`, with
 /// `--landing`, which declares the run's role in its dispatch token (`ci_runs::role`): without it the run writes no test-cache records,
 /// publishes no tool, switches no app on and yields to nobody. `main`: the commit of main that the landing has made the branch ready for.
-/// A pure function so a test sees both.
-pub fn dispatch_args(branch: &str, main: Option<&str>, since: Option<u64>) -> Vec<String> {
+pub fn dispatch_args(branch: &str, main: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = ["ci", "dispatch", "ci.yml", "--ref", branch, "--landing"].map(String::from).into();
     if let Some(main) = main {
         args.extend(["--main".to_string(), main.to_string()]);
-    }
-    if let Some(run) = since {
-        args.extend(["--input".to_string(), format!("since_run={run}")]);
     }
     args
 }
@@ -156,8 +152,6 @@ pub enum Step {
     Overlap,
     /// The landing verdict of the head.
     Verdict,
-    /// The failed-only round before the full run, after a red one (user decision 759).
-    Round,
     /// The one full `ci.yml` dispatch.
     Dispatch,
     /// The cancel of the run that this landing started, after a red push check.
@@ -206,7 +200,6 @@ impl Step {
             Step::PushBranch => "push-branch",
             Step::Overlap => "overlap",
             Step::Verdict => "verdict",
-            Step::Round => "failed-only-round",
             Step::Dispatch => "dispatch",
             Step::CancelRun => "cancel-run",
             Step::Wait => "wait",
@@ -326,15 +319,6 @@ pub enum Rule54 {
     PerhapsSent(String),
 }
 
-/// A failed-only round that is due: the red run it reruns, and the commit the branch's last full red run tested.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Due {
-    /// The red run the round reruns (`since_run`).
-    pub run: u64,
-    /// The commit of the last full red run.
-    pub head: String,
-}
-
 /// What a landing record keeps from before the landing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordStart {
@@ -440,16 +424,6 @@ pub trait Ports {
     fn wait_budget(&self) -> Duration;
     /// A monotonic time, from any start: two readings tell how long something took (a fake moves it by the waits it makes).
     fn now(&self) -> Duration;
-    /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
-    /// decision 759), `None` when no round is due.
-    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
-    /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
-    /// the walk of [`crate::ci_runs::dispatch_guards::only_main_merges`].
-    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
-    /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
-    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, NoRun>;
-    /// Whether finished `run` ended green.
-    fn run_green(&mut self, run: u64) -> Result<bool, String>;
     /// Why `run` failed.
     fn faults(&mut self, run: u64) -> Faults;
     /// Reruns the failed jobs of `run` once.
@@ -1477,8 +1451,7 @@ enum Beside {
     Theirs(u64),
 }
 
-/// Starts the counting run of `head`, which origin has already, before its push check, when there is something to start now. A run of the head that somebody else started is used as it is. After a red full run the failed-only round comes first, and the
-/// landing waits for it, so that round and the run come after the push check.
+/// Starts the counting run of `head`, which origin has already, before its push check, when there is something to start now. A run of the head that somebody else started is used as it is.
 fn start_beside(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<Beside, Stop> {
     let why = match verdict(ports, ev, branch, head)? {
         CiState::NoRun(why) => why,
@@ -1489,10 +1462,6 @@ fn start_beside(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
         // The step after the push check judges these.
         CiState::Green { .. } | CiState::Red { .. } | CiState::NotMeasured(_) => return Ok(Beside::Nobody),
     };
-    if round_due(ports, ev, branch, head)?.is_some() {
-        ev.note("the failed-only round comes first, after the push check");
-        return Ok(Beside::Nobody);
-    }
     dispatch_full(ports, ev, branch, head, &format!("{why}; the push check runs beside it")).map(Beside::Ours)
 }
 
@@ -1959,7 +1928,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         format!("read run {run} by hand; do not dispatch again"),
                     ));
                 }
-                failed_only_round(ports, ev, branch, head)?;
                 let run = dispatch_full(ports, ev, branch, head, &why)?;
                 dispatched = Some(run);
                 wait(ports, ev, branch, run, true)?;
@@ -2027,134 +1995,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
         format!("no verdict after {MAX_CI_LOOKS} looks"),
         "read the runs of the head by hand",
     ))
-}
-
-/// User decision 759: when the branch's last full run is red, the new head's failed-only round goes first; only a green round lets the
-/// full run go (ER-8: it stays required). A red round stops with its first error; one whose failed jobs are all infrastructure faults is
-/// rerun once, as a full run is. No round when the head differs from the red run's commit only by merges of main: nothing of the branch's
-/// own changed, so the full run goes at once (ER-10's failed-first is for a fix).
-fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
-    let Some(red) = round_due(ports, ev, branch, head)? else {
-        return Ok(());
-    };
-    let round = traced(
-        ports,
-        ev,
-        Step::Round,
-        branch,
-        &format!("ci dispatch ci.yml --ref {branch} --input since_run={red}"),
-        |p| {
-            p.dispatch_round(branch, head, red)
-                .map(|r| (r, format!("round {r}")))
-                .map_err(no_run(Step::Round, branch))
-        },
-    )?;
-    ev.ci_run(branch);
-    let mut reran = false;
-    loop {
-        wait(ports, ev, branch, round, true)?;
-        if ports.run_green(round).map_err(not_measured(Step::Round))? {
-            ev.note(&format!("failed-only round {round} is green: the full run follows"));
-            return Ok(());
-        }
-        match ports.faults(round) {
-            Faults::Infra(seen) if !reran => {
-                ev.note(&format!(
-                    "round {round} is red only on infrastructure faults ({}): rerunning once",
-                    seen.join("; ")
-                ));
-                traced(
-                    ports,
-                    ev,
-                    Step::Rerun,
-                    branch,
-                    &format!("rerun the failed jobs of round {round}"),
-                    |p| p.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
-                )?;
-                reran = true;
-            }
-            Faults::Infra(seen) => {
-                return Err(stop(
-                    Step::Round,
-                    StopKind::Red,
-                    format!(
-                        "round {round} is red again after its one rerun, on infrastructure faults: {}",
-                        seen.join("; ")
-                    ),
-                    "report the infrastructure fault (ER-21); no second rerun",
-                ));
-            }
-            Faults::Real { job, error, url } => {
-                return Err(stop(
-                    Step::Round,
-                    StopKind::Red,
-                    format!("failed-only round {round} (of red run {red}) is red: {job}: {error} ({url})"),
-                    "the fix did not hold: the branch's author fixes it locally and pushes once; no full run was dispatched",
-                ));
-            }
-            Faults::Unreadable(e) => {
-                return Err(stop(
-                    Step::Round,
-                    StopKind::NotMeasured,
-                    format!("round {round} is not green and its failed jobs could not be read: {e}"),
-                    format!("read run {round} by hand"),
-                ));
-            }
-        }
-    }
-}
-
-/// The red run whose failed jobs go first ([`failed_only_round`]); `None` when the full run may go at once.
-fn round_due(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<Option<u64>, Stop> {
-    let due = traced(
-        ports,
-        ev,
-        Step::Round,
-        branch,
-        "is a failed-only round due (the last full run red)?",
-        |p| {
-            p.failed_first(branch, head)
-                .map(|d| {
-                    let detail = d.as_ref().map_or("no: the last full run is green, or there is none".into(), |r| {
-                        format!("yes: run {} is red (the full red run tested {})", r.run, short(&r.head))
-                    });
-                    (d, detail)
-                })
-                .map_err(not_measured(Step::Round))
-        },
-    )?;
-    let Some(due) = due else { return Ok(None) };
-    let only_main = traced(
-        ports,
-        ev,
-        Step::Round,
-        branch,
-        &format!("does {} differ from {} only by merges of main?", short(head), short(&due.head)),
-        |p| {
-            p.only_main_merges(&due.head, head)
-                .map(|b| {
-                    (
-                        b,
-                        if b {
-                            "yes".into()
-                        } else {
-                            "no: the branch changed something of its own".into()
-                        },
-                    )
-                })
-                .map_err(not_measured(Step::Round))
-        },
-    )?;
-    if only_main {
-        ev.note(&format!(
-            "{} differs from {} (red run {}) only by merges of main: no failed-only round, the full run goes at once",
-            short(head),
-            short(&due.head),
-            due.run
-        ));
-        return Ok(None);
-    }
-    Ok(Some(due.run))
 }
 
 /// Waits for `run` to end. At its first real red the landing stops at once, and with it the run when this landing started it (`mine`).
@@ -2326,21 +2166,7 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                 CiState::Red { run, reason } => {
                     format!("verdict: run {run} is red ({reason}): it would stop here, or rerun once if only infra")
                 }
-                CiState::NoRun(why) => match ports
-                    .failed_first(branch, &head)
-                    .and_then(|due| due.map(|due| Ok((ports.only_main_merges(&due.head, &head)?, due))).transpose())
-                {
-                    Ok(Some((true, due))) => format!(
-                        "verdict: none ({why}); the last full run {} is red but the head differs from it only by merges of main: one full ci.yml run, no failed-only round",
-                        due.run
-                    ),
-                    Ok(Some((false, due))) => format!(
-                        "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
-                        due.run, due.run
-                    ),
-                    Ok(None) => format!("verdict: none ({why}): dispatch one full ci.yml run and wait; the push check runs beside it, or before it when land adds a commit"),
-                    Err(e) => format!("verdict: none ({why}); whether a failed-only round comes first is not known: {e}"),
-                },
+                CiState::NoRun(why) => format!("verdict: none ({why}): dispatch one full ci.yml run and wait; the push check runs beside it, or before it when land adds a commit"),
                 CiState::NotMeasured(why) => format!("verdict: not measured ({why})"),
             });
         }

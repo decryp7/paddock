@@ -90,17 +90,10 @@ struct Fake {
     dispatch: Result<u64, NoRun>,
     /// What the server answers to a cancel.
     cancel: Result<String, String>,
-    /// The red run a failed-only round would rerun (decision 759), when one is due.
-    round_due: Option<Due>,
-    round: Result<u64, NoRun>,
-    /// Whether the head differs from the red run's commit only by merges of main.
-    only_main: bool,
     /// Git can't say which commit holds which.
     git_is_silent: bool,
     /// The tools the steps ran since the last look (as the real ports name them).
     tools: Vec<String>,
-    /// Whether each failed-only round ended green.
-    round_green: VecDeque<bool>,
     gates: Gates,
     rule54: Rule54,
     held: Held,
@@ -168,12 +161,8 @@ impl Default for Fake {
             faults: VecDeque::new(),
             dispatch: Ok(9),
             cancel: Ok("run 9: cancel sent".into()),
-            round_due: None,
-            round: Ok(11),
-            only_main: false,
             git_is_silent: false,
             tools: Vec::new(),
-            round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
             held: Held::Landable,
@@ -359,25 +348,6 @@ impl Ports for Fake {
         }
         self.log(format!("waited {run}"));
         Ok(RunWait::Ended)
-    }
-    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<Due>, String> {
-        self.log(format!("failed-first {branch}"));
-        Ok(self.round_due.clone())
-    }
-    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
-        self.log(format!("only-main {} {}", &from[..1], &to[..1]));
-        if self.git_is_silent {
-            return Err("git is silent".into());
-        }
-        Ok(self.only_main)
-    }
-    fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, NoRun> {
-        self.log(format!("round {branch} since {since}"));
-        self.round.clone()
-    }
-    fn run_green(&mut self, run: u64) -> Result<bool, String> {
-        self.log(format!("green? {run}"));
-        Ok(next(&mut self.round_green))
     }
     fn faults(&mut self, run: u64) -> Faults {
         self.log(format!("faults {run}"));
@@ -862,26 +832,18 @@ fn a_wait_has_the_landings_whole_max_is_not_repeated_and_names_the_exact_next_co
 /// A run that is there, or may be, and that nobody saw: the next step never says that sending again is safe.
 #[test]
 fn a_dispatch_whose_run_is_not_known_says_to_look_for_it_first() {
-    for (perhaps_sent, step) in [
-        (true, Step::Dispatch),
-        (false, Step::Dispatch),
-        (true, Step::Round),
-        (false, Step::Round),
-    ] {
+    for perhaps_sent in [true, false] {
         let lost = Err(NoRun {
             why: "ci dispatch ended exit 6: the run with dispatch id 0123456789abcdef.full.landing was not found".into(),
             perhaps_sent,
         });
-        let round = step == Step::Round;
         let mut f = Fake {
             ci: VecDeque::from([CiState::NoRun("no run of this head".into())]),
-            round_due: round.then(red7),
-            round: if round { lost.clone() } else { Ok(11) },
             dispatch: lost,
             ..Fake::default()
         };
         let e = land(&mut f);
-        assert_eq!(stopped_at(&e), Some((step, StopKind::NotMeasured)), "{e:?}");
+        assert_eq!(stopped_at(&e), Some((Step::Dispatch, StopKind::NotMeasured)), "{e:?}");
         let Ended::Stopped { next, why, .. } = &e else { unreachable!() };
         assert!(why.contains("0123456789abcdef.full.landing"), "{why}");
         assert_eq!(next.contains("don't dispatch or land again yet"), perhaps_sent, "{next}");
@@ -1146,7 +1108,6 @@ fn a_dry_run_says_what_it_could_not_find_out() {
     let plan = |git_is_silent| {
         let mut f = Fake {
             ci: VecDeque::from([CiState::NoRun("none".into())]),
-            round_due: Some(red7()),
             git_is_silent,
             ..Fake::default()
         };
@@ -1157,16 +1118,12 @@ fn a_dry_run_says_what_it_could_not_find_out() {
     };
     let said = plan(false);
     assert!(
-        said.contains("a failed-only round (since_run=7) first") && !said.contains("silent"),
+        said.contains("dispatch one full ci.yml run") && !said.contains("silent"),
         "control: {said}"
     );
     let said = plan(true);
     assert!(
         said.contains("whether it is in main already: not measured: git is silent"),
-        "{said}"
-    );
-    assert!(
-        said.contains("whether a failed-only round comes first is not known: git is silent"),
         "{said}"
     );
 }
@@ -1225,57 +1182,6 @@ fn every_step_has_a_start_and_an_end_event_with_one_id_and_utc_times() {
     );
 }
 
-/// User decision 759: after a red landing run, the fixed head gets a failed-only round first (`since_run` = the red run), and only when
-/// that round is green the full run that counts (ER-8: the full green run on the exact commit stays required).
-#[test]
-fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
-        round_due: Some(red7()),
-        ..Fake::default()
-    };
-    let e = land(&mut f);
-    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
-    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
-    let pos = |c: &str| {
-        order
-            .iter()
-            .position(|x| *x == c)
-            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
-    };
-    assert!(pos("round fix/x since 7") < pos("wait 11") && pos("wait 11") < pos("green? 11"));
-    assert!(
-        pos("green? 11") < pos("dispatch fix/x"),
-        "the full run only after the round is green"
-    );
-    // A red round stops: no full run, nothing pushed.
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::NoRun("new head".into())]),
-        round_due: Some(red7()),
-        round_green: VecDeque::from([false]),
-        faults: VecDeque::from([Faults::Real {
-            job: "crate (ubuntu-latest)".into(),
-            error: "still failing".into(),
-            url: "u".into(),
-        }]),
-        ..Fake::default()
-    };
-    let e = land(&mut f);
-    assert_eq!(stopped_at(&e), Some((Step::Round, StopKind::Red)), "{e:?}");
-    assert!(
-        !f.calls.iter().any(|c| c.starts_with("dispatch")) && !has(&f, "push-main b"),
-        "{:?}",
-        f.calls
-    );
-    // Positive control: with no red run before it, the full run goes at once, with no round.
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::NoRun("first run".into()), CiState::Green { run: 9 }]),
-        ..Fake::default()
-    };
-    assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
-    assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
-}
-
 /// User decision 772 b (land-20261218142507-50339: fix/one-held-lock conflicted with main in two files and the six branches after it were
 /// never started): a conflict with main skips only that branch, with its next step, and the queue goes on; a red still stops everything.
 #[test]
@@ -1318,44 +1224,6 @@ fn a_conflict_with_main_skips_only_that_branch_and_the_queue_goes_on() {
     };
     let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
     assert_eq!(out.len(), 1);
-}
-
-fn red7() -> Due {
-    Due {
-        run: 7,
-        head: MAIN.to_string(),
-    }
-}
-
-/// A failed-only round reruns what failed on a commit with a change of its own. When the head differs from the red run's commit only by
-/// merges of main (the reading rule 54's member records use), the red run's failures are not the branch's to prove fixed again: the full
-/// run goes at once. Any other head keeps ER-10's failed-first round.
-#[test]
-fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::NoRun("a new head after a merge of main".into()), CiState::Green { run: 9 }]),
-        round_due: Some(red7()),
-        only_main: true,
-        ..Fake::default()
-    };
-    let (mut ev, _) = events();
-    let e = land_one(&mut f, &mut ev, "fix/x");
-    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
-    assert!(has(&f, "only-main a b"), "the red run's commit against the head: {:?}", f.calls);
-    assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
-    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1);
-    assert!(
-        ev.lines().iter().any(|l| l.contains("only by merges of main")),
-        "the decision is logged"
-    );
-    // Control: a head with a change of its own keeps the round.
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::NoRun("a fix".into()), CiState::Green { run: 9 }]),
-        round_due: Some(red7()),
-        ..Fake::default()
-    };
-    assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
-    assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
 }
 
 /// Decision 932 of 2026-12-23: the red-nightly hold is read before CI is dispatched, so a branch that cannot land costs no run. A refusal
@@ -1439,22 +1307,11 @@ fn each_step_names_the_tools_it_ran_in_its_end_event() {
 }
 
 #[test]
-fn both_the_full_run_and_the_failed_only_round_dispatch_as_a_landing() {
+fn the_run_of_a_landing_is_dispatched_as_a_landing() {
     // Without `--landing` the run's token carries no role: it writes no test-cache records, publishes no tool, switches no app on and
-    // yields to nobody (the five train-only mechanisms, ER-21). A change that drops the flag from either dispatch fails here.
-    let full = dispatch_args("ci/x", Some(MAIN), None);
-    let round = dispatch_args("ci/x", Some(MAIN), Some(10950));
-    for (what, args) in [("the full run", &full), ("the failed-only round", &round)] {
-        assert!(args.iter().any(|a| a == "--landing"), "{what}: {args:?}");
-        assert_eq!(&args[..3], ["ci", "dispatch", "ci.yml"], "{what}");
-        let at = args.iter().position(|a| a == "--ref").unwrap();
-        assert_eq!(args[at + 1], "ci/x", "{what}");
-        let at = args.iter().position(|a| a == "--main").unwrap();
-        assert_eq!(args[at + 1], MAIN, "{what}");
-    }
-    assert!(!full.iter().any(|a| a == "--input"), "{full:?}");
-    let at = round.iter().position(|a| a == "--input").unwrap();
-    assert_eq!(round[at + 1], "since_run=10950");
+    // yields to nobody (the five train-only mechanisms, ER-21).
+    let args = dispatch_args("ci/x", Some(MAIN));
+    assert_eq!(args, ["ci", "dispatch", "ci.yml", "--ref", "ci/x", "--landing", "--main", MAIN]);
 }
 
 // ---- The run beside the push check (roadmap 1881) ----
@@ -1683,19 +1540,6 @@ fn a_main_that_moved_meanwhile_is_merged_and_the_run_beside_the_check_does_not_c
     assert!(matches!(&e, Ended::Landed { sha, merged: true, .. } if sha == MERGED), "{e:?}");
     assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 2, "{:?}", f.calls);
     assert_eq!(f.pushed.as_deref(), Some(MERGED));
-}
-
-#[test]
-fn a_failed_only_round_that_is_due_waits_for_the_push_check() {
-    let mut f = unchecked(&[no_run(), no_run(), CiState::Green { run: 9 }]);
-    f.round_due = Some(Due {
-        run: 3,
-        head: MAIN2.into(),
-    });
-    let e = land(&mut f);
-    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
-    assert!(place(&f, "push-check") < place(&f, "round fix/x since 3"));
-    assert!(place(&f, "round fix/x since 3") < place(&f, "dispatch fix/x"));
 }
 
 // ---- Overlap (decision 788 a) and the slim push check (decision 788 b) ----
@@ -2658,25 +2502,6 @@ fn each_landing_and_each_skip_leaves_one_record_with_its_rounds_and_ci_runs() {
     // Nothing was dispatched for either: the skipped one never reached CI and the landed one reused a green run already there.
     assert_eq!(recs[0]["ci_runs"], 0, "{}", recs[0]);
     assert_eq!(recs[1]["ci_runs"], 0, "{}", recs[1]);
-}
-
-/// A landing with a failed-only round before its full run counts both CI runs (user decision 759 and 714).
-#[test]
-fn a_failed_only_round_and_the_full_run_are_two_ci_runs_in_the_record() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("land-records.jsonl");
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
-        round_due: Some(red7()),
-        ..Fake::default()
-    };
-    let (ev, _) = events();
-    let mut ev = ev.with_records(path.clone());
-    let out = land_queue(&mut f, &mut ev, &["fix/x".to_string()], false);
-    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
-    let recs = records_in(&path);
-    assert_eq!(recs.len(), 1, "{recs:?}");
-    assert_eq!(recs[0]["ci_runs"], 2, "the failed-only round and the full run: {}", recs[0]);
 }
 
 /// The preflight is one traced step with a start and an end event (and so a duration), and its failure is `not measured`, never a stop.

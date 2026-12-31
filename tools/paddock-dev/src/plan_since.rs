@@ -40,6 +40,9 @@ fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
+/// The step of ci.yml that runs the tests that failed last, before the rest of the leg (`./dev ci failed-first`).
+pub const FIRST_STEP: &str = "Failed last time";
+
 /// The steps of a workflow's job that run nextest, as `(workflow, job, steps, composite, filter)`: the one table of test steps, read
 /// by the graders (`ci verdict`, through [`failure_is_tests`]) and by the narrowed rerun. `filter` says whether the steps take a
 /// filterset (ci.yml: `matrix.filter`; debrief.yml: the plan job's `<job>_filter` output): a job whose failed steps are all listed
@@ -56,12 +59,12 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
     (
         "ci.yml",
         "crate",
-        &["Tests (workspace, every feature)"],
+        &["Tests (workspace, every feature)", FIRST_STEP],
         false,
         StepFilter::Filterset,
     ),
-    ("ci.yml", "kit", &["Tests"], false, StepFilter::Filterset),
-    ("ci.yml", "paddock-dev", &["Tests"], false, StepFilter::Filterset),
+    ("ci.yml", "kit", &["Tests", FIRST_STEP], false, StepFilter::Filterset),
+    ("ci.yml", "paddock-dev", &["Tests", FIRST_STEP], false, StepFilter::Filterset),
     ("ci.yml", "app", &["Run ./.gitea/actions/app-gates"], true, StepFilter::Filterset),
     (
         "ci.yml",
@@ -1123,6 +1126,15 @@ impl<'a> GiteaRuns<'a> {
 /// (`ci_runs::client::rerun_jobs`).
 pub type AllJobs = fn(&mut GiteaRuns<'_>, u64) -> Result<Vec<RunJob>, String>;
 
+/// The failed tests of a run by job, also of one that still goes or was stopped: only its failed jobs are read. For the tests that go first in the
+/// next run ([`crate::plan_first`]), which then runs everything, so a job that is not red yet is no gap.
+pub fn failed_tests(runs: &mut GiteaRuns, all_jobs: AllJobs, id: u64) -> Result<SincePlan, String> {
+    let run = runs.run(id).map_err(|e| format!("run {id} could not be read: {e}"))?;
+    let mut jobs = all_jobs(runs, id).map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?;
+    jobs.retain(|j| j.outcome == JobOutcome::Failed || is_plan_name(&j.name));
+    Ok(SincePlan::new(&run, &jobs, &[], &mut |job| runs.log(job)))
+}
+
 /// Reads the run, decides per failed job, and logs each phase (`log`). An unfinished run is an error: a rerun of a run still
 /// going would miss what has not failed yet.
 pub fn since_run(
@@ -1150,7 +1162,7 @@ pub fn since_run(
     let ended = run["conclusion"].as_str().unwrap_or(status);
     if failed == 0 && matches!(ended, "failure" | "cancelled") {
         return Err(format!(
-            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full one with `./dev ci dispatch {file} --ref <branch> --max 2h --full-anyway \"<reason>\"`"
+            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full one with `./dev ci dispatch {file} --ref <branch> --max 2h`"
         ));
     }
     let started = std::time::Instant::now();

@@ -573,8 +573,8 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         // A leg that asks for another workspace's flags.
         (
             ".gitea/workflows/ci.yml",
-            "--workspace tools/paddock-dev",
-            "--workspace crates",
+            "nextest-args --workspace tools/paddock-dev",
+            "nextest-args --workspace crates",
             "another workspace",
         ),
         // run-test's tests see the download credential.
@@ -591,6 +591,102 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         assert_ne!(broken, real, "the break for {want:?} changed nothing: the file moved on");
         let found = all_leg_problems(|f| if f == file { broken.clone() } else { read_real(f) });
         assert!(found.iter().any(|f| f.contains(want)), "{want:?} not found in {found:?}");
+    }
+}
+
+/// What is wrong with the step "Failed last time" of the jobs that test (roadmap 1994): it stands before their checks and tests, asks for the
+/// tests of its own workspace, and nothing else of a job looks at which tests go first, so a leg always runs whole.
+fn first_step_problems(read: impl Fn(&str) -> String) -> Vec<String> {
+    let ci = &YamlLoader::load_from_str(&read(".gitea/workflows/ci.yml")).unwrap()[0];
+    let gates = &YamlLoader::load_from_str(&read(".gitea/actions/app-gates/action.yml")).unwrap()[0];
+    let places = [
+        (
+            "paddock-dev",
+            &ci["jobs"]["paddock-dev"]["steps"],
+            "tools/paddock-dev",
+            "matrix.first",
+        ),
+        ("crate", &ci["jobs"]["crate"]["steps"], "crates", "matrix.first"),
+        ("kit", &ci["jobs"]["kit"]["steps"], "kit", "matrix.first"),
+        ("app-gates", &gates["runs"]["steps"], "\"$CARGO_DIR\"", "inputs.first"),
+    ];
+    let mut p = Vec::new();
+    for (job, steps, workspace, field) in places {
+        let steps = steps.as_vec().unwrap();
+        let run = |s: &Yaml| s["run"].as_str().unwrap_or_default().to_string();
+        let mine: Vec<usize> = (0..steps.len()).filter(|i| run(&steps[*i]).contains("ci failed-first ")).collect();
+        let [first] = mine[..] else {
+            p.push(format!("{job}: {} steps run what failed last", mine.len()));
+            continue;
+        };
+        let name = steps[first]["name"].as_str().unwrap_or_default();
+        if !name.starts_with(paddock_dev::plan_since::FIRST_STEP) {
+            p.push(format!("{job}: the readers of a red job do not know the step {name:?}"));
+        }
+        if !steps[first]["if"].as_str().unwrap_or_default().contains(field) {
+            p.push(format!("{job}: the step does not ask {field}"));
+        }
+        if !run(&steps[first]).contains(&format!("ci failed-first --workspace {workspace} --first \"$FIRST\" ")) {
+            p.push(format!("{job}: the step asks for the tests of another workspace"));
+        }
+        let check = |s: &Yaml| {
+            ["-- cargo clippy ", "cargo nextest", "ci run "].iter().any(|w| run(s).contains(w)) && s["id"].as_str() != Some("prepare")
+        };
+        if steps[..first].iter().any(|s| check(s) && !run(s).contains("kit fmt")) {
+            p.push(format!("{job}: a check stands before it"));
+        }
+        for (_, step) in steps.iter().enumerate().filter(|(i, _)| *i != first) {
+            let mut all = Vec::new();
+            strings(step, &mut all);
+            if all.iter().any(|s| s.contains(field)) {
+                p.push(format!("{job}: another step looks at which tests go first"));
+            }
+        }
+    }
+    p
+}
+
+#[test]
+fn what_failed_last_runs_first_in_each_job_that_tests_and_nothing_else_asks_for_it() {
+    assert_eq!(first_step_problems(read_real), Vec::<String>::new());
+    let (ci, gates) = (".gitea/workflows/ci.yml", ".gitea/actions/app-gates/action.yml");
+    for (file, from, to, want) in [
+        (
+            ci,
+            "failed-first --workspace crates",
+            "failed-first --workspace kit",
+            "crate: the step asks for the tests of another workspace",
+        ),
+        (
+            ci,
+            "if: ${{ matrix.first }}",
+            "if: ${{ matrix.filter }}",
+            "paddock-dev: the step does not ask matrix.first",
+        ),
+        (
+            ci,
+            "if: ${{ !matrix.filter &&",
+            "if: ${{ !matrix.first &&",
+            "paddock-dev: another step looks at which tests go first",
+        ),
+        (
+            ci,
+            "- name: Failed last time",
+            "- name: Tests that failed",
+            "paddock-dev: the readers of a red job do not know the step \"Tests that failed\"",
+        ),
+        (
+            gates,
+            "ci failed-first --workspace",
+            "ci rerun --workspace",
+            "app-gates: 0 steps run what failed last",
+        ),
+    ] {
+        let real = read_real(file);
+        let broken = real.replacen(from, to, 1);
+        assert_ne!(broken, real, "{from}");
+        let found = first_step_problems(|f| if f == file { broken.clone() } else { read_real(f) });
+        assert_eq!(found, [want], "{from}");
     }
 }
 

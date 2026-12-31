@@ -353,6 +353,22 @@ pub fn shown(client: &mut Client, run: &RunInfo) -> Result<Look, String> {
     }
 }
 
+/// Whether a job of `run` failed because of the code, a test that passed its second try included; the run may still go, or was stopped.
+pub fn tests_failed(client: &mut Client, run: &RunInfo) -> Result<bool, String> {
+    let jobs = client
+        .all_jobs(run.id)?
+        .ok_or_else(|| format!("the server has no list of the jobs of run {}", run.id))?;
+    let mut classifier = infra::Classifier::default();
+    for job in failed_in_order(&jobs) {
+        // per-item: the server has no bulk log call; it ends at the first such job
+        match judge_job(client, &mut classifier, run, job)? {
+            Judgement::Real { cause_known: true, .. } | Judgement::Flaky(_) => return Ok(true),
+            Judgement::Real { cause_known: false, .. } | Judgement::Infra(_) | Judgement::NotKnown { .. } => {}
+        }
+    }
+    Ok(false)
+}
+
 /// The failed jobs, the first to end first.
 fn failed_in_order(jobs: &[TimedJob]) -> Vec<&TimedJob> {
     let mut failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
