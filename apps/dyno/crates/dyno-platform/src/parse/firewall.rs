@@ -638,6 +638,8 @@ pub struct RawWinRule {
     pub icmp_types: Reading<String>,
     /// Whether `SecureFlags` or one of the lists of authorised accounts and computers asks who the other side is.
     pub asks_identity: Reading<bool>,
+    /// Whether it is only for some users of this computer.
+    pub names_accounts: Reading<bool>,
 }
 
 /// All the kinds of network in the mask of `NET_FW_PROFILE_TYPE2`.
@@ -719,6 +721,7 @@ fn win_limits(r: &RawWinRule) -> Result<Vec<RuleLimit>, String> {
         read(&win_named(&r.icmp_types))?.map(RuleLimit::IcmpTypes),
         read(&r.names_interfaces)?.then_some(RuleLimit::Interfaces),
         read(&r.asks_identity)?.then_some(RuleLimit::Identity),
+        read(&r.names_accounts)?.then_some(RuleLimit::LocalAccounts),
     ];
     Ok(texts.into_iter().flatten().collect())
 }
@@ -773,6 +776,7 @@ pub(crate) mod fixtures {
             names_interfaces: Reading::Available(false),
             icmp_types: open(),
             asks_identity: Reading::Available(false),
+            names_accounts: Reading::Available(false),
         }
     }
 }
@@ -1262,6 +1266,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             names_interfaces: said(true),
             icmp_types: text("8:*"),
             asks_identity: said(true),
+            names_accounts: said(true),
             ..win_rule("a")
         });
         assert_eq!(r.package, names("S-1-15-2-1"));
@@ -1272,6 +1277,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             RuleLimit::IcmpTypes("8:*".into()),
             RuleLimit::Interfaces,
             RuleLimit::Identity,
+            RuleLimit::LocalAccounts,
         ];
         assert_eq!(r.limits, said(limits));
     }
@@ -1301,7 +1307,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
     #[test]
     fn a_property_windows_would_not_give_is_not_known_and_only_that_one() {
         type Spoil = fn(&mut RawWinRule);
-        let rows: [(&str, Spoil); 18] = [
+        let rows: [(&str, Spoil); 19] = [
             ("direction", |r| r.direction = unread()),
             ("action", |r| r.action = unread()),
             ("enabled", |r| r.enabled = unread()),
@@ -1320,6 +1326,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             ("limits", |r| r.names_interfaces = unread()),
             ("limits", |r| r.icmp_types = unread()),
             ("limits", |r| r.asks_identity = unread()),
+            ("limits", |r| r.names_accounts = unread()),
         ];
         for (field, spoil) in rows {
             let mut raw = win_rule("a");

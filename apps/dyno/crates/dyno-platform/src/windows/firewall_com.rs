@@ -51,16 +51,12 @@ fn text(property: windows::core::Result<BSTR>) -> Reading<String> {
     asked(property).map(|b| b.to_string())
 }
 
-/// Whether one of the lists of authorised accounts and computers holds something, or `SecureFlags` asks for a protected connection
-/// (`NET_FW_AUTHENTICATE_NONE` is 0).
+/// Whether the other side is one of a list of accounts or computers, or `SecureFlags` asks for a protected connection
+/// (`NET_FW_AUTHENTICATE_NONE` is 0). `LocalUserAuthorizedList` is about users of this computer, so it isn't asked here.
 fn asks_identity(rule: &INetFwRule3) -> windows::core::Result<bool> {
     // SAFETY: `rule` is a live COM interface; each call only reads a property.
     unsafe {
-        let lists = [
-            rule.LocalUserAuthorizedList()?,
-            rule.RemoteUserAuthorizedList()?,
-            rule.RemoteMachineAuthorizedList()?,
-        ];
+        let lists = [rule.RemoteUserAuthorizedList()?, rule.RemoteMachineAuthorizedList()?];
         Ok(rule.SecureFlags()? != 0 || lists.iter().any(|list| !list.is_empty()))
     }
 }
@@ -109,7 +105,8 @@ fn raw_rule(rule: &INetFwRule) -> RawWinRule {
                 true => text(rule.IcmpTypesAndCodes()),
                 false => Reading::Available(String::new()),
             }),
-            asks_identity: asked(newest.and_then(asks_identity)),
+            asks_identity: asked(newest.clone().and_then(asks_identity)),
+            names_accounts: asked(newest.and_then(|r| r.LocalUserAuthorizedList())).map(|list| !list.is_empty()),
         }
     }
 }

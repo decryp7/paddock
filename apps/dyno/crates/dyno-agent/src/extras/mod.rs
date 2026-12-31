@@ -453,14 +453,20 @@ fn took(boot: Started, dyno: Timestamp) -> Option<Option<f32>> {
         .then_some(boot.is_exact.then_some(millis as f32 / 1000.0))
 }
 
+/// When Dyno started, and then when the computer did. In this order: Windows' log can take many seconds to answer, and they belong to neither.
+fn both_starts(clock: impl Fn() -> Timestamp, tools: &dyn ToolRunner, os: &str) -> (Timestamp, Option<Started>) {
+    let dyno = clock();
+    (dyno, computer_started(tools, os))
+}
+
 /// Records this boot (once) and finds when the desktop settled after login, so Boot analysis has a history. Runs once at
 /// agent start; a restart of the agent in the middle of a session records nothing.
 fn record_boot(shared: &Shared) {
-    let Some(boot) = computer_started(shared.extras.tools().as_ref(), shared.extras.os()) else {
+    let (started, boot) = both_starts(now, shared.extras.tools().as_ref(), shared.extras.os());
+    let Some(boot) = boot else {
         log::warn!("this boot is not recorded");
         return;
     };
-    let started = now();
     let Some(took) = took(boot, started) else { return };
     let at = boot.at;
     {
@@ -536,6 +542,9 @@ pub fn run(shared: &Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dyno_core::ports::PlatformError;
+    use dyno_platform::runner::{Tool, ToolOutput};
+    use std::sync::atomic::AtomicI64;
 
     const MINUTE: i64 = 60 * SECOND;
 
@@ -550,6 +559,25 @@ mod tests {
         assert_eq!(newest_start(Some(new), None), start(new, true));
         assert_eq!(newest_start(None, Some(new)), start(new, false));
         assert_eq!(newest_start(None, None), None);
+    }
+
+    #[test]
+    fn the_time_that_windows_log_takes_is_no_part_of_the_start() {
+        struct Slow(AtomicI64);
+        impl ToolRunner for Slow {
+            fn run_tool(&self, _: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+                self.0.fetch_add(45 * SECOND, Ordering::SeqCst);
+                Ok(ToolOutput {
+                    ok: true,
+                    stdout: String::new(),
+                    error: String::new(),
+                })
+            }
+        }
+        let tools = Slow(DAY.into());
+        let clock = || Timestamp(tools.0.load(Ordering::SeqCst));
+        assert_eq!(both_starts(clock, &tools, "windows").0, Timestamp(DAY));
+        assert_eq!(clock(), Timestamp(DAY + 45 * SECOND), "the log was asked");
     }
 
     #[test]

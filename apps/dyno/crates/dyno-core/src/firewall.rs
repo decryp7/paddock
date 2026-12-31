@@ -102,6 +102,8 @@ pub enum RuleLimit {
     IcmpTypes(String),
     /// The other side has to say who it is, or has to be one of a list.
     Identity,
+    /// Some users of this computer, whom the rule names.
+    LocalAccounts,
 }
 
 /// One firewall rule.

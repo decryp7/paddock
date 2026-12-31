@@ -173,6 +173,7 @@ fn limit(of: &RuleLimit) -> String {
         RuleLimit::Interfaces => "some network connections of this computer".into(),
         RuleLimit::IcmpTypes(which) => format!("ICMP messages of the type {which}"),
         RuleLimit::Identity => "accounts or computers that say who they are".into(),
+        RuleLimit::LocalAccounts => "some accounts of this computer".into(),
     }
 }
 
