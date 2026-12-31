@@ -381,7 +381,7 @@ impl Render for Duplicates {
                 .child(lines)
         });
         let remove = self.found.clone().filter(|f| f.duplicates + f.covered > 0).map(|seen| {
-            Button::new("duplicates-remove", Kind::Danger, "Remove them")
+            Button::new("duplicates-remove", Kind::Destroy, "Remove them")
                 .off(busy)
                 .on_click(cx.listener(move |view, _, window, cx| view.remove(seen.clone(), window, cx)))
         });

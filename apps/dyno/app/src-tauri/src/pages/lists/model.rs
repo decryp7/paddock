@@ -27,7 +27,7 @@ pub(super) fn counts(c: &SubscriptionStatus, region: &Region) -> String {
     let more = [
         (c.duplicates, "duplicate removed", "duplicates removed"),
         (c.covered, "covered by a wider range", "covered by a wider range"),
-        (c.skipped, "line not understood", "lines not understood"),
+        (c.skipped, "line not taken", "lines not taken"),
     ];
     let more = more
         .into_iter()

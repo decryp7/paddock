@@ -140,7 +140,7 @@ fn save_lists(dirs: &Dirs, lists: &UserLists) -> std::io::Result<()> {
 }
 
 /// What the home location says before any lookup ran.
-const HOME_NOT_LOOKED_UP: &str = "not looked up yet";
+const HOME_NOT_LOOKED_UP: &str = "Your location: not looked up yet";
 
 /// The user's location from the OS region setting: the country of the locale. Nothing is sent anywhere.
 fn region_home() -> HomeInfo {

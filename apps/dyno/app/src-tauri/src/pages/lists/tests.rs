@@ -56,10 +56,10 @@ fn counts_leave_out_what_is_zero() {
     };
     for (c, says) in [
         (of(1, 0, 0, 0), "1 entry"),
-        (of(0, 0, 0, 1), "0 entries, 1 line not understood"),
+        (of(0, 0, 0, 1), "0 entries, 1 line not taken"),
         (
             of(12_400, 300, 40, 2),
-            "12,400 entries, 300 duplicates removed, 40 covered by a wider range, 2 lines not understood",
+            "12,400 entries, 300 duplicates removed, 40 covered by a wider range, 2 lines not taken",
         ),
     ] {
         assert_eq!(plain(&counts(&c, &british())), says);
