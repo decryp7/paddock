@@ -103,6 +103,27 @@ impl Shown {
         stage.cx.run_until_parked();
     }
 
+    /// A history with two drives, once the agent's own answer has come: a later one would take its place.
+    fn gets_two_drives(&self, stage: &Stage) {
+        let trend = |disk: &str| dyno_core::forecast::DiskTrend {
+            disk: disk.into(),
+            total: 4_000_000_000_000,
+            forecast: dyno_core::forecast::Forecast::NotFilling,
+            points: vec![dyno_core::forecast::DiskTrendPoint {
+                at: Timestamp(1_500_000),
+                free: 640_000_000_000,
+            }],
+        };
+        let mut found = history(2_000_000);
+        found.disk_trends = vec![trend("Archive"), trend("System")];
+        stage.until("the agent's own answer is there", || {
+            self.known(stage, |known, s| {
+                data::all(known.history()).shows(s).however_old().is_some() && !known.is_asking(Topic::History)
+            })
+        });
+        self.answers(stage, Ok(Found::History(Box::new(found))));
+    }
+
     fn removes(&self, stage: &Stage, name: &str) {
         self.edit(stage, Edit::Remove { id: id(name) });
     }
@@ -955,6 +976,51 @@ fn the_smallest_widgets_show_each_value_whole(cx: &mut TestAppContext) {
         }
     }
     assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// The widget as Dyno puts it on a new dashboard: its free space can be read, and nothing of it is cut off.
+#[gpui::test]
+fn the_free_space_of_a_drive_is_in_its_widget(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown_with(&stage, "dash", "disk-trend");
+    dash.gets_two_drives(&stage);
+    let mut faults = Vec::new();
+    for width in [NARROWEST, 700.0, 500.0, 1300.0] {
+        dash.page.resize(width, 6000.0);
+        let places = |name: &str| dash.page.bounds(name).unwrap_or_else(|| panic!("{name} at {width}"));
+        let all = places("board-inside-disk-trend");
+        for part in ["drive-free", "drive-chart"] {
+            let at = places(part);
+            if at.bottom() > all.bottom() + gpui::px(0.6) || at.right() > all.right() + gpui::px(0.6) {
+                faults.push(format!("{part} at {width}: {at:?} in {all:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// The curve itself, not the box around it: a flat one is read as a value that never changes.
+fn has_a_high_chart(cx: &mut TestAppContext, widget: &str, other: &str) {
+    let stage = Stage::new(cx);
+    let dash = shown_with(&stage, "dash", widget);
+    dash.gets_two_drives(&stage);
+    dash.removes(&stage, other);
+    stage.until("one chart is left", || !dash.has(other));
+    for width in [NARROWEST, 700.0, 500.0, 1300.0] {
+        dash.page.resize(width, 6000.0);
+        let plot = dash.page.bounds("chart-plot").unwrap();
+        assert!(plot.size.height >= gpui::px(40.0), "{widget} at {width}: {plot:?}");
+    }
+}
+
+#[gpui::test]
+fn the_curve_of_the_free_space_has_its_height(cx: &mut TestAppContext) {
+    has_a_high_chart(cx, "disk-trend", "history");
+}
+
+#[gpui::test]
+fn the_curves_of_the_history_have_their_height(cx: &mut TestAppContext) {
+    has_a_high_chart(cx, "history", "disk-trend");
 }
 
 /// What is unusual stands above the widgets, and in one column each value goes below its sentence.
