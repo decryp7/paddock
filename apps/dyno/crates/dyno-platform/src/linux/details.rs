@@ -101,7 +101,8 @@ impl LinuxDetails {
                 read_text(&base.join("net").join(proto.file())).or_else(|| read_text(&self.paths.proc.join("net").join(proto.file())));
             // The kernel may lack IPv6, and then its two tables. Without any table nothing is known.
             read |= text.is_some();
-            for row in text.map(|t| parse_table(&t, proto)).unwrap_or_default() {
+            let rows = text.map(|t| parse_table(&t, proto)).transpose()?;
+            for row in rows.into_iter().flatten() {
                 if inodes.contains(&row.inode) {
                     out.push(Connection {
                         protocol: proto.label().to_string(),

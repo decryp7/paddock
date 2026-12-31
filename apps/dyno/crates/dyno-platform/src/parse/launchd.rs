@@ -1,5 +1,6 @@
 //! macOS launch agent property lists (`~/Library/LaunchAgents/*.plist`).
 
+use dyno_core::metrics::not_understood;
 use serde::Deserialize;
 
 /// The keys of a launch agent that the startup manager uses.
@@ -70,8 +71,17 @@ pub fn parse_launch_agent(bytes: &[u8]) -> Option<LaunchAgent> {
 }
 
 /// `launchctl print-disabled gui/<uid>` → (label, disabled) pairs, from lines like `"com.example.x" => disabled`.
-pub fn parse_print_disabled(text: &str) -> Vec<(String, bool)> {
-    text.lines()
+/// They stand in a block `disabled services = {`, which can be empty.
+///
+/// # Errors
+/// There is no such block, or no line of it says what it should.
+pub fn parse_print_disabled(text: &str) -> Result<Vec<(String, bool)>, String> {
+    let inside = text
+        .split_once("disabled services = {")
+        .map(|(_, rest)| rest.split_once('}').map_or(rest, |(inside, _)| inside))
+        .ok_or_else(|| not_understood("launchctl"))?;
+    let labels: Vec<(String, bool)> = inside
+        .lines()
         .filter_map(|l| {
             let (label, state) = l.trim().split_once("=>")?;
             let label = label.trim().trim_matches('"');
@@ -82,7 +92,11 @@ pub fn parse_print_disabled(text: &str) -> Vec<(String, bool)> {
             };
             (!label.is_empty()).then(|| (label.to_string(), disabled))
         })
-        .collect()
+        .collect();
+    if labels.is_empty() && !inside.trim().is_empty() {
+        return Err(not_understood("launchctl"));
+    }
+    Ok(labels)
 }
 
 /// `diskutil info` output → the SMART status line (`Verified`, `Failing`, `Not Supported`).
@@ -144,9 +158,12 @@ mod tests {
 
     #[test]
     fn reads_print_disabled_and_smart() {
-        let out = parse_print_disabled("disabled services = {\n\t\"com.a.b\" => enabled\n\t\"com.c.d\" => disabled\n\tjunk\n}");
+        let out = parse_print_disabled("disabled services = {\n\t\"com.a.b\" => enabled\n\t\"com.c.d\" => disabled\n\tjunk\n}").unwrap();
         assert_eq!(out, vec![("com.a.b".to_string(), false), ("com.c.d".to_string(), true)]);
-        assert!(parse_print_disabled("").is_empty());
+        assert_eq!(parse_print_disabled("\n\tdisabled services = {\n\t}\n"), Ok(vec![]));
+        for unread in ["", "Could not find domain", "disabled services = {\n\"com.a.b\" => perhaps\n}"] {
+            assert!(parse_print_disabled(unread).is_err(), "{unread}");
+        }
         assert_eq!(
             parse_smart_status("  Solid State:  Yes\n   SMART Status:   Verified\n").as_deref(),
             Some("Verified")

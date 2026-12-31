@@ -39,7 +39,7 @@ pub(in crate::pages) fn said_by(groups: &[Group]) -> Vec<String> {
 }
 
 /// What the made-up programs of a made-up Linux computer say.
-const SAYS: [(&str, &str); 4] = [
+pub(super) const SAYS: [(&str, &str); 4] = [
     (
         "systemd-inhibit",
         "WHO UID USER PID COMM WHAT WHY MODE\nPlayer 1000 sam 2210 player sleep Playing audio block\n",
@@ -53,7 +53,7 @@ const SAYS: [(&str, &str); 4] = [
 ];
 
 /// The page on a computer where nothing of this one is asked.
-fn extras(cx: &TestAppContext) -> (Stage, Page) {
+pub(super) fn extras(cx: &TestAppContext) -> (Stage, Page) {
     let stage = Stage::new(cx);
     stage.agent.tools("linux", Tools::new(SAYS));
     let main = stage.main();
@@ -87,8 +87,8 @@ fn a_tab_whose_program_is_missing_says_why(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     stage.agent.tools("linux", Tools::new([]));
     for (tab, part) in [
-        ("tab-sleep", "no-blockers"),
-        ("tab-gpu", "no-gpu"),
+        ("tab-sleep", "blockers-not-known"),
+        ("tab-gpu", "gpu-not-known"),
         ("tab-inventory", "software-again"),
     ] {
         main.click(tab);

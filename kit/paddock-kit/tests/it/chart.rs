@@ -426,7 +426,7 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let long = "a name that is far too long for the room that a bar leaves for it";
             let bars = vec![
-                Bar::new("Mail", 12.0, "12 %"),
+                Bar::new("Mail", 12.0, "12 %").more("1.2 GB of memory"),
                 Bar::unknown("Backup"),
                 Bar::new(long, f64::NAN, "0 %"),
             ];
@@ -445,9 +445,14 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
     let mut seen = VisualTestContext::from_window(window.into(), &cx);
     seen.simulate_accessibility_activation();
     let told = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap().to_string();
-    for says in ["Health: Not known", "Backup: Not known", "Mail: 12 %"] {
+    for says in ["Health: Not known", "Backup: Not known", "Mail: 12 %, 1.2 GB of memory"] {
         assert!(told.contains(says), "{says} in {told}");
     }
+    // What else is known of one stands beside the pointer.
+    page.point_at("12 %", 0.0, 0.0);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(page.shows("bar-more"));
     page.point_at("bars", -200.0, 25.0);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();

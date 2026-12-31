@@ -741,11 +741,7 @@ impl Shared {
         let zone = platform.zone.clone();
         let first_seen = crate::baselines::on_start(&store, t);
         crate::baselines::log_start(dirs.kind(), store_kind, first_seen, &settings.baselines, t, zone.as_ref());
-        let mut alarms = crate::alarms::AlarmCentre::load(&store, settings.alarms, zone.clone());
-        if let Some(at) = crate::extras::computer_started() {
-            // Nobody is connected yet who would have to hear of it.
-            alarms.apply(&store, dyno_core::alarms::AlarmEvent::Rebooted { at });
-        }
+        let alarms = crate::alarms::AlarmCentre::load(&store, settings.alarms, zone.clone());
         let mut core = Core {
             store,
             settings,

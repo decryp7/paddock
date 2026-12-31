@@ -6,7 +6,7 @@ use super::{assess, program_key, Assessment, Facts, Level, Reason, Signing, Unus
 use crate::os::Os;
 use crate::time::{Timestamp, DAY, MINUTE};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Most programs remembered; beyond it the ones not seen for longest are forgotten.
 pub const MAX_ENTRIES: usize = 20_000;
@@ -96,8 +96,8 @@ pub enum Change {
     Remove(Vec<String>),
     /// A startup entry id was learned at this time.
     Startup(String, Timestamp),
-    /// The list of startup entries was read for the first time.
-    StartupRead(Timestamp),
+    /// A list of startup entries was read, and these parts of it never yet.
+    StartupRead(BTreeSet<String>),
     /// The baseline started at this time.
     Since(Timestamp),
 }
@@ -175,8 +175,26 @@ pub struct Baseline {
     since: Option<Timestamp>,
     entries: HashMap<String, Entry>,
     /// Nothing: the list was never read, so nobody knows what is new in it.
-    startup: Option<HashSet<String>>,
+    startup: Option<KnownStartup>,
     looked_at: Option<Timestamp>,
+}
+
+/// What is known of the startup entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownStartup {
+    /// The ids of the entries seen so far.
+    pub ids: HashSet<String>,
+    /// The parts of the list that could never be read yet. What is found in one the first time was there before.
+    pub never_read: BTreeSet<String>,
+}
+
+/// The startup entries as they were read now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StartupList {
+    /// The entries.
+    pub entries: Vec<StartupObs>,
+    /// The parts that could not be read.
+    pub unread: BTreeSet<String>,
 }
 
 fn is_aged(e: &Entry, now: Timestamp) -> bool {
@@ -185,11 +203,11 @@ fn is_aged(e: &Entry, now: Timestamp) -> bool {
 
 impl Baseline {
     /// A baseline restored from storage. `startup`: nothing when the list of startup entries was never read.
-    pub fn restore(since: Option<Timestamp>, entries: Vec<Entry>, startup: Option<Vec<String>>) -> Baseline {
+    pub fn restore(since: Option<Timestamp>, entries: Vec<Entry>, startup: Option<KnownStartup>) -> Baseline {
         Baseline {
             since,
             entries: entries.into_iter().map(|e| (e.key.clone(), e)).collect(),
-            startup: startup.map(|ids| ids.into_iter().collect()),
+            startup,
             looked_at: None,
         }
     }
@@ -247,7 +265,7 @@ impl Baseline {
         s: &UnusualSettings,
         os: Os,
         seen: &[Observed],
-        startup: Option<&[StartupObs]>,
+        startup: Option<&StartupList>,
         signatures: &HashMap<String, Signing>,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -262,18 +280,23 @@ impl Baseline {
         }
         // The very first look is always silent: a baseline that has not seen anything yet cannot call anything new.
         let learning = first_look || self.learning(now, s).active;
-        // Startup entries not in the baseline: learned silently while learning and from the first list there is, new persistence afterwards.
+        // Startup entries not in the baseline: learned silently while learning and from the first list with a part, new persistence afterwards.
         let mut new_startup: Vec<&StartupObs> = Vec::new();
         if let Some(list) = startup {
-            let first_list = self.startup.is_none();
-            if first_list {
-                out.changes.push(Change::StartupRead(now));
-            }
+            let never_read = match &self.startup {
+                Some(known) => known.never_read.intersection(&list.unread).cloned().collect(),
+                None => list.unread.clone(),
+            };
+            let has_first_part = self.startup.as_ref().is_none_or(|known| known.never_read != never_read);
             let known = self.startup.get_or_insert_default();
-            for st in list {
-                if known.insert(st.id.clone()) {
+            if has_first_part {
+                out.changes.push(Change::StartupRead(never_read.clone()));
+                known.never_read = never_read;
+            }
+            for st in &list.entries {
+                if known.ids.insert(st.id.clone()) {
                     out.changes.push(Change::Startup(st.id.clone(), now));
-                    if !learning && !first_list {
+                    if !learning && !has_first_part {
                         new_startup.push(st);
                     }
                 }
@@ -500,7 +523,15 @@ mod tests {
     }
 
     fn look(b: &mut Baseline, t: Timestamp, seen: &[Observed], startup: &[StartupObs]) -> Outcome {
-        b.observe(t, &S, Os::Macos, seen, Some(startup), &HashMap::new())
+        look_at_parts(b, t, seen, startup, &[])
+    }
+
+    fn look_at_parts(b: &mut Baseline, t: Timestamp, seen: &[Observed], startup: &[StartupObs], unread: &[&str]) -> Outcome {
+        let list = StartupList {
+            entries: startup.to_vec(),
+            unread: unread.iter().map(|part| part.to_string()).collect(),
+        };
+        b.observe(t, &S, Os::Macos, seen, Some(&list), &HashMap::new())
     }
 
     #[test]
@@ -567,7 +598,7 @@ mod tests {
         assert_eq!(b.overview(at(8), &S).items[0].score, 15);
         let key = program_key("tool", Some("/Users/ann/tool"));
         let sigs = HashMap::from([(key, Signing::Unsigned)]);
-        let o = b.observe(at(8).plus(10_000), &S, Os::Macos, &[p], Some(&[]), &sigs);
+        let o = b.observe(at(8).plus(10_000), &S, Os::Macos, &[p], Some(&StartupList::default()), &sigs);
         assert_eq!(o.newly_unusual.len(), 1, "15 + 25 is 40, which is unusual");
         let item = &b.overview(at(8), &S).items[0];
         assert_eq!(item.score, 40);
@@ -669,11 +700,39 @@ mod tests {
         unread(&mut b, 8);
         let first = look(&mut b, at(9), &[], &[entry("old")]);
         assert_eq!(b.overview(at(9), &S).items, vec![], "the first list is learned");
-        assert!(first.changes.contains(&Change::StartupRead(at(9))));
+        assert!(first.changes.contains(&Change::StartupRead(BTreeSet::new())));
         unread(&mut b, 10);
         look(&mut b, at(11), &[], &[entry("old"), entry("added")]);
         let items = b.overview(at(11), &S).items;
         assert_eq!(items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["added"]);
+    }
+
+    /// 1169: on a Mac the login items can be read once the helper is there, maybe weeks after Dyno came. They are no news then.
+    #[test]
+    fn what_is_found_in_a_part_the_first_time_was_there_before() {
+        let entry = |id: &str| StartupObs {
+            id: id.into(),
+            name: id.into(),
+            exe: Some(format!("/opt/{id}")),
+        };
+        let listed = |b: &Baseline| -> Vec<String> { b.overview(at(20), &S).items.into_iter().map(|i| i.name).collect() };
+        let mut b = Baseline::default();
+        let hole = ["login items"];
+        let first = look_at_parts(&mut b, at(0), &[], &[entry("agent")], &hole);
+        assert!(first.changes.contains(&Change::StartupRead(["login items".to_string()].into())));
+        look_at_parts(&mut b, at(9), &[], &[entry("agent"), entry("new-agent")], &hole);
+        assert_eq!(listed(&b), ["new-agent"], "the other parts are compared meanwhile");
+        // Dyno starts anew in between.
+        let entries = b.entries.values().cloned().collect();
+        let mut b = Baseline::restore(b.since, entries, b.startup.clone());
+        let whole = look(&mut b, at(10), &[], &[entry("agent"), entry("new-agent"), entry("login")]);
+        assert_eq!(listed(&b), ["new-agent"]);
+        assert!(whole.changes.contains(&Change::StartupRead(BTreeSet::new())));
+        // The helper goes and comes back. What came meanwhile is news, because the part is known.
+        look_at_parts(&mut b, at(11), &[], &[entry("agent")], &hole);
+        look(&mut b, at(12), &[], &[entry("agent"), entry("login"), entry("new-login")]);
+        assert_eq!(listed(&b).len(), 2);
+        assert!(listed(&b).contains(&"new-login".to_string()));
     }
 
     #[test]
@@ -686,7 +745,7 @@ mod tests {
         look(&mut b, at(8), std::slice::from_ref(&p), &[]);
         assert!(b.needs_signature(&key), "its turn didn't come in that look");
         let signatures = HashMap::from([(key.clone(), Signing::Unknown)]);
-        b.observe(at(9), &S, Os::Macos, &[p], Some(&[]), &signatures);
+        b.observe(at(9), &S, Os::Macos, &[p], Some(&StartupList::default()), &signatures);
         assert!(!b.needs_signature(&key), "it was asked once");
     }
 
@@ -711,7 +770,14 @@ mod tests {
             enabled: false,
             learning_days: 7,
         };
-        let o = b.observe(at(0), &off, Os::Macos, &[prog("a", "/a")], Some(&[]), &HashMap::new());
+        let o = b.observe(
+            at(0),
+            &off,
+            Os::Macos,
+            &[prog("a", "/a")],
+            Some(&StartupList::default()),
+            &HashMap::new(),
+        );
         assert_eq!(o, Outcome::default());
         assert!(b.is_empty());
         assert!(!b.overview(at(0), &off).enabled);
@@ -736,7 +802,7 @@ mod tests {
             &s,
             Os::Macos,
             &[prog("a", "/Applications/A.app/a")],
-            Some(&[]),
+            Some(&StartupList::default()),
             &HashMap::new(),
         );
         assert!(
@@ -748,7 +814,7 @@ mod tests {
             &s,
             Os::Macos,
             &[prog("b", "/Applications/B.app/b")],
-            Some(&[]),
+            Some(&StartupList::default()),
             &HashMap::new(),
         );
         assert_eq!(b.overview(at(0), &s).items.len(), 1);
@@ -767,7 +833,7 @@ mod tests {
         let ov = b.overview(at(8), &S);
         assert_eq!(ov.items[0].name, "odd");
         let entries: Vec<Entry> = b.entries.values().cloned().collect();
-        let restored = Baseline::restore(b.since(), entries, Some(vec!["x".into()]));
+        let restored = Baseline::restore(b.since(), entries, Some(KnownStartup::default()));
         assert_eq!(ov.looked_at, Some(at(8)));
         let not_yet = UnusualOverview { looked_at: None, ..ov };
         assert_eq!(restored.overview(at(8), &S), not_yet, "it has not looked since it was read back");
@@ -791,7 +857,7 @@ mod tests {
                 flag: None,
             })
             .collect();
-        let mut b = Baseline::restore(Some(at(0)), many, Some(vec![]));
+        let mut b = Baseline::restore(Some(at(0)), many, Some(KnownStartup::default()));
         let o = look(&mut b, at(1), &[], &[]);
         assert!(b.len() <= MAX_ENTRIES);
         let removed = o
