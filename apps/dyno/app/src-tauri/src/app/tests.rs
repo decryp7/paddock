@@ -70,6 +70,56 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
+/// Says where everything stood when a wait gave up: what the app and its agent logged, and on Linux what each thread waits for. A start
+/// that hangs now and then is seen once in a thousand runs, and then this is all there is (671).
+struct Tells<'a>(&'a InProcess);
+
+impl Drop for Tells<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", where_it_stands(self.0));
+        }
+    }
+}
+
+/// The first 100 lines and the last 100: the agent logs each second, and after minutes of waiting its start is long gone from the end.
+fn both_ends(log: &[(std::time::Duration, String)]) -> String {
+    let line = |(at, line): &(std::time::Duration, String)| format!("  +{:.3} {line}\n", at.as_secs_f64());
+    let (start, rest) = log.split_at(log.len().min(100));
+    let (between, end) = rest.split_at(rest.len().saturating_sub(100));
+    let left_out = (!between.is_empty()).then(|| format!("  ({} lines are left out)\n", between.len()));
+    start.iter().map(line).chain(left_out).chain(end.iter().map(line)).collect()
+}
+
+fn where_it_stands(agent: &InProcess) -> String {
+    let mut says = format!("where it stands: the agent runs: {}. The log:\n", agent.running_now());
+    says.push_str(&both_ends(&crate::logging::testlog::timed()));
+    #[cfg(target_os = "linux")]
+    {
+        use std::fmt::Write as _;
+        // A thread in state D waits for a disk; what it waits in stands beside it, when the system tells.
+        says.push_str("The threads (name, state, waits in):\n");
+        for thread in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let of = |what: &str| std::fs::read_to_string(thread.path().join(what)).unwrap_or_else(|e| e.to_string());
+            let status = of("status");
+            let state = status.lines().find(|l| l.starts_with("State:")).unwrap_or("State: not known");
+            writeln!(
+                says,
+                "  {} | {state} | {} | {}",
+                of("comm").trim(),
+                of("wchan"),
+                of("syscall").trim()
+            )
+            .unwrap();
+        }
+        for file in ["loadavg", "pressure/io", "pressure/cpu", "pressure/memory"] {
+            let read = std::fs::read_to_string(Path::new("/proc").join(file));
+            writeln!(says, "{file}: {}", read.unwrap_or_else(|e| e.to_string()).trim()).unwrap();
+        }
+    }
+    says
+}
+
 /// The clock of the windows, which stands still until the test moves it: the shell and the pages see the same time.
 struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
 
@@ -130,6 +180,8 @@ impl Stage {
     }
 
     fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+        // From here on the log is kept, for a wait that gives up.
+        drop(crate::logging::testlog::timed());
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -156,9 +208,9 @@ impl Stage {
             hub,
             jobs,
             clock,
-            // The repeat of the agent's state would take the place of what a test makes up. Nothing here waits for it.
+            // A test that wants the status told again asks for it. By itself it would change a page in the middle of a test.
             paces: agent_start::Paces {
-                status: Duration::from_secs(24 * 60 * 60),
+                status: Duration::from_secs(60 * 60),
                 ..agent_start::Paces::default()
             },
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
@@ -225,6 +277,7 @@ impl Stage {
     pub fn has_measured(&self) {
         use dyno_core::metrics::Reading;
         use dyno_core::protocol::{Reply, Request};
+        let _tells = Tells(&self.agent);
         wait_until("the agent has a sample", || {
             matches!(self.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
         });
@@ -271,6 +324,7 @@ impl Stage {
 
     /// Lets the windows work until this holds.
     pub fn until(&self, what: &str, holds: impl Fn() -> bool) {
+        let _tells = Tells(&self.agent);
         wait_until(what, || {
             self.cx.run_until_parked();
             holds()
@@ -361,6 +415,41 @@ fn the_folder_is_checked_before_anything_is_read() {
     assert!(matches!(&did_refused[..], [why] if why.contains("chmod go-w")), "{did_refused:?}");
     let (code, did_own) = start(&tmp.path().join("own"));
     assert_eq!((code, did_own), (format!("{:?}", ExitCode::SUCCESS), vec!["windows".to_string()]));
+}
+
+/// A wait gives up after minutes, and the start still stands in what it says.
+#[test]
+fn a_long_log_keeps_its_start_and_its_end() {
+    let log = |n: u64| -> Vec<_> { (0..n).map(|i| (std::time::Duration::from_secs(i), format!("line {i}"))).collect() };
+    let said = both_ends(&log(1000));
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 201);
+    assert_eq!((lines[0], lines[99]), ("  +0.000 line 0", "  +99.000 line 99"));
+    assert_eq!((lines[100], lines[101]), ("  (800 lines are left out)", "  +900.000 line 900"));
+    assert_eq!(lines[200], "  +999.000 line 999");
+    assert_eq!(both_ends(&log(200)).lines().count(), 200, "nothing is left out");
+    assert_eq!(both_ends(&[]), "");
+}
+
+/// A wait that gives up says how far the start came.
+#[gpui::test]
+fn the_report_of_a_wait_names_each_step_of_the_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let says = where_it_stands(&stage.agent);
+    for step in [
+        "the agent runs: yes",
+        "starting the agent",
+        "Agent lock taken",
+        "Agent store open",
+        "Agent file read for its build id",
+        "Agent endpoint bound",
+        "connected to the agent",
+    ] {
+        assert!(says.contains(step), "{step}: {says}");
+    }
+    assert_eq!(says.contains("The threads"), cfg!(target_os = "linux"), "{says}");
+    stage.agent_goes();
+    assert!(where_it_stands(&stage.agent).contains("the agent runs: no, it has ended"));
 }
 
 #[gpui::test]
@@ -940,21 +1029,24 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
     for os in ["macos", "linux"] {
-        let says = super::what_quitting_ends(os);
+        let says = super::what_quitting_ends(os, false);
         assert!(
             says.contains("goes on measuring after you quit it, and planned sleep still comes"),
             "{says}"
         );
         assert!(says.contains("Without it, both stop"), "{says}");
     }
-    let says = super::what_quitting_ends("windows");
-    assert!(
-        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
-        "{says}"
-    );
+    let says = super::what_quitting_ends("windows", false);
+    let image = super::what_quitting_ends("linux", true);
+    for says in [says, image] {
+        assert!(
+            says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+            "{says}"
+        );
+    }
     let stage = Stage::new(cx);
     let page = at_login_settings(&stage);
-    let says = super::what_quitting_ends(std::env::consts::OS);
+    let says = super::what_quitting_ends(std::env::consts::OS, false);
     assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
 }
 
@@ -1179,4 +1271,66 @@ fn the_agent_takes_over_how_much_is_logged(cx: &mut TestAppContext) {
     let level = |folder: &str| dyno_agent::logging::chosen(&config.join(folder)).level;
     assert_eq!(level(names::AGENT_FOLDER), paddock_log::LogLevel::Debug);
     assert_eq!(level("elsewhere"), paddock_log::LogLevel::Info, "a folder that a variable names");
+}
+
+/// "Prepare removal", up to its end.
+fn prepares_removal(stage: &Stage, page: &Page) {
+    stage.until("it can be pressed", || page.shows("removal-prepare"));
+    page.click("removal-prepare");
+    stage.cx.run_until_parked();
+    let asks = stage
+        .cx
+        .read(|cx| paddock_desktop::dialogs::blocking(page.window().window_id(), cx));
+    Page::new("dialog", asks.expect("a question"), &stage.cx).click("prepare");
+    stage.cx.run_until_parked();
+}
+
+/// Whoever puts Dyno in the Trash finds nothing of it that still starts or runs. The helper goes first, because only the agent can remove it.
+#[gpui::test]
+fn before_dyno_goes_it_takes_away_what_it_set_up(cx: &mut TestAppContext) {
+    use crate::testrig::{Is, MadeUpHelper};
+    let stage = Stage::new(cx);
+    let (helper, answer) = MadeUpHelper::new(Is::On);
+    stage.agent_goes();
+    stage.agent.helper_is(helper.clone());
+    stage.next_agent();
+    let page = at_login_settings(&stage);
+    page.click("login-switch");
+    stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
+    let before = changes(&stage).len();
+    page.click(paddock_desktop::removal::SECTION);
+    // The system ends the agent with its service.
+    let (agent, running) = (stage.agent.refuses.clone(), stage.agent.clone());
+    *stage.login.ends.lock().unwrap() = Some(Box::new(move || {
+        agent.store(true, Ordering::SeqCst);
+        running.finish(Duration::ZERO);
+    }));
+    // What the person will say to the system. A test's background work runs on its own thread, so it can't answer in between.
+    answer.send(Err("You chose Cancel, so the helper is still there.".into())).unwrap();
+    prepares_removal(&stage, &page);
+    assert_eq!(changes(&stage)[before..], ["service uninstall", "app item false"]);
+    let agent_waits = format!("The agent: {}", gpui::text::t("removal-waits"));
+    let said = format!("The helper: You chose Cancel, so the helper is still there.\n{agent_waits}");
+    assert!(
+        page.shows(&said) && !page.shows("removal-quit"),
+        "the helper was asked before the agent ended"
+    );
+    stage.next_agent();
+    answer.send(Ok(())).unwrap();
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
+    assert_eq!(helper.prompts.load(Ordering::SeqCst), 2);
+}
+
+/// As in an AppImage, which has no helper.
+#[gpui::test]
+fn where_there_is_no_helper_the_removal_ends_too(cx: &mut TestAppContext) {
+    use dyno_core::helper_wire::HelperState;
+    let stage = Stage::new(cx);
+    let helper = stage.link().call(Request::HelperStatus).unwrap();
+    assert!(matches!(helper, Reply::HelperStatus(s) if s.state == HelperState::NotIncluded));
+    let page = at_login_settings(&stage);
+    page.click(paddock_desktop::removal::SECTION);
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
 }

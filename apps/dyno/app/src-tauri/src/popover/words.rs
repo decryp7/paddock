@@ -26,7 +26,10 @@ pub(super) fn beside(value: &PopoverValue, region: &Region) -> Option<String> {
     let all = |rows: usize, more: u32| rows as u64 + u64::from(more);
     let n = |n: u64| region.number(n as f64, 0);
     match value {
-        PopoverValue::ActiveAlarms { rows, more } => Some(format!("{} active", n(all(rows.len(), *more)))),
+        PopoverValue::ActiveAlarms { rows, more, not_read } => {
+            let at_least = if not_read.is_empty() { "" } else { "at least " };
+            Some(format!("{at_least}{} active", n(all(rows.len(), *more))))
+        }
         PopoverValue::DiskSpace { rows, more } => Some(words::count(all(rows.len(), *more), "volume", "volumes", region)),
         PopoverValue::PinnedCounters { rows, more } => Some(format!("{} pinned", n(all(rows.len(), *more)))),
         PopoverValue::LastIssue(issue) => Some(format!("last {} days", issue.days)),
@@ -51,7 +54,9 @@ pub(super) fn level(level: Level) -> (Tone, &'static str) {
 pub(super) fn cut(value: &PopoverValue, region: &Region) -> Option<String> {
     let n = |n: u64| region.number(n as f64, 0);
     match value {
-        PopoverValue::ActiveAlarms { rows, more: more @ 1.. } => {
+        PopoverValue::ActiveAlarms {
+            rows, more: more @ 1.., ..
+        } => {
             let shown = rows.len() as u64;
             Some(format!("Showing the {} most severe of {}.", n(shown), n(shown + u64::from(*more))))
         }
@@ -225,6 +230,7 @@ mod tests {
         let alarms = PopoverValue::ActiveAlarms {
             rows: vec![alarm(); 200],
             more: 5,
+            not_read: vec![],
         };
         assert_eq!(cut(&alarms, &british()).unwrap(), "Showing the 200 most severe of 205.");
     }
@@ -233,13 +239,15 @@ mod tests {
     fn beside_the_title_stands_how_many_there_are() {
         use dyno_core::widgets::popover_values::IssueValue;
         let says = |value: PopoverValue| beside(&value, &british()).map(|words| plain(&words));
-        let alarms = |count: usize, more| {
+        let alarms = |count: usize, more, not_read| {
             says(PopoverValue::ActiveAlarms {
                 rows: vec![alarm(); count],
                 more,
+                not_read,
             })
         };
-        assert_eq!(alarms(1, 2).as_deref(), Some("3 active"));
+        assert_eq!(alarms(1, 2, vec![]).as_deref(), Some("3 active"));
+        assert_eq!(alarms(1, 2, vec!["Damaged.".into()]).as_deref(), Some("at least 3 active"));
         let counters = PopoverValue::PinnedCounters { rows: vec![], more: 3 };
         assert_eq!(says(counters).as_deref(), Some("3 pinned"));
         let issue = IssueValue {

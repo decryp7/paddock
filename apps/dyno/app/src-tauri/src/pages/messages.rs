@@ -16,6 +16,7 @@ const MOST: usize = 99;
 pub struct Messages(Entity<List>);
 
 impl Messages {
+    /// The page with the list of this run.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self(cx.new(List::new))
     }

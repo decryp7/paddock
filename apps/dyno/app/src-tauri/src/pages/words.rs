@@ -247,7 +247,8 @@ pub(crate) fn hint(code: ErrorCode) -> Option<&'static str> {
     match code {
         ErrorCode::AgentUnavailable => Some("The Dyno agent is not running. It starts again by itself. Try again in a moment."),
         ErrorCode::AccessDenied => Some("The system refused. This reading needs administrator rights."),
-        ErrorCode::Timeout => Some("It took too long. Try again."),
+        // Each of these messages says that it took too long.
+        ErrorCode::Timeout => Some("Try again in a moment."),
         ErrorCode::Busy => Some("Dyno is busy with another task. Try again when it is done."),
         ErrorCode::Stale => Some("It was changed in another window. Try again."),
         // Each of these messages says what is gone.
@@ -271,7 +272,7 @@ mod tests {
                 E::AccessDenied,
                 Some("The system refused. This reading needs administrator rights."),
             ),
-            (E::Timeout, Some("It took too long. Try again.")),
+            (E::Timeout, Some("Try again in a moment.")),
             (E::Busy, Some("Dyno is busy with another task. Try again when it is done.")),
             (E::Stale, Some("It was changed in another window. Try again.")),
             (E::NotFound, None),

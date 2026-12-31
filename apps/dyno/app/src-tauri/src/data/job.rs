@@ -78,7 +78,7 @@ pub(super) fn run_as<T: Send + 'static>(
         let ends = cx
             .foreground_executor()
             .spawn(async move { brought.await.unwrap_or_else(|_| Some(Answer::new(Err(stopped()), None))) });
-        let (ended, _hears) = cx.update(|cx| {
+        let (ended, hears) = cx.update(|cx| {
             // In one step, so that its end never looks as if nobody waited.
             waits(cx, |waits| {
                 waits.is_answered(kind);
@@ -97,6 +97,8 @@ pub(super) fn run_as<T: Send + 'static>(
                 })
             }
         };
+        // It has said how it ended, and the question for the result may outlast the program.
+        drop(hears);
         cx.update(|cx| {
             waits(cx, |waits| {
                 waits.is_over(kind, told_of);

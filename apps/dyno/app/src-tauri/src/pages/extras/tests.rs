@@ -39,7 +39,7 @@ pub(in crate::pages) fn said_by(groups: &[Group]) -> Vec<String> {
 }
 
 /// What the made-up programs of a made-up Linux computer say.
-const SAYS: [(&str, &str); 4] = [
+pub(super) const SAYS: [(&str, &str); 4] = [
     (
         "systemd-inhibit",
         "WHO UID USER PID COMM WHAT WHY MODE\nPlayer 1000 sam 2210 player sleep Playing audio block\n",
@@ -53,7 +53,7 @@ const SAYS: [(&str, &str); 4] = [
 ];
 
 /// The page on a computer where nothing of this one is asked.
-fn extras(cx: &TestAppContext) -> (Stage, Page) {
+pub(super) fn extras(cx: &TestAppContext) -> (Stage, Page) {
     let stage = Stage::new(cx);
     stage.agent.tools("linux", Tools::new(SAYS));
     let main = stage.main();
@@ -87,8 +87,8 @@ fn a_tab_whose_program_is_missing_says_why(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     stage.agent.tools("linux", Tools::new([]));
     for (tab, part) in [
-        ("tab-sleep", "no-blockers"),
-        ("tab-gpu", "no-gpu"),
+        ("tab-sleep", "blockers-not-known"),
+        ("tab-gpu", "gpu-not-known"),
         ("tab-inventory", "software-again"),
     ] {
         main.click(tab);
@@ -294,7 +294,7 @@ fn maintenance_windows_are_saved_into_the_settings_of_now(cx: &mut TestAppContex
     assert!(!main.shows("from-0"));
 
     main.click("only-in-windows");
-    main.click("from-0").press("secondary-a backspace").type_text("25:00");
+    main.click("from-1").press("secondary-a backspace").type_text("25:00");
     assert!(main.shows("windows-wrong"));
     main.click("save-windows");
     stage.cx.run_until_parked();
@@ -320,7 +320,7 @@ fn maintenance_windows_are_saved_into_the_settings_of_now(cx: &mut TestAppContex
     main.click("save-windows");
     stage.until("the page says so", || main.shows("changed-elsewhere"));
     assert_eq!(saved().maintenance.windows[0].start_minute, 60, "theirs are still there");
-    assert!(!saved().maintenance.enabled && main.shows("from-0"));
+    assert!(!saved().maintenance.enabled && main.shows("from-1"));
     // Now the person knows, and wants their own.
     main.click("save-windows");
     stage.until("they are saved", || saved().maintenance.enabled);
@@ -362,8 +362,38 @@ fn windows_that_were_changed_elsewhere_can_be_taken(cx: &mut TestAppContext) {
     stage.until("the page says so", || main.shows("changed-elsewhere"));
     assert!(main.shows("from-1"), "what the person made stays");
     main.click("discard");
-    assert!(main.shows("from-0") && !main.shows("from-1") && !main.shows("changed-elsewhere"));
+    assert!(main.shows("from-2") && !main.shows("from-1") && !main.shows("changed-elsewhere"));
     assert_eq!(saved().maintenance.windows, [hours(60, 120)]);
+}
+
+/// Other windows come between the press on "Remove window" and the release. The pressed one is gone, and none of theirs goes.
+#[gpui::test]
+fn a_press_on_a_window_that_went_removes_no_other(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    let changes = |hours: [u16; 2]| {
+        let mut other = dyno_core::settings::Settings::clone(&stage.agent.shared().core.lock().unwrap().settings);
+        let window = |hour| Hours {
+            days: vec![Weekday::Sun],
+            start_minute: hour * 60,
+            end_minute: hour * 60 + 30,
+        };
+        other.maintenance.windows = hours.map(window).into();
+        let request = dyno_core::protocol::Request::SaveSettings {
+            base_revision: Some(other.revision),
+            settings: Box::new(other),
+        };
+        stage.link().call(request).unwrap();
+    };
+    changes([1, 2]);
+    main.click("tab-maintenance");
+    let there = |hour: u16| main.shows(&format!("Sun, {hour:02}:00 to {hour:02}:30"));
+    stage.until("the windows are read", || there(1) && there(2));
+    main.hold("remove-window-1", 0.0, 0.0);
+    changes([3, 4]);
+    stage.cx.executor().advance_clock(super::maintenance::EACH);
+    stage.until("the others are there", || there(3) && there(4));
+    main.release();
+    assert!(there(3) && there(4));
 }
 
 /// The agent refuses the settings.

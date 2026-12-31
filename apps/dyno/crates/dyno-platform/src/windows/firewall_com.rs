@@ -6,15 +6,15 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
-use crate::parse::firewall::RawWinRule;
+use crate::parse::firewall::{win_action, RawWinRule};
 use crate::windows_firewall::{WinFirewallPort, WinProfile, WinRules};
-use dyno_core::firewall::{FirewallProfile, RuleAction, MAX_FIREWALL_RULES};
+use dyno_core::firewall::{FirewallProfile, MAX_FIREWALL_RULES};
 use dyno_core::metrics::Reading;
 use dyno_core::ports::PlatformError;
 use windows::core::{Interface, BSTR};
 use windows::Win32::NetworkManagement::WindowsFirewall::{
-    INetFwPolicy2, INetFwRule, NetFwPolicy2, NET_FW_ACTION, NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE,
-    NET_FW_PROFILE2_PUBLIC, NET_FW_PROFILE_TYPE2,
+    INetFwPolicy2, INetFwRule, INetFwRule3, NetFwPolicy2, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
+    NET_FW_PROFILE_TYPE2,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -51,11 +51,13 @@ fn text(property: windows::core::Result<BSTR>) -> Reading<String> {
     asked(property).map(|b| b.to_string())
 }
 
-fn action(a: NET_FW_ACTION) -> RuleAction {
-    if a == NET_FW_ACTION_BLOCK {
-        RuleAction::Block
-    } else {
-        RuleAction::Allow
+/// Whether the other side is one of a list of accounts or computers, or `SecureFlags` asks for a protected connection
+/// (`NET_FW_AUTHENTICATE_NONE` is 0). `LocalUserAuthorizedList` is about users of this computer, so it isn't asked here.
+fn asks_identity(rule: &INetFwRule3) -> windows::core::Result<bool> {
+    // SAFETY: `rule` is a live COM interface; each call only reads a property.
+    unsafe {
+        let lists = [rule.RemoteUserAuthorizedList()?, rule.RemoteMachineAuthorizedList()?];
+        Ok(rule.SecureFlags()? != 0 || lists.iter().any(|list| !list.is_empty()))
     }
 }
 
@@ -66,14 +68,18 @@ fn profile(policy: &INetFwPolicy2, kind: NET_FW_PROFILE_TYPE2, which: FirewallPr
             profile: which,
             enabled: asked(policy.get_FirewallEnabled(kind)).map(|b| b.as_bool()),
             block_all_inbound: asked(policy.get_BlockAllInboundTraffic(kind)).map(|b| b.as_bool()),
-            default_in: asked(policy.get_DefaultInboundAction(kind)).map(action),
-            default_out: asked(policy.get_DefaultOutboundAction(kind)).map(action),
+            default_in: asked(policy.get_DefaultInboundAction(kind)).and_then(|a| win_action(a.0)),
+            default_out: asked(policy.get_DefaultOutboundAction(kind)).and_then(|a| win_action(a.0)),
             current: current.clone().map(|mask| mask & kind.0 != 0),
         }
     }
 }
 
 fn raw_rule(rule: &INetFwRule) -> RawWinRule {
+    // The newest of the three interfaces, from Windows 8 on.
+    let newest = rule.cast::<INetFwRule3>();
+    let newest = newest.as_ref().map_err(Clone::clone);
+    let is_icmp = |n: i32| matches!(n, 1 | 58);
     // SAFETY: `rule` is a live COM interface; each call only reads a property.
     unsafe {
         RawWinRule {
@@ -89,6 +95,18 @@ fn raw_rule(rule: &INetFwRule) -> RawWinRule {
             group: text(rule.Grouping()),
             service: text(rule.ServiceName()),
             protocol: asked(rule.Protocol()),
+            package: text(newest.clone().and_then(|r| r.LocalAppPackageId())),
+            owner: text(newest.clone().and_then(|r| r.LocalUserOwner())),
+            local_addresses: text(rule.LocalAddresses()),
+            interface_types: text(rule.InterfaceTypes()),
+            names_interfaces: asked(rule.Interfaces()).map(|named| !named.is_empty()),
+            // Only a rule for ICMP has them.
+            icmp_types: asked(rule.Protocol()).and_then(|n| match is_icmp(n) {
+                true => text(rule.IcmpTypesAndCodes()),
+                false => Reading::Available(String::new()),
+            }),
+            asks_identity: asked(newest.clone().and_then(asks_identity)),
+            names_accounts: asked(newest.and_then(|r| r.LocalUserAuthorizedList())).map(|list| !list.is_empty()),
         }
     }
 }

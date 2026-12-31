@@ -8,7 +8,16 @@
 
 use std::path::Path;
 
-pub use dyno_platform::build_id::{file_build_id, own_build_id};
+pub use dyno_platform::build_id::file_build_id;
+
+/// The build id of this program's own file, read once. The first call reads the whole file, which takes long while the disk is busy, so it
+/// writes a line there: a slow start shows where the time went.
+pub fn own_build_id() -> String {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    let id = dyno_platform::build_id::own_build_id();
+    LOGGED.call_once(|| log::info!(ElapsedMs = crate::logging::elapsed_ms(); "Agent file read for its build id"));
+    id
+}
 
 /// Separates the version from the build id in a build key.
 const SEP: char = '#';

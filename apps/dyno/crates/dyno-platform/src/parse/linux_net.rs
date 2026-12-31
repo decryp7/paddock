@@ -1,6 +1,7 @@
 //! `/proc/net/{tcp,tcp6,udp,udp6}` tables: the sockets of a network namespace with their socket inode, which is how a
 //! process's sockets (`socket:[inode]` descriptors) are matched to connections.
 
+use dyno_core::metrics::not_understood;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// A table of `/proc/net`.
@@ -104,10 +105,18 @@ fn address(field: &str, v6: bool) -> Option<(String, u16, bool)> {
     }
 }
 
-/// Parses one `/proc/net` table. Rows it cannot read are skipped.
-pub fn parse_table(text: &str, proto: Proto) -> Vec<NetRow> {
-    text.lines()
-        .skip(1)
+/// Parses one `/proc/net` table; without a socket it is the head alone. One row it cannot read among good ones is skipped.
+///
+/// # Errors
+/// The head is missing, or no row can be read.
+pub fn parse_table(text: &str, proto: Proto) -> Result<Vec<NetRow>, String> {
+    let odd = || not_understood(&format!("/proc/net/{}", proto.file()));
+    let (head, rows) = text.split_once('\n').ok_or_else(odd)?;
+    if !head.contains("local_address") {
+        return Err(odd());
+    }
+    let found: Vec<NetRow> = rows
+        .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             let (local, _, _) = address(f.get(1)?, proto.is_v6())?;
@@ -124,7 +133,11 @@ pub fn parse_table(text: &str, proto: Proto) -> Vec<NetRow> {
                 inode: f.get(9)?.parse().ok()?,
             })
         })
-        .collect()
+        .collect();
+    if found.is_empty() && !rows.trim().is_empty() {
+        return Err(odd());
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -142,7 +155,7 @@ mod tests {
 
     #[test]
     fn tcp_rows() {
-        let rows = parse_table(TCP, Proto::Tcp);
+        let rows = parse_table(TCP, Proto::Tcp).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0],
@@ -160,13 +173,18 @@ mod tests {
 
     #[test]
     fn tcp6_and_udp_rows() {
-        let rows = parse_table(TCP6, Proto::Tcp6);
+        let rows = parse_table(TCP6, Proto::Tcp6).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].local, "[::1]:22");
         assert_eq!(rows[0].state, "LISTEN");
-        let udp = parse_table(TCP, Proto::Udp);
+        let udp = parse_table(TCP, Proto::Udp).unwrap();
         assert!(udp.iter().all(|r| r.state.is_empty()));
-        assert!(parse_table(TCP6, Proto::Tcp).is_empty(), "an IPv6 row is not an IPv4 address");
+        assert!(parse_table(TCP6, Proto::Tcp).is_err(), "an IPv6 row is not an IPv4 address");
+        let head = TCP.lines().next().unwrap();
+        assert_eq!(parse_table(&format!("{head}\n"), Proto::Tcp), Ok(vec![]));
+        for unread in ["", "something else\n", &format!("{head}\n  2: garbage\n")] {
+            assert!(parse_table(unread, Proto::Tcp).is_err(), "{unread}");
+        }
     }
 
     #[test]

@@ -23,7 +23,6 @@ use paddock_ipc::BodyPeer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-#[allow(dead_code)]
 #[path = "common/helper_rig.rs"]
 mod helper_rig;
 
@@ -558,8 +557,8 @@ fn a_wake_that_the_system_keeps_is_said_when_the_helper_goes() {
     let e = helper(&c, HelperAction::TurnOff).unwrap_err();
     assert!(e.contains("The helper is gone, but a planned wake may still be set"), "{e}");
     assert!(!up.load(Ordering::SeqCst));
-    // The next try has nothing left to do.
-    helper(&c, HelperAction::TurnOff).unwrap();
+    // Nobody can take it away now, and that stays the answer.
+    assert_eq!(helper(&c, HelperAction::TurnOff).unwrap_err(), e);
 }
 
 /// A schedule that was made without the helper is set when the helper comes.

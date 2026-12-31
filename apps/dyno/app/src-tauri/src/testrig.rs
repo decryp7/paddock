@@ -123,6 +123,16 @@ impl InProcess {
         extras.use_tools(tools);
     }
 
+    /// Whether it runs, for a report: it never waits, because the start itself may be what hangs.
+    pub(crate) fn running_now(&self) -> &'static str {
+        match self.running.try_lock() {
+            Ok(running) if running.as_ref().is_some_and(|r| !r.stopped()) => "yes",
+            Ok(_) if self.launched.load(Ordering::SeqCst) => "no, it has ended",
+            Ok(_) => "no, its start has not come to an end",
+            Err(_) => "not known, somebody holds it",
+        }
+    }
+
     pub(crate) fn runs(&self) -> bool {
         self.running.lock().unwrap().as_ref().is_some_and(|r| !r.stopped())
     }
@@ -137,11 +147,20 @@ impl Launcher for InProcess {
             return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
+        let log = self.log.clone();
+        let shows = Box::new(move |path: &std::path::Path| {
+            // The system's own window opens for nothing that isn't there.
+            if !path.exists() {
+                return Err(PlatformError::Failed("It is not there any more.".into()));
+            }
+            note(&log, format!("shows {}", path.display()));
+            Ok(())
+        });
         let helper = self.helper.lock().unwrap().clone();
         let (dirs, platform, details) = (self.dirs.clone(), self.fake.platform(), Box::new(self.fake.clone()));
         let running = match helper {
-            Some(helper) => Running::start_with_helper(dirs, platform, details, Box::new(|_| Ok(())), helper.wiring())?,
-            None => Running::start(dirs, platform, details, Box::new(|_| Ok(())))?,
+            Some(helper) => Running::start_with_helper(dirs, platform, details, shows, helper.wiring())?,
+            None => Running::start(dirs, platform, details, shows)?,
         };
         if let Some(launcher) = self.bench.lock().unwrap().clone() {
             running.shared.bench.measure_with(launcher);
@@ -484,6 +503,9 @@ pub(crate) fn at_login(data: &Path) {
     std::fs::write(Dirs::at(data).settings(), r#"{"launchAtLogin":true}"#).unwrap();
 }
 
+/// What happens once.
+type Once = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// A start-at-login that writes down what it was asked and touches no real registration.
 #[derive(Clone)]
 pub(crate) struct FakeLogin {
@@ -491,6 +513,9 @@ pub(crate) struct FakeLogin {
     pub state: Arc<Mutex<Result<ServiceState, String>>>,
     /// Why nothing may be registered from here, if so.
     pub refused: Option<String>,
+    pub in_appimage: bool,
+    /// Taking the service away ends its agent, as macOS does.
+    pub ends: Once,
     /// The next registration fails with this.
     pub fails: Arc<Mutex<Option<String>>>,
     /// A registration waits until it is cancelled.
@@ -509,6 +534,8 @@ impl FakeLogin {
             log: Log::default(),
             state: Arc::new(Mutex::new(Ok(ServiceState::default()))),
             refused: None,
+            in_appimage: false,
+            ends: Arc::default(),
             fails: Arc::default(),
             waits: false,
             step: None,
@@ -565,6 +592,9 @@ impl paddock_service::login::LoginService for Item {
     }
     fn uninstall(&mut self) -> Result<(), String> {
         self.did("uninstall");
+        if let Some(ends) = self.login.ends.lock().unwrap().take() {
+            ends();
+        }
         self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)
     }
 }
@@ -593,6 +623,10 @@ impl Autostart for Item {
         self.did(&format!("{on}"));
         paddock_desktop::login::Item::set(&mut self.login.item, on)
     }
+    fn follow(&mut self) -> Result<bool, String> {
+        self.did("follow");
+        Ok(true)
+    }
 }
 
 impl LoginSystem for FakeLogin {
@@ -607,6 +641,9 @@ impl LoginSystem for FakeLogin {
     }
     fn location(&self) -> Result<(), String> {
         self.refused.clone().map_or(Ok(()), Err)
+    }
+    fn in_appimage(&self) -> bool {
+        self.in_appimage
     }
     fn app_item(&self) -> Box<dyn paddock_desktop::login::Item> {
         Box::new(self.item.clone())

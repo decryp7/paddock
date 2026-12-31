@@ -104,11 +104,16 @@ pub enum Exposure {
     Interface,
 }
 
+/// An address that only this computer reaches. An IPv6 socket gives an IPv4 address as `::ffff:127.0.0.1`, which is the same one.
+fn is_loopback(ip: &IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
 /// Classifies a bound address.
 pub fn exposure(addr: &IpAddr) -> Exposure {
-    if addr.is_loopback() {
+    if is_loopback(addr) {
         Exposure::Loopback
-    } else if addr.is_unspecified() {
+    } else if addr.to_canonical().is_unspecified() {
         Exposure::AllInterfaces
     } else {
         Exposure::Interface
@@ -423,7 +428,7 @@ pub fn build_with_geo(
                 });
             }
             (Some((ip, port)), state) => {
-                if ip.is_loopback() && !query.show_loopback {
+                if is_loopback(ip) && !query.show_loopback {
                     continue;
                 }
                 if query.exposed_only || query.state.is_some_and(|s| s != state) {
@@ -446,7 +451,7 @@ pub fn build_with_geo(
                     local_port: r.local_port,
                     remote: ip.to_string(),
                     remote_port: *port,
-                    remote_is_loopback: ip.is_loopback(),
+                    remote_is_loopback: is_loopback(ip),
                     lookup_ok: crate::ip_lookup::is_public(ip),
                     state,
                     state_label: state.label().into(),
@@ -611,7 +616,7 @@ impl Tracker {
                     live_c.insert(key, first.unwrap_or(now));
                     if let Some(pid) = r.pid {
                         let fresh = self.hosts.insert((pid, *ip));
-                        if fresh && self.primed && !ip.is_loopback() && state == SocketState::Established {
+                        if fresh && self.primed && !is_loopback(ip) && state == SocketState::Established {
                             events.push(NetEvent::NewRemoteHost {
                                 program: program(r.pid),
                                 host: ip.to_string(),
@@ -723,6 +728,34 @@ mod tests {
         assert_eq!(exposure(&v4(0, 0, 0, 0)), Exposure::AllInterfaces);
         assert_eq!(exposure(&IpAddr::V6(Ipv6Addr::UNSPECIFIED)), Exposure::AllInterfaces);
         assert_eq!(exposure(&v4(10, 0, 0, 2)), Exposure::Interface);
+        let through_ipv6 = |a, b, c, d| IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped());
+        assert_eq!(exposure(&through_ipv6(127, 0, 0, 1)), Exposure::Loopback);
+        assert_eq!(exposure(&through_ipv6(0, 0, 0, 0)), Exposure::AllInterfaces);
+        assert_eq!(exposure(&through_ipv6(10, 0, 0, 2)), Exposure::Interface);
+    }
+
+    /// A program with an IPv6 socket that talks to this computer over IPv4.
+    #[test]
+    fn a_peer_on_this_computer_is_none_of_the_network_in_its_ipv6_form_either() {
+        let here = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+        let mut row = rows().into_iter().find(|r| r.remote.is_some()).unwrap();
+        row.remote = Some((here, 5432));
+        let shown = |show_loopback| {
+            let query = NetworkQuery {
+                show_loopback,
+                ..NetworkQuery::default()
+            };
+            build(Timestamp(5), std::slice::from_ref(&row), &procs(), &query, &Tracker::new()).connections
+        };
+        assert!(shown(false).is_empty());
+        assert!(shown(true)[0].remote_is_loopback);
+        // It isn't told as a new host either.
+        let mut seen = Tracker::new();
+        seen.update(Timestamp(1), &[], &procs());
+        let news = seen.update(Timestamp(2), &[conn(here, 5432, Some(10), SocketState::Established)], &procs());
+        assert_eq!(news, []);
+        let away = conn(v4(192, 0, 2, 9), 5432, Some(10), SocketState::Established);
+        assert_eq!(seen.update(Timestamp(3), &[away], &procs()).len(), 1);
     }
 
     #[test]

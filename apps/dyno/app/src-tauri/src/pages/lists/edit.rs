@@ -60,6 +60,8 @@ pub(super) fn waits<V: Sends, T: 'static>(
     window: &Window,
     cx: &mut Context<V>,
 ) {
+    #[cfg(test)]
+    let on_its_way = crate::pages::told::on_its_way(cx);
     let asks = cx.spawn_in(window, async move |view, cx| {
         // at once: the dialog closes, or says why not.
         let done = work.await.into_result();
@@ -72,6 +74,8 @@ pub(super) fn waits<V: Sends, T: 'static>(
             }
             cx.notify();
         }));
+        #[cfg(test)]
+        drop(on_its_way);
     });
     *view.sending() = Sending {
         asks: Some(asks),
