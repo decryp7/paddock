@@ -276,4 +276,4 @@ this" via Pitwall (WP-17), suite tie-ins (WP-30), session recording to CSV or Pa
 | Details of a process, locks of a file | not read yet | built | built |
 | Start-up entries, facts | built | built | built |
 | Agent at login | per-user Run entry | launch agent (`SMAppService`) | `.deb`: systemd user unit; AppImage: Dyno itself opens |
-| Package | installer for every user of the PC | app (ad-hoc signed) | `.deb`, AppImage |
+| Package ([releases](releasing.md)) | installer for every user of the PC | `.dmg` with the app, sealed with our own certificate; an update fetches `.app.tar.gz` | `.deb`; AppImage, which can't install the helper |
