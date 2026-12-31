@@ -253,16 +253,7 @@ impl SysinfoSensors {
             received: n.total_received(),
             sent: n.total_transmitted(),
         });
-        let now: Vec<Interface> = counted.filter(|n| n.received > 0 || n.sent > 0).collect();
-        let before = std::mem::replace(&mut self.interfaces, now);
-        match passed {
-            Some(passed) => match network_rates(&before, &self.interfaces, passed) {
-                // Interfaces without a rate are not the same as none.
-                rates if rates.is_empty() && !self.interfaces.is_empty() => Reading::unavailable(NoRate::First.to_string()),
-                rates => Reading::Available(rates),
-            },
-            None => Reading::unavailable(NoRate::First.to_string()),
-        }
+        rates_since(&mut self.interfaces, counted.collect(), is_of_the_person, passed)
     }
 
     fn temperatures(&mut self) -> Reading<Vec<Temperature>> {
@@ -356,6 +347,31 @@ struct Interface {
     name: String,
     received: u64,
     sent: u64,
+}
+
+/// On Linux the loopback and the plumbing of containers don't count.
+fn is_of_the_person(interface: &str) -> bool {
+    !(cfg!(target_os = "linux") && crate::parse::linux_proc::is_virtual_interface(interface))
+}
+
+/// The rates of the interfaces that `counts` and that have carried something, and `before` becomes this look. They are chosen before the
+/// rates are made: one that has none yet is not the same as no interface.
+fn rates_since(
+    before: &mut Vec<Interface>,
+    mut now: Vec<Interface>,
+    counts: impl Fn(&str) -> bool,
+    passed: Option<Duration>,
+) -> Reading<Vec<NetworkSample>> {
+    now.retain(|n| counts(&n.name) && (n.received > 0 || n.sent > 0));
+    let last = std::mem::replace(before, now);
+    let Some(passed) = passed else {
+        return Reading::unavailable(NoRate::First.to_string());
+    };
+    let rates = network_rates(&last, before, passed);
+    if rates.is_empty() && !before.is_empty() {
+        return Reading::unavailable(NoRate::First.to_string());
+    }
+    Reading::Available(rates)
 }
 
 /// By name. An interface that is new or began to count again is in the list from the next look on.
@@ -457,6 +473,33 @@ mod tests {
         assert_eq!(rates, [("wifi", 100.0, 20.0)]);
     }
 
+    /// The first look at the only network since it came: the loopback has a rate already, and that is no answer.
+    #[test]
+    fn a_network_that_just_came_is_not_offline() {
+        let of = |name: &str, received| Interface {
+            name: name.into(),
+            received,
+            sent: 1,
+        };
+        let took = Some(Duration::from_secs(2));
+        let mut before = Vec::new();
+        let mut look = |now: Vec<Interface>, lo: &str| rates_since(&mut before, now, |name| name != lo, took);
+        assert_eq!(
+            look(vec![of("lo", 1)], "lo"),
+            Reading::Available(vec![]),
+            "nothing but the loopback is offline"
+        );
+        let came = look(vec![of("lo", 9), of("wlan0", 100)], "lo");
+        assert!(
+            matches!(&came, Reading::Unavailable(why) if *why == NoRate::First.to_string()),
+            "{came:?}"
+        );
+        let second = look(vec![of("lo", 9), of("wlan0", 300)], "lo");
+        let of_wlan = |all: &Vec<NetworkSample>| all.iter().map(|n| (n.name.clone(), n.rx_bps)).collect::<Vec<_>>();
+        assert_eq!(second.value().map(of_wlan), Some(vec![("wlan0".into(), 100.0)]));
+        assert_eq!(look(vec![of("lo", 9)], "lo"), Reading::Available(vec![]), "it went again");
+    }
+
     #[test]
     fn the_space_map_forgets_volumes_that_are_no_longer_listed() {
         let of = |total, free| Space {
@@ -524,6 +567,9 @@ mod tests {
             first.disk_io.rates.value().is_none() && first.network.value().is_none(),
             "one count is no rate"
         );
+        if let Reading::Available(all) = &second.network {
+            assert!(all.iter().all(|n| is_of_the_person(&n.name)), "{all:?}");
+        }
         assert_eq!(second.fans, Reading::unavailable("probe ran"));
         assert!(second.uptime_secs > 0);
         let mut quiet = SysinfoSensors::new(Box::new(NoProbe));

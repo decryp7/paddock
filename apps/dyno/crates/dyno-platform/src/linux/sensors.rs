@@ -10,8 +10,7 @@ use super::paths::{read_text, read_trim, HostPaths};
 use super::tools::Tools;
 use crate::parse::drives::rates_between;
 use crate::parse::linux_proc::{
-    cgroup_limit, disk_load, diskstats, is_hidden_mount, is_virtual_interface, mean_khz_as_mhz, meminfo, pressure_level, psi_some_avg10,
-    stat_value, DiskStat,
+    cgroup_limit, disk_load, diskstats, is_hidden_mount, mean_khz_as_mhz, meminfo, pressure_level, psi_some_avg10, stat_value, DiskStat,
 };
 use crate::sensors::SensorProbe;
 use dyno_core::metrics::{Fan, Reading, SystemSample, Temperature};
@@ -260,9 +259,6 @@ impl SensorProbe for LinuxProbe {
         self.memory(sample);
         self.disk_io(sample);
         Self::volumes(sample);
-        if let Reading::Available(all) = &mut sample.network {
-            all.retain(|n| !is_virtual_interface(&n.name));
-        }
         self.cpu_frequency(sample);
         self.cpu_topology(sample);
         self.hardware(sample);
@@ -275,7 +271,7 @@ mod tests {
     use super::super::tools::fake::FakeTools;
     use super::*;
     use dyno_core::metrics::DiskRates;
-    use dyno_core::metrics::{CpuSample, DiskIo, DiskSample, MemoryPressure, MemorySample, NetworkSample};
+    use dyno_core::metrics::{CpuSample, DiskIo, DiskSample, MemoryPressure, MemorySample};
     use dyno_core::time::Timestamp;
     use std::path::Path;
 
@@ -465,18 +461,9 @@ mod tests {
             disk("/dev/sdb1", "/mnt/usb", 50),
             disk("/dev/vda1", "/etc/hosts", 100),
         ];
-        let net = |n: &str| NetworkSample {
-            name: n.into(),
-            rx_bps: 1.0,
-            tx_bps: 1.0,
-        };
-        s.network = Reading::Available(vec![net("eth0"), net("lo"), net("docker0"), net("veth1"), net("wlan0")]);
         probe(d.path()).enrich(&mut s);
         let mounts: Vec<&str> = s.disks.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(mounts, ["/", "/mnt/usb"]);
-        let nets: Vec<&str> = s.network.value().unwrap().iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(nets, ["eth0", "wlan0"]);
-        assert_eq!(s.network_totals(), Reading::Available((2.0, 2.0)));
     }
 
     #[test]
