@@ -777,7 +777,7 @@ fn how_the_service_came_back_decides_what_is_said() {
         stays(&worked, left).0
     };
     let not_known = "It is not known whether Dyno still measures";
-    let no_answer = || Err("The system did not answer.".to_string());
+    let no_answer = || Err("dyno.plist cannot be read".to_string());
     for (worked, left, back, says) in [
         (done(), gone(), Ok(true), "Dyno shows nothing new"),
         (done(), gone(), Ok(false), "Dyno no longer measures"),
@@ -790,7 +790,8 @@ fn how_the_service_came_back_decides_what_is_said() {
         assert_eq!(title(worked, left, back), says);
     }
     let (worked, left) = stands(done(), gone(), no_answer());
-    let text = "Dyno stopped its service for the update, and whether it runs again is not known. The system did not answer. Quit Dyno and open it again.";
+    let text = "Dyno stopped measuring for the update, and whether its service measures again is not known. Dyno.plist cannot be read. \
+                Quit Dyno and open it again.";
     assert_eq!(stays(&worked, left).1, text);
     // The first reason stays.
     let (worked, left) = stands(Worked::Failed("The agent still answers.".into()), None, no_answer());

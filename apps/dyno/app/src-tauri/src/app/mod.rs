@@ -456,7 +456,8 @@ fn stands(worked: Worked, left: Option<Left>, back: Result<bool, String>) -> (Wo
         Ok(false) => (worked, left),
         // The agent had ended, but the service may have started one since then.
         Err(why) if matches!(worked, Worked::Done(_)) => {
-            let why = format!("Dyno stopped its service for the update, and whether it runs again is not known. {why}");
+            let why = dyno_core::read_via::sentence(&why);
+            let why = format!("Dyno stopped measuring for the update, and whether its service measures again is not known. {why}");
             (Worked::Failed(why.into()), None)
         }
         // How it stands was not known before, and the reason for that is told.

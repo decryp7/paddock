@@ -456,6 +456,29 @@ pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, 
     Ok(what_is_left(work_ended, report))
 }
 
+/// Whether a service runs the agent. Its state alone can't say it: a system that gives no answer about the job reads as "does not supervise"
+/// there. So the job is asked about once more, as before a stop.
+///
+/// # Errors
+/// Nobody could say it, and why.
+pub(crate) fn measures_now(service: &mut dyn crate::login::AgentService) -> Result<bool, String> {
+    let state = service.state()?;
+    if !state.installed || state.supervises {
+        return Ok(keeps_measuring(state));
+    }
+    let not_said = "The system did not say whether the service runs.";
+    match service.stop_mechanism() {
+        Ok(None) => Ok(false),
+        // Held, but not as a service that goes on: switched off and still running, for example.
+        Ok(Some(_)) => Err(not_said.into()),
+        // Its text tells how to stop the service, and nobody wants that here.
+        Err(why) => {
+            log::warn!(Error = why.as_str(); "Whether the service runs is not known");
+            Err(not_said.into())
+        }
+    }
+}
+
 /// Starts the service again that was stopped for an update, when no new version of Dyno does it: the program stays, or it is gone for good. An
 /// agent without a service doesn't come back. When the service can't be started, the marker stays for the next start. It waits for the
 /// system, so call it on a thread of its own. `work` is from [`crate::service_ops::ServiceOps::begin_again`]. Whether a service keeps
@@ -471,7 +494,7 @@ pub fn bring_back(steps: &ThisDyno, work: &crate::service_ops::Operation, files:
     if outcome == StartOutcome::Resumed(Ok(true)) {
         return Ok(true);
     }
-    state().map(keeps_measuring).inspect_err(
+    measures_now(steps.login.service(crate::service_ops::OpCancel::only_to_look()).as_mut()).inspect_err(
         |why| log::warn!(Error = why.as_str(); "After an update that this Dyno prepared: whether the service measures again is not known"),
     )
 }

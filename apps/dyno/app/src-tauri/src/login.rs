@@ -1498,6 +1498,69 @@ mod tests {
             );
         }
 
+        /// Only [`state_of`] and the question before a stop, over a real manager: what both systems have in common.
+        struct Asked(paddock_service::Manager);
+
+        impl paddock_service::login::LoginService for Asked {
+            fn install(&mut self) -> Result<(), String> {
+                unreachable!("it is only asked")
+            }
+            fn uninstall(&mut self) -> Result<(), String> {
+                unreachable!("it is only asked")
+            }
+        }
+
+        impl AgentService for Asked {
+            fn state(&mut self) -> Result<ServiceState, String> {
+                state_of(&mut self.0)
+            }
+            fn repair(&mut self, _: AnswerFn) -> Result<bool, String> {
+                unreachable!("it is only asked")
+            }
+            fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+                self.0.stop_mechanism().map_err(|e| e.0)
+            }
+        }
+
+        /// The state alone reads "installed, does not supervise" in both cases.
+        #[test]
+        fn a_launchctl_that_gives_no_answer_is_not_a_service_that_is_gone() {
+            use paddock_service::port::{AppServiceStatus, Output};
+            let measures = |answer: Output| {
+                let (sys, data) = (FakeSystem::new(), paddock_testkit::private_tempdir().unwrap());
+                sys.answer(&format!("{} print gui/501/", paddock_service::paths::LAUNCHCTL), answer);
+                let app = paddock_service::testing::FakeAppService::new(&sys);
+                app.set_status(AppServiceStatus::Enabled);
+                let spec = paddock_service::ServiceSpec::builder(LOGIN.service, names::SHORT, names::AGENT);
+                let backend = paddock_service::backend::LaunchdBundled::new(spec.build().unwrap(), 501, Box::new(app), Box::new(sys));
+                let manager = paddock_service::Manager::new(names::NAME, Box::new(backend), data.path(), LOGIN.service, "1.2.0", || false);
+                let mut asked = Asked(manager);
+                let state = asked.state().unwrap();
+                assert!(state.installed && !state.supervises);
+                crate::quit::measures_now(&mut asked)
+            };
+            assert_eq!(measures(Output::code(113)), Ok(false), "launchd knows no such job");
+            assert_eq!(
+                measures(Output::code(5)),
+                Err("The system did not say whether the service runs.".into())
+            );
+        }
+
+        #[test]
+        fn a_systemctl_that_gives_no_answer_is_not_a_service_that_is_gone() {
+            use paddock_service::port::Output;
+            let rig = Rig::new();
+            let mut s = rig.service();
+            assert_eq!(crate::quit::measures_now(&mut s), Ok(false), "no service");
+            s.install().unwrap();
+            assert_eq!(crate::quit::measures_now(&mut s), Ok(true));
+            rig.sys.answer("systemctl --user is-active", Output::ok("what?\n"));
+            assert_eq!(
+                crate::quit::measures_now(&mut s),
+                Err("The system did not say whether the service runs.".into())
+            );
+        }
+
         #[test]
         fn quit_and_stop_names_the_unit_and_the_next_start_resumes_it_unless_the_user_disabled_it() {
             let rig = Rig::new();
