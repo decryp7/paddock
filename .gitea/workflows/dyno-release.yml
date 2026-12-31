@@ -28,7 +28,7 @@ on:
         required: false
         default: ""
       gates:
-        description: "Also run Dyno's gates (its legs of ci.yml)"
+        description: "Also run what a tag runs first: Dyno's gates (its legs of ci.yml, macOS too) and the Windows tests of paddock-setup"
         type: boolean
         default: false
 
@@ -186,7 +186,7 @@ jobs:
   setup-windows-tests:
     name: paddock-setup Windows tests
     needs: [plan]
-    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/dyno-v') }}
+    if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, 'refs/tags/dyno-v') || github.event.inputs.gates == 'true') }}
     permissions:
       contents: read
       actions: read
