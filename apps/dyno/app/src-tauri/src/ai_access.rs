@@ -411,6 +411,7 @@ impl Page {
         let quiet = |words: &'static str| div().text_color(look.colors.text_muted).child(words);
         let (actions, questions): (Vec<&ToolInfo>, Vec<_>) = view.tools.iter().partition(|t| t.action);
         let name = |tool: &ToolInfo| tool.title.clone().unwrap_or_else(|| tool.name.clone());
+        let about = |tool: &ToolInfo| crate::mcp::for_the_person(&tool.name).map_or_else(|| tool.description.clone(), str::to_owned);
         let mut asks = column(look.space.s3)
             .child(Self::title(cx, "What a program may ask"))
             .child(quiet("These only read. Switch off what you don't want to share."));
@@ -420,7 +421,7 @@ impl Page {
                 !view.settings.disabled_tools.contains(&tool.name),
                 tool.name.clone(),
             );
-            asks = asks.child(self.choice(id, name(tool), &tool.description, on, cx, move |settings, on| {
+            asks = asks.child(self.choice(id, name(tool), &about(tool), on, cx, move |settings, on| {
                 put(&mut settings.disabled_tools, &it, !on);
             }));
         }
@@ -439,7 +440,7 @@ impl Page {
                 tool.name.clone(),
             );
             let label = format!("Allow \u{201c}{}\u{201d}", name(tool));
-            acts = acts.child(self.choice(id, label, &tool.description, on, cx, move |settings, on| {
+            acts = acts.child(self.choice(id, label, &about(tool), on, cx, move |settings, on| {
                 put(&mut settings.allowed_actions, &it, on);
             }));
         }

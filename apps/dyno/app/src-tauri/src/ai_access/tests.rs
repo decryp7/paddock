@@ -66,7 +66,7 @@ impl Stage {
                     let server = Server::new("Dyno", "1", clock, asked.clone(), Arc::new(paddock_log::Redactor::new()));
                     let none = serde_json::json!({"type": "object", "additionalProperties": false});
                     let says = |_: &paddock_mcp::CallCtx, _: &serde_json::Value| Ok(ToolOutput::text("Yes"));
-                    let ask = ToolDef::read_only("power", "Whether it stays awake.", none.clone(), says);
+                    let ask = ToolDef::read_only("power_state", "Whether it stays awake.", none.clone(), says);
                     server.add_tool(ask.title("Power state")).unwrap();
                     let act = ToolDef::action("wake", "Wakes a computer.", none, says);
                     server.add_tool(act.title("Wake a computer")).unwrap();
@@ -173,14 +173,19 @@ fn each_tool_is_switched_by_itself(cx: &mut TestAppContext) {
         on.map(|t| t.name).collect::<Vec<_>>()
     };
     stage.click("ai-switch");
-    assert_eq!(exposed(), ["power"]);
+    assert_eq!(exposed(), ["power_state"]);
+    assert!(
+        stage.page.shows("Whether Dyno keeps the computer awake."),
+        "the sentence for the person"
+    );
+    assert!(!stage.page.shows("Whether it stays awake."), "the one for programs stays with them");
     stage.click("action-wake");
-    assert_eq!(exposed(), ["power", "wake"]);
-    stage.click("tool-power");
+    assert_eq!(exposed(), ["power_state", "wake"]);
+    stage.click("tool-power_state");
     assert_eq!(exposed(), ["wake"]);
     stage.click("action-wake");
-    stage.click("tool-power");
-    assert_eq!(exposed(), ["power"]);
+    stage.click("tool-power_state");
+    assert_eq!(exposed(), ["power_state"]);
 }
 
 #[gpui::test]
@@ -264,7 +269,7 @@ fn asked(tool: &str, at_ms: i64) -> AuditEntry {
 fn every_question_is_listed_until_the_list_is_cleared(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     assert!(stage.page.shows("table-message"));
-    stage.asked.record(asked("power", 1_700_000_000_000));
+    stage.asked.record(asked("power_state", 1_700_000_000_000));
     stage.asked.record(asked("wake", 1_700_000_000_000));
     stage.cx.run_until_parked();
     assert!(stage.page.shows("row-1") && !stage.page.shows("row-2"));
