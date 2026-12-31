@@ -18,6 +18,7 @@
 - The new window has the page Health: the health score with every reason, what was not checked, and what starts when you sign in. The columns for what each start costs are gone, because Dyno has never measured that.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
 - With "Start at login" on, macOS and Linux no longer start an agent again and again while the app's own runs. The one that they start waits and takes over as soon as the first one ends.
+- On macOS, and with the AppImage, the settings have "Remove Paddock Dyno". It takes away the administrator helper, the wakes that it set, start at login and the agent, and names what is still there. Your data stays.
 
 ### Changed
 

@@ -33,6 +33,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+mod removal;
 mod warning;
 
 /// So long the end waits for the agent.
@@ -176,6 +177,7 @@ pub fn start(
         jobs,
         stops: None,
     });
+    removal::start(cx);
     icons::start(edge, changed, (front, hub), icon, cx);
     Ok(())
 }
@@ -241,6 +243,9 @@ fn start_about(cx: &mut App) -> Result<()> {
     let folder = Program::get(cx).map(|p| p.dirs.data().to_owned());
     let records = Arc::new(RecordStore::new(folder.as_deref()));
     let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
+    if let Some(removal) = removal::section() {
+        settings.register(Arc::new(removal))?;
+    }
     for (id, title, text) in LEGAL {
         facts = facts.legal(id, title, text)?;
     }
