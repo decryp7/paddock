@@ -145,8 +145,7 @@ mod tests {
     fn told<T: 'static>(stage: &Stage, task: Task<Result<T, CommandError>>) -> Result<T, CommandError> {
         let heard = hears(task, &stage.cx);
         stage.until("it is answered", || heard.borrow().is_some());
-        let answer = heard.take().unwrap();
-        answer
+        heard.take().unwrap()
     }
 
     fn begins(stage: &Stage) -> Task<Result<Begun<SleepReport>, CommandError>> {
