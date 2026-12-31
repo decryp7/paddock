@@ -85,7 +85,7 @@ impl HelperCalls for Recorder {
 
 struct NoWear;
 impl DiskWearSource for NoWear {
-    fn read(&mut self) -> Reading<Vec<dyno_core::hardware::DiskWear>> {
+    fn read(&mut self) -> Reading<dyno_core::hardware::DrivesRead> {
         Reading::Unavailable("none".into())
     }
 }

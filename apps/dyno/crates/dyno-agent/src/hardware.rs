@@ -9,7 +9,7 @@ use crate::store::{hardware_kind, Store, StoreError};
 use dyno_core::alarms::feed::{from_lifespan, from_throttle, Condition, Observation, Source};
 use dyno_core::alarms::AlarmEvent;
 use dyno_core::diagnosis::ThrottleContext;
-use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, NoLimit, OsThrottle, NO_BATTERY};
+use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, DrivesRead, NoLimit, OsThrottle, NO_BATTERY};
 use dyno_core::lifespan::{
     self, BatteryFacts, CapacityPoint, LifeForecast, LifeOutcome, LifeSubject, LifespanOverview, SsdFacts, WearPoint,
 };
@@ -44,7 +44,7 @@ struct State {
     os_at: Option<Instant>,
     /// Whether the system reports a limit. `None`: Dyno has not asked yet, or no try has worked so far.
     reports_limit: Option<bool>,
-    wear: Reading<Vec<DiskWear>>,
+    wear: Reading<DrivesRead>,
     battery: Reading<BatteryCapacity>,
     power_saver: Option<bool>,
 }
@@ -356,7 +356,7 @@ impl HardwareCentre {
     }
 
     /// Reads SSD wear and battery capacity now (slow: external tools), remembering the answers.
-    fn read_slow(&self) -> (Reading<Vec<DiskWear>>, Reading<BatteryCapacity>) {
+    fn read_slow(&self) -> (Reading<DrivesRead>, Reading<BatteryCapacity>) {
         let wear = lock(&self.wear).read();
         let battery = lock(&self.battery).read();
         let mut s = lock(&self.state);
@@ -471,16 +471,19 @@ fn needs(f: &LifeForecast) -> Condition {
     }
 }
 
-/// How an alarm stands whose disk or battery has no forecast any more: over when the computer was read without it.
-fn gone(name: &str, wear: &Reading<Vec<DiskWear>>, battery: &Reading<BatteryCapacity>) -> Condition {
-    let was_read = match name {
-        "ssd" => wear.value().is_some(),
+/// How the alarm with this rule name and key stands whose disk or battery has no forecast any more: over when it is no longer in the computer.
+fn gone(name: &str, key: &str, wear: &Reading<DrivesRead>, battery: &Reading<BatteryCapacity>) -> Condition {
+    let is_gone = match name {
+        "ssd" => {
+            let ssd = key.strip_prefix("lifespan:ssd:").unwrap_or_default();
+            wear.value().and_then(|drives| drives.is_gone(ssd)) == Some(true)
+        }
         _ => match battery {
             Reading::Available(_) => true,
             Reading::Unavailable(why) => why.as_str() == NO_BATTERY,
         },
     };
-    if was_read {
+    if is_gone {
         Condition::Over
     } else {
         Condition::NotKnown
@@ -557,14 +560,14 @@ fn scheduled_slow_cycle(shared: &Arc<Shared>) {
 pub fn slow_cycle(shared: &Arc<Shared>) {
     let (wear, battery) = shared.hardware.read_slow();
     match &wear {
-        Reading::Available(d) => log::info!(target: "dyno::hardware", "SSD wear read: {} drive(s)", d.len()),
+        Reading::Available(d) => log::info!(target: "dyno::hardware", "SSD wear read: {} drive(s)", d.ssds.len()),
         Reading::Unavailable(why) => log::info!(target: "dyno::hardware", "SSD wear not read: {why}"),
     }
     let t = now();
     {
         let core = lock(&shared.core);
         if let Reading::Available(disks) = &wear {
-            for d in disks {
+            for d in &disks.ssds {
                 store_if_due(&core.store, hardware_kind::SSD, &d.id, t, d);
             }
         }
@@ -589,7 +592,11 @@ pub fn slow_cycle(shared: &Arc<Shared>) {
     let mut standing = lock(&shared.core).alarms.standing(Source::Lifespan);
     standing.retain(|(_, key)| !told.contains(key));
     for (name, key) in standing {
-        let condition = if alarms { gone(&name, &wear, &battery) } else { Condition::Over };
+        let condition = if alarms {
+            gone(&name, &key, &wear, &battery)
+        } else {
+            Condition::Over
+        };
         tell(shared, key, condition, t);
     }
 }
@@ -792,10 +799,28 @@ mod tests {
             stands(&shared)
         };
         let ssd = |wear| after(wear, "lifespan:ssd", "lifespan:ssd:Taken Out");
-        assert_eq!(ssd(Reading::Available(vec![])), (true, false));
+        assert_eq!(ssd(Reading::Available(DrivesRead::default())), (true, false));
         assert_eq!(ssd(Reading::unavailable("no smartctl")), (false, true));
+        let silent = DrivesRead {
+            some_silent: true,
+            ..DrivesRead::default()
+        };
         assert_eq!(
-            after(Reading::Available(vec![]), "lifespan:battery", "lifespan:battery:Battery"),
+            ssd(Reading::Available(silent)),
+            (false, true),
+            "it can be the one that gave no answer"
+        );
+        let without_its_wear = DrivesRead {
+            without_wear: vec!["Taken Out".into()],
+            ..DrivesRead::default()
+        };
+        assert_eq!(ssd(Reading::Available(without_its_wear)), (false, true), "it is still there");
+        assert_eq!(
+            after(
+                Reading::Available(DrivesRead::default()),
+                "lifespan:battery",
+                "lifespan:battery:Battery"
+            ),
             (false, true),
             "a battery that could not be read isn't a good one"
         );
