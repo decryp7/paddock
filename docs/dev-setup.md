@@ -629,7 +629,9 @@ Access is checked before the Removable Volumes service ([Eclectic Light](https:/
 So the runner and the programs that are their own responsible process carry one self-signed identity, `Paddock CI code signing`
 (`tools/mac-ci-signing.sh`), and its DR, `identifier "<id>" and certificate leaf = H"<sha1>"`, is the same for every update
 signed with it. The runner's children (git, cargo, rustc, test binaries, sccache) inherit the runner's grant and are not
-signed; CI builds are never signed.
+signed. The release of an app is sealed with the same identity (roadmap 1659): macOS then knows the next version again, and it keeps the
+rights that you gave the last one. `mac-ci-signing.sh unlock` allows that, only in a CI job. No other CI build is sealed with it. If the
+identity is lost, make a new one with `create` and grant the rights once more; updates go on, because they depend on another key.
 
 | Program | Identifier (TCC entry) | Signed by |
 | --- | --- | --- |

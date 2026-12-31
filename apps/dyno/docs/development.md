@@ -20,7 +20,7 @@ scripts/                 checks of what ships and what the texts promise, wire f
 ## Prerequisites
 
 Rust stable (1.89+, `rust-version` in the workspace `Cargo.toml`), the Xcode command line tools on macOS, the MSVC build tools on
-Windows. Optional: `cargo-deny`, `git-cliff`, `lefthook` (`npx lefthook install` for the pre-commit hooks). The checks in `scripts/` still need Node 24.
+Windows. Optional: `cargo-deny`, `lefthook` (`npx lefthook install` for the pre-commit hooks). The checks in `scripts/` still need Node 24.
 
 ## Develop
 
