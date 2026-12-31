@@ -25,12 +25,17 @@ use std::time::Duration;
 
 mod awake;
 mod awake_model;
+mod device_form;
+mod devices;
+mod devices_model;
+mod energy;
+mod energy_model;
 mod sleep;
 mod sleep_model;
 #[cfg(test)]
 mod tests;
 
-static TABS: [Tab; 2] = [
+static TABS: [Tab; 4] = [
     Tab {
         id: "tab-awake",
         name: "Keep awake",
@@ -41,12 +46,24 @@ static TABS: [Tab; 2] = [
         name: "Sleep and shut down",
         opens: |window, cx| cx.new(|cx| sleep::Sleep::new(window, cx)).into(),
     },
+    Tab {
+        id: "tab-energy",
+        name: "Energy",
+        opens: |_, cx| cx.new(energy::Energy::new).into(),
+    },
+    Tab {
+        id: "tab-devices",
+        name: "Wake devices",
+        opens: |_, cx| cx.new(devices::Devices::new).into(),
+    },
 ];
 
 /// What the tabs are for, in their order.
-const ABOUT: [&str; 2] = [
+const ABOUT: [&str; 4] = [
     "Keep your computer awake when you ask. Dyno holds it for you and lets go when the time is up, the program quits or you stop it.",
     "Sleep, hibernate or shut down when you are away, with a warning and a Cancel first. Off until you turn it on.",
+    "How long this computer was on and asleep, and an estimate of the energy from the numbers you give.",
+    "Wake computers on your network that are asleep or off, by sending them a Wake-on-LAN packet.",
 ];
 
 /// The page.

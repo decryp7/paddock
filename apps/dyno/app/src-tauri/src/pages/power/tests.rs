@@ -120,6 +120,7 @@ fn the_form_shows_the_conditions_of_a_hold_that_began_elsewhere(cx: &mut TestApp
 #[gpui::test]
 fn a_hold_that_ended_says_why_and_can_begin_again(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-awake");
+    stage.until("the state is known", || main.shows("for-30"));
     main.click("for-30").click("begin-length");
     stage.until("it holds", || main.shows("stop-awake"));
     let shows = |awake| {
@@ -262,4 +263,200 @@ fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) 
         main.click("remove-timed-1");
         entries().is_empty()
     });
+}
+
+/// Turns the log on or off and gives the numbers, as the settings window does.
+fn energy_numbers(stage: &Stage, enabled: bool, watts: Option<f32>) {
+    let commands = stage.cx.read(|cx| crate::data::link(cx).read(cx).commands().clone());
+    let saved = crate::pages::saved::change_with(&commands, |s| {
+        (s.power.energy.enabled, s.power.energy.watts_on) = (enabled, watts);
+        Ok(())
+    });
+    saved.unwrap();
+}
+
+#[gpui::test]
+fn the_energy_tab_follows_the_settings(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-energy");
+    stage.until("nothing is recorded yet", || main.shows("no-energy"));
+    energy_numbers(&stage, false, None);
+    stage.until("it is off", || main.shows("off-in-settings"));
+    energy_numbers(&stage, true, Some(66.0));
+    stage.until("it is on again", || main.shows("no-energy"));
+}
+
+#[gpui::test]
+fn the_energy_tab_shows_what_dyno_saw_and_other_ranges(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-energy");
+    stage.until("nothing is recorded yet", || main.shows("no-energy"));
+    let own = dyno_core::power::energy::EnergySettings {
+        watts_on: Some(66.0),
+        ..Default::default()
+    };
+    let two_days = super::energy_model::tests::two_days(&own);
+    stage.cx.update(|cx| {
+        let read = crate::data::Asked::<super::energy::Days>::kept(cx);
+        read.update(cx, |read, cx| read.answer(Ok(two_days), cx));
+    });
+    assert!(main.shows("By day") && main.shows("Hours per day") && !main.shows("no-energy"));
+    main.click("7 days");
+    stage.until("the other range is asked for", || main.shows("no-energy"));
+}
+
+/// The dialog that the main window waits for.
+fn dialog(stage: &Stage, main: &Page) -> Page {
+    let of = main.window().window_id();
+    let open = || stage.cx.read(|cx| paddock_desktop::dialogs::blocking(of, cx));
+    stage.until("the dialog is open", || open().is_some());
+    Page::new("dialog", open().unwrap(), &stage.cx)
+}
+
+fn closed(stage: &Stage, main: &Page) {
+    let of = main.window().window_id();
+    stage.until("the dialog is closed", || {
+        stage.cx.read(|cx| paddock_desktop::dialogs::blocking(of, cx)).is_none()
+    });
+}
+
+fn devices(stage: &Stage) -> Vec<dyno_core::wol::WolDevice> {
+    match stage.link().call(Request::WolDevices).unwrap() {
+        Reply::Wol(view) => view.devices,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// With its password, through the form.
+fn adds_attic(stage: &Stage, main: &Page) {
+    stage.until("the computers are known", || main.shows("no-devices"));
+    main.click("add-device");
+    let form = dialog(stage, main);
+    form.click("device-name").type_text("Attic");
+    form.click("device-mac").type_text("00:11:22:33:44:55");
+    form.click("device-password").type_text("01:02:03:04");
+    form.click("save-device");
+    closed(stage, main);
+    stage.until("it is in the list", || main.shows("wake-1"));
+}
+
+#[gpui::test]
+fn a_password_is_never_shown_and_stays_when_not_touched(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    main.click("change-device-1");
+    let form = dialog(&stage, &main);
+    replaces(&form, "device-name", "Cellar");
+    // The buttons are below the edge: the main window of a test is higher than its display, and the dialog scrolls then.
+    form.press("enter");
+    closed(&stage, &main);
+    let saved = devices(&stage).remove(0);
+    assert_eq!((saved.name.as_str(), saved.secure_on), ("Cellar", true));
+
+    main.click("change-device-1");
+    dialog(&stage, &main).click("remove-password").click("device-name").press("enter");
+    closed(&stage, &main);
+    assert!(!devices(&stage)[0].secure_on);
+}
+
+/// What is wrong stands at its field, and what was typed stays.
+#[gpui::test]
+fn a_refused_computer_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    stage.until("the computers are known", || main.shows("no-devices"));
+    main.click("add-device");
+    let form = dialog(&stage, &main);
+    form.click("device-name").type_text("Attic").click("save-device");
+    assert!(form.shows("device-mac-wrong") && !form.shows("device-name-wrong"));
+    form.click("device-mac").type_text("00:11:22:33:44:55");
+    assert!(!form.shows("device-mac-wrong"));
+    form.click("save-device");
+    closed(&stage, &main);
+    assert_eq!(devices(&stage)[0].name, "Attic");
+}
+
+/// The packets go to a stand-in: nothing leaves this computer.
+#[gpui::test]
+fn a_wake_says_what_was_sent_and_a_test_whether_somebody_answered(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    main.click("wake-1");
+    stage.until("what was sent", || main.shows("Through en0 to 192.0.2.255: 3 of 3 sent"));
+    main.click("test-wake-1");
+    stage.until("the test has ended", || {
+        devices(&stage)[0].last_wake.as_ref().is_some_and(|last| last.tested && !last.ok)
+    });
+    stage.until("it can be woken again", || main.shows("run"));
+    main.click("remove-device-1");
+    dialog(&stage, &main).click("Remove computer");
+    stage.until("it is gone", || main.shows("no-devices"));
+    assert!(devices(&stage).is_empty());
+}
+
+#[gpui::test]
+fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
+    use super::devices::Near;
+    let (stage, main) = power(cx, "tab-devices");
+    stage.until("the computers are known", || main.shows("look-near"));
+    assert!(!main.shows("nobody-near"), "nobody has looked yet");
+    main.click("look-near");
+    stage.until("nobody is there", || main.shows("nobody-near"));
+    let near = dyno_core::wol::Neighbour {
+        mac: dyno_core::wol::Mac([0, 0x11, 0x22, 0x33, 0x44, 0x66]),
+        ip: "192.0.2.9".into(),
+        interface: "en0".into(),
+        state: dyno_core::wol::NeighbourState::Reachable,
+        name: Some("nas".into()),
+    };
+    stage.cx.update(|cx| {
+        let read = crate::data::Asked::<Near>::kept(cx);
+        read.update(cx, |read, cx| read.answer(Ok(vec![near]), cx));
+    });
+    main.click("add-near-0");
+    dialog(&stage, &main).click("save-device");
+    closed(&stage, &main);
+    let saved = devices(&stage).remove(0);
+    assert_eq!((saved.name.as_str(), saved.last_ip.as_deref()), ("nas", Some("192.0.2.9")));
+}
+
+#[gpui::test]
+fn turned_off_no_computer_can_be_woken(cx: &mut TestAppContext) {
+    let off = serde_json::json!({ "power": { "wol": { "enabled": false } } });
+    let stage = Stage::with_settings(cx, &off);
+    let main = stage.main();
+    main.resize(1200.0, 1600.0);
+    main.click("power").click("tab-devices");
+    stage.until("the reason", || main.shows("off-in-settings"));
+    assert!(!main.shows("add-device") && !main.shows("look-near"));
+}
+
+#[gpui::test]
+fn without_a_network_card_the_page_says_why_nothing_can_be_sent(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    stage.shell().wol_changed(dyno_core::wol::WolView {
+        enabled: true,
+        devices: devices(&stage),
+        can_send: Capability::CantTell {
+            reason: "No network card with an IPv4 address is connected.".into(),
+        },
+    });
+    stage.until("it says so", || main.shows("cannot-send"));
+    main.click("wake-1");
+    stage.cx.run_until_parked();
+    assert!(devices(&stage)[0].last_wake.is_none());
+}
+
+/// What the system doesn't tell is never "fine".
+#[gpui::test]
+fn each_setting_of_this_computer_has_its_verdict(cx: &mut TestAppContext) {
+    use dyno_core::wol::{readiness::firmware_item, ThisPcWol};
+    let (stage, main) = power(cx, "tab-devices");
+    stage.until("the settings were asked for", || main.shows("nothing-found"));
+    stage.cx.update(|cx| {
+        let read = crate::data::Asked::<super::devices::ThisOne>::kept(cx);
+        let ready = ThisPcWol {
+            items: vec![firmware_item()],
+        };
+        read.update(cx, |read, cx| read.answer(Ok(ready), cx));
+    });
+    assert!(main.shows("BIOS or UEFI setting") && main.shows("Not known") && !main.shows("Fine"));
 }
