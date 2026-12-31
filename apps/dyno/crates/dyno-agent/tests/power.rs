@@ -324,7 +324,10 @@ fn a_program_without_its_start_time_is_not_followed() {
     assert!(refused.contains("Choose the program again"), "{refused}");
     assert_eq!(h.os.live(), 0);
 
-    let started = Some(dyno_core::time::Timestamp(5));
+    // The start time of the very program the fake machine runs. With any other one the next round of the power thread ends the hold, and
+    // that round may come before the answer is read.
+    let started = dyno_platform::fake::process(100, "busy", 60.0).started.value().copied();
+    assert!(started.is_some());
     let AwakeView::Holding { spec, .. } = power(follow(started).unwrap()).awake else {
         panic!("not holding")
     };
