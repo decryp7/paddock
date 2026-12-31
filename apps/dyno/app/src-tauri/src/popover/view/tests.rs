@@ -236,8 +236,9 @@ fn the_keys_reach_what_grew_below_the_edge(cx: &mut TestAppContext) {
     shown.gives("disk-space", volumes(0));
     shown.is_high(460.0);
     assert_eq!(shown.scrolls(), 0.0);
+    assert!(!shown.page.shows("more-below-popup"));
     shown.gives("disk-space", volumes(6));
-    assert!(shown.scrolls() > 0.0);
+    assert!(shown.scrolls() > 0.0 && shown.page.shows("more-below-popup"));
     let top = || shown.page.bounds("popup-cpu-memory").unwrap().top();
     let before = top();
     shown.page.press("tab end");
@@ -255,6 +256,7 @@ fn the_keys_reach_the_end_of_each_list(cx: &mut TestAppContext) {
     let edge = |name: &str| page.bounds(name).unwrap().bottom();
     let ends = || (page.shows("Alarm 199"), edge("Volume 29") < edge("popup-disk-space"));
     assert_eq!(ends(), (false, false));
+    assert!(page.shows("more-below-active-alarms-place") && page.shows("more-below-disk-space-place"));
     let mut was = Vec::new();
     // As many as a person would press: the rows in sight take the keyboard too.
     for _ in 0..60 {

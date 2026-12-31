@@ -640,6 +640,7 @@ fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppConte
     dash.page.resize(1300.0, 700.0);
     dash.page.scroll("board-scroll", 0.0, -down);
     assert!(dash.page.shows("Alert 60") && !dash.page.shows("Alert 1"));
+    assert!(dash.page.shows("more-below-recent-events"));
     // By key: the list is a stop, and the keys move it.
     dash.page.click("board-widget-events");
     let mut stops = 0;
@@ -660,7 +661,7 @@ fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppConte
         steps += 1;
         assert!(steps < 100, "the oldest one is never reached");
     }
-    assert!(!dash.page.shows("Alert 60"));
+    assert!(!dash.page.shows("Alert 60") && !dash.page.shows("more-below-recent-events"));
     dash.page.scroll("board-inside-events", 0.0, -100.0);
     let before = top();
     dash.page.scroll_here(0.0, -40.0, Modifiers::default());

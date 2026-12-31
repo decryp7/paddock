@@ -23,7 +23,7 @@ use gpui::{
     RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
 };
 use jiff::tz::TimeZone;
-use paddock_desktop::board::moves_first;
+use paddock_desktop::board::{more_below, moves_first};
 use paddock_widgets::{Placement, PlacementId, WidgetAction, WidgetState};
 use std::rc::Rc;
 
@@ -134,8 +134,10 @@ impl RenderOnce for Long {
         let place = place.read(cx).clone();
         let moved = place.0.borrow().base_handle.clone();
         let list = (self.list)(&place, &moved);
+        let ground = Theme::get(cx).colors.surface_2;
         moves_first(SharedString::from(format!("{}-keys", self.id)), self.name, &moved, window, cx)
             .child(list)
+            .child(more_below(self.id, &moved, ground))
             .vertical_scrollbar(&moved)
     }
 }
