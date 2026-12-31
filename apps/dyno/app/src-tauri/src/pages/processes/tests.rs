@@ -187,9 +187,12 @@ fn an_app_stands_for_its_processes() {
     all[2].state = RunState::Suspended;
     all[2].user = Measured::Value("tester".into());
     assert_eq!(app(&all), ("tester".into(), None, true));
-    all[1].user = Measured::unavailable(LOCKED);
-    assert_eq!(app(&all).0, "not known", "it could be another one");
-    all[1].user = Measured::Value("tester".into());
+    // Whichever of them it is.
+    for unread in [1, 2] {
+        let mut all = all.clone();
+        all[unread].user = Measured::unavailable(LOCKED);
+        assert_eq!(app(&all).0, "not known", "it could be another one");
+    }
     let list = model(all, Shape::Apps);
     let player = list.rows().iter().find(|r| r.name.to_lowercase() == "player").unwrap();
     assert_eq!((player.pid, player.open), (Some(20), None));
