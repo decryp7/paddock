@@ -11,6 +11,7 @@ use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppCont
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::FakeToaster;
 use paddock_testkit::wait::wait_until;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 /// The front of the windows, with a door for the agent's readings.
@@ -124,6 +125,22 @@ impl Stage {
 
     pub fn link(&self) -> Arc<crate::link::AgentLink> {
         self.cx.read(|cx| data::link(cx).read(cx).started().link.clone())
+    }
+
+    /// Ends the agent, and no other one starts until [`Stage::next_agent`].
+    pub fn agent_goes(&self) {
+        self.agent.refuses.store(true, Ordering::SeqCst);
+        self.agent.finish(Duration::ZERO);
+        self.until("the windows know that nobody answers", || {
+            self.cx.read(|cx| data::standing(cx).away().is_some())
+        });
+    }
+
+    /// Another agent starts.
+    pub fn next_agent(&self) {
+        self.agent.refuses.store(false, Ordering::SeqCst);
+        self.link().reconnect();
+        self.until("the next agent answers", || self.cx.read(|cx| data::standing(cx).away().is_none()));
     }
 
     pub fn shell(&self) -> Arc<Shell> {

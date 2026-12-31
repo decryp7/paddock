@@ -1,0 +1,186 @@
+//! Each dialog over the real agent. Its programs, files and addresses are made up, and nothing opens a browser.
+
+use crate::app::tests::Stage;
+#[cfg(unix)]
+use dyno_core::jobs::JobKind;
+use dyno_core::ports::PlatformError;
+use dyno_core::process::{Locker, ProcessRef};
+use dyno_platform::fake::{process, FakeOp};
+use gpui::test_support::Page;
+use gpui::{SharedString, TestAppContext};
+use paddock_desktop::dialogs;
+#[cfg(unix)]
+use paddock_jobs::wire::WireState;
+
+type Opens = fn(SharedString, ProcessRef, &mut gpui::Window, &mut gpui::App);
+
+fn editor() -> ProcessRef {
+    process(10, "editor", 1.0).reference()
+}
+
+fn open(stage: &Stage, what: Opens) -> Page {
+    let main = stage.main().window();
+    let mut cx = stage.cx.clone();
+    main.update(&mut cx, |_, window, cx| what("editor".into(), editor(), window, cx))
+        .unwrap();
+    stage.until("the dialog is open", || dialog(stage).is_some());
+    dialog(stage).unwrap()
+}
+
+fn dialog(stage: &Stage) -> Option<Page> {
+    let main = stage.main().window().window_id();
+    let window = stage.cx.read(|cx| dialogs::blocking(main, cx))?;
+    Some(Page::new("dialog", window, &stage.cx))
+}
+
+#[gpui::test]
+fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let fake = &stage.agent.fake;
+    fake.with(|s| {
+        let holds = Locker::new(editor(), "editor".into(), None);
+        s.lockers.insert("/made/up".into(), vec![holds]);
+    });
+    let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
+    page.press("enter");
+    assert!(!page.shows("lockers-found") && !page.shows("lockers-none"), "nothing was asked");
+    page.type_text("/made/up").press("enter");
+    stage.until("the program is there", || page.shows("lockers-found"));
+    assert!(page.shows("editor (PID 10)"));
+    page.press("secondary-a").type_text("/other");
+    assert!(
+        page.shows("lockers-found") && page.shows("/made/up"),
+        "the answer says which path it is about"
+    );
+    page.click("lockers-find");
+    stage.until("nothing holds it", || page.shows("lockers-none"));
+    fake.fail(FakeOp::Lockers, PlatformError::Failed("The system did not answer.".into()));
+    page.click("lockers-find");
+    stage.until("the reason is there", || page.shows("lockers-again"));
+    assert!(!page.shows("lockers-none"), "a failure is not an empty list");
+    page.click("lockers-close");
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
+#[gpui::test]
+fn who_holds_a_file_is_old_without_the_agent_and_the_next_one_looks_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
+    page.type_text("/made/up").press("enter");
+    stage.until("nothing holds it", || page.shows("lockers-none"));
+    stage.agent.fake.with(|s| {
+        let holds = Locker::new(editor(), "editor".into(), None);
+        s.lockers.insert("/made/up".into(), vec![holds]);
+    });
+    stage.agent_goes();
+    assert!(page.shows("lockers-above") && page.shows("lockers-none"));
+    stage.next_agent();
+    stage.until("the next agent looked", || {
+        page.shows("lockers-found") && !page.shows("lockers-above")
+    });
+    assert!(page.shows("editor (PID 10)"));
+    page.click("lockers-close");
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
+/// What the program would open. Only a click may add to it.
+fn sent(stage: &Stage) -> Option<String> {
+    stage.cx.opened_url()
+}
+
+#[gpui::test]
+fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = open(&stage, |name, _, window, cx| super::search_the_web(name, window, cx));
+    page.press("escape");
+    stage.until("it is closed", || dialog(&stage).is_none());
+    assert_eq!(sent(&stage), None);
+    let page = open(&stage, |_, _, window, cx| {
+        super::search_the_web("editor 123e4567-e89b-12d3-a456-426614174000".into(), window, cx);
+    });
+    stage.until("the agent cleaned it", || page.shows("search-for"));
+    page.click("search-go");
+    stage.until("it is closed", || dialog(&stage).is_none());
+    let url = sent(&stage).unwrap();
+    assert!(url.contains("editor") && !url.contains("123e4567"), "{url}");
+
+    let page = open(&stage, |name, _, window, cx| super::search_the_web(name, window, cx));
+    let before = sent(&stage);
+    stage.until("the field takes text", || page.shows("search-for"));
+    page.press("secondary-a backspace enter");
+    assert!(dialog(&stage).is_some() && sent(&stage) == before, "nothing to search for");
+    page.type_text("made up words").click("search-go");
+    stage.until("it is closed", || dialog(&stage).is_none());
+    let url = sent(&stage).unwrap();
+    assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
+}
+
+/// Has the agent see the made-up editor, whose program is this file.
+fn runs(stage: &Stage, file: &std::path::Path) {
+    let mut editor = process(10, "editor", 1.0);
+    editor.exe = Some(file.to_str().unwrap().into());
+    stage.agent.fake.with(|s| s.processes = vec![editor]);
+    stage.main().click("processes");
+    stage.until("the agent knows it", || stage.main().shows("cpu Editor: 1\u{a0}%"));
+}
+
+/// The file has no contents on the disk, and reading its zeros takes seconds; the cancel needs a moment. On Windows such a file would
+/// take its whole size.
+#[cfg(unix)]
+#[gpui::test]
+fn who_closes_the_dialog_or_quits_ends_the_reading(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("editor");
+    std::fs::File::create(&file).unwrap().set_len(2 << 30).unwrap();
+    runs(&stage, &file);
+    let state = || {
+        let all = stage.agent.shared().jobs.statuses();
+        all.into_iter().rfind(|j| j.kind == JobKind::FileHash.slug()).map(|j| j.state)
+    };
+    let page = open(&stage, |name, process, window, cx| {
+        super::search_the_hash(name, process, window, cx)
+    });
+    stage.until("the agent reads", || matches!(state(), Some(WireState::Running { .. })));
+    page.click("hash-close");
+    stage.until("the reading was cancelled", || matches!(state(), Some(WireState::Cancelled(_))));
+
+    let page = open(&stage, |name, process, window, cx| {
+        super::search_the_hash(name, process, window, cx)
+    });
+    stage.until("the agent reads again", || matches!(state(), Some(WireState::Running { .. })));
+    stage.link().quit();
+    assert!(!stage.agent.runs());
+    page.click("hash-close");
+}
+
+#[gpui::test]
+fn the_hash_is_computed_here_and_only_a_click_opens_the_page(cx: &mut TestAppContext) {
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let stage = Stage::new(cx);
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("editor");
+    runs(&stage, &file);
+    let page = open(&stage, |name, process, window, cx| {
+        super::search_the_hash(name, process, window, cx)
+    });
+    stage.until("there is no such file", || page.shows("dialog-failed"));
+    std::fs::write(&file, "abc").unwrap();
+    page.click("hash-again");
+    stage.until("the hash is there", || page.shows("hash-copy"));
+    page.click("hash-copy");
+    let copied = stage.cx.read(|cx| cx.read_from_clipboard()).and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some(ABC));
+    // Without the agent, and with another one, it is the hash from before.
+    stage.agent_goes();
+    assert!(page.shows("hash-file-above") && page.shows("hash-copy"));
+    page.click("hash-open");
+    stage.next_agent();
+    assert!(page.shows("hash-file-above"));
+    page.click("hash-open").click("hash-file-again");
+    stage.until("it was read again", || page.shows("hash-copy") && !page.shows("hash-file-above"));
+    assert_eq!(sent(&stage), None);
+    page.click("hash-open");
+    stage.until("it is closed", || dialog(&stage).is_none());
+    assert!(sent(&stage).unwrap().ends_with(ABC));
+}

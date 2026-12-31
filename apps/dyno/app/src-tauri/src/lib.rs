@@ -17,6 +17,7 @@ pub mod commands;
 pub mod crash_reports;
 pub mod data;
 pub mod desk;
+pub mod dialogs;
 pub mod dto;
 pub mod first_data;
 pub mod front;
