@@ -829,12 +829,21 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
             };
             core.store.put_alert(&alert).unwrap();
         }
+        // The store deletes the use per app only now and then, so a few minutes of the week can still be there.
+        let left = dyno_core::history::AppMinute {
+            at: before(38),
+            app: "Leftover".into(),
+            cpu: 90.0,
+            memory: 1,
+        };
+        core.store.put_app_minutes(&[left]).unwrap();
     }
     let Reply::Report(old) = ask(&peer, Request::WeeklyReport { weeks_ago: 5 }).unwrap() else {
         panic!("report")
     };
     assert_eq!(old.score, dyno_core::metrics::Reading::unavailable(dyno_core::report::NO_SCORE));
     assert_eq!((old.alerts, old.issues.len()), (25, 20));
+    assert!(old.top_apps.is_empty(), "{:?}", old.top_apps);
     let disks: Vec<_> = old.disks.iter().map(|d| d.disk.as_str()).collect();
     assert_eq!(disks, ["/there"]);
     assert!(ask(&peer, Request::WeeklyReport { weeks_ago: 53 })
