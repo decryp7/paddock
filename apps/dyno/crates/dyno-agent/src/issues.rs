@@ -4,14 +4,16 @@
 //! "unavailable: reason" entry, never an error for the page.
 
 use crate::agent::{lock, now, Shared};
+use crate::store::Store;
 use dyno_core::alarms::feed::{alarms_on, from_issue};
 use dyno_core::issues::{
-    build_overview, collapse_across_sources, crash_loops, to_jsonl, validate_export_path, Issue, IssueSource, IssuesOverview, IssuesQuery,
-    SavedIssues, SourceStatus, MAX_DAYS,
+    build_overview, collapse_across_sources, crash_loops, to_jsonl, validate_export_path, Issue, IssueSource, IssueSourceId,
+    IssuesOverview, IssuesQuery, SavedIssues, SourceStatus, MAX_DAYS, MAX_PER_READ,
 };
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::{Timestamp, DAY, HOUR};
 use paddock_jobs::{JobContext, JobError, Phase};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -19,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex};
 pub const SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// The first read waits this long after the agent starts, so start-up is not slowed down.
 pub const FIRST_SCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
-/// How far back the first read goes; later reads go back to the previous read.
+/// How far back the first read of a log goes; later reads go back to the previous one that could read it.
 const FIRST_DAYS: i64 = 7;
 /// Later reads start this far before the previous one (events are stored once, so overlap is free and covers log lag).
 const OVERLAP_MS: i64 = 30 * 60_000;
@@ -31,7 +33,17 @@ const PAGE_ROWS: u32 = 20_000;
 struct State {
     statuses: Vec<SourceStatus>,
     last_scan: Option<Timestamp>,
+    /// Up to when each log was read and what it told is stored.
+    read_to: HashMap<IssueSourceId, Timestamp>,
     scanning: bool,
+}
+
+/// What a read of the logs found.
+struct Found {
+    statuses: Vec<SourceStatus>,
+    issues: Vec<Issue>,
+    /// The logs that could be read, and from when on.
+    read: Vec<(IssueSourceId, Timestamp)>,
 }
 
 /// The mark of a read in progress: dropping it brings the flag down and wakes the reads that wait for it.
@@ -64,10 +76,22 @@ impl IssueCentre {
             state: Arc::new(Mutex::new(State {
                 statuses,
                 last_scan: None,
+                read_to: HashMap::new(),
                 scanning: false,
             })),
             ended: Arc::new(Condvar::new()),
         }
+    }
+
+    /// Reads these logs from now on, as an agent that has read none yet. Only tests have it: they read no log of the real computer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn read_with(&self, sources: Vec<Box<dyn IssueSource>>) {
+        let mut kept = lock(&self.sources);
+        let mut state = lock(&self.state);
+        state.statuses = sources.iter().map(|s| SourceStatus::pending(s.id())).collect();
+        state.last_scan = None;
+        state.read_to.clear();
+        *kept = sources;
     }
 
     /// Whether the sources have never been read.
@@ -102,7 +126,7 @@ impl IssueCentre {
         after_read: &dyn Fn(),
     ) -> Result<bool, JobError> {
         let mut first = true;
-        let (since, running) = loop {
+        let (read_to, running) = loop {
             // A read is already running: wait for it (a job) or leave it (the schedule).
             if let Some(j) = job {
                 if lock(&self.state).scanning {
@@ -137,24 +161,27 @@ impl IssueCentre {
             }
             // Everything that can fail is done before the flag goes up; setting it and making the guard that brings it down are the last
             // two statements of the critical section, so there is no moment in which the flag is up and nothing will lower it.
-            let since = st.last_scan.map_or(now().minus(FIRST_DAYS * DAY), |l| l.minus(OVERLAP_MS));
+            let read_to = st.read_to.clone();
             st.scanning = true;
             let running = RunningRead {
                 state: &self.state,
                 ended: &self.ended,
             };
-            break (since, running);
+            break (read_to, running);
         };
         let until = now();
         // The read stays "running" until its results are stored: the flag comes down (and the waiters are woken) only when `running`
         // is dropped, and on every way out, a cancel and a panic included. A waiter that left earlier answered from a store that did not
         // have them yet.
-        let (statuses, found) = self.read_all(job, since, until)?;
+        let found = self.read_all(job, &read_to, until)?;
         after_read();
-        let found = collapse_across_sources(found);
-        record(shared, &found, until);
+        let stored = record(shared, &collapse_across_sources(found.issues), &found.read, until);
         let mut st = lock(&self.state);
-        st.statuses = statuses;
+        st.statuses = found.statuses;
+        if stored {
+            // The others are read again from where they were left.
+            st.read_to.extend(found.read.iter().map(|(log, _)| (*log, until)));
+        }
         st.last_scan = Some(until);
         // `st` first: dropping `running` takes this same lock to bring the flag down, and the lock is not re-entrant.
         drop(st);
@@ -163,15 +190,17 @@ impl IssueCentre {
     }
 
     /// Reads the sources one after the other into a result of its own: nothing is shared until the caller keeps it.
-    fn read_all(&self, job: Option<&JobContext>, since: Timestamp, until: Timestamp) -> Result<(Vec<SourceStatus>, Vec<Issue>), JobError> {
+    fn read_all(&self, job: Option<&JobContext>, read_to: &HashMap<IssueSourceId, Timestamp>, until: Timestamp) -> Result<Found, JobError> {
         let sources = lock(&self.sources);
         let mut statuses = Vec::new();
         let mut found: Vec<Issue> = Vec::new();
+        let mut read = Vec::new();
         for source in sources.iter() {
             if let Some(j) = job {
                 j.check()?;
             }
             let id = source.id();
+            let since = read_to.get(&id).map_or(until.minus(FIRST_DAYS * DAY), |to| to.minus(OVERLAP_MS));
             if let Some(j) = job {
                 j.phase(Phase::discovering(
                     &format!("source-{id:?}"),
@@ -203,10 +232,17 @@ impl IssueCentre {
             }
             statuses.push(SourceStatus::after(id, until, &result));
             if let Ok(list) = result {
+                // A full list has only the newest issues: what is older than all of them was not told.
+                let oldest = (list.len() >= MAX_PER_READ).then(|| list.iter().map(|i| i.at).min()).flatten();
+                read.push((id, oldest.unwrap_or(since)));
                 found.extend(list);
             }
         }
-        Ok((statuses, found))
+        Ok(Found {
+            statuses,
+            issues: found,
+            read,
+        })
     }
 
     pub(crate) fn snapshot(&self) -> (Vec<SourceStatus>, Option<Timestamp>) {
@@ -215,16 +251,22 @@ impl IssueCentre {
     }
 }
 
-/// Stores `found`, raises alarms for the serious new ones and refreshes the crash loops the alerts watch.
-fn record(shared: &Shared, found: &[Issue], at: Timestamp) {
+/// Stores `found` and which logs were `read` up to `at`, raises alarms for the serious new ones and refreshes the crash loops the alerts
+/// watch. `false` when the issues could not be stored.
+fn record(shared: &Shared, found: &[Issue], read: &[(IssueSourceId, Timestamp)], at: Timestamp) -> bool {
     let mut core = lock(&shared.core);
-    let added = match core.store.put_issues(found) {
-        Ok(a) => a,
-        Err(e) => {
-            log::error!("dyno-agent: could not store issues: {e}");
-            Vec::new()
+    let stored = core
+        .store
+        .put_issues(found)
+        .map_err(|e| log::error!("dyno-agent: could not store issues: {e}"));
+    // Only after the issues themselves: a time that counts as read has all of its issues.
+    if stored.is_ok() {
+        if let Err(e) = keep_read(&core.store, read, at) {
+            log::error!("dyno-agent: could not store which times of the logs were read: {e}; they count as not read");
         }
-    };
+    }
+    let is_stored = stored.is_ok();
+    let added = stored.unwrap_or_default();
     for i in added.iter().filter(|i| alarms_on(i.kind) && at.since(i.at) <= ALARM_WITHIN_MS) {
         let core = &mut *core;
         let changes = core.alarms.observe(&core.store, from_issue(i), i.at);
@@ -232,6 +274,17 @@ fn record(shared: &Shared, found: &[Issue], at: Timestamp) {
     }
     let recent = core.store.issues(at.minus(2 * HOUR), at, 2_000).unwrap_or_default();
     core.crash_loops = crash_loops(&recent, at);
+    is_stored
+}
+
+fn keep_read(store: &Store, logs: &[(IssueSourceId, Timestamp)], at: Timestamp) -> crate::store::Result<()> {
+    let mut read = store.issues_read()?;
+    for (log, from) in logs {
+        read.add(*log, *from, at);
+    }
+    // The page asks for this much, and for as much before it.
+    read.forget_before(at.minus(i64::from(2 * MAX_DAYS + 1) * DAY));
+    store.put_issues_read(&read)
 }
 
 /// The Issues page for `query`.
@@ -245,7 +298,11 @@ pub fn overview(shared: &Shared, query: IssuesQuery) -> Result<IssuesOverview, A
         .store
         .issues(from, t, PAGE_ROWS)
         .map_err(|e| AgentError::new(ErrorCode::Internal, e.to_string()))?;
-    Ok(build_overview(t, q.days, core.zone.as_ref(), &issues, sources, scanned_at))
+    let read = core
+        .store
+        .issues_read()
+        .map_err(|e| AgentError::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(build_overview(t, q.days, core.zone.as_ref(), &issues, sources, scanned_at, &read))
 }
 
 /// Writes the issues of the last `days` days as JSON lines to `path` (chosen by the user in the OS save dialog).

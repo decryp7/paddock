@@ -3,7 +3,7 @@
 use crate::pages::parts::Tone;
 use crate::pages::words::{ago, count, list, moment};
 use dyno_core::health::Severity;
-use dyno_core::issues::{Issue, IssueKind, IssuesOverview, SavedIssues, SourceState, SourceStatus, Stability};
+use dyno_core::issues::{DayScore, Issue, IssueKind, IssuesOverview, Known, SavedIssues, SourceState, SourceStatus, Stability};
 use dyno_core::time::Timestamp;
 use dyno_core::unusual::baseline::MAX_ITEMS;
 use dyno_core::unusual::{Level, Reason, Signing, UnusualItem, UnusualOverview};
@@ -106,9 +106,25 @@ pub(super) fn gaps(sources: &[SourceStatus]) -> Vec<String> {
     sources.iter().filter_map(gap).collect()
 }
 
-/// The logs that this computer has and Dyno has read.
-fn is_whole(read: &IssuesOverview) -> bool {
+/// Every log of this computer can be read.
+fn has_all_logs(read: &IssuesOverview) -> bool {
     !read.sources.is_empty() && gaps(&read.sources).is_empty()
+}
+
+/// Every log can be read, and was read for each of the days.
+fn is_whole(read: &IssuesOverview) -> bool {
+    has_all_logs(read) && read.daily.iter().all(|day| day.known == Known::Whole)
+}
+
+/// The days before Dyno's first read, or while it didn't run.
+pub(super) fn days_missed(read: &IssuesOverview) -> Option<String> {
+    let missed = read.daily.iter().filter(|day| day.known == Known::Nothing).count();
+    let of = read.daily.len();
+    match missed {
+        0 => None,
+        1 => Some(format!("Dyno has not read the logs of 1 of these {of} days.")),
+        _ => Some(format!("Dyno has not read the logs of {missed} of these {of} days.")),
+    }
 }
 
 /// How steady the computer was today.
@@ -122,15 +138,20 @@ pub(super) enum Score {
 
 pub(super) fn score(read: &IssuesOverview) -> Score {
     let Some((score, rating)) = read.score.zip(read.rating) else {
-        let waits = read.sources.iter().any(|s| s.state == SourceState::Pending);
-        return Score::NotKnown(match (read.sources.is_empty(), waits) {
-            (true, _) => "There is no log on this system that Dyno can read.",
-            (_, true) => "The system logs have not been read yet.",
-            _ => "No system log could be read.",
+        let any = |is: fn(&SourceState) -> bool| read.sources.iter().any(|s| is(&s.state));
+        return Score::NotKnown(if read.sources.is_empty() {
+            "There is no log on this system that Dyno can read."
+        } else if any(SourceState::is_read) {
+            "Today's logs have not been read yet."
+        } else if any(|state| *state == SourceState::Pending) {
+            "The system logs have not been read yet."
+        } else {
+            "No system log could be read."
         });
     };
-    // A log that nobody read can only make it worse.
-    if is_whole(read) {
+    // What nobody read can only make it worse.
+    let whole = has_all_logs(read) && read.daily.last().is_some_and(|today| today.known == Known::Whole);
+    if whole {
         Score::Is(format!("{score} of 100"), rating.label().into())
     } else if rating == Stability::Unstable {
         Score::Is(format!("At most {score} of 100"), rating.label().into())
@@ -146,10 +167,16 @@ pub(super) fn trend(read: &IssuesOverview, region: &Region) -> String {
     let many = count(now.into(), "issue", "issues", region);
     if !is_whole(read) {
         return match now {
-            0 => format!("No issue in {days} days in what could be read"),
+            0 => format!("No issue in {days} days in what was read"),
             _ => format!("At least {many} in {days} days"),
         };
     }
+    let Some(before) = before else {
+        return match now {
+            0 => format!("No issues in {days} days"),
+            _ => format!("{many} in {days} days"),
+        };
+    };
     let against = match (now, before) {
         (0, 0) => return format!("No issues in {days} days"),
         (now, before) if now == before => "the same as".into(),
@@ -184,8 +211,13 @@ pub(super) fn empty(read: &IssuesOverview, look: &Look) -> (&'static str, String
         let title = format!("No issues in the last {} days", read.days);
         ("no-issues", title, "The system logged no crash and no other problem.")
     } else {
-        let title = format!("No issue in the last {} days in what could be read", read.days);
-        ("no-readable-issues", title, "There may be others: not every log could be read.")
+        let title = format!("No issue in the last {} days in what was read", read.days);
+        let why = if has_all_logs(read) {
+            "There may be others: not every day was read."
+        } else {
+            "There may be others: not every log could be read."
+        };
+        ("no-readable-issues", title, why)
     }
 }
 
@@ -208,7 +240,11 @@ pub(super) fn was_read(read: &IssuesOverview, region: &Region) -> (Tone, String)
     } else if is_whole(read) {
         let many = many("no issues");
         (Tone::Good, format!("Read the system logs: {many} in the last {days} days."))
-    } else if read.score.is_none() {
+    } else if has_all_logs(read) {
+        let many = many("no issue");
+        let words = format!("Read the system logs: {many} in the last {days} days, in what was read of them.");
+        (Tone::Good, words)
+    } else if !read.sources.iter().any(SourceStatus::is_readable) {
         (Tone::Warning, "No system log could be read.".into())
     } else {
         let many = many("no issue");
@@ -225,13 +261,11 @@ pub(super) fn was_saved(file: &SavedIssues, region: &Region) -> String {
 /// A column for each day.
 pub(super) fn columns(read: &IssuesOverview) -> Vec<Line> {
     let days = read.daily.clone();
-    let whole = is_whole(read);
-    let readings = days.iter().map(|d| Reading::new(d.day.millis(), f64::from(d.score))).collect();
+    let logs = has_all_logs(read);
+    let readings = days.iter().map(|d| Reading::new(d.day.millis(), d.score.map(f64::from))).collect();
     let says = move |reading: &Reading, region: &Region| {
         let of = days.iter().find(|d| d.day.millis() == reading.at);
-        of.map(|d| said_of_a_day(d.score, d.issues, whole, region))
-            .unwrap_or_default()
-            .into()
+        of.map(|d| said_of_a_day(d, logs, region)).unwrap_or_default().into()
     };
     vec![Line::new("Stability", readings)
         .style(Style::Columns)
@@ -239,10 +273,14 @@ pub(super) fn columns(read: &IssuesOverview) -> Vec<Line> {
         .says(says)]
 }
 
-fn said_of_a_day(score: u32, issues: u32, whole: bool, region: &Region) -> String {
-    let many = match (issues, whole) {
+fn said_of_a_day(day: &DayScore, logs: bool, region: &Region) -> String {
+    let Some(score) = day.score else {
+        return "Not known: the logs of this day were not read".into();
+    };
+    let whole = logs && day.known == Known::Whole;
+    let many = match (day.issues, whole) {
         (0, true) => "no issues".into(),
-        (0, false) => "no issue in what could be read".into(),
+        (0, false) => "no issue in what was read".into(),
         (n, true) => count(n.into(), "issue", "issues", region),
         (n, false) => format!("at least {}", count(n.into(), "issue", "issues", region)),
     };
@@ -277,14 +315,20 @@ pub(super) fn copied(issue: &Issue, now: Timestamp, zone: &TimeZone, region: &Re
     words
 }
 
-/// What the person may search the web for. They can change it before anything is sent.
+/// What the person may search the web for, with the system's own words: an error code finds most. They can change it before anything is
+/// sent.
 pub(super) fn searched(issue: &Issue) -> String {
     let name = if issue.app.is_empty() || issue.title.contains(&issue.app) {
         String::new()
     } else {
         format!("{} ", issue.app)
     };
-    format!("{name}{}", issue.title)
+    let evidence = if issue.evidence.is_empty() {
+        String::new()
+    } else {
+        format!(". {}", issue.evidence)
+    };
+    format!("{name}{}{evidence}", issue.title)
 }
 
 /// Why the program is listed, without what the word "new" says already.

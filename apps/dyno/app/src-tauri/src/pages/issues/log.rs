@@ -226,7 +226,8 @@ impl Log {
                     .child(said(t.text.title, score).font_weight(FontWeight::SEMIBOLD))
                     .child(said(t.text.body, means)),
             )
-            .child(quiet(model::trend(read, Region::get(cx))));
+            .child(quiet(model::trend(read, Region::get(cx))))
+            .children(model::days_missed(read).map(quiet));
         let chart = (!read.daily.is_empty()).then(|| div().flex_1().min_w(px(260.0)).h(px(150.0)).child(self.chart.clone()));
         card(cx)
             .flex_none()

@@ -4,6 +4,7 @@
 //! hygiene, the daily stability score, leaderboards and trends ([`stats`]). Observe-only: Dyno reads logs the OS
 //! already keeps, never writes them, and shows the event text as plain text (ADR 0008, WP-06).
 
+pub mod read_times;
 pub mod stats;
 
 use crate::health::Severity;
@@ -11,6 +12,7 @@ use crate::ports::PlatformError;
 use crate::time::{Timestamp, DAY, HOUR, MINUTE, SECOND};
 use serde::{Deserialize, Serialize};
 
+pub use read_times::{Known, ReadTimes};
 pub use stats::{
     build_overview, collapse_across_sources, crash_days, crash_loops, crashes_counted, daily_scores, day_score, stability, Counted,
     DayScore, IssuesOverview, Stability, Tally, Trend,

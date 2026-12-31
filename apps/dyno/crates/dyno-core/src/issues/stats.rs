@@ -2,7 +2,7 @@
 //! against the window before, and the per-day crash counts the history chart reads. Local days come from the
 //! [`LocalZone`] port the caller passes (the OS's zone, daylight saving included), never from UTC dates.
 
-use super::{Issue, IssueKind, SourceState, SourceStatus, MAX_LISTED};
+use super::{Issue, IssueKind, IssueSourceId, Known, ReadTimes, SourceState, SourceStatus, MAX_LISTED};
 use crate::anomaly::{Anomaly, AnomalyKind, Evidence};
 use crate::metrics::Reading;
 use crate::protocol::DayCount;
@@ -77,14 +77,23 @@ fn days_back(at: Timestamp, back: u32, zone: &dyn LocalZone) -> Timestamp {
 pub struct DayScore {
     /// The start of the local day.
     pub day: Timestamp,
-    /// 0 to 100.
-    pub score: u32,
-    /// Issues that day.
+    /// 0 to 100, of what was read. None: nobody read the logs of that day.
+    pub score: Option<u32>,
+    /// Issues that were seen that day.
     pub issues: u32,
+    /// How much of the day was read. A part: the score may be lower and the issues may be more.
+    pub known: Known,
 }
 
 /// Scores for the `days` local days ending with the day that contains `now`, oldest first.
-pub fn daily_scores(issues: &[Issue], now: Timestamp, days: u32, zone: &dyn LocalZone) -> Vec<DayScore> {
+pub fn daily_scores(
+    issues: &[Issue],
+    now: Timestamp,
+    days: u32,
+    zone: &dyn LocalZone,
+    sources: &[IssueSourceId],
+    read: &ReadTimes,
+) -> Vec<DayScore> {
     (0..days.min(MAX_DAYS))
         .rev()
         .map(|back| {
@@ -95,10 +104,16 @@ pub fn daily_scores(issues: &[Issue], now: Timestamp, days: u32, zone: &dyn Loca
                 *counts.entry(i.kind).or_default() += 1;
             }
             let list: Vec<(IssueKind, u32)> = counts.into_iter().collect();
+            let known = if back == 0 {
+                read.of_today(sources, start)
+            } else {
+                read.of(sources, start, end)
+            };
             DayScore {
                 day: start,
-                score: day_score(&list),
+                score: (known != Known::Nothing).then(|| day_score(&list)),
                 issues: list.iter().map(|(_, n)| n).sum(),
+                known,
             }
         })
         .collect()
@@ -250,8 +265,8 @@ pub struct KindTally {
 pub struct Trend {
     /// Issues in the window.
     pub current: u32,
-    /// Issues in the window of the same length before it.
-    pub previous: u32,
+    /// Issues in the window of the same length before it. None: not every log of that time was read.
+    pub previous: Option<u32>,
 }
 
 /// The apps with the most issues in `issues` (issues without an app name are left out), most first.
@@ -308,7 +323,7 @@ pub struct IssuesOverview {
     pub to: Timestamp,
     /// Days in the window.
     pub days: u32,
-    /// Today's stability score; none when no source could be read (nothing is known, so nothing is claimed).
+    /// Today's stability score; none when no source could be read, or none was today (nothing is known, so nothing is claimed).
     pub score: Option<u32>,
     /// The rating for `score`.
     pub rating: Option<Stability>,
@@ -330,7 +345,8 @@ pub struct IssuesOverview {
     pub scanned_at: Option<Timestamp>,
 }
 
-/// Builds the page's data. `issues` holds the window and the window before it (twice `days` back from `now`).
+/// Builds the page's data. `issues` holds the window and the window before it (twice `days` back from `now`), `read` the times that were
+/// read of the logs.
 pub fn build_overview(
     now: Timestamp,
     days: u32,
@@ -338,19 +354,22 @@ pub fn build_overview(
     issues: &[Issue],
     sources: Vec<SourceStatus>,
     scanned_at: Option<Timestamp>,
+    read: &ReadTimes,
 ) -> IssuesOverview {
     let from = days_back(now, days.saturating_sub(1), zone);
     let previous_from = days_back(from, days, zone);
     let mut window: Vec<Issue> = issues.iter().filter(|i| i.at >= from && i.at <= now).cloned().collect();
     window.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
-    let previous = issues.iter().filter(|i| i.at >= previous_from && i.at < from).count() as u32;
+    let ids: Vec<IssueSourceId> = sources.iter().map(|s| s.source).collect();
+    let previous = (read.of(&ids, previous_from, from) == Known::Whole)
+        .then(|| issues.iter().filter(|i| i.at >= previous_from && i.at < from).count() as u32);
     let any_readable = sources.iter().any(SourceStatus::is_readable);
     let daily = if any_readable {
-        daily_scores(&window, now, days, zone)
+        daily_scores(&window, now, days, zone, &ids, read)
     } else {
         Vec::new()
     };
-    let score = daily.last().map(|d| d.score);
+    let score = daily.last().and_then(|d| d.score);
     let total = window.len() as u32;
     let apps = leaderboard(&window, TOP_APPS);
     let kinds = kind_tally(&window);
@@ -438,6 +457,15 @@ mod tests {
         }
     }
 
+    const LOG: [IssueSourceId; 1] = [IssueSourceId::MacReports];
+
+    /// The one log was read from `from` to `to`.
+    fn read(from: i64, to: i64) -> ReadTimes {
+        let mut read = ReadTimes::default();
+        read.add(LOG[0], Timestamp(from), Timestamp(to));
+        read
+    }
+
     fn ok(source: IssueSourceId) -> SourceStatus {
         SourceStatus {
             source,
@@ -489,13 +517,21 @@ mod tests {
         let zone = FixedZone(480);
         let issues = vec![at(2, 23, IssueKind::AppCrash, "late"), at(2, 15, IssueKind::AppCrash, "early")];
         let now = Timestamp(T0 + 3 * DAY);
-        let d = daily_scores(&issues, now, 2, &zone);
+        let d = daily_scores(&issues, now, 2, &zone, &LOG, &read(T0, now.millis()));
         assert_eq!(
             d.iter().map(|x| x.day).collect::<Vec<_>>(),
             vec![Timestamp(T0 + DAY + 16 * HOUR), Timestamp(T0 + 2 * DAY + 16 * HOUR)]
         );
         assert_eq!(d.iter().map(|x| x.issues).collect::<Vec<_>>(), vec![1, 1]);
-        let o = build_overview(now, 1, &zone, &issues, vec![ok(IssueSourceId::MacReports)], None);
+        let o = build_overview(
+            now,
+            1,
+            &zone,
+            &issues,
+            vec![ok(IssueSourceId::MacReports)],
+            None,
+            &read(T0, now.millis()),
+        );
         assert_eq!(o.from, Timestamp(T0 + 2 * DAY + 16 * HOUR));
         assert_eq!(o.total, 1, "only the late issue is today in UTC+8");
         let c = crash_days(&issues, Timestamp(T0 + 2 * DAY), now, &zone);
@@ -510,12 +546,12 @@ mod tests {
             at(2, 9, IssueKind::BadShutdown, ""),
         ];
         let now = Timestamp(T0 + 2 * DAY + 12 * 3_600_000);
-        let d = daily_scores(&issues, now, 3, &UTC);
-        assert_eq!(d.iter().map(|x| x.score).collect::<Vec<_>>(), vec![88, 100, 80]);
+        let d = daily_scores(&issues, now, 3, &UTC, &LOG, &read(T0, now.millis()));
+        assert_eq!(d.iter().map(|x| x.score).collect::<Vec<_>>(), vec![Some(88), Some(100), Some(80)]);
         assert_eq!(d.iter().map(|x| x.issues).collect::<Vec<_>>(), vec![2, 0, 1]);
         assert_eq!(d[0].day, Timestamp(T0));
         assert_eq!(d[2].day, Timestamp(T0 + 2 * DAY));
-        assert!(daily_scores(&[], now, 0, &UTC).is_empty());
+        assert!(daily_scores(&[], now, 0, &UTC, &LOG, &read(T0, now.millis())).is_empty());
     }
 
     #[test]
@@ -655,9 +691,23 @@ mod tests {
             at(3, 1, IssueKind::AppCrash, "a"),
             at(5, 0, IssueKind::AppHang, "b"),
         ];
-        let o = build_overview(now, 3, &UTC, &issues, vec![ok(IssueSourceId::MacReports)], Some(Timestamp(7)));
+        let o = build_overview(
+            now,
+            3,
+            &UTC,
+            &issues,
+            vec![ok(IssueSourceId::MacReports)],
+            Some(Timestamp(7)),
+            &read(T0, now.millis()),
+        );
         assert_eq!(o.total, 2);
-        assert_eq!(o.trend, Trend { current: 2, previous: 2 });
+        assert_eq!(
+            o.trend,
+            Trend {
+                current: 2,
+                previous: Some(2)
+            }
+        );
         assert_eq!(o.issues[0].app, "b");
         assert_eq!(o.daily.len(), 3);
         assert_eq!(o.score, Some(95));
@@ -677,11 +727,39 @@ mod tests {
                 at: None,
             }],
             None,
+            &ReadTimes::default(),
         );
         assert_eq!(blind.score, None);
         assert_eq!(blind.rating, None);
         assert!(blind.daily.is_empty());
         assert!(!blind.sources[0].state.is_read());
+    }
+
+    #[test]
+    fn a_day_that_nobody_read_has_no_score() {
+        let now = Timestamp(T0 + 5 * DAY + 3_600_000);
+        // The first read went back to the middle of the second day.
+        let issues = vec![at(2, 13, IssueKind::AppCrash, "A"), at(3, 1, IssueKind::AppCrash, "A")];
+        let first = read(T0 + 2 * DAY + 12 * HOUR, now.millis());
+        let over = |days, read: &ReadTimes| build_overview(now, days, &UTC, &issues, vec![ok(LOG[0])], Some(now), read);
+        let o = over(5, &first);
+        let known: Vec<_> = o.daily.iter().map(|d| (d.score, d.known)).collect();
+        let whole = |score| (Some(score), Known::Whole);
+        assert_eq!(
+            known,
+            [(None, Known::Nothing), (Some(92), Known::Part), whole(92), whole(100), whole(100)]
+        );
+        assert_eq!((o.score, o.rating), (Some(100), Some(Stability::Stable)));
+        assert_eq!(o.trend.previous, None, "nobody read the five days before");
+        assert_eq!(
+            over(2, &first).trend.previous,
+            None,
+            "one of the two days before was read only in part"
+        );
+        assert_eq!(over(1, &first).trend.previous, Some(0));
+
+        let yesterday = over(5, &read(T0, T0 + 5 * DAY - HOUR));
+        assert_eq!((yesterday.score, yesterday.rating), (None, None), "today was not read yet");
     }
 
     #[test]
@@ -700,7 +778,15 @@ mod tests {
                 )
             })
             .collect();
-        let o = build_overview(now, 2, &UTC, &issues, vec![ok(IssueSourceId::MacReports)], None);
+        let o = build_overview(
+            now,
+            2,
+            &UTC,
+            &issues,
+            vec![ok(IssueSourceId::MacReports)],
+            None,
+            &read(T0, now.millis()),
+        );
         assert_eq!(o.issues.len(), MAX_LISTED);
         assert_eq!(o.total as usize, MAX_LISTED + 25);
     }
