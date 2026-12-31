@@ -1,7 +1,7 @@
 //! What the tests of the tabs share, and the page in a window in memory with a real agent on a made-up computer.
 
-use super::lines::{Group, Line};
 use crate::app::tests::Stage;
+use crate::pages::lines::{Group, Line};
 use crate::testrig::Tools;
 
 use dyno_core::disk::settings::RefreshOnOpen;

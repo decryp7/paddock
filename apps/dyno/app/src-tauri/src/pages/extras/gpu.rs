@@ -1,7 +1,7 @@
 //! What each program does on the graphics chip.
 
-use super::lines::{fixed, list, number, wide, words, Holds, Line, List};
 use super::read::{drawn, kept, refresh, How, Read};
+use crate::pages::lines::{fixed, list, number, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, row, said};
 use crate::pages::words::{memory, percent};
 use dyno_core::extras::gpu::{GpuProcess, GpuReport};

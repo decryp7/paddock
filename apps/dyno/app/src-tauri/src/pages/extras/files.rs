@@ -1,9 +1,10 @@
 //! Large files and files with the same content, in a folder that the person chooses. It only looks.
 
-use super::lines::{file, fixed, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
+use super::now;
 use super::read::{drawn, kept, How, Read};
-use super::{lines, now};
 use crate::data;
+use crate::pages::lines;
+use crate::pages::lines::{file, fixed, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
 use crate::pages::words::{count, moment};

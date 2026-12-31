@@ -1,11 +1,11 @@
 //! The software of this computer, and the report about it and the hardware.
 
-use super::lines::{fixed, list, name_of, wide, words, Holds, Line, List};
 use super::now;
 use super::read::{drawn, kept, refresh, How, Read};
 use crate::commands::Export;
 use crate::data;
 use crate::dto::CommandError;
+use crate::pages::lines::{fixed, list, name_of, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
 use crate::pages::words::{ago, count, NOTHING};

@@ -1,8 +1,8 @@
 //! What was installed, updated and removed, day by day.
 
-use super::lines::{fixed, list, marked, wide, words, Group, Holds, List};
 use super::now;
 use super::read::{drawn, kept, refresh, How, Read};
+use crate::pages::lines::{fixed, list, marked, wide, words, Group, Holds, List};
 use crate::pages::parts::{column, row, said, Tone};
 use crate::pages::words::count;
 use dyno_core::extras::changes::{Change, ChangeKind, ChangeTimeline, ChangesQuery};

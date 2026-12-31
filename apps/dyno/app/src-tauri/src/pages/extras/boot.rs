@@ -1,8 +1,8 @@
 //! How long the computer took to start, and what slowed it.
 
-use super::lines::{fixed, list, number, wide, words, Holds, List};
 use super::now;
 use super::read::{drawn, kept, refresh, How, Read};
+use crate::pages::lines::{fixed, list, number, wide, words, Holds, List};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::words::{duration, moment, NOTHING};
 use dyno_core::extras::boot::{BootReport, BootRow};

@@ -5,6 +5,7 @@ pub(crate) mod cores;
 pub mod dashboard;
 pub mod disk_map;
 pub mod extras;
+pub(crate) mod lines;
 pub(crate) mod parts;
 pub(crate) mod source;
 pub(crate) mod trouble;

@@ -1,7 +1,7 @@
 //! What each app sent, received and cost in energy.
 
-use super::lines::{fixed, left_out, list, number, wide, words, Holds, Line, List};
 use super::read::{drawn, kept, refresh, How, Read};
+use crate::pages::lines::{fixed, left_out, list, number, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::memory;
 use dyno_core::extras::usage::{AppUsageRow, UsageReport};

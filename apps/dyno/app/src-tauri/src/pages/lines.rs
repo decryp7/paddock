@@ -1,6 +1,6 @@
-//! The rows of every table on the page: words in cells, in one list or in groups that fold.
+//! The rows of a table that is read as a whole: words in cells, in one list or in groups that fold.
 
-use crate::pages::parts::{badge, Tone};
+use super::parts::{badge, Tone};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
 use gpui::table::{Branch, Column, Order, Rows, Sort, Table, Width};

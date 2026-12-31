@@ -1,11 +1,11 @@
 //! More ways to look at the computer, one below each tab. A tab reads when it is opened for the first time.
 
+use super::lines::{Holds, List};
 use super::parts::{column, heading, row};
 use dyno_core::time::Timestamp;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{div, px, AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
-use lines::{Holds, List};
 
 mod apps;
 mod boot;
@@ -13,7 +13,6 @@ mod changes;
 mod files;
 mod gpu;
 mod inventory;
-mod lines;
 mod maintenance;
 mod read;
 mod sleep;
