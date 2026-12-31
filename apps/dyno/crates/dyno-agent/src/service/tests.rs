@@ -106,7 +106,7 @@ fn a_service_whose_state_is_not_known_is_left_as_it_is() {
         assert_eq!(svc.status(), Status::NotKnown("only a part came".into()), "{asks}");
         let e = svc.ensure().unwrap_err();
         assert!(e.contains("only a part came") && e.contains("left as it is"), "{e}");
-        assert!(e.contains("paddock-dyno-agent service install"), "the next step: {e}");
+        assert!(e.contains("`dyno agent service install`"), "the next step: {e}");
         assert!(s.calls()[before..].iter().all(|c| c.contains(asks)), "{:?}", s.calls());
         assert_eq!(run_verb("status", &mut svc).unwrap(), "not known: only a part came");
     }
@@ -279,6 +279,10 @@ fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_mana
     let inside = Path::new("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent");
     let m = refuse_inside_app_bundle(Os::Mac, inside).unwrap_err();
     assert!(m.contains("Login Items") && m.contains("same label"), "{m}");
+    assert!(
+        m.contains("Dyno's settings, Start at login"),
+        "the switch as the settings call it: {m}"
+    );
     // The same path on other systems, and a dyno-agent outside a bundle on a Mac, are not refused.
     assert!(refuse_inside_app_bundle(Os::Linux, inside).is_ok());
     // On Linux the unit is the shared manager's: `Service` writes nothing there.

@@ -44,6 +44,11 @@ pub trait AgentService: paddock_service::login::LoginService + Send {
     fn resume(&mut self) -> Result<bool, String> {
         Ok(false)
     }
+
+    /// The same after an update has replaced Dyno's files, asked by the Dyno of before. True only when the service runs.
+    fn resume_replaced(&mut self) -> Result<bool, String> {
+        self.resume()
+    }
 }
 
 /// What the shared service manager says, in the link's words. A manager that is asked three times answers from three looks: one that
@@ -824,6 +829,19 @@ mod mac {
                 }
                 Err(e) => Err(registration_words(&e, false)),
             }
+        }
+
+        /// Nothing is shown any more while this waits, so it waits for the job itself. launchd holds a job that it refuses to start, too.
+        fn resume_replaced(&mut self) -> Result<bool, String> {
+            let timings = Timings {
+                start_wait: std::time::Duration::from_secs(20),
+                ..Timings::default()
+            };
+            manager(std::sync::Arc::new(|| false), timings)?
+                .resume_replaced(self.cancel.flag(), &mut |step| {
+                    crate::logging::info(&format!("agent service: {step}"))
+                })
+                .map_err(|e| registration_words(&e, false))
         }
     }
 }

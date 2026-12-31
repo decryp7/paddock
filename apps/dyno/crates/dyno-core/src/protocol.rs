@@ -53,8 +53,8 @@ use serde::{Deserialize, Serialize};
 /// - benchmarks B3-B8: `Request::{SaveBenchmarks, BenchGpuAdapters, BenchEstimate}` and `Reply::{GpuAdapters, BenchEstimate}` are new,
 ///   `StartBenchmark` also gained `disk_folders` and `gpu_adapter`;
 /// - power (ADR 0032): `Request::{PowerState, PowerKeepAwake, PowerStopKeepAwake, PowerIdleCancel, PowerIdleSnooze, EnergyReport}`,
-///   `Reply::{Power, Energy}` and `Message::PowerChanged` are new; later (unreleased, so no bump) `Request::PowerCountdownShown` and
-///   `PowerView.timed`;
+///   `Reply::{Power, Energy}` and `Message::PowerChanged` are new; later (unreleased, so no bump) `Request::{PowerCountdownShown,
+///   PowerCountdownEnds}` and `PowerView.timed`;
 /// - Wake-on-LAN (ADR 0032): `Request::{WolDevices, WolCandidates, WolSave, WolRemove, WolWake, WolReadiness}`,
 ///   `Reply::{Wol, WolCandidates, WolReadiness}`, `Message::WolChanged`, `JobSpec::WolWake` and `JobOutput::Wol` are new;
 /// - scheduled wake (ADR 0032 section 5): `Request::{PowerWakes, PowerSetWake, PowerCancelWake}`, `Reply::PowerWakes` and
@@ -713,6 +713,9 @@ pub enum Request {
         /// The end of the countdown that is shown.
         deadline: Timestamp,
     },
+    /// The person quits Dyno, so nobody could cancel the countdown any more: one that runs ends and is told as not carried out. What isn't
+    /// counting down yet stays planned. Answers [`Reply::Power`]. Appended.
+    PowerCountdownEnds,
     /// Adds a list from a text file that the user picked (answers [`Reply::IntelEdited`]). The agent reads the file, because it may be
     /// larger than [`MAX_FRAME`]. Appended.
     ImportList {

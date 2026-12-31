@@ -11,7 +11,7 @@ use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
 use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
-use paddock_desktop::windows::LastWork;
+use paddock_desktop::windows::{Ended, Follows, LastWork};
 use paddock_desktop::{about, app, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::packaging::Packaging;
@@ -614,7 +614,7 @@ fn an_update_for_the_next_quit_is_installed_when_the_system_quits(cx: &mut TestA
         app.ready();
         app.page.click("updates-on-quit");
         app.cx.update(|cx| {
-            windows::before_end("the agent", cx, move |cx| LastWork {
+            windows::before_end("the agent", cx, move |_, cx| LastWork {
                 limit: Duration::from_secs(5),
                 task: cx.background_spawn({
                     let time = cx.background_executor().timer(Duration::from_secs(takes));
@@ -623,12 +623,13 @@ fn an_update_for_the_next_quit_is_installed_when_the_system_quits(cx: &mut TestA
                         if fails {
                             Err(std::io::Error::other("it is busy").into())
                         } else {
-                            Ok(())
+                            Ok(Ended::Everything)
                         }
                     }
                 }),
                 must_end: true,
                 if_stays: None,
+                if_ends: None,
             });
         });
         app.cx.quit();
@@ -694,17 +695,17 @@ fn the_system_ends_a_program_whose_install_has_not_begun(cx: &mut TestAppContext
 /// An agent of the program that doesn't end still uses the files that the update would replace.
 #[gpui::test]
 fn no_update_while_something_of_the_program_still_runs(cx: &mut TestAppContext) {
-    let refused = "Something that the program started didn't end, and the update would replace it. Wait for the current step to finish.";
     for way in ["quit", "restart"] {
         let app = App::new(cx, true);
         app.ready();
         app.page.click("updates-on-quit");
         app.cx.clone().update(|cx| {
-            windows::before_end("the agent", cx, |cx| LastWork {
+            windows::before_end("the agent", cx, |_, cx| LastWork {
                 limit: Duration::from_secs(5),
                 task: cx.background_spawn(std::future::pending()),
                 must_end: false,
                 if_stays: None,
+                if_ends: None,
             });
         });
         let ended = app.restarted.clone();
@@ -720,7 +721,7 @@ fn no_update_while_something_of_the_program_still_runs(cx: &mut TestAppContext) 
         assert_eq!(app.restarted.get(), way == "quit");
         // "Restart to update" can't be done, so the program stays and says so.
         assert!(app.page.shows("updates-restart"));
-        assert_eq!(app.page.shows(refused), way == "restart");
+        assert_eq!(app.page.shows(IN_USE), way == "restart");
         app.cx.quit();
     }
 }
@@ -766,7 +767,7 @@ fn the_program_ends_its_own_work_before_the_install(cx: &mut TestAppContext) {
     let seen = Rc::<RefCell<Vec<usize>>>::default();
     let (tell, installer) = (seen.clone(), app.installer.clone());
     app.cx.clone().update(|cx| {
-        windows::before_end("the agent", cx, move |cx| {
+        windows::before_end("the agent", cx, move |_, cx| {
             tell.borrow_mut().push(installer.installed.lock().unwrap().len());
             LastWork {
                 limit: Duration::from_secs(5),
@@ -774,11 +775,12 @@ fn the_program_ends_its_own_work_before_the_install(cx: &mut TestAppContext) {
                     let second = cx.background_executor().timer(Duration::from_secs(1));
                     async move {
                         second.await;
-                        Ok(())
+                        Ok(Ended::Everything)
                     }
                 }),
                 must_end: false,
                 if_stays: None,
+                if_ends: None,
             }
         });
     });
@@ -787,6 +789,97 @@ fn the_program_ends_its_own_work_before_the_install(cx: &mut TestAppContext) {
     app.cx.executor().advance_clock(Duration::from_secs(1));
     assert_eq!(app.installed(), [("9.9.9".to_owned(), true)]);
     assert_eq!(*seen.borrow(), [0]);
+}
+
+const IN_USE: &str = "Something that the program started didn't end, and the update would replace it. Wait for the current step to finish.";
+
+/// A service goes on with the program's files. Nothing is replaced under it: the wish to update is refused, and a quit goes on without the
+/// install. The work has heard that an update follows.
+#[gpui::test]
+fn no_update_is_installed_while_something_runs_on(cx: &mut TestAppContext) {
+    for (left, installed) in [(Ended::SomethingRunsOn, 0), (Ended::Everything, 1)] {
+        for quits in [false, true] {
+            let app = App::new(cx, true);
+            app.ready();
+            let seen = Rc::<RefCell<Vec<Follows>>>::default();
+            let hears = seen.clone();
+            app.cx.clone().update(|cx| {
+                windows::before_end("the service", cx, move |follows, _| {
+                    hears.borrow_mut().push(follows);
+                    LastWork {
+                        // clock: data — the limit runs on GPUI's clock, which only the test moves on
+                        limit: Duration::from_secs(5),
+                        task: gpui::Task::ready(Ok(left)),
+                        must_end: false,
+                        if_stays: None,
+                        if_ends: None,
+                    }
+                });
+            });
+            let ended = app.restarted.clone();
+            if quits {
+                app.page.click("updates-on-quit");
+                app.cx.clone().update(|cx| windows::end(cx, move |_| ended.set(true)));
+                app.cx.run_until_parked();
+                assert!(app.restarted.get(), "a quit goes on");
+            } else {
+                app.page.click("updates-restart");
+            }
+            // A refused wish says so, and an install goes on a thread of its own.
+            let is_over = || app.restarted.get() || app.page.shows(IN_USE) || !app.installer.installed.lock().unwrap().is_empty();
+            while !is_over() {
+                app.cx.run_until_parked();
+                a_moment();
+            }
+            assert_eq!(
+                app.installer.installed.lock().unwrap().len(),
+                installed,
+                "{left:?}, a quit: {quits}"
+            );
+            assert_eq!(*seen.borrow(), [Follows::AnUpdate]);
+            app.cx.quit();
+        }
+    }
+}
+
+/// What the work ended for the update starts again when the program is gone for good, and only then: a program that starts sees to it itself.
+#[gpui::test]
+fn what_ended_for_an_update_goes_on_after_a_quit(cx: &mut TestAppContext) {
+    for (way, wanted) in [("quit", 1), ("the system", 1), ("update", 0)] {
+        let app = App::new(cx, true);
+        app.ready();
+        let (count, installer) = (Rc::new(Cell::new(0)), app.installer.clone());
+        let counts = count.clone();
+        app.cx.clone().update(|cx| {
+            windows::before_end("the service", cx, move |_, _| {
+                let (counts, installer) = (counts.clone(), installer.clone());
+                LastWork {
+                    // clock: data — the limit runs on GPUI's clock, which only the test moves on
+                    limit: Duration::from_secs(5),
+                    task: gpui::Task::ready(Ok(Ended::Everything)),
+                    must_end: false,
+                    if_stays: None,
+                    if_ends: Some(Box::new(move |_| {
+                        assert_eq!(installer.installed.lock().unwrap().len(), 1, "after the install");
+                        counts.set(counts.get() + 1);
+                        gpui::Task::ready(())
+                    })),
+                }
+            });
+        });
+        if way != "update" {
+            app.page.click("updates-on-quit");
+        }
+        match way {
+            "quit" => app.cx.clone().update(windows::quit),
+            "the system" if cfg!(target_os = "macos") => app.cx.clone().quit(),
+            "the system" => continue,
+            _ => drop(app.page.click("updates-restart")),
+        }
+        assert_eq!(app.installed().len(), 1);
+        app.cx.run_until_parked();
+        assert_eq!(count.get(), wanted, "{way}");
+    }
 }
 
 #[gpui::test]

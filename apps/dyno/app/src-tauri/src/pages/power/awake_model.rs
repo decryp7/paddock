@@ -76,13 +76,18 @@ pub(super) fn headline(view: &AwakeView, now: Timestamp) -> (Tone, String) {
     }
 }
 
-/// The sentence below it.
-pub(super) fn about(view: &AwakeView) -> String {
+/// The sentence below it. `goes_on`: the agent runs on after Quit.
+pub(super) fn about(view: &AwakeView, goes_on: Option<bool>) -> String {
     match view {
         AwakeView::Off => "While this is off, your computer sleeps by its own settings.".into(),
         AwakeView::Holding { busy, .. } => {
             let line = busy.as_ref().map(busy_line).unwrap_or_default();
-            let ends = "Closing the window does not end it. Quitting Dyno's agent or restarting the computer does.";
+            let ends = match goes_on {
+                Some(true) => {
+                    "Closing the window or quitting Dyno does not end it. \"Quit and stop measuring\" or restarting the computer does."
+                }
+                Some(false) | None => "Closing the window does not end it. Quitting Dyno or restarting the computer does.",
+            };
             format!("{line}{}{ends}", if line.is_empty() { "" } else { " " })
         }
         AwakeView::Waiting { why, .. } => format!(
@@ -368,7 +373,7 @@ mod tests {
             ),
         ] {
             assert_eq!(headline(&view, NOW), (tone, line.to_owned()));
-            assert!(about(&view).contains(below), "{line}: {}", about(&view));
+            assert!(about(&view, None).contains(below), "{line}: {}", about(&view, None));
         }
     }
 

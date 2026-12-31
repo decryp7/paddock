@@ -9,6 +9,9 @@ mod words;
 
 pub use view::DiskMap;
 
+/// The button that scans the map once more. The settings name it too.
+pub(crate) const SCAN_AGAIN: &str = "Scan again";
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

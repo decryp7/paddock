@@ -6,6 +6,7 @@
 
 use crate::dto::{AgentState, AgentStatus};
 use crate::link::{AgentLink, Stall};
+use gpui::text::t;
 use paddock_health::{Cause, Health, RepairAction, ServiceSpec};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -48,50 +49,52 @@ pub fn agent_problem(status: &AgentStatus) -> Option<Cause> {
     }
 }
 
-/// Why a long wait for the agent is shown on the chip (a "still starting" with its cause; Retry acts on it,
+/// Why a long wait for the agent is shown on the chip (a "still starting" with its cause; its button acts on it,
 /// [`AgentLink::retry`]). Not an error: the wait goes on, this is information and an action (ADR 0031).
 pub fn stall_problem(stall: Stall) -> Cause {
+    // The button that [`stall_repair`] brings, with the name that the kit gives it.
+    let again = t("health-retry");
     match stall {
         Stall::WaitingForService => Cause::new("Dyno is waiting for the agent that your system starts at login.")
-            .hint(
-                "If it does not come, choose Retry to start Dyno's own agent, and check Dyno in System Settings, Login Items (macOS) \
+            .hint(format!(
+                "If it does not come, click \"{again}\" to start Dyno's own agent, and check Dyno in System Settings, Login Items (macOS) \
                  or the paddock-dyno-agent user service (Linux).",
-            )
+            ))
             .code("dy.agent.waiting-service"),
         Stall::RegisteringService => Cause::new("Waiting for the background service.")
-            .hint(
+            .hint(format!(
                 "Dyno is setting it up and starts no agent of its own until that ends, which can take a couple of minutes. If macOS asks, \
-                 allow Dyno in System Settings, General, Login Items. Choose Retry to look again; if the service does not come, Dyno starts \
+                 allow Dyno in System Settings, General, Login Items. Click \"{again}\" to look again; if the service does not come, Dyno starts \
                  its own agent by itself.",
-            )
+            ))
             .code("dy.agent.registering-service"),
         Stall::AgentNotAnswering => Cause::new("The Dyno agent is still starting.")
-            .hint("A slow disk or a busy computer can take a minute. If it stays, choose Retry to end it and start it again.")
+            .hint(format!("A slow disk or a busy computer can take a minute. If it stays, click \"{again}\" to end it and start it once more."))
             .code("dy.agent.starting"),
         Stall::ServiceNotAnswering => Cause::new("Dyno is waiting for the system to answer.")
-            .hint("The login service or the agent's files are not answering. Choose Retry to look again.")
+            .hint(format!("The login service or the agent's files are not answering. Click \"{again}\" to look once more."))
             .code("dy.agent.system-silent"),
         Stall::AgentKeepsFailing => Cause::new("The Dyno agent keeps failing to start.")
             // now: what the button does.
-            .hint("Its log is in the Dyno data folder. Choose Retry to try again now; if it stays, reinstall Dyno.")
+            .hint(format!("Its log is in the Dyno data folder. Click \"{again}\" to start it now; if it stays, reinstall Dyno."))
             .code("dy.agent.keeps-failing"),
         Stall::AgentPaused => Cause::new("The Dyno agent is paused. Paused by macOS or another app.")
             .hint("It continues by itself when it is allowed to run again (an app such as App Tamer or the system stopped it). Dyno waits and does not restart it.")
             .code("dy.agent.paused"),
         Stall::OtherAgentHolds => Cause::new("Another Dyno agent holds the data folder and has not answered.")
-            .hint(
-                "It may still be starting. If it stays, choose Retry; if the data folder is shared with another computer, quit Dyno there.",
-            )
+            .hint(format!(
+                "It may still be starting. If it stays, click \"{again}\"; if the data folder is shared with another computer, quit Dyno there.",
+            ))
             .code("dy.agent.other-holds"),
         Stall::AppUpdated => updated_problem(),
         Stall::AgentMismatch => Cause::new("The Dyno agent on this computer does not match this Dyno.")
-            .hint("It speaks another protocol, and Dyno was not updated while it ran. Reinstall Dyno, then choose Retry.")
+            .hint(format!("It speaks another protocol, and Dyno was not updated while it ran. Reinstall Dyno, then click \"{again}\"."))
             .code("dy.agent.mismatch"),
         Stall::OtherBuildKeepsComing => Cause::new("Another Dyno install keeps starting another build of the agent.")
-            .hint(
-                "Dyno stopped asking it to exit. Quit the other Dyno or switch off its login service, then choose Retry. \
+            .hint(format!(
+                "Dyno stopped asking it to exit. Quit the other Dyno or switch off its login service, then click \"{again}\". \
                  Reinstalling Dyno does not help while the other one runs.",
-            )
+            ))
             .code("dy.agent.other-build-returns"),
     }
 }
@@ -309,7 +312,7 @@ mod tests {
         for (stall, code, word) in [
             (Stall::WaitingForService, "dy.agent.waiting-service", "login"),
             (Stall::RegisteringService, "dy.agent.registering-service", "background service"),
-            (Stall::AgentNotAnswering, "dy.agent.starting", "Retry"),
+            (Stall::AgentNotAnswering, "dy.agent.starting", "still starting"),
             (Stall::OtherAgentHolds, "dy.agent.other-holds", "data folder"),
             (Stall::ServiceNotAnswering, "dy.agent.system-silent", "system"),
             (Stall::AgentKeepsFailing, "dy.agent.keeps-failing", "failing"),
@@ -322,17 +325,19 @@ mod tests {
                 cause.message.contains(word) || cause.hint.as_deref().is_some_and(|h| h.contains(word)),
                 "{cause:?}"
             );
-            assert!(cause.hint.as_deref().is_some_and(|h| h.contains("Retry")), "{cause:?}");
+            assert!(cause.hint.as_deref().is_some_and(|h| h.contains("\"Try again\"")), "{cause:?}");
         }
         // A stopped agent is paused by macOS or another app: said so, and nothing to retry (ADR 0031).
         let paused = stall_problem(Stall::AgentPaused);
         assert_eq!(paused.code.as_deref(), Some("dy.agent.paused"));
         assert!(paused.message.contains("Paused by macOS or another app"), "{paused:?}");
-        assert!(!paused.hint.as_deref().unwrap_or("").contains("Retry"), "{paused:?}");
+        assert!(!paused.hint.as_deref().unwrap_or("").contains("Try again"), "{paused:?}");
         assert_eq!(stall_repair(Stall::AgentPaused), None);
         let updated = stall_problem(Stall::AppUpdated);
         assert_eq!(updated.code.as_deref(), Some("dy.update.restart"));
-        assert!(updated.hint.as_deref().is_some_and(|h| h.contains("Restart Dyno")) && !updated.hint.as_deref().unwrap().contains("Retry"));
+        assert!(
+            updated.hint.as_deref().is_some_and(|h| h.contains("Restart Dyno")) && !updated.hint.as_deref().unwrap().contains("Try again")
+        );
         assert_eq!(stall_repair(Stall::AppUpdated), None, "an update has nothing to retry");
         assert_eq!(stall_repair(Stall::OtherBuildKeepsComing), Some(RepairAction::Retry));
         assert_eq!(stall_repair(Stall::AgentNotAnswering), Some(RepairAction::Retry));

@@ -11,3 +11,6 @@ mod tests;
 mod view;
 
 pub use view::{show_country, Network};
+
+/// What opens an address on the lookup site. The settings name it too.
+pub(crate) const LOOK_UP: &str = "Look up address in the browser";

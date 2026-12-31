@@ -111,7 +111,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
     if in_bundle {
         return Err(
             "this paddock-dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
-             (System Settings > General > Login Items, or Dyno's Settings > Launch at login); `service` commands would \
+             (System Settings > General > Login Items, or Dyno's settings, Start at login); `service` commands would \
              conflict with that registration, so they are not available here"
                 .into(),
         );
@@ -277,7 +277,7 @@ impl Service {
             }
             Status::NotKnown(why) => Err(format!(
                 "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
-                 `paddock-dyno-agent service install` registers it again."
+                 `dyno agent service install` registers it again."
             )),
             _ => Ok(false),
         }

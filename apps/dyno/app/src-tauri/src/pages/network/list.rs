@@ -3,6 +3,7 @@
 use super::facts::{owner_name, reach, state, Id, Socket};
 use super::model::{By, Group, Key, Look, Model, Names, Rate, Row, Tab};
 use super::view::Network;
+use super::LOOK_UP;
 use crate::data;
 use crate::pages::lines::{fixed, middle};
 use crate::pages::parts::{badge, row, text, Tone};
@@ -264,7 +265,7 @@ impl List {
         };
         let mut all = vec![details];
         if let Socket::To(c) = &**socket {
-            all.push(of("Look up address in the browser", |page, socket, _, cx| page.look_up(socket, cx)).off(!c.lookup_ok || away));
+            all.push(of(LOOK_UP, |page, socket, _, cx| page.look_up(socket, cx)).off(!c.lookup_ok || away));
             all.push(of("Ask for the host name", |page, socket, _, cx| page.resolve(socket, cx)).off(!c.lookup_ok || away));
             all.push(of("Search for this address", |page, socket, window, cx| {
                 page.search_for(socket, window, cx)

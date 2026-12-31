@@ -19,35 +19,44 @@ use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Entity, Global, Result, SharedString};
-use paddock_desktop::about::{About, RecordStore};
+use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
+use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
-use paddock_desktop::windows::{self, LastWork, Showing, Worked};
+use paddock_desktop::windows::{self, Follows, LastWork, Showing, Worked};
 use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
+mod new_versions;
 mod removal;
 mod warning;
+
+pub use new_versions::NewVersions;
 
 /// So long the end waits for the agent.
 const END: Duration = Duration::from_secs(10);
 
-/// What the kit has to know about Dyno. It never updates itself yet.
+/// What the kit has to know about Dyno. A build without the key for updates, as every one that is no release, never updates itself.
 fn spec() -> Spec {
+    spec_with(crate::UPDATE_KEY)
+}
+
+/// [`spec`] of a build with this key, or without one.
+fn spec_with(key: Option<&'static str>) -> Spec {
     Spec {
         id: names::SHORT,
         name: names::NAME,
         version: VERSION,
         accent: Accent::MAGENTA,
         schemes: &[],
-        updates: None,
+        updates: updates::Published::new(names::ID, key, crate::UPDATE_FEED),
     }
 }
 
@@ -82,7 +91,9 @@ fn run_windows() -> ExitCode {
         let toaster = Arc::new(notices::Native::new(names::ID, names::NAME, cx));
         let parts = |bridge, pixels, hub, jobs| Parts::installed(Dirs::current(), bridge, pixels, hub, jobs);
         let icon = |events, cx: &App| -> Rc<dyn Icon> { Rc::new(tray::Native::new(tray_edge::PICTURES, events, cx)) };
-        self::start(parts, toaster, icon, cx)?;
+        let data = Program::get(cx).map(|p| p.dirs.data().to_owned());
+        let data = data.ok_or_else(|| std::io::Error::other("the folder for Dyno's data is not known"))?;
+        self::start(NewVersions::of(&spec(), &data)?, parts, toaster, icon, cx)?;
         // Without an icon nobody would find a Dyno that starts hidden, so the window shows then.
         Ok((!Program::starts_hidden(cx)).then(|| show(cx)))
     };
@@ -122,28 +133,35 @@ struct Dyno {
 impl Global for Dyno {}
 
 /// The stop of everything that measures, for all who wait for it.
-type Stop = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
+type Stop = futures::future::Shared<futures::future::BoxFuture<'static, Result<Left, String>>>;
+
+/// Whether the agent goes on after a plain Quit: a service runs it. `None`: not known yet.
+pub fn goes_on_after_quit(cx: &App) -> Option<bool> {
+    cx.global::<Dyno>().started.shell.keeps_measuring()
+}
 
 /// The agent's jobs, for a page or a dialog that begins one.
 pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
     cx.global::<Dyno>().jobs.clone()
 }
 
-/// Starts Dyno's own part without a window. `parts` gives what the agent's link works with, and `icon` what shows the icons.
+/// Starts Dyno's own part without a window. `parts` gives what the agent's link works with, and `icon` what shows the icons. `new` says where
+/// newer versions come from.
 ///
 /// # Errors
 /// The data folder is refused, or a part of the kit or the link did not start.
 pub fn start(
+    new: NewVersions,
     parts: impl FnOnce(Arc<dyn Front>, Arc<dyn TrayPixels>, Hub, Arc<paddock_jobs::JobRegistry>) -> Parts,
     toaster: Arc<dyn Toaster>,
     icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>,
     cx: &mut App,
 ) -> Result<()> {
     gpui::init(Look::new(Accent::MAGENTA), cx)?;
-    start_settings(cx)?;
+    start_settings(new.section(), cx)?;
     layout::start(cx);
     menus(cx)?;
-    start_about(cx)?;
+    start_about(new, cx)?;
     let hub = Hub::default();
     let (watched, news) = health::watched(hub.services())?;
     hub.attach_health(watched.clone());
@@ -207,8 +225,15 @@ impl paddock_desktop::login::Item for StartAtLogin {
     }
 }
 
-/// Shows the main window, also when it was closed.
+/// Shows the main window, also when it was closed. The first time after an update "What's new" comes with it.
 pub fn show(cx: &mut App) -> Showing {
+    let showing = show_alone(cx);
+    drop(about::news_after_update(cx));
+    showing
+}
+
+/// The main window with nothing in front of it.
+fn show_alone(cx: &mut App) -> Showing {
     let sizes = Sizes {
         default: (1280.0, 800.0),
         min: (900.0, 600.0),
@@ -245,7 +270,7 @@ fn agent_log() -> String {
     )
 }
 
-fn start_settings(cx: &mut App) -> Result<()> {
+fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
     let login = paddock_desktop::login::section();
@@ -255,6 +280,7 @@ fn start_settings(cx: &mut App) -> Result<()> {
         what_quitting_ends(std::env::consts::OS, paddock_desktop::login::is_appimage())
     );
     settings.register(Arc::new(login.describe(about)))?;
+    settings.register(Arc::new(updates))?;
     settings.register(Arc::new(ai_access::section()))?;
     settings.register(logging::section(Some(&agent_log()), cx))?;
     if let Some(removal) = removal::section() {
@@ -264,14 +290,15 @@ fn start_settings(cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn start_about(cx: &mut App) -> Result<()> {
-    let folder = Program::get(cx).map(|p| p.dirs.data().to_owned());
-    let records = Arc::new(RecordStore::new(folder.as_deref()));
-    let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
-    for (id, title, text) in LEGAL {
-        facts = facts.legal(id, title, text)?;
-    }
-    about::start(facts, cx)
+fn start_about(new: NewVersions, cx: &mut App) -> Result<()> {
+    let facts = |records| {
+        let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
+        for (id, title, text) in LEGAL {
+            facts = facts.legal(id, title, text)?;
+        }
+        Ok(facts)
+    };
+    new.start(facts, cx)
 }
 
 /// The app's own folders. `dyno mcp` looks in them for the way to this window, so the agent's folder below them would not do.
@@ -353,9 +380,10 @@ pub fn link(cx: &App) -> Arc<AgentLink> {
     cx.global::<Dyno>().started.link.clone()
 }
 
-/// Quit ends the agent, unless a service keeps it measuring.
+/// Quit ends the agent, unless a service keeps it measuring. Before an update the service's agent ends too, because it runs from the files that
+/// are replaced. The new version brings the service back, or Dyno itself when it stays or ends without a new start.
 fn end_with_the_agent(cx: &mut App) {
-    windows::before_end("the agent", cx, |cx| {
+    windows::before_end("the agent", cx, |follows, cx| {
         // An end of its own would find a service that still runs, and leave the stop half done.
         if let Some(stop) = cx.try_global::<Dyno>().and_then(|dyno| dyno.stops.clone()) {
             return after_the_stop(stop, cx);
@@ -366,47 +394,88 @@ fn end_with_the_agent(cx: &mut App) {
             ..StopTimings::default()
         };
         let (tell, told) = futures::channel::oneshot::channel();
-        let left: Arc<OnceLock<Left>> = Arc::default();
-        let note = left.clone();
         // On a thread of its own, because it waits for other programs.
         let runs = crate::background::run("dyno-quit", move || {
             // Nobody listens any more when the limit is over.
-            let _ = tell.send(quit::quit_plainly(&mut steps, timings));
-        });
-        let task = cx.background_spawn(told.map(move |ended| {
-            let ended = ended.unwrap_or_else(|_| {
-                Err(if runs {
-                    "the work for it stopped".into()
-                } else {
-                    "the computer has no room for one more thread".into()
-                })
+            let _ = tell.send(match follows {
+                Follows::Nothing => quit::quit_plainly(&mut steps, timings),
+                Follows::AnUpdate => quit::stop_all(&mut steps),
             });
-            ended
-                .map(|left| {
-                    note.get_or_init(|| left);
+        });
+        let ended = told.map(move |ended| {
+            ended.unwrap_or_else(|_| {
+                Err(if runs {
+                    "The work for it broke off.".into()
+                } else {
+                    "The computer has no room for one more thread.".into()
                 })
-                .map_err(|why| std::io::Error::other(why).into())
-        }));
-        LastWork {
-            limit: quit::longest_quit(timings) + Duration::from_secs(2),
-            task,
-            must_end: false,
-            if_stays: Some(Box::new(move |worked, cx| has_stayed(&worked, left.get().copied(), cx))),
-        }
+            })
+        });
+        let limit = match follows {
+            Follows::Nothing => quit::longest_quit(timings) + Duration::from_secs(2),
+            Follows::AnUpdate => quit::longest_stop(),
+        };
+        last_work(ended.boxed().shared(), limit, follows, cx)
     });
 }
 
-/// The last work of a plain Quit during "Quit and stop measuring": that stop. When it fails Dyno stays, and the stop itself says why.
-fn after_the_stop(stop: Stop, cx: &mut App) -> LastWork {
+/// The program's last work: `stop`. When the program stays, a message says how it stands.
+fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWork {
+    let left = stop.clone();
+    let ended = stop.map(|ended| ended.map(Into::into).map_err(|why| std::io::Error::other(why).into()));
+    let updates = follows == Follows::AnUpdate;
     LastWork {
-        limit: quit::longest_stop(),
-        task: cx.background_spawn(stop.map(|ended| ended.map_err(|why| std::io::Error::other(why).into()))),
+        limit,
+        task: cx.background_spawn(ended),
+        must_end: false,
+        if_stays: Some(Box::new(move |worked, cx| {
+            let left = left.now_or_never().and_then(Result::ok);
+            if !updates {
+                return has_stayed(&worked, left, cx);
+            }
+            let back = service_comes_back(quit::Files::AsBefore, cx);
+            cx.spawn(async move |cx| {
+                let left = if back.await { Some(Left::TheService) } else { left };
+                cx.update(|cx| has_stayed(&worked, left, cx));
+            })
+            .detach();
+        })),
+        if_ends: updates.then(|| -> windows::IfEnds {
+            Box::new(|cx| {
+                let back = service_comes_back(quit::Files::Replaced, cx);
+                cx.background_spawn(back.map(drop))
+            })
+        }),
+    }
+}
+
+/// Starts the service again that was stopped for an update. True: it measures.
+fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<Output = bool> + Send + use<> {
+    let steps = cx.global::<Dyno>().started.stop_steps();
+    // Before anybody can quit again: the next quit has to wait for it.
+    let work = steps.ops.begin_again();
+    let (tell, told) = futures::channel::oneshot::channel();
+    let runs = crate::background::run("dyno-service-back", move || {
+        // Nobody listens any more when the program has gone.
+        let _ = tell.send(quit::bring_back(&steps, &work, files));
+    });
+    if !runs {
+        log::error!("the computer has no room for one more thread, so the service comes back at the next start");
+    }
+    told.map(|back| back.unwrap_or(false))
+}
+
+/// The last work of a plain Quit during "Quit and stop measuring": that stop. When it fails Dyno stays, and the stop itself says why.
+fn after_the_stop(stop: Stop, cx: &App) -> LastWork {
+    let left = stop.clone();
+    LastWork {
         must_end: true,
         if_stays: Some(Box::new(|worked, cx| {
-            if worked == Worked::Done {
-                has_stayed(&worked, Some(Left::Nothing), cx);
+            if matches!(worked, Worked::Done(_)) {
+                has_stayed(&worked, left.now_or_never().and_then(Result::ok), cx);
             }
         })),
+        ..last_work(stop, quit::longest_stop(), Follows::Nothing, cx)
     }
 }
 
@@ -455,7 +524,7 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
             cx.global_mut::<Dyno>().stops = None;
             notices::resolve(STOPS, cx);
             match stopped {
-                Ok(()) => windows::quit(cx),
+                Ok(_) => windows::quit(cx),
                 Err(why) => {
                     let (title, text) = not_stopped(&why);
                     let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Error, title, NoticeScope::App);
@@ -477,19 +546,28 @@ fn not_stopped(why: &str) -> (&'static str, String) {
 fn stays(worked: &Worked, left: Option<Left>) -> (&'static str, String) {
     const NEXT: &str = "Quit Dyno and open it again.";
     match (worked, left) {
-        (Worked::Done, Some(Left::Nothing)) => (
+        (Worked::Done(_), Some(Left::Nothing(_))) => (
             "Dyno no longer measures",
             format!("Its agent has ended already, because Dyno was about to quit. {NEXT}"),
         ),
-        (Worked::Done, Some(Left::TheService)) => (
+        (_, Some(Left::TheService)) => (
             "Dyno shows nothing new",
             format!("Its service goes on measuring, but the window let go of it, because Dyno was about to quit. {NEXT}"),
         ),
         (Worked::Failed(why), _) => ("It is not known whether Dyno still measures", format!("{why} {NEXT}")),
-        (Worked::Done, None) | (Worked::TooLate, _) => (
+        (Worked::Done(_), _) | (Worked::TooLate, _) => (
             "It is not known whether Dyno still measures",
             format!("Its agent did not end in time when Dyno was about to quit. {NEXT}"),
         ),
+    }
+}
+
+/// Quit in the menu bar. macOS names the whole app there, as each app does; the title bar of Windows and Linux says what the icon's menu says.
+fn quit_in_the_menu(macos: bool) -> String {
+    if macos {
+        format!("Quit {}", names::NAME)
+    } else {
+        quit::QUIT_LABEL.into()
     }
 }
 
@@ -498,7 +576,7 @@ fn menus(cx: &mut App) -> Result<()> {
     let about = Command::new("about", format!("About {name}"), |cx| drop(about::show(cx)));
     let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let settings = Command::new("settings", "Settings...", |cx| engine_settings::show(None, cx)).keys("Mod+,");
-    let quit = Command::quit(format!("Quit {name}"), windows::quit);
+    let quit = Command::quit(quit_in_the_menu(cfg!(target_os = "macos")), windows::quit);
     let stop = Command::new(quit::QUIT_STOP_ID, quit::QUIT_STOP_LABEL, quit_and_stop);
     let close = Command::new("window.close", "Close window", |cx| {
         if let Some(window) = cx.active_window() {
@@ -508,6 +586,7 @@ fn menus(cx: &mut App) -> Result<()> {
     let app = [
         Entry::from(about),
         news.into(),
+        updates::command().into(),
         Entry::Separator,
         settings.into(),
         safe_mode::command(cx).into(),

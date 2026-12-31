@@ -37,6 +37,7 @@ const ACTIONS: &[&str] = &[
     "powerKeepAwake",
     "powerStopKeepAwake",
     "powerIdleCancel",
+    "powerCountdownEnds",
     "powerIdleSnooze",
     "wolWake",
     "wolSave",
