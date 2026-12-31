@@ -376,7 +376,7 @@ mod macos {
         std::fs::write(app.join("Contents/Info.plist"), info).unwrap();
         std::fs::write(app.join("Contents/Resources/text"), version).unwrap();
         std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/try")).unwrap();
-        paddock_codesign::seal(&app, id, &[]).unwrap();
+        paddock_codesign::seal(&app, id, &[], &paddock_codesign::Signer::Nobody).unwrap();
         app
     }
 
@@ -540,7 +540,13 @@ mod macos {
     #[test]
     fn an_app_sealed_by_another_maker_is_put_in_place_because_the_update_key_decides() {
         let there = There::new();
-        paddock_codesign::seal(&there.app, "net.other.maker", &[]).unwrap();
+        paddock_codesign::seal(
+            &there.app,
+            "net.other.maker",
+            &[],
+            &paddock_codesign::Signer::Nobody,
+        )
+        .unwrap();
         there.place(&there.update(ID, "1.1.0", |_| {})).unwrap();
         there.is("1.1.0");
     }

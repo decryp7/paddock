@@ -15,8 +15,10 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "dyno"
 path = "src/main.rs"
 
-# Only the protocol and the IPC: the CLI never links the platform adapters or the agent (ADR 0014).
+# Beside the self-test only the protocol and the IPC: the CLI never links the platform adapters or the agent (ADR 0014).
 [dependencies]
+# The answer to `--self-test`, which the package's check asks of every program in it.
+paddock-proc = { path = "../../../../crates/paddock-proc" }
 dyno-core.workspace = true
 paddock-ipc.workspace = true
 # The MCP bridge `dyno mcp` (pure core: no platform adapters) and the app's folders.

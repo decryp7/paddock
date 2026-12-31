@@ -2631,15 +2631,16 @@ The packages of an app, made from its `bundle.toml`: an app for macOS, an instal
 Usage: dev bundle [OPTIONS] <COMMAND>
 
 Commands:
-  make   Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with a key. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
-  tools  Fetches what `bundle make` needs on this system from our package store, each file known by its hash (`crates/paddock-bundle/packing-tools.toml`), with the read token in PADDOCK_DEV_TOKEN. In a CI job the later steps find the tools. Exit 6: the store doesn't have a file yet, and its line says who puts it there
+  make    Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with the key for updates. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
+  tools   Fetches what `bundle make` needs on this system from our package store, each file known by its hash (`crates/paddock-bundle/packing-tools.toml`), with the read token in PADDOCK_DEV_TOKEN. In a CI job the later steps find the tools. Exit 6: the store doesn't have a file yet, and its line says who puts it there
+  finish  Looks at the signed packages of a release before it is published: each one is there, whole and signed with the key in PADDOCK_UPDATE_PUBKEY under its own name and version, and nothing else lies beside them. Then it writes the text of the release's page (`notes.md`, the version's part of the changelog) and `latest.json`, which every installed copy reads. It publishes nothing
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
 
 === bundle make
-Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with a key. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
+Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with the key for updates. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
 
 Usage: dev bundle make [OPTIONS] <APP> <OUT>
 
@@ -2648,8 +2649,9 @@ Arguments:
   <OUT>  A new folder, where the packages go
 
 Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
+      --json     Write exactly one JSON object to standard output (errors included)
+      --release  For everybody, not to try: with the public key for updates (PADDOCK_UPDATE_PUBKEY), and on a Mac sealed with our identity (`tools/mac-ci-signing.sh unlock`). Without it the packages say `.dev` in their names and can't update themselves
+  -h, --help     Print help
 
 === bundle tools
 Fetches what `bundle make` needs on this system from our package store, each file known by its hash (`crates/paddock-bundle/packing-tools.toml`), with the read token in PADDOCK_DEV_TOKEN. In a CI job the later steps find the tools. Exit 6: the store doesn't have a file yet, and its line says who puts it there
@@ -2662,6 +2664,23 @@ Arguments:
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
+
+=== bundle finish
+Looks at the signed packages of a release before it is published: each one is there, whole and signed with the key in PADDOCK_UPDATE_PUBKEY under its own name and version, and nothing else lies beside them. Then it writes the text of the release's page (`notes.md`, the version's part of the changelog) and `latest.json`, which every installed copy reads. It publishes nothing
+
+Usage: dev bundle finish [OPTIONS] --version <VERSION> --changelog <CHANGELOG> --packages <PACKAGES> --address <ADDRESS> <APP> <OUT>
+
+Arguments:
+  <APP>  The folder of the app's `bundle.toml`, for example kit/sample
+  <OUT>  A new folder, where the two texts go
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --version <VERSION>      The version, for example 1.2.0
+      --changelog <CHANGELOG>  The app's CHANGELOG.md
+      --packages <PACKAGES>    The folder with the packages of every system and their signatures
+      --address <ADDRESS>      Where the packages will lie, https and without a stroke at its end
+  -h, --help                   Print help
 
 === debrief
 Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)

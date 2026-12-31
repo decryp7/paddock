@@ -35,17 +35,21 @@ const SAFE_ACTIONS: [&str; 8] = [
 ];
 
 /// Commands that start nothing but themselves.
-const SAFE_COMMANDS: [&str; 42] = [
+const SAFE_COMMANDS: [&str; 47] = [
     "[",
+    // Signs a file (.gitea/actions/minisign); what may stand beside it and its key is held by `dyno_release.rs`.
+    "/opt/paddock-minisign/minisign",
     "base64",
     "basename",
     "break",
     "cat",
     "cd",
     "chmod",
+    "cmp",
     "command",
     "continue",
     "cp",
+    "curl",
     "cut",
     "cygpath",
     "date",
@@ -58,6 +62,7 @@ const SAFE_COMMANDS: [&str; 42] = [
     "git",
     "grep",
     "head",
+    "jq",
     "ls",
     "mkdir",
     "mktemp",
@@ -76,6 +81,7 @@ const SAFE_COMMANDS: [&str; 42] = [
     "test",
     "tr",
     "true",
+    "umask",
     "uname",
     "wc",
 ];
@@ -307,6 +313,10 @@ fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> 
         let Some(name) = w.first().map(String::as_str) else { continue };
         let arg = |n: usize| w.get(n).map_or("", String::as_str);
         let known = SAFE_COMMANDS.contains(&name)
+            // Takes a private folder away, or ends the step.
+            || name == "trap" && (arg(1) == "rm -rf \"$private" || arg(1).starts_with("exit "))
+            // Unpacks named entries of a file whose hash was checked; its other options start programs.
+            || name == "tar" && arg(1) == "-xzf" && !w.iter().skip(2).any(|a| a.starts_with('-') && a != "-C")
             || s.functions.contains(name)
             || name == "node" && ["-p", "-e"].contains(&arg(1)) && loads_only_data(arg(2)) && !w.iter().skip(3).any(|a| a.starts_with('-'))
             || name == "node" && ours(arg(usize::from(arg(1) == "--test") + 1), folder, &s.values)
@@ -340,7 +350,7 @@ fn writes(script: &str, name: &str) -> bool {
 }
 
 /// What one step runs that is foreign, every command of a local action included. `above` are the job and the workflow around the step.
-fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
+pub(crate) fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
     let mut out = Vec::new();
     let around = || std::iter::once(s).chain(above.iter().copied());
     let setting = |key: &str| {

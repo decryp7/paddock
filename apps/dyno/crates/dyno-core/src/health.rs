@@ -4,9 +4,9 @@ use crate::alarms::{Alarm, AlarmState};
 use crate::anomaly::Anomaly;
 use crate::facts::{DiskHealthStatus, FactKind, SystemFacts};
 use crate::forecast::Forecast;
-use crate::metrics::{derive_pressure, percent, MemoryPressure, SystemSample};
-use crate::ports::PlatformError;
-use crate::startup::{ImpactRating, StartupEntry};
+use crate::issues::Counted;
+use crate::metrics::{derive_pressure, percent, MemoryPressure, Reading, SystemSample};
+use crate::read_at::ReadAt;
 use crate::time::Timestamp;
 use crate::units::{bytes, duration, storage};
 use serde::{Deserialize, Serialize};
@@ -93,8 +93,10 @@ pub struct NotChecked {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthReport {
-    /// When.
+    /// When the measurements were made that it is about.
     pub at: Timestamp,
+    /// When the state of the disks, the updates and the pending restart were read. Dyno reads them less often.
+    pub facts_at: Timestamp,
     /// 0–100.
     pub score: u32,
     /// In a word.
@@ -156,24 +158,22 @@ pub struct HealthInput<'a> {
     pub now: Timestamp,
     /// The latest sample.
     pub sample: &'a SystemSample,
-    /// Slow facts.
-    pub facts: &'a SystemFacts,
+    /// Slow facts, and when they were read.
+    pub facts: &'a ReadAt<SystemFacts>,
     /// The system volume's id.
     pub system_disk: &'a str,
     /// Disk forecasts (disk id, forecast).
     pub forecasts: &'a [(String, Forecast)],
-    /// Startup entries.
-    pub startup: &'a [StartupEntry],
     /// Current anomalies.
     pub anomalies: &'a [Anomaly],
     /// App crashes in the last 7 days.
-    pub crashes_7d: u32,
+    pub crashes_7d: Reading<Counted<u32>>,
     /// Disk and battery life forecasts (only ones that need attention cost points).
     pub lifespans: &'a [crate::lifespan::LifeForecast],
     /// The alarm list; those in [`AlarmState::Active`] (condition holds, not acknowledged, not shelved) cap the score.
     pub alarms: &'a [Alarm],
-    /// Why the startup list could not be read (so `startup` is empty for that reason, not because nothing starts).
-    pub startup_unread: Option<&'a PlatformError>,
+    /// What else could not be read: a noun phrase ("Free space over the last days") and why.
+    pub unread: Vec<(&'static str, String)>,
 }
 
 /// The band an active alarm of `severity` caps the score at, if any (Info does not cap).
@@ -197,6 +197,7 @@ pub fn grade(score: u32) -> Grade {
 /// Scores the machine.
 pub fn assess(i: &HealthInput<'_>) -> HealthReport {
     let mut r: Vec<HealthReason> = Vec::new();
+    let facts = i.facts.value();
     let mut add = |id: &str, title: String, detail: String, impact: u32, severity: Severity| {
         r.push(HealthReason {
             id: id.into(),
@@ -208,7 +209,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         });
     };
 
-    if let Some(disks) = i.facts.disks.value() {
+    if let Some(disks) = facts.disks.value() {
         for d in disks {
             let (impact, severity, word) = match d.status {
                 DiskHealthStatus::Unhealthy => (40, Severity::Critical, "is failing"),
@@ -254,8 +255,10 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         }
     }
 
-    if let Some(b) = i.sample.battery.value() {
-        if b.health < 80.0 {
+    let mut worn = false;
+    if let Ok(b) = i.sample.battery() {
+        worn = b.health < 80.0;
+        if worn {
             let (impact, severity) = if b.health < 60.0 {
                 (20, Severity::Warning)
             } else {
@@ -276,8 +279,8 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
 
     for f in i.lifespans.iter().filter(|f| f.needs_attention()) {
         use crate::lifespan::{LifeOutcome, LifeSubject};
-        // A battery already below 80 % is the battery reason above.
-        if f.subject == LifeSubject::Battery && f.outcome == LifeOutcome::AlreadyPastLimit {
+        // A worn battery is the battery reason above already. That one reads all batteries together, so one of two may be worn without it.
+        if worn && f.subject == LifeSubject::Battery && f.outcome == LifeOutcome::AlreadyPastLimit {
             continue;
         }
         let id = match f.subject {
@@ -329,7 +332,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         );
     }
 
-    let restart = i.facts.restart_pending.value() == Some(&true);
+    let restart = facts.restart_pending.value() == Some(&true);
     if restart {
         add(
             "restartPending",
@@ -339,7 +342,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
             Severity::Warning,
         );
     }
-    if let Some(n) = i.facts.pending_updates.value().filter(|n| **n > 0) {
+    if let Some(n) = facts.pending_updates.value().filter(|n| **n > 0) {
         add(
             "updates",
             format!("{n} update{} waiting", if *n == 1 { "" } else { "s" }),
@@ -359,28 +362,12 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         );
     }
 
-    let heavy: Vec<&StartupEntry> = i
-        .startup
-        .iter()
-        .filter(|e| e.impact.rating == ImpactRating::High && e.state == crate::startup::StartupState::Enabled)
-        .collect();
-    if heavy.len() >= 3 {
-        add(
-            "startup",
-            format!("{} apps slow down your login", heavy.len()),
-            format!(
-                "High startup impact: {}.",
-                heavy.iter().take(4).map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")
-            ),
-            5,
-            Severity::Info,
-        );
-    }
-
-    if i.crashes_7d >= 5 {
+    if let Some(crashes) = i.crashes_7d.value().filter(|c| c.seen >= 5) {
+        let mut words = crashes.words();
+        words[..1].make_ascii_uppercase();
         add(
             "crashes",
-            format!("{} app crashes this week", i.crashes_7d),
+            format!("{words} app crashes this week"),
             "Frequent crashes point at a broken update, a driver or failing hardware.".into(),
             10,
             Severity::Warning,
@@ -429,23 +416,24 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         .collect();
     reasons.extend(r);
     HealthReport {
-        at: i.now,
+        at: i.sample.at,
+        facts_at: i.facts.at(),
         score,
         grade: grade(score),
         performance_score,
         capped_by,
         reasons,
         not_checked: {
-            let mut gaps = not_checked(i.facts);
-            if let Some(e) = i.startup_unread {
-                let kind = match e {
-                    PlatformError::Unsupported(_) => NotCheckedKind::NotReadYet,
-                    _ => NotCheckedKind::CouldNotRead,
-                };
+            let mut gaps = not_checked(facts);
+            let missing_crashes = match &i.crashes_7d {
+                Reading::Available(c) => c.left_out.clone().map(|why| ("Some app crashes", why)),
+                Reading::Unavailable(why) => Some(("App crashes", why.clone())),
+            };
+            for (what, why) in missing_crashes.into_iter().chain(i.unread.iter().cloned()) {
                 gaps.push(NotChecked {
-                    what: vec!["Startup items".into()],
-                    why: e.to_string(),
-                    kind,
+                    what: vec![what.into()],
+                    why,
+                    kind: NotCheckedKind::CouldNotRead,
                 });
             }
             gaps
@@ -460,12 +448,19 @@ mod tests {
     use crate::facts::DiskHealth;
     use crate::metrics::fixtures::sample;
     use crate::metrics::{BatterySample, PowerSource, Reading, Temperature};
-    use crate::startup::fixtures::entry;
+
+    /// Facts that were read at the time 0.
+    fn dated(facts: &SystemFacts) -> ReadAt<SystemFacts> {
+        ReadAt::new(facts.clone(), Timestamp(0))
+    }
+
+    fn all_seen(crashes: u32) -> Reading<Counted<u32>> {
+        Reading::Available(Counted::all(crashes))
+    }
 
     fn run(
         sample: &SystemSample,
         facts: &SystemFacts,
-        startup: &[StartupEntry],
         anomalies: &[Anomaly],
         crashes: u32,
         forecasts: &[(String, Forecast)],
@@ -473,21 +468,20 @@ mod tests {
         assess(&HealthInput {
             now: Timestamp(1),
             sample,
-            facts,
+            facts: &dated(facts),
             system_disk: "C:",
             forecasts,
-            startup,
             anomalies,
-            crashes_7d: crashes,
+            crashes_7d: all_seen(crashes),
+            unread: Vec::new(),
             lifespans: &[],
             alarms: &[],
-            startup_unread: None,
         })
     }
 
     #[test]
     fn unknown_facts_are_listed_once_as_not_checked_and_the_score_stays() {
-        let r = run(&sample(0), &SystemFacts::unknown("w"), &[], &[], 0, &[]);
+        let r = run(&sample(0), &SystemFacts::unknown("w"), &[], 0, &[]);
         assert_eq!(r.score, 100, "the score is unchanged: a gap is said, not guessed");
         assert_eq!(
             r.not_checked,
@@ -505,7 +499,7 @@ mod tests {
         let mut f = SystemFacts::unknown("w");
         f.declare_not_read_here(FactKind::PendingUpdates, "Dyno does not check for updates");
         f.declare_not_read_here(FactKind::BackgroundApps, "No such list");
-        let r = run(&sample(0), &f, &[], &[], 0, &[]);
+        let r = run(&sample(0), &f, &[], 0, &[]);
         let kind = |what: &str| r.not_checked.iter().find(|n| n.what.iter().any(|w| w == what)).map(|n| n.kind);
         assert_eq!(kind("Pending updates"), Some(NotCheckedKind::NotReadHere));
         assert_eq!(kind("Disk health"), Some(NotCheckedKind::CouldNotRead));
@@ -515,43 +509,11 @@ mod tests {
     #[test]
     fn an_interim_adapter_that_reads_nothing_is_not_read_yet_not_by_design() {
         let f = crate::facts::fixtures::all_not_read_yet("Dyno does not check this on Windows yet.");
-        let r = run(&sample(0), &f, &[], &[], 0, &[]);
+        let r = run(&sample(0), &f, &[], 0, &[]);
         assert_eq!(r.score, 100);
         assert_eq!(r.not_checked.len(), 1, "identical reasons merge");
         assert_eq!(r.not_checked[0].kind, NotCheckedKind::NotReadYet);
         assert_eq!(r.not_checked[0].what.len(), 3);
-    }
-
-    #[test]
-    fn startup_items_that_could_not_be_listed_are_a_gap_not_a_silent_absence() {
-        let i = |e: &PlatformError| {
-            let facts = SystemFacts::unknown("w");
-            let s = sample(0);
-            assess(&HealthInput {
-                now: Timestamp(1),
-                sample: &s,
-                facts: &facts,
-                system_disk: "C:",
-                forecasts: &[],
-                startup: &[],
-                anomalies: &[],
-                crashes_7d: 0,
-                lifespans: &[],
-                alarms: &[],
-                startup_unread: Some(e),
-            })
-            .not_checked
-            .into_iter()
-            .find(|n| n.what == ["Startup items"])
-            .map(|n| (n.kind, n.why))
-        };
-        let yet = i(&PlatformError::Unsupported("Dyno does not read Windows startup items yet.".into()));
-        assert_eq!(
-            yet,
-            Some((NotCheckedKind::NotReadYet, "Dyno does not read Windows startup items yet.".into()))
-        );
-        let failed = i(&PlatformError::AccessDenied("denied".into()));
-        assert_eq!(failed, Some((NotCheckedKind::CouldNotRead, "denied".into())));
     }
 
     #[test]
@@ -560,12 +522,12 @@ mod tests {
         f.disks = Reading::Available(vec![]);
         f.restart_pending = Reading::Available(false);
         f.pending_updates = Reading::Available(0);
-        assert!(run(&sample(0), &f, &[], &[], 0, &[]).not_checked.is_empty());
+        assert!(run(&sample(0), &f, &[], 0, &[]).not_checked.is_empty());
     }
 
     #[test]
     fn a_healthy_machine_scores_100() {
-        let r = run(&sample(0), &SystemFacts::unknown("w"), &[], &[], 0, &[]);
+        let r = run(&sample(0), &SystemFacts::unknown("w"), &[], 0, &[]);
         assert_eq!(r.score, 100);
         assert_eq!(r.grade, Grade::Good);
         assert!(r.reasons.is_empty());
@@ -575,13 +537,14 @@ mod tests {
     fn everything_wrong_scores_poor() {
         let mut s = sample(0);
         s.disks[0].free = 10 << 30; // 2%
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
             source: PowerSource::Ac,
             health: 55.0,
             cycles: Some(900),
             seconds_to_empty: None,
-        });
+            missing: None,
+        }));
         s.memory.available = 256 << 20;
         s.memory.pressure = Reading::unavailable("n/a");
         s.temperatures = Reading::Available(vec![Temperature {
@@ -613,11 +576,6 @@ mod tests {
         ]);
         f.restart_pending = Reading::Available(true);
         f.pending_updates = Reading::Available(1);
-        let heavy = vec![
-            entry("A", "C:\\a.exe", ImpactRating::High),
-            entry("B", "C:\\b.exe", ImpactRating::High),
-            entry("C", "C:\\c.exe", ImpactRating::High),
-        ];
         let anomaly = |id: &str| Anomaly {
             id: id.into(),
             kind: AnomalyKind::MemoryGrowth,
@@ -628,7 +586,7 @@ mod tests {
             evidence: vec![],
         };
         let anomalies: Vec<Anomaly> = (0..4).map(|n| anomaly(&n.to_string())).collect();
-        let r = run(&s, &f, &heavy, &anomalies, 7, &[("C:".into(), Forecast::FullInDays(3.0))]);
+        let r = run(&s, &f, &anomalies, 7, &[("C:".into(), Forecast::FullInDays(3.0))]);
         assert_eq!(r.score, 0);
         assert_eq!(r.grade, Grade::Poor);
         assert_eq!(r.reasons[0].id, "disk:Old HDD");
@@ -641,7 +599,6 @@ mod tests {
             "heat",
             "restartPending",
             "updates",
-            "startup",
             "crashes",
         ] {
             assert!(ids.contains(&want), "{want} in {ids:?}");
@@ -653,18 +610,19 @@ mod tests {
     fn milder_cases() {
         let mut s = sample(0);
         s.disks[0].free = 40 << 30; // 8%
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
             source: PowerSource::Battery,
             health: 75.0,
             cycles: None,
             seconds_to_empty: None,
-        });
+            missing: None,
+        }));
         s.memory.pressure = Reading::Available(MemoryPressure::Elevated);
         s.uptime_secs = 9 * 86_400;
         let mut f = SystemFacts::unknown("w");
         f.pending_updates = Reading::Available(3);
-        let r = run(&s, &f, &[], &[], 0, &[("C:".into(), Forecast::FullInDays(20.0))]);
+        let r = run(&s, &f, &[], 0, &[("C:".into(), Forecast::FullInDays(20.0))]);
         let get = |id: &str| r.reasons.iter().find(|x| x.id == id).unwrap();
         assert_eq!(get("lowDisk").impact, 15);
         assert_eq!(get("diskFilling").impact, 8);
@@ -685,7 +643,6 @@ mod tests {
             &sample(0),
             &SystemFacts::unknown("w"),
             &[],
-            &[],
             0,
             &[("C:".into(), Forecast::FullInDays(90.0))],
         );
@@ -697,6 +654,14 @@ mod tests {
         use crate::hardware::Confidence;
         use crate::lifespan::{unavailable, LifeOutcome, LifeSubject};
         let facts = SystemFacts::unknown("w");
+        let battery = |health| BatterySample {
+            charge: 50.0,
+            source: PowerSource::Battery,
+            health,
+            cycles: None,
+            seconds_to_empty: None,
+            missing: None,
+        };
         let s = sample(0);
         let mut ssd = unavailable(LifeSubject::Ssd, "Samsung 990", "x");
         ssd.outcome = LifeOutcome::Remaining {
@@ -708,23 +673,31 @@ mod tests {
         ssd.confidence = Confidence::Low;
         let mut bat = unavailable(LifeSubject::Battery, "Battery", "x");
         bat.outcome = LifeOutcome::AlreadyPastLimit;
-        let run = |l: &[crate::lifespan::LifeForecast]| {
+        let with = |s: &SystemSample, l: &[crate::lifespan::LifeForecast]| {
             assess(&HealthInput {
                 now: Timestamp(1),
-                sample: &s,
-                facts: &facts,
+                sample: s,
+                facts: &dated(&facts),
                 system_disk: "C:",
                 forecasts: &[],
-                startup: &[],
                 anomalies: &[],
-                crashes_7d: 0,
+                crashes_7d: all_seen(0),
+                unread: Vec::new(),
                 lifespans: l,
                 alarms: &[],
-                startup_unread: None,
             })
         };
+        let run = |l: &[_]| with(&s, l);
         assert_eq!(run(&[ssd.clone()]).score, 100, "a low-confidence hint costs nothing");
-        assert_eq!(run(&[bat.clone()]).score, 100, "the battery reason above covers a worn battery");
+        // A worn battery is told once: by its charge, or by its forecast when all batteries together are good or not known.
+        let told = |battery: Reading<Option<BatterySample>>| {
+            let mut s = sample(0);
+            s.battery = battery;
+            with(&s, &[bat.clone()]).reasons.into_iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(told(Reading::Available(Some(battery(75.0)))), ["battery"]);
+        assert_eq!(told(Reading::Available(Some(battery(92.0)))), ["batteryLife:Battery"]);
+        assert_eq!(told(Reading::unavailable("not read")), ["batteryLife:Battery"]);
         ssd.confidence = Confidence::Medium;
         let r = run(&[ssd.clone()]);
         assert_eq!(r.score, 95);
@@ -755,6 +728,7 @@ mod tests {
             first_seen: Timestamp(first_seen),
             last_seen: Timestamp(first_seen),
             repeat_count: 1,
+            times_begun: 1,
             current_value: None,
             metric: None,
             notes: vec![],
@@ -764,6 +738,8 @@ mod tests {
             muted: false,
             chattering: false,
             expires_at: None,
+            not_known_since: None,
+            shelved_at: None,
         }
     }
 
@@ -772,15 +748,14 @@ mod tests {
         assess(&HealthInput {
             now: Timestamp(1_000),
             sample,
-            facts: &facts,
+            facts: &dated(&facts),
             system_disk: "C:",
             forecasts: &[],
-            startup: &[],
             anomalies: &[],
-            crashes_7d: 0,
+            crashes_7d: all_seen(0),
+            unread: Vec::new(),
             lifespans: &[],
             alarms,
-            startup_unread: None,
         })
     }
 

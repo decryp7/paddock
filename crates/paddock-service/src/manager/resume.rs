@@ -23,6 +23,13 @@ pub const LIGHT_LOOKS: u32 = 20;
 /// The pause between two looks of the light path.
 pub const LIGHT_POLL: Duration = Duration::from_millis(500);
 
+fn not_started() -> ServiceError {
+    ServiceError::Failed(
+        "The background service was registered again but did not start. It is tried again at the next start."
+            .to_string(),
+    )
+}
+
 impl Manager {
     /// Whether the service is registered (or waiting for the user's approval): the app has set it up
     /// ([`installed`]).
@@ -87,6 +94,47 @@ impl Manager {
         say: &mut dyn FnMut(&str),
     ) -> Result<bool, ServiceError> {
         let result = self.resume_inner(cancel, say);
+        self.resumed(result)
+    }
+
+    /// [`Manager::resume`] after the program's files were replaced, asked by the program of before. Its version is still the recorded one,
+    /// so nothing would tell that the OS may refuse the new files under the old registration. The registration is replaced as after a
+    /// version change, and it is done only when the service answers: a job that the OS holds may be refused.
+    ///
+    /// # Errors
+    /// [`ServiceError`] when the service doesn't answer or could not be registered; the next start tries it again.
+    pub fn resume_replaced(
+        &mut self,
+        cancel: &AtomicBool,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<bool, ServiceError> {
+        let result = self.replace_and_wait(cancel, say);
+        self.resumed(result)
+    }
+
+    fn replace_and_wait(
+        &mut self,
+        cancel: &AtomicBool,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<bool, ServiceError> {
+        if self.resumes_by(say).is_none() {
+            return Ok(false);
+        }
+        let mut lock = self.locked();
+        if lock.is_none() {
+            return Err(ServiceError::Busy);
+        }
+        say("the program's files were replaced, so the registration is replaced too");
+        match self.run_replace_locked(&mut lock, Reason::VersionChanged, false, cancel, false) {
+            Ran::Busy => Err(ServiceError::Busy),
+            Ran::Unrecorded(why) => Err(ServiceError::Failed(why)),
+            Ran::Outcome(RepairOutcome::Recovered) => Ok(true),
+            Ran::Outcome(RepairOutcome::Registered) => Err(not_started()),
+            Ran::Outcome(outcome) => outcome_result(outcome).map(|o| o.registered()),
+        }
+    }
+
+    fn resumed(&self, result: Result<bool, ServiceError>) -> Result<bool, ServiceError> {
         // A resume that was done (the service is back, or left alone on purpose) clears the "stopped on request" marker; one
         // that failed keeps it, so the next start tries again. The marker is what says the resume is not done: one that cannot be
         // cleared (the record cannot be written) leaves the resume undone, so it is an error and the next start resumes again
@@ -109,11 +157,8 @@ impl Manager {
         Ok(())
     }
 
-    fn resume_inner(
-        &mut self,
-        cancel: &AtomicBool,
-        say: &mut dyn FnMut(&str),
-    ) -> Result<bool, ServiceError> {
+    /// How the service comes back. `None`: it stays as it is, and `say` was told why.
+    fn resumes_by(&mut self, say: &mut dyn FnMut(&str)) -> Option<ResumePath> {
         let inspection = self.backend.inspect();
         let recorded = self.record.load();
         if matches!(recorded.state, crate::record::State::Removing) || (self.wanted)() != Some(true)
@@ -121,11 +166,11 @@ impl Manager {
             say(
                 "the user's switch is off or unknown (or a removal was begun); the service stays as it is",
             );
-            return Ok(false);
+            return None;
         }
         if !self.backend.capabilities().automatic {
             say("registering needs the user's permission here; the service stays as it is");
-            return Ok(false);
+            return None;
         }
         match resume_path(&inspection, &recorded, &self.version) {
             ResumePath::Nothing => {
@@ -139,10 +184,21 @@ impl Manager {
                         "switched off in Login Items or missing; the service stays as it is"
                     },
                 );
-                return Ok(false);
+                None
             }
-            ResumePath::Repair => {}
-            ResumePath::Light => {
+            path => Some(path),
+        }
+    }
+
+    fn resume_inner(
+        &mut self,
+        cancel: &AtomicBool,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<bool, ServiceError> {
+        match self.resumes_by(say) {
+            None | Some(ResumePath::Nothing) => return Ok(false),
+            Some(ResumePath::Repair) => {}
+            Some(ResumePath::Light) => {
                 // Registering again is an OS call: it goes through the lock and the executor like every other, with nothing to
                 // remove (register only, one cycle, no wait for the service: the job is looked for below).
                 let mut lock = self.locked();
@@ -199,10 +255,7 @@ impl Manager {
             Started::Busy => Err(ServiceError::Busy),
             Started::Repaired(_, RepairOutcome::Registered) => {
                 say("the full repair registered the service, but it did not start in time");
-                Err(ServiceError::Failed(
-                    "The background service was registered again but did not start. It is tried again at the next start."
-                        .to_string(),
-                ))
+                Err(not_started())
             }
             Started::Repaired(_, outcome) => outcome_result(outcome).map(|o| o.registered()),
             Started::Marked => Ok(true),
