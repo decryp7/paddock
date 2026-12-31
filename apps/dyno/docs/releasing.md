@@ -31,7 +31,8 @@ Each package holds the window, the agent, the command `dyno`, the two benchmark 
 (`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage can't install the helper: Dyno says so and names the .deb.
 
 **A package to try,** made by hand: `./dev bundle make` builds Dyno for the system it runs on, and `./dev bundle tools` fetches what that needs. It needs no key. Its
-name has `.dev` in it, and it can't update itself. Only `./dev bundle make --release` makes packages for everybody; that needs the public key and, on a Mac, our seal.
+name has `.dev` in it, and it can't update itself. Only `./dev bundle make --release` makes packages for everybody; that needs the public key, the
+commit in `PADDOCK_BUILD_COMMIT` (`git rev-parse HEAD`) and, on a Mac, our seal.
 
 **macOS: the seal.** Dyno is sealed with our own certificate, which lives in the keychain of the Mac that builds ([dev-setup.md](../../../docs/dev-setup.md)). Every version has the same
 seal, so macOS keeps the rights that a person gave Dyno when it updates itself. A release without this seal is refused. Apple doesn't know the certificate, so the first start needs
@@ -103,7 +104,7 @@ In this order, on one commit. A later commit begins again at step 3.
 - **macOS, the agent's view** (ADR [0026](adr/0026-macos-sockets-from-the-kernel-list.md)), in your own login session, because CI's Mac has none (ADR 0120, ER-60): install Dyno, let the
   start at login start the agent, open Network and see a connection of a program other than Dyno, and no "only its own sockets" message. Only this proves that the installed agent sees the
   whole list; a start from a terminal doesn't count.
-- **The commit:** with each installed package, `dyno agent --version` names the rehearsal's commit. Where `dyno` lies on each system: [cli.md](cli.md).
+- **The commit:** with each installed package, `dyno agent --version` and Dyno's About window name the rehearsal's commit. Where `dyno` lies on each system: [cli.md](cli.md).
 - **Starts and quits**, on each system: start Dyno, open a few pages, choose "Quit and stop measuring". No program of Dyno is left, and the next start reports no crash.
 - **`paddock-setup.exe`:** take it out of the rehearsal's installer with 7-Zip. Look for folders of the build
   machine in it with `strings`, and write down what you find. That doesn't block the tag, but its SHA-256 then differs from machine to machine ("Windows Security false positives" below).
