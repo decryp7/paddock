@@ -170,7 +170,7 @@ pub enum Again {
     Schedule,
     /// The computers that Dyno wakes.
     WakeDevices,
-    /// The keys of AI programs.
+    /// The switches and keys of AI programs.
     AiAccess,
     /// The lists of internet addresses.
     IpLists,
@@ -244,7 +244,7 @@ impl OldHistory {
             }
             OldHistory::Failed(failed) => {
                 tell.push(Behind::only(
-                    "Planned wakes, Wake-on-LAN devices, silenced alarms and keys of AI programs did not come along either.",
+                    "Planned wakes, Wake-on-LAN devices, silenced alarms and AI access did not come along either.",
                 ));
                 (&failed.files, &failed.folder)
             }
@@ -318,7 +318,7 @@ impl TakenOver {
         });
         tell.push(Behind::at(
             Again::AiAccess,
-            "Keys that AI programs used stay with the earlier Dyno. If you use any, make new ones.",
+            "The switches and keys of AI access stay with the earlier Dyno. If you use it, set it up again.",
         ));
         match self.wakes {
             0 => {}
@@ -434,7 +434,7 @@ mod tests {
         let always = tell(|_| {});
         let devices = "Wake-on-LAN devices and their passwords stay with the earlier Dyno. It has";
         assert_eq!(always[0], Behind::only(format!("{devices} no such devices.")));
-        assert!(always[1].what.starts_with("Keys that AI programs used"));
+        assert!(always[1].what.starts_with("The switches and keys of AI access"));
         assert_eq!((always[1].again, always.len()), (Some(Again::AiAccess), 2));
         for (count, words) in [(1, "1 such device."), (4, "4 such devices.")] {
             let told = &tell(|t| t.wol_devices = count)[0];
@@ -524,7 +524,7 @@ mod tests {
         let told = OldHistory::Failed(all).to_tell();
         assert!(told[0]
             .what
-            .starts_with("Planned wakes, Wake-on-LAN devices, silenced alarms and keys"));
+            .starts_with("Planned wakes, Wake-on-LAN devices, silenced alarms and AI access"));
         assert_eq!((told.len(), told[1].again), (2, Some(Again::StartAtLogin)));
     }
 
