@@ -111,6 +111,7 @@ mod tests {
         }
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn the_width_is_named_and_a_short_run_is_positive() {
         assert!(!width().is_empty());

@@ -5,8 +5,10 @@
 pub mod awake;
 pub mod energy;
 pub mod idle;
+pub mod planned;
 pub mod schedule;
 pub mod settings;
+pub mod timed;
 
 use serde::{Deserialize, Serialize};
 
@@ -44,8 +46,10 @@ pub struct PowerCaps {
 pub struct PowerView {
     /// The keep-awake state.
     pub awake: awake::AwakeView,
-    /// The idle and timed actions' state.
+    /// The idle rule's state, and the warning that runs.
     pub idle: idle::IdleView,
+    /// The timed actions.
+    pub timed: timed::TimedView,
     /// What works here.
     pub caps: PowerCaps,
 }

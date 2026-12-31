@@ -283,6 +283,7 @@ mod tests {
 
     /// ADR (logging for root cause) D3: the link's phases are the story of a slow login connect. A change of phase is one line
     /// with the phase left, the phase entered and how long the left one lasted; the 100 ms ticks that change nothing write nothing.
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn a_phase_change_is_one_line_and_a_run_of_ticks_writes_none() {
         let t0 = Instant::now();
@@ -390,6 +391,7 @@ mod tests {
 
     /// ADR 0036 D3: a link that flaps (connects and drops every second) must not write a line per change for ever; more than 8 phase
     /// changes in 10 s is flapping.
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn a_flapping_link_is_summarised_once_per_window_instead_of_a_line_per_change() {
         assert_eq!(
@@ -419,6 +421,7 @@ mod tests {
         ));
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn connect_attempts_tell_a_new_reason_with_its_attempt_number_and_a_success_with_the_attempts_it_took() {
         let t0 = Instant::now();

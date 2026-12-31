@@ -1,0 +1,43 @@
+name: minisign
+description: "Fetches minisign for Linux from our package store into /opt/paddock-minisign, the program that signs a release's packages. Both hashes come from the caller, and nothing is started. Set PADDOCK_STORE_TOKEN, the read token of the store, on this step only: a step with a key comes after it and never sees it."
+inputs:
+  version:
+    description: "The version, the folder in the store."
+    required: true
+  archive-sha256:
+    description: "The SHA-256 of the maker's archive minisign-<version>-linux.tar.gz."
+    required: true
+  program-sha256:
+    description: "The SHA-256 of the program in it."
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fetch the program that signs
+      shell: bash
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
+        VERSION: ${{ inputs.version }}
+        ARCHIVE_SHA256: ${{ inputs.archive-sha256 }}
+        PROGRAM_SHA256: ${{ inputs.program-sha256 }}
+      run: |
+        set -euo pipefail
+        archive="minisign-$VERSION-linux.tar.gz"
+        address="$GITHUB_SERVER_URL/api/packages/paddock-build-inputs/generic/minisign/$VERSION/$archive"
+        folder=$(mktemp -d)
+        # The token goes to curl on standard input, where no other program of the machine can read it.
+        if ! printf 'header = "Authorization: token %s"\n' "$PADDOCK_STORE_TOKEN" | curl -sS --fail --max-time 120 -K - -o "$folder/$archive" "$address"; then
+          echo "::error::minisign: $archive could not be fetched from our package store. Next: see whether the store has it and whether BUILD_INPUTS_TOKEN may read it."
+          exit 1
+        fi
+        if ! printf '%s  %s\n' "$ARCHIVE_SHA256" "$folder/$archive" | sha256sum -c --quiet -; then
+          echo "::error::minisign: $archive is another file than the one we checked. Nothing of it was started. Next: compare the file in the store with the maker's."
+          exit 1
+        fi
+        tar -xzf "$folder/$archive" -C "$folder" minisign-linux/x86_64/minisign
+        # Nobody else may have put a program there.
+        mkdir /opt/paddock-minisign
+        mv "$folder/minisign-linux/x86_64/minisign" /opt/paddock-minisign/minisign
+        rm -rf "$folder"
+        printf '%s  %s\n' "$PROGRAM_SHA256" /opt/paddock-minisign/minisign | sha256sum -c --quiet -
+        chmod 755 /opt/paddock-minisign/minisign

@@ -43,7 +43,14 @@ impl SmartReader for SmartctlReader {
             _ => log::warn!(Tool = self.smartctl.as_str(), Error = e.to_string().as_str(); "smartctl scan did not run to completion"),
         })?;
         let cap = usize::from(query.max_disks.min(MAX_SMART_DISKS));
-        let found = parse_scan(&scan.stdout, usize::from(MAX_SMART_DISKS) + 1 + 4096);
+        let found = parse_scan(&scan.stdout, usize::from(MAX_SMART_DISKS) + 1 + 4096).map_err(|e| {
+            log::warn!(Said = scan.error.as_str(); "the smartctl scan could not be read: {e}");
+            PlatformError::Failed(if scan.error.is_empty() {
+                e.to_string()
+            } else {
+                format!("smartctl said: {}", scan.error)
+            })
+        })?;
         let (mut disks, mut skipped) = (Vec::new(), Vec::new());
         for dev in found.iter().take(cap) {
             let one = self.clock.monotonic();

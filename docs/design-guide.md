@@ -180,7 +180,7 @@ Order matters: adjacent series differ in hue AND lightness. Assign by series ide
 | 2 | orange | #F3AA25 | #C47600 |
 | 3 | bluish green | #3DD39D | #087D51 |
 | 4 | reddish purple | #D68CC2 | #B04C95 |
-| 5 | vermilion | #F07D3A | #BE3108 |
+| 5 | vermilion | #F07D3A | #A21800 |
 | 6 | periwinkle | #7A70FF | #494FDB |
 | 7 | yellow | #E8DC5A | #816A1D |
 | 8 | grey | #A2ACB1 | #6F737D |

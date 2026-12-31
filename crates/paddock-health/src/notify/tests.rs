@@ -356,6 +356,46 @@ fn dismissals_survive_a_restart_and_dismiss_all_is_app_wide_for_the_window() {
     );
 }
 
+#[test]
+fn what_dismiss_all_took_can_be_put_back_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("notifications.json");
+    let clock = Arc::new(FakeClock::default());
+    let c = NotificationCentre::new(Some(file.clone()), clock.clone());
+    let own = |n| {
+        let mut own = alert(n);
+        own.scope = NoticeScope::App;
+        own
+    };
+    let post = |n| c.post(Some("main"), own(n)).notice.id;
+    let first = post(1);
+    c.post(Some("main"), alert(2));
+    let (over, last) = (post(3), post(4));
+    assert_eq!(c.put_back("main"), 0, "nothing was removed");
+    assert_eq!(c.dismiss_all("main", last), 4);
+    assert!(!c.resolve(&own(3).cause), "it is in no list");
+    let again = post(4);
+    assert_eq!(c.put_back("w-2"), 0, "another window removed nothing");
+    let before = c.snapshot("main").revision;
+    assert_eq!(c.put_back("main"), 2);
+    let shown = c.snapshot("main");
+    assert_eq!(shown.revision, before + 1);
+    let ids: Vec<_> = shown.notices.iter().map(|n| n.id).collect();
+    assert!(ids.contains(&first) && ids.contains(&again), "{ids:?}");
+    assert!(
+        !ids.contains(&over) && !ids.contains(&last) && ids.len() == 3,
+        "{ids:?}"
+    );
+    assert_eq!(c.put_back("main"), 0, "only once");
+    assert!(c.flush());
+    let restarted = NotificationCentre::new(Some(file), clock);
+    assert_eq!(
+        restarted.snapshot("main").notices.len(),
+        2,
+        "the app list is saved again"
+    );
+}
+
 /// A centre on `file`, which then gets a message and saves it. What the logs said is in [`crate::tests::logged`].
 fn saved_over(file: &std::path::Path) {
     crate::tests::capture_logs();

@@ -12,11 +12,6 @@ pub const MAX_WAKES: usize = 8;
 pub const MAX_WAKE_AHEAD_SECS: i64 = 31 * 24 * 3_600;
 /// The longest tag.
 pub const MAX_TAG: usize = 32;
-/// The prefix of every wake event Dyno owns, on macOS (the owner string) and as the Linux unit's name part.
-pub const MAC_OWNER_PREFIX: &str = "net.decryptology.dyno.";
-/// The prefix of every Linux unit Dyno owns.
-pub const LINUX_UNIT_PREFIX: &str = "dyno-wake-";
-
 /// Why a tag or interface name is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameError(pub String);

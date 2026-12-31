@@ -168,8 +168,8 @@ mod tests {
         assert!(!io.is_empty(), "a Mac has a block-storage driver");
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-r", "-d", "1", "-w0", "-c", "IOBlockStorageDriver"]);
-        let text = crate::process::output_text(cmd, Duration::from_secs(5)).expect("ioreg runs");
-        let reference = parse_disk_counters(&text);
+        let text = crate::process::output_text(cmd, paddock_testkit::HANG_GUARD).expect("ioreg runs");
+        let reference = parse_disk_counters(&text).unwrap();
         for r in &reference {
             let i = io
                 .iter()
@@ -194,9 +194,11 @@ mod tests {
             let before = cpu_micros();
             let start = Instant::now();
             let mut n = 0;
+            // clock: data — how long it measures
             while start.elapsed() < Duration::from_secs(60) {
                 read();
                 n += 1;
+                // clock: data — the real pace of the reader
                 // conformance: hang-guard — 60 s observation window (not a hang guard, the only label C71 has for a measurement): the reader's CPU cost at its real 2 s cadence, in an #[ignore]d benchmark that gates nothing
                 std::thread::sleep(Duration::from_secs(2));
             }
@@ -206,8 +208,8 @@ mod tests {
         run("ioreg", &|| {
             let mut cmd = crate::process::command("/usr/sbin/ioreg");
             cmd.args(["-r", "-d", "1", "-w0", "-c", "IOBlockStorageDriver"]);
-            let t = crate::process::output_text(cmd, Duration::from_secs(5)).expect("ioreg");
-            assert!(!parse_disk_counters(&t).is_empty());
+            let t = crate::process::output_text(cmd, paddock_testkit::HANG_GUARD).expect("ioreg");
+            assert!(!parse_disk_counters(&t).unwrap().is_empty());
         });
         run("iokit", &|| {
             assert!(!read_disk_counters().expect("iokit").is_empty());

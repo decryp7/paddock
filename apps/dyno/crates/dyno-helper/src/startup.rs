@@ -120,12 +120,14 @@ mod tests {
 
     fn disk() -> FakeFiles {
         let f = FakeFiles::new();
-        f.put_file("/p/dyno-helper", b"x", 0, 0o755).put_dir("/d", 0, 0o700).put_file(
-            "/d/config.json",
-            HelperConfig::new(HelperUser::Uid(5), "1.1.0").to_text().as_bytes(),
-            0,
-            0o600,
-        );
+        f.put_file("/p/paddock-dyno-helper", b"x", 0, 0o755)
+            .put_dir("/d", 0, 0o700)
+            .put_file(
+                "/d/config.json",
+                HelperConfig::new(HelperUser::Uid(5), "1.1.0").to_text().as_bytes(),
+                0,
+                0o600,
+            );
         f
     }
 
@@ -135,18 +137,20 @@ mod tests {
         let v = verdicts(
             &mut f,
             &mut unix_port(),
-            Path::new("/p/dyno-helper"),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/p/paddock-dyno-helper"),
             Path::new("/d"),
             Path::new("/d/config.json"),
             &[],
         );
         assert_eq!(v.len(), 3);
         assert_eq!(require_all(&v), Ok(()));
-        f.put_file("/p/dyno-helper", b"x", 501, 0o755);
+        f.put_file("/p/paddock-dyno-helper", b"x", 501, 0o755);
         let v = verdicts(
             &mut f,
             &mut unix_port(),
-            Path::new("/p/dyno-helper"),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/p/paddock-dyno-helper"),
             Path::new("/d"),
             Path::new("/d/config.json"),
             &[],
@@ -181,7 +185,8 @@ mod tests {
             verdicts(
                 f,
                 &mut unix_port(),
-                Path::new("/p/dyno-helper"),
+                // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+                Path::new("/p/paddock-dyno-helper"),
                 Path::new("/d"),
                 Path::new("/d/config.json"),
                 &others,
@@ -228,21 +233,24 @@ mod windows_tests {
     fn the_data_folder_the_unfixed_helper_left_is_not_reported_protected() {
         // The log of the VM said: what=the data folder protected=true, for the real SDDL below (Users may add files).
         let files = FakeFiles::windows();
-        files.put_file("C:\\Program Files\\Dyno Helper\\dyno-helper.exe", b"x", 0, 0o755);
+        files.put_file("C:\\Program Files\\Paddock Dyno Helper\\paddock-dyno-helper.exe", b"x", 0, 0o755);
         files
             .put_dir(DATA, 0, 0o700)
             .put_file("C:\\ProgramData\\Dyno\\Helper\\config.json", b"{}", 0, 0o600);
         let mut files = files;
         let mut m = windows_machine(|_| locked());
         m.put("C:\\Program Files", from_sddl(FileKind::Dir, SDDL_PROGRAM_FILES))
-            .put("C:\\Program Files\\Dyno Helper", from_sddl(FileKind::Dir, SDDL_PROGRAM_FILES_DYNO))
             .put(
-                "C:\\Program Files\\Dyno Helper\\dyno-helper.exe",
+                "C:\\Program Files\\Paddock Dyno Helper",
+                from_sddl(FileKind::Dir, SDDL_PROGRAM_FILES_DYNO),
+            )
+            .put(
+                "C:\\Program Files\\Paddock Dyno Helper\\paddock-dyno-helper.exe",
                 from_sddl(FileKind::File, SDDL_PROGRAM_FILES_DYNO),
             )
             .put(DATA, from_sddl(FileKind::Dir, SDDL_DYNO_HELPER_UNFIXED))
             .put("C:\\ProgramData\\Dyno\\Helper\\config.json", file(locked()));
-        let program = Path::new("C:\\Program Files\\Dyno Helper\\dyno-helper.exe");
+        let program = Path::new("C:\\Program Files\\Paddock Dyno Helper\\paddock-dyno-helper.exe");
         let config = Path::new("C:\\ProgramData\\Dyno\\Helper\\config.json");
         let v = verdicts(&mut files, &mut m, program, Path::new(DATA), config, &[]);
         let folder = v.iter().find(|v| v.what == "the data folder").unwrap();

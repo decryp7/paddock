@@ -257,6 +257,7 @@ impl HelperReading for FileHolderReading {
             lockers: holders.iter().map(locker_of).collect(),
             not_listed: others,
             truncated,
+            out_of_sight: 0,
         })
     }
 
@@ -405,6 +406,7 @@ mod tests {
         );
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_helper_map_is_reused_for_ten_seconds() {
         let (mut s, _) = step(true, vec![Ok(owners(&[(900, 7001)])), Ok(owners(&[(900, 7002)]))]);

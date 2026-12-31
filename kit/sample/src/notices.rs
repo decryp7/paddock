@@ -20,6 +20,7 @@ const REASON: &str = "The folder \"reports\" is on a disk that is not connected.
 /// Begins to show messages; `toaster` shows those of the system.
 pub(crate) fn start(toaster: Arc<dyn Toaster>, cx: &mut App) {
     let mut program = program();
+    program.file = notices::file(cx);
     program.actions.extend(health::actions(&Work::get(cx).health));
     notices::start(program, toaster, cx);
 }

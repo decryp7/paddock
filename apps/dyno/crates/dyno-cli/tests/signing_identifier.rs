@@ -30,5 +30,5 @@ fn the_dyno_command_keeps_a_dotted_identifier_when_it_is_signed_again() {
         .unwrap();
     let text = String::from_utf8_lossy(&shown.stderr).into_owned();
     let id = text.lines().find_map(|l| l.strip_prefix("Identifier=")).unwrap_or("");
-    assert!(id.starts_with("net.decryptology.dyno."), "identifier is {id:?}: {text}");
+    assert!(id.starts_with("net.decryptology.paddock.dyno."), "identifier is {id:?}: {text}");
 }

@@ -347,6 +347,7 @@
         "freshness": "fresh",
         "fs": "apfs",
         "id": "Macintosh HD",
+        "identity": null,
         "location": "internal",
         "measuredAt": null,
         "mount": "/Volumes/Macintosh HD",
@@ -690,6 +691,7 @@
       "freshness": "fresh",
       "fs": "apfs",
       "id": "Macintosh HD",
+      "identity": null,
       "location": "internal",
       "measuredAt": null,
       "mount": "/Volumes/Macintosh HD",
@@ -705,6 +707,7 @@
       "freshness": "fresh",
       "fs": "apfs",
       "id": "Photos",
+      "identity": null,
       "location": {
         "external": {
           "bus": "USB"
@@ -724,6 +727,7 @@
       "freshness": "fresh",
       "fs": "apfs",
       "id": "Media",
+      "identity": null,
       "location": {
         "network": {
           "host": "nas.local",

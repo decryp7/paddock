@@ -159,6 +159,7 @@ mod tests {
         assert_ne!(mix(1), 1);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn a_short_run_reports_every_kernel_on_one_and_all_cores() {
         let repeats = Repeats {

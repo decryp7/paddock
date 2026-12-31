@@ -93,8 +93,9 @@ impl Gpu {
     }
 
     fn encoder(&self) -> wgpu::CommandEncoder {
-        self.device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dyno-bench") })
+        self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("paddock-dyno-bench"),
+        })
     }
 }
 
@@ -149,7 +150,7 @@ const RENDER_WGSL: &str = r#"
 impl Gpu {
     fn buffer(&self, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("dyno-bench"),
+            label: Some("paddock-dyno-bench"),
             size,
             usage,
             mapped_at_creation: false,
@@ -400,7 +401,7 @@ pub fn run(s: &Settings, progress: &dyn Progress) -> Result<Vec<BenchMetric>, Ou
     }
     let adapter = &all[chosen.index as usize];
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("dyno-bench-gpu"),
+        label: Some("paddock-dyno-bench-gpu"),
         ..Default::default()
     }))
     .map_err(|e| Outcome::Failed(format!("The graphics adapter {} did not open ({e}).", chosen.name)))?;

@@ -29,7 +29,7 @@ fn status(out: &Output) -> BenchStatus {
 
 #[allow(clippy::disallowed_methods)]
 fn bin() -> TestCommand {
-    TestCommand::new(env!("CARGO_BIN_EXE_dyno-bench"))
+    TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-bench"))
 }
 
 /// One repetition, no warm-up and no gap, so a test of the real binary does not wait.
@@ -39,7 +39,7 @@ const FAST: [&str; 6] = ["--reps", "1", "--warmup-ms", "0", "--gap-ms", "0"];
 fn version_prints_and_exits_zero_for_the_bundle_check() {
     let out = bin().arg("--version").output().unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("dyno-bench "));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("paddock-dyno-bench "));
 }
 
 #[test]
