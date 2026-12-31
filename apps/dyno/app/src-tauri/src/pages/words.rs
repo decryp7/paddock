@@ -147,7 +147,7 @@ mod tests {
         let british = Region::new("en-GB").unwrap();
         let when = |past| moment(Timestamp(now.millis() - past), now, &TimeZone::UTC, &british);
         assert_eq!(when(HOUR), "09:00");
-        assert_eq!(when(DAY), "10/04/1970 10:00");
+        assert_eq!(when(DAY), "10 Apr 1970, 10:00");
         assert_eq!(moment(Timestamp(i64::MAX), now, &TimeZone::UTC, &british), NOTHING);
     }
 
