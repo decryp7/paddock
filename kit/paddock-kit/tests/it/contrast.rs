@@ -360,6 +360,25 @@ fn the_series_of_a_chart_are_told_apart() {
     }
 }
 
+/// What is chosen or can be pressed has the accent of the program, so none of the first five lines may look like it.
+#[test]
+fn the_first_series_are_told_from_the_accent() {
+    for (name, accent) in ACCENTS {
+        for (scheme, t) in with(accent) {
+            for (n, series) in t.colors.chart().iter().take(5).enumerate() {
+                let far = distance(plain(*series), plain(t.accent.fill));
+                // The fifth line is an orange too. In a light window only its place tells it from an orange accent.
+                let limit = if (name, n, scheme.0) == ("orange", 4, Scheme::Light) {
+                    7.0
+                } else {
+                    15.0
+                };
+                at_least(limit, far, &format!("series {} and the accent {name}", n + 1), scheme);
+            }
+        }
+    }
+}
+
 /// A program chooses one of these, and nothing in the kit may be lost with it.
 #[test]
 fn every_accent_can_be_read_and_seen() {

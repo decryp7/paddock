@@ -679,4 +679,10 @@ fn a_text_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
     assert!(!whole(&s, "row-3"));
     // Row 8 holds a long text.
     assert!(whole(&s, "row-8"));
+    // It doesn't cover an open menu.
+    s.page.click_other("row-3");
+    assert!(s.page.shows("menu-0"));
+    assert!(!whole(&s, "row-8"));
+    s.page.press("escape");
+    assert!(whole(&s, "row-8"));
 }
