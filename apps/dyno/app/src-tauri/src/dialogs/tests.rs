@@ -127,7 +127,7 @@ fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
     assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
 }
 
-/// Without the agent "Try again" asks for a connection. The next agent cleans the text by itself, and reads a file when it is asked.
+/// Without the agent "Try again" asks for a connection. The next agent does by itself what was asked for.
 #[gpui::test]
 fn try_again_brings_the_agent(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -136,7 +136,6 @@ fn try_again_brings_the_agent(cx: &mut TestAppContext) {
     std::fs::write(&file, "abc").unwrap();
     runs(&stage, &file);
     let comes = || stage.agent.refuses.store(false, std::sync::atomic::Ordering::SeqCst);
-    let is_there = || stage.cx.read(|cx| crate::data::standing(cx).away().is_none());
 
     stage.agent_goes();
     let page = open(&stage, |name, _, window, cx| super::search_the_web(name, window, cx));
@@ -155,8 +154,6 @@ fn try_again_brings_the_agent(cx: &mut TestAppContext) {
     });
     stage.until("nobody reads the file", || page.shows("hash-file-again"));
     comes();
-    page.click("hash-file-again");
-    stage.until("the next agent is there", is_there);
     page.click("hash-file-again");
     stage.until("the hash is there", || page.shows("hash-copy"));
     page.click("hash-close");

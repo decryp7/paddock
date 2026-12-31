@@ -527,6 +527,7 @@ mod page {
         stage.until("it says that it is old", || {
             main.shows("process-details-above") && main.shows("process-details-reason")
         });
+        stage.agent.fake.clear_failures();
         stage.cx.executor().advance_clock(OFTEN);
         stage.until("it is of now again", || !main.shows("process-details-above"));
     }

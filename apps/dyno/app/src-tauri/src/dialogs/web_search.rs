@@ -84,7 +84,7 @@ impl WebSearch {
         };
         let seed = data::act(Request::SearchSeed { text }, read, cx);
         self.asks = Some(cx.spawn_in(window, async move |view, cx| {
-            // The person edits the text, so it is theirs from here on.
+            // at once: the person edits the text, so it is theirs from here on.
             let seed = seed.await.into_result();
             // A dialog that was closed needs no answer.
             gpui::if_there(view.update_in(cx, |view, window, cx| {
@@ -117,6 +117,7 @@ impl WebSearch {
         // The address went to the browser, so it isn't in the answer.
         let opened = data::act(Request::WebSearch { query }, data::done, cx);
         self.asks = Some(cx.spawn_in(window, async move |view, cx| {
+            // at once: the dialog closes, or says why not.
             let opened = opened.await.into_result();
             // A dialog that was closed needs no answer.
             gpui::if_there(view.update_in(cx, |view, window, cx| {

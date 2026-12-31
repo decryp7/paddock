@@ -1,5 +1,5 @@
 use super::{buttons, close, failed, quiet};
-use crate::data::{self, Asked, Counts, From, How, Question, Shows};
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, said};
 use crate::pages::trouble;
 
@@ -71,21 +71,17 @@ impl FileHash {
         })
     }
 
-    /// The hash that may be opened: that of the agent that answers.
-    fn current<'a>(&self, cx: &'a App) -> Option<&'a FileHashInfo> {
-        match data::all(self.hash.read(cx)).shows(&data::standing(cx)) {
-            Shows::Now(info) | Shows::Then(info, _) => Some(info),
-            _ => None,
-        }
+    fn may_open(&self, cx: &App) -> bool {
+        self.opens.is_none() && self.hash.read(cx).current(&data::standing(cx)).is_ok()
     }
 
     fn open(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(sha256) = self.current(cx).map(|info| info.sha256.clone()) else {
+        let Some(sha256) = self.hash.read(cx).of(|info| Some(info.sha256.clone())) else {
             return;
         };
         self.refused = None;
         // The address went to the browser, so it isn't in the answer.
-        let opened = data::act(Request::VirusTotalUrl { sha256 }, data::done, cx);
+        let opened = data::act_on(sha256, |sha256| Request::VirusTotalUrl { sha256 }, data::done, cx);
         self.opens = Some(cx.spawn_in(window, async move |view, cx| {
             let opened = opened.await;
             // A dialog that was closed needs no answer.
@@ -136,7 +132,7 @@ impl Render for FileHash {
             })
         });
         let go = Button::new("hash-open", Kind::Main, "Open VirusTotal")
-            .off(self.current(cx).is_none() || self.opens.is_some())
+            .off(!self.may_open(cx))
             .on_click(cx.listener(|view, _, window, cx| view.open(window, cx)));
         let hint =
             "Dyno computes this hash here, on your computer. Nothing is uploaded: the button opens VirusTotal's page for the hash in \
