@@ -1,4 +1,5 @@
 //! Saving a file where the person wants it: the system's own window asks for the place. It opens in the folder of the last time.
+//! [`ask_folder`] and [`ask_file`] ask for what is there already.
 
 use crate::dialogs::{Choice, NotAsked, Question, ask_on_top};
 use crate::layout;
@@ -6,7 +7,7 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{Either, Shared, select};
 use gpui::text::t;
-use gpui::{AnyWindowHandle, App, AsyncApp, Global, PathPromptOptions, Result, Task};
+use gpui::{AnyWindowHandle, App, AsyncApp, Global, PathPromptOptions, Result, SharedString, Task};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -170,16 +171,39 @@ pub fn ask_where(name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
 
 /// Asks for a folder. `None`: the person chose none. Whoever needs its name as text says so when it has none ([`Path::to_str`]).
 pub fn ask_folder(cx: &mut App) -> Task<Result<Option<PathBuf>>> {
+    ask_for_one(false, None, cx)
+}
+
+/// Asks for a file to open. `None`: the person chose none. `button` is the word on the button that takes it, such as "Import".
+/// `endings` are those that fit, without the dot; without any, every file does. The system's window shows the others too, and one of them is
+/// an error that says so in words for the person.
+pub fn ask_file(button: impl Into<SharedString>, endings: &'static [&'static str], cx: &mut App) -> Task<Result<Option<PathBuf>>> {
+    let asked = ask_for_one(true, Some(button.into()), cx);
+    cx.foreground_executor().spawn(async move {
+        let file = asked.await?;
+        let fits = |file: &Path| {
+            let ending = file.extension().unwrap_or_default();
+            endings.is_empty() || endings.iter().any(|fits| ending.eq_ignore_ascii_case(fits))
+        };
+        if file.as_deref().is_none_or(fits) {
+            return Ok(file);
+        }
+        let endings: Vec<_> = endings.iter().map(|ending| format!(".{ending}")).collect();
+        anyhow::bail!(t("open-other-ending").replace("{endings}", &endings.join(" or ")))
+    })
+}
+
+fn ask_for_one(files: bool, button: Option<SharedString>, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
     let asked = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
+        files,
+        directories: !files,
         multiple: false,
-        prompt: None,
+        prompt: button,
     });
     cx.spawn(async move |_| {
         // conformance: dropped-error — nobody answers when the program ends
         let Ok(answer) = asked.await else { return Ok(None) };
-        Ok(answer?.and_then(|folders| folders.into_iter().next()))
+        Ok(answer?.and_then(|places| places.into_iter().next()))
     })
 }
 

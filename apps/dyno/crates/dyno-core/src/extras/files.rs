@@ -1,6 +1,7 @@
 //! The large and duplicate file finder: the pure part. The agent walks the chosen folder (bounded), hashes the files that
 //! could be duplicates and hands the results here. Finding deletes nothing, and neither does anything else in Dyno.
 
+use super::Cut;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -173,10 +174,18 @@ pub struct FinderResult {
     pub scan_id: String,
     /// The folder as resolved.
     pub folder: String,
+    /// What was looked for.
+    pub mode: FinderMode,
+    /// How large a file had to be.
+    pub min_bytes: u64,
     /// The biggest files, biggest first.
     pub large: Vec<FoundFile>,
+    /// How many files are large enough and not in `large`.
+    pub large_left_out: u32,
     /// Duplicate groups, most wasted first.
     pub duplicates: Vec<DuplicateGroup>,
+    /// How many groups are not in `duplicates`.
+    pub duplicates_left_out: u32,
     /// Files looked at.
     pub scanned: u32,
     /// Folders the walk could not read (no permission, a share that went away, a folder removed meanwhile); they are left out.
@@ -199,14 +208,15 @@ pub struct Walked {
 }
 
 /// The biggest files at or above `min_bytes`.
-pub fn largest(files: &[Walked], min_bytes: u64, id_prefix: &str) -> Vec<FoundFile> {
+pub fn largest(files: &[Walked], min_bytes: u64, id_prefix: &str) -> Cut<FoundFile> {
     let mut v: Vec<&Walked> = files.iter().filter(|f| f.bytes >= min_bytes).collect();
     v.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
-    v.truncate(MAX_LISTED);
-    v.into_iter()
-        .enumerate()
-        .map(|(i, f)| found(f, format!("{id_prefix}-l{i}")))
-        .collect()
+    let Cut { rows, left_out } = Cut::after(v, MAX_LISTED);
+    let rows = rows.into_iter().enumerate();
+    Cut {
+        rows: rows.map(|(i, f)| found(f, format!("{id_prefix}-l{i}"))).collect(),
+        left_out,
+    }
 }
 
 fn found(f: &Walked, id: String) -> FoundFile {
@@ -229,7 +239,7 @@ pub fn same_size_groups(files: &[Walked], min_bytes: u64) -> Vec<Vec<usize>> {
 
 /// Duplicate groups from files that were hashed: `hashed` holds `(file index, content digest)`. Files that share a
 /// digest *and* a size are duplicates. Groups are ordered by wasted bytes, copies by age.
-pub fn duplicate_groups(files: &[Walked], hashed: &[(usize, [u8; 32])], id_prefix: &str) -> Vec<DuplicateGroup> {
+pub fn duplicate_groups(files: &[Walked], hashed: &[(usize, [u8; 32])], id_prefix: &str) -> Cut<DuplicateGroup> {
     let mut by_digest: BTreeMap<(u64, [u8; 32]), Vec<usize>> = BTreeMap::new();
     for (i, d) in hashed {
         if let Some(f) = files.get(*i) {
@@ -258,8 +268,8 @@ pub fn duplicate_groups(files: &[Walked], hashed: &[(usize, [u8; 32])], id_prefi
             .cmp(&a.wasted_bytes)
             .then_with(|| a.files[0].path.cmp(&b.files[0].path))
     });
-    groups.truncate(MAX_GROUPS);
-    for (gi, g) in groups.iter_mut().enumerate() {
+    let mut groups = Cut::after(groups, MAX_GROUPS);
+    for (gi, g) in groups.rows.iter_mut().enumerate() {
         for (fi, f) in g.files.iter_mut().enumerate() {
             f.id = format!("{id_prefix}-d{gi}-{fi}");
         }
@@ -306,7 +316,7 @@ mod tests {
     #[test]
     fn large_files_are_biggest_first_with_ties_by_path() {
         let files = vec![w("/b", 5 * MB, 1), w("/a", 5 * MB, 1), w("/c", 9 * MB, 1), w("/small", 10, 1)];
-        let l = largest(&files, MB, "s1");
+        let l = largest(&files, MB, "s1").rows;
         assert_eq!(l.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/c", "/a", "/b"]);
         assert_eq!(l[0].id, "s1-l0");
     }
@@ -338,16 +348,27 @@ mod tests {
         let same = [1u8; 32];
         let other = [2u8; 32];
         let hashed = vec![(0, same), (1, same), (2, other), (3, same), (4, same)];
-        let g = duplicate_groups(&files, &hashed, "s");
+        let g = duplicate_groups(&files, &hashed, "s").rows;
         assert_eq!(g.len(), 2);
         // The 4 MB pair wastes more than the 2 MB pair.
         assert_eq!(g[0].wasted_bytes, 4 * MB);
         assert_eq!(g[1].files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/b", "/a"]);
         assert_eq!(g[1].files[0].id, "s-d1-0");
         // Same digest but different size is never a duplicate.
-        let g = duplicate_groups(&files, &[(0, same), (3, same)], "s");
+        let g = duplicate_groups(&files, &[(0, same), (3, same)], "s").rows;
         assert!(g.is_empty());
         // An index outside the list is ignored.
-        assert!(duplicate_groups(&files, &[(99, same), (98, same)], "s").is_empty());
+        assert!(duplicate_groups(&files, &[(99, same), (98, same)], "s").rows.is_empty());
+    }
+
+    #[test]
+    fn a_list_that_was_cut_says_how_many_are_left_out() {
+        let files: Vec<_> = (0..205_u64).map(|n| w(&format!("/{n}"), MB + n / 2, 0)).collect();
+        let cut = largest(&files, MB, "s");
+        assert_eq!((cut.rows.len(), cut.left_out), (MAX_LISTED, 5));
+        assert_eq!(largest(&files[..200], MB, "s").left_out, 0, "exactly as many as are listed");
+        let pairs: Vec<_> = (0..205).map(|n| (n, [u8::try_from(n / 2).unwrap(); 32])).collect();
+        let cut = duplicate_groups(&files, &pairs, "s");
+        assert_eq!((cut.rows.len(), cut.left_out), (MAX_GROUPS, 2));
     }
 }

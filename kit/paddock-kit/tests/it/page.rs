@@ -93,3 +93,60 @@ fn a_label_that_two_elements_have_is_refused(cx: &mut TestAppContext) {
     cx.update(|cx| view.update(cx, |form, _| form.twice = true));
     page.click("one").click("Same");
 }
+
+/// Parts that a person can't see whole or can't tell apart, and beside each a like one that is right.
+struct Narrow {
+    example: Entity<InputState>,
+}
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let at = |x: f32, y: f32| div().absolute().left(px(x)).top(px(y));
+        let button = |id: &'static str| Button::new(id, Kind::Ordinary, "A button");
+        let field = |width: f32| div().w(px(width)).child(Input::new(&self.example));
+        div()
+            .size_full()
+            .relative()
+            .child(at(0.0, 0.0).child(button("whole")))
+            .child(at(370.0, 0.0).child(button("outside")))
+            .child(
+                at(0.0, 50.0)
+                    .w(px(40.0))
+                    .overflow_hidden()
+                    .child(div().w(px(100.0)).flex_none().child(button("cut"))),
+            )
+            .child(at(0.0, 100.0).child(button("below")))
+            .child(at(20.0, 110.0).child(button("above")))
+            .child(at(0.0, 150.0).child(field(300.0)))
+            .child(at(0.0, 200.0).child(field(60.0)))
+            .child(at(0.0, 250.0).id("notices").child(at(0.0, 0.0).child(button("notice"))))
+            .child(at(0.0, 250.0).child(button("covered")))
+            // The lower half is scrolled out of sight, under what stands below.
+            .child(at(0.0, 300.0).h(px(14.0)).w(px(200.0)).overflow_hidden().child(button("scrolled")))
+            .child(at(0.0, 316.0).child(button("status")))
+    }
+}
+
+#[gpui::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the page object is tested below the crate that opens windows"
+)]
+fn what_is_cut_off_or_covered_is_named(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let opening = cx.update(|cx| {
+        gpui::open_window(WindowOptions::default(), cx, |window, cx| {
+            let example = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the workspace"));
+            cx.new(|_| Narrow { example })
+        })
+    });
+    cx.run_until_parked();
+    let page = Page::new("narrow", opening.now_or_never().expect("it is open").unwrap().0, &cx);
+    page.resize(400.0, 400.0);
+    let found = page.cut_off();
+    let named = |what: &str| found.iter().filter(|fault| fault.contains(what)).count();
+    let expected = ["outside leaves the window", "cut is cut off", "has no room for \"Name of", "above"];
+    assert_eq!(expected.map(named), [1; 4], "{found:#?}");
+    let wrong = ["whole", "notice", "covered", "scrolled"];
+    assert_eq!(wrong.map(named), [0; 4], "{found:#?}");
+}

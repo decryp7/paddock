@@ -14,17 +14,18 @@ use std::sync::Arc;
 
 /// The password store of the real machine: the file store in `dir` on macOS.
 #[cfg(target_os = "macos")]
-pub fn os_store(dir: &Path) -> Arc<dyn Secrets> {
+pub fn os_store(name: &str, dir: &Path) -> Arc<dyn Secrets> {
     // Owner-only files (0600 on Unix, written through a temporary file and renamed), one per password; a file others can read is
     // refused on read. The folder is created on the first write.
+    let _ = name; // the folder is Dyno's own already
     Arc::new(FileSecrets::new(dir))
 }
 
-/// The password store of the real machine: the system's credential store (`dir` is not used).
+/// The password store of the real machine: the system's credential store, under `name` (`dir` is not used).
 #[cfg(not(target_os = "macos"))]
-pub fn os_store(dir: &Path) -> Arc<dyn Secrets> {
+pub fn os_store(name: &str, dir: &Path) -> Arc<dyn Secrets> {
     let _ = dir;
-    Arc::new(paddock_secrets::KeyringSecrets::os("Dyno"))
+    Arc::new(paddock_secrets::KeyringSecrets::os(name))
 }
 
 #[cfg(test)]
@@ -58,7 +59,7 @@ mod tests {
     #[test]
     fn on_macos_the_os_choice_is_the_file_store_never_the_keychain() {
         let dir = paddock_testkit::private_tempdir().unwrap();
-        let store = os_store(&dir.path().join("secrets"));
+        let store = os_store("Dyno", &dir.path().join("secrets"));
         let name = Name::new("wol", "secure-on-8").unwrap();
         store.set(&name, &Secret::new("0a:0b:0c:0d:0e:0f").unwrap()).unwrap();
         assert!(

@@ -100,7 +100,12 @@ impl AwakeSpec {
     /// Checks the request; the message says what to fix. The agent re-validates whatever the UI sent.
     pub fn validate(&self) -> Result<(), String> {
         match &self.until {
-            AwakeUntil::Indefinite | AwakeUntil::WhileProcess { .. } => Ok(()),
+            AwakeUntil::Indefinite => Ok(()),
+            // A number alone can belong to another program by now.
+            AwakeUntil::WhileProcess { process } if process.started.is_none() => {
+                Err("Dyno can't tell when that program started, so it can't follow it. Choose the program again, or keep the computer awake for a time.".into())
+            }
+            AwakeUntil::WhileProcess { .. } => Ok(()),
             AwakeUntil::For { minutes } if (1..=MAX_FOR_MINUTES).contains(minutes) => Ok(()),
             AwakeUntil::For { .. } => Err(format!("Keep awake for 1 minute up to {} days.", MAX_FOR_MINUTES / 1440)),
             AwakeUntil::At { minute_of_day } if *minute_of_day < 1440 => Ok(()),
@@ -943,9 +948,11 @@ mod tests {
         let ok = |u| spec(u).validate().is_ok();
         let err = |u| spec(u).validate().unwrap_err();
         assert!(ok(AwakeUntil::Indefinite) && ok(AwakeUntil::For { minutes: 30 }) && ok(AwakeUntil::At { minute_of_day: 1439 }));
-        assert!(ok(AwakeUntil::WhileProcess {
-            process: ProcessRef { pid: 1, started: None }
-        }));
+        let program = |started| AwakeUntil::WhileProcess {
+            process: ProcessRef { pid: 1, started },
+        };
+        assert!(ok(program(Some(Timestamp(5)))));
+        assert!(err(program(None)).contains("Choose the program again"));
         assert!(err(AwakeUntil::For { minutes: 0 }).contains("1 minute"));
         assert!(err(AwakeUntil::For {
             minutes: MAX_FOR_MINUTES + 1

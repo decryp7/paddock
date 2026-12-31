@@ -296,7 +296,8 @@ const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.regist
 const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
 
 /// Whether `value` is `(inputs.<name> == '<text>' && '<image>' || '<image>')` with two images of our own registry under a numbered version. Either
-/// answer names an image then. The brackets are needed: without them the second image would also be the one of macOS and Windows.
+/// answer names an image then. The brackets are needed: without them the second image would also be the one of macOS and Windows. Several inputs
+/// may ask for the first image, `(inputs.a == 'b' || inputs.a == 'c')`; they need brackets too, because `&&` binds first.
 fn is_choice_of_ours(value: &str) -> bool {
     let fixed = |text: &str| {
         let text = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\''));
@@ -317,11 +318,15 @@ fn is_choice_of_ours(value: &str) -> bool {
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
         input.strip_prefix("inputs.").is_some_and(|i| !i.is_empty() && i.chars().all(plain)) && fixed(text).is_some()
     };
+    let one_asks = |condition: &str| {
+        let several = condition.strip_prefix('(').and_then(|c| c.strip_suffix(')'));
+        several.map_or_else(|| asks(condition), |all| all.split(" || ").all(asks))
+    };
     let choice = value.strip_prefix('(').and_then(|v| v.strip_suffix(')'));
     let parts = choice
         .and_then(|c| c.split_once(" && "))
         .and_then(|(asked, rest)| Some((asked, rest.split_once(" || ")?)));
-    parts.is_some_and(|(asked, (yes, no))| asks(asked) && ours(yes) && ours(no))
+    parts.is_some_and(|(asked, (yes, no))| one_asks(asked) && ours(yes) && ours(no))
 }
 
 /// The jobs of `text` that may run on our Linux runner without a container of their own. Such a job runs in the runner's own environment: what
@@ -464,6 +469,8 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     let choice = |asked: &str, yes: &str, no: &str| format!("{planned}{}", image(&format!("({asked} && {yes} || {no})")));
     let (asked, four, three) = ("inputs.a == 'b'", format!("'{ours}ci:v4'"), format!("'{ours}ci:v3'"));
     assert_eq!(job(&choice(asked, &four, &three)), 0, "two fixed images");
+    let two = "(inputs.a == 'b' || inputs.a == 'c')";
+    assert_eq!(job(&choice(two, &four, &three)), 0, "two inputs ask for the first one");
     let nested = format!("({asked} && {four} || {three})");
     for bad in [
         choice(asked, &four, "''"),
@@ -483,6 +490,11 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
         choice("inputs.a", &four, &three),
         choice("inputs.a == inputs.b", &four, &three),
         choice("inputs.a == 'b' || inputs.c == 'd'", &four, &three),
+        choice("(inputs.a == 'b' || inputs.c)", &four, &three),
+        choice("(inputs.a == 'b' || github.ref == 'c')", &four, &three),
+        choice("()", &four, &three),
+        choice(two, &four, "''"),
+        choice(two, "''", &three),
         // Without its brackets: macOS and Windows would get the second image.
         format!("{planned}{}", image(&format!("{asked} && {four} || {three}"))),
     ] {

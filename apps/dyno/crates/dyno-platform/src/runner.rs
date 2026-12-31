@@ -7,7 +7,8 @@
 //! convenience that turns a failing run into an error carrying the start of its error output; [`ToolRunner::run_lines`] streams
 //! a heavy read and stops it at once on Cancel.
 
-use crate::process::{command, output_text, run_streaming_lowered, run_with_timeout};
+use crate::process::{command, output_text, run_streaming_lowered, run_until};
+use crate::running_tools::AtStop;
 use dyno_core::issues::ReadControl;
 use dyno_core::ports::PlatformError;
 use std::time::Duration;
@@ -36,6 +37,24 @@ pub struct Tool {
     /// Environment variables for this call (a value that must reach a program unparsed travels here, never in text a
     /// shell or a script would read as code).
     pub env: Vec<(String, String)>,
+    /// What happens to it when Dyno's agent stops.
+    pub at_stop: AtStop,
+}
+
+impl Tool {
+    /// This program changes something: a stop of Dyno waits for its end instead of ending it.
+    #[must_use]
+    pub fn to_its_end(mut self) -> Tool {
+        self.at_stop = AtStop::Finishes;
+        self
+    }
+
+    /// This program puts back what Dyno has begun ([`AtStop::CleansUp`]).
+    #[must_use]
+    pub fn to_clean_up(mut self) -> Tool {
+        self.at_stop = AtStop::CleansUp;
+        self
+    }
 }
 
 /// A [`Tool`] with no environment.
@@ -44,6 +63,7 @@ pub fn tool(program: impl Into<String>, args: &[&str]) -> Tool {
         program: program.into(),
         args: args.iter().map(|a| a.to_string()).collect(),
         env: Vec::new(),
+        at_stop: AtStop::Ended,
     }
 }
 
@@ -53,6 +73,12 @@ pub trait ToolRunner: Send + Sync {
     /// missing program or a refusal is.
     fn run_tool(&self, tool: &Tool, timeout: Duration) -> Result<ToolOutput, PlatformError>;
 
+    /// [`run_tool`](Self::run_tool), and the tool is stopped at once when `control` is cancelled. The default runs it to the end.
+    fn run_tool_until(&self, tool: &Tool, timeout: Duration, control: &dyn ReadControl) -> Result<ToolOutput, PlatformError> {
+        let _ = control;
+        self.run_tool(tool, timeout)
+    }
+
     /// Runs `program` with `args` and returns its standard output; a non-zero exit is an error carrying the start of the
     /// tool's error output.
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<String, PlatformError> {
@@ -60,12 +86,18 @@ pub trait ToolRunner: Send + Sync {
             program: program.to_string(),
             args: args.to_vec(),
             env: Vec::new(),
+            at_stop: AtStop::Ended,
         };
-        let out = self.run_tool(&t, timeout)?;
+        self.run_text(&t, timeout)
+    }
+
+    /// [`run`](Self::run) for a tool with an environment.
+    fn run_text(&self, tool: &Tool, timeout: Duration) -> Result<String, PlatformError> {
+        let out = self.run_tool(tool, timeout)?;
         if out.ok {
             Ok(out.stdout)
         } else {
-            let name = std::path::Path::new(program)
+            let name = std::path::Path::new(&tool.program)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -92,18 +124,36 @@ pub trait ToolRunner: Send + Sync {
     }
 }
 
+/// Another runner whose tools are all stopped when `control` is cancelled.
+pub struct Stoppable<'a> {
+    /// Runs the tools.
+    pub runner: &'a dyn ToolRunner,
+    /// Says when to stop.
+    pub control: &'a dyn ReadControl,
+}
+
+impl ToolRunner for Stoppable<'_> {
+    fn run_tool(&self, tool: &Tool, timeout: Duration) -> Result<ToolOutput, PlatformError> {
+        self.runner.run_tool_until(tool, timeout, self.control)
+    }
+}
+
 /// Runs real programs: no console window, a timeout that ends the tree, output bounded.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
 impl ToolRunner for SystemRunner {
     fn run_tool(&self, t: &Tool, timeout: Duration) -> Result<ToolOutput, PlatformError> {
+        self.run_tool_until(t, timeout, &dyno_core::issues::NoControl)
+    }
+
+    fn run_tool_until(&self, t: &Tool, timeout: Duration, control: &dyn ReadControl) -> Result<ToolOutput, PlatformError> {
         let mut cmd = command(&t.program);
         cmd.args(&t.args);
         for (k, v) in &t.env {
             cmd.env(k, v);
         }
-        let out = run_with_timeout(cmd, timeout)?;
+        let out = run_until(cmd, timeout, t.at_stop, control)?;
         let stderr = out.stderr_shown();
         Ok(ToolOutput {
             ok: out.status.success(),
@@ -228,13 +278,41 @@ mod tests {
         } else {
             ("/bin/sh", &["-c", "echo hi"], &["-c", "echo oops >&2; exit 3"])
         };
-        let out = r.run_tool(&tool(program, ok_args), Duration::from_secs(10)).unwrap();
+        let paused = std::env::var("DYNO_RED").is_ok_and(|on| on.ends_with("-program"));
+        let ok_args: &[&str] = match (paused, cfg!(windows)) {
+            (false, _) => ok_args,
+            (true, true) => &["/d", "/c", "ping -n 13 127.0.0.1 >nul & echo hi"],
+            (true, false) => &["-c", "sleep 12; echo hi"],
+        };
+        if paused {
+            eprintln!("PAUSE program 12 s");
+        }
+        let limit = if dyno_core::red::old() {
+            Duration::from_secs(10)
+        } else {
+            paddock_testkit::HANG_GUARD
+        };
+        let out = r.run_tool(&tool(program, ok_args), limit).unwrap();
         assert!(out.ok && out.stdout.contains("hi"));
-        let out = r.run_tool(&tool(program, bad_args), Duration::from_secs(10)).unwrap();
+        let out = r.run_tool(&tool(program, bad_args), paddock_testkit::HANG_GUARD).unwrap();
         assert!(!out.ok);
         assert!(matches!(
-            r.run_tool(&tool("/definitely/not/a/tool", &[]), Duration::from_secs(2)),
+            r.run_tool(&tool("/definitely/not/a/tool", &[]), paddock_testkit::HANG_GUARD),
             Err(PlatformError::Unsupported(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod red_proofs {
+    const FAULTS: &[(&str, &str, &str)] = &[(
+        "old-program",
+        "runner::tests::the_real_runner_runs_a_program_reports_a_failing_exit_and_a_missing_program",
+        "Timeout",
+    )];
+
+    #[test]
+    fn each_fault_is_seen_by_its_own_test() {
+        dyno_core::red::proves(FAULTS);
     }
 }

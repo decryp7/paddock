@@ -3,19 +3,26 @@
 //! expose to an unprivileged app (disk queue, fans on Apple silicon).
 
 use super::volumes;
+use crate::parse::drives::rates_between;
 use crate::parse::ioreg::parse_gpu;
 use crate::parse::ioreg_disk::{busy_percent, parse_disk_counters, DiskCounters};
 use crate::parse::mac_tools::pressure_from_level;
 use crate::sensors::SensorProbe;
-use dyno_core::metrics::{GpuSample, MemoryPressure, Reading, SystemSample};
+use dyno_core::metrics::{DiskRates, GpuSample, MemoryPressure, Reading, SystemSample};
 use std::time::{Duration, Instant};
 
 /// The GPU is read every this many ticks (each read starts `ioreg`).
 const GPU_EVERY: u64 = 5;
-/// The disks' service times are read every this many ticks (each read starts `ioreg`).
+/// The disks' counters are read every this many ticks when IOKit failed and each read starts `ioreg`; else at every tick.
 const DISK_EVERY: u64 = 2;
 /// After a failed GPU read look again only after this many ticks.
 const GPU_RETRY: u64 = 60;
+
+const MEASURING: &str = "Measuring (needs two readings)";
+
+fn measured<T>(value: Option<T>) -> Reading<T> {
+    value.map_or_else(|| Reading::unavailable(MEASURING), Reading::Available)
+}
 
 /// Probe for macOS.
 pub struct MacProbe {
@@ -28,6 +35,7 @@ pub struct MacProbe {
     /// IOKit failed once: the disk statistics come from `ioreg` from then on.
     iokit_failed: bool,
     busy: Reading<f32>,
+    rates: Reading<DiskRates>,
 }
 
 impl MacProbe {
@@ -41,7 +49,8 @@ impl MacProbe {
             kinds: None,
             disk: None,
             iokit_failed: false,
-            busy: Reading::unavailable("Measuring (needs two readings)"),
+            busy: Reading::unavailable(MEASURING),
+            rates: Reading::unavailable(MEASURING),
         }
     }
 
@@ -72,13 +81,13 @@ impl MacProbe {
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-r", "-d", "1", "-w0", "-c", "IOBlockStorageDriver"]);
         crate::process::output_text(cmd, Duration::from_secs(2))
-            .map(|t| parse_disk_counters(&t))
             .map_err(|e| e.to_string())
+            .and_then(|t| parse_disk_counters(&t))
     }
 
     /// The busiest disk's busy percentage from the block-storage statistics: the growth of the disks' read and write service
-    /// time over the wall time between two readings.
-    fn read_disk_busy(&mut self) -> Reading<f32> {
+    /// time over the wall time between two readings. The rates: the growth of their bytes.
+    fn read_disks(&mut self) -> Reading<(Reading<f32>, Reading<DiskRates>)> {
         let now = match self.disk_counters() {
             Ok(n) => n,
             Err(e) => {
@@ -91,15 +100,13 @@ impl MacProbe {
             return Reading::unavailable("This Mac reports no disk statistics");
         }
         let at = Instant::now();
-        let busy = self.disk.as_ref().and_then(|(then, prev)| {
-            let wall = u64::try_from(at.duration_since(*then).as_nanos()).unwrap_or(u64::MAX);
-            busy_percent(prev, &now, wall)
+        let (busy, rates) = self.disk.as_ref().map_or((None, None), |(then, prev)| {
+            let passed = at.duration_since(*then);
+            let wall = u64::try_from(passed.as_nanos()).unwrap_or(u64::MAX);
+            (busy_percent(prev, &now, wall), rates_between(prev, &now, passed))
         });
         self.disk = Some((at, now));
-        match busy {
-            Some(b) => Reading::Available(b),
-            None => Reading::unavailable("Measuring (needs two readings)"),
-        }
+        Reading::Available((measured(busy), measured(rates)))
     }
 
     fn read_gpu(&mut self) -> Reading<GpuSample> {
@@ -187,10 +194,14 @@ impl SensorProbe for MacProbe {
         sample.gpu = self.gpu.clone();
         sample.disks = volumes::tidy(std::mem::take(&mut sample.disks));
         sample.disk_io.queue = Reading::unavailable("macOS does not report a disk queue length");
-        if self.ticks.is_multiple_of(DISK_EVERY) {
-            self.busy = self.read_disk_busy();
+        if !self.iokit_failed || self.ticks.is_multiple_of(DISK_EVERY) {
+            (self.busy, self.rates) = match self.read_disks() {
+                Reading::Available(read) => read,
+                Reading::Unavailable(why) => (Reading::unavailable(why.clone()), Reading::unavailable(why)),
+            };
         }
         sample.disk_io.busy = self.busy.clone();
+        sample.disk_io.rates = self.rates.clone();
         if sample.fans.value().is_none() {
             sample.fans = Reading::unavailable("Apple silicon Macs report no fan speeds to apps without administrator rights");
         }
@@ -213,9 +224,10 @@ mod tests {
     #[test]
     fn samples_this_mac_end_to_end() {
         let mut s = SysinfoSensors::new(Box::new(MacProbe::new()));
-        s.sample(Timestamp(1));
+        s.sample(Timestamp(1)).unwrap();
+        // clock: data — the time between two readings
         std::thread::sleep(Duration::from_millis(400));
-        let x = s.sample(Timestamp(2));
+        let x = s.sample(Timestamp(2)).unwrap();
         assert!(x.cpu.per_core.len() >= 2, "per-core CPU");
         assert!(x.memory.total > 1 << 30 && x.memory.used > 0 && x.memory.used <= x.memory.total);
         assert!(x.memory.pressure.value().is_some());
@@ -243,7 +255,7 @@ mod tests {
     fn this_mac_reports_disk_busy_time_from_two_readings() {
         let mut p = MacProbe::new();
         let mut s = SysinfoSensors::new(Box::new(MacProbe::new()));
-        let mut sample = s.sample(Timestamp(1));
+        let mut sample = s.sample(Timestamp(1)).unwrap();
         // Two readings of the real statistics a moment apart (the second drives the percentage).
         p.enrich(&mut sample);
         assert!(
@@ -257,5 +269,6 @@ mod tests {
         p.enrich(&mut sample);
         let busy = sample.disk_io.busy.value().copied();
         assert!(busy.is_some_and(|b| (0.0..=100.0).contains(&b)), "busy: {:?}", sample.disk_io.busy);
+        assert!(sample.disk_io.rates.value().is_some(), "rates: {:?}", sample.disk_io.rates);
     }
 }

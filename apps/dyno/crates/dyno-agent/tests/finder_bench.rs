@@ -77,11 +77,12 @@ fn the_finder_on_a_generated_tree() {
                             "bench",
                             Limits::default(),
                             Workers::new(threads),
-                            Linger::counting(std::sync::Arc::new(LiveWorkers::default()), 0, 4, threads),
+                            Linger::counting(std::sync::Arc::new(LiveWorkers::default()), threads),
                         )
                     })
                     .unwrap();
                 assert_eq!(result.duplicates.len(), 100);
+                // clock: data — a measurement
                 started.elapsed().as_secs_f32()
             })
             .collect();
