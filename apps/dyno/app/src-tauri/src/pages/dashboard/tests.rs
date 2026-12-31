@@ -994,6 +994,7 @@ fn is_this_normal_has_room_in_every_window(cx: &mut TestAppContext) {
 }
 
 /// An event has two lines whatever it says, so the whole of it stands beside the pointer.
+// clock: data — the windows' clock stands still until the test moves it
 #[gpui::test]
 fn an_event_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
