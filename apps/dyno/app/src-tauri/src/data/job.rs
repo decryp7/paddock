@@ -4,7 +4,7 @@ use super::{act_on, Anew, Answer, Of, Outcome};
 use crate::app;
 use crate::dto::CommandError;
 use crate::link::AgentRun;
-use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::jobs::{JobKind, JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
 use futures::channel::oneshot;
 use futures::future::{select, Either, Shared};
@@ -210,6 +210,11 @@ impl jobs::Owner for AgentsJobs {
     fn is_awaited(&self, job: &JobSnapshot, cx: &App) -> bool {
         super::link(cx).read(cx).waits.is_awaited(job, self.whose.borrow().as_ref())
     }
+
+    /// The agent's upkeep is asked for only when a page waits for it.
+    fn is_asked_for(&self, job: &JobSnapshot, cx: &App) -> bool {
+        !JobKind::from_slug(&job.kind.0).is_some_and(JobKind::is_upkeep) || self.is_awaited(job, cx)
+    }
 }
 
 /// Follows the agent's jobs, for the status bar and for [`run`].
@@ -282,7 +287,7 @@ mod tests {
     use dyno_core::time::Timestamp;
     use dyno_core::weblinks::HashSource;
     use gpui::TestAppContext;
-    use paddock_jobs::JobState;
+    use paddock_jobs::{JobError, JobState};
 
     const BLOCKER: &str = "WHO UID USER PID COMM WHAT WHY MODE\nPlayer 1000 sam 2210 player sleep Playing audio block\n";
 
@@ -403,6 +408,40 @@ mod tests {
         let shared = stage.agent.shared();
         shared.jobs.start(&shared, JobSpec::SleepBlockers).unwrap();
         stage.until("the agent's own is told", is_told);
+    }
+
+    /// The agent keeps its lists ready by itself. The person hears of it when that failed.
+    #[gpui::test]
+    fn the_upkeep_of_the_agent_is_told_only_when_it_fails(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.main().click("alarms");
+        let ends = |id, kind: JobKind, end: Result<(), JobError>| {
+            #[derive(Default)]
+            struct Last(std::sync::Mutex<Option<JobSnapshot>>);
+            impl jobs::EventSink for Last {
+                fn emit(&self, job: &JobSnapshot) {
+                    *self.0.lock().unwrap() = Some(job.clone());
+                }
+            }
+            let last = std::sync::Arc::new(Last::default());
+            let job = jobs::JobRegistry::new(last.clone()).register(kind.slug(), kind.title(), None);
+            // Its end is in the snapshot.
+            drop(job.run(|_| end));
+            let job = last.0.lock().unwrap().take().unwrap();
+            stage
+                .cx
+                .update(|cx| app::jobs(cx).update(cx, |jobs, cx| jobs.hear([JobSnapshot { id: JobId(id), ..job }], cx)));
+            stage.cx.run_until_parked();
+        };
+        ends(7001, JobKind::RebuildIntel, Ok(()));
+        ends(7002, JobKind::SleepBlockers, Ok(()));
+        assert!(!stage.main().shows("Preparing your IP lists: done") && stage.main().shows("Reading sleep blockers: done"));
+        ends(
+            7003,
+            JobKind::RebuildIntel,
+            Err(JobError::Failed("The list could not be read.".into())),
+        );
+        assert!(stage.main().shows("Preparing your IP lists failed"));
     }
 
     /// The page may go before the agent has answered, and after it.
