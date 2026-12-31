@@ -89,7 +89,13 @@ fn each_way_begins_what_it_says_once_it_has_what_it_needs(cx: &mut TestAppContex
     let missing = "Turn on at least one of them first.";
     main.click("busy-processor");
     assert!(main.shows(missing));
-    main.click("busy-disk").click("begin-busy");
+    main.click("busy-network").click("begin-busy");
+    stage.until("while the network is busy", || {
+        matches!(holds(&stage), Some((_, AwakeUntil::WhileBusy { conds, .. }))
+            if conds == [BusyCond::Network { above_bytes_per_s: 512_000 }])
+    });
+    stage.until("nothing is on its way", || stage.cx.read(crate::pages::told::at_rest));
+    main.click("busy-network").click("busy-disk").click("begin-busy");
     stage.until("while busy", || {
         matches!(holds(&stage), Some((_, AwakeUntil::WhileBusy { conds, grace_secs: 120 }))
             if conds == [BusyCond::Disk { above_bytes_per_s: 5_242_880 }])
@@ -129,15 +135,19 @@ fn a_hold_that_ended_says_why_and_can_begin_again(cx: &mut TestAppContext) {
     stage.until("the state is known", || main.shows("for-30"));
     main.click("for-30").click("begin-length");
     stage.until("it holds", || main.shows("stop-awake"));
-    let shows = |awake| {
-        told(&stage).power_changed(PowerView { awake, ..has(&stage) });
-    };
-    shows(AwakeView::Ended {
+    let began = holds(&stage).unwrap();
+    main.click("stop-awake");
+    stage.until("it holds no more", || holds(&stage).is_none() && main.shows("begin-length"));
+    let awake = AwakeView::Ended {
         why: "The system ended it".into(),
         at: Timestamp(1),
-    });
+    };
+    told(&stage).power_changed(PowerView { awake, ..has(&stage) });
     stage.until("why it ended", || main.shows("Keep awake ended: The system ended it"));
-    assert!(main.shows("again") && !main.shows("stop-awake"));
+    assert!(!main.shows("stop-awake"));
+    main.click("again");
+    stage.until("it holds again", || main.shows("stop-awake"));
+    assert_eq!(holds(&stage), Some(began), "the same one");
 }
 
 /// One tab in a window of its own, so that a test can reach into it.
@@ -568,6 +578,7 @@ fn adds_attic(stage: &Stage, main: &Page) {
     let form = dialog(stage, main);
     form.click("device-name").type_text("Attic");
     form.click("device-mac").type_text("00:11:22:33:44:55");
+    form.click("device-ip").type_text("192.0.2.7");
     form.click("device-password").type_text("01:02:03:04");
     form.click("save-device");
     closed(stage, main);
@@ -586,6 +597,7 @@ fn a_password_is_never_shown_and_stays_when_not_touched(cx: &mut TestAppContext)
     closed(&stage, &main);
     let saved = devices(&stage).remove(0);
     assert_eq!((saved.name.as_str(), saved.secure_on), ("Cellar", true));
+    assert_eq!(saved.last_ip.as_deref(), Some("192.0.2.7"));
 
     main.click("change-device-1");
     dialog(&stage, &main).click("remove-password").click("device-name").press("enter");
@@ -789,6 +801,51 @@ fn a_schedule_is_added_on_chosen_days_changed_and_removed(cx: &mut TestAppContex
     dialog(&stage, &main).click("Remove schedule");
     stage.until("it is gone", || main.shows("no-schedules"));
     assert!(schedules(&stage).is_empty());
+}
+
+/// Each choice of the form is seen in what the agent keeps, and the list opens the form with it.
+#[gpui::test]
+fn a_schedule_keeps_whom_it_wakes_how_often_its_job_and_whether_it_is_on(cx: &mut TestAppContext) {
+    use dyno_core::power::schedule::{DynoJob, Repeat};
+    use dyno_core::wol::{SecureOnEdit, WolDeviceInput};
+    let (stage, main) = power(cx, "tab-schedule");
+    for (name, mac) in [("Attic", "02:00:5e:10:00:01"), ("Cellar", "02:00:5e:10:00:02")] {
+        let device = WolDeviceInput {
+            id: None,
+            name: name.into(),
+            mac: mac.into(),
+            last_ip: None,
+            interface: None,
+            secure_on: SecureOnEdit::Keep,
+        };
+        stage.link().call(Request::WolSave { device }).unwrap();
+    }
+    stage.until("the schedules are known", || main.shows("no-schedules"));
+    main.click("turn-on");
+    stage.until("scheduled wake is on", || !main.shows("wake-off"));
+    main.click("add-schedule");
+    let form = dialog(&stage, &main);
+    form.click("schedule-name").type_text("Morning");
+    replaces(&form, "schedule-at", "6:30");
+    form.click("schedule-repeat").click("entry-once");
+    // The rest is below the edge.
+    form.scroll("schedule-stays", 0.0, -1000.0);
+    form.click("wakes-2").click("schedule-job").click("save-schedule");
+    closed(&stage, &main);
+    let kept = |stage: &Stage| {
+        let saved = schedules(stage).remove(0);
+        (saved.repeat, saved.wake_devices, saved.job, saved.enabled)
+    };
+    let job = Some(DynoJob::SoftwareInventory);
+    assert_eq!(kept(&stage), (Repeat::Once, vec![2], job, true));
+
+    stage.until("it is in the list", || main.shows("change-schedule-1"));
+    main.click("change-schedule-1");
+    let form = dialog(&stage, &main);
+    form.scroll("schedule-stays", 0.0, -1000.0);
+    form.click("wakes-1").click("wakes-2").click("schedule-on").click("save-schedule");
+    closed(&stage, &main);
+    assert_eq!(kept(&stage), (Repeat::Once, vec![1], job, false), "the rest stays");
 }
 
 /// What was not saved is said, and what the person typed or chose stays.
