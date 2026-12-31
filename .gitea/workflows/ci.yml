@@ -728,7 +728,7 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        # The report of the kit's own tests is kept first, because every run of nextest writes the same file.
+        # A job with several runs of nextest keeps the report of the one before (a test in tools/paddock-dev/src/ci_runs/results_adapt.rs).
         run: |
           ../dev ci test-results keep --label kit
           ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
