@@ -37,6 +37,8 @@ pub(crate) struct InProcess {
     running: Arc<Mutex<Option<Running>>>,
     /// It was started at least once. One that ended then has an end, as a process has.
     launched: Arc<AtomicBool>,
+    /// It can't be started for now.
+    pub refuses: Arc<AtomicBool>,
     pub log: Log,
     /// The computer that it measures.
     pub fake: Fake,
@@ -50,6 +52,7 @@ impl InProcess {
             dirs,
             running: Arc::default(),
             launched: Arc::default(),
+            refuses: Arc::default(),
             log,
             fake,
         }
@@ -76,6 +79,9 @@ impl Launcher for InProcess {
     fn launch(&self) -> Result<(), String> {
         if self.runs() {
             return Ok(());
+        }
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
         let running = Running::start(

@@ -1,0 +1,249 @@
+//! The list as the kit's table shows it.
+
+use super::model::{Cell, Key, Look, Model, Row};
+use super::view::Processes;
+use crate::pages::parts::{badge, row, text, Tone};
+use crate::pages::words::{self, NOTHING};
+use gpui::menu::Entry;
+use gpui::number::Region;
+use gpui::table::{Branch, Column, Order, Rows, Sort, Width};
+use gpui::theme::Theme;
+use gpui::tip::tip;
+use gpui::{
+    div, px, relative, AnyElement, App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, WeakEntity, Window,
+};
+
+/// So much fills the bar behind a number: percent of the processor, bytes, and bytes each second.
+const FULL: [(&str, f64); 3] = [("cpu", 40.0), ("memory", 2_147_483_648.0), ("disk", 52_428_800.0)];
+/// A smaller part looks like a line between two columns.
+const LEAST: f64 = 0.03;
+
+pub(super) fn columns() -> Vec<Column> {
+    let number = |id, title, width| Column::new(id, title).number().width(Width::Fixed(width)).sorts(Order::Down);
+    vec![
+        Column::new("name", "Name")
+            .always()
+            .width(Width::Share { share: 1.0, least: 200.0 })
+            .sorts(Order::Up),
+        number("cpu", "CPU", 96.0),
+        number("memory", "Memory", 108.0),
+        number("disk", "Disk", 108.0)
+            .about("Read and written together, each second")
+            .from_width(640.0),
+        Column::new("user", "Account")
+            .width(Width::Fixed(130.0))
+            .sorts(Order::Up)
+            .from_width(520.0),
+        number("pid", "PID", 72.0).from_width(760.0),
+    ]
+}
+
+/// How the person looks at the processes, for as long as the program runs.
+#[derive(Default)]
+pub(super) struct Kept(pub Look);
+
+impl Global for Kept {}
+
+pub(super) struct List {
+    pub model: Model,
+    page: WeakEntity<Processes>,
+}
+
+impl List {
+    pub fn new(look: Look, page: WeakEntity<Processes>) -> Self {
+        Self {
+            model: Model::new(look),
+            page,
+        }
+    }
+
+    /// Changes how the person looks at it, and keeps that.
+    pub fn look(&mut self, change: impl FnOnce(&mut Model), cx: &mut App) {
+        change(&mut self.model);
+        cx.set_global(Kept(self.model.look().clone()));
+    }
+
+    fn at(&self, place: u64) -> Option<&Row> {
+        self.model.rows().get(place as usize)
+    }
+}
+
+/// The number in this column, and whether it is only a part of the whole.
+fn number(row: &Row, column: &str) -> Option<(Cell, bool)> {
+    match column {
+        "cpu" => Some((row.cpu, row.partial.cpu)),
+        "memory" => Some((row.memory, row.partial.memory)),
+        "disk" => Some((row.disk, row.partial.disk)),
+        _ => None,
+    }
+}
+
+fn written(column: &str, value: f64, partial: bool, region: &Region) -> String {
+    let value = match column {
+        "cpu" => words::percent(value, region),
+        "memory" => words::memory(value as u64, region),
+        _ => words::rate(value, region),
+    };
+    // The sign stands before the number, so that the column stays in line.
+    if partial {
+        format!("≥ {value}")
+    } else {
+        value
+    }
+}
+
+const PARTIAL: &str = "Partial: some values could not be read";
+
+impl Rows for List {
+    type Key = Key;
+    const MENU: bool = true;
+
+    fn count(&self) -> u64 {
+        self.model.rows().len() as u64
+    }
+
+    fn key(&self, place: u64) -> Option<Key> {
+        self.at(place).map(|r| r.key.clone())
+    }
+
+    fn place(&self, key: &Key) -> Option<u64> {
+        self.model.place(key).map(|p| p as u64)
+    }
+
+    fn text(&self, place: u64, column: &'static str, cx: &App) -> SharedString {
+        let Some(row) = self.at(place) else {
+            return SharedString::default();
+        };
+        match (column, number(row, column)) {
+            (_, Some((Ok(value), partial))) => written(column, value, partial, Region::get(cx)).into(),
+            (_, Some((Err(_), _))) => "Unavailable".into(),
+            ("name", _) => row.name.clone().into(),
+            ("user", _) => row.user.clone().unwrap_or_else(|| NOTHING.into()).into(),
+            _ => row.pid.map(|pid| pid.to_string()).unwrap_or_default().into(),
+        }
+    }
+
+    fn cell(&self, place: u64, column: &'static str, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let r = self.at(place)?;
+        match number(r, column) {
+            Some((value, partial)) => Some(self.number_cell(r, place, column, value, partial, cx)),
+            None if column == "name" && (r.count > 1 || r.suspended) => Some(name_cell(r, place, cx)),
+            None => None,
+        }
+    }
+
+    fn sort(&mut self, by: Sort, cx: &mut App) {
+        self.look(|m| m.sort(by), cx);
+    }
+
+    fn branch(&self, place: u64) -> Option<Branch> {
+        self.at(place).map(|r| Branch {
+            level: r.level,
+            open: r.open,
+            heading: false,
+        })
+    }
+
+    fn toggle(&mut self, place: u64, cx: &mut App) {
+        if let Some(key) = self.key(place) {
+            self.look(|m| m.toggle(&key), cx);
+        }
+    }
+
+    fn menu(&self, key: &Key, _: &App) -> Vec<Entry> {
+        let Some(row) = self.model.row(key).filter(|r| r.key != Key::Others) else {
+            return Vec::new();
+        };
+        let (name, process) = (SharedString::from(row.name.clone()), row.process);
+        type Does = fn(&mut Processes, dyno_core::process::ProcessRef, SharedString, &mut Window, &mut gpui::Context<Processes>);
+        let of = |label: &'static str, does: Does| {
+            let (page, name) = (self.page.clone(), name.clone());
+            process.map(|process| {
+                // A page that was left has no rows any more.
+                Entry::new(label, move |window, cx| {
+                    gpui::if_there(page.update(cx, |page, cx| does(page, process, name.clone(), window, cx)))
+                })
+            })
+        };
+        let search = {
+            let name = name.clone();
+            Entry::new("Search the web...", move |window, cx| {
+                crate::dialogs::search_the_web(name.clone(), window, cx)
+            })
+        };
+        let first = [
+            of("Details", |page, process, name, _, cx| page.show(process, name, cx)),
+            of("Open file location", |page, process, _, _, cx| page.open_location(process, cx)),
+        ];
+        let hash = of("Search file hash on VirusTotal...", |_, process, name, window, cx| {
+            crate::dialogs::search_the_hash(name, process, window, cx);
+        });
+        first.into_iter().flatten().chain([search]).chain(hash).collect()
+    }
+}
+
+impl List {
+    /// A number with a bar behind it that shows how large it is.
+    fn number_cell(&self, r: &Row, place: u64, column: &'static str, value: Cell, partial: bool, cx: &App) -> AnyElement {
+        let t = Theme::get(cx);
+        let words = self.text(place, column, cx);
+        let named = SharedString::from(format!("{column} {}: {words}", r.name));
+        let frame = div()
+            .id((column, place as usize))
+            .debug_selector(move || named.to_string())
+            .relative()
+            .w_full()
+            .h(t.density.row_height - px(7.0))
+            .flex()
+            .items_center()
+            .justify_end();
+        match value {
+            Err(why) => frame
+                .text_color(t.colors.text_muted)
+                .italic()
+                .tooltip(tip(format!("Unavailable: {why}")))
+                .child(words)
+                .into_any_element(),
+            Ok(value) => {
+                let full = FULL.iter().find(|(c, _)| *c == column).map_or(1.0, |f| f.1);
+                let part = (value / full).min(1.0);
+                let color = if self.model.look().sort.column == column {
+                    t.accent.tint
+                } else {
+                    t.colors.neutral_tint
+                };
+                let bar = div().absolute().left_0().top_0().bottom_0().rounded(t.radius.tag).bg(color);
+                let frame = frame
+                    .children((part >= LEAST).then(|| bar.w(relative(part as f32))))
+                    .child(div().relative().px(t.space.s1).child(words));
+                if partial {
+                    frame.tooltip(tip(PARTIAL)).into_any_element()
+                } else {
+                    frame.into_any_element()
+                }
+            }
+        }
+    }
+}
+
+/// A name with how many processes it stands for, or that it stands still.
+fn name_cell(r: &Row, place: u64, cx: &App) -> AnyElement {
+    let t = Theme::get(cx);
+    let name = SharedString::from(r.name.clone());
+    let color = if r.suspended { t.colors.text_muted } else { t.colors.text };
+    let name = text(t.text.body)
+        .id(("name", place as usize))
+        .min_w(px(0.0))
+        .truncate()
+        .text_color(color)
+        .child(name.clone())
+        .tooltip(tip(name));
+    let count = (r.count > 1).then(|| badge(Region::get(cx).number(r.count as f64, 0), Tone::Info, cx));
+    row(t.space.s1)
+        .min_w(px(0.0))
+        .child(name)
+        .children(count)
+        .children(r.suspended.then(|| badge("Suspended", Tone::Warning, cx)))
+        .into_any_element()
+}
