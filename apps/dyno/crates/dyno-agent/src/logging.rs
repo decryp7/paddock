@@ -38,6 +38,16 @@ pub fn chosen(config: &std::path::Path) -> paddock_log::LogSettings {
     })
 }
 
+/// Takes over the level that the person has chosen by now, for an agent that waited for its turn. The two limits of the files stay as they were
+/// when its log began.
+pub fn take_level(log: &LogHandle, dirs: &Dirs) {
+    let (before, chosen) = (log.level(), chosen(dirs.places().config()).level);
+    if before != chosen {
+        log.set_level(chosen);
+        log::info!(Before:? = before, Level:? = log.level(); "The log's level was changed while this agent waited");
+    }
+}
+
 /// Logs a refused data folder (ER-27): the kind of folder, the reason class and the next step, in the OS's own logs folder, because the
 /// refused folder itself is never written to (not even a log) and a process started at login has no standard error anyone reads. No path
 /// and no account id (the logging rules): the full text stays on standard error. The line is what the Report-a-problem bundle then shows.

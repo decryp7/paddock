@@ -353,7 +353,7 @@ fn run(taken: Taken) -> Result<(), StartError> {
         return Err(StartError::DataFolderRefused(text));
     }
     // First: the agent's own dated log (and its panic hook), so every step below is in a file even under launchd.
-    let _log = crate::logging::install(&dirs);
+    let log = crate::logging::install(&dirs);
     log::info!(
         ParentPid = crate::logging::parent_pid(),
         ParentName = crate::logging::parent_name(),
@@ -370,6 +370,10 @@ fn run(taken: Taken) -> Result<(), StartError> {
         if taken == Taken::Waits && !waits_its_turn(&dirs) {
             STOPPED.store(true, Ordering::SeqCst);
             return Ok(());
+        }
+        // The person may have changed it since this agent was started, which can be days ago.
+        if let Some(log) = log.as_ref().filter(|_| taken == Taken::Waits) {
+            crate::logging::take_level(log, &dirs);
         }
         let (platform, details) = platforms(&dirs);
         // Takes the data folder's agent lock first: a second agent ends here, before it opens or writes anything.

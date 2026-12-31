@@ -346,6 +346,29 @@ fn the_services_agent_waits_while_another_runs_and_then_takes_over() {
     assert_eq!(exits(services).code(), Some(0));
 }
 
+/// "When it starts the next time" holds for an agent that was started long ago and only waited.
+#[test]
+fn an_agent_that_waited_logs_as_the_person_chose_meanwhile() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = dyno_agent::paths::Dirs::at(tmp.path().join(dyno_core::names::AGENT_FOLDER));
+    let mut apps = start(dirs.root());
+    ready(&mut apps, &dirs);
+    let mut services = start_as_the_service(dirs.root());
+    waits(&mut services, &dirs);
+    let settings = r#"{"version":1,"sections":{"pd.logging":{"level":"debug"}}}"#;
+    std::fs::write(tmp.path().join("settings.json"), settings).unwrap();
+    term(&apps);
+    assert_eq!(exits(apps).code(), Some(0));
+    ready(&mut services, &dirs);
+    term(&services);
+    assert_eq!(exits(services).code(), Some(0));
+    let changed = |line: &&str| line.contains("The log's level was changed while this agent waited");
+    let said = evidence(&dirs);
+    let line = said.lines().find(changed).unwrap_or_else(|| panic!("the level stayed{said}"));
+    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!((&line["Before"], &line["Level"]), (&"Info".into(), &"Debug".into()));
+}
+
 /// An update replaced the files while it waited. It never runs the old code under the name of the new one: it ends, and the service manager
 /// starts the new one.
 #[test]
