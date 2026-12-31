@@ -768,6 +768,9 @@ mod in_a_window {
         assert!(main.shows("What the system said") && main.shows("close-details"));
         let size = main.frame().size;
         sizes::fits_everywhere(&main);
+        // It draws no frame of its own, so nothing above says when it is cut away. In a narrow window one scrolls to it.
+        main.resize(1440.0, 900.0);
+        assert!(main.shows("close-details"), "beside the list");
         main.resize(size.width.into(), size.height.into());
         main.click("copy-shown-issue");
         let words = copied(&stage);
