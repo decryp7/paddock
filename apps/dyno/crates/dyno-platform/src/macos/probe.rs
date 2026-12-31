@@ -241,7 +241,7 @@ mod tests {
             .disks
             .iter()
             .all(|d| !d.mount.starts_with("/System/Volumes/") || d.mount.ends_with("/Data")));
-        assert!(x.uptime_secs > 0);
+        assert!(x.uptime_secs.value().is_some_and(|secs| *secs > 0));
         assert!(x.cpu.core_kinds.is_empty() || x.cpu.core_kinds.len() == x.cpu.per_core.len());
         assert_eq!(x.cpu.core_frequency_mhz.len(), x.cpu.per_core.len());
         match &x.gpu {

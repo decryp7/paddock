@@ -60,6 +60,8 @@ pub struct SysinfoSensors {
     components: Option<Components>,
     battery: BatteryReader,
     probe: Box<dyn SensorProbe>,
+    /// Asks the system how long it runs. A test gives one that fails.
+    uptime: fn() -> Result<u64, sysinfo::Error>,
     last: Option<Instant>,
     ticks: u64,
     last_storage: Option<Instant>,
@@ -118,6 +120,7 @@ impl SysinfoSensors {
             components: None,
             battery: BatteryReader::new(BATTERY_EVERY),
             probe,
+            uptime: System::uptime,
             last: None,
             ticks: 0,
             last_storage: None,
@@ -320,7 +323,7 @@ impl SystemSensors for SysinfoSensors {
             battery: self.battery.read(),
             temperatures,
             fans: Reading::unavailable(NO_FANS),
-            uptime_secs: System::uptime().unwrap_or(0),
+            uptime_secs: Reading::from_result((self.uptime)().map_err(|why| format!("The system did not say how long it runs ({why})"))),
         };
         self.probe.enrich(&mut sample);
         self.ticks = self.ticks.wrapping_add(1);
@@ -552,6 +555,15 @@ mod tests {
     }
 
     #[test]
+    fn a_system_that_does_not_say_how_long_it_runs_was_not_started_just_now() {
+        let mut s = SysinfoSensors::new(Box::new(NoProbe));
+        s.uptime = || Err(sysinfo::Error::Unsupported);
+        let sample = s.sample(Timestamp(1)).unwrap();
+        let why = sample.uptime_secs.unavailable_reason().expect("no number");
+        assert!(why.starts_with("The system did not say how long it runs ("), "{why}");
+    }
+
+    #[test]
     fn samples_this_machine() {
         let mut s = SysinfoSensors::new(Box::new(Mark));
         let first = s.sample(Timestamp(1)).unwrap();
@@ -573,7 +585,7 @@ mod tests {
             assert!(all.iter().all(|n| is_of_the_person(&n.name)), "{all:?}");
         }
         assert_eq!(second.fans, Reading::unavailable("probe ran"));
-        assert!(second.uptime_secs > 0);
+        assert!(second.uptime_secs.value().is_some_and(|secs| *secs > 0));
         let mut quiet = SysinfoSensors::new(Box::new(NoProbe));
         assert_eq!(quiet.sample(Timestamp(0)).unwrap().fans, Reading::unavailable(NO_FANS));
     }

@@ -39,8 +39,8 @@ pub struct StatusJson {
     pub network_down_bps: Option<f64>,
     /// Network, bytes per second.
     pub network_up_bps: Option<f64>,
-    /// Seconds since boot.
-    pub uptime_secs: u64,
+    /// Seconds since boot. `None`: the system did not say it.
+    pub uptime_secs: Option<u64>,
     /// Dyno's own cost.
     pub dyno_cpu_percent: Option<f32>,
 }
@@ -109,7 +109,7 @@ pub fn status_data(u: &LiveUpdate, agent: &AgentInfo) -> StatusJson {
             .collect(),
         network_down_bps: s.network_totals().value().map(|(down, _)| *down),
         network_up_bps: s.network_totals().value().map(|(_, up)| *up),
-        uptime_secs: s.uptime_secs,
+        uptime_secs: s.uptime_secs.value().copied(),
         dyno_cpu_percent: u.overhead.agent_cpu(),
     }
 }
@@ -158,7 +158,10 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
         let missing = b.missing.as_ref().map(|why| format!(" ({why})")).unwrap_or_default();
         out += &format!("Battery   {:.0}%{missing}\n", b.charge);
     }
-    out += &format!("Uptime    {}\n", duration(s.uptime_secs));
+    out += &match &s.uptime_secs {
+        Reading::Available(secs) => format!("Uptime    {}\n", duration(*secs)),
+        Reading::Unavailable(why) => format!("Uptime    not known: {why}\n"),
+    };
     let cpu = u.overhead.agent_cpu();
     let cpu = cpu.map_or_else(|| "CPU not known".into(), |cpu| format!("{cpu:.1}% CPU"));
     let memory = u.overhead.agent_memory().map_or_else(|| "memory not known".into(), bytes);
@@ -498,6 +501,16 @@ mod tests {
         assert_eq!(j["agent"]["pid"], 42);
         assert_eq!(j["memoryTotalBytes"], 8u64 << 30);
         assert!(j["cpuPercent"].is_number() && j["disks"].is_array());
+        assert!(text.contains("Uptime    1m\n") && j["uptimeSecs"] == 60, "{text}");
+    }
+
+    #[test]
+    fn an_uptime_that_nobody_knows_is_no_number() {
+        let mut live = live();
+        live.system.uptime_secs = Reading::unavailable("no answer");
+        assert!(status_text(&live, &info()).contains("Uptime    not known: no answer\n"));
+        let j: serde_json::Value = serde_json::from_str(&json(&status_data(&live, &info()))).unwrap();
+        assert_eq!(j.get("uptimeSecs"), Some(&serde_json::Value::Null));
     }
 
     #[test]

@@ -589,7 +589,7 @@ pub fn quiet_sample(at: Timestamp) -> SystemSample {
         battery: Reading::Available(None),
         temperatures: Reading::unavailable("Fake"),
         fans: Reading::unavailable("Fake"),
-        uptime_secs: 60,
+        uptime_secs: Reading::Available(60),
     }
 }
 

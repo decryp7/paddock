@@ -767,6 +767,37 @@ fn a_program_that_stays_says_whether_something_still_measures() {
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
 }
 
+/// What the service did after the stop for an update decides over what was true at the stop.
+#[test]
+fn how_the_service_came_back_decides_what_is_said() {
+    let gone = || Some(Left::Nothing(quit::AllGone::MADE_UP));
+    let done = || Worked::Done(Ended::Everything);
+    let title = |worked, left, back| {
+        let (worked, left) = stands(worked, left, back);
+        stays(&worked, left).0
+    };
+    let not_known = "It is not known whether Dyno still measures";
+    let no_answer = || Err("dyno.plist cannot be read".to_string());
+    for (worked, left, back, says) in [
+        (done(), gone(), Ok(true), "Dyno shows nothing new"),
+        (done(), gone(), Ok(false), "Dyno no longer measures"),
+        (done(), gone(), no_answer(), not_known),
+        (Worked::TooLate, None, Ok(true), "Dyno shows nothing new"),
+        (Worked::TooLate, None, Ok(false), not_known),
+        (Worked::TooLate, gone(), no_answer(), not_known),
+        (Worked::Failed("The agent still answers.".into()), None, no_answer(), not_known),
+    ] {
+        assert_eq!(title(worked, left, back), says);
+    }
+    let (worked, left) = stands(done(), gone(), no_answer());
+    let text = "Dyno stopped measuring for the update, and whether its service measures again is not known. Dyno.plist cannot be read. \
+                Quit Dyno and open it again.";
+    assert_eq!(stays(&worked, left).1, text);
+    // The first reason stays.
+    let (worked, left) = stands(Worked::Failed("The agent still answers.".into()), None, no_answer());
+    assert!(stays(&worked, left).1.starts_with("The agent still answers."));
+}
+
 /// It is opened by its command in the Help menu. The person sees what is in it before it is saved, and the running agent has its part.
 #[gpui::test]
 fn a_problem_report_holds_what_the_agent_says(cx: &mut TestAppContext) {

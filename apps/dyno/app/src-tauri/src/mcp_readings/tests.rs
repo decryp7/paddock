@@ -135,7 +135,7 @@ fn group(name: &str, pid: u32, cpu: f32, memory: u64) -> AppGroup {
 
 fn live() -> LiveUpdate {
     let mut system = quiet_sample(Timestamp(1_700_000_000_000));
-    system.uptime_secs = 93_784;
+    system.uptime_secs = Reading::Available(93_784);
     system.cpu.total = 37.46;
     system.cpu.per_core = vec![80.0, 10.04, 30.0, 29.8];
     system.memory.swap_used = 512 << 20;
@@ -513,7 +513,9 @@ fn system_summary_still_answers_when_only_the_inventory_fails() {
                 }
             }
             fn live(&self) -> Result<LiveUpdate, String> {
-                self.0.live()
+                let mut live = self.0.live()?;
+                live.system.uptime_secs = Reading::unavailable("The system did not say it.");
+                Ok(live)
             }
         }
         NoInventory(FakeAgent::new())
@@ -539,6 +541,11 @@ fn system_summary_still_answers_when_only_the_inventory_fails() {
     let out: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(out["os"]["available"], json!(false));
     assert!(out["os"]["reason"].as_str().unwrap().contains("still being read"));
+    assert_eq!(
+        out["uptimeSeconds"],
+        json!({"available": false, "reason": "The system did not say it."}),
+        "no number"
+    );
     assert_eq!(out["cpu"]["percent"], 37.5);
 }
 

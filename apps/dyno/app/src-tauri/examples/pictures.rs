@@ -163,7 +163,7 @@ fn sample(at: Timestamp) -> SystemSample {
         celsius: 41.0 + busy * 40.0,
         critical: Some(100.0),
     }]);
-    s.uptime_secs = 3 * 86_400 + 5 * 3_600;
+    s.uptime_secs = Reading::Available(3 * 86_400 + 5 * 3_600);
     s
 }
 

@@ -539,6 +539,8 @@ pub(crate) struct FakeLogin {
     pub files: paddock_service::testing::FakeSystem,
     /// The agent that the service runs: only the system's command ends it, and a resume starts it again.
     pub service: Arc<Mutex<Option<InProcess>>>,
+    /// The system answers nothing about the service's job, as a `launchctl` that is stuck: its state says only that it is installed.
+    pub silent: Arc<AtomicBool>,
 }
 
 impl FakeLogin {
@@ -556,6 +558,7 @@ impl FakeLogin {
             item: paddock_desktop::login::Memory::default(),
             files: paddock_service::testing::FakeSystem::default(),
             service: Arc::default(),
+            silent: Arc::default(),
         }
     }
 
@@ -643,7 +646,9 @@ impl paddock_service::login::LoginService for Item {
 impl AgentService for Item {
     fn state(&mut self) -> Result<ServiceState, String> {
         self.did("asked whether it runs");
-        self.login.state.lock().unwrap().clone()
+        let mut state = self.login.state.lock().unwrap().clone()?;
+        state.supervises &= !self.login.silent.load(Ordering::SeqCst);
+        Ok(state)
     }
     fn repair(&mut self, _: crate::login::AnswerFn) -> Result<bool, String> {
         self.did("repair");
@@ -651,6 +656,9 @@ impl AgentService for Item {
     }
     fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
         self.did("asked how to stop it");
+        if self.login.silent.load(Ordering::SeqCst) {
+            return Err("launchctl print: no answer".into());
+        }
         let state = self.login.state.lock().unwrap().clone()?;
         let runs = state.supervises && self.login.service.lock().unwrap().is_some();
         Ok(runs.then(|| paddock_service::stop::StopMechanism::SystemdUser {
@@ -659,6 +667,9 @@ impl AgentService for Item {
     }
     fn resume(&mut self) -> Result<bool, String> {
         self.did("resume");
+        if self.login.silent.load(Ordering::SeqCst) {
+            return Err("The service could not be started again.".into());
+        }
         if let Some(agent) = self.login.service.lock().unwrap().as_ref() {
             agent.launch()?;
             self.login.supervise(true);
