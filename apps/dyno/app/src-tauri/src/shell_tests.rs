@@ -967,6 +967,7 @@ fn what_a_fast_reading_of_the_alarms_says_is_not_written_over() {
         })),
         _ => Some(Reply::Ok),
     });
+    s.shell.alarm(alarm(false, AlarmState::Active));
     let lists = || agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
     let lost = LostEvents {
         activity: 0,
@@ -981,6 +982,7 @@ fn what_a_fast_reading_of_the_alarms_says_is_not_written_over() {
         with(Start::EndsFirst, || s.shell.live(update(5.0)));
         assert_eq!(lists(), n);
         assert!(s.shell.asks_for_alarms_again(), "the agent tries again, so another answer can come");
+        assert_eq!(s.shell.alarmed().len(), 1, "what was known stays while nothing can be read");
     }
 }
 
