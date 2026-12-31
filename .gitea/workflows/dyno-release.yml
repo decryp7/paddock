@@ -198,6 +198,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+    # All runs share the Mac's one keychain, and the first job to end locks it. So one of them seals at a time, and the next one waits. A third
+    # one takes the place of the one that waits, which then ends cancelled: run its failed jobs again.
+    concurrency:
+      group: ${{ matrix.os == 'macos-latest' && 'seal-on-the-mac' || format('dyno-bundle-{0}-{1}', github.run_id, matrix.os) }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     # Version 4 of the image has the libraries that GPUI needs.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || '' }}
@@ -317,7 +322,10 @@ jobs:
           PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
           ./dev bundle make --release apps/dyno/app/src-tauri "$RUNNER_TEMP/packages"
 
-      # Also when a step above failed or the job was cancelled. Both are tried, whatever the other one said.
+      # Also when a step above failed or the job was cancelled. Both are tried, whatever the other one said. When the runner itself was killed,
+      # no step runs any more. Then a person types on that Mac:
+      #   security lock-keychain ~/Library/Keychains/paddock-ci-signing.keychain-db
+      #   hdiutil info                          names the images that are open; close one with: hdiutil detach -force <its folder>
       - name: Lock the keychain and close the images again
         if: ${{ always() && runner.os == 'macOS' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}

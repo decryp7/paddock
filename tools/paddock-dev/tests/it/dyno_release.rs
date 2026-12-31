@@ -551,6 +551,15 @@ pub(crate) mod started {
         assert_eq!(build[at(name)]["if"].as_str(), Some("${{ always() && runner.os == 'macOS' }}"));
         assert_eq!(at(name), at("Build Dyno and make its packages") + 1);
         assert!(at("Allow our seal to this job") < at(name));
+        // The one that ends first must not lock it while another run still seals.
+        let group = &parsed["jobs"]["bundle"]["concurrency"];
+        assert!(
+            group["group"]
+                .as_str()
+                .unwrap()
+                .starts_with("${{ matrix.os == 'macos-latest' && 'seal-on-the-mac' ||")
+        );
+        assert_eq!(group["cancel-in-progress"].as_bool(), Some(false));
 
         let tried = |keychain: &str, image: &str| {
             let mut job = Job::new();
