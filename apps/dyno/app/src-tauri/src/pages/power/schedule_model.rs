@@ -283,7 +283,7 @@ mod tests {
             validate(&input, &[], &[]).err().map(|wrong| wrong.field)
         };
         assert_eq!(field("06:30", "45"), None);
-        assert_eq!(field("6.30", "45"), Some(Some(WakeField::Time)));
+        assert_eq!(field("6.75", "45"), Some(Some(WakeField::Time)));
         for minutes in ["", "0", "721", "half an hour"] {
             assert_eq!(field("06:30", minutes), Some(Some(WakeField::Then)), "{minutes:?}");
         }

@@ -66,6 +66,12 @@ pub(super) fn silence(stage: &Stage) -> SampleHold {
     hold
 }
 
+/// See [`Link::catches_jobs`].
+pub(crate) fn catch_jobs(stage: &Stage) -> Vec<dyno_core::jobs::JobSpec> {
+    stage.cx.run_until_parked();
+    stage.cx.update(|cx| link(cx).clone().update(cx, |link, _| link.catches_jobs()))
+}
+
 /// News of the agent. What the shell judges goes through it, as the agent's own does.
 pub(crate) fn tell(stage: &Stage, push: Push) {
     use crate::link::Sink;

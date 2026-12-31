@@ -12,10 +12,10 @@ use gpui::font::MONO;
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Subscription, Window,
 };
-use paddock_desktop::dialogs::Confirm;
+use paddock_desktop::dialogs::{Confirm, OwnButtons};
 
 /// Who has this file open?
 #[derive(Debug, Clone, PartialEq)]
@@ -142,8 +142,8 @@ impl Lockers {
     }
 }
 
-impl Render for Lockers {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Lockers {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
         let find = Button::new("lockers-find", Kind::Main, "Find").off(self.wanted(cx).is_none());
@@ -168,7 +168,10 @@ impl Render for Lockers {
                     .child(find.on_click(cx.listener(|view, _, _, cx| view.find(cx)))),
             )
             .child(shown)
-            .child(buttons(cx).child(close("lockers-close", "Close")))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        buttons(cx).child(close("lockers-close", "Close"))
     }
 }
 

@@ -30,7 +30,8 @@ pub(super) fn columns() -> Vec<Column> {
         number("memory", "Memory", 108.0),
         number("disk", "Disk", 108.0)
             .about("Read and written together, each second")
-            .from_width(640.0),
+            // With the account there is no room for it below this, and that one stays longer.
+            .from_width(702.0),
         Column::new("user", "Account")
             .width(Width::Fixed(130.0))
             .sorts(Order::Up)
@@ -253,6 +254,23 @@ fn name_cell(r: &Row, place: u64, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_table_loses_the_disk_before_the_account() {
+        let shown = |width: f32| {
+            let columns = columns();
+            let fitting = gpui::table::fit(&columns, |_| true, width);
+            fitting
+                .iter()
+                .map(|(place, _)| columns[*place].id.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(shown(640.0), "name cpu memory user");
+        assert_eq!(shown(701.0), "name cpu memory user");
+        assert_eq!(shown(720.0), "name cpu memory disk user");
+        assert_eq!(shown(800.0), "name cpu memory disk user pid");
+    }
 
     #[test]
     fn a_bar_shows_how_much_and_never_more_than_all() {

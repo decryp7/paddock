@@ -25,6 +25,8 @@ const KEPT: i64 = 3_600_000;
 const HOLDS: i64 = 3 * STEP;
 /// The history of the last hour has a point so often.
 const STEP: i64 = 5_000;
+/// Between the last reading before the clock was set back and the first one after: how long it was, nobody knows.
+const STEP_BACK: i64 = 1_000;
 
 /// Something that is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -211,7 +213,15 @@ impl Known {
         let Shows::Now(update) = all(&self.now).shows(standing) else {
             return;
         };
-        self.at = update.system.at.millis();
+        let at = update.system.at.millis();
+        if at < self.at {
+            // The clock was set back. What came before stays before, so all of it goes back with the clock.
+            let back = self.at - at + STEP_BACK;
+            for (then, _) in self.past.values_mut().flatten() {
+                *then -= back;
+            }
+        }
+        self.at = at;
         let new: Vec<Metric> = Metric::CHOICES.into_iter().filter(|m| !self.past.contains_key(m)).collect();
         for metric in new {
             self.past.insert(metric, Vec::new());
@@ -367,6 +377,7 @@ impl Known {
 
     /// The history fills what lies before the first reading, and where none came for a while.
     fn fills_with(&mut self, points: &[HistoryPoint]) {
+        let now = self.at;
         for (metric, past) in &mut self.past {
             let known = |at: i64| {
                 let next = past.partition_point(|(then, _)| *then < at);
@@ -375,7 +386,8 @@ impl Known {
             };
             let new: Vec<_> = points
                 .iter()
-                .filter(|p| !known(p.at.millis()))
+                // What is later than now is from before the clock was set back.
+                .filter(|p| p.at.millis() <= now && !known(p.at.millis()))
                 .filter_map(|p| Some((p.at.millis(), kept_of(metric, p)?)))
                 .collect();
             past.extend(new);
@@ -563,6 +575,25 @@ mod tests {
         busy(2_000, Reading::unavailable("It is not told."));
         assert_eq!(known.past[&Metric::DiskActivity], [(1_000, 40.0)]);
         assert_eq!(known.past[&Metric::NetworkDown].len(), 2, "the others go on");
+    }
+
+    /// The person set the clock back, or the system did. The readings go in the order in which they were made.
+    #[test]
+    fn after_a_clock_that_was_set_back_the_line_goes_on() {
+        let mut known = Known::default();
+        for (second, cpu) in [(990, 10.0), (1000, 20.0), (400, 30.0), (400, 99.0), (410, 40.0)] {
+            hears(&mut known, reading(second * 1000, cpu));
+        }
+        let line = |known: &Known| known.line(&Metric::CpuTotal, 20_000, 3);
+        assert_eq!(line(&known), [Some(10.0), Some(30.0), Some(40.0)]);
+        // The history has a point from before, which is later by the clock of now.
+        known.fills_with(&[HistoryPoint {
+            at: Timestamp(700_000),
+            cpu: 77.0,
+            ..HistoryPoint::default()
+        }]);
+        hears(&mut known, reading(420_000, 50.0));
+        assert_eq!(line(&known), [Some(30.0), Some(40.0), Some(50.0)]);
     }
 
     #[test]

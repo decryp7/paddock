@@ -8,9 +8,9 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::InputState;
 use gpui::field::{Choice, Chosen, Entry, Field};
 use gpui::theme::Theme;
-use gpui::{div, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window};
+use gpui::{div, px, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window};
 use paddock_desktop::board::Board;
-use paddock_desktop::dialogs::{self, Confirm};
+use paddock_desktop::dialogs::{self, Confirm, OwnButtons};
 use paddock_widgets::{Edit, PlacementId, Widget};
 
 /// The lengths of a graph, in seconds.
@@ -47,7 +47,7 @@ struct Options {
 }
 
 /// The metrics that this widget can show: those of its kind, and the one that it has.
-fn metrics(widget: &DashboardWidget) -> Vec<Metric> {
+pub(super) fn metrics(widget: &DashboardWidget) -> Vec<Metric> {
     let ranked = widget.kind == DashboardKind::TopProcesses;
     // The apps are ranked by one of two values.
     let fits = |m: &Metric| widget.kind.accepts(m) && (!ranked || matches!(m, Metric::CpuTotal | Metric::Memory));
@@ -168,13 +168,16 @@ impl Options {
     }
 }
 
-impl Render for Options {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Options {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let length = self.length.as_ref().map(|c| Field::choice("length", "Time shown", c, cx));
         let limits = self.limits.as_ref().map(|[warning, critical]| {
             let about = "In the unit of the value. Empty: none.";
-            let field = |id: &'static str, label: &'static str, state| div().flex_1().child(Field::text(id, label, state, cx).about(about));
+            let field = |id: &'static str, label: &'static str, state| {
+                let field = Field::text(id, label, state, cx).about(about);
+                div().flex_1().min_w(px(0.0)).child(field)
+            };
             div()
                 .flex()
                 .gap(t.space.s3)
@@ -185,16 +188,6 @@ impl Render for Options {
             .wrong
             .clone()
             .map(|why| div().debug_selector(|| "wrong".into()).text_color(t.colors.danger).child(why));
-        let buttons = div()
-            .flex()
-            .justify_end()
-            .gap(t.space.s2)
-            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
-            .child(
-                Button::new("save", Kind::Main, "Save options")
-                    .off(self.saving)
-                    .on_click(cx.listener(|o, _, window, cx| o.save(window, cx))),
-            );
         div()
             .flex()
             .flex_col()
@@ -204,7 +197,19 @@ impl Render for Options {
             .children(length)
             .children(limits)
             .children(wrong)
-            .child(buttons)
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .justify_end()
+            .gap(Theme::get(cx).space.s2)
+            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
+            .child(
+                Button::new("save", Kind::Main, "Save options")
+                    .off(self.saving)
+                    .on_click(cx.listener(|o, _, window, cx| o.save(window, cx))),
+            )
     }
 }
 

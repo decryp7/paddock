@@ -48,6 +48,11 @@ pub(crate) fn checks(cx: &mut App) -> Entity<Checks> {
     made
 }
 
+/// Whether a check runs, wherever it began.
+pub(crate) fn is_asking(cx: &App) -> bool {
+    cx.try_global::<Kept>().is_some_and(|kept| kept.0.read(cx).is_asking())
+}
+
 /// What the agent found, or why it knows nothing yet.
 pub(crate) fn known(found: Reading<Diagnosis>) -> Result<Diagnosis, CommandError> {
     match found {
@@ -134,6 +139,12 @@ impl Checks {
     /// The results so far.
     pub(super) fn known(&self) -> Option<&Results> {
         self.results.as_ref()
+    }
+
+    /// So many results are kept.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.known().map_or(0, |all| all.all().count())
     }
 
     pub(super) fn chosen(&self) -> &Chosen {

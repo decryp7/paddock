@@ -10,7 +10,7 @@
 use crate::parse::hardware::{parse_smartctl_ssd, smartctl_refusal_kind, Refusal};
 use crate::parse::smart::{scan_devices, ScanDevice};
 use crate::smartctl_search::{self, SearchEnv, SystemEnv};
-use dyno_core::hardware::{BatteryCapacity, DiskWear, OsThrottle};
+use dyno_core::hardware::{BatteryCapacity, DiskWear, NoLimit, OsThrottle};
 use dyno_core::helper::HelperHost;
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
@@ -185,15 +185,15 @@ pub struct PmsetTherm;
 
 #[cfg(target_os = "macos")]
 impl ThrottleSignals for PmsetTherm {
-    fn read(&mut self) -> Reading<OsThrottle> {
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
         let mut cmd = crate::process::command("/usr/bin/pmset");
         cmd.args(["-g", "therm"]);
         match crate::process::output_text(cmd, tool_timeout()) {
             Ok(text) => match crate::parse::hardware::parse_pmset_therm(&text) {
-                Some(t) => Reading::Available(t),
-                None => Reading::unavailable("macOS did not say whether it limits the CPU's speed."),
+                Some(t) => Ok(t),
+                None => Err(NoLimit::NotReported("macOS did not say whether it limits the CPU's speed.".into())),
             },
-            Err(e) => Reading::unavailable(e.to_string()),
+            Err(e) => Err(NoLimit::NotRead(e.to_string())),
         }
     }
 }
@@ -236,7 +236,7 @@ fn cpu_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 impl ThrottleSignals for LinuxThrottle {
-    fn read(&mut self) -> Reading<OsThrottle> {
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
         let cpus = cpu_dirs(&self.root);
         let counters: Vec<u64> = cpus
             .iter()
@@ -252,9 +252,9 @@ impl ThrottleSignals for LinuxThrottle {
             })
             .collect();
         if counters.is_empty() && limits.is_empty() {
-            return Reading::unavailable(
-                "This kernel exposes no CPU throttling counters or frequency limits (common in virtual machines).",
-            );
+            return Err(NoLimit::NotReported(
+                "This kernel exposes no CPU throttling counters or frequency limits (common in virtual machines).".into(),
+            ));
         }
         let total: u64 = counters.iter().sum();
         let thermal = if counters.is_empty() {
@@ -265,7 +265,7 @@ impl ThrottleSignals for LinuxThrottle {
             rose
         };
         let speed = limits.iter().copied().min();
-        Reading::Available(OsThrottle {
+        Ok(OsThrottle {
             speed_limit_percent: speed,
             thermal,
             power: speed.map(|s| s < 95),
@@ -277,8 +277,8 @@ impl ThrottleSignals for LinuxThrottle {
 pub struct NoThrottleSignals(pub &'static str);
 
 impl ThrottleSignals for NoThrottleSignals {
-    fn read(&mut self) -> Reading<OsThrottle> {
-        Reading::unavailable(self.0)
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
+        Err(NoLimit::NotReported(self.0.into()))
     }
 }
 
@@ -669,15 +669,18 @@ impl BatteryCapacitySource for WindowsBattery {
 
 /// A throttle reader that answers what it was given, then repeats the last answer.
 #[cfg(any(test, feature = "test-support"))]
-pub struct FakeThrottle(pub Vec<Reading<OsThrottle>>);
+pub struct FakeThrottle(pub Vec<Result<OsThrottle, NoLimit>>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl ThrottleSignals for FakeThrottle {
-    fn read(&mut self) -> Reading<OsThrottle> {
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
         if self.0.len() > 1 {
             self.0.remove(0)
         } else {
-            self.0.first().cloned().unwrap_or_else(|| Reading::unavailable("no reading"))
+            self.0
+                .first()
+                .cloned()
+                .unwrap_or_else(|| Err(NoLimit::NotRead("no reading".into())))
         }
     }
 }
@@ -826,21 +829,20 @@ mod tests {
         write(&root.join("devices/system/cpu/cpufreq/ignored"), "x");
         let mut t = LinuxThrottle::new(root.clone());
         let first = t.read();
-        let first = first.value().unwrap();
+        let first = first.unwrap();
         assert_eq!(
             (first.thermal, first.speed_limit_percent, first.power),
             (None, Some(100), Some(false)),
             "no baseline yet"
         );
         let same = t.read();
-        assert_eq!(same.value().unwrap().thermal, Some(false));
+        assert_eq!(same.unwrap().thermal, Some(false));
         write(&cpu0.join("thermal_throttle/core_throttle_count"), "9\n");
-        assert_eq!(t.read().value().unwrap().thermal, Some(true));
-        assert_eq!(t.read().value().unwrap().thermal, Some(false), "the count did not move since");
+        assert_eq!(t.read().unwrap().thermal, Some(true));
+        assert_eq!(t.read().unwrap().thermal, Some(false), "the count did not move since");
         // A frequency cap reads as a power limit.
         write(&cpu0.join("cpufreq/scaling_max_freq"), "1200000\n");
-        let capped = t.read();
-        let capped = capped.value().unwrap();
+        let capped = t.read().unwrap();
         assert_eq!((capped.speed_limit_percent, capped.power), (Some(30), Some(true)));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -849,10 +851,10 @@ mod tests {
     fn linux_without_counters_says_so() {
         let root = temp("novm");
         let mut t = LinuxThrottle::new(root.clone());
-        assert!(matches!(t.read(), Reading::Unavailable(m) if m.contains("virtual machines")));
+        assert!(matches!(t.read(), Err(NoLimit::NotReported(m)) if m.contains("virtual machines")));
         write(&root.join("devices/system/cpu/cpu0/other"), "1");
-        assert!(t.read().value().is_none());
-        assert!(LinuxThrottle::new(PathBuf::from("/dyno/no/such/root")).read().value().is_none());
+        assert!(t.read().is_err());
+        assert!(LinuxThrottle::new(PathBuf::from("/dyno/no/such/root")).read().is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1114,12 +1116,12 @@ mod tests {
             thermal: Some(true),
             ..Default::default()
         };
-        let mut f = FakeThrottle(vec![Reading::unavailable("first"), Reading::Available(t)]);
-        assert!(f.read().value().is_none());
-        assert_eq!(f.read().value(), Some(&t));
-        assert_eq!(f.read().value(), Some(&t), "the last answer repeats");
-        assert!(FakeThrottle(vec![]).read().value().is_none());
-        assert!(NoThrottleSignals("x").read().value().is_none());
+        let mut f = FakeThrottle(vec![Err(NoLimit::NotRead("first".into())), Ok(t)]);
+        assert!(f.read().is_err());
+        assert_eq!(f.read(), Ok(t));
+        assert_eq!(f.read(), Ok(t), "the last answer repeats");
+        assert!(FakeThrottle(vec![]).read().is_err());
+        assert_eq!(NoThrottleSignals("x").read(), Err(NoLimit::NotReported("x".into())));
         assert!(FakeWear(Reading::Available(vec![])).read().value().is_some());
         assert!(FakeBattery(Reading::unavailable("n")).read().value().is_none());
     }

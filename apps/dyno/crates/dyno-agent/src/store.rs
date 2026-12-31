@@ -186,6 +186,9 @@ fn json<T: Serialize>(v: &T) -> Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 
+/// Why something is missing that Dyno keeps itself.
+pub const UNREAD: &str = "Dyno's own store could not be read.";
+
 fn parse<T: DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_str(s).ok()
 }
@@ -345,7 +348,8 @@ impl Store {
             .conn
             .prepare_cached("SELECT data FROM points WHERE tier = ?1 AND at >= ?2 AND at < ?3 ORDER BY at")?;
         let rows = st.query_map(params![tier_id(tier), from.millis(), to.millis()], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse(&s)).collect())
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.iter().filter_map(|s| parse(s)).collect())
     }
 
     /// Stores a per-core bucket of a tier.
@@ -397,7 +401,7 @@ impl Store {
                 memory: r.get::<_, i64>(3)?.max(0) as u64,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The minute rows of these apps only (at most 32 names), for learning per-app baselines.
@@ -420,7 +424,7 @@ impl Store {
                 memory: r.get::<_, i64>(3)?.max(0) as u64,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Stores a disk's free space.
@@ -558,6 +562,19 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse(&s)).collect())
     }
 
+    /// The alerts after `from` and up to `to`, newest first: how many there are, and those that can be read among the newest `limit`.
+    pub fn alerts_between(&self, from: Timestamp, to: Timestamp, limit: usize) -> Result<(u32, Vec<Alert>)> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT data FROM alerts WHERE at > ?1 AND at <= ?2 ORDER BY at DESC LIMIT ?3")?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = st.query_map(params![from.millis(), to.millis(), limit], |r| r.get::<_, String>(0))?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let count = "SELECT COUNT(*) FROM alerts WHERE at > ?1 AND at <= ?2";
+        let count = self.conn.query_row(count, params![from.millis(), to.millis()], |r| r.get(0))?;
+        Ok((count, rows.iter().filter_map(|s| parse(s)).collect()))
+    }
+
     /// Alerts since `from`.
     pub fn count_alerts(&self, from: Timestamp) -> Result<u32> {
         let n: i64 = self
@@ -637,16 +654,10 @@ impl Store {
         Ok(())
     }
 
-    /// The last score recorded at or before `at`.
-    pub fn score_at(&self, at: Timestamp) -> Result<Option<u32>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT score FROM scores WHERE at <= ?1 ORDER BY at DESC LIMIT 1",
-                [at.millis()],
-                |r| r.get::<_, u32>(0),
-            )
-            .optional()?)
+    /// The last score recorded after `from` and up to `to`.
+    pub fn last_score(&self, from: Timestamp, to: Timestamp) -> Result<Option<u32>> {
+        let last = "SELECT score FROM scores WHERE at > ?1 AND at <= ?2 ORDER BY at DESC LIMIT 1";
+        Ok(self.conn.query_row(last, [from.millis(), to.millis()], |r| r.get(0)).optional()?)
     }
 
     /// The scores recorded in `[from, to)`, oldest first.
@@ -674,6 +685,12 @@ impl Store {
             .prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)")?
             .execute(params![key, value])?;
         Ok(())
+    }
+
+    /// Without this table no reading of it works.
+    #[cfg(test)]
+    pub(crate) fn loses(&self, table: &str) {
+        self.conn.execute(&format!("DROP TABLE {table}"), []).unwrap();
     }
 
     /// Deletes everything older than the retention allows, in one transaction.
@@ -793,6 +810,7 @@ impl Store {
 mod tests {
     use super::*;
     use dyno_core::activity::ActivityKind;
+    use dyno_core::alerts::AlertKind;
 
     /// Review P2-1: a batch says whether it was committed, and a failed commit leaves nothing of the batch behind.
     #[test]
@@ -976,8 +994,8 @@ mod tests {
         s.set_boot_ready(Timestamp(100), 30.0).unwrap();
         assert_eq!(s.boots(Timestamp(0), Timestamp(200)).unwrap()[0].ready_secs, Some(30.0));
         s.put_score(Timestamp(HOUR + 5), 80).unwrap();
-        assert_eq!(s.score_at(Timestamp(2 * HOUR)).unwrap(), Some(80));
-        assert_eq!(s.score_at(Timestamp(0)).unwrap(), None);
+        assert_eq!(s.last_score(Timestamp(0), Timestamp(2 * HOUR)).unwrap(), Some(80));
+        assert_eq!(s.last_score(Timestamp(-HOUR), Timestamp(0)).unwrap(), None);
         s.set_meta("k", "v").unwrap();
         assert_eq!(s.meta("k").unwrap().as_deref(), Some("v"));
     }
@@ -1045,6 +1063,35 @@ mod tests {
         drop(other);
         let (_, note) = Store::open(&path, Timestamp(8)).unwrap();
         assert!(note.is_none(), "it opens as is once the other writer is done");
+    }
+
+    #[test]
+    fn the_alerts_of_a_week_are_counted_whatever_came_later() {
+        let s = Store::memory().unwrap();
+        for n in 0..30 {
+            let alert = Alert {
+                id: n.to_string(),
+                at: Timestamp(n),
+                kind: AlertKind::LongHighCpu,
+                severity: dyno_core::health::Severity::Warning,
+                title: String::new(),
+                detail: String::new(),
+            };
+            s.put_alert(&alert).unwrap();
+        }
+        let (count, newest) = s.alerts_between(Timestamp(5), Timestamp(10), 2).unwrap();
+        let newest: Vec<_> = newest.iter().map(|a| a.at.millis()).collect();
+        assert_eq!((count, newest), (5, vec![10, 9]));
+        assert_eq!(s.alerts_between(Timestamp(40), Timestamp(50), 2).unwrap(), (0, vec![]));
+    }
+
+    #[test]
+    fn a_score_counts_only_for_its_own_time() {
+        let s = Store::memory().unwrap();
+        s.put_score(Timestamp(HOUR), 60).unwrap();
+        s.put_score(Timestamp(2 * HOUR), 70).unwrap();
+        let last = |from, to| s.last_score(Timestamp(from * HOUR), Timestamp(to * HOUR)).unwrap();
+        assert_eq!([last(0, 1), last(0, 3), last(2, 9)], [Some(60), Some(70), None]);
     }
 
     #[test]

@@ -432,8 +432,6 @@ pub struct DiskCentre {
     keeper: Arc<Keeper>,
     /// A counter that orders the use of kept scans.
     tick: AtomicU64,
-    /// The Setting `disk.savedMaps.enabled` as last applied.
-    saved_on: std::sync::atomic::AtomicBool,
 }
 
 /// A listing or reading slower than this is worth an info line even when nothing changed.
@@ -478,6 +476,12 @@ fn not_known(why: String) -> AgentError {
     err(ErrorCode::Internal, why)
 }
 
+/// The answer when a saved map could not be deleted.
+fn still_there(why: crate::cache::CacheError) -> AgentError {
+    let next = "Close other programs that use Dyno's files, then use \"Forget saved maps\" in Settings.";
+    err(ErrorCode::Internal, format!("The saved maps could not be deleted: {why}. {next}"))
+}
+
 impl DiskCentre {
     /// A centre over the given file system, volume list, event sink and clock.
     pub fn new(
@@ -516,7 +520,6 @@ impl DiskCentre {
             live: Mutex::new(HashMap::new()),
             keeper,
             tick: AtomicU64::new(0),
-            saved_on: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -1453,7 +1456,7 @@ impl DiskCentre {
     pub fn forget_saved(&self, scan: u64) -> Result<(), AgentError> {
         let e = self.entry(scan)?;
         if let (Some(row), Some(cache)) = (e.kept.row(), self.keeper.cache()) {
-            cache.forget_now(row);
+            cache.forget_now(row).map_err(still_there)?;
             e.kept.clear_row();
         }
         if e.meta.is_none() {
@@ -1464,26 +1467,33 @@ impl DiskCentre {
     }
 
     /// Forgets every saved map: the cache files are deleted and an empty one started.
-    pub fn forget_all_saved(&self) {
-        if let Some(cache) = self.keeper.cache() {
-            cache.forget_all();
-        }
+    pub fn forget_all_saved(&self) -> Result<(), AgentError> {
+        // Without a cache in this run its file can still be there, from before.
+        let cache = self.keeper.cache().ok_or_else(|| {
+            err(
+                ErrorCode::Internal,
+                "Dyno can't reach the saved maps now. Restart Dyno and try again.",
+            )
+        })?;
+        cache.forget_all().map_err(still_there)?;
         self.drop_saved_entries();
-        log::info!("All saved disk maps forgotten");
+        Ok(())
     }
 
-    /// Follows the Settings `disk.savedMaps`: the cache's cap and switch. Switching saving off forgets every saved map (the cache
+    /// Follows the Settings `disk.savedMaps`: the cache's cap and switch. While saving is off every saved map is forgotten (the cache
     /// deletes its files; maps read back from it leave the list, scans of this run stay).
-    pub fn apply_saved_maps(&self, s: dyno_core::disk::settings::SavedMapsSettings) {
+    ///
+    /// An error: saving is off, and at least one map is still on the disk.
+    pub fn apply_saved_maps(&self, s: dyno_core::disk::settings::SavedMapsSettings) -> Result<(), AgentError> {
         let s = s.clamped();
-        let was_on = self.saved_on.swap(s.enabled, Ordering::SeqCst);
-        // The cache switches saving off first, then deletes its files (it forgets everything itself when it goes from on to off).
+        // The cache switches saving off first, then deletes its files.
         if let Some(cache) = self.keeper.cache() {
-            cache.set_settings(crate::cache::CacheSettings::from(s));
+            cache.set_settings(crate::cache::CacheSettings::from(s)).map_err(still_there)?;
         }
-        if was_on && !s.enabled {
+        if !s.enabled {
             self.drop_saved_entries();
         }
+        Ok(())
     }
 
     /// Removes the maps read back from the cache from the list, and the row of every scan of this run.

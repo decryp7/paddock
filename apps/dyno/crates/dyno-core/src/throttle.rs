@@ -7,7 +7,7 @@
 
 use crate::anomaly::Evidence;
 use crate::hardware::{Confidence, OsThrottle};
-use crate::metrics::SystemSample;
+use crate::metrics::{Reading, SystemSample};
 use crate::time::{Timestamp, MINUTE, SECOND};
 use crate::units::duration;
 use serde::{Deserialize, Serialize};
@@ -233,11 +233,17 @@ pub fn detect(window: &[ThrottleInput]) -> ThrottleReading {
                 evidence,
             )
         } else {
+            let explanation = if window.iter().any(|i| i.os != OsThrottle::default()) {
+                "The system reports no speed limit right now. This machine does not report the CPU's clock speed, so Dyno cannot check whether \
+                 something else slows it down."
+            } else {
+                "This machine does not report the CPU's clock speed or a speed limit, so Dyno cannot compare it with what it should be."
+            };
             reading(
                 Verdict::CannotTell,
                 Confidence::Low,
                 "Cannot tell if the CPU is slowed down",
-                "This machine does not report the CPU's clock speed or a speed limit, so Dyno cannot compare it with what it should be.",
+                explanation,
                 evidence,
             )
         };
@@ -296,13 +302,8 @@ pub fn detect(window: &[ThrottleInput]) -> ThrottleReading {
         ThrottleCause::Unexplained => (
             format!("Running {lost:.0}% slower than it should"),
             format!(
-                "The CPU is giving up {cost} while busy, but nothing Dyno can measure explains it (it is not hot, not on battery and \
-                 no saving mode is on). {}",
-                if last.temperature_c.is_none() {
-                    "This machine does not report its temperature, so heat cannot be ruled out."
-                } else {
-                    "It may be a firmware or vendor power limit."
-                }
+                "The CPU is giving up {cost} while busy, and nothing that Dyno measured explains it. {}",
+                excluded(last)
             ),
         ),
     };
@@ -313,6 +314,37 @@ pub fn detect(window: &[ThrottleInput]) -> ThrottleReading {
         &explanation,
         evidence,
     )
+}
+
+/// What is not the cause of a slow processor, and what may still be, because nobody knows it.
+fn excluded(last: &ThrottleInput) -> String {
+    let all = [
+        (last.temperature_c.is_some(), "it is not hot", "its temperature"),
+        (
+            last.on_battery.is_some(),
+            "it does not run on battery",
+            "whether it runs on battery",
+        ),
+        (last.power_saver.is_some(), "no saving mode is on", "whether a saving mode is on"),
+    ];
+    let of = |known: bool| {
+        all.iter()
+            .filter(move |c| c.0 == known)
+            .map(|c| if known { c.1 } else { c.2 })
+            .collect::<Vec<_>>()
+    };
+    let (known, open) = (of(true), of(false));
+    let known = (!known.is_empty()).then(|| {
+        let mut words = known.join(", ");
+        words[..1].make_ascii_uppercase();
+        format!("{words}.")
+    });
+    let rest = if open.is_empty() {
+        "It may be a firmware or vendor power limit.".into()
+    } else {
+        format!("Dyno does not know {}, so that cannot be ruled out.", open.join(" and "))
+    };
+    known.into_iter().chain([rest]).collect::<Vec<_>>().join(" ")
 }
 
 fn confidence_for(samples: usize, evidence_is_strong: bool) -> Confidence {
@@ -383,6 +415,18 @@ pub struct InputStatus {
     pub detail: String,
 }
 
+/// Whether a slowdown would be noticed on this machine: it reports its clock beside the speed that it should have, or a limit of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tells {
+    /// It would.
+    Yes,
+    /// The machine reports neither.
+    No,
+    /// Dyno has not asked for the limit since its agent started: it does so only while the processor is busy.
+    NotLookedYet,
+}
+
 /// Everything the Throttling page shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,10 +437,10 @@ pub struct ThrottleOverview {
     pub reading: ThrottleReading,
     /// The running episode, if one has lasted long enough to count.
     pub current: Option<ThrottleEpisode>,
-    /// Episodes of the last 30 days, newest first (at most [`MAX_EPISODES`]).
-    pub episodes: Vec<ThrottleEpisode>,
-    /// Minutes spent throttled in the last 30 days.
-    pub minutes_30d: u32,
+    /// The last 30 days.
+    pub past: Reading<PastEpisodes>,
+    /// Whether this machine reports a slowdown at all. Without that, no episode means nothing.
+    pub tells: Tells,
     /// What this machine reports.
     pub inputs: Vec<InputStatus>,
 }
@@ -404,10 +448,30 @@ pub struct ThrottleOverview {
 /// Most episodes listed.
 pub const MAX_EPISODES: usize = 100;
 
-/// Totals the minutes of `episodes` (open ones counted to `now`).
-pub fn total_minutes(episodes: &[ThrottleEpisode], now: Timestamp) -> u32 {
-    let ms: i64 = episodes.iter().map(|e| e.duration_ms(now)).sum();
-    u32::try_from(ms / MINUTE).unwrap_or(u32::MAX)
+/// The episodes of some days. The sum is of all of them, also of those that the list leaves out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastEpisodes {
+    /// Those that ended, newest first, at most [`MAX_EPISODES`].
+    pub newest: Vec<ThrottleEpisode>,
+    /// How many ended.
+    pub count: u32,
+    /// How long all of them lasted together, with the running one, in milliseconds.
+    pub total_ms: i64,
+}
+
+impl PastEpisodes {
+    /// Of those that `ended`, newest first, and the one that runs at `now`.
+    pub fn of(mut ended: Vec<ThrottleEpisode>, running: Option<&ThrottleEpisode>, now: Timestamp) -> Self {
+        let total_ms = ended.iter().chain(running).map(|e| e.duration_ms(now)).sum();
+        let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
+        ended.truncate(MAX_EPISODES);
+        PastEpisodes {
+            newest: ended,
+            count,
+            total_ms,
+        }
+    }
 }
 
 /// What the tracker reports after an input.
@@ -690,8 +754,23 @@ mod tests {
             "no temperature sensor: {}",
             r.explanation
         );
-        let r = detect(&window(|i| i.temperature_c = Some(60.0)));
-        assert!(r.explanation.contains("firmware"), "{}", r.explanation);
+        // 1.1.0 said "not on battery and no saving mode is on" also when it knew neither.
+        assert!(
+            r.explanation.ends_with(
+                "Dyno does not know its temperature and whether it runs on battery and whether a saving mode is on, so that cannot be ruled out."
+            ),
+            "{}",
+            r.explanation
+        );
+        let r = detect(&window(|i| {
+            (i.temperature_c, i.on_battery, i.power_saver) = (Some(60.0), Some(false), Some(false));
+        }));
+        assert!(
+            r.explanation
+                .ends_with("It is not hot, it does not run on battery, no saving mode is on. It may be a firmware or vendor power limit."),
+            "{}",
+            r.explanation
+        );
     }
 
     #[test]
@@ -712,13 +791,29 @@ mod tests {
         }));
         assert_eq!(r.verdict, Verdict::CannotTell);
         assert_eq!(r.confidence, Confidence::Low);
+        assert!(r.explanation.contains("or a speed limit"), "{}", r.explanation);
         assert_eq!(detect(&[]).verdict, Verdict::CannotTell);
         let one = detect(&window(|_| {})[..2]);
         assert_eq!(one.confidence, Confidence::Low, "two samples are thin evidence");
     }
 
+    /// A busy Mac: 1.1.0 told it that it reports no speed limit, beside a list that said it does.
     #[test]
-    fn minutes_are_totalled() {
+    fn a_limit_that_is_reported_is_not_called_missing() {
+        let r = detect(&window(|i| {
+            (i.frequency_mhz, i.expected_mhz) = (3_200, 0);
+            i.os.thermal = Some(false);
+        }));
+        assert_eq!(r.verdict, Verdict::CannotTell);
+        assert!(
+            r.explanation.starts_with("The system reports no speed limit right now."),
+            "{}",
+            r.explanation
+        );
+    }
+
+    #[test]
+    fn the_sum_is_of_all_episodes_and_the_list_has_the_newest() {
         let ep = |start_min: i64, end_min: Option<i64>| ThrottleEpisode {
             id: ThrottleEpisode::id_for(Timestamp(start_min * MINUTE)),
             start: Timestamp(start_min * MINUTE),
@@ -728,24 +823,27 @@ mod tests {
             peak_lost_percent: 25.0,
             peak_temperature_c: None,
         };
-        assert_eq!(
-            total_minutes(&[ep(0, Some(10)), ep(20, Some(25)), ep(40, None)], Timestamp(50 * MINUTE)),
-            25
-        );
-        assert_eq!(total_minutes(&[], Timestamp(0)), 0);
+        let past = PastEpisodes::of(vec![ep(20, Some(25)), ep(0, Some(10))], Some(&ep(40, None)), Timestamp(50 * MINUTE));
+        assert_eq!((past.newest.len(), past.count, past.total_ms), (2, 2, 25 * MINUTE));
+        assert_eq!(PastEpisodes::of(vec![], None, Timestamp(0)), PastEpisodes::default());
+        // 1.1.0 added up only the 100 that it listed.
+        let many = (0..150).rev().map(|n| ep(n * 10, Some(n * 10 + 1))).collect();
+        let past = PastEpisodes::of(many, None, Timestamp(5_000 * MINUTE));
+        assert_eq!((past.newest.len(), past.count, past.total_ms), (100, 150, 150 * MINUTE));
+        assert_eq!(past.newest[0].start, Timestamp(1_490 * MINUTE));
         assert_eq!(ep(5, Some(3)).duration_ms(Timestamp(0)), 0, "never negative");
         assert_eq!(ThrottleCause::Unexplained.label(), "Unknown cause");
     }
 
     #[test]
     fn built_from_a_sample() {
-        use crate::metrics::{fixtures::sample, BatterySample, PowerSource, Reading, Temperature};
+        use crate::metrics::{fixtures::sample, BatterySample, Temperature};
         let mut s = sample(1_000);
         s.cpu.total = 80.0;
         s.cpu.frequency_mhz = 1_000;
         s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
-            source: PowerSource::Battery,
+            source: crate::metrics::PowerSource::Battery,
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
@@ -762,7 +860,10 @@ mod tests {
             (Some(70.0), Some(100.0), Some(true), Some(false))
         );
         let bare = ThrottleInput::from_sample(&sample(0), None, OsThrottle::default());
-        assert_eq!((bare.temperature_c, bare.on_battery), (None, Some(false)), "no battery");
+        assert_eq!((bare.temperature_c, bare.on_battery), (None, Some(false)), "it has no battery");
+        s.battery = Reading::unavailable("Not allowed");
+        let on_battery = ThrottleInput::from_sample(&s, None, OsThrottle::default()).on_battery;
+        assert_eq!(on_battery, None, "it was not read");
     }
 
     fn feed(t: &mut ThrottleTracker, from: i64, to: i64, f: impl Fn(&mut ThrottleInput)) -> Vec<TrackerEvent> {

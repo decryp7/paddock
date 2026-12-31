@@ -520,6 +520,8 @@ mod tests {
     #[test]
     fn values_get_round_words() {
         const GB: f64 = 1e9;
+        const GIB: f64 = 1_073_741_824.0;
+        let hundreds = [0.0, 100.0, 200.0, 300.0, 400.0];
         let zero = Scale::Zero(None);
         let table = [
             (
@@ -535,6 +537,21 @@ mod tests {
                 GB,
                 4,
                 (0.0, 8.0 * GB, vec![0.0, 2.0 * GB, 4.0 * GB, 6.0 * GB, 8.0 * GB]),
+            ),
+            // Memory is counted in units of 1024.
+            (
+                zero,
+                Some((0.0, 373.0 * GIB)),
+                GIB,
+                4,
+                (0.0, 400.0 * GIB, hundreds.map(|n| n * GIB).into()),
+            ),
+            (
+                zero,
+                Some((0.0, 1204.0 * GIB)),
+                1024.0 * GIB,
+                4,
+                (0.0, 1536.0 * GIB, vec![0.0, 512.0 * GIB, 1024.0 * GIB, 1536.0 * GIB]),
             ),
             (zero, Some((-3.0, 7.0)), 1.0, 4, (-3.0, 7.5, vec![-2.5, 0.0, 2.5, 5.0, 7.5])),
             (zero, Some((0.0, 0.0)), 1.0, 2, (0.0, 1.0, vec![0.0, 0.5, 1.0])),

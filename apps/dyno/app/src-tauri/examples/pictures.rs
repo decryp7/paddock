@@ -31,6 +31,7 @@ use dyno_core::bench::{BenchHistory, BenchKind, BenchMetric, BenchPhase, BenchRu
 use dyno_core::counters::{CounterKind, CounterUnit};
 use dyno_core::disk::volume::{Freshness, NetworkProtocol, Volume, VolumeLocation};
 use dyno_core::extras::changes::{Change, ChangeKind};
+use dyno_core::facts::SystemFacts;
 use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
@@ -41,6 +42,8 @@ use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
 use dyno_core::read_via::ReadVia;
+use dyno_core::startup::{StartupEntry, StartupLocation, StartupState};
+use dyno_core::throttle::{ThrottleCause, ThrottleEpisode};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use dyno_core::widgets::Metric;
 use dyno_core::widgets::{PopoverWidget, SurfaceEdit};
@@ -173,9 +176,37 @@ fn computer(fake: &Fake, now: Timestamp) {
         bytes_in: mib * mib * 90,
         bytes_out: mib * 21_000,
     });
-    fake.with(|f| f.traffic = Some(traffic.collect()));
+    let mut facts = SystemFacts::unknown("Picture OS");
+    facts.restart_pending = Reading::Available(true);
+    facts.pending_updates = Reading::Available(3);
+    facts.disks = Reading::unavailable("Only an administrator may read it.");
+    fake.with(|f| {
+        f.traffic = Some(traffic.collect());
+        f.facts = Some(facts);
+        f.startup = STARTS.map(starts).into();
+    });
     for n in 0..600 {
         fake.push_sample(sample(Timestamp(now.millis() + n * 7_000)));
+    }
+}
+
+/// What starts when the person signs in: its name and where that is set.
+const STARTS: [(&str, StartupLocation); 5] = [
+    ("Cloud drive", StartupLocation::LoginItem),
+    ("Music helper", StartupLocation::UserLaunchAgent),
+    ("Updater", StartupLocation::SystemLaunchAgent),
+    ("Printer watcher", StartupLocation::SystemLaunchAgent),
+    ("Notes", StartupLocation::LoginItem),
+];
+
+fn starts((name, location): (&str, StartupLocation)) -> StartupEntry {
+    StartupEntry {
+        id: name.into(),
+        name: name.into(),
+        command: name.into(),
+        exe: None,
+        location,
+        state: StartupState::Enabled,
     }
 }
 
@@ -242,6 +273,23 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
             ready_secs: None,
         };
         store.put_boot(&boot).unwrap();
+    }
+    for (n, days, minutes, cause, lost) in [
+        (1, 1, 4, ThrottleCause::Thermal, 35.0),
+        (2, 6, 11, ThrottleCause::Power, 22.0),
+        (3, 19, 2, ThrottleCause::Thermal, 41.0),
+    ] {
+        let start = Timestamp(end - days * DAY - 3 * HOUR);
+        let slowed = ThrottleEpisode {
+            id: format!("slowed-{n}"),
+            start,
+            end: Some(start.plus(minutes * MINUTE)),
+            cause,
+            avg_lost_percent: lost * 0.7,
+            peak_lost_percent: lost,
+            peak_temperature_c: Some(96.0),
+        };
+        store.put_throttle_episode(&slowed).unwrap();
     }
     store.set_meta("changes.since", &(end - 30 * DAY).to_string()).unwrap();
     let alert = Alert {

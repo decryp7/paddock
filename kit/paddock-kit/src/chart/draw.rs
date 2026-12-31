@@ -92,16 +92,23 @@ pub(super) fn say(word: &ShapedLine, at: Point<Pixels>, height: Pixels, window: 
     }
 }
 
-/// The mark of an event: each kind has its own shape, so its colour never stands alone.
-pub(super) fn mark(kind: usize, at: Point<Pixels>, color: Hsla, window: &mut Window) {
+/// The corners of an event's mark: each kind has its own shape, so its colour never stands alone. The round one has none.
+fn corners(kind: usize) -> &'static [(f32, f32)] {
     const R: f32 = 4.5;
-    let corners: &[(f32, f32)] = match kind % 4 {
+    match kind % 4 {
         0 => &[(0.0, -R), (R, R * 0.8), (-R, R * 0.8)],
         1 => &[(0.0, -R), (R, 0.0), (0.0, R), (-R, 0.0)],
-        2 => return dot(at, R * 1.8, color, window),
+        2 => &[],
         _ => &[(-R * 0.8, -R * 0.8), (R * 0.8, -R * 0.8), (R * 0.8, R * 0.8), (-R * 0.8, R * 0.8)],
-    };
-    let corners: Vec<_> = corners.iter().map(|(x, y)| at + point(px(*x), px(*y))).collect();
+    }
+}
+
+/// The mark of an event.
+pub(super) fn mark(kind: usize, at: Point<Pixels>, color: Hsla, window: &mut Window) {
+    let corners: Vec<_> = corners(kind).iter().map(|(x, y)| at + point(px(*x), px(*y))).collect();
+    if corners.is_empty() {
+        return dot(at, 8.1, color, window);
+    }
     let mut path = along(&corners, PathBuilder::fill());
     path.close();
     paint(path, color, window);
@@ -118,4 +125,18 @@ pub(super) fn mix(a: Hsla, b: Hsla, part: f32) -> Hsla {
         a: of(a.a, b.a),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::corners;
+
+    #[test]
+    fn each_kind_of_event_has_its_own_shape() {
+        let [triangle, diamond, dot, square] = [0, 1, 2, 3].map(corners);
+        assert_eq!([triangle, diamond, dot, square].map(<[_]>::len), [3, 4, 0, 4]);
+        // One stands on a corner and the other on a side.
+        let points_up = |shape: &[(f32, f32)]| shape.iter().any(|(x, _)| *x == 0.0);
+        assert!(points_up(diamond) && !points_up(square));
+    }
 }

@@ -196,6 +196,42 @@ fn a_message_can_be_acted_on_and_removed_alone_or_with_all(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn undo_brings_back_what_remove_all_took(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    for cause in ["a", "b", "c"] {
+        app.say(cause);
+    }
+    assert!(!app.page.shows("list-undo"));
+    app.page.click("list-clear");
+    assert!(app.listed().is_empty() && app.page.shows("3 messages removed"));
+    // One comes meanwhile, one is over, and one comes again.
+    app.say("d");
+    app.cx.update(|cx| notices::resolve("a", cx));
+    app.say("b");
+    app.page.click("list-undo");
+    assert_eq!(app.listed(), [5, 4, 3], "what is over stays away, and no message is there twice");
+    assert!(!app.page.shows("list-undo"));
+    // With the keyboard it goes back and forth.
+    app.page.press("shift-tab");
+    app.page.click("list-clear");
+    app.page.press("enter");
+    assert_eq!(app.listed(), [5, 4, 3]);
+}
+
+#[gpui::test]
+fn a_second_click_on_remove_all_does_not_undo_it(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    app.say("a");
+    let clear = app.page.bounds("list-clear").unwrap();
+    app.page.click("list-clear");
+    let undo = app.page.bounds("list-undo").unwrap();
+    assert!(!undo.intersects(&clear), "{undo:?} {clear:?}");
+    assert!(app.page.shows("1 message removed"));
+}
+
+#[gpui::test]
 fn the_messages_are_there_after_a_restart_only_with_a_file(cx: &mut TestAppContext) {
     let folder = paddock_testkit::tempdir();
     let file = folder.path().join("messages.json");

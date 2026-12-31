@@ -11,8 +11,8 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::field::Field;
 use gpui::theme::Theme;
-use gpui::{App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window};
-use paddock_desktop::dialogs::{self, Confirm};
+use gpui::{App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window};
+use paddock_desktop::dialogs::{self, Confirm, OwnButtons};
 
 /// Opens it over `window`. `has_password`: one is saved for this computer.
 pub(super) fn show(input: WolDeviceInput, has_password: bool, window: &Window, cx: &mut App) {
@@ -95,12 +95,21 @@ impl Form {
     }
 
     /// The window stays open until it is saved, so that nothing typed is lost.
-    fn saves(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn saves(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device = self.wanted(cx);
         // The agent's own rule, so that the words stand at their field.
         // at once: the check, and the agent looks again
         let saved = last_sent(&self.saved.read(cx).live);
         if let Some(Err(wrong)) = saved.map(|saved| validate_input(&device, &saved.devices)) {
+            let field = wrong.field.map(|field| match field {
+                DeviceField::Name => &self.name,
+                DeviceField::Mac => &self.mac,
+                DeviceField::Ip => &self.ip,
+                DeviceField::Password => &self.password,
+            });
+            if let Some(field) = field {
+                field.focus_handle(cx).focus(window, cx);
+            }
             self.wrong = Some(wrong);
             return cx.notify();
         }
@@ -111,8 +120,8 @@ impl Form {
     }
 }
 
-impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Form {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let wrong = |field| self.wrong.as_ref().filter(|w| w.field == field).map(|w| w.why.clone());
         let at = |field| wrong(Some(field));
@@ -125,14 +134,6 @@ impl Render for Form {
             switch("remove-password", "Remove the saved password", "", state, change, cx)
         });
         let whole = wrong(None).or_else(|| self.saves.problem.clone());
-        let words = match (self.saves.now, self.input.id) {
-            (true, _) => "Saving…",
-            (false, None) => "Add computer",
-            (false, Some(_)) => "Save changes",
-        };
-        let save = Button::new("save-device", Kind::Main, words)
-            .off(self.saves.now)
-            .on_click(cx.listener(|form, _, window, cx| form.saves(window, cx)));
         column(t.space.s3)
             .on_action(cx.listener(|form, _: &Confirm, window, cx| form.saves(window, cx)))
             .child(Field::text("device-name", "Name", &self.name, cx).wrong(at(DeviceField::Name)))
@@ -149,12 +150,21 @@ impl Render for Form {
             )
             .children(removes)
             .children(whole.map(|why| note("device-problem", Tone::Danger, why, cx)))
-            .child(
-                row(t.space.s2)
-                    .justify_end()
-                    .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
-                    .child(save),
-            )
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let words = match (self.saves.now, self.input.id) {
+            (true, _) => "Saving…",
+            (false, None) => "Add computer",
+            (false, Some(_)) => "Save changes",
+        };
+        let save = Button::new("save-device", Kind::Main, words)
+            .off(self.saves.now)
+            .on_click(cx.listener(|form, _, window, cx| form.saves(window, cx)));
+        row(Theme::get(cx).space.s2)
+            .justify_end()
+            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
+            .child(save)
     }
 }
 

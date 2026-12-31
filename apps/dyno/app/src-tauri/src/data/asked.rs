@@ -252,6 +252,8 @@ impl<Q: Question> Asked<Q> {
 
     fn begins(&mut self, cx: &mut Context<Self>) {
         let Some(chosen) = &self.chosen else { return };
+        #[cfg(test)]
+        heard::<Q>(true, cx);
         self.is_job = false;
         self.brings = std::mem::take(&mut self.wants);
         let brings = self.brings;
@@ -320,6 +322,8 @@ impl<Q: Question> Asked<Q> {
 
     /// Every question ends here. `Ok(None)`: somebody cancelled the job. An error: it did not begin.
     fn ends(&mut self, answer: Result<Option<Answer<Q::Answer>>, CommandError>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        heard::<Q>(false, cx);
         (self.job, self.waits, self.is_job) = (None, None, false);
         if std::mem::take(&mut self.another) {
             self.begins(cx);
@@ -409,6 +413,11 @@ impl<Q: Question> Asked<Q> {
 
     /// The job while there is one that the person asked for, and below it the value, or why there is none.
     pub fn draw<E: IntoElement>(&self, id: &'static str, draw: impl FnOnce(&Q::Answer) -> E, cx: &App) -> AnyElement {
+        #[cfg(test)]
+        if let Some(heard) = cx.try_global::<Heard>() {
+            let name = std::any::type_name::<Q>();
+            heard.drawn.borrow_mut().insert(name, (id, self.answered.is_some()));
+        }
         div()
             .flex()
             .flex_col()
@@ -433,6 +442,36 @@ impl<Q: Question> Asked<Q> {
                     again(cx);
                 }
             })
+    }
+}
+
+/// The questions that were asked, for a test that looks at all pages. It is there only when the test puts it there.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Heard {
+    /// The names of their types, in the order in which they were asked.
+    pub asked: Vec<&'static str>,
+    /// Those that have no answer yet.
+    pub waiting: Vec<&'static str>,
+    /// How long the answer of each counts.
+    pub counts: std::collections::BTreeMap<&'static str, Counts>,
+    /// What a page has drawn of them: under which id, and whether an answer was there.
+    pub drawn: std::cell::RefCell<std::collections::BTreeMap<&'static str, (&'static str, bool)>>,
+}
+
+#[cfg(test)]
+impl Global for Heard {}
+
+#[cfg(test)]
+fn heard<Q: Question>(begins: bool, cx: &mut App) {
+    if cx.has_global::<Heard>() {
+        let (heard, name) = (cx.global_mut::<Heard>(), std::any::type_name::<Q>());
+        heard.waiting.retain(|one| *one != name);
+        if begins {
+            heard.asked.push(name);
+            heard.counts.insert(name, Q::COUNTS);
+            heard.waiting.push(name);
+        }
     }
 }
 

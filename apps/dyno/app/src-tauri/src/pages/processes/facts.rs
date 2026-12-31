@@ -149,6 +149,11 @@ pub(super) struct Network {
     pub connected: Vec<String>,
 }
 
+/// What one process receives and sends each second.
+pub(super) fn traffic((received, sent): (f64, f64), region: &Region) -> String {
+    format!("↓ {}   ↑ {}", words::rate(received, region), words::rate(sent, region))
+}
+
 fn proto(p: Proto) -> &'static str {
     match p {
         Proto::Tcp => "TCP",
@@ -209,7 +214,10 @@ pub(super) fn network(all: &NetworkSnapshot, pid: Pid) -> Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dyno_core::network_traffic::{Traffic, TrafficRow};
     use dyno_core::process::UnavailableReason;
+    use dyno_core::read_at::ReadAt;
+    use dyno_core::read_via::ReadVia;
     use dyno_platform::fake::{details_of, process};
 
     fn british() -> Region {
@@ -326,6 +334,34 @@ mod tests {
             "CPU 40 %\nMemory Not known: The system does not let Dyno read this process"
         );
         assert_eq!(of("Started"), "1 minute ago");
+    }
+
+    #[test]
+    fn the_traffic_is_of_this_process_with_what_it_receives_first() {
+        let row = |pid, rx_bps, tx_bps| TrafficRow {
+            pid,
+            name: "x".into(),
+            rx_bps,
+            tx_bps,
+        };
+        let all = |rows| NetworkSnapshot {
+            traffic: Reading::Available(ReadAt::new(
+                Traffic {
+                    rows,
+                    via: ReadVia::default(),
+                    others: None,
+                },
+                Timestamp(1),
+            )),
+            ..Default::default()
+        };
+        let known = all(Reading::Available(vec![row(1, 9.0, 9.0), row(2, 3_072.0, 5.0)]));
+        let two = network(&known, 2);
+        assert_eq!((two.traffic, &two.notes[..]), (Some((3_072.0, 5.0)), &[][..]));
+        let words = traffic((3_072.0, 5.0), &british()).replace('\u{a0}', " ");
+        assert_eq!(words, "↓ 3 KB/s   ↑ 5 B/s");
+        let unread = network(&all(Reading::unavailable("Not read.")), 2);
+        assert_eq!((unread.traffic, unread.notes), (None, vec!["Not read.".to_string()]));
     }
 
     #[test]

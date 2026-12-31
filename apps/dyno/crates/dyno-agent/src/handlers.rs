@@ -2,6 +2,7 @@
 //! Dyno's own files). Every argument is validated here even though the app validated it too.
 
 use crate::agent::{lock, now, Shared};
+use dyno_core::activity::ActivityKind;
 use dyno_core::alarms::{Alarm, AlarmEvent, ShelveFor};
 use dyno_core::anomaly;
 use dyno_core::diagnosis;
@@ -404,7 +405,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
             .map(|r| Reply::Energy(Box::new(r)))
             .map_err(internal),
         Request::PowerIdleCancel => Ok(Reply::Power(Box::new(shared.power.idle_cancel(shared)))),
-        Request::PowerCountdownSeen { deadline } => Ok(Reply::Power(Box::new(shared.power.countdown_seen(shared, deadline)))),
+        Request::PowerCountdownShown { deadline } => Ok(Reply::Power(Box::new(shared.power.countdown_shown(shared, deadline)))),
         Request::PowerIdleSnooze { minutes } => Ok(Reply::Power(Box::new(shared.power.idle_snooze(shared, minutes)))),
         Request::PowerStopKeepAwake => Ok(Reply::Power(Box::new(shared.power.stop(shared)))),
         Request::WolDevices => shared.wol.view(shared).map(|v| Reply::Wol(Box::new(v))),
@@ -430,9 +431,14 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::Throttling => Ok(Reply::Throttling(Box::new(throttling(shared)))),
         Request::Lifespan => {
             let core = lock(&shared.core);
-            Ok(Reply::Lifespan(Box::new(shared.hardware.lifespan_overview(&core.store, now()))))
+            let overview = shared.hardware.lifespan_overview(&core.store, now()).map_err(internal)?;
+            Ok(Reply::Lifespan(Box::new(overview)))
         }
-        Request::Baselines => Ok(Reply::Baselines(Box::new(shared.baselines.overview(shared)))),
+        Request::Baselines => shared
+            .baselines
+            .overview(shared)
+            .map(|o| Reply::Baselines(Box::new(o)))
+            .map_err(internal),
         r @ (Request::DiskVolumes
         | Request::StartDiskScan { .. }
         | Request::ForgetSavedDiskMap { .. }
@@ -547,7 +553,7 @@ fn save_settings(
     during();
     // After the core lock is released: switching saved maps off waits for the cache writer (a save in progress can take
     // seconds), and the sampler takes the core lock every tick.
-    shared.disk.apply_saved_maps(s.disk.saved_maps);
+    follow_saved_maps(shared, s.disk.saved_maps);
     shared.power.configure_idle(shared);
     if !s.power.keep_awake.enabled {
         // Turning the feature off ends a hold already taken (and clears a notice).
@@ -557,6 +563,16 @@ fn save_settings(
     shared.wakes.sync_all(shared);
     shared.wake_sampler();
     Ok(Reply::Settings(Box::new(s)))
+}
+
+/// Has the maps follow their setting: after a save, and at the start of the agent.
+pub(crate) fn follow_saved_maps(shared: &Shared, s: dyno_core::disk::settings::SavedMapsSettings) {
+    if let Err(e) = shared.disk.apply_saved_maps(s) {
+        // The setting holds, so this is no answer to the save; the maps that stayed have to be told all the same.
+        let title = "Saved disk maps are still there".into();
+        let entry = lock(&shared.core).log(now(), ActivityKind::System, title, e.message);
+        shared.broadcast_activity(&entry);
+    }
 }
 
 /// Applies an alarm event, pushes its changes and answers the changed alarms.
@@ -685,14 +701,11 @@ pub(crate) fn facts(shared: &Shared, wants: Wants) -> Result<ReadAt<SystemFacts>
     shared.facts.get(wants, |_| Ok(lock(&shared.ports.facts).facts()))
 }
 
-/// Why something is missing that Dyno keeps itself.
-const STORE_UNREAD: &str = "Dyno's own store could not be read.";
-
 /// Something of the store that the health score needs, or its gap among `unread`.
 fn or_unread<T: Default>(what: &'static str, read: Result<T, AgentError>, unread: &mut Vec<(&'static str, String)>) -> T {
     read.unwrap_or_else(|e| {
         log::error!("dyno-agent: health could not read from the store ({what}): {}", e.message);
-        unread.push((what, STORE_UNREAD.into()));
+        unread.push((what, crate::store::UNREAD.into()));
         T::default()
     })
 }
@@ -700,17 +713,6 @@ fn or_unread<T: Default>(what: &'static str, read: Result<T, AgentError>, unread
 fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthReport, AgentError> {
     let facts = facts(shared, wants)?;
     let mut unread = Vec::new();
-    let startup_read = {
-        let mut startup = lock(&shared.ports.startup);
-        if wants == Wants::Anew {
-            startup.refresh();
-        }
-        startup.list()
-    };
-    let (startup, startup_unread) = match startup_read {
-        Ok(list) => (list, None),
-        Err(e) => (Vec::new(), Some(e)),
-    };
     let anomalies = or_unread("Unusual behaviour of apps", anomalies(shared), &mut unread);
     let core = lock(&shared.core);
     let sample = core.recent.back().cloned().ok_or_else(|| {
@@ -727,7 +729,15 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
     );
     let trends: Vec<(String, dyno_core::forecast::Forecast)> = free.into_iter().map(|(disk, _, pts)| (disk, disk_full(&pts))).collect();
     let system_disk = sample.disks.first().map(|d| d.id.clone()).unwrap_or_default();
-    let lifespans = shared.hardware.lifespan_overview(&core.store, t).forecasts;
+    let lifespans = or_unread(
+        "How long the drives and the battery will last",
+        shared
+            .hardware
+            .lifespan_overview(&core.store, t)
+            .map(|o| o.forecasts)
+            .map_err(internal),
+        &mut unread,
+    );
     // Shelved alarms are listed too; `assess` leaves them out of the cap.
     let alarms = core.alarms.list(
         &dyno_core::alarms::AlarmFilter {
@@ -744,18 +754,16 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
         facts: &facts,
         system_disk: &system_disk,
         forecasts: &trends,
-        startup: &startup,
         anomalies: &anomalies,
         crashes_7d: match core.store.count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t) {
             Ok(n) => dyno_core::issues::crashes_counted(n, n > 0, &shared.issues.snapshot().0),
             Err(e) => {
                 log::error!("dyno-agent: health could not read the crashes from the store: {e}");
-                Reading::unavailable(STORE_UNREAD)
+                Reading::unavailable(crate::store::UNREAD)
             }
         },
         lifespans: &lifespans,
         alarms: &alarms,
-        startup_unread: startup_unread.as_ref(),
         unread,
     });
     // Bookkeeping for the weekly report's trend (one row per hour; a failed write loses one point, nothing else).
@@ -781,26 +789,33 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
     if weeks_ago > MAX_WEEKS_AGO {
         return Err(bad(format!("Dyno keeps at most {MAX_WEEKS_AGO} weeks; choose a more recent one.")));
     }
-    let to = now().minus(i64::from(weeks_ago) * 7 * DAY);
+    let now = now();
+    let to = now.minus(i64::from(weeks_ago) * 7 * DAY);
     let from = to.minus(7 * DAY);
     // The score now is measured (and recorded for the trend); earlier weeks use what was recorded.
-    let live_score = if weeks_ago == 0 {
-        health(shared, Wants::WhatIsKept).ok().map(|h| h.score)
-    } else {
-        None
-    };
+    let live_score =
+        (weeks_ago == 0).then(|| Reading::from_result(health(shared, Wants::WhatIsKept).map(|h| h.score).map_err(|e| e.message)));
     let core = lock(&shared.core);
     let s = &core.store;
     let points = s.points(Tier::QuarterHour, from, to).map_err(internal)?;
-    let top_apps = top_consumers(&s.app_minutes(from, to).map_err(internal)?, 5);
-    let score = live_score.or(s.score_at(to).map_err(internal)?);
+    let (apps_since, apps_left_out) = report::apps_kept(from, to, core.settings.retention, now);
+    let top_apps = match apps_since {
+        Some(since) => top_consumers(&s.app_minutes(since, to).map_err(internal)?, 5),
+        None => Vec::new(),
+    };
+    // Only of the week itself: a score from long before says nothing about it.
+    let recorded = |from, to, none: &str| -> Result<Reading<u32>, AgentError> {
+        let last = s.last_score(from, to).map_err(internal)?;
+        Ok(last.map_or_else(|| Reading::unavailable(none), Reading::Available))
+    };
+    let score = match live_score {
+        Some(live) => live,
+        None => recorded(from, to, report::NO_SCORE)?,
+    };
     // (from, to]: an alert raised in the very millisecond the report is built still counts, and adjacent weeks never share one.
-    let in_week = |at: Timestamp| at > from && at <= to;
-    let issues: Vec<ReportIssue> = s
-        .alerts(1_000)
-        .map_err(internal)?
+    let (alerts, issues) = s.alerts_between(from, to, report::MAX_LISTED).map_err(internal)?;
+    let issues: Vec<ReportIssue> = issues
         .into_iter()
-        .filter(|a| in_week(a.at))
         .map(|a| ReportIssue {
             at: a.at,
             severity: a.severity,
@@ -815,7 +830,8 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         .map_err(internal)?
         .into_iter()
         .filter_map(|(disk, total, pts)| {
-            let free = pts.iter().max_by_key(|p| p.at)?.free;
+            // One that was not seen in the week is not one of its disks.
+            let free = pts.iter().max_by_key(|p| p.at).filter(|p| p.at >= from)?.free;
             Some(ReportDisk {
                 forecast: disk_full(&pts),
                 disk,
@@ -829,10 +845,11 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         to,
         points: &points,
         top_apps,
+        apps_left_out,
         score,
-        score_before: s.score_at(from).map_err(internal)?,
+        score_before: recorded(from.minus(7 * DAY), from, report::NO_SCORE_BEFORE)?,
         crashes,
-        alerts: issues.len() as u32,
+        alerts,
         score_trend: s
             .scores(from, to)
             .map_err(internal)?
@@ -842,18 +859,14 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         disks,
         issues,
         hardware: dyno_core::report::hardware_lines(
-            &s.throttle_episodes(from, MAX_HARDWARE_EPISODES).map_err(internal)?,
+            &s.throttle_episodes(from).map_err(internal)?,
             from,
             to,
-            &shared.hardware.lifespan_overview(s, to.min(now())).forecasts,
+            &shared.hardware.lifespan_overview(s, to.min(now)).map_err(internal)?.forecasts,
         ),
     }))
 }
 
-/// Most throttling episodes read for one report.
-const MAX_HARDWARE_EPISODES: u32 = 500;
-
-/// Writes the report to the path the user chose in the save dialog (Markdown or HTML).
 /// Writes the chosen benchmark runs as JSON or CSV. The path was chosen in the OS dialog and is checked again here.
 fn save_benchmarks(
     shared: &Shared,
@@ -890,6 +903,7 @@ fn save_benchmarks(
     })
 }
 
+/// Writes the report to the path the user chose in the save dialog (Markdown or HTML).
 fn save_report(shared: &Shared, path: &str, format: ReportFormat, weeks_ago: u32) -> Result<SavedReport, AgentError> {
     let dest = report::validate_destination(path, format).map_err(bad)?;
     if !dest.parent().is_some_and(Path::is_dir) {

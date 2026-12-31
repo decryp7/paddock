@@ -132,7 +132,7 @@ struct Place<'a> {
 
 fn muted(words: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
-    text(t.text.label).text_color(t.colors.text_muted).child(words.into())
+    parts::said(t.text.label, words).text_color(t.colors.text_muted)
 }
 
 impl From<Tone> for parts::Tone {
@@ -186,6 +186,69 @@ fn status(tone: Tone, word: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(ink(tone, t))
         .child(Icon::new(sign(tone)).size(px(12.0)))
         .child(text(t.text.label).font_weight(FontWeight::MEDIUM).child(word.into()))
+}
+
+/// The number in its ring, how it changed, its reasons, and what was not checked. `id` begins the names of its parts.
+pub(crate) fn draw_score(id: &str, score: &Score, cx: &App) -> Div {
+    let name = |part: &str| SharedString::from(format!("{id}-{part}"));
+    let t = Theme::get(cx);
+    let ring = Ring::new(name("ring"), score.said.clone(), Some(f64::from(score.score) / 100.0)).color(ink(score.tone, t));
+    let middle = column(px(0.0))
+        .items_center()
+        .child(parts::said(t.text.display, score.score.to_string()).font_weight(FontWeight::SEMIBOLD))
+        .child(muted("of 100", cx));
+    let who = column(t.space.s1)
+        .flex_1()
+        .min_w(px(120.0))
+        .child(div().flex().child(status(score.tone, score.grade, cx)))
+        .children(score.trend.clone().map(|trend| muted(trend, cx)));
+    let head = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(t.space.s4)
+        .child(div().size(px(104.0)).flex_none().child(ring.child(middle)))
+        .child(who);
+    let heading = |words: &'static str| muted(words, cx).font_weight(FontWeight::MEDIUM);
+    let reason = |(n, r): (usize, &super::model::Reason)| {
+        let costs = r.costs.as_ref().map(|(short, long)| {
+            muted(short.clone(), cx)
+                .id(name(&format!("costs-{n}")))
+                .flex_none()
+                .tooltip(tip(long.clone()))
+        });
+        let title = div().flex().flex_wrap().gap(t.space.s2).child(status(r.tone, r.severity, cx));
+        row(t.space.s3)
+            .items_start()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(title.child(parts::said(t.text.body, r.title.clone())))
+                    .child(muted(r.detail.clone(), cx)),
+            )
+            .children(costs)
+    };
+    let calm = score.calm.map(|(tone, words)| {
+        row(t.space.s2)
+            .child(Icon::new(sign(tone)).size(px(16.0)).text_color(ink(tone, t)))
+            .child(words)
+    });
+    let gap = |(what, why): &(String, String)| div().child(parts::said(t.text.body, what.clone())).child(muted(why.clone(), cx));
+    let gaps = (!score.gaps.is_empty()).then(|| {
+        column(t.space.s1)
+            .child(heading("Not checked"))
+            .children(score.gaps.iter().map(gap))
+    });
+    let reasons = column(t.space.s2)
+        .child(heading("What holds it back"))
+        .children(calm)
+        .children(score.reasons.iter().enumerate().map(reason));
+    column(t.space.s4)
+        .child(head)
+        .child(reasons)
+        .children(gaps)
+        .children(score.cover.clone().map(|cover| muted(cover, cx)))
 }
 
 /// A value with its name and unit, as it is said.
@@ -350,6 +413,9 @@ impl Place<'_> {
                 .h_full()
                 .rounded(px(2.0))
                 .bg(load_color(*load, t))
+                // One that does nothing has hardly a colour of its own.
+                .border_1()
+                .border_color(t.colors.border_control)
                 .tooltip(tip(said.clone()))
         };
         div()
@@ -387,72 +453,6 @@ impl Place<'_> {
             .into_any_element()
     }
 
-    fn health(&self, score: &Score, cx: &App) -> AnyElement {
-        let t = Theme::get(cx);
-        let ring = Ring::new(self.name("ring"), score.said.clone(), Some(f64::from(score.score) / 100.0)).color(ink(score.tone, t));
-        let middle = column(px(0.0))
-            .items_center()
-            .child(
-                text(t.text.display)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(score.score.to_string()),
-            )
-            .child(muted("of 100", cx));
-        let who = column(t.space.s1)
-            .flex_1()
-            .min_w(px(120.0))
-            .child(div().flex().child(status(score.tone, score.grade, cx)))
-            .children(score.trend.clone().map(|trend| muted(trend, cx)));
-        let head = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(t.space.s4)
-            .child(div().size(px(104.0)).flex_none().child(ring.child(middle)))
-            .child(who);
-        let heading = |words: &'static str| muted(words, cx).font_weight(FontWeight::MEDIUM);
-        let reason = |(n, r): (usize, &super::model::Reason)| {
-            let costs = r.costs.as_ref().map(|(short, long)| {
-                muted(short.clone(), cx)
-                    .id(self.name(&format!("costs-{n}")))
-                    .flex_none()
-                    .tooltip(tip(long.clone()))
-            });
-            let title = div().flex().flex_wrap().gap(t.space.s2).child(status(r.tone, r.severity, cx));
-            row(t.space.s3)
-                .items_start()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(title.child(r.title.clone()))
-                        .child(muted(r.detail.clone(), cx)),
-                )
-                .children(costs)
-        };
-        let calm = score.calm.map(|(tone, words)| {
-            row(t.space.s2)
-                .child(Icon::new(sign(tone)).size(px(16.0)).text_color(ink(tone, t)))
-                .child(words)
-        });
-        let gap = |(what, why): &(String, String)| div().child(what.clone()).child(muted(why.clone(), cx));
-        let gaps = (!score.gaps.is_empty()).then(|| {
-            column(t.space.s1)
-                .child(heading("Not checked"))
-                .children(score.gaps.iter().map(gap))
-        });
-        let reasons = column(t.space.s2)
-            .child(heading("What holds it back"))
-            .children(calm)
-            .children(score.reasons.iter().enumerate().map(reason));
-        column(t.space.s4)
-            .child(head)
-            .child(reasons)
-            .children(gaps)
-            .children(score.cover.clone().map(|cover| muted(cover, cx)))
-            .into_any_element()
-    }
-
     fn cpu(&self, cpu: &Processor, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         let view = |part, label, each: bool| {
@@ -481,14 +481,14 @@ impl Place<'_> {
             let line = Sparkline::new(self.name("line"), "CPU, the last 5 min", cpu.line.clone(), PARTS)
                 .scale(Scale::Zero(Some(100.0)))
                 .area();
-            let fact = |name: &'static str, value: String| row(t.space.s2).child(muted(name, cx).w(px(80.0)).flex_none()).child(value);
+            let fact = |name: &'static str, value: AnyElement| row(t.space.s2).child(muted(name, cx).w(px(80.0)).flex_none()).child(value);
             column(t.space.s3)
                 .child(div().h(px(48.0)).child(line))
                 .children(cpu.heat.as_ref().map(|heat| self.cells(heat, px(12.0), cx)))
                 .child(
                     column(t.space.s1)
-                        .child(fact("Frequency", cpu.speed.clone()))
-                        .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone()))),
+                        .child(fact("Frequency", cpu.speed.draw(cx)))
+                        .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone().into_any_element()))),
                 )
         };
         column(t.space.s3).child(head).child(body).into_any_element()
@@ -562,7 +562,7 @@ impl Place<'_> {
                         .flex()
                         .flex_wrap()
                         .gap_x(t.space.s4)
-                        .children(facts.map(|fact| muted(fact, cx))),
+                        .children(facts.map(|fact| muted(fact.clone(), cx).debug_selector(|| fact))),
                 );
             row(t.space.s3).items_start().child(icon(c.kind).size(px(20.0))).child(words)
         });
@@ -758,7 +758,7 @@ impl DynoTiles {
                 let gap = Theme::get(cx).space.s3;
                 column(gap).children(found.iter().map(|e| event(e, false, cx))).into_any_element()
             }
-            Shown::Health(score) => at.health(score, cx),
+            Shown::Health(score) => draw_score(&at.id, score, cx).into_any_element(),
             Shown::Cpu(cpu) => at.cpu(cpu, cx),
             Shown::Diagnosis(verdict, figures) => at.diagnosis(verdict.as_deref(), figures, cx),
             Shown::Events(all, full) => at.events(all, *full, window, cx),

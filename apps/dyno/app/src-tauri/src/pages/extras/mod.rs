@@ -21,7 +21,7 @@ mod sleep;
 #[cfg(test)]
 pub(super) mod tests;
 
-static TABS: [Tab; 8] = [
+pub(super) static TABS: [Tab; 8] = [
     Tab {
         id: "tab-changes",
         name: "What changed",

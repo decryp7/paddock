@@ -517,6 +517,7 @@ impl dyno_core::ports::PowerActions for FakePowerActions {
 /// An [`IdleSignals`](dyno_core::ports::IdleSignals) for tests: a quiet machine until a test says otherwise.
 pub struct FakeIdleSignals {
     reading: Mutex<dyno_core::ports::IdleSignalsReading>,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for FakeIdleSignals {
@@ -527,11 +528,17 @@ impl Default for FakeIdleSignals {
                 full_screen: Reading::Available(false),
                 stay_awake: Reading::Available(Vec::new()),
             }),
+            reads: Default::default(),
         }
     }
 }
 
 impl FakeIdleSignals {
+    /// How often they were read. Each time runs a program of the system.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Changes what the signals read.
     pub fn set(&self, f: impl FnOnce(&mut dyno_core::ports::IdleSignalsReading)) {
         f(&mut self.reading.lock().unwrap_or_else(|p| p.into_inner()));
@@ -540,6 +547,7 @@ impl FakeIdleSignals {
 
 impl dyno_core::ports::IdleSignals for FakeIdleSignals {
     fn read(&self) -> dyno_core::ports::IdleSignalsReading {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.reading.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
@@ -622,7 +630,7 @@ pub fn details_of(process: ProcessSample) -> ProcessDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dyno_core::startup::{ImpactRating, StartupImpact, StartupLocation};
+    use dyno_core::startup::StartupLocation;
 
     #[test]
     fn the_documented_example_works() {
@@ -643,11 +651,6 @@ mod tests {
             exe: Some("x.exe".into()),
             location,
             state: dyno_core::startup::StartupState::Enabled,
-            impact: StartupImpact {
-                cpu_secs: 0.0,
-                disk_bytes: 0,
-                rating: ImpactRating::NotMeasured,
-            },
         }
     }
 

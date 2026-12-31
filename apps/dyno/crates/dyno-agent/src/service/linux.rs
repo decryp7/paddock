@@ -24,13 +24,13 @@ pub type SystemFactory = Box<dyn Fn() -> Box<dyn System> + Send + Sync>;
 /// A manager for the given waits.
 pub type ManagerFactory = Box<dyn Fn(Timings) -> Result<Manager, String> + Send + Sync>;
 
-/// What the agent's unit says about Dyno: starting `dyno-agent run`, low priority, a soft memory limit.
+/// What the agent's unit says about Dyno: starting `run --wait`, low priority, a soft memory limit.
 pub fn spec() -> Result<ServiceSpec, String> {
     ServiceSpec::builder(LOGIN.service, names::SHORT, LOGIN.unit)
         .unit(LOGIN.unit)
         .display_name("Paddock Dyno agent (measures and keeps your computer's history)")
         .docs_url("https://dev.decryptology.net/decryp7/dyno")
-        .args(["run"])
+        .args(["run", crate::cli::WAIT])
         .throttle_secs(5)
         .low_priority()
         .memory_high_mb(256)
