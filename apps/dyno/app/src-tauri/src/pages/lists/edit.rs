@@ -18,10 +18,8 @@ use gpui::field::{self, Field};
 use gpui::font::MONO;
 use gpui::number::Region;
 use gpui::theme::Theme;
-use gpui::{
-    px, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
-};
-use paddock_desktop::dialogs::Confirm;
+use gpui::{px, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Task, Window};
+use paddock_desktop::dialogs::{Confirm, OwnButtons};
 
 fn other_kind() -> CommandError {
     CommandError::internal("The agent gave an answer of another kind. Restart Dyno, and if it stays, reinstall it.")
@@ -145,19 +143,25 @@ impl Rename {
     }
 }
 
-impl Render for Rename {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Rename {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
-        let name = self.name(cx);
-        let save = Button::new("rename-save", Kind::Main, "Rename")
-            .off(name.is_err() || self.sending.is_busy())
-            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
         column(t.space.s3)
             .on_action(cx.listener(|view, _: &Confirm, window, cx| view.save(window, cx)))
             .children(self.sending.why.clone().map(|why| failed(why.into(), cx)))
-            .child(Field::text("rename-to", "Name", &self.field, cx).wrong(name.err()).on(t.colors.bg))
-            .child(buttons(cx).child(close("rename-cancel", "Cancel")).child(save))
+            .child(
+                Field::text("rename-to", "Name", &self.field, cx)
+                    .wrong(self.name(cx).err())
+                    .on(t.colors.bg),
+            )
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let save = Button::new("rename-save", Kind::Main, "Rename")
+            .off(self.name(cx).is_err() || self.sending.is_busy())
+            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
+        buttons(cx).child(close("rename-cancel", "Cancel")).child(save)
     }
 }
 
@@ -257,25 +261,28 @@ impl Text {
     }
 }
 
-impl Render for Text {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Text {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
-        let label = if self.is_elsewhere { "Save over it" } else { "Save" };
         let elsewhere = self.is_elsewhere.then(|| {
             let words =
                 "The text was changed elsewhere meanwhile, so nothing was saved. Save over it, or cancel and open it again to see the \
                          other text.";
             note("text-elsewhere", Tone::Warning, words, cx)
         });
-        let save = Button::new("text-save", Kind::Main, label)
-            .off(self.sending.is_busy())
-            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
         column(t.space.s3)
             .children(self.sending.why.clone().map(|why| failed(why.into(), cx)))
             .children(elsewhere)
             .child(entries("text-entries", &self.field, cx))
-            .child(buttons(cx).child(close("text-cancel", "Cancel")).child(save))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = if self.is_elsewhere { "Save over it" } else { "Save" };
+        let save = Button::new("text-save", Kind::Main, label)
+            .off(self.sending.is_busy())
+            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
+        buttons(cx).child(close("text-cancel", "Cancel")).child(save)
     }
 }
 
@@ -356,8 +363,8 @@ impl Duplicates {
     }
 }
 
-impl Render for Duplicates {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Duplicates {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
         let region = Region::get(cx);
@@ -380,18 +387,21 @@ impl Render for Duplicates {
                 .child(said(t.text.body, model::removes(found, region)))
                 .child(lines)
         });
-        let remove = self.found.clone().filter(|f| f.duplicates + f.covered > 0).map(|seen| {
-            Button::new("duplicates-remove", Kind::Destroy, "Remove them")
-                .off(busy)
-                .on_click(cx.listener(move |view, _, window, cx| view.remove(seen.clone(), window, cx)))
-        });
-        let leave = if remove.is_some() { "Cancel" } else { "Close" };
         column(t.space.s3)
             .children(self.sending.why.clone().map(|why| failed(why.into(), cx)))
             .children(other)
             .children(looking)
             .children(again)
             .children(found)
-            .child(buttons(cx).child(close("duplicates-close", leave)).children(remove))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let remove = self.found.clone().filter(|f| f.duplicates + f.covered > 0).map(|seen| {
+            Button::new("duplicates-remove", Kind::Destroy, "Remove them")
+                .off(self.sending.is_busy())
+                .on_click(cx.listener(move |view, _, window, cx| view.remove(seen.clone(), window, cx)))
+        });
+        let leave = if remove.is_some() { "Cancel" } else { "Close" };
+        buttons(cx).child(close("duplicates-close", leave)).children(remove)
     }
 }

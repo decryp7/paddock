@@ -21,10 +21,7 @@ pub fn handle(shared: &crate::agent::Shared, request: Request) -> Result<Reply, 
         Request::DiskVolumes => Ok(Reply::DiskVolumes(d.volumes())),
         Request::StartDiskScan { target, replaces } => d.start_replacing(target, replaces).map(|s| Reply::DiskScan(Box::new(s))),
         Request::ForgetSavedDiskMap { scan } => d.forget_saved(scan).map(|()| Reply::Ok),
-        Request::ForgetSavedDiskMaps => {
-            d.forget_all_saved();
-            Ok(Reply::Ok)
-        }
+        Request::ForgetSavedDiskMaps => d.forget_all_saved().map(|()| Reply::Ok),
         Request::CancelDiskScan { scan } => d.cancel(scan).map(|()| Reply::Ok),
         Request::DiskScans => Ok(Reply::DiskScans(d.scans())),
         Request::DiskChildren {

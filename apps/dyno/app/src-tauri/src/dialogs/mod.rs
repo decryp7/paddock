@@ -12,8 +12,8 @@ use dyno_core::process::ProcessRef;
 use dyno_core::weblinks::HashSource;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
-use gpui::{AnyElement, App, Div, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window};
-use paddock_desktop::dialogs;
+use gpui::{AnyElement, App, Div, Entity, IntoElement, ParentElement, SharedString, Styled, Window};
+use paddock_desktop::dialogs::{self, OwnButtons};
 
 /// Asks for a file or folder and says which programs hold it open.
 pub fn find_lockers(window: &mut Window, cx: &mut App) {
@@ -44,7 +44,7 @@ pub fn search_the_hash_of(name: SharedString, path: String, window: &mut Window,
 }
 
 /// Opens a dialog that draws its own buttons.
-pub(crate) fn open<V: Render>(
+pub(crate) fn open<V: OwnButtons>(
     title: SharedString,
     window: &Window,
     cx: &mut App,

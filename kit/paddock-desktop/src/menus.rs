@@ -23,6 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 type Work = Rc<dyn Fn(&mut App)>;
+type IsOff = Rc<dyn Fn(&App) -> bool>;
 
 /// Something the person can do, from a menu or with keys.
 #[derive(Clone)]
@@ -32,6 +33,7 @@ pub struct Command {
     keys: Option<String>,
     checked: Option<bool>,
     off: bool,
+    off_while: Option<IsOff>,
     work: Work,
 }
 
@@ -45,6 +47,7 @@ impl Command {
             keys: None,
             checked: None,
             off: false,
+            off_while: None,
             work: Rc::new(work),
         }
     }
@@ -71,6 +74,16 @@ impl Command {
         self.off = off;
         self
     }
+
+    /// The same, asked when the command palette opens and when the command is to run. The menu bar doesn't show it.
+    pub fn off_while(mut self, off: impl Fn(&App) -> bool + 'static) -> Self {
+        self.off_while = Some(Rc::new(off));
+        self
+    }
+
+    fn is_off(&self, cx: &App) -> bool {
+        self.off || self.off_while.as_ref().is_some_and(|off| off(cx))
+    }
 }
 
 /// One line of a menu.
@@ -94,6 +107,7 @@ pub struct Menu {
     id: String,
     label: String,
     entries: Vec<Entry>,
+    in_palette: bool,
 }
 
 impl Menu {
@@ -103,7 +117,14 @@ impl Menu {
             id: id.into(),
             label: label.into(),
             entries: entries.into_iter().collect(),
+            in_palette: false,
         }
+    }
+
+    /// It stands only in the command palette, not in the menu bar: for commands whose own place is a page.
+    pub fn in_palette(mut self) -> Self {
+        self.in_palette = true;
+        self
     }
 }
 
@@ -161,6 +182,8 @@ struct Menus {
     /// The keys that GPUI knows, each with its command.
     keys: HashMap<String, String>,
     model: AppMenu,
+    /// The menus that stand only in the command palette.
+    palette: AppMenu,
 }
 
 impl Global for Menus {}
@@ -168,13 +191,19 @@ impl Global for Menus {}
 /// Takes the commands of the program, in its menus. Call it again when one of them changes.
 pub fn set(app_name: &str, menus: Vec<Menu>, cx: &mut App) -> Result<(), Refused> {
     let mut commands = HashMap::new();
-    let menus = menus.into_iter().map(|m| NativeTopMenu {
-        id: m.id,
-        label: m.label,
-        items: wire(m.entries, &mut commands),
-    });
-    let model = NativeMenuModel { menus: menus.collect() };
-    let model = parse(model).map_err(Refused::Menus)?;
+    let (mut bar, mut palette) = (Vec::new(), Vec::new());
+    for m in menus {
+        let part = if m.in_palette { &mut palette } else { &mut bar };
+        part.push(NativeTopMenu {
+            id: m.id,
+            label: m.label,
+            items: wire(m.entries, &mut commands),
+        });
+    }
+    let read = |menus| parse(NativeMenuModel { menus }).map_err(Refused::Menus);
+    // An id that stands in both parts is refused too.
+    read([bar.clone(), palette.clone()].concat())?;
+    let (model, palette) = (read(bar)?, read(palette)?);
     let keys = keys(commands.values())?;
 
     if !cx.has_global::<Menus>() {
@@ -197,7 +226,12 @@ pub fn set(app_name: &str, menus: Vec<Menu>, cx: &mut App) -> Result<(), Refused
             _ => None,
         }));
     }
-    cx.set_global(Menus { commands, keys, model });
+    cx.set_global(Menus {
+        commands,
+        keys,
+        model,
+        palette,
+    });
     Ok(())
 }
 
@@ -324,7 +358,7 @@ fn binding(keys: &str, id: &str, action: Box<dyn Action>, cx: &App) -> Result<Ke
 
 /// Runs a command, unless the person has a question to answer first.
 pub(crate) fn start(id: &str, cx: &mut App) {
-    let Some(command) = cx.global::<Menus>().commands.get(id).filter(|c| !c.off) else {
+    let Some(command) = cx.global::<Menus>().commands.get(id).filter(|c| !c.is_off(cx)) else {
         return log::warn!("the command {id:?} is off or gone");
     };
     let work = command.work.clone();
@@ -401,7 +435,7 @@ pub(crate) struct Listed {
 
 /// All commands of the menus, in their order.
 pub(crate) fn listed(cx: &App) -> Vec<Listed> {
-    fn all(entries: &[Checked], group: Option<&String>, commands: &HashMap<String, Command>, found: &mut Vec<Listed>) {
+    fn all(entries: &[Checked], group: Option<&String>, commands: &HashMap<String, Command>, cx: &App, found: &mut Vec<Listed>) {
         for entry in entries {
             match entry {
                 Checked::Item(item) => found.push(Listed {
@@ -410,20 +444,21 @@ pub(crate) fn listed(cx: &App) -> Vec<Listed> {
                     label: item.label.clone(),
                     keys: keys_of(&item.id, commands),
                     checked: item.checked == Some(true),
-                    off: !item.enabled,
+                    off: commands.get(&item.id).is_none_or(|c| c.is_off(cx)),
                 }),
-                Checked::Submenu(label, entries) => all(entries, Some(label), commands, found),
+                Checked::Submenu(label, entries) => all(entries, Some(label), commands, cx, found),
                 Checked::Separator | Checked::Header(_) => {}
             }
         }
     }
     let mut found = Vec::new();
     if let Some(menus) = cx.try_global::<Menus>() {
-        for menu in &menus.model.menus {
+        for menu in menus.model.menus.iter().chain(&menus.palette.menus) {
             all(
                 &menu.items,
                 (menu.role != paddock_menu::MenuRole::App).then_some(&menu.label),
                 &menus.commands,
+                cx,
                 &mut found,
             );
         }

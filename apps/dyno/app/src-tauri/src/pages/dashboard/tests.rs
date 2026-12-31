@@ -9,6 +9,7 @@ use crate::data;
 use crate::data::tests::{shut, tell};
 use crate::dto::CommandError;
 use crate::front::Push;
+use crate::pages::commands::Act;
 use crate::testrig::live;
 use dyno_core::diagnosis::Diagnosis;
 use dyno_core::history::HistoryRange;
@@ -19,7 +20,7 @@ use dyno_core::time::Timestamp;
 use dyno_core::widgets::wire::DashboardView;
 use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit, SurfaceView};
 use gpui::test_support::Page;
-use gpui::{AppContext, Entity, Modifiers, TestAppContext, WindowOptions};
+use gpui::{AnyView, AppContext, Entity, Modifiers, TestAppContext, WindowOptions};
 use jiff::tz::TimeZone;
 use paddock_desktop::{dialogs, windows};
 use paddock_widgets::{Edit, PlacementId, Stored};
@@ -372,6 +373,34 @@ fn what_can_be_chosen_stays_while_the_history_is_missing(cx: &mut TestAppContext
     });
 }
 
+#[gpui::test]
+fn a_command_reads_the_history_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    dash.has_one_chart(&stage);
+    dash.answers(&stage, Err(CommandError::internal("No answer.")));
+    let is_there = || {
+        dash.known(&stage, |known, standing| {
+            matches!(data::all(known.history()).shows(standing), data::Shows::Now(_))
+        })
+    };
+    assert!(!is_there());
+    let page = AnyView::from(dash.dashboard.clone());
+    stage.cx.update(|cx| Act::RefreshHistory.on(&page, cx));
+    stage.until("it is read again", is_there);
+    // The button of the widget does the same.
+    dash.answers(&stage, Err(CommandError::internal("No answer.")));
+    assert!(!is_there());
+    dash.page.click("history-renew");
+    stage.until("it is read again", is_there);
+    // And so does the one beside the reason. The apps of the range say the same.
+    dash.removes(&stage, "consumers");
+    stage.until("it is gone", || !dash.has("consumers"));
+    dash.answers(&stage, Err(CommandError::internal("No answer.")));
+    dash.page.click("Try again");
+    stage.until("it is read again", is_there);
+}
+
 /// The person chooses twice, and the first answer comes after the second choice.
 #[gpui::test]
 fn an_answer_belongs_to_the_range_that_was_asked_for(cx: &mut TestAppContext) {
@@ -588,6 +617,7 @@ fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppConte
 /// The likeliest cause stands there with its ways on, the others only when the person wants them.
 #[gpui::test]
 fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
+    use dyno_core::anomaly::Evidence;
     use dyno_core::diagnosis::{Cause, CauseKind, Hint, HintLink};
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
@@ -599,7 +629,10 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
         title: title.into(),
         explanation: String::new(),
         confidence: 0.8,
-        evidence: Vec::new(),
+        evidence: vec![Evidence {
+            label: format!("{title} at"),
+            value: "91 %".into(),
+        }],
         hints,
         involved: Vec::new(),
     };
@@ -609,7 +642,11 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
         at: Timestamp(1),
         window_secs: 60,
         headline: "A build is busy".into(),
-        causes: vec![cause("Compiler", hints), cause("Low memory", Vec::new())],
+        causes: vec![
+            cause("Compiler", hints),
+            cause("Low memory", Vec::new()),
+            cause("Full disk", Vec::new()),
+        ],
     };
     let source = dash.source(&stage);
     let answer = Ok(Found::Diagnosis(verdict));
@@ -621,9 +658,99 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
     assert_eq!(seen, [true; 3]);
     dash.page.click("Let it finish");
     assert!(dash.page.shows("Open tasks"), "a hint without a page is only words");
+    let main = stage.main();
+    for (button, page) in [("See the evidence", "page-why-slow"), ("Open tasks", "page-processes")] {
+        main.click("alarms");
+        assert!(!main.shows(page));
+        dash.page.click(button);
+        assert!(main.shows(page), "{button}");
+    }
     assert!(!dash.page.shows("cause-Low memory"));
-    dash.page.click("Show 1 other possible cause");
-    assert!(dash.page.shows("cause-Low memory"));
-    dash.page.click("Hide 1 other possible cause");
+    let facts = ["Compiler at 91 %", "Confidence 80\u{a0}%", "Low memory at 91 %"].map(|fact| dash.page.shows(fact));
+    assert_eq!(facts, [true, true, false], "the evidence of the likeliest one");
+    dash.page.click("Show 2 other possible causes");
+    assert!(dash.page.shows("cause-Low memory") && dash.page.shows("cause-Full disk"));
+    dash.page.click("Hide 2 other possible causes");
     assert!(!dash.page.shows("cause-Low memory"));
+}
+
+#[gpui::test]
+fn the_processor_leads_to_its_page_and_shows_each_core(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let main = stage.main();
+    for (button, page) in [("open-processes", "page-processes"), ("cpu-details", "page-cpu")] {
+        main.click("alarms");
+        assert!(!main.shows(page));
+        dash.page.click(button);
+        assert!(main.shows(page), "{button}");
+    }
+    let each = || dash.known(&stage, |known, _| known.chosen.each_core);
+    stage.until("the cores are known", || dash.page.shows("cpu-each"));
+    let cores = || {
+        ["Cores", "Performance cores"]
+            .iter()
+            .any(|kind| dash.page.shows(&format!("cores-{kind}")))
+    };
+    assert!(!each() && !cores());
+    dash.page.click("cpu-each");
+    assert!(each() && cores());
+    dash.page.click("cpu-overall");
+    assert!(!each() && !cores());
+}
+
+/// Each field is that of its own value, and nothing is stored before the person says so.
+#[gpui::test]
+fn the_options_change_what_the_widget_shows(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let before = at_the_agent(&stage);
+    let widget = DashboardWidget::new(DashboardKind::Graph, Metric::CpuTotal);
+    let (span, at) = (None, None);
+    dash.edit(&stage, Edit::Add { widget, span, at });
+    let new = || at_the_agent(&stage).into_iter().find(|id| !before.contains(id));
+    stage.until("it is there", || new().is_some_and(|id| dash.has(&id)));
+    let id = new().unwrap();
+    let stored = || {
+        let all = layout_at_the_agent(&stage).layout.placements;
+        all.into_iter().find(|p| p.id.to_string() == id).unwrap().widget
+    };
+    let first = stored();
+    let memory = options::metrics(&first).iter().position(|m| *m == Metric::Memory).unwrap();
+    dash.page.click("board-edit");
+    // A window that fits on the display, so that its dialog does too.
+    dash.page.resize(1300.0, 700.0);
+    dash.page.scroll("board-scroll", 0.0, -5000.0);
+    let blocking = || stage.cx.read(|cx| dialogs::blocking(dash.page.window().window_id(), cx));
+    let opens = || {
+        // The first entry of the widget's menu that can do something else than move it.
+        dash.page.click(&format!("board-menu-{id}")).press("up up enter");
+        stage.cx.run_until_parked();
+        Page::new("options", blocking().expect("the options are open"), &stage.cx)
+    };
+    let fills = |options: &Page| {
+        let width = options.frame().size.width;
+        for field in ["metric", "length", "warning", "critical"] {
+            assert!(options.bounds(field).unwrap().right() < width, "{field}");
+        }
+        options.click("metric").click(&format!("entry-{memory}"));
+        options.click("length").click("entry-900");
+        options.click("warning").type_text("70");
+        options.click("critical").type_text("90");
+    };
+    let options = opens();
+    fills(&options);
+    options.click("Cancel");
+    stage.cx.run_until_parked();
+    assert!(blocking().is_none());
+    assert_eq!(stored(), first);
+    let options = opens();
+    fills(&options);
+    options.press("enter");
+    stage.until("it is stored, and the window goes", || blocking().is_none());
+    let mut wanted = first.clone();
+    wanted.metric = Metric::Memory;
+    wanted.options.range_secs = 900;
+    (wanted.thresholds.warning, wanted.thresholds.critical) = (Some(70.0), Some(90.0));
+    assert_eq!(stored(), wanted);
 }

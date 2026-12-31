@@ -13,9 +13,9 @@ use gpui::component::input::{InputState, TextareaState};
 use gpui::field::{self, Choice, Chosen, Entry, Field};
 use gpui::theme::Theme;
 use gpui::{
-    px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window,
 };
-use paddock_desktop::dialogs::Confirm;
+use paddock_desktop::dialogs::{Confirm, OwnButtons};
 use paddock_desktop::save::ask_file;
 
 const TYPED: &str = "typed";
@@ -214,13 +214,10 @@ impl Add {
     }
 }
 
-impl Render for Add {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Add {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
-        let add = Button::new("add-go", Kind::Main, "Add")
-            .off(self.sending.is_busy() || self.wanted(cx).is_none())
-            .on_click(cx.listener(|view, _, window, cx| view.add(window, cx)));
         let name = Field::text("add-name", "Name", &self.name, cx)
             .wrong(self.name(cx).and_then(Result::err))
             .on(t.colors.bg);
@@ -230,6 +227,12 @@ impl Render for Add {
             .child(name)
             .child(Field::choice("add-kind", "Where the entries come from", &self.kind, cx).on(t.colors.bg))
             .child(self.source(cx))
-            .child(buttons(cx).child(close("add-cancel", "Cancel")).child(add))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let add = Button::new("add-go", Kind::Main, "Add")
+            .off(self.sending.is_busy() || self.wanted(cx).is_none())
+            .on_click(cx.listener(|view, _, window, cx| view.add(window, cx)));
+        buttons(cx).child(close("add-cancel", "Cancel")).child(add)
     }
 }

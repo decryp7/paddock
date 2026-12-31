@@ -214,8 +214,9 @@ pub fn post(new: NewNotice, cx: &mut App) {
 pub fn resolve(cause: &str, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
     let all = notices.centre.snapshot("").notices;
+    // Also when it is in no list: then no Undo brings it back.
+    notices.centre.resolve(cause);
     if let Some(notice) = all.iter().find(|n| n.cause == cause) {
-        notices.centre.resolve(cause);
         notices.os.toaster().withdraw(notice.id, cause);
         settle(cx);
     }
@@ -224,8 +225,10 @@ pub fn resolve(cause: &str, cx: &mut App) {
 /// All messages of this kind are over, except the one with the cause `keep`. The list can have some of an earlier run.
 pub(crate) fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
+    let is_over = |n: &Notice| is_of(n, kind) && Some(n.cause.as_str()) != keep;
+    notices.centre.forget_removed(is_over);
     let all = notices.centre.snapshot("").notices;
-    for notice in all.iter().filter(|n| is_of(n, kind) && Some(n.cause.as_str()) != keep) {
+    for notice in all.iter().filter(|n| is_over(n)) {
         resolve(&notice.cause, cx);
     }
 }

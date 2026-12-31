@@ -1,9 +1,10 @@
 //! The page: its title, the card with what is unusual, and the board.
 
+use super::facts::Topic;
 use super::keeper::AtTheAgent;
 use super::model::{self, Tone, Usual};
 use super::options;
-use super::source::Source;
+use super::source::{again, Source};
 use super::tiles::{ink, sign, Charts, DynoTiles, CPU_VIEW};
 use crate::data::{self, Asker};
 use crate::pages;
@@ -98,6 +99,13 @@ impl Dashboard {
         let board = self.board.read(cx);
         let widgets: Vec<_> = self.seen.iter().filter_map(|id| board.widget(id).cloned()).collect();
         self.source.update(cx, |source, cx| source.sees(widgets.iter(), cx));
+    }
+
+    /// Reads the history of the chosen range again, unless that is on its way.
+    pub(crate) fn renews_the_history(&mut self, cx: &mut Context<Self>) {
+        if !self.source.read(cx).known.is_asking(Topic::History) {
+            again(&self.source, &[Topic::History], cx);
+        }
     }
 
     fn is_usual(&self, cx: &App) -> Option<Usual> {

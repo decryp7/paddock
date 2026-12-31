@@ -96,6 +96,12 @@ fn name_at(path: &str) -> usize {
     path.trim_end_matches(['/', '\\']).rfind(['/', '\\']).map_or(0, |i| i + 1)
 }
 
+/// A path as its cell shows it: the name, always whole, and its folder, cut in the middle when it is long.
+fn name_and_folder(path: &str, name: usize) -> (String, String) {
+    let (folder, name) = path.split_at(name);
+    (name.into(), middle(folder.trim_end_matches(['/', '\\']), 56))
+}
+
 /// The name at the end of a path.
 pub(crate) fn name_of(path: &str) -> &str {
     &path[name_at(path)..]
@@ -257,8 +263,7 @@ impl Rows for Lines {
             Look::Short(short) => short.cell(cx),
             Look::Badge(tone) => Some(badge(cell.words.clone(), *tone, cx).into_any_element()),
             Look::File(name) => {
-                let (folder, name) = cell.words.split_at(*name);
-                let folder = middle(folder.trim_end_matches(['/', '\\']), 56);
+                let (name, folder) = name_and_folder(&cell.words, *name);
                 let t = Theme::get(cx);
                 let row = div()
                     .id("file")
@@ -267,7 +272,7 @@ impl Rows for Lines {
                     .items_center()
                     .gap(t.space.s2)
                     .min_w(px(0.0))
-                    .child(div().min_w(px(0.0)).truncate().child(name.to_owned()))
+                    .child(div().min_w(px(0.0)).truncate().child(name))
                     .when(!folder.is_empty(), |d| {
                         d.child(
                             div()
@@ -409,6 +414,23 @@ pub(crate) fn wide(id: &'static str, title: &'static str, share: f32) -> Column 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_folder_is_cut_in_the_middle_and_the_name_stays_whole() {
+        let shown = |path: &str| name_and_folder(path, name_at(path));
+        assert_eq!(shown("/usr/bin/top"), ("top".into(), "/usr/bin".into()));
+        assert_eq!(shown(r"C:\Tools\top.exe"), ("top.exe".into(), r"C:\Tools".into()));
+        assert_eq!(shown("top"), ("top".into(), String::new()));
+        let name = "a-program-with-a-name-that-is-longer-than-the-room-for-its-whole-folder";
+        let long = format!("/first/{}/last", "x".repeat(80));
+        let (file, folder) = shown(&format!("{long}/{name}"));
+        assert_eq!(file, name);
+        assert_eq!(folder.chars().count(), 56);
+        assert!(
+            folder.starts_with("/first/") && folder.contains('…') && folder.ends_with("/last"),
+            "{folder}"
+        );
+    }
 
     #[test]
     fn what_is_not_known_stands_last_in_either_order() {

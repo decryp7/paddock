@@ -473,7 +473,7 @@ fn forgetting_removes_the_row_and_the_entry() {
     assert_eq!(r.centre.scans().len(), 15);
     assert_eq!(cache.list().len(), 15);
     assert_eq!(r.centre.children(ids[3], None, 0, 1, 0.0).unwrap_err().code, ErrorCode::NotFound);
-    r.centre.forget_all_saved();
+    r.centre.forget_all_saved().unwrap();
     assert!(r.centre.scans().is_empty());
     assert!(cache.list().is_empty());
 }
@@ -558,21 +558,42 @@ fn switching_the_setting_off_forgets_every_saved_map_and_on_again_saves_new_ones
     let first = scanned_and_saved(&fs, d.path(), None);
     let (r, cache) = restarted(first, &fs, d.path(), None);
     assert_eq!(r.centre.scans().len(), 1);
-    r.centre.apply_saved_maps(SavedMapsSettings {
-        enabled: false,
-        ..SavedMapsSettings::default()
-    });
+    r.centre
+        .apply_saved_maps(SavedMapsSettings {
+            enabled: false,
+            ..SavedMapsSettings::default()
+        })
+        .unwrap();
     assert!(r.centre.scans().is_empty(), "the saved map left the list");
     assert!(cache.list().is_empty(), "and the cache");
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();
     assert!(cache.list().is_empty(), "nothing is saved while it is off");
-    r.centre.apply_saved_maps(SavedMapsSettings::default());
+    r.centre.apply_saved_maps(SavedMapsSettings::default()).unwrap();
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();
     assert_eq!(cache.list().len(), 1);
+}
+
+/// They could not be deleted when saving was switched off, and Dyno was started again since.
+#[test]
+fn maps_that_stayed_are_forgotten_at_the_next_start() {
+    use dyno_core::disk::settings::SavedMapsSettings;
+    let fs = Arc::new(FakeFs::new());
+    tree(&fs, &fs.root());
+    let d = paddock_testkit::private_tempdir().unwrap();
+    drop(scanned_and_saved(&fs, d.path(), None));
+    let off = SavedMapsSettings {
+        enabled: false,
+        ..SavedMapsSettings::default()
+    };
+    let r = rig(fs.clone(), vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]);
+    let cache = attach(&r, d.path(), Arc::new(Roomy), CacheSettings::from(off));
+    assert_eq!((cache.list().len(), r.centre.scans().len()), (1, 1), "it stayed");
+    r.centre.apply_saved_maps(off).unwrap();
+    assert!(cache.list().is_empty() && r.centre.scans().is_empty());
 }
 
 #[test]
@@ -584,10 +605,12 @@ fn the_size_limit_setting_reaches_the_cache() {
     let r = rig(fs.clone(), vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]);
     let cache = attach(&r, d.path(), Arc::new(Roomy), CacheSettings::default());
     // The smallest limit the setting allows is 64 MB: a small tree fits it, the limit is the setting's, not the default's.
-    r.centre.apply_saved_maps(SavedMapsSettings {
-        max_mb: 0,
-        ..SavedMapsSettings::default()
-    });
+    r.centre
+        .apply_saved_maps(SavedMapsSettings {
+            max_mb: 0,
+            ..SavedMapsSettings::default()
+        })
+        .unwrap();
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();

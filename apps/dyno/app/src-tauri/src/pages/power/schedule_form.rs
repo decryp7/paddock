@@ -13,8 +13,8 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::field::{Choice, Entry, Field};
 use gpui::theme::Theme;
-use gpui::{App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window};
-use paddock_desktop::dialogs::{self, Confirm};
+use gpui::{App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window};
+use paddock_desktop::dialogs::{self, Confirm, OwnButtons};
 
 /// Opens it over `window`.
 pub(super) fn show(input: WakeInput, window: &Window, cx: &mut App) {
@@ -188,20 +188,12 @@ impl Form {
     }
 }
 
-impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Form {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let wrong = |field| self.wrong.as_ref().filter(|w| w.field == field).map(|w| w.why.clone());
         let at = |field| wrong(Some(field));
         let whole = wrong(None).or_else(|| self.saves.problem.clone());
-        let words = match (self.saves.now, self.input.id) {
-            (true, _) => "Saving…",
-            (false, None) => "Add schedule",
-            (false, Some(_)) => "Save changes",
-        };
-        let save = Button::new("save-schedule", Kind::Main, words)
-            .off(self.saves.now)
-            .on_click(cx.listener(|form, _, window, cx| form.saves(window, cx)));
         let job = cx.listener(|form: &mut Self, on: &bool, _, cx| {
             form.input.job = on.then_some(DynoJob::SoftwareInventory);
             form.changed(cx);
@@ -226,11 +218,20 @@ impl Render for Form {
             .child(switch("schedule-job", JOB, "", (self.input.job.is_some(), false), job, cx))
             .child(switch("schedule-on", "Switched on", "", (self.input.enabled, false), on, cx))
             .children(whole.map(|why| note("schedule-problem", Tone::Danger, why, cx)))
-            .child(
-                row(t.space.s2)
-                    .justify_end()
-                    .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
-                    .child(save),
-            )
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let words = match (self.saves.now, self.input.id) {
+            (true, _) => "Saving…",
+            (false, None) => "Add schedule",
+            (false, Some(_)) => "Save changes",
+        };
+        let save = Button::new("save-schedule", Kind::Main, words)
+            .off(self.saves.now)
+            .on_click(cx.listener(|form, _, window, cx| form.saves(window, cx)));
+        row(Theme::get(cx).space.s2)
+            .justify_end()
+            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
+            .child(save)
     }
 }

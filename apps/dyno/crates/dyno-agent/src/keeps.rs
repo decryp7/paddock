@@ -8,8 +8,8 @@ use dyno_core::time::Timestamp;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// So long after a reading that nobody waited for to its end somebody may come and get its result. Later it is somebody else, who wants to
-/// know what is there then.
+/// So long after a reading that nobody waited for to its end somebody may come and get its result, and so long a failure in the background
+/// keeps the next question from reading again. Later it is somebody else, who wants to know what is there then.
 const FETCHED: Duration = Duration::from_secs(60);
 
 /// A reading that brought no value. The readers of the system have errors of their own, and this one stands for a reader that ended
@@ -296,9 +296,12 @@ impl<T: Clone + Readers + Send + 'static, E: Failure> Keeps<T, E> {
         let mut state = lock(&self.inner.state);
         let longest = state.fetched;
         if state.owed.as_ref().is_some_and(|owed| owed.gave_up || wants == Wants::WhatIsKept) {
-            // It is said once. Whoever asks after that has it read again.
             if let Some(owed) = state.owed.take().filter(|owed| owed.since.elapsed() < longest) {
-                return Turn::Have(owed.read);
+                let read = owed.read.clone();
+                // What somebody waited for is said once. A failure in the background stands for a while: else each question would begin
+                // the next reading, which fails too.
+                state.owed = (!owed.gave_up).then_some(owed);
+                return Turn::Have(read);
             }
         }
         let counts = |k: &&Kept<T>| k.since.is_some_and(|since| since.elapsed() < self.counts);
@@ -630,24 +633,32 @@ mod tests {
     }
 
     #[test]
-    fn meanwhile_the_old_one_is_handed_out_and_a_failure_is_said_once() {
+    fn meanwhile_the_old_one_is_handed_out_and_a_failure_stands_for_a_while() {
         let keeps = keeps(Duration::ZERO);
+        // A minute later.
+        let later = || {
+            keeps.remembers_failures_for(Duration::ZERO);
+            assert!(matches!(keeps.turn(WhatIsKept), Turn::Read(_)));
+            keeps.remembers_failures_for(LONG);
+        };
         let ask = |answer: Result<u32, String>| {
             let read = keeps.meanwhile("test-read", move |_| answer);
             assert!(keeps.is_quiet(LONG));
             read.map(|read| (*read.value(), read.newer().clone()))
         };
         assert_eq!(ask(Err("no".into())), Err(Newer::IsRead), "nothing is there yet");
-        assert_eq!(ask(Ok(1)), Err(Newer::Failed("no".into())), "said, and nothing begins");
+        for _ in 0..2 {
+            assert_eq!(ask(Ok(1)), Err(Newer::Failed("no".into())), "said, and nothing begins");
+        }
+        later();
         assert_eq!(ask(Ok(1)), Err(Newer::IsRead));
         assert_eq!(ask(Err("no".into())), Ok((1, Newer::IsRead)));
-        assert_eq!(
-            ask(Ok(2)),
-            Ok((1, Newer::Failed("no".into()))),
-            "the old one stays, with the reason"
-        );
-        assert_eq!(ask(Ok(2)), Ok((1, Newer::IsRead)));
-        assert_eq!(ask(Ok(3)), Ok((2, Newer::IsRead)));
+        for _ in 0..2 {
+            let failed = Ok((1, Newer::Failed("no".into())));
+            assert_eq!(ask(Ok(2)), failed, "the old one stays, with the reason, and nothing begins");
+        }
+        assert_eq!(value(keeps.get(Anew, |_| Ok(2))), Ok(2), "who wants it anew does not wait for that");
+        assert_eq!(ask(Ok(3)), Ok((2, Newer::IsRead)), "and the failure is over");
         // Nobody fetched it in time, so it is not said to somebody else.
         ask(Err("last night".into())).unwrap();
         keeps.remembers_failures_for(Duration::ZERO);
