@@ -64,12 +64,12 @@ mod tests {
     fn a_refusal_names_its_cause_the_exit_code_and_the_next_step() {
         let e = StartError::new(
             StartFailure::NotProtected,
-            "The helper will not start: the data folder (C:\\ProgramData\\Dyno\\Helper) is not protected: Users may add files.",
+            "The helper will not start: the data folder (C:\\ProgramData\\Paddock Dyno\\Helper) is not protected: Users may add files.",
         );
         assert_eq!(StartError::exit_code(&e), StartFailure::NotProtected.code());
         assert_eq!(e.to_string(), e.message);
         assert_eq!(String::from(e.clone()), e.message);
-        let text = paddock_service::service_main::failure_text("DynoHelper", &e, e.failure.code(), e.next_step().as_deref());
+        let text = paddock_service::service_main::failure_text("PaddockDynoHelper", &e, e.failure.code(), e.next_step().as_deref());
         for part in ["exit code 3", "data folder", "Users may add files", "Next step", "Repair"] {
             assert!(text.contains(part), "{part} missing: {text}");
         }

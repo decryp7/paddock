@@ -7,7 +7,7 @@
 
 use crate::helper_first::{HelperCalls, HelperFirst, HelperReading, ReadClass};
 use crate::helper_link::CallError;
-use dyno_core::hardware::DiskWear;
+use dyno_core::hardware::{DiskWear, DrivesRead};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::helper_requests::SmartQuery;
@@ -47,7 +47,7 @@ pub fn helper_first_wear_on(
 }
 
 impl HelperReading for SmartWear {
-    type Value = Vec<DiskWear>;
+    type Value = DrivesRead;
     const KINDS: &'static [RequestKind] = &[RequestKind::Smart];
 
     fn name(&self) -> &'static str {
@@ -64,7 +64,7 @@ impl HelperReading for SmartWear {
         self.host != HelperHost::Macos
     }
 
-    fn via_helper(&self, calls: &dyn HelperCalls) -> Result<Vec<DiskWear>, CallError> {
+    fn via_helper(&self, calls: &dyn HelperCalls) -> Result<DrivesRead, CallError> {
         let reply = calls.smart(SmartQuery::default())?;
         // The helper's reply carries the id the history is kept under, so the history continues across both paths.
         let wear: Vec<DiskWear> = reply.disks.iter().filter_map(SmartDisk::to_wear).collect();
@@ -87,16 +87,25 @@ impl HelperReading for SmartWear {
             ))
             .into());
         }
-        Ok(wear)
+        Ok(DrivesRead {
+            ssds: wear,
+            without_wear: reply
+                .disks
+                .iter()
+                .filter(|d| d.wear_id.is_none())
+                .map(|d| d.model.clone())
+                .collect(),
+            some_silent: !reply.skipped.is_empty() || reply.not_visited > 0,
+        })
     }
 
-    fn local(&mut self) -> Reading<Vec<DiskWear>> {
+    fn local(&mut self) -> Reading<DrivesRead> {
         self.local.read()
     }
 }
 
 impl DiskWearSource for HelperFirstWear {
-    fn read(&mut self) -> Reading<Vec<DiskWear>> {
+    fn read(&mut self) -> Reading<DrivesRead> {
         HelperFirst::read(self).value
     }
 }
@@ -117,7 +126,7 @@ mod tests {
     /// A fallback that counts how often it is asked.
     struct Counting(Arc<AtomicU32>);
     impl DiskWearSource for Counting {
-        fn read(&mut self) -> Reading<Vec<DiskWear>> {
+        fn read(&mut self) -> Reading<DrivesRead> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Reading::unavailable("local")
         }
@@ -161,12 +170,38 @@ mod tests {
     fn a_ready_helper_with_one_nvme_disk_makes_the_wear_reading_available_without_asking_the_local_reader() {
         let (mut r, calls) = wear(true, vec![Ok(reply(vec![nvme()], vec![]))]);
         let got = DiskWearSource::read(&mut r);
-        let w = &got.value().expect("available")[0];
+        let w = &got.value().expect("available").ssds[0];
         assert_eq!(
             (w.id.as_str(), w.percent_used, w.power_on_hours, w.bytes_written),
             ("EXAMPLE NVME EX1", Some(4.0), Some(1200), Some(84_800_000_000_000))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_helpers_answer_says_whether_every_drive_answered() {
+        let is_gone = |more: Vec<SmartDisk>, skipped, not_visited| {
+            let answer = HelperReply::Smart(SmartReply {
+                disks: [vec![nvme()], more].concat(),
+                skipped,
+                not_visited,
+            });
+            let (mut r, _) = wear(true, vec![Ok(answer)]);
+            DiskWearSource::read(&mut r).value().expect("one answered").is_gone("WORN")
+        };
+        let without_wear = |model: &str| SmartDisk {
+            model: model.into(),
+            wear_id: None,
+            ..nvme()
+        };
+        let skip = SmartSkip {
+            device: "/dev/sda".into(),
+            reason: "x".into(),
+        };
+        assert_eq!(is_gone(vec![without_wear("HARD DISK")], vec![], 0), Some(true));
+        assert_eq!(is_gone(vec![without_wear("WORN")], vec![], 0), None);
+        assert_eq!(is_gone(vec![], vec![skip], 0), None);
+        assert_eq!(is_gone(vec![], vec![], 1), None);
     }
 
     #[test]
@@ -202,7 +237,11 @@ mod tests {
         assert!(matches!(DiskWearSource::read(&mut r), Reading::Unavailable(m) if m.contains("administrator readings")));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let c = centre(&Net::new(false, vec![]), &FakeClock::new());
-        let mut ok = helper_first_wear_on(HelperHost::Linux, port(&c), Box::new(FakeWear(Reading::Available(vec![]))));
+        let mut ok = helper_first_wear_on(
+            HelperHost::Linux,
+            port(&c),
+            Box::new(FakeWear(Reading::Available(DrivesRead::default()))),
+        );
         assert!(DiskWearSource::read(&mut ok).value().is_some());
     }
 
@@ -225,7 +264,11 @@ mod tests {
         let (mut r, _) = wear(true, vec![Ok(reply(vec![nvme()], vec![]))]);
         assert_eq!(HelperFirst::read(&mut r).via, ReadVia::Helper);
         let c = centre(&Net::new(false, vec![]), &FakeClock::new());
-        let mut local = helper_first_wear_on(HelperHost::Linux, port(&c), Box::new(FakeWear(Reading::Available(vec![]))));
+        let mut local = helper_first_wear_on(
+            HelperHost::Linux,
+            port(&c),
+            Box::new(FakeWear(Reading::Available(DrivesRead::default()))),
+        );
         assert_eq!(HelperFirst::read(&mut local).via, ReadVia::Local);
     }
 
@@ -255,7 +298,11 @@ mod tests {
             );
         }
         let c = centre(&Net::new(true, vec![]), &FakeClock::new());
-        let mut ok = helper_first_wear_on(HelperHost::Macos, port(&c), Box::new(FakeWear(Reading::Available(vec![]))));
+        let mut ok = helper_first_wear_on(
+            HelperHost::Macos,
+            port(&c),
+            Box::new(FakeWear(Reading::Available(DrivesRead::default()))),
+        );
         assert_eq!(HelperFirst::read(&mut ok).via, ReadVia::Local);
     }
 }

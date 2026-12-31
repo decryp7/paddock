@@ -9,5 +9,6 @@ mod per_machine;
 mod place;
 mod pure;
 mod refusal;
+mod release;
 mod rules;
 mod updater;

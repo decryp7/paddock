@@ -2,13 +2,18 @@
 //! locks, CPU lists and mount filtering. Pure functions over text, so they are tested on every OS; none of them
 //! panics on any input.
 
+use crate::parse::drives::Drive;
 use dyno_core::metrics::MemoryPressure;
+use dyno_core::per_second::{per_second, Look};
+use std::time::Duration;
 
 /// Most bytes of a `/proc` or `/sys` file the readers hand to these parsers.
 pub const MAX_PROC_TEXT: usize = 2 * 1024 * 1024;
 
 /// PSI "some" `avg10` of `/proc/pressure/memory`: the percentage of the last 10 s in which at least one task
 /// stalled waiting for memory.
+///
+/// `None`: the line is missing or has no number.
 pub fn psi_some_avg10(text: &str) -> Option<f32> {
     let line = text.lines().find(|l| l.starts_with("some "))?;
     let v = line.split_whitespace().find_map(|f| f.strip_prefix("avg10="))?;
@@ -59,6 +64,7 @@ pub struct MemInfo {
     pub swap_free: u64,
 }
 
+/// `None`: the line is missing or has no number.
 fn kib_field(text: &str, key: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with(key) && l[key.len()..].starts_with(':'))?;
     let n: u64 = line[key.len() + 1..].split_whitespace().next()?.parse().ok()?;
@@ -88,6 +94,8 @@ pub fn cgroup_limit(text: &str) -> Option<u64> {
 }
 
 /// A value from a `key value` file such as `memory.stat`.
+///
+/// `None`: the key is missing or has no number.
 pub fn stat_value(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once(' ')?;
@@ -95,20 +103,51 @@ pub fn stat_value(text: &str, key: &str) -> Option<u64> {
     })
 }
 
+/// A drive of Linux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxDrive {
+    /// Device name (`sda`, `nvme0n1`).
+    pub name: String,
+    /// The number the kernel gave this very drive (`/sys/block/<name>/diskseq`, from Linux 5.15 on): the next drive with the same name gets
+    /// another. `/proc/diskstats` doesn't have it.
+    pub seq: Option<u64>,
+}
+
 /// One disk's counters from `/proc/diskstats`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskStat {
-    /// Device name (`sda`, `nvme0n1`).
-    pub name: String,
+    /// Which drive it is.
+    pub drive: LinuxDrive,
+    /// Bytes read since the system knows the drive.
+    pub read_bytes: u64,
+    /// Bytes written since the system knows the drive.
+    pub write_bytes: u64,
     /// Milliseconds the device had I/O in flight (`io_ticks`).
     pub io_ticks_ms: u64,
     /// Weighted milliseconds spent doing I/O: integrating the queue length over time.
     pub weighted_ms: u64,
 }
 
+impl Drive for DiskStat {
+    type Identity = LinuxDrive;
+
+    fn identity(&self) -> &LinuxDrive {
+        &self.drive
+    }
+
+    fn moved(&self) -> (u64, u64) {
+        (self.read_bytes, self.write_bytes)
+    }
+}
+
 /// Parses `/proc/diskstats`, keeping whole physical disks only (see [`is_whole_disk`]).
-pub fn diskstats(text: &str) -> Vec<DiskStat> {
-    text.lines()
+///
+/// # Errors
+/// It lists such disks, and none of them can be read.
+pub fn diskstats(text: &str) -> Result<Vec<DiskStat>, String> {
+    let is_disk = |l: &str| l.split_whitespace().nth(2).is_some_and(is_whole_disk);
+    let disks: Vec<DiskStat> = text
+        .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             // major minor name + at least 11 counters; io_ticks is the 13th value after the name, weighted the 14th.
@@ -116,13 +155,24 @@ pub fn diskstats(text: &str) -> Vec<DiskStat> {
             if !is_whole_disk(name) {
                 return None;
             }
+            // This table counts in sectors of 512 bytes, whatever the drive's own are (Documentation/admin-guide/iostats.rst).
+            let sectors = |at: usize| f.get(at)?.parse::<u64>().ok()?.checked_mul(512);
             Some(DiskStat {
-                name: (*name).to_string(),
+                drive: LinuxDrive {
+                    name: (*name).to_string(),
+                    seq: None,
+                },
+                read_bytes: sectors(5)?,
+                write_bytes: sectors(9)?,
                 io_ticks_ms: f.get(12)?.parse().ok()?,
                 weighted_ms: f.get(13)?.parse().ok()?,
             })
         })
-        .collect()
+        .collect();
+    if disks.is_empty() && text.lines().any(is_disk) {
+        return Err(dyno_core::metrics::not_understood("/proc/diskstats"));
+    }
+    Ok(disks)
 }
 
 /// Whether a block device name is a whole physical disk: `sda`, `vda`, `xvda`, `hda`, `nvme0n1`, `mmcblk0`; not
@@ -156,20 +206,28 @@ pub struct DiskLoad {
 /// The queue length and busy percentage between two readings `elapsed_ms` apart. `None` when no time passed, no
 /// disk is in both readings, or the counters went backwards (reset).
 pub fn disk_load(prev: &[DiskStat], now: &[DiskStat], elapsed_ms: u64) -> Option<DiskLoad> {
-    if elapsed_ms == 0 {
-        return None;
-    }
+    let look = |d: &'_ DiskStat| [d.io_ticks_ms as f64, d.weighted_ms as f64];
     let (mut queue, mut busy, mut seen) = (0.0f64, 0.0f64, false);
     for n in now {
-        let Some(p) = prev.iter().find(|p| p.name == n.name) else {
-            continue;
-        };
-        let (Some(ticks), Some(weighted)) = (n.io_ticks_ms.checked_sub(p.io_ticks_ms), n.weighted_ms.checked_sub(p.weighted_ms)) else {
+        let before = prev.iter().find(|p| p.drive == n.drive);
+        let before = before.map(|p| Look {
+            of: &p.drive,
+            counts: look(p),
+        });
+        let passed = Duration::from_millis(elapsed_ms);
+        let Ok([ticks, weighted]) = per_second(
+            before,
+            Look {
+                of: &n.drive,
+                counts: look(n),
+            },
+            passed,
+        ) else {
             continue;
         };
         seen = true;
-        queue += weighted as f64 / elapsed_ms as f64;
-        busy = busy.max((ticks as f64 * 100.0 / elapsed_ms as f64).min(100.0));
+        queue += weighted / 1000.0;
+        busy = busy.max((ticks * 100.0 / 1000.0).min(100.0));
     }
     seen.then_some(DiskLoad {
         queue: queue as f32,
@@ -178,6 +236,8 @@ pub fn disk_load(prev: &[DiskStat], now: &[DiskStat], elapsed_ms: u64) -> Option
 }
 
 /// The `key: value` field of `/proc/<pid>/status` (value trimmed).
+///
+/// `None`: the line is missing.
 pub fn status_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once(':')?;
@@ -187,6 +247,8 @@ pub fn status_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 /// The nice value of `/proc/<pid>/stat` (field 19). The command name may contain spaces and parentheses, so fields
 /// are counted after the last `)`.
+///
+/// `None`: it has not the form of this file.
 pub fn stat_nice(text: &str) -> Option<i32> {
     let after = &text[text.rfind(')')? + 1..];
     // After the name: state is field 3, nice is field 19.
@@ -195,6 +257,8 @@ pub fn stat_nice(text: &str) -> Option<i32> {
 
 /// The CPUs a process may run on, from `Cpus_allowed` of `/proc/<pid>/status`: comma-separated 32-bit hex groups,
 /// most significant first. Cores beyond 63 do not fit and are dropped.
+///
+/// `None`: the line is missing or has another form.
 pub fn cpus_allowed(text: &str) -> Option<u64> {
     let v = status_field(text, "Cpus_allowed")?;
     let mut mask = 0u64;
@@ -207,6 +271,8 @@ pub fn cpus_allowed(text: &str) -> Option<u64> {
 
 /// A CPU list such as `0-3,6,8-9` (the format of `/sys/devices/system/cpu/online`) as a mask; cores beyond 63 are
 /// ignored and malformed pieces skipped.
+///
+/// Empty is an answer: a set without a processor is what the file says when it is empty, and nobody pins a program to none.
 pub fn cpu_list_mask(text: &str) -> u64 {
     let mut mask = 0u64;
     for piece in text.trim().split(',') {
@@ -224,6 +290,8 @@ pub fn cpu_list_mask(text: &str) -> u64 {
 }
 
 /// The distinct file-backed mappings of `/proc/<pid>/maps` (shared libraries and the program), in first-seen order.
+///
+/// Empty is an answer: a program without libraries, or one of the kernel, has no file in it.
 pub fn maps_files(text: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -258,6 +326,8 @@ pub struct LockRecord {
 }
 
 /// Parses `/proc/locks`.
+///
+/// Empty is an answer: the file is empty when nobody holds a lock.
 pub fn locks(text: &str) -> Vec<LockRecord> {
     text.lines()
         .filter_map(|l| {
@@ -298,6 +368,8 @@ pub fn socket_inode(link: &str) -> Option<u64> {
 }
 
 /// `PRETTY_NAME` of an os-release file (quotes removed).
+///
+/// `None`: the file gives no name.
 pub fn os_pretty_name(text: &str) -> Option<String> {
     let v = text.lines().find_map(|l| l.trim().strip_prefix("PRETTY_NAME="))?;
     let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
@@ -423,10 +495,11 @@ mod tests {
 
     #[test]
     fn whole_disks_only() {
-        let d = diskstats(DISKSTATS);
-        let names: Vec<&str> = d.iter().map(|d| d.name.as_str()).collect();
+        let d = diskstats(DISKSTATS).unwrap();
+        let names: Vec<&str> = d.iter().map(|d| d.drive.name.as_str()).collect();
         assert_eq!(names, ["sda", "nvme0n1"]);
         assert_eq!((d[0].io_ticks_ms, d[0].weighted_ms), (4000, 4500));
+        assert_eq!(d[0].moved(), (400_000 * 512, 160_000 * 512));
         for good in ["sda", "vdb", "xvda", "hda", "nvme0n1", "nvme12n3", "mmcblk0"] {
             assert!(is_whole_disk(good), "{good}");
         }
@@ -447,51 +520,38 @@ mod tests {
         ] {
             assert!(!is_whole_disk(bad), "{bad}");
         }
-        assert!(diskstats("garbage\n8 0 sda 1 2\n").is_empty());
+        assert!(diskstats("garbage\n8 0 sda 1 2\n").is_err());
+        assert_eq!(diskstats("7 0 loop0 1 2\n"), Ok(vec![]));
     }
 
     #[test]
     fn disk_load_from_deltas() {
-        let prev = vec![
-            DiskStat {
-                name: "sda".into(),
-                io_ticks_ms: 1000,
-                weighted_ms: 1000,
-            },
-            DiskStat {
-                name: "sdb".into(),
-                io_ticks_ms: 0,
-                weighted_ms: 0,
-            },
+        let stat = |name: &str, seq, io_ticks_ms, weighted_ms| DiskStat {
+            drive: LinuxDrive { name: name.into(), seq },
+            read_bytes: 0,
+            write_bytes: 0,
+            io_ticks_ms,
+            weighted_ms,
+        };
+        let prev = [
+            stat("sda", Some(1), 1000, 1000),
+            stat("sdb", None, 0, 0),
+            stat("sdd", Some(2), 0, 0),
         ];
-        let now = vec![
-            DiskStat {
-                name: "sda".into(),
-                io_ticks_ms: 1500,
-                weighted_ms: 2500,
-            },
-            DiskStat {
-                name: "sdb".into(),
-                io_ticks_ms: 100,
-                weighted_ms: 100,
-            },
-            DiskStat {
-                name: "sdc".into(),
-                io_ticks_ms: 5,
-                weighted_ms: 5,
-            },
+        let now = [
+            stat("sda", Some(1), 1500, 2500),
+            stat("sdb", None, 100, 100),
+            stat("sdc", None, 5, 5),
+            // Another drive with the name of one that went.
+            stat("sdd", Some(3), 900, 9_000),
         ];
         let l = disk_load(&prev, &now, 1000).unwrap();
         assert!((l.busy - 50.0).abs() < 0.01 && (l.queue - 1.6).abs() < 0.01, "{l:?}");
         assert_eq!(disk_load(&prev, &now, 0), None);
         assert_eq!(disk_load(&[], &now, 1000), None);
         // A counter reset is skipped rather than underflowing.
-        assert_eq!(disk_load(&now, &prev, 1000), None);
-        let over = vec![DiskStat {
-            name: "sda".into(),
-            io_ticks_ms: 9000,
-            weighted_ms: 9000,
-        }];
+        assert_eq!(disk_load(&now[..2], &prev, 1000), None);
+        let over = [stat("sda", Some(1), 9000, 9000)];
         assert_eq!(disk_load(&prev[..1], &over, 1000).map(|l| l.busy), Some(100.0));
     }
 

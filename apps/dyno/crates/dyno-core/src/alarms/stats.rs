@@ -1,9 +1,9 @@
 //! Alarm statistics: which rules are noisiest, how fast alarms get acknowledged, and which rules to tune or retire.
 
-use super::{Alarm, AlarmState};
-use crate::time::Timestamp;
+use super::custom::CustomAlertRule;
+use super::{names, Alarm, AlarmState};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::BTreeMap;
 
 /// A rule is only judged after this many occurrences.
 pub const MIN_OCCURRENCES: u32 = 10;
@@ -58,19 +58,28 @@ pub struct AlarmStats {
     pub median_time_to_acknowledge_ms: Option<i64>,
     /// Rules to tune or retire.
     pub suggestions: Vec<Suggestion>,
+    /// The muted rules, also those without an open alarm.
+    pub muted: Vec<String>,
+    /// Why alarms of an earlier run could not be read, one sentence each. Then the list may be missing some.
+    pub not_read: Vec<String>,
 }
 
-/// Computes the statistics from the alarm list, the per-rule occurrence counts and the acknowledge times.
-pub fn compute(alarms: &[Alarm], raises: &HashMap<String, u32>, acks: &VecDeque<(String, i64)>, _now: Timestamp) -> AlarmStats {
-    let mut noisiest: Vec<RuleCount> = raises
-        .iter()
-        .map(|(rule, n)| RuleCount {
-            rule: rule.clone(),
-            occurrences: *n,
-        })
-        .collect();
+/// Computes the statistics from the alarms that are kept, so that they are the same after a new start. `own`: the person's rules, for their
+/// names.
+pub fn compute(alarms: &[Alarm], own: &[CustomAlertRule]) -> AlarmStats {
+    let mut begun: BTreeMap<&str, u32> = BTreeMap::new();
+    for a in alarms {
+        let times = begun.entry(&a.rule).or_default();
+        *times = times.saturating_add(a.times_begun.max(1));
+    }
+    let count = |(rule, occurrences): (&str, u32)| RuleCount {
+        rule: rule.into(),
+        occurrences,
+    };
+    let mut noisiest: Vec<RuleCount> = begun.into_iter().map(count).collect();
     noisiest.sort_by(|a, b| b.occurrences.cmp(&a.occurrences).then(a.rule.cmp(&b.rule)));
-    let mut times: Vec<i64> = acks.iter().map(|(_, ms)| *ms).collect();
+    let time = |a: &Alarm| a.acknowledged_at.map(|at| at.since(a.first_seen).max(0));
+    let mut times: Vec<i64> = alarms.iter().filter_map(time).collect();
     times.sort_unstable();
     let mean = (!times.is_empty()).then(|| times.iter().sum::<i64>() / times.len() as i64);
     let median = times.get(times.len() / 2).copied();
@@ -83,30 +92,28 @@ pub fn compute(alarms: &[Alarm], raises: &HashMap<String, u32>, acks: &VecDeque<
 
     let mut suggestions = Vec::new();
     for rc in noisiest.iter().filter(|r| r.occurrences >= MIN_OCCURRENCES) {
-        let acked = acks.iter().filter(|(r, _)| *r == rc.rule).count() as u32;
+        let acked = alarms.iter().filter(|a| a.rule == rc.rule && a.acknowledged_at.is_some()).count() as u32;
         let flaps = alarms.iter().any(|a| a.rule == rc.rule && a.chattering);
+        let name = names::of_rule(&rc.rule, own);
         let (kind, message) = if flaps {
             (
                 SuggestionKind::Tune,
-                format!(
-                    "\"{}\" keeps switching on and off. Raise its threshold or make it hold for longer before it alarms.",
-                    rc.rule
-                ),
+                format!("“{name}” keeps switching on and off. Raise its threshold or make it hold for longer before it alarms."),
             )
         } else if acked * 5 < rc.occurrences {
             (
                 SuggestionKind::Retire,
                 format!(
-                    "\"{}\" went off {} times and you acknowledged {acked}. If it is not useful, turn it off.",
-                    rc.rule, rc.occurrences
+                    "“{name}” went off {} times and you acknowledged {acked}. If it is not useful, turn it off.",
+                    rc.occurrences
                 ),
             )
         } else {
             (
                 SuggestionKind::Tune,
                 format!(
-                    "\"{}\" went off {} times. A higher threshold would make it worth more.",
-                    rc.rule, rc.occurrences
+                    "“{name}” went off {} times. A higher threshold would make it worth more.",
+                    rc.occurrences
                 ),
             )
         };
@@ -128,6 +135,7 @@ pub fn compute(alarms: &[Alarm], raises: &HashMap<String, u32>, acks: &VecDeque<
         mean_time_to_acknowledge_ms: mean,
         median_time_to_acknowledge_ms: median,
         suggestions,
+        ..Default::default()
     }
 }
 
@@ -136,7 +144,7 @@ mod tests {
     use super::super::{AlarmConfig, AlarmEngine, AlarmEvent};
     use super::*;
     use crate::health::Severity;
-    use crate::time::MINUTE;
+    use crate::time::{Timestamp, MINUTE};
 
     fn raise(rule: &str, key: &str, at: i64) -> AlarmEvent {
         AlarmEvent::Raise {
@@ -154,7 +162,7 @@ mod tests {
 
     #[test]
     fn empty_engine_has_empty_stats() {
-        let s = AlarmEngine::new(AlarmConfig::default(), crate::time::FixedZone::shared(0)).stats(Timestamp(0));
+        let s = AlarmEngine::new(AlarmConfig::default(), crate::time::FixedZone::shared(0)).stats(&[]);
         assert_eq!(s, AlarmStats::default());
     }
 
@@ -173,7 +181,7 @@ mod tests {
             });
         }
         e.apply(raise("rare", "rare:1", 1));
-        let s = e.stats(Timestamp(0));
+        let s = e.stats(&[]);
         assert_eq!((s.open, s.unacknowledged), (23, 13));
         assert_eq!(
             s.noisiest[0],
@@ -187,7 +195,9 @@ mod tests {
         assert_eq!(s.median_time_to_acknowledge_ms, Some(30_000));
         let kinds: Vec<(&str, SuggestionKind)> = s.suggestions.iter().map(|x| (x.rule.as_str(), x.kind)).collect();
         assert_eq!(kinds, [("noisy", SuggestionKind::Retire), ("tuned", SuggestionKind::Tune)]);
-        assert!(s.suggestions[0].message.contains("acknowledged 0"));
+        assert!(s.suggestions[0]
+            .message
+            .starts_with("“Noisy” went off 12 times and you acknowledged 0."));
     }
 
     #[test]
@@ -200,10 +210,17 @@ mod tests {
                 at: Timestamp(i * 10_000 + 5_000),
             });
         }
-        let s = e.stats(Timestamp(0));
+        let s = e.stats(&[]);
         assert_eq!(s.chattering, vec!["flap:1".to_string()]);
         let f = s.suggestions.iter().find(|x| x.rule == "flap").unwrap();
         assert_eq!(f.kind, SuggestionKind::Tune);
         assert!(f.message.contains("switching on and off"));
+        // A new start goes on with what was kept: six evenings stay six.
+        let zone = crate::time::FixedZone::shared(0);
+        let mut next = AlarmEngine::restore(AlarmConfig::default(), zone, e.alarms(), vec![]);
+        assert_eq!(next.stats(&[]).noisiest, s.noisiest);
+        assert_eq!(s.noisiest[0].occurrences, 12);
+        next.apply(raise("flap", "flap:1", 500_000));
+        assert_eq!(next.stats(&[]).noisiest[0].occurrences, 13);
     }
 }

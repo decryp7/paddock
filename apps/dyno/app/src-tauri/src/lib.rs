@@ -2,16 +2,27 @@
 //!
 //! [`gate`] checks the data folder before anything else, then [`agent_start::start`] makes the link to the agent and the work beside it.
 //! What the agent pushes reaches the windows through [`front::Front`] and the tray icons through [`shell::TrayPixels`]. A window layer
-//! implements those two, [`front::Desk`] and [`tray::IconOps`], and asks through [`commands::Commands`].
+//! implements those two and [`front::Desk`], and asks through [`commands::Commands`].
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+// The kit gives GPUI under its own name; its macros write `gpui::`.
+extern crate paddock_kit as gpui;
 
 pub mod actions;
 pub mod agent_start;
+pub mod ai_access;
+pub mod app;
 pub mod background;
+#[cfg(test)]
+mod bans;
 pub mod breadcrumb;
 pub mod commands;
 pub mod crash_reports;
+pub mod data;
+pub mod desk;
+pub mod dialogs;
 pub mod dto;
+pub mod engine_settings;
 pub mod first_data;
 pub mod front;
 pub mod gate;
@@ -22,9 +33,11 @@ pub mod login;
 pub mod mcp;
 pub mod mcp_readings;
 pub mod old_app_folders;
+pub mod pages;
 pub mod per_machine;
 pub mod popover;
 pub mod power_menu;
+mod pulse;
 pub mod quit;
 pub mod report;
 pub mod service_ops;
@@ -34,40 +47,35 @@ mod shell_tests;
 pub mod supervise;
 #[cfg(test)]
 mod testrig;
-pub mod tray;
 pub mod tray_away;
-pub mod tray_host;
-pub mod tray_identity;
+pub mod tray_edge;
+pub mod tray_hint;
 pub mod tray_look;
 pub mod tray_menu;
 pub mod tray_model;
-pub mod tray_platform;
-#[cfg(target_os = "macos")]
-pub mod tray_position;
-pub mod tray_shown;
-pub mod tray_start;
 #[cfg(target_os = "macos")]
 pub mod tray_text;
+pub mod window;
 pub mod wol_menu;
 
 /// The app's id: its folders and its log target.
-pub const APP_ID: &str = dyno_agent::logging::APP_ID;
+pub const APP_ID: &str = dyno_core::names::SHORT;
 /// The product name.
-pub const APP_NAME: &str = dyno_agent::logging::APP_NAME;
+pub const APP_NAME: &str = dyno_core::names::NAME;
 /// The app's version: the workspace's.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit of this build, when the build said it.
 pub const BUILD_COMMIT: Option<&str> = option_env!("PADDOCK_BUILD_COMMIT");
-/// The identifier that the system knows the app by. The bundle, the login item and a few old files carry it.
-pub const IDENTIFIER: &str = "net.decryptology.dyno";
+/// The identifier that the system knows the app by. The bundle and the login item carry it.
+pub const IDENTIFIER: &str = dyno_core::names::ID;
 /// Where the source and the project are.
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.
 pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/releases?q=dyno-v";
-/// The feed the updater reads.
-pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json";
+/// The feed the updater reads. It is not the older Dyno's, which would offer this Dyno as its own update.
+pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json";
 /// The key that an update must be signed with. A build without it can't update itself, and says so.
-pub const UPDATE_KEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
+pub const UPDATE_KEY: Option<&str> = option_env!("PADDOCK_UPDATE_PUBKEY");
 /// What changed in each version.
 pub const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
@@ -83,10 +91,11 @@ pub const LEGAL: [(&str, &str, &str); 3] = [
     ("licence-apache", "Apache licence 2.0", include_str!("../../../LICENSE-APACHE")),
 ];
 
-/// The folder with the files that Dyno's window kept, among them the marker of the first run. `None` when the system does not say where.
+/// The window's own data folder, with the marker of the first run. `None` when the system does not say where.
 pub(crate) fn window_data_dir() -> Option<std::path::PathBuf> {
-    match paddock_env::tauri_folders(IDENTIFIER, paddock_env::Os::current(), &paddock_env::ProcessVars) {
-        Ok(folders) => Some(folders.data),
+    let known = dyno_agent::paths::app_id();
+    match paddock_env::AppDirs::for_app(&known) {
+        Ok(folders) => Some(folders.data().to_path_buf()),
         Err(e) => {
             logging::warn(&format!("the window's data folder is not known: {e}"));
             None
@@ -121,10 +130,11 @@ mod tests {
 
     /// Installed copies read this file, so whoever changes the address cuts them off.
     #[test]
-    fn the_update_feed_is_the_moving_release() {
+    fn the_update_feed_is_the_moving_release_and_not_the_older_dynos() {
         assert_eq!(
             UPDATE_FEED.strip_prefix(HOMEPAGE),
-            Some("/releases/download/dyno-latest/latest.json")
+            Some("/releases/download/paddock-dyno-latest/latest.json")
         );
+        assert!(!UPDATE_FEED.contains("/dyno-latest/"), "the installed Dyno reads that one");
     }
 }

@@ -60,6 +60,8 @@ pub struct FakeWakeTimer {
     pending: std::sync::Mutex<Vec<dyno_core::wake::WakeEntry>>,
     /// When set, every schedule is refused with this message (the OS said no).
     pub refuse: std::sync::Mutex<Option<String>>,
+    /// A cancelled wake stays all the same, and nobody says so.
+    pub keeps: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -76,6 +78,9 @@ impl dyno_core::wake::WakeScheduler for FakeWakeTimer {
     }
 
     fn cancel(&self, tag: &dyno_core::wake::WakeTag) -> Result<bool, dyno_core::ports::PlatformError> {
+        if self.keeps.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(true);
+        }
         let mut p = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = p.len();
         p.retain(|w| &w.tag != tag);
@@ -124,7 +129,7 @@ impl WolPorts {
             neighbours: Arc::new(OsNeighbours::new(runner())),
             prober: Arc::new(OsProber::new(runner())),
             readiness: Arc::new(OsReadiness::new(runner())),
-            secrets: os_store(secrets_dir),
+            secrets: os_store(dyno_core::names::NAME, secrets_dir),
             clock: Arc::new(RealClock::new()),
             wake_timer: real_wake_timer(),
         }

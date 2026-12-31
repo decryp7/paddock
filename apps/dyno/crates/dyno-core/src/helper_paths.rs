@@ -2,16 +2,8 @@
 //! names. Shared by the helper (which serves there) and the agent (which connects there).
 
 use crate::helper::HelperHost;
+use crate::names::HELPER;
 use std::path::{Path, PathBuf};
-
-/// The launchd label and the file stem of the macOS pieces.
-pub const MAC_LABEL: &str = "net.decryptology.dyno.helper";
-/// The systemd unit.
-pub const LINUX_UNIT: &str = "dyno-helper.service";
-/// The Windows service name.
-pub const WINDOWS_SERVICE: &str = "DynoHelper";
-/// The Windows pipe the daemon listens on (named after the launchd label, ADR 0027 §1).
-pub const WINDOWS_PIPE: &str = r"\\.\pipe\net.decryptology.dyno.helper";
 
 /// The folders Windows names (read from the environment at run time; tests pass their own).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,52 +82,58 @@ impl HelperPaths {
         };
         match host {
             HelperHost::Macos => {
-                let data_dir = PathBuf::from("/Library/Application Support/Dyno/Helper");
+                let data_dir = PathBuf::from(format!("/Library/Application Support/{}/Helper", HELPER.folder));
                 let (config, audit) = in_dir(data_dir.clone());
                 HelperPaths {
                     host,
-                    binary: join_unix(Path::new("/Library/PrivilegedHelperTools"), MAC_LABEL),
+                    binary: join_unix(Path::new("/Library/PrivilegedHelperTools"), HELPER.label),
                     data_dir: data_dir.clone(),
                     config,
                     audit,
-                    policy: PathBuf::from("/etc/dyno/helper.toml"),
+                    policy: PathBuf::from(format!("/etc/{}/helper.toml", HELPER.policy_folder)),
                     log: join_unix(&data_dir, "helper.log"),
-                    lifecycle: Some(PathBuf::from("/Library/Application Support/Dyno/helper-lifecycle.log")),
-                    endpoint: "/var/run/dyno-helper/helper.sock".into(),
-                    endpoint_dir: Some(PathBuf::from("/var/run/dyno-helper")),
-                    registration: Some(PathBuf::from(format!("/Library/LaunchDaemons/{MAC_LABEL}.plist"))),
+                    lifecycle: Some(PathBuf::from(format!(
+                        "/Library/Application Support/{}/helper-lifecycle.log",
+                        HELPER.folder
+                    ))),
+                    endpoint: format!("/var/run/{}/helper.sock", HELPER.program),
+                    endpoint_dir: Some(PathBuf::from(format!("/var/run/{}", HELPER.program))),
+                    registration: Some(PathBuf::from(format!("/Library/LaunchDaemons/{}.plist", HELPER.label))),
                 }
             }
             HelperHost::Linux => {
-                let data_dir = PathBuf::from("/var/lib/dyno-helper");
+                let data_dir = PathBuf::from(format!("/var/lib/{}", HELPER.program));
                 let (config, audit) = in_dir(data_dir.clone());
                 HelperPaths {
                     host,
-                    binary: PathBuf::from("/usr/bin/dyno-helper"),
+                    binary: HELPER.linux_program(),
                     data_dir: data_dir.clone(),
                     config,
                     audit,
-                    policy: PathBuf::from("/etc/dyno/helper.toml"),
+                    policy: PathBuf::from(format!("/etc/{}/helper.toml", HELPER.policy_folder)),
                     log: join_unix(&data_dir, "helper.log"),
-                    lifecycle: Some(PathBuf::from("/var/log/dyno-helper/lifecycle.log")),
-                    endpoint: "/run/dyno-helper/helper.sock".into(),
-                    endpoint_dir: Some(PathBuf::from("/run/dyno-helper")),
-                    registration: Some(PathBuf::from(format!("/usr/lib/systemd/system/{LINUX_UNIT}"))),
+                    lifecycle: Some(PathBuf::from(format!("/var/log/{}/lifecycle.log", HELPER.program))),
+                    endpoint: format!("/run/{}/helper.sock", HELPER.program),
+                    endpoint_dir: Some(PathBuf::from(format!("/run/{}", HELPER.program))),
+                    registration: Some(PathBuf::from(format!("/usr/lib/systemd/system/{}.service", HELPER.program))),
                 }
             }
             HelperHost::Windows => {
-                let data_dir = join_windows(&join_windows(&windows.program_data, "Dyno"), "Helper");
+                let data_dir = join_windows(&join_windows(&windows.program_data, HELPER.folder), "Helper");
                 let (config, audit) = in_dir(data_dir.clone());
                 HelperPaths {
                     host,
-                    binary: join_windows(&join_windows(&windows.program_files, "Dyno Helper"), "dyno-helper.exe"),
+                    binary: join_windows(
+                        &join_windows(&windows.program_files, HELPER.program_folder),
+                        &format!("{}.exe", HELPER.program),
+                    ),
                     data_dir: data_dir.clone(),
                     config,
                     audit,
                     policy: join_windows(&data_dir, "policy.toml"),
                     log: join_windows(&data_dir, "helper.log"),
                     lifecycle: None,
-                    endpoint: WINDOWS_PIPE.into(),
+                    endpoint: format!(r"\\.\pipe\{}", HELPER.label),
                     endpoint_dir: None,
                     registration: None,
                 }
@@ -161,37 +159,45 @@ mod tests {
         let mac = HelperPaths::for_host(HelperHost::Macos, &roots());
         assert_eq!(
             mac.binary,
-            PathBuf::from("/Library/PrivilegedHelperTools/net.decryptology.dyno.helper")
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            PathBuf::from("/Library/PrivilegedHelperTools/net.decryptology.paddock.dyno.helper")
         );
         assert_eq!(
             mac.registration,
-            Some(PathBuf::from("/Library/LaunchDaemons/net.decryptology.dyno.helper.plist"))
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Some(PathBuf::from("/Library/LaunchDaemons/net.decryptology.paddock.dyno.helper.plist"))
         );
-        assert_eq!(mac.endpoint, "/var/run/dyno-helper/helper.sock");
-        assert_eq!(mac.endpoint_dir, Some(PathBuf::from("/var/run/dyno-helper")));
+        assert_eq!(mac.endpoint, "/var/run/paddock-dyno-helper/helper.sock");
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert_eq!(mac.endpoint_dir, Some(PathBuf::from("/var/run/paddock-dyno-helper")));
         let lin = HelperPaths::for_host(HelperHost::Linux, &roots());
-        assert_eq!(lin.binary, PathBuf::from("/usr/bin/dyno-helper"));
-        assert_eq!(lin.endpoint_dir, Some(PathBuf::from("/run/dyno-helper")));
-        assert!(lin.registration.unwrap().ends_with("dyno-helper.service"));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert_eq!(lin.binary, PathBuf::from("/usr/lib/paddock-dyno/paddock-dyno-helper"));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert_eq!(lin.endpoint_dir, Some(PathBuf::from("/run/paddock-dyno-helper")));
+        assert!(lin.registration.unwrap().ends_with("paddock-dyno-helper.service"));
         let win = HelperPaths::for_host(HelperHost::Windows, &roots());
-        assert_eq!(win.binary, PathBuf::from(r"C:\Program Files\Dyno Helper\dyno-helper.exe"));
-        assert_eq!(win.config, PathBuf::from(r"C:\ProgramData\Dyno\Helper\config.json"));
-        assert_eq!(win.endpoint, r"\\.\pipe\net.decryptology.dyno.helper");
+        assert_eq!(
+            win.binary,
+            PathBuf::from(r"C:\Program Files\Paddock Dyno Helper\paddock-dyno-helper.exe")
+        );
+        assert_eq!(win.config, PathBuf::from(r"C:\ProgramData\Paddock Dyno\Helper\config.json"));
+        assert_eq!(win.endpoint, r"\\.\pipe\net.decryptology.paddock.dyno.helper");
         assert!(win.registration.is_none());
-        assert_eq!(win.audit, PathBuf::from(r"C:\ProgramData\Dyno\Helper\audit.jsonl"));
+        assert_eq!(win.audit, PathBuf::from(r"C:\ProgramData\Paddock Dyno\Helper\audit.jsonl"));
     }
 
     #[test]
     fn absolute_means_what_the_target_system_says() {
         assert!(is_absolute_on(
             HelperHost::Windows,
-            Path::new(r"C:\Program Files\Dyno\dyno-agent.exe")
+            Path::new(r"C:\Program Files\Paddock Dyno\paddock-dyno-agent.exe")
         ));
         assert!(is_absolute_on(HelperHost::Windows, Path::new(r"\\server\share\x")));
         assert!(!is_absolute_on(HelperHost::Windows, Path::new("/usr/bin/x")));
-        assert!(!is_absolute_on(HelperHost::Windows, Path::new(r"dyno-agent.exe")));
+        assert!(!is_absolute_on(HelperHost::Windows, Path::new(r"paddock-dyno-agent.exe")));
         assert!(is_absolute_on(HelperHost::Macos, Path::new("/Applications/Dyno.app")));
-        assert!(!is_absolute_on(HelperHost::Linux, Path::new("dyno-agent")));
+        assert!(!is_absolute_on(HelperHost::Linux, Path::new("paddock-dyno-agent")));
         assert_eq!(
             join_windows(Path::new(r"C:\Windows\"), "System32"),
             PathBuf::from(r"C:\Windows\System32")

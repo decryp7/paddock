@@ -53,7 +53,7 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/profiling.rs",
-   "line": 713,
+   "line": 711,
    "hash": "8a7b239b74fa9163"
   },
   {
@@ -63,12 +63,12 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 946,
+   "line": 945,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 967,
+   "line": 966,
    "hash": "df443114a9da3e79"
   },
   {
@@ -673,162 +673,42 @@
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 138,
-   "hash": "cb140ea841063684"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 372,
-   "hash": "ad246e7f5236447e"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 849,
+   "line": 960,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 862,
-   "hash": "c0f7df0977a37afe"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/src/logging.rs",
-   "line": 83,
-   "hash": "42aaa4ddeb20a99d"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/src/counters.rs",
-   "line": 640,
-   "hash": "cb140ea841063684"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/src/counters.rs",
-   "line": 678,
+   "line": 973,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/src/counters.rs",
-   "line": 711,
-   "hash": "c0f7df0977a37afe"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/src/counters.rs",
-   "line": 907,
-   "hash": "cb140ea841063684"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/src/extras/finder.rs",
-   "line": 728,
-   "hash": "cb140ea841063684"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/src/network.rs",
-   "line": 488,
-   "hash": "cb140ea841063684"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 429,
-   "hash": "d6b395f9d534be1a"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 701,
-   "hash": "a837550434f7c685"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 1166,
-   "hash": "855cc4dd1d9f922c"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 1202,
-   "hash": "855cc4dd1d9f922c"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 1224,
-   "hash": "d6b395f9d534be1a"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/common/mod.rs",
-   "line": 38,
-   "hash": "a837550434f7c685"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/issues.rs",
-   "line": 226,
-   "hash": "a837550434f7c685"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/issues.rs",
-   "line": 518,
-   "hash": "d6b395f9d534be1a"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/jobs.rs",
-   "line": 136,
-   "hash": "ad246e7f5236447e"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/jobs.rs",
-   "line": 461,
-   "hash": "ad246e7f5236447e"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/local_day.rs",
-   "line": 268,
-   "hash": "a837550434f7c685"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-agent/tests/term.rs",
-   "line": 68,
+   "line": 622,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/linux/sensors.rs",
-   "line": 401,
+   "line": 420,
    "hash": "fcc932619d343380"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/macos/probe.rs",
-   "line": 217,
+   "line": 229,
    "hash": "a31eb41757c45e18"
   },
   {
-   "file": "apps/dyno/crates/dyno-platform/src/network.rs",
-   "line": 324,
-   "hash": "5b49960b70255439"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-platform/src/network.rs",
-   "line": 340,
-   "hash": "5b49960b70255439"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 420,
-   "hash": "855cc4dd1d9f922c"
-  },
-  {
-   "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 470,
-   "hash": "090f4447a438ed17"
-  },
-  {
    "file": "apps/dyno/crates/dyno-platform/src/sensors.rs",
-   "line": 423,
+   "line": 516,
    "hash": "f73b6d836ad7b1d8"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/windows/counters.rs",
-   "line": 293,
+   "line": 294,
    "hash": "8f2dc70f955d8e23"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/windows/pdh.rs",
-   "line": 277,
+   "line": 287,
    "hash": "8f2dc70f955d8e23"
   },
   {
@@ -868,12 +748,12 @@
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 778,
+   "line": 781,
    "hash": "6dd9cc9ffe53f850"
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 821,
+   "line": 824,
    "hash": "ad246e7f5236447e"
   },
   {
@@ -978,17 +858,17 @@
   },
   {
    "file": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
-   "line": 105,
+   "line": 106,
    "hash": "a837550434f7c685"
   },
   {
    "file": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
-   "line": 352,
+   "line": 385,
    "hash": "a837550434f7c685"
   },
   {
    "file": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
-   "line": 376,
+   "line": 411,
    "hash": "a837550434f7c685"
   },
   {

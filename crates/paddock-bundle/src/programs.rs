@@ -1,8 +1,11 @@
 //! Builds the programs of an app, so that they can be packed: the app's own, and `paddock-setup` with the app's names in it.
 
-use crate::manifest::{Manifest, SETUP};
-use crate::stage::{BundleError, Source, unwritten};
+use crate::macos;
+use crate::manifest::{HELPER_NUMBER, Manifest, SETUP};
+use crate::packages::signer;
+use crate::stage::{BundleError, Purpose, Source, unwritten};
 use paddock_proc::command;
+use paddock_updater::signature::UpdateKey;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -23,10 +26,17 @@ pub struct Places<'a> {
 ///
 /// # Errors
 /// A program isn't there, or something in it doesn't compile. Cargo's own words are on the screen then.
-pub fn build(places: Places<'_>, to: &Path) -> Result<Source, BundleError> {
+pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, BundleError> {
+    let given = match std::env::var(KEY) {
+        Ok(text) => Some(text),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(why) => return Err(BundleError::Refused(format!("{KEY}: {why}"))),
+    };
+    let key = key_for(purpose, given.as_deref())?;
     let mut source = Source::open(
         &places.app.join("bundle.toml"),
         semver::Version::new(0, 0, 0),
+        purpose,
     )?;
     let asked = metadata(&source.folder);
     let known = output(asked).and_then(|text| Workspace::parse(&text))?;
@@ -34,33 +44,70 @@ pub fn build(places: Places<'_>, to: &Path) -> Result<Source, BundleError> {
     source.version = wanted.version;
 
     let folder = places.build.join("app");
-    let mut asked = cargo_build(&source.folder, &folder);
+    std::fs::create_dir(to).map_err(unwritten(to))?;
+    let helper = source.manifest.macos.helper.as_deref();
+    let mut number = None;
+    // The helper first, because the others are built with its number.
+    if let Some(helper) = helper.filter(|_| cfg!(target_os = "macos")) {
+        let package = known.of(helper)?.name.as_str();
+        let mut asked = cargo_build(&source.folder, &folder, key);
+        run(asked
+            .args(["-p", package, "--bin", helper])
+            .env_remove(HELPER_NUMBER))?;
+        take(&folder, helper, to)?;
+        let signer = signer(purpose, &|name| std::env::var_os(name))?;
+        number = Some(macos::seal_helper(to, helper, &source, &signer)?);
+    }
+    let rest = |name: &&str| number.is_none() || Some(*name) != helper;
+    let mut asked = cargo_build(&source.folder, &folder, key);
+    match &number {
+        Some(number) => asked.env(HELPER_NUMBER, number),
+        None => asked.env_remove(HELPER_NUMBER),
+    };
     for package in &wanted.packages {
         asked.args(["-p", package]);
     }
-    for program in source.manifest.programs() {
+    for program in source.manifest.programs().filter(rest) {
         asked.args(["--bin", program]);
     }
-    run(asked)?;
-    std::fs::create_dir(to).map_err(unwritten(to))?;
-    for program in source.manifest.programs() {
+    run(&mut asked)?;
+    for program in source.manifest.programs().filter(rest) {
         take(&folder, program, to)?;
     }
 
     // An app for macOS replaces itself and has no such program.
     if !cfg!(target_os = "macos") {
         let folder = places.build.join("setup");
-        let mut asked = cargo_build(places.setup, &folder);
+        let mut asked = cargo_build(places.setup, &folder, key);
         asked.args(["-p", SETUP, "--bin", SETUP]);
         asked.envs(names(&source.manifest));
-        run(asked)?;
+        run(&mut asked)?;
         take(&folder, SETUP, to)?;
     }
     Ok(source)
 }
 
-/// The names that `paddock-setup` has to be built with. The key for updates comes from whoever builds, in `PADDOCK_UPDATE_PUBKEY`; the
-/// check of the finished package says when it is missing or another one than the app's.
+/// The variable with the public key that updates are checked with. The app and `paddock-setup` read it while they are built.
+pub const KEY: &str = "PADDOCK_UPDATE_PUBKEY";
+
+/// The key that the programs are built with, out of what the variable [`KEY`] holds. A package to try gets none, also when there is one.
+fn key_for(purpose: Purpose, given: Option<&str>) -> Result<Option<&str>, BundleError> {
+    if purpose == Purpose::Try {
+        return Ok(None);
+    }
+    let refused = |why: String| {
+        BundleError::Refused(format!(
+            "A release needs the public key for updates in {KEY}, and {why}."
+        ))
+    };
+    match UpdateKey::resolve([given]) {
+        Ok(Some(_)) => Ok(given),
+        Ok(None) => Err(refused("it holds nothing".into())),
+        Err(why) => Err(refused(format!("what it holds is no key: {why}"))),
+    }
+}
+
+/// The names that `paddock-setup` has to be built with.
 fn names(manifest: &Manifest) -> [(&'static str, String); 3] {
     let main = format!("{}{}", manifest.program, std::env::consts::EXE_SUFFIX);
     [
@@ -88,9 +135,13 @@ fn cargo(folder: &Path, word: &str) -> Command {
     asked
 }
 
-fn cargo_build(folder: &Path, build: &Path) -> Command {
+fn cargo_build(folder: &Path, build: &Path, key: Option<&str>) -> Command {
     let mut asked = cargo(folder, "build");
     asked.arg("--release").arg("--target-dir").arg(build);
+    match key {
+        Some(key) => asked.env(KEY, key),
+        None => asked.env_remove(KEY),
+    };
     asked
 }
 
@@ -101,7 +152,7 @@ fn metadata(folder: &Path) -> Command {
 }
 
 /// Runs Cargo and shows what it says. Who starts this program ends both when nothing moves any more.
-fn run(mut asked: Command) -> Result<(), BundleError> {
+fn run(asked: &mut Command) -> Result<(), BundleError> {
     let status = asked.stdin(Stdio::null()).status().map_err(not_started)?;
     if status.success() {
         return Ok(());
@@ -250,19 +301,51 @@ mod tests {
         assert!(Workspace::parse("{}").is_err());
     }
 
+    #[test]
+    fn a_release_is_built_with_the_key_and_a_package_to_try_never() {
+        // A public key. Nobody has the other half.
+        let public = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFgKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
+        let given = |purpose, key| key_for(purpose, key).unwrap().map(str::to_string);
+        assert_eq!(
+            given(Purpose::Release, Some(public)).as_deref(),
+            Some(public)
+        );
+        assert_eq!(given(Purpose::Try, Some(public)), None);
+        for (none, says) in [
+            (None, "holds nothing"),
+            (Some(" "), "holds nothing"),
+            (Some("x"), "is no key"),
+        ] {
+            let why = key_for(Purpose::Release, none).unwrap_err().to_string();
+            assert!(why.contains(says) && why.contains(KEY), "{why}");
+        }
+        let told = |key| {
+            let asked = cargo_build(Path::new("a"), Path::new("b"), key);
+            let mut told = asked.get_envs().filter(|(name, _)| *name == KEY);
+            told.next().map(|(_, value)| value.map(ToOwned::to_owned))
+        };
+        assert_eq!(told(Some(public)), Some(Some(public.into())));
+        assert_eq!(told(None), Some(None), "one of the job stays outside");
+    }
+
     /// `check` compares the same three with what the finished program says.
     #[test]
     fn paddock_setup_is_built_with_the_names_that_the_check_asks_for() {
-        let manifest = manifest("");
-        let [id, product, main] = names(&manifest).map(|(_, value)| value);
+        let source = Source {
+            manifest: manifest(""),
+            version: semver::Version::new(1, 2, 3),
+            folder: "/nowhere".into(),
+            purpose: Purpose::Release,
+        };
+        let [id, product, main] = names(&source.manifest).map(|(_, value)| value);
         let says = format!(
             "identifier={id}\nproduct={product}\nmain={main}\nstop_all=present\nseams=absent\n"
         );
         assert_eq!(
-            crate::updates::of_setup(&manifest, None, &says),
+            crate::updates::of_setup(&source, None, &says),
             Vec::<String>::new()
         );
         let wrong = says.replace("Try App", "Other");
-        assert_eq!(crate::updates::of_setup(&manifest, None, &wrong).len(), 1);
+        assert_eq!(crate::updates::of_setup(&source, None, &wrong).len(), 1);
     }
 }

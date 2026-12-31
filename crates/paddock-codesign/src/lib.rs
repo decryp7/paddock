@@ -4,14 +4,18 @@
 //! - [`seal`] seals the programs inside first and the app last, because the app's seal covers theirs.
 //! - [`verify`] asks macOS whether the seal holds, [`look`] reads who made it and how.
 //!
-//! Only the seal without an identity is there ([`seal`] opens no keychain). It never turns the hardened runtime on: without a real identity
-//! macOS would then refuse the libraries of other makers (rule 23).
+//! - [`made_by`] asks macOS whether a seal is ours: made with our certificate, for this name.
 //!
-//! It stands in a crate of its own with few others below it, because the job that will hold the real identity runs nothing else.
+//! [`Signer`] says who seals. Without an identity no keychain is opened. With one, whoever calls has unlocked the keychain before; this crate
+//! reads no password. The hardened runtime is never turned on: without an identity of Apple's macOS would then refuse the libraries of other
+//! makers (rule 23).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::{Limits, Outcome, Output, RunError, command, run_bounded};
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 /// Apple's program, by its whole path: a program of the same name on the `PATH` isn't it.
 const CODESIGN: &str = "/usr/bin/codesign";
@@ -77,18 +81,79 @@ pub struct Seal {
     pub hardened: bool,
 }
 
-/// Seals `parts` in the order given, then `app` with the name `identifier`, all without an identity. An older seal is replaced.
+/// The SHA-1 of a certificate, by which macOS knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate(String);
+
+impl FromStr for Certificate {
+    type Err = &'static str;
+
+    /// Takes 40 hex digits and nothing else: the text goes into the question that macOS is asked.
+    fn from_str(text: &str) -> Result<Certificate, &'static str> {
+        let good = text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        good.then(|| Certificate(text.to_ascii_lowercase()))
+            .ok_or("is no SHA-1 of a certificate, which has 40 hex digits")
+    }
+}
+
+impl fmt::Display for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Who seals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Signer {
+    /// Nobody: a seal without an identity. macOS then takes every new version for another app.
+    Nobody,
+    /// The owner of a certificate. macOS then knows the next version again, and it keeps the rights that a person gave the last one.
+    Identity {
+        /// Which one.
+        certificate: Certificate,
+        /// The file of the keychain that it lies in. It has to be unlocked.
+        keychain: PathBuf,
+    },
+}
+
+impl Signer {
+    /// What `codesign` is told, up to the name.
+    fn asks(&self) -> Vec<OsString> {
+        let mut asks: Vec<OsString> =
+            vec!["--force".into(), "--timestamp=none".into(), "--sign".into()];
+        match self {
+            Signer::Nobody => asks.push("-".into()),
+            Signer::Identity {
+                certificate,
+                keychain,
+            } => asks.extend([
+                certificate.to_string().into(),
+                "--keychain".into(),
+                keychain.into(),
+            ]),
+        }
+        asks
+    }
+}
+
+/// Seals `parts` in the order given, then `app` with the name `identifier`, all as `signer`. An older seal is replaced.
 ///
 /// # Errors
 /// The first one that `codesign` refused. The app is then not sealed: make it again.
-pub fn seal(app: &Path, identifier: &str, parts: &[Part]) -> Result<(), SealError> {
+pub fn seal(
+    app: &Path,
+    identifier: &str,
+    parts: &[Part],
+    signer: &Signer,
+) -> Result<(), SealError> {
     let inside = parts
         .iter()
         .map(|p| (p.path.as_path(), p.identifier.as_str()));
     // per-item: `codesign` takes one identifier for all files of a call, and every program has its own.
     for (path, identifier) in inside.chain([(app, identifier)]) {
-        let how = ["--force", "--sign", "-", "--timestamp=none", "--identifier"];
-        codesign(&[&how[..], &[identifier]].concat(), path)?;
+        let mut how = signer.asks();
+        how.extend(["--identifier".into(), identifier.into()]);
+        codesign(&how, path)?;
     }
     Ok(())
 }
@@ -101,6 +166,16 @@ pub fn verify(app: &Path) -> Result<(), SealError> {
     codesign(&["--verify", "--deep", "--strict"], app).map(drop)
 }
 
+/// Asks macOS whether the seal of `path` carries the name `identifier` and is made with `certificate`. A right such as Full Disk Access is
+/// bound to these two.
+///
+/// # Errors
+/// It is another seal, or that could not be asked.
+pub fn made_by(path: &Path, identifier: &str, certificate: &Certificate) -> Result<(), SealError> {
+    let ours = format!("-R=identifier \"{identifier}\" and certificate leaf = H\"{certificate}\"");
+    codesign(&["--verify", "--strict", &ours], path).map(drop)
+}
+
 /// Reads the seal of a program or app.
 ///
 /// # Errors
@@ -110,7 +185,7 @@ pub fn look(path: &Path) -> Result<Seal, SealError> {
 }
 
 /// Runs `codesign` on `path` and returns what it printed, all of which it writes to its error output.
-fn codesign(args: &[&str], path: &Path) -> Result<String, SealError> {
+fn codesign(args: &[impl AsRef<OsStr>], path: &Path) -> Result<String, SealError> {
     let mut asked = command(CODESIGN);
     // Its words are read, so they have to be the English ones.
     asked.args(args).arg(path).env("LC_ALL", "C");
@@ -180,6 +255,31 @@ pub fn read(printed: &str) -> Result<Seal, SealError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With our own keychain this can only be tried in the job of a release. Here it is only read what would be asked.
+    #[test]
+    fn an_identity_is_named_by_its_certificate_and_its_keychain() {
+        let certificate: Certificate = "0123456789ABCDEF0123456789abcdef01234567".parse().unwrap();
+        let signer = Signer::Identity {
+            certificate,
+            keychain: "/k/ci.keychain-db".into(),
+        };
+        let words = |signer: &Signer| signer.asks().join(OsStr::new(" "));
+        assert_eq!(
+            words(&signer),
+            "--force --timestamp=none --sign 0123456789abcdef0123456789abcdef01234567 --keychain /k/ci.keychain-db"
+        );
+        assert_eq!(words(&Signer::Nobody), "--force --timestamp=none --sign -");
+        for wrong in [
+            "",
+            "-",
+            "Somebody",
+            "0123456789abcdef0123456789abcdef0123456\"",
+            "01234567",
+        ] {
+            assert!(wrong.parse::<Certificate>().is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn only_a_codesign_that_ended_by_itself_has_said_no() {

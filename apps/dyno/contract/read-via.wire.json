@@ -1,25 +1,31 @@
 {
   "firewall": {
-    "defaultIn": null,
-    "defaultOut": null,
+    "defaultIn": {
+      "available": null
+    },
+    "defaultOut": {
+      "available": null
+    },
+    "leftOut": [],
     "note": null,
-    "ruleCount": 0,
-    "rules": [],
-    "rulesHidden": false,
+    "ruleCount": {
+      "unavailable": "Nobody has read them."
+    },
+    "rules": {
+      "unavailable": "Nobody has read them."
+    },
     "source": "pf",
     "states": [],
     "switches": [],
-    "truncated": 0,
     "via": "helper"
   },
   "inventory": {
     "cpu": {
-      "frequencyMhz": 0,
-      "logicalCores": 0,
-      "name": "",
-      "physicalCores": 0
+      "unavailable": "The processor could not be read."
     },
-    "disks": [],
+    "disks": {
+      "unavailable": "The disks could not be read."
+    },
     "hints": [
       {
         "kind": "unknown",
@@ -29,11 +35,13 @@
     ],
     "hostName": null,
     "memory": {
-      "totalOnly": {
-        "reason": {
-          "reason": "x"
-        },
-        "total": 1
+      "available": {
+        "totalOnly": {
+          "reason": {
+            "reason": "x"
+          },
+          "total": 1
+        }
       }
     },
     "memoryVia": {
@@ -86,10 +94,19 @@
         "reason": "Other accounts' processes are not readable without the helper."
       }
     },
-    "traffic": [],
-    "trafficNote": null,
-    "trafficOthers": null,
-    "trafficVia": "helper",
+    "traffic": {
+      "available": {
+        "at": 1,
+        "newer": "none",
+        "value": {
+          "others": null,
+          "rows": {
+            "available": []
+          },
+          "via": "helper"
+        }
+      }
+    },
     "truncated": 0,
     "unknownOwners": 0
   },
@@ -108,19 +125,21 @@
     }
   ],
   "sleep": {
-    "blockers": [],
-    "blockersUnavailable": null,
+    "at": 1,
+    "blockers": {
+      "unavailable": "What keeps the computer awake was not read."
+    },
     "blockersVia": "helper",
-    "wakes": [],
-    "wakesUnavailable": null
+    "wakes": {
+      "unavailable": "The wakes were not read."
+    }
   },
   "startup": {
+    "btmAt": null,
     "btmVia": "helper",
     "coverage": null,
     "entries": [],
     "osCount": 0,
-    "signedCount": 0,
-    "signerRead": true,
     "total": 0,
     "unavailable": []
   },

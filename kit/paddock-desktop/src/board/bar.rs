@@ -32,6 +32,21 @@ impl<T: Tiles> Board<T> {
             .child(div().min_w(px(0.0)).child(words))
     }
 
+    /// "Edit layout", for a program that puts it elsewhere ([`Board::with_edit_outside`]). `None`: the person arranges already, or there is
+    /// nothing to arrange.
+    pub fn edit_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        if self.editing || self.placed(0).is_empty() {
+            return None;
+        }
+        let begins = cx.listener(|board, _, window, cx| board.set_editing(true, window, cx));
+        Some(
+            Button::new("board-edit", Kind::Ordinary, t("board-edit"))
+                .off(!self.can_edit())
+                .track_focus(&self.edit_focus)
+                .on_click(begins),
+        )
+    }
+
     pub(super) fn bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = *Theme::get(cx);
         let (c, space, view) = (theme.colors, theme.space, self.view.as_ref()?);
@@ -51,19 +66,16 @@ impl<T: Tiles> Board<T> {
             .gap(space.s2)
             .pb(space.s3);
         if !self.editing {
-            if self.placed(0).is_empty() {
-                return None;
-            }
-            let edit = Button::new("board-edit", Kind::Ordinary, t("board-edit"))
-                .off(!self.can_edit())
-                .track_focus(&self.edit_focus)
-                .on_click(cx.listener(|board, _, window, cx| board.set_editing(true, window, cx)));
+            let edit = self.edit_button(cx)?;
             let why = (!self.wide && view.editable).then(|| {
                 words(t("board-too-narrow"))
                     .debug_selector(|| "board-too-narrow".into())
                     .flex_1()
                     .min_w(px(160.0))
             });
+            if self.edit_outside {
+                return why.map(|why| bar.child(why));
+            }
             return Some(bar.children(why).child(edit));
         }
         let does = |id: &'static str, text: SharedString, edit: Edit<WidgetOf<T>>, can: bool, cx: &mut Context<Self>| {

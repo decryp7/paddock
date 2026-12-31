@@ -390,7 +390,7 @@ Each reader is a thin adapter over small OS traits (`RegistryView`, `FolderList`
 | `power_plan` | `PowerGetActiveScheme` and `PowerReadFriendlyName`, plus the Windows 11 power mode from `PowerGetEffectiveOverlayScheme` | The fact is the **effective** mode (review P2-10). Power saver is true for the Power saver scheme or the "Best power efficiency" overlay. WP-0 confirms the overlay GUIDs. The GUID mapping (`POWER_SAVER_GUID`) is reused from `parse/powercfg.rs`; no `powercfg` process and no locale parsing. |
 | `visual_effects_full` | HKCU `VisualEffects\VisualFXSetting` | the existing parser |
 | `background_apps` | HKCU `BackgroundAccessApplications` | WP-0 checks that the value still means something on Windows 11 23H2 and later. If not, the fact is unavailable ("Windows no longer keeps one switch for this") (review P2-10). |
-| `dev_folders` | `dev_folders::scan(%USERPROFILE%)` | as on macOS |
+| `dev_folders` | `dev_folders::scan(%USERPROFILE%)` | as on macOS; gone since 2026-12-31, see 0033-amendments.md |
 | `disks` | WMI `root\Microsoft\Windows\Storage`, `MSFT_PhysicalDisk` (`FriendlyName`, `HealthStatus` 0/1/2/5) through the `wmi` crate already linked | WP-0 confirms a standard user can read it. If not, the fact is unavailable ("needs the helper"), and Health shows it as not checked (§4.5). |
 | `pending_updates` | not read: "Dyno does not ask Windows Update (the search is slow and contacts Microsoft). Settings > Windows Update shows them." | the macOS stance (`softwareupdate` is not run) |
 | `last_boot_secs` | not read in 1.1.1: "Windows keeps boot times in a log Dyno does not read yet." | Decided now (review P2-10): WP-0 does not measure it; a later helper read can fill it. |
@@ -489,6 +489,9 @@ on the most visible card, and on macOS too, where pending updates are never read
     the qualified headline and the "Not checked" list. Entries with the same kind and reason are merged into one (`what`
     is a list). Startup items that cannot be listed are a `not_checked` entry too (`NotReadYet` for an unsupported
     read, otherwise `CouldNotRead`), not a silent absence. `NotReadHere` stays for what Dyno never reads by design.
+  - **Amendment 2026-12-31 (decided by the coordinator, finding 660).** The score's rule for slow start-up items is gone: nothing ever
+    measured what a start costs, so it never applied. The score looks at no start-up item any more, so a list that could not be read is no
+    `not_checked` entry either. The page says it at the list itself. Test: `a_list_that_failed_says_why_and_is_asked_again`.
 
 ### 5. Tests (failing first, ER-11)
 
@@ -787,8 +790,8 @@ The rule stays: no test fake in a release build. What changed is where the list 
 comes from (section 3.1).
 
 - `SHIPPED` was derived from `bundle.externalBin` of `tauri.conf.json`. Now `scripts/check-shipped.mjs` and the declaration check
-  (`crates/dyno-platform/tests/no_ungated_doubles.rs`) read `programs` in `app/src-tauri/windows/per-machine.json`, the list of the
-  installer. The script also stops at a program of the workspace that is neither there nor named in it as not shipped, with a reason.
+  (`crates/dyno-platform/tests/no_ungated_doubles.rs`) read `app/src-tauri/bundle.toml`, which says what is in the
+  packages. The script also stops at a program of the workspace that is neither there nor named in it as not shipped, with a reason.
   The checks of their features and the positive control are the same.
 - The probe scripts of WP-0 (`scripts/wp0/`) are deleted; they had done their work. Their results stay in this record, and the scripts are in
   the history before roadmap 1706.
