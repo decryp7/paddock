@@ -218,27 +218,33 @@ impl Look for MenuBar {
     }
 
     fn hints(&self, view: &View<Self>, was_added: bool, cx: &App) -> Vec<Hint> {
-        let mut hints = Vec::new();
-        if let TrayAvailability::NoHost { hint: words } = &cx.global::<Kept>().0.read(cx).now {
-            hints.push(Hint::new("no-place", Tone::Warning, words.clone()));
-        }
-        if let Some(words) = self.choices.styles.added_note.clone().filter(|_| was_added) {
-            hints.push(Hint::new("was-added", Tone::Info, words));
-        }
-        let has_numbers = view.layout.placements.iter().any(|p| p.widget.kind() == MenuBarKind::Number);
-        if let Some(words) = self.choices.number.note.clone().filter(|_| has_numbers) {
-            hints.push(Hint::new("number-note", Tone::Info, words));
-        }
-        if view.layout.placements.len() >= MANY {
-            hints.push(Hint::new("many-items", Tone::Info, many(TrayPlatform::current()).into()));
-        }
-        hints
+        let place = &cx.global::<Kept>().0.read(cx).now;
+        hints(&self.choices, place, view, was_added)
     }
+}
+
+fn hints(choices: &WidgetChoices, place: &TrayAvailability, view: &View<MenuBar>, was_added: bool) -> Vec<Hint> {
+    let mut hints = Vec::new();
+    if let TrayAvailability::NoHost { hint: words } = place {
+        hints.push(Hint::new("no-place", Tone::Warning, words.clone()));
+    }
+    if let Some(words) = choices.styles.added_note.clone().filter(|_| was_added) {
+        hints.push(Hint::new("was-added", Tone::Info, words));
+    }
+    let has_numbers = view.layout.placements.iter().any(|p| p.widget.kind() == MenuBarKind::Number);
+    if let Some(words) = choices.number.note.clone().filter(|_| has_numbers) {
+        hints.push(Hint::new("number-note", Tone::Info, words));
+    }
+    if view.layout.placements.len() >= MANY {
+        hints.push(Hint::new("many-items", Tone::Info, many(TrayPlatform::current()).into()));
+    }
+    hints
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dyno_core::widgets::layout_view;
 
     fn number(metric: Metric) -> MenuBarItem {
         MenuBarItem::Number {
@@ -272,6 +278,24 @@ mod tests {
         // A ring has no text of its own.
         let ring = MenuBarItem::Ring { metric: Metric::Memory };
         assert_eq!(of(TrayPlatform::Mac, &ring).len(), 2);
+    }
+
+    #[test]
+    fn each_system_says_above_the_list_what_it_draws_and_where_a_new_icon_is() {
+        let view = MenuBar::view(layout_view(&Default::default(), DynoSurface::MenuBar)).unwrap();
+        let said = |platform, px, was_added| {
+            let hints = hints(&widget_choices(platform, px), &TrayAvailability::Shown, &view, was_added);
+            hints.into_iter().map(|h| (h.id, h.words)).collect::<Vec<_>>()
+        };
+        assert_eq!(said(TrayPlatform::Mac, 16, true), [], "a Mac draws both formats and hides nothing");
+        let small = said(TrayPlatform::Windows, 16, false);
+        assert!(small.len() == 1 && small[0].1.contains("16 px, too small for a label"), "{small:?}");
+        let large = said(TrayPlatform::Windows, 24, true);
+        assert_eq!(large.iter().map(|h| h.0).collect::<Vec<_>>(), ["was-added", "number-note"]);
+        assert!(
+            large[0].1.contains("Show hidden icons") && large[1].1.contains("one number layout"),
+            "{large:?}"
+        );
     }
 
     #[test]

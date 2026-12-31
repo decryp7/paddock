@@ -203,6 +203,22 @@ fn editor(stage: &Stage) -> Entity<Editor<MenuBar>> {
     made.take().unwrap()
 }
 
+/// The line about a new icon stands until the next change.
+#[gpui::test]
+fn a_new_one_is_known_until_the_next_change(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let editor = editor(&stage);
+    let does = |change| stage.cx.update(|cx| editor.update(cx, |editor, cx| editor.does(change, cx)));
+    let was_added = || stage.cx.read(|cx| editor.read(cx).was_added);
+    does(Change::Edit(ring(Metric::Memory)));
+    stage.until("it is added", was_added);
+    let last = at_the_agent::<MenuBar>(&stage).layout.placements.pop().unwrap();
+    does(Change::Move(last.id, -1));
+    assert!(!was_added());
+    stage.until("it moved", || stage.cx.read(|cx| editor.read(cx).works.is_none()));
+    assert!(!was_added());
+}
+
 /// The answer to an own change was on its way for longer than somebody else's change and the reading of it.
 #[gpui::test]
 fn an_older_answer_does_not_take_the_place_of_a_newer_list(cx: &mut TestAppContext) {
@@ -388,6 +404,9 @@ fn no_more_than_the_catalogue_allows(cx: &mut TestAppContext) {
     let page = list::<MenuBar>(&stage);
     let most = usize::from(at_the_agent::<MenuBar>(&stage).catalogue.surface.max_placements);
     assert!(!page.shows("many-items") && !page.shows("items-full"));
+    assert!(page.shows(&format!("4 of {most}")));
+    // These two draw one picture, and it names their rows.
+    assert!(page.shows("Download") && page.shows("Rate with an arrow"));
     page.click("add-ring");
     stage.until("there are five", || page.shows("many-items"));
     for _ in names::<MenuBar>(&stage).len()..most {
