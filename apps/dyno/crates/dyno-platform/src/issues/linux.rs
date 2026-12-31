@@ -226,7 +226,6 @@ impl IssueSource for Journal {
     }
 
     fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
-        let (mut missing, begins) = about_files(self.runner.as_ref())?;
         let hours = hours_back(since, until).min(JOURNAL_HOURS);
         let since = since.max(until.minus(self.reaches_back()));
         let ask = tool(
@@ -251,6 +250,8 @@ impl IssueSource for Journal {
         let lines: Vec<&str> = out.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
         let records: Vec<Record> = lines.iter().filter_map(|l| journal_record(l)).collect();
         let unread = lines.len() - records.len();
+        // Asked behind the read: meanwhile the system may have removed the oldest file. It tells too whether this account sees all of it.
+        let (mut missing, begins) = about_files(self.runner.as_ref())?;
         if unread > 0 {
             log::warn!(Records = lines.len(), Unread = unread; "records of the journal could not be understood");
             if records.is_empty() {
@@ -534,19 +535,19 @@ mod tests {
     const ALL: (bool, &str, &str) = (true, FILES, "");
 
     #[test]
-    fn the_journal_reader_keeps_the_window_and_asks_for_the_rights_first() {
+    fn the_journal_reader_keeps_the_window_and_asks_for_the_rights() {
         let line = entry("blk_update_request: I/O error, dev sda", 1_761_127_872_123_456, None);
         let twice = format!("{line}\n{line}\n");
-        let runner = says(&[ALL, (true, &twice, ""), ALL, (true, &line, "")]);
+        let runner = says(&[(true, &twice, ""), ALL, (true, line.as_str(), ""), ALL]);
         let j = Journal::new(Box::new(runner.clone()));
         let read = j.read(T.minus(3_000_000), T.plus(1000)).unwrap();
         assert_eq!((read.issues.len(), read.from, read.missing), (1, T.minus(3_000_000), None));
         assert!(j.read(T.plus(10_000), T.plus(20_000)).unwrap().issues.is_empty());
         let asked = runner.1.lock().unwrap();
         // With `-o json` it wouldn't say what it leaves out.
-        assert_eq!(asked[0].args, ["--no-pager", "--header"]);
+        assert_eq!(asked[1].args, ["--no-pager", "--header"], "behind the read: 835");
         assert!(
-            asked[1].args.iter().any(|a| a.starts_with("--grep=")) && asked[1].args.contains(&"--since=-1h".to_string()),
+            asked[0].args.iter().any(|a| a.starts_with("--grep=")) && asked[0].args.contains(&"--since=-1h".to_string()),
             "{asked:?}"
         );
         assert_eq!(j.id(), IssueSourceId::Journal);
@@ -555,7 +556,7 @@ mod tests {
     #[test]
     fn a_journal_without_a_problem_was_read() {
         // CI run 14796, systemd 255: `--grep` without a match ends with 1 and says nothing at all.
-        let read = Journal::new(Box::new(says(&[ALL, (false, "", "")]))).read(T.minus(20 * 24 * HOUR), T);
+        let read = Journal::new(Box::new(says(&[(false, "", ""), ALL]))).read(T.minus(20 * 24 * HOUR), T);
         assert_eq!(
             read,
             LogRead::of(vec![], T.minus(14 * 24 * HOUR), Begins::At(Timestamp(0))),
@@ -569,19 +570,19 @@ mod tests {
         let long = format!("{line}\n{}", r#"{"MESSAGE":null,"__REALTIME_TIMESTAMP":"1761127872123456"}"#);
         let damaged = "Journal file /var/log/journal/x/system.journal corrupted, ignoring file.";
         for (answers, issues, missing) in [
-            ([(true, FILES, HINT), (true, &line, "")], 1, "sees only its own messages"),
-            ([(true, FILES, HINT), (false, "", "")], 0, "systemd-journal group"),
-            ([(true, FILES, damaged), (true, &line, damaged)], 1, "could not be read"),
-            ([(true, FILES, damaged), (false, "", damaged)], 0, "could not be read"),
+            ([(true, line.as_str(), ""), (true, FILES, HINT)], 1, "sees only its own messages"),
+            ([(false, "", ""), (true, FILES, HINT)], 0, "systemd-journal group"),
+            ([(true, line.as_str(), damaged), (true, FILES, damaged)], 1, "could not be read"),
+            ([(false, "", damaged), (true, FILES, damaged)], 0, "could not be read"),
             (
                 [
+                    (true, line.as_str(), ""),
                     (true, FILES, "Failed to search journal ACL: No such file or directory"),
-                    (true, &line, ""),
                 ],
                 1,
                 "Whether everything was read is not known",
             ),
-            ([ALL, (true, &long, "")], 1, "1 of 2 records could not be understood"),
+            ([(true, long.as_str(), ""), ALL], 1, "1 of 2 records could not be understood"),
         ] {
             let read = Journal::new(Box::new(says(&answers))).read(T.minus(1000), T).unwrap();
             assert_eq!(read.issues.len(), issues, "{answers:?}");
@@ -590,11 +591,11 @@ mod tests {
         let none = (true, "-- No entries --", "No journal files were found.");
         let refused = (false, "", "No journal files were opened due to insufficient permissions.");
         for (answers, why) in [
-            (vec![none], "keeps no journal"),
+            (vec![none, none], "keeps no journal"),
             (vec![refused], "may not read the system journal"),
             (vec![(false, "", "Failed to open files")], "Failed to open files"),
-            (vec![ALL, (false, "", "Failed to seek")], "Failed to seek"),
-            (vec![ALL, (true, "a new form", "")], "does not understand"),
+            (vec![(false, "", "Failed to seek")], "Failed to seek"),
+            (vec![(true, "a new form", ""), ALL], "does not understand"),
         ] {
             let e = Journal::new(Box::new(says(&answers))).read(T.minus(1000), T).unwrap_err();
             assert!(e.to_string().contains(why), "{e}");
@@ -626,11 +627,11 @@ mod tests {
         );
         let began = (true, began.as_str(), "");
         let journal = |answers: &[(bool, &str, &str)]| Journal::new(Box::new(says(answers))).read(T.minus(HOUR), T);
-        assert_eq!(journal(&[began, (false, "", "")]).unwrap().from, T.minus(500));
+        assert_eq!(journal(&[(false, "", ""), began]).unwrap().from, T.minus(500));
         let unknown = (true, "", "");
-        let found = journal(&[unknown, (true, &line, "")]).unwrap();
+        let found = journal(&[(true, line.as_str(), ""), unknown]).unwrap();
         assert_eq!((found.from, found.missing.is_some()), (T, true), "from the first that was found");
-        assert!(journal(&[unknown, (false, "", "")]).is_err(), "nothing was read");
+        assert!(journal(&[(false, "", ""), unknown]).is_err(), "nothing was read");
 
         let none = (false, "", "No coredumps found.");
         let dumps = |answers: &[(bool, &str, &str)]| Coredumps::new(Box::new(says(answers))).read(T.minus(HOUR), T);
@@ -644,7 +645,7 @@ mod tests {
         let lines: Vec<String> = (0..MAX_RECORDS as i64)
             .map(|n| entry("all is well", (T.millis() - n) * 1000, None))
             .collect();
-        let read = Journal::new(Box::new(says(&[ALL, (true, &lines.join("\n"), "")])))
+        let read = Journal::new(Box::new(says(&[(true, &lines.join("\n"), ""), ALL])))
             .read(T.minus(HOUR), T)
             .unwrap();
         assert_eq!(

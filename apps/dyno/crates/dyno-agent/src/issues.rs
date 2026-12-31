@@ -366,6 +366,23 @@ fn kept(store: &Store, from: Timestamp, now: Timestamp, most: u32) -> Result<(Ve
     }
 }
 
+/// At most this many issues for a file, and why there may be more.
+fn to_save(
+    store: &Store,
+    logs: &[SourceStatus],
+    from: Timestamp,
+    now: Timestamp,
+    most: u32,
+) -> Result<(Vec<Issue>, Option<String>), AgentError> {
+    let (issues, _) = kept(store, from, now, most)?;
+    let read = store
+        .issues_read(now)
+        .map_err(|e| AgentError::new(ErrorCode::Internal, e.to_string()))?;
+    let cut = (issues.len() >= most as usize).then(|| format!("Only the newest {most} issues are saved."));
+    let why: Vec<_> = cut.into_iter().chain(dyno_core::issues::left_out(logs, &read, from, now)).collect();
+    Ok((issues, (!why.is_empty()).then(|| why.join(" "))))
+}
+
 /// The Issues page for `query`.
 pub fn overview(shared: &Shared, query: IssuesQuery) -> Result<IssuesOverview, AgentError> {
     let q = query.normalised();
@@ -392,13 +409,7 @@ pub fn save(shared: &Shared, path: &str, days: u32) -> Result<SavedIssues, Agent
     let (issues, left_out) = {
         let core = lock(&shared.core);
         let from = window_start(t, days, core.zone.as_ref());
-        let (issues, read) = kept(&core.store, from, t, PAGE_ROWS)?;
-        let left_out = if issues.len() >= PAGE_ROWS as usize {
-            Some(format!("Only the newest {PAGE_ROWS} issues are saved."))
-        } else {
-            dyno_core::issues::left_out(&logs, &read, from, t)
-        };
-        (issues, left_out)
+        to_save(&core.store, &logs, from, t, PAGE_ROWS)?
     };
     let text = to_jsonl(&issues, left_out.as_deref(), t);
     std::fs::write(&dest, text.as_bytes()).map_err(|e| {
@@ -574,6 +585,22 @@ mod tests {
         };
         assert_eq!(known(4), (3, Known::Whole));
         assert_eq!(known(2), (2, Known::Part));
+        // 836: a file has both reasons.
+        let log = |source: IssueSourceId, state| SourceStatus {
+            source,
+            label: source.label().into(),
+            state,
+            at: Some(t),
+            missing: None,
+        };
+        let good = log(IssueSourceId::MacReports, SourceState::Read(3));
+        let why = |logs: &[SourceStatus], most| to_save(&core.store, logs, t.minus(DAY), t, most).unwrap().1;
+        assert_eq!(why(std::slice::from_ref(&good), 4), None);
+        let cut = "Only the newest 2 issues are saved.";
+        assert_eq!(why(std::slice::from_ref(&good), 2).unwrap(), cut);
+        let refused = log(IssueSourceId::MacLog, SourceState::Unavailable("Refused.".into()));
+        let both = why(&[good, refused], 2).unwrap();
+        assert!(both.starts_with(cut) && both.contains("Refused."), "{both}");
     }
 
     /// 815: what could not be stored was not read.
