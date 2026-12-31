@@ -382,6 +382,7 @@ mod page {
     use crate::app::tests::Stage;
     use crate::data::tests::{shut, tell};
     use crate::front::Push;
+    use crate::pages::sizes;
     use dyno_core::network::{Proto, SocketRow, SocketState};
     use dyno_core::ports::PlatformError;
     use dyno_core::process::{ListOrReason, ParentLink, SignatureInfo};
@@ -559,8 +560,23 @@ mod page {
             main.shows("Connections") && main.shows("TCP 192.0.2.7:443, ESTABLISHED")
         });
         assert!(!main.shows("Listening"));
+        sizes::fits_everywhere(&main);
         main.click("details-close");
         assert!(!main.shows("details-name"));
+    }
+
+    #[gpui::test]
+    fn the_line_below_the_title_stays_one_line(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0)]);
+        stage.until("the list is there", || main.shows("row-0"));
+        main.resize(1920.0, 800.0);
+        let high = || main.bounds("page-about").unwrap().size.height;
+        let one = high();
+        assert!(f32::from(one) > 10.0, "it says something: {one:?}");
+        for width in [1280.0, 1024.0] {
+            main.resize(width, 800.0);
+            assert_eq!(high(), one, "at {width}");
+        }
     }
 
     /// An app of several processes is none itself, and "Other users" has nothing to choose.

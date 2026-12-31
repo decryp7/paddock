@@ -5,6 +5,7 @@ use super::{asks, details, history, list, rule_window};
 use crate::app::tests::Stage;
 use crate::data::Asked;
 use crate::dto::CommandError;
+use crate::pages::sizes;
 use dyno_agent::agent::lock;
 use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
 use dyno_core::alarms::names::of_key as rule;
@@ -17,7 +18,8 @@ use dyno_core::widgets::Metric;
 use gpui::number::Region;
 use gpui::table::Rows;
 use gpui::test_support::Page;
-use gpui::{AppContext, Context, Entity, TestAppContext, Window};
+use gpui::theme::Theme;
+use gpui::{App, AppContext, Context, Entity, TestAppContext, Window};
 use jiff::tz::TimeZone;
 
 const NOON: i64 = 1_798_718_400_000;
@@ -888,6 +890,44 @@ fn on_a_small_window_the_details_stand_below_and_the_list_stays(cx: &mut TestApp
     let bottom = |name| main.bounds(name).unwrap().bottom();
     assert!(main.shows(HIGH) && main.shows("close-details"));
     assert!(main.bounds("close-details").unwrap().origin.y > bottom("row-0"));
+    sizes::fits_everywhere(&main);
+}
+
+/// Usual titles, and the longest state.
+#[gpui::test]
+fn titles_and_states_stand_whole_in_a_usual_window(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, "tab-active");
+    main.resize(1280.0, 800.0);
+    let titles = [
+        "GPU load is over its limit",
+        "node started listening on TCP port 3000",
+        "VirtualBox service keeps restarting",
+    ];
+    for (n, title) in titles.into_iter().enumerate() {
+        let mut event = raise(&n.to_string(), Severity::Warning, ago(5));
+        let AlarmEvent::Raise { title: words, .. } = &mut event else {
+            unreachable!()
+        };
+        *words = title.into();
+        happens(&stage, event);
+    }
+    let (key, at) = ("alert:0".into(), Timestamp(ago(1)));
+    happens(&stage, AlarmEvent::Return { key, at });
+    let returned = "Returned, not acknowledged";
+    stage.until("they are there", || main.shows("row-2") && main.shows(returned));
+    let needs = |words: &str| {
+        let of = |w: &mut Window, cx: &mut App| {
+            let run = w.text_style().to_run(words.len());
+            let size = Theme::get(cx).text.body.size;
+            f32::from(w.text_system().shape_line(words.to_owned().into(), size, &[run], None).width())
+        };
+        stage.cx.update(|cx| main.window().update(cx, |_, w, cx| of(w, cx))).unwrap()
+    };
+    let has = |words: &str| f32::from(main.bounds(words).unwrap().size.width);
+    for words in titles.into_iter().chain([returned]) {
+        assert!(has(words) >= needs(words) - 0.6, "{words}: {} of {}", has(words), needs(words));
+    }
+    assert!(f32::from(main.bounds("title-state").unwrap().size.width) <= 200.0);
 }
 
 #[gpui::test]

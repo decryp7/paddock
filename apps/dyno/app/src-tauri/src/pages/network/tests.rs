@@ -524,6 +524,7 @@ mod in_a_window {
     use super::super::view::{of_others, show_country, Sockets, OFTEN, PAUSE};
     use crate::app::tests::Stage;
     use crate::data::Asked;
+    use crate::pages::sizes;
     use dyno_core::metrics::Reading;
     use dyno_core::network::{NetworkQuery, NetworkSnapshot, Proto, SocketRow, SocketState};
     use dyno_core::network_traffic::{OthersTraffic, Traffic};
@@ -751,6 +752,43 @@ mod in_a_window {
         assert!(!main.shows("one-country"));
     }
 
+    /// The buttons above the ports stand side by side, each with its words in one line.
+    #[gpui::test]
+    fn what_chooses_the_ports_shares_one_row(cx: &mut TestAppContext) {
+        let (_stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443), at(None, "0.0.0.0", 8080)]);
+        main.click("tab-listening");
+        let all = [
+            "tab-connections",
+            "tab-listening",
+            "network-search",
+            "proto-all",
+            "proto-tcp",
+            "proto-udp",
+            "by-program",
+            "by-nothing",
+            "open-groups",
+            "fold-groups",
+            "show-loopback",
+            "exposed-only",
+        ];
+        for width in [1280.0, 1240.0] {
+            main.resize(width, 800.0);
+            let places = all.map(|id| main.bounds(id).unwrap_or_else(|| panic!("{id}")));
+            let middles = places.map(|b| f32::from(b.center().y));
+            assert!(middles.iter().all(|y| (y - middles[0]).abs() <= 2.0), "at {width}: {middles:?}");
+            assert!(places.iter().all(|b| f32::from(b.size.height) < 40.0), "at {width}: {places:?}");
+        }
+    }
+
+    /// A wide window gives its room to the addresses first.
+    #[gpui::test]
+    fn the_service_is_no_wider_than_the_address(cx: &mut TestAppContext) {
+        let (_stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
+        main.resize(1920.0, 1080.0);
+        let wide = |id: &str| f32::from(main.bounds(id).unwrap().size.width);
+        assert!(wide("title-service") <= wide("title-remote"));
+    }
+
     #[gpui::test]
     fn the_ports_have_a_list_of_their_own(cx: &mut TestAppContext) {
         let sockets = vec![
@@ -763,6 +801,8 @@ mod in_a_window {
         assert!(main.shows("1\u{a0}connection, 1\u{a0}program, 1\u{a0}remote host"));
         main.click("row-1");
         assert!(main.shows("socket-copy"));
+        sizes::fits_everywhere(&main);
+        main.resize(1400.0, 900.0);
         main.click("tab-listening");
         assert!(!main.shows("socket-copy"), "it is not in this list");
         assert!(main.shows("2\u{a0}listening ports, 1\u{a0}exposed, 1\u{a0}with an unknown owner"));

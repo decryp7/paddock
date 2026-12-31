@@ -108,7 +108,7 @@ pub(super) fn state(state: AlarmState, cx: &App) -> Div {
     row(t.space.s2)
         .min_w(px(0.0))
         .child(dot(color, filled))
-        .child(div().min_w(px(0.0)).truncate().child(model::state(state)))
+        .child(said(t.text.body, model::state(state)).min_w(px(0.0)).truncate())
 }
 
 pub(super) struct List {
@@ -286,7 +286,7 @@ impl List {
             .min_w(px(0.0))
             .tooltip(tip(self.text(place, "alarm", cx)))
             .child(div().flex_none().w(px(8.0)).children(mark))
-            .child(div().min_w(px(0.0)).truncate().child(alarm.title.clone()))
+            .child(said(t.text.body, alarm.title.clone()).min_w(px(0.0)).truncate())
             .children(also)
             .into_any_element()
     }

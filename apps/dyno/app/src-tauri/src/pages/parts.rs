@@ -34,7 +34,11 @@ pub(crate) fn heading(title: &'static str, about: impl Into<SharedString>, cx: &
     column(t.space.s0)
         .min_w(px(200.0))
         .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(said(t.text.body, about).text_color(t.colors.text_muted))
+        .child(
+            div()
+                .debug_selector(|| "page-about".into())
+                .child(said(t.text.body, about).text_color(t.colors.text_muted)),
+        )
 }
 
 /// A frame around a part of a page.

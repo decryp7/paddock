@@ -522,6 +522,7 @@ mod in_a_window {
     use crate::app::tests::Stage;
     use crate::data::Asked;
     use crate::dto::CommandError;
+    use crate::pages::sizes;
     use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, ReadControl};
     use dyno_core::ports::PlatformError;
     use dyno_core::time::{Timestamp, DAY, MINUTE};
@@ -765,6 +766,9 @@ mod in_a_window {
         let (stage, main, log) = page_with_three(cx);
         main.click("row-1");
         assert!(main.shows("What the system said") && main.shows("close-details"));
+        let size = main.frame().size;
+        sizes::fits_everywhere(&main);
+        main.resize(size.width.into(), size.height.into());
         main.click("copy-shown-issue");
         let words = copied(&stage);
         assert!(
