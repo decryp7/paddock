@@ -385,12 +385,35 @@ fn a_recorded_trial_is_told_within_a_look_of_its_first_red_job() {
         "run 14602",
         "paddock-dev (ubuntu-latest, 1/3)",
         "local_sccache::tests::every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range",
-        "first error",
+        "first error: panicked at src/local_sccache.rs:3844:13: kit/Cargo.lock locks cc",
     ] {
         assert!(detail.contains(words), "{words}: {detail}");
     }
     assert!((16.7..17.05).contains(&p.ended), "told after {} of {} minutes", p.ended, p.whole);
     assert!(p.whole > 43.0, "{}", p.whole);
+}
+
+/// A passed test prints its panic too, and a test that ran out of time has none: then the step's own line stays.
+#[test]
+fn a_failed_test_speaks_for_itself_and_no_other_test_does() {
+    let panic = |test: &str, line: u32| {
+        format!(
+            "    thread '{test}' (7) panicked at src/a.rs:{line}:5:\n    assertion `left == right` failed: the sum\n      left: 1\n     right: 2\n    note: run with `RUST_BACKTRACE=1`\n"
+        )
+    };
+    let log = format!(
+        "        PASS [   0.1s] (1/3) bin a::expected\n{}        FAIL [   0.1s] (2/3) bin a::t\n{}        TIMEOUT [   9.1s] (3/3) bin a::slow\n",
+        panic("a::expected", 3),
+        panic("a::t", 9)
+    );
+    let of = |tests: &[&str]| own_words(&log, &tests.iter().map(ToString::to_string).collect());
+    let said = "panicked at src/a.rs:9:5: assertion `left == right` failed: the sum; left: 1; right: 2";
+    assert_eq!(of(&["bin a::t"]).as_deref(), Some(said));
+    assert_eq!(of(&["bin a::slow", "bin a::t"]).as_deref(), Some(said));
+    assert_eq!(of(&["bin a::slow"]), None);
+    let long = log.replace("the sum", &"x".repeat(1000));
+    let cut = own_words(&long, &["bin a::t".to_string()].into()).unwrap();
+    assert!(cut.chars().count() <= WORDS + 3 && cut.ends_with("..."), "{cut}");
 }
 
 /// The control: a wait for the run's end is not told, so the time above is the telling's.

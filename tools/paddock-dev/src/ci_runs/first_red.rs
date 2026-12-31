@@ -18,7 +18,7 @@ use super::step_log::{self, FirstError};
 use super::{results, step};
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::{StepProblem, failure_is_tests, job_key};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What is known of one failed job, read before it is judged.
 #[derive(Debug, Clone)]
@@ -423,6 +423,22 @@ fn reaches_one(
     )
 }
 
+/// The most characters of what a failed test said.
+const WORDS: usize = 300;
+
+/// What the first of the `failed` tests that says anything said in `log` as it panicked: the place and its message. The step's own last line is
+/// "test run failed" whatever failed.
+fn own_words(log: &str, failed: &BTreeSet<String>) -> Option<String> {
+    let said = crate::nextest_log::Panics::of(log);
+    let (at, message) = failed.iter().find_map(|test| said.of_test(test).split_first())?;
+    let words = if message.is_empty() {
+        at.clone()
+    } else {
+        format!("{at} {}", message.join("; "))
+    };
+    Some(step_log::clip(&format!("panicked at {words}"), WORDS))
+}
+
 /// Judges one failed job from what the server has of it. An error: its log could not be read this time, which says nothing about the job. A log
 /// that is not there is an answer.
 fn judge_job(client: &mut Client, classifier: &mut infra::Classifier, run: &RunInfo, job: &TimedJob) -> Result<Judgement, String> {
@@ -449,6 +465,10 @@ fn judge_job(client: &mut Client, classifier: &mut infra::Classifier, run: &RunI
                 .and_then(|key| failure_is_tests(run.workflow(), &key, &job.failed_steps, log)),
         ),
     };
+    let error = match whole.and_then(|log| own_words(log, &findings.failed)) {
+        Some(words) => FirstError::Cause(words),
+        None => step_log::first_error(log.as_deref(), job.failed_spans.first()),
+    };
     Ok(judge(&Facts {
         shows,
         fault,
@@ -457,7 +477,7 @@ fn judge_job(client: &mut Client, classifier: &mut infra::Classifier, run: &RunI
         findings,
         blind,
         only_tests,
-        error: step_log::first_error(log.as_deref(), job.failed_spans.first()),
+        error,
     }))
 }
 

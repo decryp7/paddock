@@ -106,7 +106,7 @@ pub fn placed_error(lines: &[String]) -> Option<(&str, &str)> {
 }
 
 /// `s` cut to `wide` characters.
-fn clip(s: &str, wide: usize) -> String {
+pub(super) fn clip(s: &str, wide: usize) -> String {
     let s = s.trim();
     s.char_indices()
         .nth(wide)
