@@ -724,6 +724,9 @@ fn a_saved_map_is_scanned_again_by_itself_only_when_the_setting_says_so() {
     };
     assert_eq!(start(done(1)).1, [], "one of today's");
     let now = |days: i64| Timestamp((5 + days) * DAY + 1);
+    // 605: what the person wants isn't known, so nothing is scanned by itself.
+    let mut unread = start(saved()).0;
+    assert_eq!(unread.refresh_came(says(Err("No answer.")), now(400)), []);
     for (when, days, again) in [
         (RefreshOnOpen::Off, 400, false),
         (RefreshOnOpen::OlderThanDay, 0, false),

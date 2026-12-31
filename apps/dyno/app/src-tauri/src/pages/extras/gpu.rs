@@ -22,7 +22,7 @@ pub(super) struct Gpu {
 
 /// What the programs do on the graphics chip.
 #[derive(Debug, Clone, PartialEq)]
-struct OnGpu;
+pub(super) struct OnGpu;
 
 impl Question for OnGpu {
     type Answer = GpuReport;
@@ -74,7 +74,7 @@ impl Gpu {
         let t = Theme::get(cx);
         let from = report.source.as_ref().map(|source| format!("From {source}."));
         let inside = if let Some(why) = &report.unavailable {
-            Instead::away("no-gpu", "GPU use is not available", why.clone()).into_any_element()
+            Instead::away("gpu-not-known", "GPU use is not available", why.clone()).into_any_element()
         } else if report.processes.is_empty() {
             let more = "Programs that draw heavily or compute on the graphics chip appear here while they do.";
             Instead::nothing("no-gpu", "No process is using the GPU", more).into_any_element()

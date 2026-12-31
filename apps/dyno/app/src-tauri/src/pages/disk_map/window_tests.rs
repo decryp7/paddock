@@ -1,6 +1,6 @@
 //! The page in a window in memory: over a made-up disk, and once over a folder that a real agent scans.
 
-use super::model::{Model, View};
+use super::model::{Ask, Model, View};
 use super::rings::What;
 use super::tests::{done as scanned, outside};
 use super::tests::{id, inside, page, says};
@@ -10,7 +10,7 @@ use crate::data::made::standing;
 use dyno_core::disk::scan::DiskScanStatus;
 use gpui::test_support::{self, Page};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Entity, TestAppContext, WindowOptions};
+use gpui::{point, px, AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowOptions};
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -46,6 +46,35 @@ fn alone(cx: &TestAppContext, model: Model) -> Alone {
 }
 
 impl Alone {
+    /// What was asked of the agent. The questions about folders get their answers.
+    fn asked(&self) -> Vec<Ask> {
+        let (mut cx, mut others) = (self.cx.clone(), Vec::new());
+        self.map.update(&mut cx, |page, cx| {
+            let asks = std::mem::take(&mut page.asked);
+            page.changes(cx, |model| others = super::tests::read(model, asks));
+        });
+        cx.run_until_parked();
+        others
+    }
+
+    /// The folders from the top to the one that is seen.
+    fn way(&self) -> Vec<String> {
+        assert_eq!(self.asked(), []);
+        let (mut cx, mut way) = (self.cx.clone(), Vec::new());
+        self.map.update(&mut cx, |page, cx| {
+            page.changes(cx, |model| {
+                way = model.seen.iter().flat_map(|s| &s.trail).map(|c| c.name.clone()).collect()
+            });
+        });
+        way
+    }
+
+    /// The keyboard goes to the rings. In their corner is nothing to open.
+    fn onto_rings(&self) -> &Page {
+        let corner = self.page.bounds("rings").unwrap().origin;
+        self.page.click_at(corner + point(px(4.0), px(4.0)))
+    }
+
     /// What the rings say of the marked part.
     fn says(&self, text: &str) -> bool {
         self.page.shows(&text.replace('~', "\u{a0}"))
@@ -379,4 +408,300 @@ fn only_the_map_that_is_shown_is_forgotten(cx: &mut TestAppContext) {
     stage.until("one is gone", || saved().len() == 1);
     assert!(saved()[0].contains("music"), "{:?}", saved());
     stage.until("the page has another one", || !main.shows(&films));
+}
+
+/// The largest folder at the top is right of the middle.
+fn beside_the_middle(page: &Page) -> gpui::Point<gpui::Pixels> {
+    let rings = page.bounds("rings").unwrap();
+    // The hole goes to a third of the way out, and the first ring to a half.
+    let out = rings.size.width.min(rings.size.height) / 2.0 - px(4.0);
+    rings.center() + point(out * 0.42, px(0.0))
+}
+
+fn click_other_at(page: &Page, cx: &TestAppContext, at: gpui::Point<gpui::Pixels>) {
+    let mut cx = VisualTestContext::from_window(page.window(), cx);
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.update(gpui::test::TestWindowExt::render_frame);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+}
+
+/// The page two folders deep.
+fn in_films(view: View) -> Model {
+    let mut model = page(vec![scanned(1)]);
+    let mut asks = model.set_view(view);
+    for folder in ["Work", "films"] {
+        super::tests::read(&mut model, asks);
+        asks = model.open(id(folder));
+    }
+    super::tests::read(&mut model, asks);
+    model
+}
+
+/// A long scan can be stopped, and each button is about its own map.
+#[gpui::test]
+fn each_button_asks_for_its_own_map(cx: &mut TestAppContext) {
+    use super::tests::{of, scan};
+    use dyno_core::disk::scan::{DiskTarget, ScanState};
+    let running = || scan(1, 9, Some(inside()), ScanState::Running);
+    let again = || DiskScanStatus {
+        replaces: Some(1),
+        ..scan(2, 9, Some(inside()), ScanState::Running)
+    };
+    let unread = |no_access: bool| {
+        let mut status = scanned(1);
+        status.progress.unreadable = 2;
+        if no_access {
+            (status.needs_full_disk_access, status.progress.bytes) = (true, 0);
+        }
+        vec![status]
+    };
+    let studio = Ask::Start {
+        target: DiskTarget::Volume { id: "Studio".into() },
+        replaces: None,
+    };
+    for (scans, button, wanted) in [
+        (vec![running()], "cancel", Ask::Cancel(of(1, 1))),
+        (vec![scanned(1), again()], "cancel", Ask::Cancel(of(1, 2))),
+        (unread(false), "read-again", Ask::Retry(of(1, 1))),
+        (unread(true), "read-again", Ask::Retry(of(1, 1))),
+        (vec![], "scan", studio),
+        (vec![], "scan-folder", Ask::Folder),
+    ] {
+        let map = alone(cx, page(scans));
+        map.page.click(button);
+        assert_eq!(map.asked(), [wanted], "{button}");
+        map.page.vanish();
+    }
+    let map = alone(cx, page(vec![scanned(1), again()]));
+    map.page.click("watch");
+    assert_eq!(map.asked(), []);
+    assert!(
+        map.page.shows("progress") && !map.page.shows("watch"),
+        "the new map is seen as it grows"
+    );
+}
+
+#[gpui::test]
+fn the_keys_and_the_middle_lead_up_and_to_the_top(cx: &mut TestAppContext) {
+    let deep = ["Studio", "Work", "films"];
+    let to_top = if cfg!(target_os = "macos") { "cmd-shift-up" } else { "ctrl-home" };
+    let mut keys = vec![("secondary-up", 2), ("alt-up", 2), ("alt-left", 2), (to_top, 1)];
+    if cfg!(target_os = "macos") {
+        keys.push(("cmd-[", 2));
+    }
+    for view in [View::Rings, View::Table] {
+        for (key, left) in &keys {
+            let map = alone(cx, in_films(view));
+            // The keyboard is on this page, and in no part that has keys of its own.
+            map.page.click(if view == View::Rings { "as-rings" } else { "as-table" });
+            assert_eq!(map.way(), deep);
+            map.page.press(key);
+            assert_eq!(map.way(), deep[..*left], "{view:?} {key}");
+            map.page.vanish();
+        }
+    }
+    let map = alone(cx, in_films(View::Table));
+    map.page.click("search");
+    for (key, _) in &keys {
+        map.page.press(key);
+        assert_eq!(map.way(), deep, "{key} belongs to the text");
+    }
+    map.page.vanish();
+    let map = alone(cx, in_films(View::Rings));
+    map.page.click("rings");
+    assert_eq!(map.way(), deep[..2], "the middle");
+    map.onto_rings().press("backspace");
+    assert_eq!(map.way(), deep[..1]);
+    map.page.press("down space");
+    assert_eq!(map.way(), deep[..2], "Space opens as Enter does");
+}
+
+#[gpui::test]
+fn each_folder_of_the_path_leads_to_itself(cx: &mut TestAppContext) {
+    let deep = ["Studio", "Work", "films"];
+    for step in [0, 1] {
+        let map = alone(cx, in_films(View::Rings));
+        map.page.click(&format!("crumb-{step}"));
+        assert_eq!(map.way(), deep[..=step]);
+        map.page.vanish();
+    }
+}
+
+#[gpui::test]
+fn a_right_click_on_the_rings_is_about_the_part_below_it(cx: &mut TestAppContext) {
+    let map = alone(cx, page(vec![scanned(1)]));
+    click_other_at(&map.page, &map.cx, map.page.bounds("rings").unwrap().center());
+    assert!(!map.page.shows("menu-open"), "the middle has no menu");
+    click_other_at(&map.page, &map.cx, beside_the_middle(&map.page));
+    map.page.click("menu-open");
+    assert_eq!(map.way(), ["Studio", "Work"]);
+}
+
+/// The rest of a long folder, and a note that the person has read.
+#[gpui::test]
+fn show_more_reads_on_and_dismiss_takes_the_note_away(cx: &mut TestAppContext) {
+    let mut model = page(vec![scanned(1)]);
+    model.done(Some("No.".into()));
+    model.seen.as_mut().unwrap().level.next_offset = Some(3);
+    let map = alone(cx, model);
+    map.page.click("dismiss");
+    assert!(!map.page.shows("trouble") && map.page.shows("rings"));
+    map.page.click("more");
+    let asked = map.map.read_with(&map.cx, |page, _| page.asked.clone());
+    assert!(matches!(asked[0], Ask::Level { offset: 0, .. }), "{asked:?}");
+    map.asked();
+    assert!(!map.page.shows("more"), "that was all");
+}
+
+/// Without the rings the list is there, and either can be asked for again.
+#[gpui::test]
+fn a_folder_that_could_not_be_read_can_be_read_again(cx: &mut TestAppContext) {
+    for (no_rings, part) in [(true, "no-rings"), (false, "no-map")] {
+        let mut model = page(vec![scanned(1)]);
+        for ask in model.open(id("Work")) {
+            match ask {
+                Ask::Level { read, .. } if !no_rings => model.level_came(read, says(Err("No folder."))),
+                Ask::Rings(read) if no_rings => model.rings_came(read, says(Err("No rings."))),
+                other => super::tests::read(&mut model, vec![other]),
+            };
+        }
+        let map = alone(cx, model);
+        assert!(map.page.shows(part) && !map.page.shows("rings"), "{part}");
+        assert_eq!(map.page.shows(&format!("thing-{:?}", What::Node(id("films")))), no_rings, "{part}");
+        map.page.click("again");
+        assert_eq!(map.way(), ["Studio", "Work"]);
+        assert!(!map.page.shows(part) && map.page.shows("rings"), "{part}");
+        map.page.vanish();
+    }
+}
+
+#[gpui::test]
+fn a_volume_is_chosen_in_the_menu_and_one_without_an_answer_is_not_scanned(cx: &mut TestAppContext) {
+    use dyno_core::disk::scan::DiskTarget;
+    use dyno_core::disk::volume::VolumeLocation;
+    let unknown = super::tests::volume("Old", VolumeLocation::External { bus: None });
+    let mut silent = super::tests::volume("Silent", VolumeLocation::External { bus: Some("USB".into()) });
+    silent.reachable = false;
+    let mut model = page(Vec::new());
+    model.volumes_came(says(Ok(vec![inside(), outside(), unknown, silent])));
+    let map = alone(cx, model);
+    assert!(map.page.shows("Scan Studio"));
+    let free = "12~KB free".replace('~', "\u{a0}");
+    for (label, scan, does) in [
+        (format!("Archive (APFS, USB), {free}"), "Scan Archive", Some("Archive")),
+        (format!("Old (APFS, external), {free}"), "Scan Old", Some("Old")),
+        ("Silent (APFS, USB), Not answering".into(), "Scan Silent", None),
+    ] {
+        map.page.click("pick-volume").click(&label);
+        assert!(map.page.shows(scan), "{label}");
+        map.page.click("scan");
+        let wanted = does.map(|id| Ask::Start {
+            target: DiskTarget::Volume { id: id.into() },
+            replaces: None,
+        });
+        assert_eq!(map.asked(), Vec::from_iter(wanted), "{label}");
+        let mut cx = map.cx.clone();
+        map.map.update(&mut cx, |page, cx| page.changes(cx, |model| model.starting = false));
+    }
+}
+
+/// In a small window the page scrolls, and nothing is cut at its side.
+#[gpui::test]
+fn the_last_row_is_reached_in_a_small_window(cx: &mut TestAppContext) {
+    for view in [View::Rings, View::Table] {
+        let mut status = scanned(1);
+        (status.progress.unreadable, status.truncated) = (2, true);
+        let mut model = page(vec![status]);
+        let asks = model.set_view(view);
+        super::tests::read(&mut model, asks);
+        let map = alone(cx, model);
+        map.page.resize(900.0, 600.0);
+        for part in ["scan-again", "as-table", "read-again"] {
+            assert!(map.page.bounds(part).unwrap().right() <= px(900.0), "{view:?} {part}");
+        }
+        map.page.scroll("pick-volume", 0.0, -5000.0);
+        let last = What::Node(id("Photos"));
+        let row = map.page.bounds(&format!("thing-{last:?}")).unwrap();
+        assert!(
+            row.top() >= px(0.0) && row.bottom() <= px(600.0) && row.right() <= px(900.0),
+            "{view:?} {row:?}"
+        );
+        map.page.vanish();
+    }
+}
+
+/// What the person asked for and the agent didn't do is said.
+#[gpui::test]
+fn a_refusal_of_the_agent_is_said(cx: &mut TestAppContext) {
+    use crate::link::Sink;
+    use dyno_core::disk::scan::ScanState;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1100.0, 900.0);
+    main.click("disk-map");
+    stage.until("the page is ready", || main.shows("scan"));
+    // The agent has neither of these maps.
+    let running = super::tests::scan(900, 1, None, ScanState::Running);
+    let mut private = super::tests::scan(901, 1, None, ScanState::Done);
+    (private.name, private.needs_full_disk_access, private.progress.bytes) = ("private".into(), true, 0);
+    for status in [running, private] {
+        stage.shell().disk_scan(status);
+    }
+    for (name, button) in [("up", "cancel"), ("private", "full-disk-access"), ("private", "read-again")] {
+        stage.until("the page has heard of it", || {
+            main.press("escape").click("pick-volume");
+            main.shows(name)
+        });
+        main.click(name);
+        stage.until("its button is there", || main.shows(button));
+        assert!(!main.shows("trouble"));
+        main.click(button);
+        stage.until("it is said", || main.shows("trouble"));
+        main.click("dismiss");
+    }
+}
+
+/// "Show in Finder" and "Copy path" are about the folder that is meant, and a folder that is gone is said.
+#[gpui::test]
+fn a_folder_is_shown_by_the_system_and_its_path_is_copied(cx: &mut TestAppContext) {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let disk = std::fs::canonicalize(tmp.path()).unwrap().join("made-up");
+    std::fs::create_dir_all(disk.join("films")).unwrap();
+    std::fs::write(disk.join("films").join("cut.mov"), vec![7; 4096]).unwrap();
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1100.0, 900.0);
+    main.click("disk-map");
+    stage.until("the page is ready", || main.shows("scan"));
+    main.click("scan");
+    stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
+    stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.clone()]));
+    stage.until("the folder is scanned", || main.shows("scan-again") && main.shows("rings"));
+    let shown = || {
+        let log = crate::testrig::noted(&stage.agent.log);
+        log.iter()
+            .filter_map(|l| l.strip_prefix("shows ").map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    let (whole, films) = (
+        disk.to_string_lossy().into_owned(),
+        disk.join("films").to_string_lossy().into_owned(),
+    );
+    main.click("reveal");
+    stage.until("the system shows it", || shown() == [whole.clone()]);
+    click_other_at(&main, &stage.cx, beside_the_middle(&main));
+    main.click("menu-reveal");
+    stage.until("the system shows the other", || shown() == [whole.clone(), films.clone()]);
+    click_other_at(&main, &stage.cx, beside_the_middle(&main));
+    main.click("menu-path");
+    let copied = || stage.cx.read_from_clipboard().and_then(|item| item.text());
+    stage.until("the path is copied", || copied().is_some());
+    assert_eq!(copied().unwrap(), films);
+    std::fs::remove_file(disk.join("films").join("cut.mov")).unwrap();
+    std::fs::remove_dir(disk.join("films")).unwrap();
+    std::fs::remove_dir(&disk).unwrap();
+    assert!(!main.shows("trouble"));
+    main.click("reveal");
+    stage.until("it is said", || main.shows("trouble"));
 }

@@ -196,3 +196,17 @@ fn the_page_sends_only_the_question() {
         assert!(!page.contains(sends) && !include_str!("model.rs").contains(sends), "{sends}");
     }
 }
+
+/// The names by which people know them (618).
+#[test]
+fn each_firewall_has_its_name() {
+    let names = [
+        (RuleSource::WindowsFirewall, "Windows Defender Firewall"),
+        (RuleSource::ApplicationFirewall, "macOS Application Firewall"),
+        (RuleSource::Pf, "macOS packet filter (pf)"),
+        (RuleSource::Nftables, "Linux nftables"),
+    ];
+    for (source, name) in names {
+        assert_eq!(super::model::name(source), name);
+    }
+}

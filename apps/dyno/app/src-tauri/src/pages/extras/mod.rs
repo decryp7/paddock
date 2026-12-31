@@ -19,6 +19,8 @@ mod inventory;
 mod maintenance;
 mod sleep;
 #[cfg(test)]
+mod states_tests;
+#[cfg(test)]
 pub(super) mod tests;
 
 static TABS: [Tab; 8] = [

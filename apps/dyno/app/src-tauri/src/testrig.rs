@@ -122,11 +122,19 @@ impl Launcher for InProcess {
             return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
+        let log = self.log.clone();
         let running = Running::start(
             self.dirs.clone(),
             self.fake.platform(),
             Box::new(self.fake.clone()),
-            Box::new(|_| Ok(())),
+            Box::new(move |path| {
+                // The system's own window opens for nothing that isn't there.
+                if !path.exists() {
+                    return Err(PlatformError::Failed("It is not there any more.".into()));
+                }
+                note(&log, format!("shows {}", path.display()));
+                Ok(())
+            }),
         )?;
         if let Some(launcher) = self.bench.lock().unwrap().clone() {
             running.shared.bench.measure_with(launcher);
