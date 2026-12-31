@@ -346,11 +346,11 @@ pub fn refresh_with(
     }
     let recorded = match load() {
         Ok(c) => Some(c),
-        Err(crate::config::ConfigError::Unreadable(why)) => {
+        Err(crate::config::ConfigError::Missing(why)) => {
             log::info!(why = why.as_str(); "refresh: no helper configuration, nothing to refresh");
             None
         }
-        Err(e @ crate::config::ConfigError::Invalid(_)) => {
+        Err(e) => {
             return Err(RefreshError::Failed(format!(
                 "{e} The helper was left as it is; turn it off and on again in Settings > Dyno > Administrator readings."
             )));
@@ -1084,21 +1084,21 @@ mod refresh_flow_tests {
         };
         assert!(refresh_with(
             &|| Ok(()),
-            &|| Err(ConfigError::Unreadable("missing".into())),
+            &|| Err(ConfigError::Missing("missing".into())),
             &|| (None, None),
             &mut count
         )
         .is_ok());
         assert!(refresh_with(&|| Ok(()), &|| Ok(config(crate::VERSION)), &|| (None, None), &mut count).is_ok());
-        let e = refresh_with(
-            &|| Ok(()),
-            &|| Err(ConfigError::Invalid("damaged".into())),
-            &|| (None, None),
-            &mut count,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("damaged") && e.contains("Settings"), "{e}");
+        // Nobody knows what stands in a file that can't be read, so it doesn't count as no helper.
+        for broken in [ConfigError::Invalid("damaged".into()), ConfigError::Unreadable("damaged".into())] {
+            let broken = std::cell::RefCell::new(Some(broken));
+            let load = || Err(broken.take().unwrap());
+            let e = refresh_with(&|| Ok(()), &load, &|| (None, None), &mut count)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("damaged") && e.contains("Settings"), "{e}");
+        }
         assert_eq!(installed.get(), 0);
     }
 
