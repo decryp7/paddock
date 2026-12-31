@@ -116,13 +116,16 @@ fn minute(id: SharedString, name: &'static str, values: &[f32]) -> Sparkline {
     Sparkline::new(id, name, values, MINUTE_SAMPLES)
 }
 
+/// Draws the rows of a list: with the place it is scrolled to, and with the same place for what stands around it.
+type Rows = Box<dyn FnOnce(&UniformListScrollHandle, &ScrollHandle) -> AnyElement>;
+
 /// A list that scrolls by itself, with the wheel and with the keys.
 #[derive(IntoElement)]
 struct Long {
     id: SharedString,
     /// What a screen reader calls it.
     name: &'static str,
-    list: Box<dyn FnOnce(&UniformListScrollHandle, &ScrollHandle) -> AnyElement>,
+    list: Rows,
 }
 
 impl RenderOnce for Long {
