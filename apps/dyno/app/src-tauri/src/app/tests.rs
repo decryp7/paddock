@@ -534,11 +534,12 @@ fn a_program_that_stays_says_whether_something_still_measures() {
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
 }
 
-/// The person sees what is in it before it is saved, and the running agent has its part.
+/// It is opened by its command in the Help menu. The person sees what is in it before it is saved, and the running agent has its part.
 #[gpui::test]
 fn a_problem_report_holds_what_the_agent_says(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.cx.update(|cx| drop(report::show(cx)));
+    let main = stage.main();
+    pages::commands::tests::runs(&stage, &main, "report a problem");
     stage.until("it is put together", || stage.window("report").shows("agent.txt"));
     assert!(stage.window("report").shows("It answers."));
 }

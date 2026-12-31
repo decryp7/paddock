@@ -111,6 +111,37 @@ fn a_question_without_an_answer_says_so_and_asks_again() {
     ));
 }
 
+/// Health and a check have an answer of their own, so each says itself why there is none.
+#[test]
+fn a_health_or_a_check_without_an_answer_says_why() {
+    for (kind, topic) in [(DashboardKind::Health, Topic::Health), (DashboardKind::Diagnosis, Topic::Diagnosis)] {
+        let mut known = known(|_| {});
+        known.came(topic, HistoryRange::Day, made::answer(1, Err(CommandError::internal("No answer."))));
+        let state = stands(kind, Metric::CpuTotal, &known);
+        let Some(WidgetState::Error {
+            title, next: Some(next), ..
+        }) = state
+        else {
+            panic!("{topic:?} says what is wrong")
+        };
+        assert_eq!(title, "No answer.");
+        assert!(matches!(next.action, Act::Ask(topics) if topics.contains(&topic)), "{topic:?}");
+    }
+}
+
+/// The traffic of a network can be any number, so its line has no fixed top.
+#[test]
+fn only_a_percentage_is_held_to_a_hundred() {
+    let held = |metric| matches!(scale(&metric, None), Scale::Zero(Some(top)) if top == 100.0);
+    assert_eq!(
+        [Metric::CpuTotal, Metric::CpuPerCore, Metric::NetworkDown, Metric::NetworkBoth].map(held),
+        [true, true, false, false]
+    );
+    let counter = |unit| scale(&Metric::PerfCounter("x".into()), Some(unit));
+    assert!(matches!(counter(CounterUnit::Percent), Scale::Zero(Some(_))));
+    assert!(matches!(counter(CounterUnit::Count), Scale::Zero(None)));
+}
+
 #[test]
 fn a_value_stands_with_its_unit_its_part_and_its_warning() {
     let known = known(|u| u.system.cpu.total = 91.4);
@@ -154,6 +185,14 @@ fn a_counter_is_shown_in_its_unit_or_says_why_not() {
     assert_eq!(text(CounterUnit::Percent, 12.5), "12.5 %");
     assert_eq!(text(CounterUnit::BytesPerSec, 1_500_000.0), "1.5 MB/s");
     assert_eq!(text(CounterUnit::Count, 3.0), "3 ");
+    let full = CounterReading {
+        percent: Some(92.0),
+        tone: ValueTone::Bad,
+        ..counter(CounterUnit::Percent, Reading::Available(92.0))
+    };
+    let number = counted(&full, "x".into(), &region()).unwrap();
+    assert!((number.part.unwrap() - 0.92).abs() < 0.001);
+    assert_eq!(number.tone, Some((Tone::Danger, "Critical")));
     let why = |value| counted(&counter(CounterUnit::Count, value), "x".into(), &region()).unwrap_err();
     assert_eq!(why(Reading::unavailable("It is gone.")), "It is gone.");
     assert_eq!(why(Reading::Available(f64::NAN)), "The counter gave no number.");
@@ -267,6 +306,11 @@ fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
     let score = of(&good, Some(&week(None, -4)));
     let calm = (Tone::Info, "Nothing found in what Dyno could check.");
     assert_eq!((score.trend, score.calm), (None, Some(calm)));
+    // What Dyno never checks here takes nothing from the good words, and is said below them.
+    good.not_checked.retain(|n| n.kind == NotCheckedKind::NotReadHere);
+    let score = of(&good, None);
+    assert_eq!(score.calm, Some((Tone::Good, "Nothing needs your attention.")));
+    assert_eq!(score.cover.as_deref(), Some("Dyno does not check fans on this system."));
     good.not_checked.clear();
     assert_eq!(of(&good, None).calm, Some((Tone::Good, "Nothing needs your attention.")));
 }
@@ -675,19 +719,24 @@ fn what_is_unusual_stands_with_the_strong_ones_first() {
         panic!("four")
     };
     assert_eq!((found.len(), found[0].title.as_str()), (4, "Late CPU: Higher than usual"));
-    let learning = |day| {
+    let learns = |day, since: Option<i64>, ready_at: Option<i64>| {
         let learning = Learning::Learning {
             day,
             days_needed: 14,
-            since: None,
-            ready_at: Some(Timestamp(NOW)),
+            since: since.map(Timestamp),
+            ready_at: ready_at.map(Timestamp),
         };
         match of(learning, Vec::new()) {
             Some(Usual::Line(line)) => line,
             _ => panic!("a line"),
         }
     };
+    let learning = |day| learns(day, None, Some(NOW));
     let begin = "Learning what is normal for this computer: ";
+    let hour = words::moment(Timestamp(NOW - 3_600_000), Timestamp(NOW), &TimeZone::UTC, &region());
+    let with_both = learns(3, Some(NOW - 3_600_000), Some(NOW));
+    assert_eq!(with_both, format!("{begin}day 3 of 14, since {hour}"));
+    assert_eq!(learns(15, None, None), format!("{begin}day 15 of 14"));
     assert_eq!(learning(3), format!("{begin}day 3 of 14"));
     assert!(learning(14).starts_with(&format!("{begin}day 14 of 14, ready ")));
     assert!(learning(15).starts_with(&format!("{begin}almost done, ready ")));

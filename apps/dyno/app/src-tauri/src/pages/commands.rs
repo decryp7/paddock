@@ -95,7 +95,7 @@ pub fn menu() -> menus::Menu {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::tests::Stage;
     use dyno_core::protocol::{Reply, Request};
@@ -119,7 +119,7 @@ mod tests {
         }
     }
 
-    fn runs(stage: &Stage, main: &Page, words: &str) {
+    pub(crate) fn runs(stage: &Stage, main: &Page, words: &str) {
         stage
             .cx
             .update(|cx| main.window().update(cx, |_, w, _| w.activate_window()))

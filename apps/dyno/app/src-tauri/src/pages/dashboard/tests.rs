@@ -617,6 +617,7 @@ fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppConte
 /// The likeliest cause stands there with its ways on, the others only when the person wants them.
 #[gpui::test]
 fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
+    use dyno_core::anomaly::Evidence;
     use dyno_core::diagnosis::{Cause, CauseKind, Hint, HintLink};
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
@@ -628,7 +629,10 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
         title: title.into(),
         explanation: String::new(),
         confidence: 0.8,
-        evidence: Vec::new(),
+        evidence: vec![Evidence {
+            label: format!("{title} at"),
+            value: "91 %".into(),
+        }],
         hints,
         involved: Vec::new(),
     };
@@ -638,7 +642,11 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
         at: Timestamp(1),
         window_secs: 60,
         headline: "A build is busy".into(),
-        causes: vec![cause("Compiler", hints), cause("Low memory", Vec::new())],
+        causes: vec![
+            cause("Compiler", hints),
+            cause("Low memory", Vec::new()),
+            cause("Full disk", Vec::new()),
+        ],
     };
     let source = dash.source(&stage);
     let answer = Ok(Found::Diagnosis(verdict));
@@ -656,9 +664,11 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
         assert!(main.shows(page), "{button}");
     }
     assert!(!dash.page.shows("cause-Low memory"));
-    dash.page.click("Show 1 other possible cause");
-    assert!(dash.page.shows("cause-Low memory"));
-    dash.page.click("Hide 1 other possible cause");
+    let facts = ["Compiler at 91 %", "Confidence 80\u{a0}%", "Low memory at 91 %"].map(|fact| dash.page.shows(fact));
+    assert_eq!(facts, [true, true, false], "the evidence of the likeliest one");
+    dash.page.click("Show 2 other possible causes");
+    assert!(dash.page.shows("cause-Low memory") && dash.page.shows("cause-Full disk"));
+    dash.page.click("Hide 2 other possible causes");
     assert!(!dash.page.shows("cause-Low memory"));
 }
 

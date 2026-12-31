@@ -554,7 +554,7 @@ impl Place<'_> {
                         .flex()
                         .flex_wrap()
                         .gap_x(t.space.s4)
-                        .children(facts.map(|fact| muted(fact, cx))),
+                        .children(facts.map(|fact| muted(fact.clone(), cx).debug_selector(|| fact))),
                 );
             row(t.space.s3).items_start().child(icon(c.kind).size(px(20.0))).child(words)
         });
