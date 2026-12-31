@@ -82,6 +82,11 @@ impl InProcess {
         self.shared().disk.list_with(Arc::new(Drives { volumes, held: None }));
     }
 
+    /// The system gives the running agent no list of its drives.
+    pub(crate) fn drives_unread(&self, why: &'static str) {
+        self.shared().disk.list_anew_with(Arc::new(NoDrives(why)));
+    }
+
     /// Whoever asks the running agent for the drives next is told these, but only once the sender is dropped. The flag: somebody waits.
     pub(crate) fn drives_held(&self, volumes: Vec<Volume>) -> (Arc<AtomicBool>, Sender<()>) {
         let (goes_on, waits) = channel();
@@ -199,6 +204,14 @@ impl ToolRunner for Tools {
             stdout: words,
             error: String::new(),
         })
+    }
+}
+
+struct NoDrives(&'static str);
+
+impl VolumeLister for NoDrives {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
+        Err(self.0.into())
     }
 }
 
