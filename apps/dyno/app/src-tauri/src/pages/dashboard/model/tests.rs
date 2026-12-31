@@ -329,6 +329,11 @@ fn events_stand_with_the_newest_first() {
     let half = stands(DashboardKind::Events, Metric::CpuTotal, &known);
     assert!(half.is_none(), "the alerts are not known yet");
     came(&mut known, Topic::Alerts, Found::Alerts(Vec::new()));
+    assert!(
+        stands(DashboardKind::Events, Metric::CpuTotal, &known).is_none(),
+        "the events are asked for again"
+    );
+    came(&mut known, Topic::Activities, Found::Activities(Vec::new()));
     let none = words_of(stands(DashboardKind::Events, Metric::CpuTotal, &known));
     assert_eq!(none.0, "Nothing has happened yet");
     came(

@@ -52,7 +52,7 @@ fn shut(stage: &Stage) {
 }
 
 /// The agent stays connected and measures nothing more.
-fn silence(stage: &Stage) -> SampleHold {
+pub(super) fn silence(stage: &Stage) -> SampleHold {
     let hold = stage.agent.fake.hold_samples();
     assert!(hold.wait_parked(HANG), "the agent waits for the sensors");
     stage.cx.run_until_parked();

@@ -28,6 +28,7 @@ impl Keeper<DashboardCatalogue> for AtTheAgent {
 fn asks(cx: &App, ask: impl FnOnce(&Commands) -> Result<Reply, CommandError> + Send + 'static) -> Task<Result<DashboardView, WidgetError>> {
     let answer = data::command(cx, |commands| view(ask(commands)?));
     cx.foreground_executor()
+        // at once: the board of the kit takes the arrangement.
         .spawn(async move { answer.await.into_result().map_err(refused) })
 }
 

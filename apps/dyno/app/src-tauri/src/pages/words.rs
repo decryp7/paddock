@@ -44,6 +44,7 @@ pub(crate) fn ago(at: Timestamp, now: Timestamp) -> String {
         format!("{n} {one}{} ago", if n == 1 { "" } else { "s" })
     };
     if past < MINUTE {
+        // now: an age. Whoever draws it brings the time of that moment.
         "just now".into()
     } else if past < HOUR {
         some(MINUTE, "minute")
