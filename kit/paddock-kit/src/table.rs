@@ -545,21 +545,24 @@ impl<R: Rows> Table<R> {
                 } else {
                     IconName::ArrowDown
                 };
-                // Room for the arrow stays free, so that a title doesn't move when it is chosen.
+                // Room for the arrow stays free, so that a title doesn't move when it is chosen. In a number column the room is before the
+                // title, which ends where its numbers end.
                 div()
                     .flex_none()
                     .invisible()
                     .when(order.is_some(), |d| d.visible().debug_selector(move || format!("sorted-{id}")))
                     .child(Icon::new(icon).size(px(12.0)))
             });
+            let (before, behind) = if column.number { (arrow, None) } else { (None, arrow) };
             cell(*width, column.number)
                 .id(id)
                 .debug_selector(move || format!("title-{id}"))
                 .h_full()
                 .gap(px(2.0))
                 .when(order.is_some(), |d| d.text_color(c.text))
+                .children(before)
                 .child(div().min_w(px(0.0)).truncate().child(column.title.clone()))
-                .children(arrow)
+                .children(behind)
                 .when_some(first, |d, first| {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(c.text))

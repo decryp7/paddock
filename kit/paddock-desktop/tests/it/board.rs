@@ -631,6 +631,7 @@ fn a_widget_that_fails_says_why_and_leaves_the_others_alone(cx: &mut TestAppCont
         calm: false,
     };
     app.say("load", empty);
+    assert!(app.page.shows("Nothing here. No disk is connected."));
     app.page.click("board-act-load");
     assert_eq!(*app.known.acted.borrow(), ["retry", "cancel"]);
 }
