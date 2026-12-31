@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! `bundle.toml` and what the programs know of each other: names, places and the helper's service.
 
 use dyno_core::names::{AGENT, BENCHMARKS, COMMAND, HELPER, ID, LOGIN, NAME, SHORT, WINDOW};

@@ -381,6 +381,20 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     stage.cx.update(|cx| main.update(cx, |_, w, _| w.activate_window())).unwrap();
     let system = stage.login.state.clone();
     let known = system.lock().unwrap().clone();
+    // The kit tells this only when the program stays after a quit.
+    let stayed = Arc::new(Mutex::new(false));
+    let note = stayed.clone();
+    stage.cx.update(|cx| {
+        windows::before_end("whether it stays", cx, move |_| {
+            let note = note.clone();
+            LastWork {
+                limit: END,
+                task: Task::ready(Ok(())),
+                must_end: false,
+                if_stays: Some(Box::new(move |_, _| *note.lock().unwrap() = true)),
+            }
+        });
+    });
     // The system takes its time with the answer.
     let mut answer = system.lock().unwrap();
     stage.cx.update(quit_and_stop);
@@ -395,16 +409,18 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     // Dyno stays, as after the stop alone, and the next click works.
     stage.until("the stop says it", || stage.main().shows("Dyno may still measure"));
     assert!(!stage.main().shows(RUNS));
+    // A quit of its own asks this, and then Dyno ends. The quit after the second stop asks it too, so look before that.
+    let asked = || {
+        crate::testrig::noted(&stage.login.log)
+            .iter()
+            .any(|l| l.contains("asked whether it runs"))
+    };
+    stage.until("the quit is over", || *stayed.lock().unwrap() || asked());
+    assert!(!asked(), "a quit of its own");
     assert_eq!(*ends.lock().unwrap(), 1);
     *system.lock().unwrap() = known;
     stage.cx.update(quit_and_stop);
     stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
-    // The first quit is over by now, so whatever it asked is in the log.
-    let log = crate::testrig::noted(&stage.login.log);
-    assert!(
-        !log.iter().any(|l| l.contains("asked whether it runs")),
-        "a quit of its own: {log:?}"
-    );
 }
 
 #[test]

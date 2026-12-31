@@ -31,7 +31,8 @@ pub struct Windows {
 ///
 /// While its service is there, the installer starts the copy in the app's folder: with `refresh` after an install, which puts this version in
 /// the place of an older one and starts it again, and with `uninstall` before the app goes, which removes the service, the protected copy and
-/// the helper's data. Either ends with 0 when it is done.
+/// the helper's data. `refresh` ends with 0 when this version or a newer one is in place. `uninstall` ends with 0 when the service and the
+/// protected copy are gone, also when there was nothing to remove, and prints what is left of the data.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Helper {
@@ -138,6 +139,11 @@ pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErr
                 .into_iter()
                 .map(|what| Finding::new(Fault::Linked, place, what)),
         );
+        // The installer starts it from a temporary folder, as an administrator.
+        if *place == program(SETUP) && !exe.only_system_libraries {
+            let what = "would take its libraries from beside it. Build it with /DEPENDENTLOADFLAG:0x800, as its build.rs does";
+            found.push(Finding::new(Fault::Linked, place, what));
+        }
         // `paddock-setup` asks the main program for the installed version. Its own is that of the tool.
         if *place == program(&source.manifest.program) {
             found.extend(version(&exe, place, source));

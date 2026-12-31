@@ -5,7 +5,6 @@ use super::*;
 use crate::source_check::FamilyKey;
 use paddock_service::privileged::{Assessment, UpdateReason};
 use paddock_service::testing::{FakeElevator, FakeFiles, FakeSystem};
-#[cfg(unix)]
 use paddock_service::Output;
 
 fn roots() -> Roots {

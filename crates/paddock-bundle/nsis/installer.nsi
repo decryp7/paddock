@@ -363,32 +363,44 @@ Var FolderIsSafe
   ${EndIf}
 !macroend
 
-; Before the first file goes. Afterwards nobody could remove a service that runs with all rights.
+; Before the first file goes. Afterwards nobody could remove a service that runs with all rights. The helper is asked whether its service is
+; there or not: it takes the service away first, so when it stopped after that, the next uninstall has the rest to do.
 !macro HELPER_GONE
-  !insertmacro HELPER_SERVICE_IN $0
-  ${If} $0 != ""
-    ${If} $FolderIsSafe = 1
-    ${AndIf} ${FileExists} "$INSTDIR\${HELPER}"
-      !insertmacro HELPER_CALL "$INSTDIR\${HELPER}" uninstall
-      StrCpy $1 $0
+  StrCpy $1 "error"
+  ${If} $FolderIsSafe = 1
+  ${AndIf} ${FileExists} "$INSTDIR\${HELPER}"
+    !insertmacro HELPER_CALL "$INSTDIR\${HELPER}" uninstall
+    StrCpy $1 $0
+  ${EndIf}
+  ; Nobody could ask it: nothing of the folder may run, or the program is gone, or Windows can't start it.
+  ${If} $1 == "error"
+    !insertmacro HELPER_SERVICE_IN $0
+    ${If} $0 == ""
+    ${AndIfNot} ${FileExists} "$INSTDIR\${HELPER}"
+      ; An uninstall before this one got further.
+      DetailPrint "NOTE neither the helper's program nor its service is there"
+      StrCpy $1 0
     ${Else}
-      ; The program is gone, or nothing of the folder may run. Windows' own tool can take the service away. A service that doesn't stop
-      ; is gone after the next restart, so only the second answer counts.
-      !insertmacro HELPER_CALL "${SC}" "stop ${HELPER_SERVICE}"
-      !insertmacro HELPER_CALL "${SC}" "delete ${HELPER_SERVICE}"
-      StrCpy $1 $0
-      ${If} $0 == 0
-        DetailPrint "NOTE only the helper's service was removed"
-        !insertmacro _PADDOCK_TEST_LOG "NOTE only the helper's service was removed"
-        MessageBox MB_ICONEXCLAMATION|MB_OK "The helper of ${PRODUCTNAME} is switched off for good, but its files are still there. After a restart of Windows you can delete them: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
+      StrCpy $1 0
+      ${If} $0 != ""
+        ; Windows' own tool can take the service away. A service that doesn't stop is gone after the next restart, so only the second
+        ; answer counts.
+        !insertmacro HELPER_CALL "${SC}" "stop ${HELPER_SERVICE}"
+        !insertmacro HELPER_CALL "${SC}" "delete ${HELPER_SERVICE}"
+        StrCpy $1 $0
+      ${EndIf}
+      ${If} $1 == 0
+        DetailPrint "NOTE the helper could not be asked: its files may still be there"
+        !insertmacro _PADDOCK_TEST_LOG "NOTE the helper could not be asked: its files may still be there"
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The helper of ${PRODUCTNAME} could not be started, so it did not remove its own files. It has no service any more and does nothing. After a restart of Windows you can delete what is left: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
       ${EndIf}
     ${EndIf}
-    ${If} $1 != 0
-      ${If} $PaddockHaveSetup == 1
-        !insertmacro _PADDOCK_NOTE "the helper with administrator rights could not be removed (code $1)"
-      ${EndIf}
-      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not uninstalled: its helper with administrator rights could not be removed (code $1). Restart Windows and uninstall ${PRODUCTNAME} again." ${PADDOCK_LEVEL_TOOL_FAILED} ""
+  ${EndIf}
+  ${If} $1 != 0
+    ${If} $PaddockHaveSetup == 1
+      !insertmacro _PADDOCK_NOTE "the helper with administrator rights could not be removed (code $1)"
     ${EndIf}
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not uninstalled: its helper with administrator rights could not be removed (code $1). Restart Windows and uninstall ${PRODUCTNAME} again. If that does not help, run the installer of ${PRODUCTNAME} once more and uninstall it then." ${PADDOCK_LEVEL_TOOL_FAILED} ""
   ${EndIf}
 !macroend
 !endif
