@@ -3,6 +3,7 @@
 use super::{Item, State};
 use paddock_env::appimage::runs_from;
 use paddock_service::launch::refuse_unstable_location;
+use paddock_service::login::AppItem;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_os = "macos"))]
@@ -30,16 +31,19 @@ pub struct Native {
 impl Native {
     /// The entry of the program with this name. `id` names the entry itself where the system wants a name: one that no other program has, such
     /// as `net.example.program`.
-    #[cfg_attr(target_os = "macos", expect(unused_variables, reason = "macOS knows the program by its bundle"))]
     pub fn new(name: &'static str, id: &'static str) -> Self {
-        let exe = std::env::current_exe().map(|exe| from_appimage(&exe).unwrap_or(exe));
-        #[cfg(not(target_os = "macos"))]
-        let item = paddock_service::login::AppItem {
+        Self::of(AppItem {
             name,
             file_stem: id,
             run_value: id,
             args: &["--hidden"],
-        };
+        })
+    }
+
+    /// The entry that is described by `item`, for a program that names its entry itself.
+    pub fn of(item: AppItem<'static>) -> Self {
+        let name = item.name;
+        let exe = std::env::current_exe().map(|exe| from_appimage(&exe).unwrap_or(exe));
         Self {
             name,
             exe: exe.as_ref().map(Clone::clone).map_err(ToString::to_string),
@@ -109,4 +113,29 @@ fn this_program() -> Option<PathBuf> {
 
 fn from_appimage(exe: &Path) -> Option<PathBuf> {
     runs_from(exe, &|name| std::env::var_os(name))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+
+    /// Only looked at: neither `state` nor `set` is called, so nothing of this computer is read or changed.
+    #[test]
+    fn a_program_names_its_entry_itself() {
+        let entry = Native::of(AppItem {
+            name: "Sample",
+            file_stem: "sample-file",
+            run_value: "sample-value",
+            args: &["--quiet"],
+        });
+        assert_eq!(entry.name, "Sample");
+        #[cfg(windows)]
+        assert!(entry.entry.unwrap().command().ends_with("\" --quiet"));
+        #[cfg(target_os = "linux")]
+        {
+            let text = entry.entry.unwrap().definition();
+            assert!(text.contains("\nName=Sample\n") && text.contains(" \"--quiet\"\n"), "{text}");
+        }
+    }
 }
