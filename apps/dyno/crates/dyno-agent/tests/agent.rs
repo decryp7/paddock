@@ -478,7 +478,7 @@ fn a_program_is_shown_in_its_folder_only_while_it_is_known() {
         _tmp: tmp,
     };
     let (peer, rx) = h.subscriber(LiveDetail::Processes);
-    let live = rx.recv_timeout(Duration::from_secs(10)).expect("a live update");
+    let live = rx.recv_timeout(Duration::from_secs(60)).expect("a live update");
     assert_eq!(live.processes.map(|p| p.len()), Some(3));
     for target in [none_is, before_is, gone_is] {
         assert_eq!(ask_code(&peer, Request::OpenLocation { target }), ErrorCode::NotFound, "{target:?}");

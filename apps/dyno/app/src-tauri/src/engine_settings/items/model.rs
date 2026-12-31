@@ -117,7 +117,7 @@ pub(super) fn edit<S: Shelf>(change: &Change<S::Widget>, now: &View<S>) -> Resul
         }
         Change::Undo { seen } if *seen == now.revision => Some(Edit::Undo),
         Change::Undo { .. } => {
-            return Err("Something else was changed meanwhile, so nothing was undone. Look at it, and undo again.".into())
+            return Err("Something else was changed meanwhile, so nothing was put back. Look at it, and try again.".into())
         }
     })
 }
