@@ -22,7 +22,10 @@ struct Alone {
 }
 
 fn alone(cx: &TestAppContext, model: Model) -> Alone {
-    let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
+    in_a_window(test_support::start(cx, Look::new(Accent::MAGENTA), |_| {}), model)
+}
+
+fn in_a_window(cx: TestAppContext, model: Model) -> Alone {
     let made = Rc::new(OnceCell::new());
     let to = made.clone();
     drop(cx.update(|cx| {
@@ -327,7 +330,9 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
     main.click_at(main.bounds("rings").unwrap().center() + gpui::point(gpui::px(70.0), gpui::px(0.0)));
     stage.until("the page is in the largest folder", || main.shows("crumb-0"));
     main.click("go-up");
-    stage.until("the page is at the top again", || !main.shows("crumb-0") && main.shows("rings"));
+    stage.until("the page is at the top again", || {
+        !main.shows("crumb-0") && !main.shows("going") && main.shows("rings")
+    });
 
     main.click("copy-path");
     let copied = || stage.cx.read_from_clipboard().and_then(|item| item.text());
@@ -525,6 +530,24 @@ fn each_folder_of_the_path_leads_to_itself(cx: &mut TestAppContext) {
         map.page.click(&format!("crumb-{step}"));
         assert_eq!(map.way(), deep[..=step]);
         map.page.vanish();
+    }
+}
+
+/// The path above the rings names the new folder at once, while the rings are still those of the folder that is left.
+#[gpui::test]
+fn the_buttons_of_a_folder_that_is_left_do_nothing(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    // The map is of another agent, so whatever is asked about it is refused in words.
+    let map = in_a_window(stage.cx.clone(), in_films(View::Rings));
+    map.page.click("go-up").click("copy-path").click("reveal");
+    assert!(map.page.shows("going"));
+    assert!(!map.page.shows("trouble"), "a button did something with the folder that is left");
+    for button in ["copy-path", "reveal"] {
+        assert_eq!(map.way(), ["Studio", "Work"]);
+        assert!(!map.page.shows("going"));
+        map.page.click(button);
+        assert!(map.page.shows("trouble"), "{button}");
+        map.page.click("dismiss");
     }
 }
 
