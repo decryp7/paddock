@@ -151,6 +151,9 @@ fn what_is_not_known_stands_last_in_both_orders() {
     assert_eq!(pids, [40, 20, 11, 12, 10], "the same names stand by their numbers");
     list.sort(by("pid", Order::Down));
     assert_eq!(names(&list), "quiet player helper helper editor");
+    let mut mixed = model(["Zebra", "apple", "Mango"].map(|n| process(1, n, 1.0)).into(), Shape::All);
+    mixed.sort(by("name", Order::Up));
+    assert_eq!(names(&mixed), "apple Mango Zebra", "a capital changes no order");
     for order in [Order::Up, Order::Down] {
         list.sort(by("user", order));
         assert_eq!(list.rows().last().unwrap().name, "quiet", "whose account is not known");
@@ -164,8 +167,15 @@ fn what_was_not_read_is_never_a_zero() {
     assert_eq!(quiet.cpu, Err("The system does not let Dyno read this process"));
     assert_eq!(quiet.user, Short::NotKnown("The system does not let Dyno read this process".into()));
     let mut half = process(1, "half", 0.0);
-    half.disk_read_bps = Measured::unavailable(LOCKED);
+    half.disk_read_bps = Measured::Value(3.0);
     half.disk_write_bps = Measured::Value(5.0);
+    let both = model(vec![half.clone()], Shape::All);
+    assert_eq!(
+        (both.rows()[0].disk, both.rows()[0].partial.disk),
+        (Ok(8.0), false),
+        "read and written"
+    );
+    half.disk_read_bps = Measured::unavailable(LOCKED);
     let half = model(vec![half], Shape::All);
     let half = &half.rows()[0];
     assert_eq!(half.disk, Ok(5.0));
@@ -224,6 +234,30 @@ fn a_search_opens_what_it_finds() {
     }
     list.search("tester");
     assert_eq!(seen(&list).len(), 4);
+}
+
+#[test]
+fn a_search_among_apps_opens_them_and_keeps_only_what_it_finds() {
+    let mut list = model(some(), Shape::Apps);
+    let seen = |list: &Model| seen(list).join("\n").to_lowercase();
+    assert_eq!(seen(&list).lines().count(), 4, "each app is folded");
+    list.search("HELPER");
+    assert_eq!(seen(&list), "- helper\n  helper\n  helper");
+    list.search("12");
+    assert_eq!(seen(&list), "- helper\n  helper", "one of its two processes");
+    assert_eq!(list.rows()[1].pid, Some(12));
+    list.search("");
+    assert_eq!(seen(&list).lines().count(), 4, "the search opened nothing for good");
+}
+
+#[test]
+fn all_apps_are_opened_and_folded_at_once() {
+    let mut list = model(some(), Shape::Apps);
+    list.open_all();
+    assert_eq!(list.rows().len(), 6, "the two processes of one app");
+    assert_eq!(list.rows().iter().filter(|r| r.open == Some(true)).count(), 1);
+    list.fold_all();
+    assert_eq!(list.rows().len(), 4);
 }
 
 #[test]
@@ -403,6 +437,93 @@ mod page {
         stage.until("the parent shows", || main.shows("PID 5, tester"));
         main.press("escape");
         assert!(!main.shows("details-name") && main.has_keyboard());
+    }
+
+    /// The row stays selected when Escape closes the details, so its keys work on.
+    #[gpui::test]
+    fn the_details_come_back_with_the_keyboard(cx: &mut TestAppContext) {
+        let (stage, main) = stage(
+            cx,
+            vec![process(10, "editor", 30.0), process(11, "editor", 1.0), process(20, "player", 5.0)],
+        );
+        stage.until("the list is there", || main.shows(&row("Player", "5")));
+        main.click("row-1");
+        for key in ["enter", "space"] {
+            main.press("escape");
+            assert!(!main.shows("details-name"), "{key}");
+            main.press(key);
+            assert!(main.shows("details-name"), "{key}");
+        }
+        main.press("escape").click("row-1");
+        assert!(main.shows("details-name"), "a click");
+        // An app of several processes is none itself.
+        main.press("escape").click("row-0").press("enter");
+        assert!(main.shows("row-3") && !main.shows("details-name"));
+        main.press("space");
+        assert!(!main.shows("row-3") && !main.shows("details-name"));
+    }
+
+    #[gpui::test]
+    fn the_buttons_above_the_list_do_what_they_say(cx: &mut TestAppContext) {
+        let all = vec![
+            process(10, "editor", 30.0),
+            below(10, 11, "helper", 2.0),
+            below(11, 12, "helper", 1.0),
+        ];
+        let (stage, main) = stage(cx, all);
+        stage.until("the list is there", || main.shows(&row("Editor", "30")));
+        assert!(main.shows("row-1") && !main.shows("row-2"), "two apps");
+        main.click("open-all");
+        assert!(main.shows("row-3") && !main.shows("row-4"), "and the two processes of one");
+        main.click("fold-all");
+        assert!(!main.shows("row-2"));
+        main.click("Tree");
+        assert!(
+            main.shows(&row("editor", "30")) && main.shows("row-1") && !main.shows("row-2"),
+            "open at the top"
+        );
+        main.click("open-all");
+        assert!(main.shows("row-2"));
+        main.click("fold-all");
+        assert!(!main.shows("row-1"));
+        main.click("All");
+        assert!(main.shows("row-2"), "nothing to fold");
+        main.click("fold-all");
+        assert!(main.shows("row-2"), "the button is off");
+        main.click("lockers");
+        let of = main.window().window_id();
+        let dialog = || stage.cx.read(|cx| paddock_desktop::dialogs::blocking(of, cx));
+        stage.until("the dialog is open", || dialog().is_some());
+        let page = Page::new("dialog", dialog().unwrap(), &stage.cx);
+        assert!(page.shows("lockers-path"));
+        page.click("lockers-close");
+        stage.until("it is closed", || dialog().is_none());
+    }
+
+    #[gpui::test]
+    fn the_network_of_a_process_shows_its_traffic_and_leads_to_the_page(cx: &mut TestAppContext) {
+        use dyno_core::network_traffic::TrafficCounter;
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0)]);
+        stage.until("the list is there", || main.shows(&row("Editor", "30")));
+        let moves = || {
+            stage.agent.fake.with(|s| {
+                let before = s.traffic.as_ref().map_or(0, |all| all[0].bytes_in);
+                s.traffic = Some(vec![TrafficCounter {
+                    pid: 10,
+                    name: "editor".into(),
+                    bytes_in: before + 1_000_000,
+                    bytes_out: before + 1_000_000,
+                }]);
+            });
+        };
+        moves();
+        main.click("row-0").click("tab-network");
+        stage.until("its traffic is there", || {
+            moves();
+            main.shows("process-traffic")
+        });
+        main.click("open-network");
+        assert!(main.shows("page-network"));
     }
 
     /// What each tab says of a program with files, libraries and connections.

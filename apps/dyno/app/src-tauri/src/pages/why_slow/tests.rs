@@ -81,6 +81,7 @@ fn a_cause_shows_its_numbers_and_leads_on(cx: &mut TestAppContext) {
             hints: vec![
                 hint("See what runs", Some(HintLink::TaskManager)),
                 hint("Wait for the build to end.", None),
+                hint("See what starts", Some(HintLink::Startup)),
             ],
             involved: vec![Involved {
                 id: "cc".into(),
@@ -105,6 +106,8 @@ fn a_cause_shows_its_numbers_and_leads_on(cx: &mut TestAppContext) {
     assert!(main.shows("A build is busy") && main.shows("why-above"));
     main.click("why-0-hint-0");
     assert!(main.shows("page-processes"));
+    main.click("why-slow").click("why-0-hint-2");
+    assert!(main.shows("page-health"));
     main.click("why-slow").click("why-0-recorder");
     assert!(main.shows("page-recorder"));
 }

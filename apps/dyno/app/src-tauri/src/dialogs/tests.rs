@@ -1,6 +1,8 @@
 //! Each dialog over the real agent. Its programs, files and addresses are made up, and nothing opens a browser.
 
 use crate::app::tests::{path, Stage};
+use crate::data;
+use crate::front::fake::FakeDesk;
 #[cfg(unix)]
 use dyno_core::jobs::JobKind;
 use dyno_core::ports::PlatformError;
@@ -11,6 +13,7 @@ use gpui::{SharedString, TestAppContext};
 use paddock_desktop::dialogs;
 #[cfg(unix)]
 use paddock_jobs::wire::WireState;
+use std::sync::Arc;
 
 type Opens = fn(SharedString, ProcessRef, &mut gpui::Window, &mut gpui::App);
 
@@ -140,6 +143,47 @@ fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
     stage.until("it is closed", || dialog(&stage).is_none());
     let url = sent(&stage).unwrap();
     assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
+}
+
+/// The dialog stays with the reason, and works again when the browser opens.
+#[gpui::test]
+fn a_browser_that_does_not_open_is_said_and_the_dialog_stays(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("editor");
+    std::fs::write(&file, "abc").unwrap();
+    runs(&stage, &file);
+    let opens = |refuses: Option<&str>| {
+        let desk = Arc::new(FakeDesk {
+            refuses: refuses.map(Into::into),
+            ..Default::default()
+        });
+        stage
+            .cx
+            .update(|cx| data::link(cx).clone().update(cx, |link, _| link.has_desk(desk.clone())));
+        desk
+    };
+    let cases: [(Opens, &str, &str); 2] = [
+        (
+            |name, _, window, cx| super::search_the_web(name, window, cx),
+            "search-for",
+            "search-go",
+        ),
+        (super::search_the_hash, "hash-copy", "hash-open"),
+    ];
+    for (what, ready, go) in cases {
+        let desk = opens(Some("no browser is installed"));
+        let page = open(&stage, what);
+        stage.until("it is ready", || page.shows(ready));
+        page.click(go);
+        let why = "Dyno could not open the browser (no browser is installed). Copy the address instead.";
+        stage.until("the reason is there", || page.shows("dialog-failed") && page.shows(why));
+        assert!(page.shows(ready) && desk.take().len() == 1, "{go}");
+        let desk = opens(None);
+        page.click(go);
+        stage.until("it is closed", || dialog(&stage).is_none());
+        assert_eq!(desk.take().len(), 1, "{go}");
+    }
 }
 
 /// Without the agent "Try again" asks for a connection. The next agent does by itself what was asked for.

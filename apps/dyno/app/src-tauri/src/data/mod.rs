@@ -197,6 +197,12 @@ impl Link {
         &self.commands
     }
 
+    /// From now on this desktop opens addresses and asks for files.
+    #[cfg(test)]
+    pub(crate) fn has_desk(&mut self, desk: Arc<dyn Desk>) {
+        self.commands = Arc::new(Commands::new(self.started.link.clone(), self.started.shell.clone(), desk));
+    }
+
     /// Some news was lost.
     #[cfg(test)]
     pub(crate) fn misses(&mut self, cx: &mut Context<Self>) {
