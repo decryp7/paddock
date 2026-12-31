@@ -21,6 +21,7 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     // The counting seam of budget tests (`crate::starts`): one start per command made here.
     crate::starts::note();
+    crate::starts::log(program.as_ref());
     let cmd = Command::new(program);
     #[cfg(windows)]
     let cmd = {
@@ -41,6 +42,7 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 )]
 pub fn attached_command(program: impl AsRef<OsStr>) -> Command {
     crate::starts::note();
+    crate::starts::log(program.as_ref());
     Command::new(program)
 }
 
@@ -134,6 +136,11 @@ pub fn restricting_names() -> impl Iterator<Item = &'static str> {
 #[expect(clippy::disallowed_methods, reason = "the one clearing site")]
 fn clear(cmd: &mut Command, keep: &[&str], lookup: &dyn Fn(&str) -> Option<OsString>, pin: bool) {
     cmd.env_clear();
+    for key in crate::starts::COUNT_VARS {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     for key in keep {
         if let Some(value) = lookup(key) {
             cmd.env(key, value);

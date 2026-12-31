@@ -264,3 +264,35 @@ pub async fn assert_starts_async<F: Future>(expected: impl Into<StartBudget>, fu
 #[cfg(test)]
 #[path = "starts_tests.rs"]
 mod tests;
+
+/// MEASUREMENT (never lands, roadmap 1924): the variables that let a run count the programs its tests start.
+pub const COUNT_VARS: [&str; 4] = [
+    "PADDOCK_COUNT_DIR",
+    "NEXTEST_TEST_NAME",
+    "GIT_TRACE2_EVENT",
+    "GIT_TRACE2_ENV_VARS",
+];
+
+/// MEASUREMENT: writes one line for a program that a test, or a program of ours below it, starts.
+pub fn log(program: &std::ffi::OsStr) {
+    use std::io::Write;
+    let (Some(dir), Some(test)) = (
+        std::env::var_os(COUNT_VARS[0]),
+        std::env::var_os(COUNT_VARS[1]),
+    ) else {
+        return;
+    };
+    let name = std::path::Path::new(program)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let file = std::path::Path::new(&dir).join(std::process::id().to_string());
+    if let Ok(mut f) = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        drop(writeln!(f, "{}\t{name}", test.to_string_lossy()));
+    }
+}

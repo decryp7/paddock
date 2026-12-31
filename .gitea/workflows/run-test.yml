@@ -340,6 +340,11 @@ jobs:
             sampler=$!
             trap 'touch "$stopit"; wait "$sampler"; env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN bash "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/tools/load-table.sh" "$raw"; rm -f "$raw" "$stopit"' EXIT
           fi
+          # MEASUREMENT: every program that is started by our own code, by test, and every git process, by git's own events.
+          count="$RUNNER_TEMP/count"; rm -rf "$count"; mkdir -p "$count/ours" "$count/git"
+          native=$count; [ "$RUNNER_OS" != Windows ] || native=$(cygpath -m "$count")
+          export PADDOCK_COUNT_DIR="$native/ours" GIT_TRACE2_EVENT="$native/git" GIT_TRACE2_ENV_VARS=NEXTEST_TEST_NAME
+          trap 'unset PADDOCK_COUNT_DIR GIT_TRACE2_EVENT; [ -z "${sampler:-}" ] || { touch "$stopit"; wait "$sampler"; env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN bash "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/tools/load-table.sh" "$raw"; }; bash "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/tools/count-table.sh" "$count"; rm -rf "$raw" "$stopit" "$count"' EXIT
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
