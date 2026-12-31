@@ -131,7 +131,9 @@ impl AlarmCentre {
 
     /// Writes a batch of changes (the caller's batch commits them: rule 85; ADR 0108 DY-7).
     /// All or none (a savepoint): a failed write fails the open batch (Dyno ADR 0008, "Store writers").
-    fn persist(store: &Store, changes: &[AlarmChange]) -> crate::store::Result<()> {
+    /// `standing`: the open alarm of a condition that is looked at all the time, before this look. That it still holds is no news for the
+    /// history: a row for every second would push out all others.
+    fn persist(store: &Store, changes: &[AlarmChange], standing: Option<&Alarm>) -> crate::store::Result<()> {
         store.atomic(|| {
             for c in changes {
                 if c.kind == ChangeKind::Pruned {
@@ -139,7 +141,14 @@ impl AlarmCentre {
                 } else {
                     store.put_alarm(&c.alarm)?;
                 }
-                store.put_alarm_event(c)?;
+                let as_before = |old: &Alarm| {
+                    let of = |a: &Alarm| (a.id, a.state, a.severity, a.chattering, a.not_known_since.is_some());
+                    of(old) == of(&c.alarm)
+                };
+                let holds_on = c.kind == ChangeKind::Repeated && standing.is_some_and(as_before);
+                if !holds_on {
+                    store.put_alarm_event(c)?;
+                }
             }
             Ok(())
         })
@@ -220,8 +229,12 @@ impl AlarmCentre {
     pub fn try_apply(&mut self, store: &Store, event: AlarmEvent) -> crate::store::Result<Vec<AlarmChange>> {
         let is_mute = matches!(event, AlarmEvent::Mute { .. });
         let changes = self.stored_try(store, |me, store| {
+            let standing = match &event {
+                AlarmEvent::Raise { key, ttl_ms: None, .. } => me.engine.kept().find(|a| a.key == *key && a.state.is_open()).cloned(),
+                _ => None,
+            };
             let changes = me.engine.apply(event);
-            Self::persist(store, &changes)?;
+            Self::persist(store, &changes, standing.as_ref())?;
             if is_mute {
                 store.set_muted_rules(&me.engine.muted_rules())?;
             }
@@ -289,7 +302,7 @@ impl AlarmCentre {
         let mut changes = self.tell_owed(store).unwrap_or_default();
         let passed = self.stored_try(store, |me, store| {
             let changes = me.engine.tick(now);
-            Self::persist(store, &changes)?;
+            Self::persist(store, &changes, None)?;
             Ok(changes)
         });
         changes.extend(passed.unwrap_or_default());
@@ -305,7 +318,7 @@ impl AlarmCentre {
         let changes = self.stored_try(store, |me, store| {
             let raised = owed.into_iter().flat_map(|(event, at)| me.engine.apply(event.into_event(at)));
             let changes: Vec<_> = raised.collect();
-            Self::persist(store, &changes)?;
+            Self::persist(store, &changes, None)?;
             Ok(changes)
         })?;
         log::info!(Events = self.owed.len(); "dyno-agent: alarms that could not be stored before are stored now");
@@ -515,6 +528,50 @@ mod tests {
         }
     }
 
+    /// A rule over its limit is seen every second. The history keeps what changed, else a few hours of it push out all other alarms.
+    #[test]
+    fn a_condition_that_holds_on_is_one_line_of_the_history() {
+        let s = Store::memory().unwrap();
+        let mut c = AlarmCentre::load(&s, AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        let look = |condition, severity| Observation {
+            one_off: false,
+            condition,
+            severity,
+            ..event("a")
+        };
+        use dyno_core::alarms::feed::Condition::{Holds, NotKnown, Over};
+        let says = |s: &Store| -> Vec<_> { s.alarm_events(None, 100).unwrap().iter().rev().map(|c| c.kind).collect() };
+        for t in 1..50 {
+            assert_eq!(
+                c.observe(&s, look(Holds, Severity::Warning), Timestamp(t)).len(),
+                1,
+                "the list has the new value"
+            );
+        }
+        assert_eq!(says(&s), [ChangeKind::Raised]);
+        let kept = &s.alarms(10).unwrap()[0];
+        assert_eq!((kept.last_seen, kept.repeat_count), (Timestamp(49), 49));
+        // Everything that is news stands there: worse, not known and known again, over and back.
+        for (t, condition, severity) in [
+            (51, Holds, Severity::Critical),
+            (52, Holds, Severity::Critical),
+            (53, NotKnown, Severity::Critical),
+            (54, Holds, Severity::Critical),
+            (55, Over, Severity::Critical),
+            (56, Holds, Severity::Critical),
+            (57, Holds, Severity::Critical),
+        ] {
+            c.observe(&s, look(condition, severity), Timestamp(t));
+        }
+        use ChangeKind::{NotKnown as Unknown, Raised, Repeated, Returned};
+        assert_eq!(says(&s), [Raised, Repeated, Unknown, Repeated, Returned, Repeated]);
+        // An event that happened again is one more.
+        for t in [60, 61] {
+            c.observe(&s, event("b"), Timestamp(t));
+        }
+        assert_eq!(says(&s)[6..], [Raised, Repeated]);
+    }
+
     /// 887: nobody says a one-time event again, so the centre does as soon as the store takes it.
     #[test]
     fn a_one_time_event_that_was_not_stored_is_told_later() {
@@ -591,7 +648,7 @@ mod tests {
         let mut centre = AlarmCentre::load(&s, AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
         let commits = s.count_commits();
         let kept = centre.stored(&s, |_, store| {
-            AlarmCentre::persist(store, &changes).unwrap();
+            AlarmCentre::persist(store, &changes, None).unwrap();
             changes.clone()
         });
         assert_eq!((commits.take(), kept.len()), (1, 3));
