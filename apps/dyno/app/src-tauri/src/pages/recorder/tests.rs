@@ -99,6 +99,10 @@ fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
         })
     });
     answers(&stage, &view);
+    // The switch comes with the settings and moves what stands below it. A click just then would miss.
+    stage.until("the page stays as it is", || {
+        main.shows("record") && stage.cx.read(crate::pages::told::at_rest)
+    });
     (stage, main, view)
 }
 
