@@ -5,12 +5,13 @@ use crate::link::Sink;
 use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
+use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
-use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::Memory;
 use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
@@ -157,6 +158,13 @@ impl Stage {
         stage.until("the agent answers", || stage.link().connected());
         // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
         stage.has_measured();
+        if cfg!(windows) && has_icons {
+            // The first start says where the icons are, and that would cover a corner. The person has read it.
+            stage.until("the hint about the icons came", || {
+                stage.cx.read(|cx| !tray_hint::told_of(cx).is_empty())
+            });
+            stage.cx.update(|cx| notices::resolve(tray_hint::CAUSE, cx));
+        }
         stage.earlier = stage.toaster.shown().len();
         stage
     }

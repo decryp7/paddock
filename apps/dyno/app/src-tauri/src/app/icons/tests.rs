@@ -138,7 +138,7 @@ fn the_hint_comes_once_for_each_new_icon(cx: &mut TestAppContext) {
         let icons: Vec<_> = icons.iter().map(|i| (*i).to_owned()).collect();
         stage.cx.update(|cx| tray_hint::tell(&icons, cx));
         let hint = main.shows("Drag Dyno's icons from ^ to the taskbar to keep them visible");
-        stage.cx.update(|cx| notices::resolve("dy.tray.hidden", cx));
+        stage.cx.update(|cx| notices::resolve(tray_hint::CAUSE, cx));
         hint
     };
     assert_eq!(

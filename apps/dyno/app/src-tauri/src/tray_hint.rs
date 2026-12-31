@@ -6,7 +6,7 @@ use gpui::App;
 use paddock_desktop::notices::{self, NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
 use serde_json::{Map, Value};
 
-const CAUSE: &str = "dy.tray.hidden";
+pub(crate) const CAUSE: &str = "dy.tray.hidden";
 /// The kind of the button that opens the settings of the taskbar.
 const OPEN_SETTINGS: &str = "dy.tray.taskbar-settings";
 /// Where the names of the icons stand of which was told.
@@ -33,7 +33,8 @@ pub fn tell(now: &[String], cx: &mut App) {
     notices::post(notice.primary(NoticeAction::new(OPEN_SETTINGS)), cx);
 }
 
-fn told_of(cx: &App) -> Vec<String> {
+/// The icons of which was told.
+pub(crate) fn told_of(cx: &App) -> Vec<String> {
     let kept = paddock_desktop::layout::remembered(TOLD, cx);
     let icons = kept.as_ref().and_then(|v| v.get("icons")?.as_array());
     icons.into_iter().flatten().filter_map(|id| Some(id.as_str()?.to_owned())).collect()
