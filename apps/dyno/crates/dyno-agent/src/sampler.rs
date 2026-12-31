@@ -111,7 +111,7 @@ impl Sampler {
         if shared.take_processes_asked() {
             self.processes.retry_helper();
         }
-        let own_cpu = self.own_cpu();
+        let own_cpu = self.cpu_for_pace();
         let iv = intervals(
             settings,
             Load {
@@ -186,7 +186,7 @@ impl Sampler {
     fn read_pinned_counters(&mut self, shared: &Arc<Shared>, t: Timestamp) {
         if self
             .last_pinned
-            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.own_cpu()))
+            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.cpu_for_pace()))
         {
             return;
         }
@@ -206,9 +206,9 @@ impl Sampler {
         });
     }
 
-    /// For the pace. Not known is no number, and then nothing goes faster or slower than the settings say.
-    fn own_cpu(&self) -> f32 {
-        self.own.and_then(|own| own.cpu.value().copied()).unwrap_or(f32::NAN)
+    /// For the pace alone: only a load that was measured slows the measuring down.
+    fn cpu_for_pace(&self) -> f32 {
+        self.own.and_then(|own| own.cpu.value().copied()).unwrap_or(0.0)
     }
 
     /// A tick's recording without a fresh process table (the store-writer contract harness).
@@ -450,6 +450,61 @@ mod tests {
             severity: dyno_core::health::Severity::Warning,
             enabled: true,
         }
+    }
+
+    /// A window that subscribes gets the newest reading at once. One that the sampler takes in that moment is newer, so it has to come after it:
+    /// else the window goes back to the older one, and stays there until the next.
+    #[test]
+    fn a_new_subscription_never_goes_back_to_an_older_reading() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, sensors, processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let detail = Arc::new(std::sync::atomic::AtomicU8::new(1));
+        lock(&shared.subs).push(crate::agent::Sub {
+            id: 1,
+            detail: detail.clone(),
+            tx,
+            scans: Default::default(),
+            volumes: Default::default(),
+            jobs: Default::default(),
+            pending: Default::default(),
+        });
+        let sampler = std::cell::RefCell::new(Sampler::new(sensors, processes));
+        let overhead = Overhead {
+            agent: None,
+            sampling_interval_ms: 2_000,
+            process_interval_ms: 10_000,
+        };
+        let measures = |second: i64| {
+            let t = Timestamp(HOUR + second * 1_000);
+            sampler.borrow_mut().record(&shared, &quiet_sample(t), None, overhead, t);
+        };
+        measures(1);
+        // The sampler's thread waits for the core as long as somebody else has it.
+        let waits = std::cell::Cell::new(false);
+        let between = || match shared.core.try_lock().map(drop) {
+            Ok(()) => measures(2),
+            Err(_) => waits.set(true),
+        };
+        crate::handlers::subscribe_with(&shared, &crate::handlers::Conn { detail }, LiveDetail::Summary, &between).unwrap();
+        if waits.get() {
+            measures(2);
+        }
+        let came: Vec<i64> = rx
+            .try_iter()
+            .filter_map(|m| match m {
+                Message::Live(live) => Some((live.system.at.millis() - HOUR) / 1_000),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(came, [1, 1, 2]);
     }
 
     /// A tick that raises an alarm, with a connected app listening; `refuse` makes the tick's commit fail. Returns the alarm

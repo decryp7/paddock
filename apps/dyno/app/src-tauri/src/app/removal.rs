@@ -71,7 +71,7 @@ fn take_helper(link: &AgentLink) -> Result<(), String> {
             Some(WireState::Done) => return Ok(()),
             Some(WireState::Failed { message, .. }) => return Err(message),
             Some(WireState::Cancelled(_)) => return Err("It was cancelled.".into()),
-            Some(_) => std::thread::sleep(LOOKS),
+            Some(WireState::Queued | WireState::Running(_)) => std::thread::sleep(LOOKS),
             None => return Err("The agent was started again meanwhile, so whether the helper is gone is not known. Try again.".into()),
         }
     }

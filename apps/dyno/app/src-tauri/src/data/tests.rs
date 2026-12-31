@@ -38,7 +38,8 @@ fn probe(stage: &Stage) -> Page {
                     LiveDetail::Summary,
                     cx,
                     |page: &mut Probe| &mut page.0,
-                    |u| u.overhead.agent_cpu(),
+                    // The stand-in agent never finds itself among the processes.
+                    |u| Some(u.overhead.agent_cpu().unwrap_or(0.0)),
                     |_, _| {},
                 ))
             })
