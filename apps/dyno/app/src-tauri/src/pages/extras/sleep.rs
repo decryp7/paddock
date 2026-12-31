@@ -1,7 +1,7 @@
 //! What keeps the computer awake, and what woke it.
 
-use super::lines::{answered, fixed, list, wide, words, Holds, Line, List};
 use crate::data::{Asked, Counts, From, How, Question};
+use crate::pages::lines::{answered, fixed, list, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, row, said, title};
 use crate::pages::source::source;
 use crate::pages::words::{count, duration, NOTHING};

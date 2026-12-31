@@ -2,12 +2,12 @@
 
 use super::parts::{column, heading, row};
 use crate::data::{self, Asked, Came, Question};
+use crate::pages::lines::{Holds, List};
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{div, px, AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Styled, Subscription, Window};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use lines::{Holds, List};
 
 mod apps;
 mod boot;
@@ -15,7 +15,6 @@ mod changes;
 mod files;
 mod gpu;
 mod inventory;
-mod lines;
 mod maintenance;
 mod sleep;
 #[cfg(test)]

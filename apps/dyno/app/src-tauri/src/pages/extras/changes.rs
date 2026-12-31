@@ -1,8 +1,8 @@
 //! What was installed, updated and removed, day by day.
 
-use super::lines::{answered, fixed, list, marked, wide, words, Group, Holds, List};
 use super::today;
 use crate::data::{self, Asked, Counts, From, How, Question};
+use crate::pages::lines::{answered, fixed, list, marked, wide, words, Group, Holds, List};
 use crate::pages::parts::{column, row, said, Tone};
 use crate::pages::words::count;
 use dyno_core::extras::changes::{Change, ChangeKind, ChangeTimeline, ChangesQuery};

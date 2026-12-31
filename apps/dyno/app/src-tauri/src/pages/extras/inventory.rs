@@ -1,10 +1,10 @@
 //! The software of this computer, and the report about it and the hardware.
 
 use super::kept;
-use super::lines::{answered, fixed, list, name_of, wide, words, Holds, Line, List};
 use crate::commands::Export;
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
+use crate::pages::lines::{answered, fixed, list, name_of, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
 use crate::pages::words::{count, NOTHING};
