@@ -1070,15 +1070,38 @@ fn before_dyno_goes_it_takes_away_what_it_set_up(cx: &mut TestAppContext) {
     stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
     let before = changes(&stage).len();
     page.click(paddock_desktop::removal::SECTION);
+    // The system ends the agent with its service.
+    let (agent, running) = (stage.agent.refuses.clone(), stage.agent.clone());
+    *stage.login.ends.lock().unwrap() = Some(Box::new(move || {
+        agent.store(true, Ordering::SeqCst);
+        running.finish(Duration::ZERO);
+    }));
     // What the person will say to the system. A test's background work runs on its own thread, so it can't answer in between.
     answer.send(Err("You chose Cancel, so the helper is still there.".into())).unwrap();
     prepares_removal(&stage, &page);
     assert_eq!(changes(&stage)[before..], ["service uninstall", "app item false"]);
     let agent_waits = format!("The agent: {}", gpui::text::t("removal-waits"));
     let said = format!("The helper: You chose Cancel, so the helper is still there.\n{agent_waits}");
-    assert!(page.shows(&said) && !page.shows("removal-quit") && stage.agent.runs());
+    assert!(
+        page.shows(&said) && !page.shows("removal-quit"),
+        "the helper was asked before the agent ended"
+    );
+    stage.next_agent();
     answer.send(Ok(())).unwrap();
     prepares_removal(&stage, &page);
     assert!(page.shows("removal-quit") && !stage.agent.runs());
     assert_eq!(helper.prompts.load(Ordering::SeqCst), 2);
+}
+
+/// As in an AppImage, which has no helper.
+#[gpui::test]
+fn where_there_is_no_helper_the_removal_ends_too(cx: &mut TestAppContext) {
+    use dyno_core::helper_wire::HelperState;
+    let stage = Stage::new(cx);
+    let helper = stage.link().call(Request::HelperStatus).unwrap();
+    assert!(matches!(helper, Reply::HelperStatus(s) if s.state == HelperState::NotIncluded));
+    let page = at_login_settings(&stage);
+    page.click(paddock_desktop::removal::SECTION);
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
 }
