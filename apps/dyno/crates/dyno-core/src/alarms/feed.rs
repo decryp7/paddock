@@ -248,8 +248,8 @@ pub fn from_throttle(
     }
 }
 
-/// A disk or battery that needs attention (`active`) or no longer does.
-pub fn from_lifespan(f: &crate::lifespan::LifeForecast, active: bool) -> Observation {
+/// A disk or battery and whether it needs attention.
+pub fn from_lifespan(f: &crate::lifespan::LifeForecast, condition: Condition) -> Observation {
     Observation {
         source: Source::Lifespan,
         name: match f.subject {
@@ -266,7 +266,7 @@ pub fn from_lifespan(f: &crate::lifespan::LifeForecast, active: bool) -> Observa
         detail: format!("{} Confidence: {}.", f.explanation, f.confidence.word()),
         value: None,
         metric: matches!(f.subject, crate::lifespan::LifeSubject::Battery).then_some(Metric::Battery),
-        condition: active.into(),
+        condition,
         one_off: false,
     }
 }
@@ -452,12 +452,12 @@ mod tests {
         let mut f = unavailable(LifeSubject::Battery, "Battery", "n/a");
         f.outcome = LifeOutcome::AlreadyPastLimit;
         f.headline = "Time to think about a new battery".into();
-        let o = from_lifespan(&f, true);
+        let o = from_lifespan(&f, Condition::Holds);
         assert_eq!(o.key(), "lifespan:battery:Battery");
         assert_eq!(o.severity, Severity::Warning);
         assert_eq!(o.metric, Some(Metric::Battery));
         f.subject = LifeSubject::Ssd;
-        assert_eq!(from_lifespan(&f, false).rule(), "lifespan:ssd");
+        assert_eq!(from_lifespan(&f, Condition::Over).rule(), "lifespan:ssd");
 
         let j = Judgement::not_judged("Higher than usual for Monday nights", "CPU is 72% now.");
         let o = from_baseline("System", BaselineMetric::Cpu, 72.0, &j, true);
@@ -512,7 +512,7 @@ mod tests {
                 "1",
             )),
             from_throttle(&episode, true, Confidence::High, &crate::time::FixedZone::UTC),
-            from_lifespan(&life, true),
+            from_lifespan(&life, Condition::Holds),
             from_baseline("System", BaselineMetric::Cpu, 72.0, &judged, true),
             from_baseline("Chrome", BaselineMetric::Memory, 40.0, &judged, true),
         ];

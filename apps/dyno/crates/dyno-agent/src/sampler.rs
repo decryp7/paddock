@@ -162,6 +162,7 @@ impl Sampler {
         if !throttle_events.is_empty() {
             crate::hardware::handle_events(shared, throttle_events, throttle_confidence, t);
         }
+        crate::hardware::settle_throttling(shared, t);
         self.read_pinned_counters(shared, t);
         self.ticks += 1;
         iv

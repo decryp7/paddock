@@ -6,10 +6,13 @@
 
 use crate::agent::{lock, now, Shared};
 use crate::store::{hardware_kind, Store, StoreError};
-use dyno_core::alarms::feed::{from_lifespan, from_throttle, Observation};
+use dyno_core::alarms::feed::{from_lifespan, from_throttle, Condition, Observation, Source};
+use dyno_core::alarms::AlarmEvent;
 use dyno_core::diagnosis::ThrottleContext;
 use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, NoLimit, OsThrottle, NO_BATTERY};
-use dyno_core::lifespan::{self, BatteryFacts, CapacityPoint, LifeSubject, LifespanOverview, SsdFacts, WearPoint};
+use dyno_core::lifespan::{
+    self, BatteryFacts, CapacityPoint, LifeForecast, LifeOutcome, LifeSubject, LifespanOverview, SsdFacts, WearPoint,
+};
 use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
 use dyno_core::throttle::{self, InputStatus, PastEpisodes, Tells, ThrottleInput, ThrottleOverview, ThrottleTracker, TrackerEvent};
@@ -237,6 +240,11 @@ impl HardwareCentre {
         (events, confidence)
     }
 
+    /// How a throttling alarm of an earlier run stands ([`ThrottleTracker::calm`]).
+    pub fn calm(&self) -> Option<Condition> {
+        lock(&self.state).tracker.calm()
+    }
+
     /// The Throttling page.
     pub fn throttle_overview(&self, store: &Store, sample: Option<&SystemSample>, t: Timestamp) -> ThrottleOverview {
         let (reading, current, os, reports_limit, power_saver) = {
@@ -427,6 +435,55 @@ fn observe(shared: &Arc<Shared>, o: Observation, t: Timestamp) {
     crate::sampler::push_alarm_changes(shared, changes);
 }
 
+/// Tells the open alarm with this key how it stands.
+fn tell(shared: &Arc<Shared>, key: String, condition: Condition, t: Timestamp) {
+    let event = match condition {
+        Condition::Holds => return,
+        Condition::Over => AlarmEvent::Return { key, at: t },
+        Condition::NotKnown => AlarmEvent::NotKnown { key, at: t },
+    };
+    let mut core = lock(&shared.core);
+    let core = &mut *core;
+    let changes = core.alarms.apply(&core.store, event);
+    for c in &changes {
+        let _ = core.recorder.on_alarm(&core.store, c, t);
+    }
+    crate::sampler::push_alarm_changes(shared, changes);
+}
+
+/// Ends the throttling alarm of an earlier run. The tracker starts empty, so it never says that this episode ended.
+pub fn settle_throttling(shared: &Arc<Shared>, t: Timestamp) {
+    let Some(condition) = shared.hardware.calm() else { return };
+    let standing = lock(&shared.core).alarms.standing(Source::Throttling);
+    for (_, key) in standing {
+        tell(shared, key, condition, t);
+    }
+}
+
+/// Whether a disk or battery needs attention. A forecast that could not be made says neither yes nor no.
+fn needs(f: &LifeForecast) -> Condition {
+    match f.outcome {
+        LifeOutcome::Unavailable { .. } | LifeOutcome::TooLittleHistory { .. } => Condition::NotKnown,
+        _ => f.needs_attention().into(),
+    }
+}
+
+/// How an alarm stands whose disk or battery has no forecast any more: over when the computer was read without it.
+fn gone(name: &str, wear: &Reading<Vec<DiskWear>>, battery: &Reading<BatteryCapacity>) -> Condition {
+    let was_read = match name {
+        "ssd" => wear.value().is_some(),
+        _ => match battery {
+            Reading::Available(_) => true,
+            Reading::Unavailable(why) => why.as_str() == NO_BATTERY,
+        },
+    };
+    if was_read {
+        Condition::Over
+    } else {
+        Condition::NotKnown
+    }
+}
+
 /// What the sampler does with the tracker's events: persists finished episodes and raises or returns the alarm.
 pub fn handle_events(shared: &Arc<Shared>, events: Vec<TrackerEvent>, confidence: Option<Confidence>, t: Timestamp) {
     let (alarms, zone) = {
@@ -520,8 +577,17 @@ pub fn slow_cycle(shared: &Arc<Shared>) {
             Err(e) => return log::error!("dyno-agent: the hardware readings could not be read from the store: {e}"),
         }
     };
+    let mut told = Vec::new();
     for f in forecasts {
-        observe(shared, from_lifespan(&f, alarms && f.needs_attention()), t);
+        let o = from_lifespan(&f, if alarms { needs(&f) } else { Condition::Over });
+        told.push(o.key());
+        observe(shared, o, t);
+    }
+    let mut standing = lock(&shared.core).alarms.standing(Source::Lifespan);
+    standing.retain(|(_, key)| !told.contains(key));
+    for (name, key) in standing {
+        let condition = if alarms { gone(&name, &wear, &battery) } else { Condition::Over };
+        tell(shared, key, condition, t);
     }
 }
 
@@ -609,6 +675,93 @@ mod tests {
         assert!(r.begin(Duration::ZERO));
         assert!(!r.begin(Duration::ZERO));
         assert!(r.end());
+    }
+
+    /// An alarm that stood when Dyno ended, on a computer whose readers `h` are.
+    fn earlier_alarm(h: &HardwareCentre, rule: &str, key: &str) -> (paddock_testkit::PrivateTemp, Arc<Shared>) {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let take = |h: &HardwareCentre| {
+            (
+                std::mem::replace(&mut *lock(&h.signals), Box::new(FakeThrottle(vec![]))),
+                h.read_slow(),
+            )
+        };
+        let (signals, (wear, battery)) = take(h);
+        shared
+            .hardware
+            .replace_sources(signals, Box::new(FakeWear(wear)), Box::new(FakeBattery(battery)));
+        {
+            let mut core = lock(&shared.core);
+            let core = &mut *core;
+            let raise = AlarmEvent::Raise {
+                rule: rule.into(),
+                key: key.into(),
+                severity: dyno_core::health::Severity::Warning,
+                title: "Of an earlier run".into(),
+                detail: String::new(),
+                value: None,
+                metric: None,
+                ttl_ms: None,
+                at: now(),
+            };
+            assert_eq!(core.alarms.apply(&core.store, raise).len(), 1);
+        }
+        (tmp, shared)
+    }
+
+    /// Whether the earlier alarm is over, and whether it says that nobody knows.
+    fn stands(shared: &Shared) -> (bool, bool) {
+        let alarm = lock(&shared.core).alarms.all().remove(0);
+        (!alarm.state.holds(), alarm.not_known_since.is_some())
+    }
+
+    /// The tracker starts empty after a restart, so no "ended" of it reaches the alarm of the run before.
+    #[test]
+    fn a_throttling_alarm_of_an_earlier_run_ends_when_the_processor_is_no_longer_slowed_down() {
+        let (_tmp, shared) = earlier_alarm(&centre(Reading::unavailable("none")), "throttling:cpu", "throttling:cpu");
+        let looks = |seconds: std::ops::Range<i64>, mhz: u32| {
+            for s in seconds {
+                shared.hardware.on_sample(&sample(s, 95.0, mhz));
+                settle_throttling(&shared, now());
+            }
+            stands(&shared)
+        };
+        assert_eq!(looks(0..60, 1_650), (false, false), "still slowed down");
+        assert_eq!(looks(1_000..1_015, 3_000), (false, false), "too early to say");
+        assert_eq!(looks(1_015..1_030, 3_000), (true, false));
+    }
+
+    /// An SSD that was taken out has no forecast any more, and a reader that fails says nothing about it.
+    #[test]
+    fn a_lifespan_alarm_ends_with_its_part_and_not_with_its_reader() {
+        let of = |wear| {
+            HardwareCentre::new(
+                Box::new(FakeThrottle(vec![])),
+                Box::new(FakeWear(wear)),
+                Box::new(FakeBattery(Reading::unavailable("the tool failed"))),
+            )
+        };
+        let after = |wear, rule: &str, key: &str| {
+            let (_tmp, shared) = earlier_alarm(&of(wear), rule, key);
+            slow_cycle(&shared);
+            stands(&shared)
+        };
+        let ssd = |wear| after(wear, "lifespan:ssd", "lifespan:ssd:Taken Out");
+        assert_eq!(ssd(Reading::Available(vec![])), (true, false));
+        assert_eq!(ssd(Reading::unavailable("no smartctl")), (false, true));
+        assert_eq!(
+            after(Reading::Available(vec![]), "lifespan:battery", "lifespan:battery:Battery"),
+            (false, true),
+            "a battery that could not be read isn't a good one"
+        );
     }
 
     /// Dyno ADR 0034: the scheduled slow cycle goes through the same guard as a requested read. With a requested read running it does not

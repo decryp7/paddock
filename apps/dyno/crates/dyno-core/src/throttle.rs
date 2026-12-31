@@ -5,6 +5,7 @@
 //! start, an end, a cause and the share of speed lost. An unavailable input gives "cannot tell", never a guess, and a
 //! cause is only named when something measured supports it.
 
+use crate::alarms::feed::Condition;
 use crate::anomaly::Evidence;
 use crate::hardware::{Confidence, OsThrottle};
 use crate::metrics::{Reading, SystemSample};
@@ -533,12 +534,20 @@ fn cause_slot(c: ThrottleCause) -> usize {
     }
 }
 
+/// Since when nothing was slowed down, or nobody could tell.
+#[derive(Debug, Clone, Copy)]
+struct Calm {
+    says: Condition,
+    since: Timestamp,
+}
+
 /// Turns a stream of inputs into episodes.
 #[derive(Debug, Default)]
 pub struct ThrottleTracker {
     window: VecDeque<ThrottleInput>,
     open: Option<Open>,
     clear_since: Option<Timestamp>,
+    calm: Option<Calm>,
     latest: Option<ThrottleReading>,
 }
 
@@ -558,6 +567,13 @@ impl ThrottleTracker {
         self.open.as_ref().filter(|o| o.announced).map(|o| o.episode(None))
     }
 
+    /// How an alarm of an earlier run stands, whose episode this tracker never saw: over, or not known. `None` while the CPU is slowed down, and
+    /// until the answer held for [`CLEAR_MS`].
+    pub fn calm(&self) -> Option<Condition> {
+        let last = self.window.back()?.at;
+        self.calm.filter(|c| last.since(c.since) >= CLEAR_MS).map(|c| c.says)
+    }
+
     /// Takes the next input (time order). Time running backwards or a long silence ends the window and any episode.
     pub fn push(&mut self, input: ThrottleInput) -> Vec<TrackerEvent> {
         let mut events = Vec::new();
@@ -567,6 +583,7 @@ impl ThrottleTracker {
                 let end = prev.at;
                 self.window.clear();
                 self.clear_since = None;
+                self.calm = None;
                 if let Some(o) = self.open.take() {
                     if o.announced {
                         events.push(TrackerEvent::Ended(o.episode(Some(end))));
@@ -583,6 +600,14 @@ impl ThrottleTracker {
         let reading = detect(&all);
         let verdict = reading.verdict;
         self.latest = Some(reading);
+        let says = match verdict {
+            Verdict::Throttled { .. } => None,
+            Verdict::Fine | Verdict::NotBusy => Some(Condition::Over),
+            Verdict::CannotTell => Some(Condition::NotKnown),
+        };
+        if says != self.calm.map(|c| c.says) {
+            self.calm = says.map(|says| Calm { says, since: input.at });
+        }
         match verdict {
             Verdict::Throttled { cause, lost_percent } => {
                 self.clear_since = None;
@@ -913,6 +938,23 @@ mod tests {
         events.extend(feed(&mut t, 20, 30, slow));
         events.extend(feed(&mut t, 30, 120, |_| {}));
         assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn an_alarm_of_an_earlier_run_is_over_only_after_a_while_without_throttling() {
+        let mut t = ThrottleTracker::new();
+        assert_eq!(t.calm(), None, "nothing was measured");
+        feed(&mut t, 0, 20, |_| {});
+        assert_eq!(t.calm(), None, "19 seconds are not enough");
+        feed(&mut t, 20, 21, |_| {});
+        assert_eq!(t.calm(), Some(Condition::Over));
+        feed(&mut t, 21, 40, slow);
+        assert_eq!(t.calm(), None, "slowed down again, though not yet an episode");
+        // No clock speed and no word of the system: nobody can tell.
+        feed(&mut t, 1_000, 1_020, |i| i.frequency_mhz = 0);
+        assert_eq!(t.calm(), None, "a silence starts afresh");
+        feed(&mut t, 1_020, 1_021, |i| i.frequency_mhz = 0);
+        assert_eq!(t.calm(), Some(Condition::NotKnown));
     }
 
     #[test]

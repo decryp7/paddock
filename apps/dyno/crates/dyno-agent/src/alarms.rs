@@ -4,7 +4,7 @@
 
 use crate::store::{Store, StoreError};
 use dyno_core::alarms::custom::{raised, CustomAlertRule};
-use dyno_core::alarms::feed::{from_alert, Observation};
+use dyno_core::alarms::feed::{from_alert, Observation, Source};
 use dyno_core::alarms::{
     Alarm, AlarmChange, AlarmConfig, AlarmEngine, AlarmEvent, AlarmFilter, AlarmList, AlarmStats, ChangeKind, ShelveFor,
 };
@@ -366,6 +366,14 @@ impl AlarmCentre {
     /// The own rules whose alarm holds.
     pub fn raised_rules(&self) -> HashSet<String> {
         raised(self.engine.kept())
+    }
+
+    /// The names and the keys of this source's alarms whose condition holds, those of an earlier run too.
+    pub fn standing(&self, source: Source) -> Vec<(String, String)> {
+        let holds = self.engine.kept().filter(|a| a.state.holds());
+        holds
+            .filter_map(|a| Some((source.name_in(&a.rule)?.to_owned(), a.key.clone())))
+            .collect()
     }
 
     /// Every alarm that is kept, newest first.
