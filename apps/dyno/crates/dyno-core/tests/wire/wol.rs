@@ -54,6 +54,7 @@ fn outcome() -> WolOutcome {
         elapsed_secs: 23,
         timed_out: false,
         cancelled: false,
+        unseen: None,
         message: "Awake after 23 s (answered ping). Its address changed; Dyno saved the new one.".into(),
     }
 }

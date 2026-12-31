@@ -1491,6 +1491,7 @@ mod tests {
                 elapsed_secs: 4,
                 timed_out: false,
                 cancelled: false,
+                unseen: None,
                 message: "Awake after 4 s (answered ping).".into(),
             })))),
         ];

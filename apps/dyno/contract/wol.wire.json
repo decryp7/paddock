@@ -69,7 +69,8 @@
         }
       ],
       "tested": true,
-      "timedOut": false
+      "timedOut": false,
+      "unseen": null
     }
   },
   "outcomeTimedOut": {
@@ -88,7 +89,8 @@
         }
       ],
       "tested": true,
-      "timedOut": true
+      "timedOut": true,
+      "unseen": null
     }
   },
   "readiness": {

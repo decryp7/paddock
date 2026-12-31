@@ -392,8 +392,8 @@ impl WolCentre {
         }
         log::info!(
             target: "dyno_agent::wol",
-            "wake of device {id} ended in {} ms: answered={} timed_out={} cancelled={}",
-            started.elapsed().as_millis(), outcome.answered.is_some(), outcome.timed_out, outcome.cancelled
+            "wake of device {id} ended in {} ms: answered={} timed_out={} cancelled={} unseen={:?}",
+            started.elapsed().as_millis(), outcome.answered.is_some(), outcome.timed_out, outcome.cancelled, outcome.unseen
         );
         if outcome.cancelled {
             ctx.check()?;
