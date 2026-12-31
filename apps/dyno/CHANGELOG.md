@@ -20,7 +20,7 @@
 
 - Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
-- Critical alarms are always announced, in quiet hours too. The setting that could silence them is gone; if you had switched it off, critical alarms are heard again.
+- Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent.
 - What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state and the rules of a firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
 - Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
 

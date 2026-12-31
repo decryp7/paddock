@@ -2,7 +2,7 @@
 //! network, and a program that connects to a host it had not talked to before. Both are off until the user turns them
 //! on (observe-only by default); the events themselves are always recorded in the activity log.
 
-use crate::alarms::feed::{Observation, Source};
+use crate::alarms::feed::{Condition, Observation, Source};
 use crate::health::Severity;
 use crate::network::{Exposure, NetEvent};
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,7 @@ pub fn observation(event: &NetEvent, rules: NetworkAlerts) -> Option<Observation
             detail: event.alarm_detail(),
             value: None,
             metric: None,
-            active: true,
+            condition: Condition::Holds,
             one_off: true,
         }),
         NetEvent::NewRemoteHost { program, host, .. } if rules.new_remote_host => Some(Observation {
@@ -51,7 +51,7 @@ pub fn observation(event: &NetEvent, rules: NetworkAlerts) -> Option<Observation
             detail: event.alarm_detail(),
             value: None,
             metric: None,
-            active: true,
+            condition: Condition::Holds,
             one_off: true,
         }),
         _ => None,
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(o.severity, Severity::Warning);
         assert_eq!(o.rule(), "network:newExposedListener");
         assert_eq!(o.key(), "network:newExposedListener:node:Tcp:3000");
-        assert!(o.one_off && o.active);
+        assert!(o.one_off && o.condition == Condition::Holds);
         assert!(o.detail.contains("reachable from the network"));
         assert_eq!(observation(&listener(Exposure::Interface), ON).unwrap().severity, Severity::Info);
         assert!(observation(&listener(Exposure::Loopback), ON).is_none());

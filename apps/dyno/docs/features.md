@@ -104,7 +104,7 @@ startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing 
 
 **Built.** A tree grouped by application ([ADR 0003](adr/0003-process-grouping.md)); details per process (command line,
 working directory, modules, connections, signer; on macOS and Linux today, Windows details are not wired yet); "what is locking
-this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Snapshots of the process list can be taken and compared. Protected processes no longer exist as a
+this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Protected processes no longer exist as a
 concept: Dyno has no way to act on any process.
 
 

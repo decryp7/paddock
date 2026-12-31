@@ -1,5 +1,6 @@
 //! Dyno's pages, in the order of the sidebar.
 
+mod alarms;
 pub mod benchmarks;
 pub(crate) mod causes;
 pub(crate) mod clock;
@@ -171,7 +172,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|window, cx| cx.new(|cx| benchmarks::Benchmarks::new(window, cx)).into()),
     },
-    later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
+    Place {
+        id: "alarms",
+        name: "Alarms",
+        icon: IconName::Bell,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| alarms::Alarms::new(window, cx)).into()),
+    },
     Place {
         id: "reports",
         name: "Reports",

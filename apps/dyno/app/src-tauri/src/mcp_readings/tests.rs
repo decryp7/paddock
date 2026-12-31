@@ -40,6 +40,7 @@ struct FakeAgent {
     lifespan: LifespanOverview,
     network: NetworkSnapshot,
     alarms: Vec<Alarm>,
+    alarms_not_read: Vec<String>,
     changes: Vec<AlarmChange>,
     history: History,
     asked: Mutex<Vec<Request>>,
@@ -75,6 +76,7 @@ impl FakeAgent {
                 ..NetworkSnapshot::default()
             },
             alarms: vec![alarm(1, "lowDisk", "Disk C: is nearly full")],
+            alarms_not_read: Vec::new(),
             changes: vec![change(1, ChangeKind::Raised)],
             history: history(700),
             asked: Mutex::new(Vec::new()),
@@ -96,7 +98,10 @@ impl AgentCalls for FakeAgent {
             Request::Lifespan => Reply::Lifespan(Box::new(self.lifespan.clone())),
             Request::Network { .. } => Reply::Network(Box::new(self.network.clone())),
             // The fake ignores the limit on purpose: the tool must bound what it shows even if the agent does not.
-            Request::Alarms { .. } => Reply::Alarms(self.alarms.clone()),
+            Request::Alarms { .. } => Reply::AlarmList(dyno_core::alarms::AlarmList {
+                alarms: self.alarms.clone(),
+                not_read: self.alarms_not_read.clone(),
+            }),
             Request::AlarmHistory { .. } => Reply::AlarmChanges(self.changes.clone()),
             Request::History { .. } => Reply::History(Box::new(self.history.clone())),
             other => return Err(format!("the fake agent was asked something unexpected: {other:?}")),
@@ -263,6 +268,8 @@ fn alarm(id: u64, rule: &str, title: &str) -> Alarm {
         muted: false,
         chattering: false,
         expires_at: None,
+        not_known_since: None,
+        shelved_at: None,
     }
 }
 
@@ -700,6 +707,14 @@ fn alarms_lists_active_alarms_and_recent_history_without_details_or_paths() {
     let v = answer(&rig_with(agent, Policy::read_only()), "alarms", json!({}));
     assert_eq!(v["activeCount"], 0);
     assert_eq!(v["active"], json!([]));
+    // Alarms that could not be read are not none, and an alarm that nobody can check says since when.
+    let mut agent = FakeAgent::new();
+    agent.alarms_not_read = vec!["The saved alarms could not be read.".into()];
+    agent.alarms[0].not_known_since = Some(Timestamp(5));
+    let v = answer(&rig_with(agent, Policy::read_only()), "alarms", json!({}));
+    assert_eq!(v["activeCount"], Value::Null);
+    assert_eq!(v["mayBeMissing"], json!(["The saved alarms could not be read."]));
+    assert_eq!(v["active"][0]["notKnownSinceMs"], 5);
 }
 
 #[test]
