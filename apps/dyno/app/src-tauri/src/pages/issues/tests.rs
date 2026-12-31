@@ -45,15 +45,23 @@ fn both_read() -> Vec<SourceStatus> {
     LOGS.map(|source| log(source, SourceState::Read(0))).into()
 }
 
+/// The last read of it left something out.
+fn in_part() -> SourceStatus {
+    SourceStatus {
+        missing: Some("2 reports could not be read.".into()),
+        ..log(LOGS[0], SourceState::Read(0))
+    }
+}
+
 fn refused() -> SourceState {
     SourceState::Unavailable("not allowed".into())
 }
 
-/// Two weeks, of which both logs were read from so many days ago on.
+/// Two weeks, of which the logs that can be read were read from so many days ago on.
 fn read_since(days: i64, issues: &[Issue], sources: Vec<SourceStatus>) -> IssuesOverview {
     let mut read = ReadTimes::default();
-    for source in LOGS {
-        read.add(source, Timestamp(NOW - days * DAY), Timestamp(NOW));
+    for SourceStatus { source, .. } in sources.iter().filter(|log| log.is_whole()) {
+        read.add(*source, Timestamp(NOW - days * DAY), Timestamp(NOW), true);
     }
     build_overview(
         Timestamp(NOW),
@@ -95,6 +103,20 @@ fn no_number_when_no_log_could_be_read() {
         assert_eq!((id, more), ("nothing-read", why));
         assert_eq!(was_read(&read, &british()).0, Tone::Warning);
     }
+}
+
+/// The days that were read stay known when the logs are refused later.
+#[test]
+fn a_refusal_takes_nothing_away_that_was_read() {
+    let mut read = whole(&[]);
+    read.sources = LOGS.map(|source| log(source, refused())).into();
+    read.trend.is_whole = false;
+    assert_eq!(
+        score(&read),
+        Score::Is("At most 100 of 100".into(), "Stable, as far as the logs could be read".into())
+    );
+    assert_eq!(empty(&read, &Look::default(), &british()).0, "no-readable-issues");
+    assert_eq!(was_read(&read, &british()), (Tone::Warning, "No system log could be read.".into()));
 }
 
 #[test]
@@ -217,6 +239,10 @@ fn a_log_that_was_not_read_is_named_with_the_reason() {
     let sources = [log(LOGS[0], SourceState::Read(3)), log(LOGS[1], refused())];
     assert_eq!(gaps(&sources), ["System log could not be read: not allowed"]);
     assert_eq!(gaps(&[SourceStatus::pending(LOGS[0])]), ["Crash reports: not read yet."]);
+    assert_eq!(
+        gaps(&[in_part()]),
+        ["Crash reports: only a part could be read. 2 reports could not be read."]
+    );
     let mut read = read_since(40, &[], sources.into());
     let says = |read: &IssuesOverview| plain(&logs(read, Timestamp(NOW), &british()));
     assert_eq!(says(&read), "1 of 2 logs read, 5 minutes ago");
@@ -366,12 +392,19 @@ fn an_issue_is_told_by_what_the_system_said() {
 
 #[test]
 fn a_saved_file_is_named() {
-    let file = SavedIssues {
-        path: "/made/up.jsonl".into(),
-        count: 2,
-        bytes: 9,
+    let of = |count, is_whole| {
+        let file = SavedIssues {
+            path: "/made/up.jsonl".into(),
+            count,
+            bytes: 9,
+            is_whole,
+        };
+        let (tone, words) = was_saved(&file, &british());
+        (tone, plain(&words))
     };
-    assert_eq!(plain(&was_saved(&file, &british())), "Saved 2 issues to /made/up.jsonl");
+    assert_eq!(of(2, true), (Tone::Good, "Saved 2 issues to /made/up.jsonl".into()));
+    let more = "There may be more: Dyno has not read all of the logs for these days.";
+    assert_eq!(of(0, false), (Tone::Warning, format!("Saved 0 issues to /made/up.jsonl. {more}")));
 }
 
 fn program(name: &str) -> UnusualItem {
@@ -381,7 +414,7 @@ fn program(name: &str) -> UnusualItem {
         exe: Some(format!("/made/up/{name}")),
         signing: Signing::Unsigned,
         first_seen: Timestamp(NOW - HOUR),
-        last_seen: Timestamp(NOW),
+        last_seen: Some(Timestamp(NOW)),
         running: true,
         level: Level::Unusual,
         score: 60,
@@ -393,6 +426,7 @@ fn program(name: &str) -> UnusualItem {
 fn programs(items: Vec<UnusualItem>) -> UnusualOverview {
     UnusualOverview {
         at: Timestamp(NOW),
+        looked_at: Some(Timestamp(NOW)),
         enabled: true,
         learning: Learning {
             active: false,
@@ -441,6 +475,23 @@ fn a_program_says_why_it_is_listed() {
     assert_eq!(reasons(&item), [format!("It {}.", Reason::FirstSeen.text())]);
 }
 
+/// What ran while Dyno didn't look, nobody knows.
+#[test]
+fn a_program_runs_or_does_not_only_when_dyno_looked() {
+    let mut item = program("tool");
+    let of = |item: &UnusualItem, looked| {
+        let last = last_seen(item, looked, Timestamp(NOW), &TimeZone::UTC, &british());
+        (runs(item, looked), plain(&last))
+    };
+    assert_eq!(of(&item, true), ("Running", "Running".into()));
+    item.running = false;
+    assert_eq!(of(&item, true), ("Not running", "10:00. Dyno has not seen it run since.".into()));
+    assert_eq!(of(&item, false), ("Not known", "10:00. Dyno has not looked again yet.".into()));
+    item.last_seen = None;
+    let never = "Dyno has not seen it run. It starts at login.";
+    assert_eq!(of(&item, true), ("Not running", never.into()));
+}
+
 #[test]
 fn the_number_of_new_programs_is_told_only_when_dyno_looks() {
     let of = |n: usize, enabled| {
@@ -462,14 +513,14 @@ mod in_a_window {
     use crate::app::tests::Stage;
     use crate::data::Asked;
     use crate::dto::CommandError;
-    use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, ReadControl};
+    use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, LogRead, ReadControl};
     use dyno_core::ports::PlatformError;
     use dyno_core::time::{Timestamp, DAY, MINUTE};
     use gpui::test_support::Page;
     use gpui::{point, px, TestAppContext};
     use paddock_desktop::dialogs;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
     /// A log that tells what the test wants.
@@ -477,8 +528,8 @@ mod in_a_window {
     struct Made {
         id: IssueSourceId,
         tells: Arc<Mutex<Result<Vec<Issue>, PlatformError>>>,
-        /// The read goes on until this is over, or until it is cancelled.
-        waits: Arc<AtomicBool>,
+        /// While this is set, a read goes on until it is cancelled.
+        waits: Arc<(Mutex<bool>, Condvar)>,
         reads: Arc<AtomicU32>,
     }
 
@@ -502,19 +553,23 @@ mod in_a_window {
             self.id
         }
 
-        fn read(&self, _: Timestamp, _: Timestamp) -> Result<Vec<Issue>, PlatformError> {
-            self.tells.lock().unwrap().clone()
+        fn read(&self, since: Timestamp, _: Timestamp) -> Result<LogRead, PlatformError> {
+            self.tells.lock().unwrap().clone().map(|issues| LogRead::all(issues, since))
         }
 
         fn controllable(&self) -> bool {
             true
         }
 
-        fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<Vec<Issue>, PlatformError> {
+        fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            while self.waits.load(Ordering::SeqCst) && !control.cancelled() {
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            let waits = self.waits.clone();
+            let _until = control.on_cancel(Box::new(move || {
+                *waits.0.lock().unwrap() = false;
+                waits.1.notify_all();
+            }));
+            let (waits, changed) = &*self.waits;
+            drop(changed.wait_while(waits.lock().unwrap(), |waits| *waits).unwrap());
             self.read(since, until)
         }
     }
@@ -639,7 +694,7 @@ mod in_a_window {
     fn a_stopped_read_leaves_the_page_as_it_was(cx: &mut TestAppContext) {
         let (stage, main, log) = page_with_three(cx);
         main.click("dismiss");
-        log.waits.store(true, Ordering::SeqCst);
+        *log.waits.0.lock().unwrap() = true;
         log.tells(Ok(vec![logged(4 * MINUTE, IssueKind::DiskError, "", "A disk error")]));
         let before = log.reads.load(Ordering::SeqCst);
         main.click("read-logs");
@@ -774,11 +829,20 @@ mod in_a_window {
         let to = file.clone();
         stage.cx.simulate_new_path_selection(move |_| Some(to));
         stage.until("the page says where", || main.shows("issues-say"));
-        assert_eq!(
-            std::fs::read_to_string(file).unwrap().lines().count(),
-            3,
-            "those of the chosen days"
-        );
+        let lines = || std::fs::read_to_string(&file).unwrap().lines().count();
+        assert_eq!(lines(), 3, "those of the chosen days");
+        let saved = |n: u8| format!("Saved {n}\u{a0}issues to {}", file.display());
+        assert!(main.shows(&saved(3)), "all 7 days were read");
+        // The first read went back a week, and 14 days are to be saved.
+        main.click("range-14");
+        stage.until("the old one is there", || main.shows("row-5"));
+        main.click("export-issues");
+        stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
+        let to = file.clone();
+        stage.cx.simulate_new_path_selection(move |_| Some(to));
+        let more = "There may be more: Dyno has not read all of the logs for these days.";
+        stage.until("it is said", || main.shows(&format!("{}. {more}", saved(4))));
+        assert_eq!(lines(), 4);
     }
 
     /// Whoever looks closer at some days goes on with them when the next answer is about the same days.
@@ -839,9 +903,6 @@ mod in_a_window {
         assert!(page.shows("About tool"));
         page.press("escape");
         stage.until("it is closed", || dialog(&stage).is_none());
-        main.click("hash-shown-program");
-        opened(&stage).press("escape");
-        stage.until("it is closed", || dialog(&stage).is_none());
         main.press("escape");
         assert!(!main.shows("copy-shown-path"));
         main.click_other("row-0").click("copy-path");
@@ -849,14 +910,40 @@ mod in_a_window {
         main.click_other("row-0").click("search-program");
         opened(&stage).press("escape");
         stage.until("it is closed", || dialog(&stage).is_none());
-        main.click_other("row-0").click("hash-program");
-        opened(&stage).press("escape");
-        stage.until("it is closed", || dialog(&stage).is_none());
         // Without a path there is nothing to copy and no file to read.
         main.click_other("row-1");
         assert!(main.shows("show-program") && !main.shows("copy-path") && !main.shows("hash-program"));
         main.click("show-program");
         assert!(main.shows("close-details") && !main.shows("copy-shown-path") && !main.shows("hash-shown-program"));
+        assert_eq!(stage.cx.opened_url(), None);
+    }
+
+    /// The button and the entry of the menu take the file of their own program.
+    #[gpui::test]
+    fn the_hash_is_that_of_the_programs_file(cx: &mut TestAppContext) {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let made = |name: &str, holds: &str| {
+            let file = tmp.path().join(name);
+            std::fs::write(&file, holds).unwrap();
+            let mut item = super::program(name);
+            item.exe = Some(file.to_str().unwrap().into());
+            item
+        };
+        let (stage, main) = page_with_programs(cx, vec![made("other", "abcd"), made("tool", "abc")]);
+        let hashes = |from: &str| {
+            let page = opened(&stage);
+            stage.until("the hash is there", || page.shows("hash-copy"));
+            page.click("hash-copy");
+            assert_eq!(copied(&stage), ABC, "{from}");
+            page.press("escape");
+            stage.until("it is closed", || dialog(&stage).is_none());
+        };
+        main.click_other("row-1").click("copy-path");
+        main.click_other("row-1").click("hash-program");
+        hashes("the menu");
+        main.click("row-1").click("copy-shown-path").click("hash-shown-program");
+        hashes("the button");
         assert_eq!(stage.cx.opened_url(), None);
     }
 

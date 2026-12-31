@@ -200,7 +200,10 @@ impl Works {
                 match saved {
                     // The person closed the dialog.
                     Ok(None) => {}
-                    Ok(Some(Reply::IssuesSaved(file))) => works.tells(Tone::Good, model::was_saved(&file, Region::get(cx))),
+                    Ok(Some(Reply::IssuesSaved(file))) => {
+                        let (tone, words) = model::was_saved(&file, Region::get(cx));
+                        works.tells(tone, words);
+                    }
                     Ok(Some(_)) => works.tells(Tone::Danger, "The agent didn't say whether it saved the file. Look in the folder."),
                     Err(e) => works.tells(Tone::Danger, trouble::said(&e)),
                 }

@@ -96,31 +96,30 @@ pub(super) fn rows(issues: &[Issue], look: &Look, folded: &HashSet<Option<Date>>
     rows
 }
 
-/// The logs that Dyno doesn't know, each with the reason.
+/// The logs that Dyno doesn't know, or not all of, each with the reason.
 pub(super) fn gaps(sources: &[SourceStatus]) -> Vec<String> {
     let gap = |s: &SourceStatus| match &s.state {
-        SourceState::Read(_) => None,
+        SourceState::Read(_) => s
+            .missing
+            .as_ref()
+            .map(|why| format!("{}: only a part could be read. {why}", s.label)),
         SourceState::Unavailable(why) => Some(format!("{} could not be read: {why}", s.label)),
         SourceState::Pending => Some(format!("{}: not read yet.", s.label)),
     };
     sources.iter().filter_map(gap).collect()
 }
 
-/// Every log of this computer can be read.
+/// Every log of this computer can be read, and nothing of it was missing.
 fn has_all_logs(read: &IssuesOverview) -> bool {
     !read.sources.is_empty() && gaps(&read.sources).is_empty()
-}
-
-/// Every log can be read, and was read for each of the days.
-fn is_whole(read: &IssuesOverview) -> bool {
-    has_all_logs(read) && read.daily.iter().all(|day| day.known == Known::Whole)
 }
 
 /// The days before Dyno's first read, or while it couldn't read, with the reason and what comes next.
 pub(super) fn days_missed(read: &IssuesOverview) -> Option<String> {
     let missed = read.daily.iter().filter(|day| day.known == Known::Nothing).count();
     let of = read.daily.len();
-    (missed > 0).then(|| {
+    // When none is known, the score says why.
+    (missed > 0 && missed < of).then(|| {
         format!(
             "Dyno has not read the logs of {missed} of these {of} days. Its first read goes back 7 days; it reads the new days while it runs."
         )
@@ -136,8 +135,14 @@ pub(super) enum Score {
     NotKnown(&'static str),
 }
 
-/// Why nothing at all is known of the logs. `None`: something was read.
+/// Why nothing at all is known of these days. A log that is refused today may have been read before.
 fn nothing_read(read: &IssuesOverview) -> Option<&'static str> {
+    let any = read.daily.iter().any(|day| day.known != Known::Nothing);
+    no_log(read).filter(|_| !any)
+}
+
+/// Why the last read told nothing. `None`: it could read a log.
+fn no_log(read: &IssuesOverview) -> Option<&'static str> {
     let any = |is: fn(&SourceState) -> bool| read.sources.iter().any(|s| is(&s.state));
     if read.sources.is_empty() {
         Some("There is no log on this system that Dyno can read.")
@@ -177,7 +182,7 @@ pub(super) fn trend(read: &IssuesOverview, region: &Region) -> Option<String> {
 fn counted(read: &IssuesOverview, region: &Region) -> String {
     let (days, now, before) = (read.days, read.trend.current, read.trend.previous);
     let many = count(now.into(), "issue", "issues", region);
-    if !is_whole(read) {
+    if !read.trend.is_whole {
         return match now {
             0 => format!("No issue in {days} days in what was read"),
             _ => format!("At least {many} in {days} days"),
@@ -225,7 +230,7 @@ pub(super) fn empty(read: &IssuesOverview, look: &Look, region: &Region) -> (&'s
         ("nothing-matches", title, "Clear the search or the filter to see all of them.")
     } else if let Some(why) = nothing_read(read) {
         ("nothing-read", "Nobody knows whether there were issues".into(), why)
-    } else if is_whole(read) {
+    } else if read.trend.is_whole {
         let title = format!("No issues in the last {} days", read.days);
         ("no-issues", title, "The system logged no crash and no other problem.")
     } else {
@@ -260,14 +265,14 @@ pub(super) fn was_read(read: &IssuesOverview, region: &Region) -> (Tone, String)
     };
     if read.sources.is_empty() {
         (Tone::Warning, "There is no log to read on this system.".into())
-    } else if is_whole(read) {
+    } else if read.trend.is_whole {
         let many = many("no issues");
         (Tone::Good, format!("Read the system logs: {many} in the last {days} days."))
     } else if has_all_logs(read) {
         let many = many("no issue");
         let words = format!("Read the system logs: {many} in the last {days} days, in what was read of them.");
         (Tone::Good, words)
-    } else if let Some(why) = nothing_read(read) {
+    } else if let Some(why) = no_log(read) {
         (Tone::Warning, why.into())
     } else {
         let many = many("no issue");
@@ -276,9 +281,16 @@ pub(super) fn was_read(read: &IssuesOverview, region: &Region) -> (Tone, String)
     }
 }
 
-pub(super) fn was_saved(file: &SavedIssues, region: &Region) -> String {
+/// Where the file is, and whether it may lack some of the issues.
+pub(super) fn was_saved(file: &SavedIssues, region: &Region) -> (Tone, String) {
     let many = count(file.count.into(), "issue", "issues", region);
-    format!("Saved {many} to {}", file.path)
+    let saved = format!("Saved {many} to {}", file.path);
+    if file.is_whole {
+        (Tone::Good, saved)
+    } else {
+        let words = format!("{saved}. There may be more: Dyno has not read all of the logs for these days.");
+        (Tone::Warning, words)
+    }
 }
 
 /// The score of each day; a day that nobody read has none.
@@ -401,11 +413,28 @@ pub(super) fn publisher(signing: &Signing) -> String {
     }
 }
 
-pub(super) fn runs(item: &UnusualItem) -> &'static str {
-    if item.running {
-        "Running"
-    } else {
-        "Not running"
+/// Whether it runs, as Dyno saw it when it looked last (`looked`: it has, since it started).
+pub(super) fn runs(item: &UnusualItem, looked: bool) -> &'static str {
+    match (item.running, looked) {
+        (true, _) => "Running",
+        (false, true) => "Not running",
+        (false, false) => "Not known",
+    }
+}
+
+/// When Dyno saw it run last. What ran while Dyno didn't look, nobody knows.
+pub(super) fn last_seen(item: &UnusualItem, looked: bool, now: Timestamp, zone: &TimeZone, region: &Region) -> String {
+    match item.last_seen {
+        _ if item.running => "Running".into(),
+        Some(at) => {
+            let since = if looked {
+                "Dyno has not seen it run since."
+            } else {
+                "Dyno has not looked again yet."
+            };
+            format!("{}. {since}", moment(at, now, zone, region))
+        }
+        None => "Dyno has not seen it run. It starts at login.".into(),
     }
 }
 

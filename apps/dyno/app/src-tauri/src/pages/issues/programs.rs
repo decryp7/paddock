@@ -68,7 +68,9 @@ impl Unusual {
             let name = rows.item(&key).map_or("The program", |item| &item.name);
             self.says = Some((Tone::Info, format!("{name} is no longer in the list.").into()));
         }
-        self.table.update(cx, |table, cx| table.change(cx, |rows| rows.holds(read.items)));
+        self.table.update(cx, |table, cx| {
+            table.change(cx, |rows| rows.holds(read.items, read.looked_at.is_some()))
+        });
         cx.notify();
     }
 
@@ -148,7 +150,7 @@ impl Unusual {
             self.table.clone().into_any_element()
         };
         let shown = self.shown.as_ref().and_then(|key| read.items.iter().find(|i| i.key == *key));
-        let details = shown.map(|item| Self::details(item, cx));
+        let details = shown.map(|item| Self::details(item, read.looked_at.is_some(), cx));
         column(t.space.s3)
             .size_full()
             .child(row(t.space.s3).flex_none().flex_wrap().child(learns.flex_1()).child(forget))
@@ -156,14 +158,10 @@ impl Unusual {
             .into_any_element()
     }
 
-    fn details(item: &UnusualItem, cx: &Context<Self>) -> AnyElement {
+    fn details(item: &UnusualItem, looked: bool, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
         let (now, zone, region) = (data::standing(cx).time(), TimeZone::system(), Region::get(cx));
-        let last = match item.last_seen {
-            _ if item.running => "Running".to_owned(),
-            Some(at) => format!("{}. It has not run since.", moment(at, now, &zone, region)),
-            None => "Dyno has not seen it run. It starts at login.".to_owned(),
-        };
+        let last = model::last_seen(item, looked, now, &zone, region);
         let first = format!("{}, {}", moment(item.first_seen, now, &zone, region), ago(item.first_seen, now));
         let path = match item.exe.clone() {
             Some(path) => text(t.text.body).child(selectable("program-path", path)),

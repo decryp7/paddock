@@ -242,6 +242,8 @@ pub(super) fn program_columns() -> Vec<Column> {
 /// The new and unusual programs, the most unusual one first.
 pub(super) struct Programs {
     items: Vec<UnusualItem>,
+    /// Dyno has looked which of them run.
+    looked: bool,
     zone: TimeZone,
     page: WeakEntity<Unusual>,
 }
@@ -250,13 +252,14 @@ impl Programs {
     pub fn new(page: WeakEntity<Unusual>) -> Self {
         Self {
             items: Vec::new(),
+            looked: false,
             zone: TimeZone::system(),
             page,
         }
     }
 
-    pub fn holds(&mut self, items: Vec<UnusualItem>) {
-        self.items = items;
+    pub fn holds(&mut self, items: Vec<UnusualItem>, looked: bool) {
+        (self.items, self.looked) = (items, looked);
     }
 
     pub fn item(&self, key: &str) -> Option<&UnusualItem> {
@@ -292,7 +295,7 @@ impl Rows for Programs {
             "program" => item.name.clone().into(),
             "why" => model::why(item).into(),
             "first" => moment(item.first_seen, data::standing(cx).time(), &self.zone, Region::get(cx)).into(),
-            "state" => model::runs(item).into(),
+            "state" => model::runs(item, self.looked).into(),
             _ => SharedString::default(),
         }
     }

@@ -7,7 +7,7 @@ use crate::data::{self, Asked};
 use crate::pages::lines::{answered, fixed, hears, list, number, wide, words, Holds, List};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::words::moment;
-use dyno_core::issues::{Issue, IssuesOverview};
+use dyno_core::issues::{Issue, IssuesOverview, Known};
 use dyno_core::time::{Timestamp, DAY};
 use gpui::button::{Button, IconButton, Kind};
 use gpui::chart::{Axis, Chart, Data, Measure, Scale};
@@ -236,7 +236,9 @@ impl Log {
             )
             .children(model::trend(read, Region::get(cx)).map(quiet))
             .children(model::days_missed(read).map(quiet));
-        let chart = (!read.daily.is_empty()).then(|| div().flex_1().min_w(px(260.0)).h(px(150.0)).child(self.chart.clone()));
+        // A chart without a column says nothing.
+        let any = read.daily.iter().any(|day| day.known != Known::Nothing);
+        let chart = any.then(|| div().flex_1().min_w(px(260.0)).h(px(150.0)).child(self.chart.clone()));
         card(cx)
             .flex_none()
             .child(row(t.space.s4).items_start().flex_wrap().child(about).children(chart))
