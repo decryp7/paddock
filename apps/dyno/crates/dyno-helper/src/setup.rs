@@ -1091,9 +1091,10 @@ mod tests {
     fn a_stale_socket_and_its_empty_folder_are_removed_but_a_file_that_is_not_a_socket_is_not() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        let run = dir.path().join("run").join("paddock-dyno-helper");
+        // Short names: a socket's path has at most 104 characters on macOS, and the temp folder of a CI job takes most of them.
+        let run = dir.path().join("r").join("d");
         std::fs::create_dir_all(&run).unwrap();
-        paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
+        paths.endpoint = run.join("s").to_string_lossy().into_owned();
         paths.endpoint_dir = Some(run.clone());
         let listener = std::os::unix::net::UnixListener::bind(&paths.endpoint).unwrap();
         drop(listener); // the file stays, as when the process is killed
