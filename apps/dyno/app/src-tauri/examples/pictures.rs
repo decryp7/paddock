@@ -55,7 +55,7 @@ use dyno_platform::fake::{process, quiet_sample, Fake};
 use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
-use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
 use paddock_proc::Leftover;
@@ -896,6 +896,24 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
     link.quit();
 }
 
+/// What Dyno told.
+fn messages(studio: &mut Studio) {
+    use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
+    let told = [
+        (NoticeSeverity::Info, "Saved the report", "report-2026-12.pdf"),
+        (
+            NoticeSeverity::Warning,
+            "The disk \"Data\" is almost full",
+            "12 GB of 1 TB are free.",
+        ),
+        (NoticeSeverity::Error, "The benchmark ended early", "The computer went to sleep."),
+    ];
+    for (severity, title, body) in told {
+        studio.update(|cx| notices::post(NewNotice::new(title, "pictures", severity, title, NoticeScope::App).body(body), cx));
+        lives(studio, 1);
+    }
+}
+
 /// The page asks and the agent measures while the seconds go by.
 fn lives(studio: &mut Studio, seconds: u64) {
     for _ in 0..seconds * 20 {
@@ -1009,6 +1027,9 @@ fn main() {
                     Some(section) => drop(settings::show_at(section.to_owned().leak(), cx)),
                     None => pages::go(id, cx),
                 });
+                if id == "messages" {
+                    messages(studio);
+                }
                 lives(studio, 1);
                 let (name, width) = section.map_or(("main", 1440.0), |_| ("settings", 900.0));
                 let width = own_width.map_or(width, |width| width.parse().expect("a width in units of length"));
