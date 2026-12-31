@@ -484,10 +484,10 @@ pub(crate) fn at_login(data: &Path) {
     std::fs::write(Dirs::at(data).settings(), r#"{"launchAtLogin":true}"#).unwrap();
 }
 
-/// A start-at-login that writes down what it was asked and touches no real registration.
 /// What happens once.
 type Once = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
+/// A start-at-login that writes down what it was asked and touches no real registration.
 #[derive(Clone)]
 pub(crate) struct FakeLogin {
     pub log: Log,
