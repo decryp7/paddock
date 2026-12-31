@@ -1,6 +1,6 @@
 //! What the command palette offers of the pages. Each command shows its page and does what a button there does, with the same refusals.
 
-use super::{dashboard, place, recorder, why_slow, Place, Shows};
+use super::{dashboard, place, recorder, reports, why_slow, Place, Shows};
 use crate::data;
 use gpui::{AnyView, App, Context, EventEmitter, Render};
 use paddock_desktop::menus::{self, Entry};
@@ -62,15 +62,16 @@ impl Act {
             Act::RefreshHistory => with(page, cx, dashboard::Dashboard::renews_the_history),
             Act::RunWhySlow => why_slow::checks(cx).update(cx, why_slow::checks::Checks::run),
             Act::Capture => with(page, cx, recorder::Recorder::captures),
+            Act::ExportReport => with(page, cx, reports::Reports::exports),
             // Their pages take the line away that says so when they come.
-            Act::ReadSystemLogs | Act::ExportIssues | Act::AddAlarmRule | Act::ExportReport => log::error!("no page does {self:?}"),
+            Act::ReadSystemLogs | Act::ExportIssues | Act::AddAlarmRule => log::error!("no page does {self:?}"),
         }
     }
 
     /// Whether [`Act::on`] does it.
     #[cfg(test)]
     fn is_done(self) -> bool {
-        matches!(self, Act::RefreshHistory | Act::RunWhySlow | Act::Capture)
+        matches!(self, Act::RefreshHistory | Act::RunWhySlow | Act::Capture | Act::ExportReport)
     }
 }
 
@@ -102,7 +103,7 @@ pub(crate) mod tests {
     use gpui::test_support::Page;
     use gpui::TestAppContext;
 
-    /// The four that are missing today wait for "Issues", "Alarms" and "Reports". When such a page comes, this asks for its command.
+    /// The three that are missing today wait for "Issues" and "Alarms". When such a page comes, this asks for its command.
     #[test]
     fn a_page_that_is_there_has_its_commands() {
         for act in Act::ALL {
@@ -163,6 +164,29 @@ pub(crate) mod tests {
         runs(&stage, &main, "why slow");
         assert!(main.shows("page-dashboard"));
         drop(held);
+    }
+
+    #[gpui::test]
+    fn the_week_is_exported_from_any_page_once_it_is_read(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        // The agent can't answer as long as somebody else has its readings.
+        let shared = stage.agent.shared();
+        let held = shared.core.lock().unwrap();
+        runs(&stage, &main, "export markdown");
+        assert!(main.shows("page-reports") && !main.shows("report-time"));
+        assert!(!stage.cx.did_prompt_for_new_path(), "nothing is exported that is not there");
+        drop(held);
+        stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let wanted = tmp.path().join("week.md");
+        stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
+        stage.until("it is said where it is", || main.shows("file-saved"));
+        assert!(std::fs::read_to_string(&wanted).unwrap().starts_with("# "));
+        // A later look at the page exports nothing by itself.
+        main.click("dashboard").click("reports").click("read-report");
+        stage.until("the week is read again", || main.shows("report-time"));
+        assert!(!stage.cx.did_prompt_for_new_path());
     }
 
     #[gpui::test]
