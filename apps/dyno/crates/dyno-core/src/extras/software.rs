@@ -31,12 +31,16 @@ pub struct SoftwareInventory {
     pub items: Vec<SoftwareItem>,
     /// More items exist than were kept.
     pub truncated: bool,
-    /// Why the list could not be read.
+    /// Why the list could not be read. With `items`, they are the saved ones, and it could not be read again.
     pub unavailable: Option<String>,
     /// When the list was last read, when this answer is the saved one of an earlier run (shown at once while the agent reads
     /// again); `None` when it was read just now (ADR 0029).
     #[serde(default)]
     pub saved_at: Option<crate::time::Timestamp>,
+    /// When it was read, when this answer is one that was read earlier in this run. `None` when it was read for this question, or in an
+    /// earlier run (`saved_at`).
+    #[serde(default)]
+    pub read_at: Option<crate::time::Timestamp>,
 }
 
 impl SoftwareInventory {
@@ -51,6 +55,7 @@ impl SoftwareInventory {
             truncated,
             unavailable: None,
             saved_at: None,
+            read_at: None,
         }
     }
 

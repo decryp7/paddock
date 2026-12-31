@@ -80,7 +80,7 @@ impl Question for Find {
         };
         format!(
             "{}, {looks_for}, at least {}",
-            name_of(&self.0.folder),
+            middle(&self.0.folder, 48),
             size(self.0.min_bytes, region)
         )
     }
@@ -353,6 +353,21 @@ mod tests {
             bytes,
             modified: Timestamp(0),
         }
+    }
+
+    /// Who looks for copies often has two folders of one name (383).
+    #[test]
+    fn an_earlier_search_names_the_whole_folder() {
+        let words = |folder: &str| {
+            let query = FinderQuery {
+                folder: folder.into(),
+                mode: FinderMode::Both,
+                min_bytes: SIZES[0].0,
+            };
+            plain(&Find(query).words(&british()))
+        };
+        assert!(words("/old/Photos").starts_with("/old/Photos, large files and copies, at least "));
+        assert_ne!(words("/old/Photos"), words("/backup/Photos"));
     }
 
     #[test]

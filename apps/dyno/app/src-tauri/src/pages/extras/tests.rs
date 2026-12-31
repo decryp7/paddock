@@ -136,6 +136,19 @@ fn what_was_read_is_there_when_the_person_comes_back(cx: &mut TestAppContext) {
     stage.until("it has ended", || !is_read());
 }
 
+/// Somebody removes a program and wants to see it gone (381). The agent keeps a list for ten minutes, but not for this question.
+#[gpui::test]
+fn read_again_reads_the_system_again(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    let tools = Tools::new(SAYS);
+    stage.agent.tools("linux", tools.clone());
+    main.click("tab-inventory");
+    stage.until("the list is read", || main.shows("3\u{a0}programs"));
+    tools.says_now("dpkg-query", "bash\t5.2-1\nplotter\t2.4\n");
+    main.click("read-software");
+    stage.until("one is gone", || main.shows("2\u{a0}programs"));
+}
+
 /// The agent that has just begun gives the list of its last run, and reads the system meanwhile. The page waits for that one.
 #[gpui::test]
 fn a_saved_list_gives_way_to_the_one_of_now(cx: &mut TestAppContext) {
@@ -484,4 +497,22 @@ fn on_another_day_the_rows_are_made_again(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(days(&mut cx), today);
+}
+
+/// After an update of the system its list can't be read any more (382).
+#[gpui::test]
+fn a_saved_list_that_can_not_be_read_again_says_why(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-inventory");
+    stage.until("the list is read", || main.shows("3\u{a0}programs"));
+    stage.agent.finish(std::time::Duration::ZERO);
+    let gone = stage.link().connection();
+    stage.until("another agent answers", || stage.link().connection() != gone && stage.agent.runs());
+    stage.agent.tools("linux", Tools::new([]));
+    main.click("Try again");
+    stage.until("it says so", || {
+        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        main.shows("not-read-again")
+    });
+    assert!(main.shows("3\u{a0}programs") && main.shows("software-time"));
 }

@@ -98,11 +98,12 @@ impl Boot {
             .child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(took(report, region)))
             .child(
                 column(t.space.s0)
-                    .child(title("Last start-up", cx))
+                    .child(title("Last recorded start-up", cx))
                     .child(said(t.text.body, started).text_color(t.colors.text_muted)),
             )
             .children(report.verdict.clone().map(|v| said(t.text.body, v).flex_1().min_w(px(200.0))))
             .child(again);
+        let total = this_one(report, region).map(|words| said(t.text.body, words));
         let bars = bars(&report.boots, region, |boot| moment(boot.at, now, &zone, region));
         let chart = (bars.len() >= 2).then(|| {
             card(cx)
@@ -121,7 +122,7 @@ impl Boot {
             Some(
                 Instead::nothing(
                     "nothing-slow",
-                    "Nothing slowed the last start-up",
+                    "Nothing slowed the latest start-up",
                     "No service or program was reported as slow.",
                 )
                 .into_any_element(),
@@ -131,6 +132,7 @@ impl Boot {
         };
         let inside = column(t.space.s4)
             .child(last)
+            .children(total)
             .children(chart)
             .child(title("What slowed start-up", cx))
             .children(slowest)
@@ -160,11 +162,19 @@ fn seconds(seconds: f64, region: &Region) -> String {
     }
 }
 
-/// How long the last start-up took. The system's own number comes first.
+/// How long the last start-up took that Dyno recorded.
 fn took(report: &BootReport, region: &Region) -> String {
-    let measured = report.boots.first().and_then(|boot| boot.boot_secs);
-    let secs = report.last_total_secs.or(measured);
+    let secs = report.boots.first().and_then(BootRow::secs);
     secs.map_or_else(|| NOTHING.into(), |s| seconds(s.into(), region))
+}
+
+/// What the system says of the start-up since which it runs. Dyno may not have recorded that one, so it stands apart.
+fn this_one(report: &BootReport, region: &Region) -> Option<String> {
+    let secs = report.last_total_secs?;
+    Some(format!(
+        "The system says that its latest start-up took {}.",
+        seconds(secs.into(), region)
+    ))
 }
 
 /// The start-ups whose time is known, the newest first.
@@ -196,23 +206,34 @@ mod tests {
         assert_eq!(all, ["0.0 s", "47.2 s", "59.9 s", "1 min", "1 min 12 s", "1 h", "–", "–"]);
     }
 
+    /// The computer waited at the login screen this morning, so Dyno recorded only an earlier start-up (380).
     #[test]
-    fn the_systems_own_number_comes_first() {
-        let took = |total, boots: &[Option<f32>]| {
+    fn the_recorded_start_up_and_the_latest_one_are_never_mixed() {
+        let says = |total, boots: &[Option<f32>]| {
             let report = BootReport {
                 boots: boots.iter().map(|secs| boot(1, *secs)).collect(),
                 last_total_secs: total,
                 ..BootReport::default()
             };
-            plain(&super::took(&report, &british()))
+            let r = &british();
+            (plain(&took(&report, r)), this_one(&report, r).map(|words| plain(&words)))
         };
-        assert_eq!(took(Some(20.0), &[Some(30.0)]), "20.0 s");
-        assert_eq!(took(None, &[Some(30.0), Some(40.0)]), "30.0 s");
+        let system = Some("The system says that its latest start-up took 16.5 s.".to_owned());
+        assert_eq!(says(Some(16.5), &[Some(30.0)]), ("30.0 s".into(), system.clone()));
+        assert_eq!(says(None, &[Some(30.0), Some(40.0)]), ("30.0 s".into(), None));
         assert_eq!(
-            took(None, &[None, Some(40.0)]),
-            "–",
-            "the one before it says nothing about the last"
+            says(Some(16.5), &[None, Some(40.0)]),
+            ("–".into(), system),
+            "the one before it says nothing about it"
         );
+        // As the sentence beside it, which compares the same number.
+        let mut ready = boot(1, Some(10.0));
+        ready.ready_secs = Some(47.0);
+        let report = BootReport {
+            boots: vec![ready],
+            ..BootReport::default()
+        };
+        assert_eq!(plain(&took(&report, &british())), "47.0 s");
     }
 
     #[test]

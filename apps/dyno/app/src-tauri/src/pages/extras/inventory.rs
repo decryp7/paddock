@@ -62,10 +62,12 @@ impl Question for Installed {
     }
 
     fn from(software: &SoftwareInventory) -> From {
-        match software.saved_at {
-            // The agent gives the list it has kept, and reads the system again.
-            Some(at) => From::ReadsAnother(at),
-            None => From::Asked,
+        match (software.saved_at, software.read_at) {
+            // The agent gives the list it has kept, and could not read the system again, or is reading it.
+            (Some(at), _) if software.unavailable.is_some() => From::Then(at),
+            (Some(at), _) => From::ReadsAnother(at),
+            (None, Some(at)) => From::Then(at),
+            (None, None) => From::Asked,
         }
     }
 }
@@ -158,13 +160,18 @@ impl Inventory {
 
     fn software(&self, software: &SoftwareInventory, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
-        if let Some(why) = &software.unavailable {
+        let kept = !software.items.is_empty();
+        if let Some(why) = software.unavailable.as_ref().filter(|_| !kept) {
             return Instead::away("no-software", "The software list is not available", why.clone()).into_any_element();
         }
-        if software.items.is_empty() {
+        if !kept {
             let more = "The system lists no installed programs that Dyno can read.";
             return Instead::nothing("no-software", "No software found", more).into_any_element();
         }
+        let refused = software.unavailable.as_ref().map(|why| {
+            let words = format!("The list could not be read again: {why}");
+            note("not-read-again", Tone::Warning, words, cx)
+        });
         let cut = software.truncated.then(|| {
             let n = Region::get(cx).number(software.items.len() as f64, 0);
             let words = format!("This system has more packages than Dyno lists. The first {n} are shown.");
@@ -172,6 +179,7 @@ impl Inventory {
         });
         column(t.space.s3)
             .size_full()
+            .children(refused)
             .child(div().flex_1().min_h(px(0.0)).child(self.list.clone()))
             .children(cut)
             .into_any_element()
