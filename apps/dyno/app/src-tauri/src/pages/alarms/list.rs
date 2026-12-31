@@ -60,7 +60,7 @@ pub(super) fn columns() -> Vec<Column> {
             .sorts(Order::Up)
             .from_width(1_450.0),
         fixed("rule", "Rule", 170.0).sorts(Order::Up).from_width(1_000.0),
-        fixed("state", "State", 196.0).sorts(Order::Up),
+        fixed("state", "State", 188.0).sorts(Order::Up),
         // Room for a date with its year and time.
         fixed("first", "First seen", 148.0).number().sorts(Order::Down).from_width(1_260.0),
         fixed("last", "Last seen", 148.0).number().sorts(Order::Down),
