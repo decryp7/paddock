@@ -838,6 +838,23 @@ mod in_a_window {
         assert_eq!(main.bounds("search-issues"), before, "beside the list nothing moves");
     }
 
+    /// Only on this branch: which message stands over the first issue.
+    #[gpui::test]
+    fn look_which_message_stands_there(cx: &mut TestAppContext) {
+        let (stage, main, _) = page_with_three(cx);
+        shows_the_first(&main, 900.0, 600.0);
+        main.scroll_here(0.0, -2_000.0, gpui::Modifiers::default());
+        println!("LOOK the row {:?}", main.bounds("row-1"));
+        let tell = |when: &str| {
+            for n in 1..6 {
+                println!("LOOK {when}: message {n} {:?}", main.bounds(&format!("notice-card-{n}")));
+            }
+        };
+        tell("now");
+        stage.later(std::time::Duration::from_secs(60));
+        tell("a minute later");
+    }
+
     /// After the first click another issue stands under the pointer.
     #[gpui::test]
     fn a_double_click_shows_the_issue_that_was_clicked(cx: &mut TestAppContext) {
