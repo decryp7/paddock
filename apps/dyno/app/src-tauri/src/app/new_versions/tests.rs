@@ -378,13 +378,6 @@ fn a_service_that_can_not_be_asked_after_a_refused_update_is_not_called_stopped(
     assert_eq!(said, "It is not known whether Dyno still measures");
 }
 
-/// The system knows the service, and says nothing about its job.
-#[gpui::test]
-fn a_job_that_the_system_says_nothing_about_is_not_called_stopped(cx: &mut TestAppContext) {
-    let said = refused_when(cx, |stage| stage.login.silent.store(true, std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(said, "It is not known whether Dyno still measures");
-}
-
 /// It may have started the service before that.
 #[gpui::test]
 fn work_for_the_service_that_breaks_off_leaves_open_whether_it_measures(cx: &mut TestAppContext) {

@@ -51,13 +51,27 @@ pub trait AgentService: paddock_service::login::LoginService + Send {
     }
 }
 
-/// What the shared service manager says, in the link's words. A manager that is asked three times answers from three looks: one that
-/// fails after the first reads as "does not supervise", as it does for the manager itself.
+/// What the shared service manager says, in the link's words. A manager whose system says nothing about the job reads as "does not
+/// supervise", and then Quit would end the agent of a service. So the job is asked about once more, as before a stop, where the unknown is kept.
+///
+/// # Errors
+/// Whether a service is installed, or runs the agent, is not known, and why.
 #[cfg(any(unix, test))]
 fn state_of(manager: &mut paddock_service::Manager) -> Result<ServiceState, String> {
+    let installed = manager.installed()?;
+    let mut supervises = manager.supervises();
+    if installed && !supervises {
+        let job = manager.stop_mechanism().map_err(|why| {
+            // Its text tells how to stop the service, and nobody wants that here.
+            log::debug!(Error = why.0.as_str(); "The job of the agent service could not be asked about");
+            "The system did not say whether the service runs.".to_string()
+        })?;
+        // It answers now. It may have been silent a moment ago.
+        supervises = job.is_some() && manager.supervises();
+    }
     Ok(ServiceState {
-        installed: manager.installed()?,
-        supervises: manager.supervises(),
+        installed,
+        supervises,
         pending: manager.pending(),
     })
 }
@@ -1498,70 +1512,49 @@ mod tests {
             );
         }
 
-        /// Only [`state_of`] and the question before a stop, over a real manager: what both systems have in common.
-        struct Asked(paddock_service::Manager);
-
-        impl paddock_service::login::LoginService for Asked {
-            fn install(&mut self) -> Result<(), String> {
-                unreachable!("it is only asked")
-            }
-            fn uninstall(&mut self) -> Result<(), String> {
-                unreachable!("it is only asked")
-            }
-        }
-
-        impl AgentService for Asked {
-            fn state(&mut self) -> Result<ServiceState, String> {
-                state_of(&mut self.0)
-            }
-            fn repair(&mut self, _: AnswerFn) -> Result<bool, String> {
-                unreachable!("it is only asked")
-            }
-            fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
-                self.0.stop_mechanism().map_err(|e| e.0)
-            }
-        }
-
-        /// The state alone reads "installed, does not supervise" in both cases.
+        /// A Quit reads "does not supervise" as leave to end the agent, and the menu says then that it stops measuring.
         #[test]
-        fn a_launchctl_that_gives_no_answer_is_not_a_service_that_is_gone() {
+        fn a_launchctl_that_gives_no_answer_is_not_a_service_that_runs_nothing() {
             use paddock_service::port::{AppServiceStatus, Output};
-            let measures = |answer: Output| {
+            const RUNS: &str = "\tstate = running\n\tpid = 42\n";
+            let supervises = |answers: Vec<Output>| {
                 let (sys, data) = (FakeSystem::new(), paddock_testkit::private_tempdir().unwrap());
-                sys.answer(&format!("{} print gui/501/", paddock_service::paths::LAUNCHCTL), answer);
+                let mut asked = 0;
+                sys.on(&format!("{} print gui/501/", paddock_service::paths::LAUNCHCTL), move |_, _| {
+                    asked += 1;
+                    Ok(answers[(asked - 1).min(answers.len() - 1)].clone())
+                });
                 let app = paddock_service::testing::FakeAppService::new(&sys);
                 app.set_status(AppServiceStatus::Enabled);
                 let spec = paddock_service::ServiceSpec::builder(LOGIN.service, names::SHORT, names::AGENT);
                 let backend = paddock_service::backend::LaunchdBundled::new(spec.build().unwrap(), 501, Box::new(app), Box::new(sys));
-                let manager = paddock_service::Manager::new(names::NAME, Box::new(backend), data.path(), LOGIN.service, "1.2.0", || false);
-                let mut asked = Asked(manager);
-                let state = asked.state().unwrap();
-                assert!(state.installed && !state.supervises);
-                crate::quit::measures_now(&mut asked)
+                let mut manager =
+                    paddock_service::Manager::new(names::NAME, Box::new(backend), data.path(), LOGIN.service, "1.2.0", || true);
+                state_of(&mut manager).map(|state| state.installed && state.supervises)
             };
-            assert_eq!(measures(Output::code(113)), Ok(false), "launchd knows no such job");
-            assert_eq!(
-                measures(Output::code(5)),
-                Err("The system did not say whether the service runs.".into())
-            );
+            let (no_answer, runs) = (Output::code(5), Output::ok(RUNS));
+            assert_eq!(supervises(vec![runs.clone()]), Ok(true));
+            assert_eq!(supervises(vec![Output::code(113)]), Ok(false), "launchd knows no such job");
             let refused = Output::ok("\tstate = spawn scheduled\n\tlast exit code = 78: EX_CONFIG\n");
-            let held = "The system holds the service, and whether it runs is not known.";
-            assert_eq!(measures(refused), Err(held.into()));
+            assert_eq!(supervises(vec![refused]), Ok(false), "launchd can't start it");
+            let not_known = Err("The system did not say whether the service runs.".to_string());
+            assert_eq!(supervises(vec![no_answer.clone()]), not_known);
+            assert_eq!(
+                supervises(vec![no_answer.clone(), no_answer, runs]),
+                Ok(true),
+                "it was silent for a moment"
+            );
         }
 
         #[test]
-        fn a_systemctl_that_gives_no_answer_is_not_a_service_that_is_gone() {
+        fn a_systemctl_that_gives_no_answer_is_not_a_service_that_runs_nothing() {
             use paddock_service::port::Output;
             let rig = Rig::new();
             let mut s = rig.service();
-            assert_eq!(crate::quit::measures_now(&mut s), Ok(false), "no service");
             s.install().unwrap();
-            assert_eq!(crate::quit::measures_now(&mut s), Ok(true));
+            assert!(s.state().unwrap().supervises);
             rig.sys.answer("systemctl --user is-active", Output::ok("what?\n"));
-            assert_eq!(
-                crate::quit::measures_now(&mut s),
-                Err("The system did not say whether the service runs.".into())
-            );
+            assert_eq!(s.state(), Err("The system did not say whether the service runs.".into()));
         }
 
         #[test]
