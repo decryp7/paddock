@@ -405,6 +405,15 @@ jobs:
         with:
           only-fetch: true
 
+      # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
+      # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
+      - name: Lockfile is current
+        if: ${{ !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: |
+          ../../dev ci step --name "Lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
+            echo "::error::tools/paddock-dev/Cargo.lock is stale, run cargo update -w in tools/paddock-dev and commit it"; exit 1; }
+
       # The tests of this leg that failed in the branch's last red run, before everything else (input `failed_first`; ./dev plan --ci names them in
       # `matrix.first`, roadmap 1994). When one fails again the job ends here; else the leg runs whole, these tests included.
       - name: Failed last time
@@ -418,15 +427,6 @@ jobs:
           # As in the step "Tests" below: a test that could not look is no pass, but for macOS.
           must=(--must-look); if [ "$RUNNER_OS" = macOS ]; then must=(); fi
           ../../dev ci failed-first --workspace tools/paddock-dev --first "$FIRST" --filter "$LEG_FILTER" --obey-file-rights ${must[@]+"${must[@]}"} -- --locked
-
-      # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
-      # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
-      - name: Lockfile is current
-        if: ${{ !matrix.filter && matrix.part_extra != 'false' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: |
-          ../../dev ci step --name "Lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
-            echo "::error::tools/paddock-dev/Cargo.lock is stale, run cargo update -w in tools/paddock-dev and commit it"; exit 1; }
 
       - name: Format
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}

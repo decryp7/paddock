@@ -6,6 +6,7 @@
 //! on: its own steps meet the same fault and name it.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::ci_nextest_exit::TEST_RUN_FAILED;
 use crate::ci_run::contract;
 use crate::ci_runs::results_adapt::{KeepArgs, keep};
 use crate::ci_runs::step::{self, StepArgs};
@@ -188,7 +189,8 @@ pub fn first(a: &FirstArgs, flags: &[String], runs: &mut dyn Runs) -> First {
     match runs.step(&step(FIRST_STEP, Work::Test, command, true)) {
         0 => First::GoOn("the tests that failed last time pass; now everything".into()),
         6 => First::NotKnown("a test that failed last time could not look at what it checks".into()),
-        code => First::Red(code, shown),
+        TEST_RUN_FAILED => First::Red(TEST_RUN_FAILED, shown),
+        code => First::NotKnown(format!("the tests that failed last time could not be run (exit {code}, see above)")),
     }
 }
 

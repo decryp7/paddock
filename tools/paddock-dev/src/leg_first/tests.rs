@@ -68,6 +68,10 @@ fn only_a_test_that_ran_and_failed_ends_the_job() {
     let unknown = |f: &First| matches!(f, First::NotKnown(_));
     assert!(go(&play(&a, &[0, 0], Ok(listing(&ALL))).0));
     assert!(matches!(play(&a, &[0, 100], Ok(listing(&ALL))).0, First::Red(100, _)));
+    // nextest did not get as far as a test, or something ended it.
+    for code in [94, 96, 127, 143, -1] {
+        assert!(unknown(&play(&a, &[0, code], Ok(listing(&ALL))).0), "{code}");
+    }
     // A test that could not look, tests that do not compile, a list that nobody can read, or no test left.
     assert!(unknown(&play(&a, &[0, 6], Ok(listing(&ALL))).0));
     let (ended, ran) = play(&a, &[101], Ok(listing(&ALL)));

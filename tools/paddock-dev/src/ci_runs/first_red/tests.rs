@@ -1,4 +1,3 @@
-// ci-runs-reader: the tests of the first real red, on recorded runs played back as they went
 use super::*;
 use crate::ci_runs::replay::FIRST_RED_SHAPES;
 use crate::ci_runs::testutil::Fake;
@@ -522,7 +521,7 @@ fn a_job_list_that_cannot_be_read_does_not_break_the_wait() {
     let outcome = wait_for(
         &mut probe,
         &mut RunClock { began: 0.0, at },
-        Duration::from_secs(600),
+        paddock_testkit::HANG_GUARD,
         Duration::from_secs(15),
         &mut said,
     );

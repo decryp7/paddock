@@ -1,4 +1,3 @@
-// ci-runs-reader: reads the ended jobs of one run that still goes; it says "red" only of a job whose own log proves it, and never "green"
 //! The first real red of a run that still goes on (decision 933, roadmap 1994).
 //!
 //! A run goes on for up to half an hour after its first job failed. Whoever waits for it wants to know at once, and a landing wants to stop then.
