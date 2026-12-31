@@ -35,6 +35,7 @@ use dyno_core::disk::volume::{freshness_of, Freshness, Volume};
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Overhead, Reply, Request};
+use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -103,6 +104,7 @@ tells!(
     Answer<DiskScanStatus>,
     Answer<PopoverSurfaceValues>,
     Answer<PowerView>,
+    Answer<Settings>,
     Answer<Vec<Volume>>,
     Answer<WakesView>,
     Answer<WolView>,
@@ -257,6 +259,7 @@ impl Link {
             Push::Wakes(x) => tell!(*x),
             Push::WidgetLayout(x) => cx.emit(x),
             Push::Navigate(x) => cx.emit(x),
+            Push::Settings(x) => tell!(*x),
             Push::Tray(x) => cx.emit(x),
         }
     }
@@ -588,4 +591,4 @@ pub(crate) fn said<T>(said: Result<T, CommandError>, cx: &App) -> Answer<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
