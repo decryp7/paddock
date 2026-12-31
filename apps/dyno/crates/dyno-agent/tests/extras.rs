@@ -209,6 +209,7 @@ fn what_starts_with_the_computer_is_compared_only_with_a_list_of_the_same_parts(
     let h = Harness::start();
     let s = h.shared();
     s.extras.use_os("macos");
+    s.extras.use_tools(Tools::with(vec![]));
     let entry = |id: &str| dyno_core::startup::StartupEntry {
         id: id.into(),
         name: id.into(),

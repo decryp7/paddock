@@ -81,7 +81,9 @@ impl WifiProbe for OsWifi {
             }
             let mut ssid = said(run("iwgetid", &["-r"]))?.and_then(|t| wifi::iwgetid_ssid(&t));
             if ssid.is_none() {
-                ssid = said(run("nmcli", &["-t", "-f", "active,ssid", "dev", "wifi"]))?.and_then(|t| wifi::nmcli_ssid(&t));
+                // Without "no" it may search for networks first, for up to 15 seconds.
+                let list = ["-t", "-f", "active,ssid", "dev", "wifi", "list", "--rescan", "no"];
+                ssid = said(run("nmcli", &list))?.and_then(|t| wifi::nmcli_ssid(&t));
             }
             Ok(WifiInfo { devices, ssid })
         }

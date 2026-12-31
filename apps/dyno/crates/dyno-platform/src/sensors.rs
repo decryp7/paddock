@@ -298,13 +298,15 @@ impl SysinfoSensors {
 
 impl SystemSensors for SysinfoSensors {
     fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
-        let instant = Instant::now();
-        let secs = self.last.map(|l| instant.duration_since(l).as_secs_f64()).unwrap_or(0.0);
-        self.last = Some(instant);
-        // Right after the moment is taken: asking a sleeping drive for its space can take seconds, and they would count as traffic of this one.
-        let network = self.network(secs);
-        let (cpu, memory) = self.cpu_and_memory()?;
-        let (disks, disk_io) = self.disks(secs, now);
+        let (began, network, slow) = one_look(
+            self,
+            self.last,
+            |_| Instant::now(),
+            Self::network,
+            |s, secs| s.cpu_and_memory().map(|read| (read, s.disks(secs, now))),
+        );
+        self.last = Some(began);
+        let ((cpu, memory), (disks, disk_io)) = slow?;
         let temperatures = self.temperatures();
         let mut sample = SystemSample {
             at: now,
@@ -323,6 +325,21 @@ impl SystemSensors for SysinfoSensors {
         self.ticks = self.ticks.wrapping_add(1);
         Ok(sample)
     }
+}
+
+/// The parts of a sample that are rates over the time since the last one. The network comes right after the moment is taken: asking a
+/// sleeping drive for its space can take seconds, and they would count as traffic of this look.
+fn one_look<S, N, D>(
+    source: &mut S,
+    last: Option<Instant>,
+    clock: impl Fn(&S) -> Instant,
+    network: impl FnOnce(&mut S, f64) -> N,
+    slow: impl FnOnce(&mut S, f64) -> D,
+) -> (Instant, N, D) {
+    let began = clock(source);
+    let secs = last.map_or(0.0, |last| began.duration_since(last).as_secs_f64());
+    let network = network(source, secs);
+    (began, network, slow(source, secs))
 }
 
 /// Bytes over `secs` as a rate (0 for the first sample).
@@ -358,6 +375,37 @@ fn volume_name(mount: &str, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// 100 bytes come each second, and at the second look a drive has to wake up first.
+    #[test]
+    fn a_slow_disk_does_not_change_the_network_rate() {
+        struct Source {
+            now: Instant,
+            came: u64,
+            read: u64,
+        }
+        let pass = |s: &mut Source, secs: u64| {
+            s.now += Duration::from_secs(secs);
+            s.came += 100 * secs;
+        };
+        let begin = Instant::now();
+        let mut source = Source {
+            now: begin,
+            came: 0,
+            read: 0,
+        };
+        let mut last = None;
+        let mut rates = Vec::new();
+        for disk_takes in [0, 8, 0] {
+            let network = |s: &mut Source, secs| rate(s.came - std::mem::replace(&mut s.read, s.came), secs);
+            let (began, seen, ()) = one_look(&mut source, last, |s| s.now, network, |s, _| pass(s, disk_takes));
+            last = Some(began);
+            rates.push(seen);
+            pass(&mut source, 2);
+        }
+        assert_eq!(rates, [0.0, 100.0, 100.0]);
+    }
 
     #[test]
     fn the_space_map_forgets_volumes_that_are_no_longer_listed() {
