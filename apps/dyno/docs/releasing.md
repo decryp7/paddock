@@ -85,17 +85,26 @@ Only the release bot may make a tag, so the workflow can't make this release its
 
 ## Before tagging
 
-In this order, on one commit. A later commit begins again at step 3.
+In this order. What people look at comes first, because every later change is a new commit with new runs. "The branch" is the one that brings the release.
 
-1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section and date it to the day of the tag: `## [1.2.0] - <date>`. It becomes the text of the
+1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section: `## [1.2.0] - <date>`. It becomes the text of the
    release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code. It
    names no roadmap number and no name that only the code knows. `./dev branches open` shows no repair of Dyno that hasn't landed.
-2. Set the version in `apps/dyno/Cargo.toml`, renew the lock files and the status line of the README. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
-   does nothing for Dyno, and the release ends red. `main` is green.
-3. Rehearse: `./dev ci dispatch dyno-release.yml --ref main --input gates=true --max 3h`. Every job but `publish` has to be green.
+2. Set the version in `apps/dyno/Cargo.toml` and renew the lock files. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
+   does nothing for Dyno, and the release ends red. The last nightly is green.
+3. **Dress rehearsal:** `./dev ci dispatch dyno-release.yml --ref <branch> --input gates=true --max 30m`. Every job but `publish` has to be green.
 4. Go through the checks by hand below, with the packages of that rehearsal. A failure blocks the tag. Measure the overhead numbers in [architecture.md](architecture.md) again on a quiet
    machine (roadmap G13), and look whether the pictures in `docs/screenshots/window` still show the pages as they are.
-5. Ask for the tag on that same commit ("Releasing from a tag" below).
+5. **The release commit.** The branch holds the newest `main`, and `docs/gates.toml` has no `[[register_growth]]` block that `main` has too (`./dev land` would take it out in a commit of its own). Set the
+   day of the tag in the changelog and renew the status line of the README. From here until step 7 nothing else lands.
+6. **Two runs on exactly this commit,** started by hand, side by side. The tag asks for both:
+   - `./dev ci dispatch ci.yml --ref <branch> --input os_full=true --max 30m`: every test on every system. The run that `./dev land` starts by itself tests only what the branch changes, and the tag refuses it.
+   - the rehearsal of step 3 once more.
+
+   A test that passed only at its second try (FLAKY) counts as red for the tag. For `ci.yml` run the failed tests first (`--input since_run=<run>`), then the whole run again. A rehearsal starts again, whole.
+7. When the run of `ci.yml` is green, land with `./dev land <branch>@<commit>`. It takes that run and adds no commit.
+8. With the packages of the second rehearsal: the commit, one start and one quit on each system. The checks of step 4 still count when only texts and `docs/gates.toml` changed since; after a change of a program, those that it can touch are due again.
+9. Ask for the tag on that same commit ("Releasing from a tag" below).
 
 ### Checks by hand
 
