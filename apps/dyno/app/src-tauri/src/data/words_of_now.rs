@@ -48,7 +48,7 @@ fn faults(name: &str, source: &str) -> Vec<String> {
         if CLOCKS.iter().any(|clock| line.contains(clock)) {
             say("a page reads the clock; take `Standing::time` while it is drawn");
         }
-        let looks = ["Shows::Old(", "Shows::Then(", "Shows::Renews(", ".however_old()"];
+        let looks = ["Shows::Old(", "Shows::Then(", "Shows::Renews(", ".however_old()", ".last_known()"];
         if looks.iter().any(|l| line.contains(l)) && !LOOKS.contains(&name) {
             say("a page looks into the state of a value; draw it with `data::all(...)`");
         }
@@ -82,6 +82,7 @@ fn each_fault_is_found_when_it_is_there() {
     assert_eq!(count("let at = jiff::Timestamp::now();"), 1);
     assert_eq!(count("    Shows::Old(value, ..) => value,"), 1);
     assert_eq!(count("let v = shows.however_old();"), 1);
+    assert_eq!(count("let v = self.scans.last_known();"), 1);
     assert_eq!(faults(LOOKS[0], "let v = shows.however_old();").len(), 0);
 }
 

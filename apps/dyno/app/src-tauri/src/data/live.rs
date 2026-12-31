@@ -40,8 +40,8 @@ pub enum Counts {
 
 impl Counts {
     /// For a question that is asked so often: until the third one had no answer.
-    pub fn each(often: Duration) -> Self {
-        Counts::For(often * 3 + Duration::from_secs(15))
+    pub const fn each(often: Duration) -> Self {
+        Counts::For(often.saturating_mul(3).saturating_add(Duration::from_secs(15)))
     }
 
     fn is_over(self, at: Timestamp, now: Timestamp) -> bool {
@@ -530,6 +530,11 @@ impl<T> Live<T> {
         self.kept
             .as_ref()
             .is_some_and(|kept| kept.from.is_some() && kept.from == standing.agent)
+    }
+
+    /// The last value, however old. Only for a model's decision, such as which row is chosen; what a person sees comes from [`all`].
+    pub fn last_known(&self) -> Option<&T> {
+        self.kept.as_ref().map(|kept| &kept.value)
     }
 
     /// What is seen of it now. A page gets it through [`all`].
