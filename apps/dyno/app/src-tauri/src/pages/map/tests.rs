@@ -193,6 +193,10 @@ fn a_step_has_its_number_its_shade_and_its_dot() {
         let (land, shades) = (land(&t), shades(&t));
         assert!(contrast(land, t.colors.surface_1) >= 1.5, "{scheme:?}: the land on the sea");
         assert!(contrast(shades[0], land) >= 1.5, "{scheme:?}: the first step on the land");
+        assert!(
+            contrast(shades[0], t.colors.surface_1) >= 1.5,
+            "{scheme:?}: the first step on the sea"
+        );
         for pair in shades.windows(2) {
             let apart = contrast(pair[0], pair[1]);
             assert!(apart >= 1.3, "{scheme:?}: {apart}");
@@ -269,6 +273,9 @@ fn flagged_is_a_word_and_not_only_a_colour() {
         "{}",
         says[2]
     );
+    assert_eq!(says.len(), 3);
+    bad.includes_content_networks = true;
+    assert!(about(&bad, &en)[3].contains("content network"));
     let many = |n: usize| {
         let all = WORLD.iter().take(n).map(|c| CountryCount {
             flagged: 1,
@@ -393,6 +400,12 @@ mod in_a_window {
         assert!(!main.shows("country-tip") && !main.shows("no-database"));
         points_at(&main, "DE");
         assert!(main.shows("country-tip") && main.shows("Germany") && main.shows("2\u{a0}connections") && main.shows("web"));
+        let (tip, world) = (main.bounds("country-tip").unwrap(), main.bounds("world").unwrap());
+        assert!(tip.origin.y > dot(&main, "DE").y, "it covers no dot");
+        assert!(
+            tip.bottom() <= world.bottom() && tip.right() <= world.right(),
+            "and is seen as a whole"
+        );
         points_at(&main, "SG");
         assert!(!main.shows("country-tip"), "nothing goes there");
         // In the country, far from its dot.
@@ -433,6 +446,9 @@ mod in_a_window {
         assert!(top("DE") < top("BR"), "most connections first");
         main.click("title-country");
         assert!(top("BR") < top("DE"));
+        main.click("as-map");
+        assert!(main.shows("world") && !main.shows("show-DE"));
+        main.click("as-table");
         main.click("show-DE");
         stage.until("only its connections are there", || {
             main.shows("one-country") && main.shows("2\u{a0}connections, 1\u{a0}program, 2\u{a0}remote hosts")

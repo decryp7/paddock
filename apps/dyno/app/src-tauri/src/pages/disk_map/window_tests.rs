@@ -365,10 +365,13 @@ fn only_the_map_that_is_shown_is_forgotten(cx: &mut TestAppContext) {
             main.shows("scan-again") && saved().iter().any(|n| n.contains(name))
         });
     }
+    // A map is saved after its scan has ended.
+    let on_disk = || stage.agent.shared().disk.cache().map_or(0, |cache| cache.list().len());
+    stage.until("both are saved", || on_disk() == 2);
     // Only a map that an earlier agent has saved offers it.
     stage.agent_goes();
     stage.next_agent();
-    stage.until("both were saved", || saved().len() == 2);
+    stage.until("the next agent has both", || saved().len() == 2);
     let films = saved()[0].clone();
     main.click("pick-volume").click(&films);
     stage.until("the saved map is shown", || main.shows("saved") && main.shows("rings"));
