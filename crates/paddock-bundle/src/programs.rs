@@ -59,7 +59,7 @@ pub fn build(places: Places<'_>, to: &Path) -> Result<Source, BundleError> {
     Ok(source)
 }
 
-/// The names that `paddock-setup` has to be built with. The key for updates comes from whoever builds, in `PADDOCK_SETUP_UPDATE_KEY`; the
+/// The names that `paddock-setup` has to be built with. The key for updates comes from whoever builds, in `PADDOCK_UPDATE_PUBKEY`; the
 /// check of the finished package says when it is missing or another one than the app's.
 fn names(manifest: &Manifest) -> [(&'static str, String); 3] {
     let main = format!("{}{}", manifest.program, std::env::consts::EXE_SUFFIX);

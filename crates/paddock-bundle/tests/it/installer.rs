@@ -18,9 +18,10 @@ use std::process::Command;
 
 const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
 /// The files of the installed app.
-const INSTALLED: [&str; 7] = [
+const INSTALLED: [&str; 8] = [
     "installed-files.txt",
     "legal/NOTICES.md",
+    "nsis.txt",
     "packaged-as",
     "paddock-setup.exe",
     "try-agent.exe",

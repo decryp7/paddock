@@ -227,6 +227,7 @@ fn made(code: i32) -> (Result<i32, String>, String) {
     write_program(dir.join("cargo"), cargo).unwrap();
     let mut env = scene.env.clone();
     env.insert("PADDOCK_MAKENSIS".into(), "/m".into());
+    env.insert("PADDOCK_UPDATE_PUBKEY".into(), "public".into());
     let got = make_with(&folders, &env, &mut Vec::new());
     let given = scene.read("cargo-env") + &scene.read("env") + &scene.read("given") + &scene.read("cargo-was");
     (
@@ -245,6 +246,8 @@ fn the_bundler_is_built_and_started_and_its_answer_is_the_answer() {
         assert!(given.contains("AT/app AT/repo/crates/paddock-setup AT/build AT/out\n"), "{given}");
         assert!(given.contains("AT/repo/crates build --locked -p paddock-bundle"), "{given}");
         assert!(given.contains("PADDOCK_MAKENSIS=/m\n"), "{given}");
+        // Both the app and `paddock-setup` are built with it.
+        assert!(given.contains("PADDOCK_UPDATE_PUBKEY=public\n"), "{given}");
         // Cargo starts the `build.rs` of every dependency, and the bundler builds what the branch brings.
         assert_eq!(given.lines().filter(|line| line.starts_with("PATH=")).count(), 2, "{given}");
         assert!(!given.contains(TOKEN), "{given}");

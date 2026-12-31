@@ -1388,7 +1388,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
 
 The installer's work for per-machine Windows installs. A library (pure core, tested on any host) and one binary,
 `paddock-setup.exe`, which each app's Windows bundle job builds with the app's constants compiled in
-(`PADDOCK_SETUP_IDENTIFIER`, `PADDOCK_SETUP_PRODUCT`, `PADDOCK_SETUP_MAIN`, `PADDOCK_SETUP_UPDATE_KEY`, and for the version
+(`PADDOCK_SETUP_IDENTIFIER`, `PADDOCK_SETUP_PRODUCT`, `PADDOCK_SETUP_MAIN`, `PADDOCK_UPDATE_PUBKEY`, and for the version
 resource `PADDOCK_SETUP_PRODUCT`: `FileDescription` becomes "<App> update"). The program has its own version (`paddock-setup`'s crate
 version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `check-version` only compares for equality), not the app's, and a deterministic link, so an unchanged program is the same bytes in every app release.
 
@@ -1864,7 +1864,7 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - A package to try without a key: `updates = false` in `bundle.toml`. Its file is then called `Paddock Sample (no updates)_...`, and it is refused as
   a release.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
-- For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13. `paddock-setup` comes into the installer
+- For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13, whose licences go in as `nsis.txt`. `paddock-setup` comes into the installer
   and the .deb by itself, because an update needs an administrator there; `side_programs` never names it.
 - For Linux `deb` and `appimage` each have `items`, `pack` and `check`, both from `[linux]`. The C library that the .deb asks for is read from the
   programs, and `glibc` in `bundle.toml` is the newest one that they may need. An AppImage brings no library of the building system; when the user's system
