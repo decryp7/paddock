@@ -10,6 +10,8 @@ use crate::logging;
 use crate::login::{self, LoginSystem};
 use crate::pages::saved::change_with;
 use crate::popover::{Ask, PopoverModel};
+use crate::pulse::{Pulse, Reading};
+use crate::tray_model::TipState;
 use crate::tray_model::{items_from_settings, parse_items, Throttle, TrayItems};
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alarms::AlarmState;
@@ -232,6 +234,11 @@ pub struct Shell {
     last_live: Mutex<Option<LiveUpdate>>,
     /// When `last_live` arrived, on `clock` (milliseconds); `u64::MAX` before the first.
     last_live_at: std::sync::atomic::AtomicU64,
+    /// The one place that judges whether what the agent sends is current, on `clock`.
+    pulse: Mutex<Pulse>,
+    /// A test holds the agent's own readings back.
+    #[cfg(test)]
+    pub(crate) shut: Mutex<bool>,
     /// The injected clock (the tray's away delay and how old a reading served to an MCP client may be).
     clock: Arc<dyn paddock_jobs::Clock>,
     /// A page or Settings section the main window was asked to open and has not taken yet (a window that is still being
@@ -256,7 +263,8 @@ pub struct Shell {
     reads_alarms: Mutex<()>,
     /// It could not be read, so it is not known which alarms hold. The next reading of the agent tries it again.
     alarms_due: AtomicBool,
-    keeps_measuring: AtomicBool,
+    /// Whether the agent goes on after a plain Quit. `None`: not known yet.
+    keeps_measuring: Mutex<Option<bool>>,
 }
 
 /// The oldest live update an MCP client may be given: three times the slowest pace the agent keeps with no window open (the
@@ -313,6 +321,8 @@ impl Shell {
             clock,
         } = parts;
         jobs.start_ids_at(APP_JOB_ID_BASE);
+        let usual = Duration::from_millis(Settings::default().sampling.interval_ms.into());
+        let pulse = Pulse::new(clock.monotonic(), usual);
         Arc::new_cyclic(|me| Shell {
             front,
             pixels,
@@ -324,6 +334,9 @@ impl Shell {
             away: crate::tray_away::AwayTimer::new(clock.clone()),
             clock,
             last_live_at: std::sync::atomic::AtomicU64::new(u64::MAX),
+            #[cfg(test)]
+            shut: Mutex::default(),
+            pulse: Mutex::new(pulse),
             throttle: Mutex::new(Throttle::new(TRAY_INTERVAL)),
             updates: AtomicU64::new(0),
             launch_at_login: Arc::new(Mutex::new(None)),
@@ -349,7 +362,7 @@ impl Shell {
             programs: Mutex::default(),
             reads_alarms: Mutex::default(),
             alarms_due: AtomicBool::new(false),
-            keeps_measuring: AtomicBool::new(false),
+            keeps_measuring: Mutex::new(None),
         })
     }
 
@@ -371,7 +384,7 @@ impl Shell {
 
     /// Whoever changes what the tray shows holds `tray` until it is handed over, so an older state never comes after a newer one.
     fn sync_icons(&self, tray: &mut TrayItems) {
-        let initial = tray.unavailable_frames(crate::tray_edge::dark_taskbar());
+        let initial = tray.unavailable_frames(crate::tray_edge::dark_taskbar(), &TipState::AgentAway);
         self.pixels.sync_items(tray.specs(), &initial);
     }
 
@@ -496,13 +509,13 @@ impl Shell {
 
     /// Whether the agent keeps measuring after a plain Quit changed: the tray menus' Quit says so.
     pub fn set_keeps_measuring(&self, keeps: bool) {
-        self.keeps_measuring.store(keeps, Ordering::SeqCst);
+        *lock(&self.keeps_measuring) = Some(keeps);
         self.pixels.set_keeps_measuring(keeps);
     }
 
-    /// Whether the agent goes on measuring after a plain Quit, as far as is known.
-    pub fn keeps_measuring(&self) -> bool {
-        self.keeps_measuring.load(Ordering::SeqCst)
+    /// Whether the agent goes on measuring after a plain Quit. `None`: not known yet.
+    pub fn keeps_measuring(&self) -> Option<bool> {
+        *lock(&self.keeps_measuring)
     }
 
     /// A Keep awake entry of the tray menu was chosen: ask the agent (it answers with the new view, which is pushed back).
@@ -697,6 +710,12 @@ impl Shell {
         }
     }
 
+    /// Whether nothing is asked for the popup, and nothing is wanted.
+    #[cfg(test)]
+    pub(crate) fn popover_is_quiet(&self) -> bool {
+        !self.asking.load(Ordering::SeqCst) && !self.popover_refresh_wanted()
+    }
+
     /// The popup's widgets, in the person's order.
     pub fn popover_placements(&self) -> Vec<paddock_widgets::Placement<dyno_core::widgets::PopoverWidget>> {
         lock(&self.popover).placements().to_vec()
@@ -744,6 +763,113 @@ impl Shell {
     /// How often the settings want a reading. Before the agent has told them, it is the usual.
     pub fn sampling_interval(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.sampling_ms.load(Ordering::Relaxed).into())
+    }
+
+    /// How often readings like this one are meant to come. An agent that doesn't say it leaves what the settings want.
+    pub fn comes_each(&self, update: &LiveUpdate) -> std::time::Duration {
+        let each = std::time::Duration::from_millis(update.overhead.sampling_interval_ms.into());
+        if each.is_zero() {
+            self.sampling_interval()
+        } else {
+            each
+        }
+    }
+
+    /// Why nothing current is there, for whoever shows readings. `None`: something is there or on its way.
+    pub(crate) fn trouble(&self) -> Option<String> {
+        lock(&self.pulse).trouble().map(str::to_owned)
+    }
+
+    /// Why nobody answers now. `None`: the agent runs, or starts for the first time.
+    pub(crate) fn away_because(&self) -> Option<String> {
+        lock(&self.pulse).away()
+    }
+
+    /// The person wants another try. A new connection is made for it.
+    pub(crate) fn tries_again(&self) {
+        lock(&self.pulse).tries_again(self.clock.monotonic());
+    }
+
+    /// Looks whether readings still come, with every window closed as well.
+    pub fn looks(&self) {
+        // Held to the end: a reading that comes meanwhile is drawn after this.
+        let mut tray = lock(&self.tray);
+        // The agent slows down when the last window closes or the person chose a longer time, and says so only with its next reading.
+        let mut slowest = self.sampling_interval();
+        if !self.front.window_open() {
+            slowest = slowest.max(Duration::from_millis(dyno_core::sampling::UNWATCHED_SYSTEM_MS.into()));
+        }
+        let silent = {
+            let mut pulse = lock(&self.pulse);
+            let Some(why) = pulse.looks(self.clock.monotonic(), slowest).map(str::to_owned) else {
+                return;
+            };
+            logging::warn(&format!("nothing current comes from the agent: {why}"));
+            pulse.is_silent()
+        };
+        let now = Timestamp(now_millis());
+        if silent {
+            lock(&self.popover).agent_silent(now);
+            let frames = tray.unavailable_frames(crate::tray_edge::dark_taskbar(), &TipState::AgentSilent);
+            self.pixels.show_disconnected(&frames);
+        } else {
+            lock(&self.popover).agent_lost(now);
+        }
+        self.emit_popover(now);
+    }
+
+    /// A reading of the agent.
+    pub(crate) fn reads(&self, update: LiveUpdate) {
+        let came = lock(&self.pulse).came(update.system.at, self.clock.monotonic(), self.comes_each(&update));
+        if came == Reading::Old {
+            logging::debug("the agent sent the reading from before the trouble again");
+            return;
+        }
+        let n = self.updates.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(ms) = self.first_data.first_update(Instant::now()) {
+            logging::info(&format!("first data {ms} ms after the connection"));
+        }
+        if n == 1 || n.is_multiple_of(LOG_EVERY) {
+            logging::info(&format!(
+                "live update #{n}: cpu {:.0}%, memory {:.0}%, {} top apps, {} processes",
+                update.system.cpu.total,
+                update.system.memory_percent(),
+                update.top_cpu.len(),
+                update.processes.as_ref().map_or(0, Vec::len)
+            ));
+        }
+        // Taken for each one, so that whoever holds it to say that nothing comes has ended.
+        let mut tray = lock(&self.tray);
+        if self.throttle.lock().unwrap_or_else(|e| e.into_inner()).allow(Instant::now()) {
+            // The taskbar's scale may have changed: every item is drawn again at the new size.
+            #[cfg(not(target_os = "macos"))]
+            if tray.set_px(crate::tray_edge::icon_px()) {
+                logging::info("tray: the icon size changed, drawing every item again");
+            }
+            for (id, frame) in tray.frames(&update, crate::tray_edge::dark_taskbar()) {
+                self.pixels.paint(&id, &frame);
+            }
+        }
+        drop(tray);
+        self.renew_programs(&update);
+        if self.alarms_due.swap(false, Ordering::SeqCst) {
+            if let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) {
+                let begun = background::run("dyno-alarms", move || me.read_alarms(&*link));
+                self.alarms_due.store(!begun, Ordering::SeqCst);
+            }
+        }
+        *lock(&self.last_live) = Some(update.clone());
+        if came == Reading::New {
+            self.last_live_at.store(self.clock.now_ms(), Ordering::SeqCst);
+        }
+        if lock(&self.popover).agent_back() {
+            logging::info("the agent sends readings again");
+        }
+        self.popover_tick(&update);
+        // With no window open nobody reads a (large) update.
+        if self.front.window_open() {
+            self.front.tell(Push::Live(Box::new(update)));
+        }
     }
 
     /// The navigation waiting for the main window, once.
@@ -794,12 +920,12 @@ impl Shell {
             let answer = link.call(Request::PopoverValues {
                 placements: ask.ids.clone(),
             });
-            me.asking.store(false, Ordering::SeqCst);
             match answer {
                 Ok(Reply::PopoverValues(values)) => me.popover_answered(ask.generation, values.0),
                 Ok(_) => me.popover_failed(&ask, "The agent answered something else."),
                 Err(e) => me.popover_failed(&ask, &e.message),
             }
+            me.asking.store(false, Ordering::SeqCst);
         });
         if !started {
             self.asking.store(false, Ordering::SeqCst);
@@ -856,7 +982,11 @@ impl Shell {
             ..Default::default()
         };
         let read = match link.call(Request::Alarms { filter }) {
-            Ok(Reply::Alarms(all)) => Some(all),
+            Ok(Reply::AlarmList(list)) if list.alarms.is_empty() && !list.not_read.is_empty() => {
+                logging::warn(&format!("could not read the open alarms: {}", list.not_read.join(" ")));
+                None
+            }
+            Ok(Reply::AlarmList(list)) => Some(list.alarms),
             Ok(_) => {
                 logging::warn("could not read the open alarms: the agent answered something else");
                 None
@@ -872,13 +1002,19 @@ impl Shell {
         lock(&self.tray).set_alarmed(metrics);
     }
 
+    /// What the icons mark now.
+    #[cfg(test)]
+    pub(crate) fn alarmed(&self) -> Vec<dyno_core::widgets::Metric> {
+        lock(&self.open_alarms).metrics()
+    }
+
     /// The agent is not running: after [`crate::tray_away::AWAY_DELAY`], if it is still away, every item shows its unavailable frame.
     fn agent_away(&self) {
         let me = self.me.clone();
         self.away.lost(move || {
             let Some(shell) = me.upgrade() else { return };
             let mut tray = lock(&shell.tray);
-            let frames = tray.unavailable_frames(crate::tray_edge::dark_taskbar());
+            let frames = tray.unavailable_frames(crate::tray_edge::dark_taskbar(), &TipState::AgentAway);
             logging::info(&format!(
                 "tray: the agent is still away after {} s, showing {} item(s) as unavailable",
                 crate::tray_away::AWAY_DELAY.as_secs(),
@@ -891,44 +1027,14 @@ impl Shell {
 
 impl Sink for Shell {
     fn live(&self, update: LiveUpdate) {
-        let n = self.updates.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some(ms) = self.first_data.first_update(Instant::now()) {
-            logging::info(&format!("first data {ms} ms after the connection"));
+        // Held while the reading goes through, so nothing comes after a test shut it.
+        #[cfg(test)]
+        let is_shut = lock(&self.shut);
+        #[cfg(test)]
+        if *is_shut {
+            return;
         }
-        if n == 1 || n.is_multiple_of(LOG_EVERY) {
-            logging::info(&format!(
-                "live update #{n}: cpu {:.0}%, memory {:.0}%, {} top apps, {} processes",
-                update.system.cpu.total,
-                update.system.memory_percent(),
-                update.top_cpu.len(),
-                update.processes.as_ref().map_or(0, Vec::len)
-            ));
-        }
-        if self.throttle.lock().unwrap_or_else(|e| e.into_inner()).allow(Instant::now()) {
-            let mut tray = lock(&self.tray);
-            // The taskbar's scale may have changed: every item is drawn again at the new size.
-            #[cfg(not(target_os = "macos"))]
-            if tray.set_px(crate::tray_edge::icon_px()) {
-                logging::info("tray: the icon size changed, drawing every item again");
-            }
-            for (id, frame) in tray.frames(&update, crate::tray_edge::dark_taskbar()) {
-                self.pixels.paint(&id, &frame);
-            }
-        }
-        self.renew_programs(&update);
-        if self.alarms_due.swap(false, Ordering::SeqCst) {
-            if let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) {
-                let begun = background::run("dyno-alarms", move || me.read_alarms(&*link));
-                self.alarms_due.store(!begun, Ordering::SeqCst);
-            }
-        }
-        *lock(&self.last_live) = Some(update.clone());
-        self.last_live_at.store(self.clock.now_ms(), Ordering::SeqCst);
-        self.popover_tick(&update);
-        // With no window open nobody reads a (large) update.
-        if self.front.window_open() {
-            self.front.tell(Push::Live(Box::new(update)));
-        }
+        self.reads(update);
     }
 
     fn alert(&self, alert: Alert) {
@@ -1049,12 +1155,20 @@ impl Sink for Shell {
         ));
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status.clone());
         self.hub.report(&status);
+        let is_trying = {
+            let mut pulse = lock(&self.pulse);
+            pulse.stands(status.clone(), self.clock.monotonic());
+            pulse.is_trying()
+        };
         if matches!(status.state, crate::dto::AgentState::Running) {
+            // The popup is back with the first new reading. What it holds until then is from before.
             self.away.back();
-            lock(&self.popover).agent_back();
         } else {
             self.agent_away();
-            lock(&self.popover).agent_lost(Timestamp(now_millis()));
+            // The new connection that the person asked for ends the old one. That is no news.
+            if !is_trying {
+                lock(&self.popover).agent_lost(Timestamp(now_millis()));
+            }
         }
         self.emit_popover(Timestamp(now_millis()));
         self.front.tell(Push::Agent(status));

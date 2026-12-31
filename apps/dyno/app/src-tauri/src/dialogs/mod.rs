@@ -22,9 +22,14 @@ pub fn find_lockers(window: &mut Window, cx: &mut App) {
 
 /// Offers a search of the web for `about`. Nothing is sent before the person clicks.
 pub fn search_the_web(about: SharedString, window: &mut Window, cx: &mut App) {
+    search_the_web_for(about.clone(), about, window, cx);
+}
+
+/// Offers a search of the web for `text`, which can be long. `about` is its short name in the title.
+pub fn search_the_web_for(about: SharedString, text: SharedString, window: &mut Window, cx: &mut App) {
     let title = format!("Search the web: {about}");
     open(title.into(), window, cx, move |window, cx| {
-        web_search::WebSearch::new(about, window, cx)
+        web_search::WebSearch::new(about, text, window, cx)
     });
 }
 

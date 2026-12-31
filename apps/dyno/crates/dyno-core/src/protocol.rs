@@ -107,6 +107,7 @@ use serde::{Deserialize, Serialize};
 /// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
 /// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
 /// `StartupEntry.impact` is gone: nothing ever measured what a start costs.
+/// `Reply::AlarmList` holds the alarms that were asked for, and why some may be missing.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -910,8 +911,10 @@ pub enum Reply {
     Plugins(Vec<PluginInfo>),
     /// The hardware inventory. Appended.
     Inventory(Box<crate::inventory::SystemInventory>),
-    /// Alarms. Appended.
+    /// The alarms that a request changed, as they are now. Appended.
     Alarms(Vec<crate::alarms::Alarm>),
+    /// The alarms that were asked for, and why some may be missing.
+    AlarmList(crate::alarms::AlarmList),
     /// Alarm statistics. Appended.
     AlarmStats(Box<crate::alarms::AlarmStats>),
     /// Alarm changes. Appended.
@@ -1079,6 +1082,7 @@ impl Reply {
             Reply::Plugins(x) => v(x),
             Reply::Inventory(x) => v(x),
             Reply::Alarms(x) => v(x),
+            Reply::AlarmList(x) => v(x),
             Reply::AlarmStats(x) => v(x),
             Reply::AlarmChanges(x) => v(x),
             Reply::Captured(x) => v(x),
@@ -1234,7 +1238,7 @@ pub enum Message {
     /// Agent → app: a new activity entry.
     Activity(ActivityEntry),
     /// Agent → app: an alarm changed (raised, acknowledged, cleared...). Appended.
-    Alarm(crate::alarms::AlarmChange),
+    Alarm(Box<crate::alarms::AlarmChange>),
     /// Agent → app: a disk scan's status changed (at most four per second per scan, a final one at the end). Appended.
     DiskScan(Box<crate::disk::scan::DiskScanStatus>),
     /// Agent → app: the volumes mounted now changed (one came, one went, one stopped answering). Appended.
@@ -1607,6 +1611,7 @@ mod tests {
                 crate::process::ListOrReason::capped(vec![]),
             ))),
             Reply::Alarms(vec![]),
+            Reply::AlarmList(Default::default()),
             Reply::AlarmStats(Box::default()),
             Reply::AlarmChanges(vec![]),
             Reply::Benchmarks(Box::default()),
@@ -1659,6 +1664,7 @@ mod tests {
                 path: "/x.jsonl".into(),
                 bytes: 1,
                 count: 1,
+                left_out: None,
             }),
             Reply::DiagnosticsFiles(Box::default()),
             Reply::RecorderSnapshot(Box::new(crate::recorder::RecorderSnapshot::new(

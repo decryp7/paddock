@@ -316,17 +316,28 @@ mod tests {
         assert!(uuid_text([0; 16]).is_err());
     }
 
-    /// Against this computer. A container's file system has no identity, and then nothing is measured here.
+    /// Against this computer. A container's own file system has no identity; the build folder can lie on a real drive there.
     #[test]
     fn an_open_file_its_folder_and_the_list_of_mounts_have_one_identity() {
-        let dir = paddock_testkit::private_tempdir().unwrap();
-        let folder = match of_folder(dir.path()) {
-            Ok(id) => id,
+        let build = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let places = [
+            paddock_testkit::private_tempdir().unwrap(),
+            paddock_testkit::PrivateTemp::new_in(&build).unwrap(),
+        ];
+        let mut without = Vec::new();
+        let found = places.into_iter().find_map(|dir| match of_folder(dir.path()) {
+            Ok(id) => Some((dir, id)),
             // Windows tells it of every drive of its own.
             Err(e) if e.kind() == io::ErrorKind::Unsupported && !cfg!(windows) => {
-                paddock_testkit::not_measured!(&format!("the folder for temporary files has no identity ({e})"))
+                without.push(e.to_string());
+                None
             }
             Err(e) => panic!("{e}"),
+        });
+        let Some((dir, folder)) = found else {
+            paddock_testkit::not_measured!(&format!(
+                "neither the folder for temporary files nor the build folder has an identity: {without:?}"
+            ))
         };
         assert!(!folder.is_empty());
         let file = File::create_new(dir.path().join("file")).unwrap();

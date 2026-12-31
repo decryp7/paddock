@@ -248,7 +248,7 @@ fn ensure_result_names_what_an_unanswered_registration_means_with_and_without_th
 fn the_verbs_print_and_fail_as_they_always_did() {
     use crate::service::run_verb;
     let rig = Rig::new();
-    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()));
+    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()), false);
     assert_eq!(run_verb("status", &mut unit).unwrap(), "not installed");
     assert_eq!(run_verb("ensure", &mut unit).unwrap(), "nothing to do");
     assert_eq!(run_verb("install", &mut unit).unwrap(), "installed and started");
@@ -266,4 +266,22 @@ fn the_verbs_print_and_fail_as_they_always_did() {
         run_verb("install", &mut unit).is_err(),
         "a failing verb is an error, which the command line turns into an exit code"
     );
+}
+
+/// `service install` says why, and `service ensure`, which a package calls, does nothing. What is there can still be removed.
+#[test]
+fn from_an_appimage_the_verbs_register_nothing() {
+    let rig = Rig::new();
+    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()), true);
+    assert_eq!(unit.install().unwrap_err(), NOT_FROM_AN_APPIMAGE);
+    assert_eq!(unit.ensure(), Ok(false));
+    assert_eq!(rig.unit_text(), None);
+    let rig = rig.installed();
+    let theirs = "[Service]\nExecStart=/old/paddock-dyno-agent run\n";
+    rig.sys.put_file(&rig.unit, theirs);
+    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()), true);
+    assert_eq!(unit.ensure(), Ok(false));
+    assert_eq!(rig.unit_text().as_deref(), Some(theirs));
+    unit.uninstall().unwrap();
+    assert_eq!(rig.unit_text(), None);
 }

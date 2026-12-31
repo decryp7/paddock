@@ -73,6 +73,11 @@ pub fn manager(
     )
 }
 
+/// Why an AppImage registers no service. It is mounted only while it runs, so a unit would name a program that isn't there at the next login.
+pub const NOT_FROM_AN_APPIMAGE: &str =
+    "Dyno runs from an AppImage, which is there only while it is open, so the system can't start the agent \
+     by itself. Open Dyno, and it starts its agent. With Start at login on, Dyno opens by itself.";
+
 /// The real system for one call: `systemctl` with a bounded wait.
 pub fn real_system() -> SystemFactory {
     Box::new(|| -> Box<dyn System> { Box::new(paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10))) })
@@ -181,36 +186,47 @@ pub fn status_line(m: &mut Manager) -> String {
 }
 
 /// The `dyno-agent service` verbs on Linux: thin callers of the manager, with the words and exit codes the packages and docs know.
-pub struct Unit(Manager);
+pub struct Unit {
+    manager: Manager,
+    /// It registers nothing then ([`NOT_FROM_AN_APPIMAGE`]).
+    in_appimage: bool,
+}
 
 impl Unit {
     /// The verbs for the unit of the current user, starting `exe`.
     pub fn for_current_user(exe: &Path) -> Result<Unit, String> {
-        real_manager(exe, env!("CARGO_PKG_VERSION"), install_timings()).map(Unit)
+        let in_appimage = paddock_env::appimage::runs_from(exe, &|name| std::env::var_os(name)).is_some();
+        real_manager(exe, env!("CARGO_PKG_VERSION"), install_timings()).map(|manager| Unit::new(manager, in_appimage))
     }
 
     /// The verbs of a manager built elsewhere (tests).
-    pub fn new(manager: Manager) -> Unit {
-        Unit(manager)
+    pub fn new(manager: Manager, in_appimage: bool) -> Unit {
+        Unit { manager, in_appimage }
     }
 }
 
 impl Verbs for Unit {
     fn install(&mut self) -> Result<(), String> {
+        if self.in_appimage {
+            return Err(NOT_FROM_AN_APPIMAGE.into());
+        }
         // A command-line verb: nothing cancels it, so it owns a flag that is never set.
-        install(&mut self.0, &AtomicBool::new(false))
+        install(&mut self.manager, &AtomicBool::new(false))
     }
 
     fn uninstall(&mut self) -> Result<(), String> {
-        uninstall(&mut self.0)
+        uninstall(&mut self.manager)
     }
 
     fn ensure(&mut self) -> Result<bool, String> {
-        ensure(&mut self.0, false, &AtomicBool::new(false))
+        if self.in_appimage {
+            return Ok(false);
+        }
+        ensure(&mut self.manager, false, &AtomicBool::new(false))
     }
 
     fn status(&mut self) -> String {
-        status_line(&mut self.0)
+        status_line(&mut self.manager)
     }
 }
 

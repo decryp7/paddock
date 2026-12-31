@@ -25,6 +25,7 @@ type Work = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub struct Step {
     what: SharedString,
     work: Work,
+    goes_last: bool,
 }
 
 impl Step {
@@ -34,7 +35,14 @@ impl Step {
         Self {
             what: what.into(),
             work: Arc::new(work),
+            goes_last: false,
         }
+    }
+
+    /// Only when nothing else is left, because the others need it while they are tried again. Once that far, a new try is about this one only.
+    pub fn goes_last(mut self) -> Self {
+        self.goes_last = true;
+        self
     }
 }
 
@@ -60,6 +68,7 @@ pub fn start(name: impl Into<SharedString>, steps: Vec<Step>, cx: &mut App) {
         cx.new(|_| Removal {
             name,
             steps,
+            others_gone: false,
             now: Now::Nothing,
         })
     });
@@ -75,6 +84,8 @@ enum Now {
 struct Removal {
     name: SharedString,
     steps: Vec<Step>,
+    /// Only the steps that go last are left.
+    others_gone: bool,
     now: Now,
 }
 
@@ -86,7 +97,7 @@ impl Removal {
             choices: vec![dialogs::Choice::new("prepare", t("removal-prepare"))],
         };
         let asked = ask(window.window_handle(), question, cx);
-        let steps = self.steps.clone();
+        let (steps, others_gone) = (self.steps.clone(), self.others_gone);
         cx.spawn(async move |removal, cx| {
             match asked.await {
                 Ok(Some(_)) => {}
@@ -101,11 +112,10 @@ impl Removal {
                 return;
             }
             // From here on it goes on without the window.
-            let left = cx
-                .background_spawn(async move { steps.iter().filter_map(left_behind).collect::<Vec<_>>() })
-                .await;
+            let (left, others_gone) = cx.background_spawn(async move { take_away(&steps, others_gone) }).await;
             cx.update(crate::login::look_again);
             let told = removal.update(cx, |removal, cx| {
+                removal.others_gone = others_gone;
                 removal.now = Now::Done(left);
                 cx.notify();
             });
@@ -115,6 +125,19 @@ impl Removal {
         })
         .detach();
     }
+}
+
+/// What stayed behind, and whether that can only be a step that goes last.
+fn take_away(steps: &[Step], others_gone: bool) -> (Vec<SharedString>, bool) {
+    let (last, others): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.goes_last);
+    let mut left: Vec<_> = others.into_iter().filter(|_| !others_gone).filter_map(left_behind).collect();
+    let others_gone = left.is_empty();
+    if others_gone {
+        left = last.into_iter().filter_map(left_behind).collect();
+    } else {
+        left.extend(last.into_iter().map(|step| format!("{}: {}", step.what, t("removal-waits")).into()));
+    }
+    (left, others_gone)
 }
 
 fn left_behind(step: &Step) -> Option<SharedString> {

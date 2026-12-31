@@ -320,8 +320,9 @@ Measures how fast the computer is. Nothing runs before you click.
 2. Read how long it takes and how much it writes. Both stand below the choice.
 3. Leave the computer alone and choose **Run benchmarks**.
 
-- **The drive test** writes one file of its own and removes it at the end. It never touches your files. If Dyno isn't allowed to
-  write at the top of a drive, it offers to use a folder that you choose.
+- **The drive test** writes one file of its own and removes it at the end, or after a crash when the agent starts again. It never touches
+  your files. It goes past the system's cache, so the numbers are the drive's; where a drive doesn't allow that, the result says so. If
+  Dyno isn't allowed to write at the top of a drive, it offers to use a folder that you choose.
 - **Cancel works at any moment.** No clock ends a run. "Still working" and "Not responding" only tell you how it is going.
 - **Before and after a change** measures twice, for example before and after you changed a power setting, and compares.
 - **Reading the results:** each number is the middle one of several measurements, with the range beside it. "Unsteady" means that they

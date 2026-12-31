@@ -18,10 +18,9 @@ use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-/// The front of the windows, with a door for the agent's readings.
+/// The front of the windows. It notes the moment of the newest reading.
 struct Door {
     front: Arc<dyn Front>,
-    open: Arc<Mutex<bool>>,
     newest: Arc<Mutex<Option<Timestamp>>>,
 }
 
@@ -30,15 +29,11 @@ impl Front for Door {
         self.front.window_open()
     }
     fn tell(&self, push: Push) {
-        // Held while it goes through, so nothing comes after the door is shut.
-        let open = self.open.lock().unwrap();
         let at = match &push {
             Push::Live(update) => Some(update.system.at),
             _ => None,
         };
-        if *open || at.is_none() {
-            self.front.tell(push);
-        }
+        self.front.tell(push);
         if at.is_some() {
             *self.newest.lock().unwrap() = at;
         }
@@ -75,6 +70,21 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
+/// The clock of the windows, which stands still until the test moves it: the shell and the pages see the same time.
+struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
+
+impl paddock_jobs::Clock for StageClock {
+    fn monotonic(&self) -> Duration {
+        self.0.now().saturating_duration_since(self.1)
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        paddock_jobs::SystemClock.wall()
+    }
+    fn wait(&self, d: Duration, cancel: &paddock_jobs::CancelToken) -> Result<(), paddock_jobs::Cancelled> {
+        paddock_jobs::SystemClock.wait(d, cancel)
+    }
+}
+
 /// One part of a page in a window of its own. As in Dyno's windows it hears the mouse button, so nothing moves away under a press.
 struct Alone<V>(Entity<V>);
 
@@ -93,8 +103,6 @@ pub(crate) struct Stage {
     pub icon: Rc<Memory>,
     /// So many messages the system showed before the test began: a slow start says that it is slow.
     earlier: usize,
-    /// Whether the agent's own readings reach the windows.
-    pub readings: Arc<Mutex<bool>>,
     /// The moment of the last one that came as far as the windows.
     pub newest: Arc<Mutex<Option<Timestamp>>>,
     pub login: FakeLogin,
@@ -146,20 +154,20 @@ impl Stage {
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         // The agent, the link and the questions run on threads of their own.
         cx.executor().allow_parking();
-        let readings = Arc::new(Mutex::new(true));
-        let open = readings.clone();
         let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
         let sees = newest.clone();
+        let time = cx.executor();
+        let clock = Arc::new(StageClock(time.clone(), time.now()));
         let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
-            front: Arc::new(Door { front, open, newest: sees }),
+            front: Arc::new(Door { front, newest: sees }),
             pixels,
             hub,
             jobs,
-            clock: Arc::new(paddock_jobs::SystemClock),
+            clock,
             paces: agent_start::Paces::default(),
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
@@ -179,7 +187,6 @@ impl Stage {
             toaster,
             icon,
             earlier: 0,
-            readings,
             newest,
             login,
             tmp,
@@ -271,6 +278,11 @@ impl Stage {
             self.cx.run_until_parked();
             holds()
         });
+    }
+
+    /// Lets time pass for the windows and the shell.
+    pub fn later(&self, time: Duration) {
+        self.cx.executor().advance_clock(time);
     }
 
     pub fn link(&self) -> Arc<crate::link::AgentLink> {
@@ -492,7 +504,7 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
 }
 
 /// Counts how often Dyno begins to end.
-fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
+pub(super) fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
     let ends = Arc::new(Mutex::new(0));
     let count = ends.clone();
     stage.cx.update(|cx| {
@@ -926,21 +938,24 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
     for os in ["macos", "linux"] {
-        let says = super::what_quitting_ends(os);
+        let says = super::what_quitting_ends(os, false);
         assert!(
             says.contains("goes on measuring after you quit it, and planned sleep still comes"),
             "{says}"
         );
         assert!(says.contains("Without it, both stop"), "{says}");
     }
-    let says = super::what_quitting_ends("windows");
-    assert!(
-        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
-        "{says}"
-    );
+    let says = super::what_quitting_ends("windows", false);
+    let image = super::what_quitting_ends("linux", true);
+    for says in [says, image] {
+        assert!(
+            says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+            "{says}"
+        );
+    }
     let stage = Stage::new(cx);
     let page = at_login_settings(&stage);
-    let says = super::what_quitting_ends(std::env::consts::OS);
+    let says = super::what_quitting_ends(std::env::consts::OS, false);
     assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
 }
 
@@ -1045,7 +1060,6 @@ fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let left_out = [
         ("notices::List", "being built, roadmap 937 (840)"),
-        ("removal", "being built, roadmap 937 (841)"),
         ("safe_mode", "being built, roadmap 937 (842)"),
         ("dock", "Dyno has pages, and no panels to move"),
         ("frame::Activity", "one list of pages at the side, and no places above it"),
@@ -1068,4 +1082,43 @@ fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
         ("report::AppInfo", "taken from paddock-diag"),
     ];
     paddock_desktop::same_as_sample::check(&source, &left_out).unwrap_or_else(|faults| panic!("{faults}"));
+}
+
+/// "Prepare removal", up to its end.
+fn prepares_removal(stage: &Stage, page: &Page) {
+    stage.until("it can be pressed", || page.shows("removal-prepare"));
+    page.click("removal-prepare");
+    stage.cx.run_until_parked();
+    let asks = stage
+        .cx
+        .read(|cx| paddock_desktop::dialogs::blocking(page.window().window_id(), cx));
+    Page::new("dialog", asks.expect("a question"), &stage.cx).click("prepare");
+    stage.cx.run_until_parked();
+}
+
+/// Whoever puts Dyno in the Trash finds nothing of it that still starts or runs. The helper goes first, because only the agent can remove it.
+#[gpui::test]
+fn before_dyno_goes_it_takes_away_what_it_set_up(cx: &mut TestAppContext) {
+    use crate::testrig::{Is, MadeUpHelper};
+    let stage = Stage::new(cx);
+    let (helper, answer) = MadeUpHelper::new(Is::On);
+    stage.agent_goes();
+    stage.agent.helper_is(helper.clone());
+    stage.next_agent();
+    let page = at_login_settings(&stage);
+    page.click("login-switch");
+    stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
+    let before = changes(&stage).len();
+    page.click(paddock_desktop::removal::SECTION);
+    // What the person will say to the system. A test's background work runs on its own thread, so it can't answer in between.
+    answer.send(Err("You chose Cancel, so the helper is still there.".into())).unwrap();
+    prepares_removal(&stage, &page);
+    assert_eq!(changes(&stage)[before..], ["service uninstall", "app item false"]);
+    let agent_waits = format!("The agent: {}", gpui::text::t("removal-waits"));
+    let said = format!("The helper: You chose Cancel, so the helper is still there.\n{agent_waits}");
+    assert!(page.shows(&said) && !page.shows("removal-quit") && stage.agent.runs());
+    answer.send(Ok(())).unwrap();
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
+    assert_eq!(helper.prompts.load(Ordering::SeqCst), 2);
 }

@@ -1,11 +1,12 @@
 //! The icons, their menu and their popup in a whole Dyno, on icons in memory.
 
-use crate::app::tests::Stage;
+use crate::app::tests::{ends, Stage};
 use crate::tray_hint;
 use dyno_core::health::HealthReport;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::Page;
+use gpui::theme::Theme;
 use gpui::TestAppContext;
 use paddock_desktop::tray::{Event, Place, Rect};
 use paddock_desktop::{notices, windows};
@@ -105,6 +106,135 @@ fn with_the_agent_away_the_popup_says_so_and_shows_no_score(cx: &mut TestAppCont
     stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
 }
 
+/// The person's own order, from the top. With none left, the popup says how to get some.
+#[gpui::test]
+fn the_popup_shows_the_widgets_in_their_order_or_offers_to_choose(cx: &mut TestAppContext) {
+    use dyno_core::widgets::SurfaceEdit;
+    use paddock_widgets::{Edit, PlacementId};
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    let widgets = ["active-alarms", "disk-space", "cpu-memory"];
+    let tops = || widgets.map(|id| page.bounds(&format!("popup-{id}")).map(|b| f32::from(b.origin.y)));
+    let first = tops();
+    assert!(first[0].is_some() && first[0] < first[1] && first[1] < first[2], "{first:?}");
+    let edit = |edit| {
+        let edit = SurfaceEdit::Popover(edit);
+        let request = Request::EditWidgetLayout { edit, base_revision: None };
+        stage.link().call(request).unwrap();
+    };
+    let id = |id: &str| PlacementId::new(id).unwrap();
+    edit(Edit::Move {
+        id: id("cpu-memory"),
+        to: 0,
+    });
+    stage.until("the popup follows", || tops()[2] < tops()[0]);
+    for widget in widgets {
+        edit(Edit::Remove { id: id(widget) });
+    }
+    stage.until("nothing is left", || page.shows("Choose widgets"));
+    page.click("Choose widgets");
+    stage.until("the settings are open", || {
+        stage.cx.read(|cx| windows::get("settings", cx)).is_some()
+    });
+}
+
+/// "Memory, 88.8 of 99.9 GB" is not cut. Its letters are 135.02 px wide at 12 px in the font's own file; a window in memory has other letters.
+#[gpui::test]
+fn the_words_for_the_memory_fit_beside_the_cpu(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    let half = page.bounds("half-CPU").expect("both halves have one width");
+    assert!(f32::from(half.size.width) > 135.02, "{half:?}");
+    assert_eq!(stage.cx.read(|cx| f32::from(Theme::get(cx).text.label.size)), 12.0);
+}
+
+/// The two last entries both end Dyno. Only the last one stops an agent for good, whoever keeps it.
+#[gpui::test]
+fn the_menu_of_the_popup_customizes_and_quits(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    settled(&stage).click("popup-more").click("Customize widgets…");
+    stage.until("the settings are open", || {
+        stage.cx.read(|cx| windows::get("settings", cx)).is_some()
+    });
+    stage.shell().set_keeps_measuring(true);
+    let page = settled(&stage);
+    page.click("popup-more");
+    assert!(page.shows("Quit Dyno (keeps measuring)"));
+    drop(stage);
+    for (entry, is_noted) in [("Quit Dyno (stops measuring)", false), ("Quit and stop measuring", true)] {
+        let stage = Stage::new(cx);
+        let (root, ends) = (stage.link().dirs.root().to_path_buf(), ends(&stage));
+        stage.shell().set_keeps_measuring(false);
+        settled(&stage).click("popup-more").click(entry);
+        stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+        stage.until("the agent has ended", || !stage.agent.runs());
+        assert_eq!(crate::quit::peek_marker(&root).is_some(), is_noted, "{entry}");
+    }
+}
+
+#[gpui::test]
+fn the_popup_restarts_an_agent_that_stopped(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    stage.agent_goes();
+    stage.until("the popup says it", || page.shows("Agent stopped"));
+    stage.agent.refuses.store(false, std::sync::atomic::Ordering::SeqCst);
+    page.click("Restart agent");
+    stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
+}
+
+/// Between press and release the message above takes no room, so the click reaches what the person pressed.
+#[gpui::test]
+fn a_message_moves_nothing_away_under_a_press(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    let top = || page.bounds("popup-disk-space").unwrap().top();
+    let before = top();
+    page.hold("popup-disk-space", 0.0, 0.0);
+    stage.agent_goes();
+    stage.until("the popup knows it", || page.shows("Agent stopped"));
+    assert_eq!(top(), before);
+    page.release();
+    stage.until("the message has its room", || top() > before);
+}
+
+/// It stays connected and says nothing: no window is open, and the icons and the popup don't take the last reading for the present.
+#[gpui::test]
+fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let held = stage.agent.fake.hold_samples();
+    stage.until("the icons say it", || {
+        stage.later(Duration::from_secs(1));
+        stage
+            .icon
+            .items
+            .borrow()
+            .iter()
+            .all(|i| i.tooltip.ends_with("the agent sends nothing new"))
+    });
+    // It opens after that.
+    let page = opens(&stage);
+    stage.cx.run_until_parked();
+    assert!(page.shows("Nothing new") && page.shows("popup-notice"));
+    assert!(stage.link().connected() && !page.shows("Monitoring"));
+    let tips = || stage.icon.items.borrow().iter().map(|i| i.tooltip.clone()).collect::<Vec<_>>();
+    stage.until("the icons say it", || {
+        tips().iter().all(|t| t.ends_with("the agent sends nothing new"))
+    });
+    // The way out makes a new connection. On it the agent sends its newest reading once more, and that is still nothing new.
+    let before = stage.link().connection();
+    page.click("Try again");
+    stage.until("a new connection is there", || {
+        stage.link().connection().is_some_and(|now| before.as_ref() != Some(&now))
+    });
+    stage.cx.run_until_parked();
+    assert!(page.shows("popup-notice") && !page.shows("Monitoring"));
+    drop(held);
+    stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
+    stage.until("the icons show readings", || tips().iter().all(|t| !t.contains("nothing new")));
+}
+
 #[gpui::test]
 fn a_button_of_the_popup_leads_to_its_window_and_closes_it(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -167,6 +297,29 @@ fn the_hint_comes_once_for_each_new_icon(cx: &mut TestAppContext) {
     );
 }
 
+/// Only Windows hides new icons, so only there somebody is told about those of a first start.
+#[gpui::test]
+fn only_windows_gets_the_hint_at_a_first_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    assert!(stage.icon.view.borrow().is_some());
+    assert_eq!(stage.cx.read(|cx| tray_hint::told_of(cx).is_empty()), !cfg!(windows));
+    // What it remembers can be damaged.
+    let damaged = serde_json::json!({ "icons": [1, "a"] }).as_object().unwrap().clone();
+    stage.cx.update(|cx| paddock_desktop::layout::remember("tray-hint", damaged, cx));
+    assert_eq!(stage.cx.read(tray_hint::told_of), ["a"]);
+}
+
+/// Elsewhere than on Windows there are no such settings, so its button fails, and that is said.
+#[cfg(not(windows))]
+#[gpui::test]
+fn a_taskbar_whose_settings_do_not_open_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| tray_hint::tell(&["a".to_owned()], cx));
+    main.click("Open taskbar settings");
+    stage.until("it is said", || main.shows("Could not open the taskbar settings"));
+}
+
 /// The menu's deepest place. The number of a process is given again, so its start time goes with it.
 #[gpui::test]
 fn a_program_in_the_menu_is_known_by_its_start_time(cx: &mut TestAppContext) {
@@ -197,4 +350,30 @@ fn a_program_in_the_menu_is_known_by_its_start_time(cx: &mut TestAppContext) {
         panic!("{:?}", holds())
     };
     assert!(process.pid == 100 && process.started.is_some(), "{process:?}");
+}
+
+/// The panel's program can go and come back at any time, and only a desktop on Linux can have none.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn icons_that_go_and_come_back_are_told_in_the_window(cx: &mut TestAppContext) {
+    use dyno_core::tray_host::NO_HOST_SUMMARY;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1400.0, 900.0);
+    assert!(!main.shows(NO_HOST_SUMMARY));
+    let view = stage.icon.view.take();
+    assert!(view.is_some());
+    stage.icon.send(Event::Gone);
+    stage.cx.run_until_parked();
+    stage.later(std::time::Duration::from_secs(9));
+    stage.cx.run_until_parked();
+    assert!(!main.shows(NO_HOST_SUMMARY), "a panel that starts anew has a moment for it");
+    stage.later(std::time::Duration::from_secs(1));
+    stage.until("the status bar says it", || main.shows(NO_HOST_SUMMARY));
+    let settings = crate::engine_settings::tests::page(&stage, "menu-bar");
+    stage.until("the settings say it", || settings.shows("no-place"));
+    *stage.icon.view.borrow_mut() = view;
+    stage.icon.send(Event::Back);
+    stage.until("the status bar is quiet again", || !main.shows(NO_HOST_SUMMARY));
+    stage.until("and so are the settings", || !settings.shows("no-place"));
 }

@@ -4,6 +4,7 @@
 //! hygiene, the daily stability score, leaderboards and trends ([`stats`]). Observe-only: Dyno reads logs the OS
 //! already keeps, never writes them, and shows the event text as plain text (ADR 0008, WP-06).
 
+pub mod read_times;
 pub mod stats;
 
 use crate::health::Severity;
@@ -11,9 +12,10 @@ use crate::ports::PlatformError;
 use crate::time::{Timestamp, DAY, HOUR, MINUTE, SECOND};
 use serde::{Deserialize, Serialize};
 
+pub use read_times::{Known, ReadTimes, LOOK_BACK, OVERLAP};
 pub use stats::{
-    build_overview, collapse_across_sources, crash_days, crash_loops, crashes_counted, daily_scores, day_score, stability, Counted,
-    DayScore, IssuesOverview, Stability, Tally, Trend,
+    build_overview, collapse_across_sources, crash_days, crash_loops, crashes_counted, daily_scores, day_score, left_out, stability,
+    window_start, Counted, DayScore, IssuesOverview, Stability, Tally, Trend,
 };
 
 /// Longest app name kept, in characters.
@@ -251,6 +253,78 @@ pub fn fnv1a(text: &str) -> u64 {
     h
 }
 
+/// Where a log begins, as the log itself tells: the system clears old entries away, so what was asked for says nothing about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Begins {
+    /// All of its entries from here on are still there.
+    At(Timestamp),
+    /// Nobody could find it out, and why.
+    NotKnown(String),
+}
+
+impl Begins {
+    /// From when on `found` are all issues of the log, and what is to be said about it. Where the beginning is not known the first that was
+    /// found is the first that is known. None: nothing is.
+    pub fn known(self, found: &[Issue]) -> (Option<Timestamp>, Option<String>) {
+        match self {
+            Begins::At(begins) => (Some(begins), None),
+            Begins::NotKnown(why) => (found.iter().map(|i| i.at).min(), Some(why)),
+        }
+    }
+
+    /// The reader left out what is older than this.
+    pub fn cut(self, at: Option<Timestamp>) -> Begins {
+        match (self, at) {
+            (Begins::At(begins), Some(at)) => Begins::At(begins.max(at)),
+            (Begins::NotKnown(_), Some(at)) => Begins::At(at),
+            (begins, None) => begins,
+        }
+    }
+}
+
+/// What a reader found in its log. Only [`LogRead::of`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LogRead {
+    /// Newest first, each once, at most [`MAX_PER_READ`].
+    pub issues: Vec<Issue>,
+    /// From here on these are all of them. Later than what was asked for when the log begins later, when the reader doesn't look that far
+    /// back, or when there were more issues than it tells.
+    pub from: Timestamp,
+    /// A part of the log could not be read, and why: there may be more issues at any time.
+    pub missing: Option<String>,
+}
+
+impl LogRead {
+    /// The issues of a log that begins at `begins` and was asked for the time from `asked` on. More than [`MAX_PER_READ`]: the newest, and
+    /// the time that they cover is shorter.
+    ///
+    /// # Errors
+    /// Nobody knows where the log begins, and there is nothing in it: nothing was read.
+    pub fn of(mut issues: Vec<Issue>, asked: Timestamp, begins: Begins) -> Result<LogRead, PlatformError> {
+        let (known, missing) = begins.known(&issues);
+        let Some(begins) = known else {
+            return Err(PlatformError::Failed(missing.unwrap_or_default()));
+        };
+        issues.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
+        issues.dedup_by(|a, b| a.id == b.id);
+        // The newest that is left out: what is as old may be incomplete too.
+        let left_out = issues.get(MAX_PER_READ).map(|i| i.at.plus(1));
+        issues.truncate(MAX_PER_READ);
+        Ok(LogRead {
+            issues,
+            from: asked.max(begins).max(left_out.unwrap_or(asked)),
+            missing,
+        })
+    }
+
+    /// The same, when a part of the log could not be read.
+    pub fn without(mut self, missing: Option<String>) -> LogRead {
+        self.missing = missing.or(self.missing);
+        self
+    }
+}
+
 /// A reader of one OS problem log. Observe-only. Contract (like every port): no panics; a source the OS refuses or lacks
 /// is a [`PlatformError`] with a reason the user can read (it becomes an "unavailable: reason" entry, never an error for
 /// the page); external tools run with timeouts; at most [`MAX_PER_READ`] issues are returned, newest first.
@@ -261,8 +335,12 @@ pub trait IssueSource: Send + Sync {
     }
     /// Which source this is.
     fn id(&self) -> IssueSourceId;
-    /// The issues that happened in `[since, until]`.
-    fn read(&self, since: Timestamp, until: Timestamp) -> Result<Vec<Issue>, PlatformError>;
+    /// The issues that happened in `[since, until]`, and how much of that time they are.
+    fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError>;
+    /// How far back this reader looks at most, in milliseconds. Asked for more, it reads this much.
+    fn reaches_back(&self) -> i64 {
+        i64::from(MAX_DAYS) * crate::time::DAY
+    }
     /// Whether [`read_controlled`](Self::read_controlled) honours Cancel and reports progress (a source that streams the output
     /// of a tool). A source that does not is read in one uninterruptible step.
     fn controllable(&self) -> bool {
@@ -270,7 +348,7 @@ pub trait IssueSource: Send + Sync {
     }
     /// [`read`](Self::read) that reports a growing count of the records it parsed and stops its tool when `control` is
     /// cancelled (the result is then dropped by the caller). The default ignores `control`.
-    fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<Vec<Issue>, PlatformError> {
+    fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
         let _ = control;
         self.read(since, until)
     }
@@ -324,6 +402,16 @@ pub struct SourceStatus {
     pub state: SourceState,
     /// When it was last tried.
     pub at: Option<Timestamp>,
+    /// It was read, but not all of it: what is missing, and why.
+    pub missing: Option<String>,
+}
+
+/// Why a log could not be read, for a person. A tool that took too long has only the name of a command to say.
+pub fn why_unread(e: &PlatformError) -> String {
+    match e {
+        PlatformError::Timeout(_) => "it took too long. Dyno tries again by itself.".into(),
+        other => other.to_string(),
+    }
 }
 
 impl SourceStatus {
@@ -334,25 +422,45 @@ impl SourceStatus {
             label: source.label().into(),
             state: SourceState::Pending,
             at: None,
+            missing: None,
         }
     }
 
     /// The status after reading `result` at `at`.
-    pub fn after(source: IssueSourceId, at: Timestamp, result: &Result<Vec<Issue>, PlatformError>) -> SourceStatus {
+    pub fn after(source: IssueSourceId, at: Timestamp, result: &Result<LogRead, PlatformError>) -> SourceStatus {
         SourceStatus {
             source,
             label: source.label().into(),
             state: match result {
-                Ok(v) => SourceState::Read(v.len() as u32),
-                Err(e) => SourceState::Unavailable(clean(&e.to_string(), MAX_TITLE)),
+                Ok(read) => SourceState::Read(read.issues.len() as u32),
+                Err(e) => SourceState::Unavailable(clean(&why_unread(e), MAX_TITLE)),
             },
             at: Some(at),
+            missing: result
+                .as_ref()
+                .ok()
+                .and_then(|read| read.missing.as_ref())
+                .map(|why| clean(why, MAX_TITLE)),
         }
     }
 
-    /// Whether the last read worked.
+    /// Whether the last read worked. A part may be missing even so.
     pub fn is_readable(&self) -> bool {
         matches!(self.state, SourceState::Read(_))
+    }
+
+    /// Whether the last read worked and nothing was missing.
+    pub fn is_whole(&self) -> bool {
+        self.is_readable() && self.missing.is_none()
+    }
+
+    /// Why there may be more than what is known of this log, as its last read went.
+    fn trouble(&self) -> Option<String> {
+        match &self.state {
+            SourceState::Read(_) => self.missing.as_ref().map(|why| format!("{}: {why}", self.label)),
+            SourceState::Unavailable(why) => Some(format!("{}: {why}", self.label)),
+            SourceState::Pending => Some(format!("{}: Dyno has not read it yet.", self.label)),
+        }
     }
 }
 
@@ -389,6 +497,8 @@ pub struct SavedIssues {
     pub bytes: u64,
     /// How many issues it holds.
     pub count: u32,
+    /// Why there may have been more issues. Nothing: all logs of these days were read.
+    pub left_out: Option<String>,
 }
 
 /// Checks the destination of an issues export: absolute, a `.jsonl` file name, no dot segments.
@@ -411,29 +521,38 @@ pub fn validate_export_path(path: &str) -> Result<std::path::PathBuf, String> {
 }
 
 /// Renders issues as JSON lines (one object per line, oldest first) for Debrief: `ts` (RFC 3339 UTC), `level`, `source`,
-/// `app`, `kind` and `message`. Debrief reads this shape with its generic JSON-lines importer.
-pub fn to_jsonl(issues: &[Issue]) -> String {
+/// `app`, `kind` and `message`. Debrief reads this shape with its generic JSON-lines importer. The last line, written at `at`, says why
+/// there may have been more (`left_out`): whoever gets the file sees no other word about it.
+pub fn to_jsonl(issues: &[Issue], left_out: Option<&str>, at: Timestamp) -> String {
     let mut sorted: Vec<&Issue> = issues.iter().collect();
     sorted.sort_by_key(|i| (i.at, i.id.clone()));
-    let mut out = String::new();
-    for i in sorted {
+    let of = |i: &Issue| {
         let level = match i.severity {
             Severity::Info => "info",
             Severity::Warning => "warning",
             Severity::Critical => "error",
         };
-        let line = serde_json::json!({
+        serde_json::json!({
             "ts": rfc3339(i.at),
             "level": level,
             "source": i.source.label(),
             "app": i.app,
             "kind": i.kind.label(),
             "message": if i.evidence.is_empty() { i.title.clone() } else { format!("{} - {}", i.title, i.evidence) },
-        });
-        out.push_str(&line.to_string());
-        out.push('\n');
-    }
-    out
+        })
+    };
+    let more = left_out.map(|why| {
+        serde_json::json!({
+            "ts": rfc3339(at),
+            "level": "warning",
+            "source": "Dyno",
+            "app": "Dyno",
+            "kind": "Not complete",
+            "message": format!("There may have been more issues. {why}"),
+        })
+    });
+    let lines = sorted.into_iter().map(of).chain(more);
+    lines.map(|line| format!("{line}\n")).collect()
 }
 
 /// `2026-10-22T10:11:12.123Z` for a timestamp (proleptic Gregorian, UTC).
@@ -609,9 +728,20 @@ mod tests {
 
     #[test]
     fn source_status_reports_why_a_source_is_unavailable() {
-        let ok = SourceStatus::after(IssueSourceId::Journal, Timestamp(5), &Ok(vec![issue(1, IssueKind::AppCrash, "a")]));
+        let ok = SourceStatus::after(
+            IssueSourceId::Journal,
+            Timestamp(5),
+            &LogRead::of(vec![issue(1, IssueKind::AppCrash, "a")], Timestamp(0), Begins::At(Timestamp(0))),
+        );
         assert_eq!(ok.state, SourceState::Read(1));
-        assert!(ok.is_readable());
+        assert!(ok.is_readable() && ok.is_whole());
+        let refused = Some("The Application log could not be read.".to_owned());
+        let part = SourceStatus::after(
+            IssueSourceId::WindowsEvents,
+            Timestamp(5),
+            &LogRead::of(vec![], Timestamp(0), Begins::At(Timestamp(0))).map(|read| read.without(refused.clone())),
+        );
+        assert_eq!((part.is_readable(), part.is_whole(), part.missing), (true, false, refused));
         let bad = SourceStatus::after(
             IssueSourceId::Journal,
             Timestamp(5),
@@ -621,6 +751,51 @@ mod tests {
         assert!(!bad.is_readable());
         assert_eq!(SourceStatus::pending(IssueSourceId::MacLog).state, SourceState::Pending);
         assert_eq!(bad.label, "System journal");
+    }
+
+    #[test]
+    fn a_reader_says_from_when_on_its_issues_are_all_of_them() {
+        let many = |n: i64| (0..n).map(|at| issue(at, IssueKind::AppCrash, "a")).collect::<Vec<_>>();
+        let most = MAX_PER_READ as i64;
+        let all = |issues| LogRead::of(issues, Timestamp(-7), Begins::At(Timestamp(-9))).unwrap();
+        let whole = all(many(most));
+        assert_eq!((whole.issues.len(), whole.from), (MAX_PER_READ, Timestamp(-7)));
+        assert_eq!(whole.issues[0].at, Timestamp(most - 1), "newest first");
+        let cut = all(many(most + 3));
+        assert_eq!(
+            (cut.issues.len(), cut.from),
+            (MAX_PER_READ, Timestamp(3)),
+            "0, 1 and 2 were left out"
+        );
+        assert_eq!(all([many(1), many(1)].concat()).issues.len(), 1);
+    }
+
+    /// What was asked for is not what was read: the system had cleared the older entries away.
+    #[test]
+    fn a_log_that_begins_later_than_asked_was_read_from_its_beginning() {
+        let two = || vec![issue(30, IssueKind::AppCrash, "a"), issue(20, IssueKind::AppCrash, "a")];
+        let of = |issues, begins: Begins| LogRead::of(issues, Timestamp(10), begins);
+        let why = || Begins::NotKnown("Nobody knows when it begins.".into());
+        let from = |read: Result<LogRead, PlatformError>| read.map(|read| (read.from, read.missing));
+        assert_eq!(from(of(two(), Begins::At(Timestamp(15)))), Ok((Timestamp(15), None)));
+        assert_eq!(from(of(vec![], Begins::At(Timestamp(15)))), Ok((Timestamp(15), None)));
+        assert_eq!(
+            from(of(two(), Begins::At(Timestamp(5)))),
+            Ok((Timestamp(10), None)),
+            "it was not looked at before"
+        );
+        let said = || "Nobody knows when it begins.".to_owned();
+        assert_eq!(
+            from(of(two(), why())),
+            Ok((Timestamp(20), Some(said()))),
+            "from the first that was found"
+        );
+        assert_eq!(from(of(vec![], why())), Err(PlatformError::Failed(said())), "nothing was read");
+        assert_eq!(from(of(two(), why().cut(Some(Timestamp(25))))), Ok((Timestamp(25), None)));
+        assert_eq!(
+            from(of(two(), Begins::At(Timestamp(15)).cut(Some(Timestamp(12))))),
+            Ok((Timestamp(15), None))
+        );
     }
 
     #[test]
@@ -656,7 +831,7 @@ mod tests {
     fn jsonl_export_is_one_object_per_line_oldest_first() {
         let a = issue(2_000, IssueKind::AppCrash, "Safari");
         let b = issue(1_000, IssueKind::BadShutdown, "");
-        let text = to_jsonl(&[a, b]);
+        let text = to_jsonl(&[a, b], None, Timestamp(0));
         let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["kind"], "Unexpected shutdown");
@@ -665,6 +840,13 @@ mod tests {
         assert_eq!(lines[1]["level"], "warning");
         assert_eq!(lines[1]["message"], "t - e");
         assert!(lines[1]["ts"].as_str().unwrap().ends_with('Z'));
-        assert_eq!(to_jsonl(&[]), "");
+        assert_eq!(to_jsonl(&[], None, Timestamp(0)), "");
+        let why = to_jsonl(&[], Some("System journal: Not allowed."), Timestamp(0));
+        let why: serde_json::Value = serde_json::from_str(why.trim_end()).unwrap();
+        assert_eq!(why["message"], "There may have been more issues. System journal: Not allowed.");
+        assert_eq!(
+            (why["ts"].as_str(), why["level"].as_str()),
+            (Some("1970-01-01T00:00:00.000Z"), Some("warning"))
+        );
     }
 }

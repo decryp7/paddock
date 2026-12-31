@@ -102,8 +102,8 @@ impl Item for Native {
     }
 }
 
-/// Whether this program runs from an `AppImage`.
-pub(crate) fn is_appimage() -> bool {
+/// Whether this program runs from an `AppImage`: that is there only while it runs, so no service of the system can start a part of it.
+pub fn is_appimage() -> bool {
     this_program().is_some_and(|exe| from_appimage(&exe).is_some())
 }
 

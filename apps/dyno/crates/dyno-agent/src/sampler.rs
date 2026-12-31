@@ -151,8 +151,11 @@ impl Sampler {
         }
         self.missed = self.missed.saturating_add(1);
         let mut core = lock(&shared.core);
+        let core = &mut *core;
         core.alerts.not_measured();
-        core.custom.not_measured();
+        for o in core.custom.not_measured(&core.settings.custom_alerts, &core.alarms.raised_rules()) {
+            push_alarm_changes(shared, core.alarms.observe(&core.store, o, now()));
+        }
     }
 
     /// Gives the pinned performance counters history in the background (WP-12): a slow, bounded reading that never
@@ -238,7 +241,7 @@ impl Sampler {
         let groups = core.latest.groups.clone();
         let new_alerts = core.alerts.tick(&settings, sample, &groups, &[]);
         let custom_rules = core.settings.custom_alerts.clone();
-        let observations: Vec<_> = core.custom.evaluate(t, &custom_rules, sample).into_iter().collect();
+        let observations: Vec<_> = core.custom.evaluate(t, &custom_rules, sample, &core.alarms.raised_rules());
         if !new_alerts.is_empty() || !observations.is_empty() || core.alarms.tick_due(t) {
             before.touch_alarms();
         }
@@ -502,6 +505,10 @@ mod tests {
         );
         assert_eq!(measured(&mut sampler, 61), 0, "nobody saw that it held for the minute");
         assert_eq!(measured(&mut sampler, 122), 1);
+        let unknown = || lock(&shared.core).alarms.all()[0].not_known_since;
+        assert_eq!(unknown(), None);
+        sampler.tick(&shared);
+        assert!(unknown().is_some(), "nobody can tell whether it still holds");
         fake.with(|f| f.no_sample = None);
         sampler.tick(&shared);
         assert_eq!(lock(&shared.core).recent.len(), before + 3);
@@ -744,6 +751,32 @@ mod tests {
         );
         assert_eq!(returns.len(), 2, "it returns once after each raise, not at every tick: {returns:?}");
         assert!(returns[0] < at && returns[1] > at, "{returns:?}");
+    }
+
+    /// 887: a full disk is not silent for the 6 hours of its waiting time because its alarm could not be stored, nor because the commit
+    /// failed that would have stored it later.
+    #[test]
+    fn an_alarm_that_could_not_be_stored_is_raised_as_soon_as_it_can() {
+        let (shared, mut sampler, pending, _rx, _tmp) = refused_alerts_rig();
+        let commits = {
+            let mut core = lock(&shared.core);
+            core.store.exec_for_test(
+                "DROP TRIGGER no_alert; CREATE TRIGGER no_alarm BEFORE INSERT ON alarms BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            );
+            core.store.count_commits()
+        };
+        let mut at = |minutes: i64| {
+            let t = Timestamp(HOUR + 1 + minutes * MINUTE);
+            sampler.record(&shared, &full_disk(t), None, OVERHEAD, t);
+            drained(&pending)
+        };
+        assert_eq!(at(0), (vec![], 1), "the alert's own rows are stored");
+        lock(&shared.core).store.exec_for_test("DROP TRIGGER no_alarm;");
+        commits.fail(true);
+        assert_eq!(at(1), (vec![], 0));
+        commits.fail(false);
+        let (told, alerts) = at(2);
+        assert_eq!((told.first(), alerts), (Some(&dyno_core::alarms::ChangeKind::Raised), 0));
     }
 
     /// Fourth review P1: a writer that keeps failing (every alert row refused) costs only its own rows: 60 ticks still store

@@ -35,6 +35,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 mod new_versions;
+mod removal;
 mod warning;
 
 pub use new_versions::NewVersions;
@@ -184,6 +185,7 @@ pub fn start(
         jobs,
         stops: None,
     });
+    removal::start(cx);
     icons::start(edge, changed, (front, hub), icon, cx);
     Ok(())
 }
@@ -230,9 +232,13 @@ fn show_alone(cx: &mut App) -> Showing {
     })
 }
 
-/// What goes on after Quit. Only a service that the system runs keeps the agent, and Windows has none (`quit::keeps_measuring`).
-fn what_quitting_ends(os: &str) -> &'static str {
+/// What goes on after Quit. Only a service that the system runs keeps the agent; Windows and an AppImage have none (`quit::keeps_measuring`).
+fn what_quitting_ends(os: &str, in_appimage: bool) -> &'static str {
     match os {
+        _ if in_appimage => {
+            "This Dyno is an AppImage, so it measures only while it is open. When you quit it, it stops measuring, and planned sleep doesn't \
+             come until you open it again."
+        }
         "windows" => "When you quit Dyno, it stops measuring, and planned sleep doesn't come until you open it again.",
         _ => {
             "With it, Dyno also goes on measuring after you quit it, and planned sleep still comes. Without it, both stop until you open \
@@ -245,10 +251,17 @@ fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
     let login = paddock_desktop::login::section();
-    let about = format!("{} {}", login.description, what_quitting_ends(std::env::consts::OS));
+    let about = format!(
+        "{} {}",
+        login.description,
+        what_quitting_ends(std::env::consts::OS, paddock_desktop::login::is_appimage())
+    );
     settings.register(Arc::new(login.describe(about)))?;
     settings.register(Arc::new(updates))?;
     settings.register(Arc::new(ai_access::section()))?;
+    if let Some(removal) = removal::section() {
+        settings.register(Arc::new(removal))?;
+    }
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }
