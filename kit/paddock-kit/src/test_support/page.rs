@@ -92,6 +92,61 @@ impl Page {
         self.bounds(name).is_some()
     }
 
+    /// What a person can't see whole or can't tell apart: a part of GPUI Kit's that leaves the window at a side or is cut off there, a field
+    /// that is too narrow for the example in it, and two buttons that lie over each other. What is further down is no fault, because one scrolls
+    /// to it, and neither is a notice over a button: it goes away.
+    pub fn cut_off(&self) -> Vec<String> {
+        self.drawn().update(|w, cx| {
+            let (scale, width) = (w.scale_factor(), w.viewport_size().width);
+            let quads = w.painted_quads();
+            let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
+            let name = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
+            let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.6);
+            let mut found = Vec::new();
+            for e in &all {
+                let place = e.bounds();
+                if place.left() < px(-0.6) || place.right() > width + px(0.6) {
+                    found.push(format!("{} leaves the window: {place:?}", name(e)));
+                }
+                // An edge is painted in pieces, each with a mask of its own. So all of them together show how much is seen.
+                let own = quads
+                    .iter()
+                    .map(|q| (q.bounds.map(|n| px(n.0 / scale)), q.content_mask.bounds.map(|n| px(n.0 / scale))));
+                let is_its =
+                    |q: &Bounds<Pixels>| near(q.left(), place.left()) && near(q.right(), place.right()) && near(q.top(), place.top());
+                let seen = own
+                    .filter(|(quad, _)| is_its(quad))
+                    .map(|(_, mask)| mask)
+                    .reduce(|a, b| a.union(&b));
+                let is_cut = seen.is_some_and(|seen| seen.left() > place.left() + px(0.6) || seen.right() < place.right() - px(0.6));
+                if is_cut {
+                    found.push(format!("{} is cut off at a side: {place:?}", name(e)));
+                }
+                if let Some(example) = e.placeholder().filter(|_| e.value().is_none_or(str::is_empty)) {
+                    let size = crate::theme::Theme::get(cx).text.body.size;
+                    let run = w.text_style().to_run(example.len());
+                    let wants = w.text_system().shape_line(example.to_owned().into(), size, &[run], None).width();
+                    if wants > place.size.width + px(0.6) {
+                        found.push(format!("{} has no room for {example:?}: {wants:?} in {place:?}", name(e)));
+                    }
+                }
+            }
+            let is_notice = |e: &ElementSnapshot| e.path().iter().any(|id| id.to_string() == "notices");
+            let is_button = |e: &&ElementSnapshot| e.role() == Some(gpui::Role::Button) && !is_notice(e);
+            let buttons: Vec<_> = all.iter().filter(is_button).collect();
+            for (n, one) in buttons.iter().enumerate() {
+                for other in &buttons[n + 1..] {
+                    let inside = one.path().starts_with(other.path()) || other.path().starts_with(one.path());
+                    let both = one.bounds().intersect(&other.bounds());
+                    if !inside && both.size.width > px(0.6) && both.size.height > px(0.6) {
+                        found.push(format!("{} lies over {}: {both:?}", name(one), name(other)));
+                    }
+                }
+            }
+            found
+        })
+    }
+
     fn at(&self, name: &str) -> Point<Pixels> {
         self.bounds(name).unwrap_or_else(|| self.missing(name)).center()
     }
