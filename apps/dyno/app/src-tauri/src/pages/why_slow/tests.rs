@@ -119,8 +119,8 @@ fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
     let main = stage.main();
     main.resize(900.0, 900.0);
     main.click("why-slow");
-    let kept = || stage.cx.read(|cx| cx.global::<checks::Kept>().0.clone());
-    stage.until("the first check ended", || stage.cx.read(|cx| kept().read(cx).known().is_some()));
+    let kept = stage.cx.read(|cx| cx.global::<checks::Kept>().0.clone());
+    stage.until("the first check ended", || stage.cx.read(|cx| kept.read(cx).known().is_some()));
     let long = format!("not known ({})", "This machine does not report it. ".repeat(6));
     let evidence = |value: &str| Evidence::new("Disk", value);
     let found = Diagnosis {
@@ -139,7 +139,7 @@ fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
     };
     stage.cx.update(|cx| {
         let found = crate::data::said(Ok(found), cx);
-        kept().update(cx, |checks, cx| checks.came(found, cx));
+        kept.update(cx, |checks, cx| checks.came(found, cx));
     });
     stage.cx.run_until_parked();
     let (short, long) = (main.bounds("Disk: 3%").unwrap(), main.bounds(&format!("Disk: {long}")).unwrap());

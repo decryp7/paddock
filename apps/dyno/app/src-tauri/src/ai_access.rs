@@ -402,6 +402,7 @@ impl Page {
                     .pl(look.space.s6)
                     .text_size(look.text.label.size)
                     .text_color(look.colors.text_muted)
+                    .debug_selector(|| about.to_owned())
                     .child(SharedString::from(about.to_owned())),
             )
     }
