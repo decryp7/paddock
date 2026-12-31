@@ -6,6 +6,7 @@ use crate::dto::{CommandError, ErrorCode};
 use crate::pages::clock::{clock, days, minute, DAYS};
 use crate::pages::lines::answered;
 use crate::pages::parts::{card, column, note, row, said, text, Tone};
+use crate::pages::saved;
 use crate::pages::trouble;
 use crate::pages::words::moment;
 use dyno_core::extras::maintenance::{MaintenanceSettings, MaintenanceStatus, Weekday, Window as Hours, MAX_WINDOWS};
@@ -230,16 +231,13 @@ fn other_kind() -> CommandError {
 /// Saves the windows into the settings as they are now, so that nothing else in them changes. Windows that are not those that the
 /// person has seen stay as they are (ADR 0034, decision 5).
 fn save(commands: &Commands, seen: &MaintenanceSettings, windows: MaintenanceSettings) -> Result<(), CommandError> {
-    let mut settings = settings(commands)?;
-    if settings.maintenance != *seen {
-        return Err(CommandError::new(
-            ErrorCode::Stale,
-            "The windows were not saved, because they were changed elsewhere.",
-        ));
-    }
-    let base_revision = Some(settings.revision);
-    settings.maintenance = windows;
-    commands.ask(Request::SaveSettings { settings, base_revision }).map(drop)
+    let draft = saved::Draft {
+        part: |settings| &mut settings.maintenance,
+        seen: seen.clone(),
+        wanted: windows,
+        changed_elsewhere: "The windows were not saved, because they were changed elsewhere.",
+    };
+    saved::save_draft_with(commands, &draft).map(drop)
 }
 
 /// Why the windows were not saved. When they were changed elsewhere, the note above says what to do: "Try again" would take back what
