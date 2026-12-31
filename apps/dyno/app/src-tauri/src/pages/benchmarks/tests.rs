@@ -969,9 +969,8 @@ fn a_retry_writes_only_to_the_drive_that_failed(cx: &mut TestAppContext) {
     main.click("retry 0");
     assert!(main.shows("Work is not there any more. Connect it and try again."));
     assert_eq!(runs_of(&stage).len(), 1);
-    // It comes back, and the way out that the page named works.
+    // It comes back, the page hears of it, and the way out that it named works.
     stage.agent.drives_with(vec![OnWork::system(), work.drive.clone()]);
-    main.click("retry 0");
     stage.until("the drive is there again", || main.shows(&format!("drive {}", work.drive.id)));
     main.click("retry 0");
     while_it_runs(&stage, "it was tested", || main.shows("Run 1 (retry)"));
@@ -1000,10 +999,10 @@ fn a_folder_is_on_the_drive_that_failed(cx: &mut TestAppContext) {
     );
     // The agent tells the page of the other list by itself.
     stage.agent.drives_with(vec![work.drive.clone()]);
-    assert_eq!(stage.link().call(Request::DiskVolumes).map(|_| ()), Ok(()));
-    stage.cx.run_until_parked();
-    main.click("folder 0");
-    stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
+    stage.until("the dialog is open", || {
+        main.click("folder 0");
+        stage.cx.did_prompt_for_paths()
+    });
     stage.cx.simulate_path_prompt_response(|_| None);
     stage.until("another can be opened", || {
         main.click("folder 0");
@@ -1025,8 +1024,12 @@ fn a_folder_can_be_on_the_drive_with_the_system(cx: &mut TestAppContext) {
     // The folder for temporary files is there, and so is the folder that the person takes.
     let system = OnWork::system();
     let main = OnWork::page(&stage, true, &system, vec![system.clone()]);
-    main.click("preset Quick").click("folder 0");
-    stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
+    main.click("preset Quick");
+    // Before the drives are known the button says so.
+    stage.until("the dialog is open", || {
+        main.click("folder 0");
+        stage.cx.did_prompt_for_paths()
+    });
     stage.cx.simulate_path_prompt_response(|_| Some(vec![folder]));
     while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
     let result = &runs_of(&stage)[0].results[0];

@@ -115,9 +115,9 @@ impl Benchmarks {
                 page.picked.volumes_came(volumes);
             }
         });
-        // Another list of drives is news. The agent looks for itself before it writes.
+        // Another list of drives is news. An answer that is on its way may be from before it, so that one isn't waited for.
         let come = data::news(cx, |page: &mut Self, _: Answer<Vec<Volume>>, cx| {
-            page.drives.update(cx, Asked::again_quietly)
+            page.drives.update(cx, |drives, cx| drives.ask(Drives, cx))
         });
         let graphics = cx.new(Asked::new);
         heard(cx, &graphics, |page, cx| {
