@@ -14,12 +14,12 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
 use gpui::table::{Column, Order};
 use gpui::theme::Theme;
-use gpui::{
-    div, px, AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-};
+use gpui::{div, px, AnyElement, App, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Window};
 use paddock_desktop::state::Instead;
 
-/// The least height of a table. With more than one firewall the page scrolls then.
+/// The most height of a table with many rules is this share of the window, and never less than [`LEAST`]. It scrolls in itself then, and the page
+/// scrolls past it to the next firewall.
+const SHARE: f32 = 0.6;
 const LEAST: f32 = 360.0;
 
 /// The columns, in the order of the cells of [`model::line`].
@@ -102,18 +102,18 @@ impl Firewall {
         self.tables.iter().find(|(of, _)| *of == source).map(|(_, table)| table)
     }
 
-    fn view(&self, view: &FirewallView, cx: &App) -> AnyElement {
+    fn view(&self, view: &FirewallView, most: Pixels, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         if view.sources.is_empty() {
             return Instead::away("no-firewall", "Dyno can't read a firewall on this system", "").into_any_element();
         }
-        let all = view.sources.iter().map(|source| self.firewall(source, cx));
-        let inside = column(t.space.s3).min_h_full().children(all);
+        let all = view.sources.iter().map(|source| self.firewall(source, most, cx));
+        let inside = column(t.space.s3).children(all);
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
     }
 
     /// One firewall. When nobody could read it, the line about the reader says why, and nothing stands there that looks like a setting.
-    fn firewall(&self, of: &FirewallSource, cx: &App) -> AnyElement {
+    fn firewall(&self, of: &FirewallSource, most: Pixels, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         let (id, _) = ids(of.source);
         let again = self.read.clone();
@@ -137,9 +137,8 @@ impl Firewall {
             .child(quiet(model::how_many(of, Region::get(cx))));
         match self.table(of.source) {
             Some(table) if !of.rules.is_empty() => part
-                .flex_1()
-                .min_h(px(LEAST))
-                .child(div().flex_1().min_h(px(0.0)).child(table.clone()))
+                .flex_none()
+                .child(div().flex_none().h(table.read(cx).whole_height(cx).min(most)).child(table.clone()))
                 .children(whole(table, cx).map(quiet))
                 .into_any_element(),
             _ => part.flex_none().into_any_element(),
@@ -184,9 +183,10 @@ fn columns() -> Vec<Column> {
 }
 
 impl Render for Firewall {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
         let read = self.read.read(cx);
+        let most = (window.viewport_size().height * SHARE).max(px(LEAST));
         let about = "What the system firewall is set to. Dyno only looks: it never changes a rule or switches the firewall.";
         column(t.space.s3)
             .size_full()
@@ -201,7 +201,7 @@ impl Render for Firewall {
                 column(t.space.s3)
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(read.draw("firewall", |view| self.view(view, cx), cx)),
+                    .child(read.draw("firewall", |view| self.view(view, most, cx), cx)),
             )
     }
 }
