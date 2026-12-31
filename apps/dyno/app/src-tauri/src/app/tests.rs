@@ -113,7 +113,7 @@ fn where_it_stands(agent: &InProcess) -> String {
             .unwrap();
         }
         for file in ["loadavg", "pressure/io", "pressure/cpu", "pressure/memory"] {
-            let read = std::fs::read_to_string(Path::new("/proc").join(file));
+            let read = std::fs::read_to_string(format!("/proc/{file}"));
             writeln!(says, "{file}: {}", read.unwrap_or_else(|e| e.to_string()).trim()).unwrap();
         }
     }
