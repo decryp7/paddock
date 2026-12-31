@@ -104,7 +104,9 @@ fn an_os_that_names_no_folder_stops_the_install_but_not_the_path_lookup() {
 fn every_prompt_is_announced_in_the_words_the_user_will_see() {
     assert!(prompt_notice(Os::MacOs).contains("osascript"));
     assert!(prompt_notice(Os::Windows).contains("paddock-dyno-helper.exe"));
-    assert!(prompt_notice(Os::Linux).contains("/usr/lib/paddock-dyno/paddock-dyno-helper"));
+    // On Windows the path of the Linux package is written with that system's strokes. No Windows computer ever shows it.
+    let linux = prompt_notice(Os::Linux).replace('\\', "/");
+    assert!(linux.contains("/usr/lib/paddock-dyno/paddock-dyno-helper"), "{linux}");
 }
 
 #[test]
