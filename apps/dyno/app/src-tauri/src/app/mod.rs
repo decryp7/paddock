@@ -237,7 +237,13 @@ fn what_quitting_ends(os: &str, in_appimage: bool) -> &'static str {
 }
 
 /// The agent reads the same settings, but only when it starts (`dyno_agent::logging::install`).
-const AGENT_LOG: &str = "Dyno's agent, which measures, writes a log of its own. It takes these settings over when it starts the next time.";
+fn agent_log() -> String {
+    format!(
+        "Dyno's agent, which measures, writes a log of its own. It takes these settings over when it starts the next time. To start it \
+         again, choose \"{}\" in Dyno's menu and open Dyno once more.",
+        quit::QUIT_STOP_LABEL
+    )
+}
 
 fn start_settings(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
@@ -250,7 +256,7 @@ fn start_settings(cx: &mut App) -> Result<()> {
     );
     settings.register(Arc::new(login.describe(about)))?;
     settings.register(Arc::new(ai_access::section()))?;
-    settings.register(logging::section(Some(AGENT_LOG), cx))?;
+    settings.register(logging::section(Some(&agent_log()), cx))?;
     if let Some(removal) = removal::section() {
         settings.register(Arc::new(removal))?;
     }

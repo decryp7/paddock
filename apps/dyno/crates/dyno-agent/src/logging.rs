@@ -134,6 +134,16 @@ pub fn parent_name() -> &'static str {
 mod tests {
     use super::*;
 
+    /// The whole way that `dyno-agent run` takes: the settings beside the agent's folder decide how the log that it starts is written.
+    #[test]
+    fn the_log_starts_as_the_person_chose_it() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let settings = serde_json::json!({"version": 1, "sections": {paddock_diag::logging::LOGGING: {"level": "debug"}}});
+        std::fs::write(tmp.path().join("settings.json"), settings.to_string()).unwrap();
+        let log = install(&Dirs::at(tmp.path().join(AGENT_FOLDER))).expect("a log");
+        assert_eq!(log.level(), paddock_log::LogLevel::Debug);
+    }
+
     #[test]
     fn a_logs_folder_in_or_around_the_refused_folder_is_never_written() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
