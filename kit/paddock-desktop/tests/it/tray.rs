@@ -48,6 +48,7 @@ struct App {
     icon: Rc<Memory>,
     acted: Rc<RefCell<Vec<String>>>,
     ended: Rc<Cell<bool>>,
+    seen: Rc<RefCell<Vec<bool>>>,
 }
 
 impl App {
@@ -61,7 +62,8 @@ impl App {
 
     fn with(cx: &TestAppContext, icon: Rc<Memory>, items: Vec<tray::Item>, content: Option<fn(&mut gpui::App) -> AnyView>) -> Self {
         let (acted, ended) = (Rc::<RefCell<Vec<String>>>::default(), Rc::new(Cell::new(false)));
-        let (told, end) = (acted.clone(), ended.clone());
+        let seen = Rc::<RefCell<Vec<bool>>>::default();
+        let (told, end, saw) = (acted.clone(), ended.clone(), seen.clone());
         let make = icon.give();
         let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
             let program = Program {
@@ -72,13 +74,20 @@ impl App {
                     width: 300.0,
                     build: Box::new(move |_, cx| content(cx)),
                 }),
+                seen: Box::new(move |yes, _| saw.borrow_mut().push(yes)),
             };
             tray::start(&view("Idle"), items, program, cx, make);
             // The same on each system, and no test asks for the real desktop.
             tray::like("macos", || None, cx);
             show("main", cx);
         });
-        Self { cx, icon, acted, ended }
+        Self {
+            cx,
+            icon,
+            acted,
+            ended,
+            seen,
+        }
     }
 
     /// With a popover, and the icon at the upper or lower edge of the display.
@@ -115,6 +124,7 @@ impl App {
     /// The icon goes, and gives back what it showed.
     fn goes(&self) -> Option<TrayView> {
         let view = self.icon.view.borrow_mut().take();
+        self.icon.refused.set(true);
         self.send(Event::Gone);
         view
     }
@@ -222,6 +232,65 @@ fn an_icon_that_comes_late_opens_no_window(cx: &mut TestAppContext) {
     *app.icon.view.borrow_mut() = view;
     app.pass(10);
     assert!(app.cx.windows().is_empty());
+}
+
+/// An icon of a program without a window that the system never showed, and nothing said so.
+#[gpui::test]
+fn an_icon_that_was_refused_is_given_again(cx: &mut TestAppContext) {
+    let icon = Rc::new(Memory::default());
+    icon.dropped.replace(vec!["cpu".into()]);
+    let app = App::with(cx, icon, vec![drawn("cpu"), drawn("memory")], None);
+    app.pass(2);
+    // A new picture doesn't make it: there can be two of them a second.
+    app.icon.dropped.take();
+    app.cx.read(|cx| {
+        tray::set_items(vec![drawn("cpu"), drawn("memory")], cx).unwrap();
+        assert!(!tray::shows("cpu", cx) && tray::shows("memory", cx));
+    });
+    app.pass(4);
+    assert!(app.cx.read(|cx| tray::shows("cpu", cx)));
+    // Hours later the looks are far apart. A new item is looked at soon again.
+    app.pass(7200);
+    app.icon.dropped.replace(vec!["disk".into()]);
+    app.cx.read(|cx| tray::set_items(vec![drawn("cpu"), drawn("disk")], cx)).unwrap();
+    app.icon.dropped.take();
+    app.pass(2);
+    assert!(app.cx.read(|cx| tray::shows("disk", cx)));
+}
+
+#[gpui::test]
+fn the_program_hears_whether_its_icon_is_seen(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.pass(2);
+    app.pass(60);
+    assert_eq!(*app.seen.borrow(), [true]);
+    let view = app.goes();
+    app.pass(9);
+    assert_eq!(*app.seen.borrow(), [true], "it may come back");
+    app.pass(1);
+    app.pass(60);
+    assert_eq!(*app.seen.borrow(), [true, false]);
+    *app.icon.view.borrow_mut() = view;
+    app.send(Event::Back);
+    assert_eq!(*app.seen.borrow(), [true, false, true]);
+}
+
+/// Started at login, and nothing would ever show that it runs.
+#[gpui::test]
+fn a_program_without_a_window_whose_icon_never_came_shows_one(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.close("main");
+    app.icon.refused.set(true);
+    app.icon.view.take();
+    app.pass(2);
+    app.pass(4);
+    assert!(
+        app.window("main").is_none() && app.seen.borrow().is_empty(),
+        "the panel may be late"
+    );
+    app.pass(8);
+    assert!(app.window("main").is_some());
+    assert_eq!(*app.seen.borrow(), [false]);
 }
 
 /// macOS doesn't say whether the person or the notch hides the icon.

@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn the_sender_delivers_a_datagram_over_loopback() {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
-        rx.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        rx.set_read_timeout(Some(paddock_testkit::HANG_GUARD)).unwrap();
         let port = rx.local_addr().unwrap().port();
         OsUdp.send(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, port, &[1, 2, 3]).unwrap();
         let mut buf = [0u8; 16];

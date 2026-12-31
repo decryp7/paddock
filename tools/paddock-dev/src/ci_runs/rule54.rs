@@ -1,6 +1,6 @@
 //! `ci rule54`: rule 54 in one command (user decision 271, 2026-12-05). A change that touches an app's release path or the shared
 //! crates builds that app's installers before it lands, once per landing. An integrator did this by hand: push a throwaway ref (the branch
-//! tip plus one commit that makes every app active, because `docs/ci-active-apps.toml` has `active = []`), dispatch each
+//! tip plus one commit that makes every app active, because CI plans nothing of an app that is not active), dispatch each
 //! `<app>-release.yml` on it with gates on and the bundle built, Pitcrew last, wait on each run id and read the verdicts.
 //!
 //! The pieces already existed and are reused, never copied (ER-22): the planner names the reached apps (`./dev plan`,

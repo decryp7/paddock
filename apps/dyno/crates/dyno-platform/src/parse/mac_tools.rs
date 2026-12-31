@@ -31,6 +31,8 @@ pub fn parse_codesign(text: &str, success: bool) -> SignatureInfo {
 /// cannot read, which it names as `<path>: <reason>` (for example "code object is not signed at all"). The caller asks again
 /// for the files after the last answer. A first file whose failure does not name it is answered from the whole text, so a run
 /// always answers at least one file.
+///
+/// Empty is an answer: the caller asks again for the files without an answer.
 pub fn split_codesign(paths: &[String], text: &str, success: bool) -> Vec<SignatureInfo> {
     let mut out: Vec<SignatureInfo> = Vec::new();
     let mut block: Option<String> = None;
@@ -71,18 +73,24 @@ pub fn split_codesign(paths: &[String], text: &str, success: bool) -> Vec<Signat
 }
 
 /// `lsappinfo front` output, e.g. `ASN:0x0-0x1d01d:` → the ASN.
+///
+/// `None`: it names no app.
 pub fn parse_lsappinfo_front(text: &str) -> Option<String> {
     let t = text.trim();
     (t.starts_with("ASN:") && t.len() > 4).then(|| t.to_string())
 }
 
 /// `lsappinfo info -only pid <asn>` output, e.g. `"pid"=812`.
+///
+/// `None`: it names no program.
 pub fn parse_lsappinfo_pid(text: &str) -> Option<Pid> {
     let (_, v) = text.trim().split_once('=')?;
     v.trim().parse().ok().filter(|&p| p > 0)
 }
 
 /// `sw_vers` output → e.g. "macOS 15.1 (24B83)".
+///
+/// `None`: the version is missing.
 pub fn parse_sw_vers(text: &str) -> Option<String> {
     let field = |key: &str| {
         text.lines()

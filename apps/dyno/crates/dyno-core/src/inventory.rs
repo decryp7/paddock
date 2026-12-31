@@ -2,6 +2,8 @@
 //! speeds) with plain-language upgrade hints; read once at agent start and on demand, never in the sampling loop.
 //! Pure: the OS adapters parse what the OS reports into these types (ADR 0001).
 
+use crate::metrics::Reading;
+use crate::process::ListOrReason;
 use serde::{Deserialize, Serialize};
 
 /// Most modules one array may hold (guards against absurd input).
@@ -256,17 +258,17 @@ impl MemoryLayout {
 }
 
 /// Basic CPU facts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CpuInfo {
     /// Marketing name.
     pub name: String,
-    /// Physical cores (0 when unknown).
-    pub physical_cores: u32,
+    /// Physical cores, when the system says it.
+    pub physical_cores: Option<u32>,
     /// Logical processors.
     pub logical_cores: u32,
-    /// Nominal frequency in MHz (0 when unknown).
-    pub frequency_mhz: u32,
+    /// Nominal frequency in MHz, when the system says it.
+    pub frequency_mhz: Option<u32>,
 }
 
 /// One disk in the inventory.
@@ -290,11 +292,11 @@ pub struct SystemInventory {
     /// The host name.
     pub host_name: Option<String>,
     /// CPU.
-    pub cpu: CpuInfo,
-    /// Memory.
-    pub memory: MemoryLayout,
-    /// Disks.
-    pub disks: Vec<DiskInfo>,
+    pub cpu: Reading<CpuInfo>,
+    /// Memory. Not known only when the system doesn't even say how much there is.
+    pub memory: Reading<MemoryLayout>,
+    /// The disks of the newest measurement.
+    pub disks: ListOrReason<DiskInfo>,
     /// Upgrade hints derived from the memory layout.
     pub hints: Vec<Hint>,
     /// Who read the memory layout.
@@ -310,8 +312,14 @@ impl SystemInventory {
     }
 
     /// Assembles the inventory and derives the hints.
-    pub fn new(os: String, host_name: Option<String>, cpu: CpuInfo, memory: MemoryLayout, disks: Vec<DiskInfo>) -> SystemInventory {
-        let hints = memory.hints();
+    pub fn new(
+        os: String,
+        host_name: Option<String>,
+        cpu: Reading<CpuInfo>,
+        memory: Reading<MemoryLayout>,
+        disks: ListOrReason<DiskInfo>,
+    ) -> SystemInventory {
+        let hints = memory.value().map(MemoryLayout::hints).unwrap_or_default();
         SystemInventory {
             os,
             host_name,
@@ -742,13 +750,13 @@ mod tests {
             let inv = SystemInventory::new(
                 "OS".into(),
                 Some("host".into()),
-                CpuInfo::default(),
-                l,
-                vec![DiskInfo {
+                Reading::unavailable("no"),
+                Reading::Available(l),
+                ListOrReason::capped(vec![DiskInfo {
                     name: "d".into(),
                     total_bytes: 1,
                     removable: false,
-                }],
+                }]),
             );
             let j = serde_json::to_string(&inv).unwrap();
             assert_eq!(serde_json::from_str::<SystemInventory>(&j).unwrap(), inv);

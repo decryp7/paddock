@@ -98,7 +98,6 @@ mod tests {
         assert_eq!(f.os, "Some OS 1");
         assert_eq!(f.disks, Reading::Unavailable("Not read here.".into()));
         assert_eq!(f.last_boot_secs, Reading::Unavailable("Not read here.".into()));
-        assert!(f.dev_folders.is_empty());
         assert_eq!(
             f.not_read_yet,
             dyno_core::facts::FactKind::ALL,

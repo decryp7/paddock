@@ -1,7 +1,7 @@
 //! Several icons that the program draws itself, such as one for each value that it measures. While there is one, the program's own icon isn't
 //! shown.
 
-use super::{Tray, now_shown};
+use super::{Tray, look_soon, now_shown};
 use gpui::{App, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -60,15 +60,19 @@ pub(super) fn height_for(dpi: u32) -> u32 {
 
 /// Shows these icons in the place of the program's own; with none of them that one comes back. All have the program's menu, and a click opens
 /// the popover at the icon that was clicked. Only what changed is drawn again. Wrong items are refused, and everything stays as it was. What the
-/// system refuses is an error too; the next change tries it again.
+/// system refuses is an error too; it is tried again after a while.
 pub fn set_items(items: Vec<Item>, cx: &App) -> Result<()> {
     check(&items)?;
-    cx.global::<Tray>().items.replace(items);
+    let tray = cx.global::<Tray>();
+    let old = tray.items.replace(items);
+    if tray.items.borrow().iter().any(|new| old.iter().all(|o| o.id != new.id)) {
+        look_soon(cx);
+    }
     now_shown(cx)
 }
 
-/// Whether the system shows the item with this id. Windows may refuse an icon without a word, for example at login. One that isn't there is made
-/// again when it is taken out of the items and put back. macOS always says yes for an icon that was made: nobody can ask it.
+/// Whether the system shows the item with this id. Windows may refuse an icon without a word, for example at login; such a one is made again
+/// after a while. macOS always says yes for an icon that was made: nobody can ask it.
 pub fn shows(id: &str, cx: &App) -> bool {
     cx.global::<Tray>().icon.shows(id)
 }

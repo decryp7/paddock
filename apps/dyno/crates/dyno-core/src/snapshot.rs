@@ -41,7 +41,7 @@ pub struct ProcessSummary {
     pub pid: u32,
     /// Name.
     pub name: String,
-    /// Executable.
+    /// Executable. `None`: it could not be read, or it has none (a thread of the kernel).
     pub exe: Option<String>,
     /// CPU.
     pub cpu: Measured<f32>,

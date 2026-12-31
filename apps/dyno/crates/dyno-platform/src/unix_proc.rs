@@ -1,10 +1,9 @@
-//! What Dyno reads about a process through `libc` and sysinfo on macOS and Linux: its nice value and its start time.
+//! What Dyno reads about a process through `libc` and sysinfo on macOS and Linux: its nice value, and which one it is.
 //! Nothing here changes a process.
 
 use crate::parse::time::started_from_unix_secs;
 use dyno_core::ports::PlatformError;
-use dyno_core::process::Pid;
-use dyno_core::time::Timestamp;
+use dyno_core::process::{Pid, ProcessRef};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 fn errno_error(what: &str) -> PlatformError {
@@ -41,14 +40,25 @@ unsafe fn errno_ptr() -> *mut libc::c_int {
     libc::__errno_location()
 }
 
-/// The start time sysinfo reports for `pid`, as a [`Timestamp`].
-pub fn started_of(pid: Pid) -> Option<Timestamp> {
-    let mut sys = System::new()
-        .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; the start time of pid {pid} is unknown"))
-        .ok()?;
+/// The process that has `pid` now, or `None` when there is none any more. Its start is left out when the system doesn't tell it.
+pub fn running(pid: Pid) -> Option<ProcessRef> {
+    let mut sys = match System::new() {
+        Ok(sys) => sys,
+        Err(why) => {
+            log::warn!("the OS process table is unavailable (sysinfo): {why}; the start time of pid {pid} is unknown");
+            return Some(ProcessRef { pid, started: None });
+        }
+    };
     let sp = sysinfo::Pid::from_u32(pid);
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[sp]), true, ProcessRefreshKind::nothing());
-    sys.process(sp).map(|p| started_from_unix_secs(p.start_time()))
+    let secs = Some(sys.process(sp)?.start_time()).filter(|secs| *secs > 0);
+    // The library has none for another account's process on macOS.
+    #[cfg(target_os = "macos")]
+    let secs = secs.or_else(|| crate::macos::procinfo::start_secs(pid).filter(|secs| *secs > 0));
+    Some(ProcessRef {
+        pid,
+        started: secs.map(started_from_unix_secs),
+    })
 }
 
 #[cfg(test)]
@@ -59,11 +69,21 @@ mod tests {
     fn this_process_has_a_nice_value_and_a_start_time() {
         let pid = std::process::id();
         assert!(get_nice(pid as libc::pid_t).is_ok());
-        assert!(started_of(pid).is_some());
+        assert!(running(pid).is_some_and(|p| p.started.is_some()));
+    }
+
+    /// The library tells no start of it on macOS, and 0 seconds became 1970.
+    #[test]
+    fn a_process_of_another_account_has_its_real_start() {
+        let first = running(1).expect("process 1 always runs");
+        assert!(
+            first.started.is_some_and(|t| t > started_from_unix_secs(1_000_000_000)),
+            "{first:?}"
+        );
     }
 
     #[test]
     fn a_pid_that_does_not_exist_is_not_found() {
-        assert!(started_of(u32::MAX - 1).is_none());
+        assert!(running(u32::MAX - 1).is_none());
     }
 }

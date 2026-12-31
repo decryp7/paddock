@@ -637,6 +637,11 @@ impl Client {
                 "the pipe is not served by your account, so the token was not sent: {e}. If the program serving it was started as another account (for example from another administrator's elevated prompt), quit it and start it again as your own account; otherwise close whatever else holds the pipe"
             ))
         })?;
+        // The client stands still before it says who it is: too long for a host with 10 s.
+        if std::env::var("DYNO_RED").is_ok_and(|on| on == "pause-hello" || on == "old-hello") {
+            eprintln!("PAUSE hello 12 s");
+            std::thread::sleep(Duration::from_secs(12));
+        }
         let hello = Frame::Hello {
             version: frame::VERSION,
             protocol,
