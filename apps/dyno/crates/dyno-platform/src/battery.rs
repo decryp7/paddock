@@ -214,22 +214,30 @@ fn told_by_linux(supplies: &std::path::Path) -> Told {
         }
     };
     // A file that is missing or can't be read says nothing: a charger isn't "off" then, and a bay isn't empty.
-    let says = |folder: &std::fs::DirEntry, file: &str| {
-        std::fs::read_to_string(folder.path().join(file)).map_or_else(|_| String::new(), |t| t.trim().to_ascii_lowercase())
+    let says = |folder: &std::fs::DirEntry, file: &str| match std::fs::read_to_string(folder.path().join(file)) {
+        Ok(text) => text.trim().to_ascii_lowercase(),
+        Err(why) => {
+            if why.kind() != std::io::ErrorKind::NotFound {
+                log::debug!("dyno: {file} of a power supply could not be read: {why}");
+            }
+            String::new()
+        }
     };
     let of_kind = |kind: &str| {
         let of_kind = |folder: &&std::fs::DirEntry| says(folder, "type") == kind && says(folder, "scope") != "device";
         folders.iter().filter(of_kind).collect::<Vec<_>>()
     };
+    // Each has a `type`. One that can't be read may be a battery, and also a charger.
+    let not_known = of_kind("").len();
     let chargers: Vec<_> = of_kind("mains").into_iter().map(|c| says(c, "online")).collect();
     Told {
         plugged: if chargers.iter().any(|online| online == "1") {
             Some(true)
         } else {
             let usb = of_kind("usb").into_iter().any(|plug| says(plug, "online") != "0");
-            (!usb && !chargers.is_empty() && chargers.iter().all(|online| online == "0")).then_some(false)
+            (!usb && not_known == 0 && !chargers.is_empty() && chargers.iter().all(|online| online == "0")).then_some(false)
         },
-        batteries: Some(of_kind("battery").into_iter().filter(|b| says(b, "present") != "0").count()),
+        batteries: Some(not_known + of_kind("battery").into_iter().filter(|b| says(b, "present") != "0").count()),
         ..Told::default()
     }
 }
@@ -430,6 +438,11 @@ mod tests {
         put("AC", &[("online", "1")]);
         put("BAT1", &[("present", "1")]);
         assert_eq!(told(), (Some(true), Some(2)));
+        // What can't be read may be a battery, and also the charger.
+        std::fs::create_dir_all(dir.path().join("BAT2/type")).unwrap();
+        assert_eq!(told(), (Some(true), Some(3)));
+        put("AC", &[("online", "0")]);
+        assert_eq!(told(), (None, Some(3)));
         assert_eq!(told_by_linux(&dir.path().join("missing")), Told::default());
     }
 

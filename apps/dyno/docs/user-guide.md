@@ -51,7 +51,8 @@ one; **Start Dyno at login** is off until you turn it on under **Settings > Star
   what your machine does and does not report; when it reports too little, the page says "cannot tell" rather than guess.
 - **Lifespan** shows how long your SSD and battery should last as a range ("about 23 months, 17 to 31"), what the estimate stands on
   and how sure it is. A new install needs a couple of weeks of readings first. If Dyno cannot read your SSD's wear it says what to
-  install (smartmontools). A replaced disk or battery starts a new forecast.
+  install (smartmontools). A replaced disk or battery starts a new forecast. With two
+  batteries it follows one and says which ("battery 1 of 2").
 - **Is this normal?** appears on the dashboard once Dyno has learned your usual week (7 days by default). It lists only what is out
   of the ordinary right now, in words ("CPU: higher than usual for Tuesday mornings, 71% against about 14%"). Change the learning
   period or switch alarms on in **Settings, Hardware and baselines**. While it learns, the card says which day of the period it

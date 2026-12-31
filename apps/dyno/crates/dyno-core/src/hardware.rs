@@ -94,6 +94,26 @@ pub struct BatteryCapacity {
     pub cycles: Option<u32>,
     /// The maker's rated number of cycles before the capacity is expected to fall to 80 %, when known.
     pub rated_cycles: Option<u32>,
+    /// Which battery this is. `None`: the computer has only this one, or the reading is older than the question.
+    pub place: Option<BatteryPlace>,
+}
+
+/// One battery of several. Dyno follows the first that tells its capacity, so it has to say which one that is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryPlace {
+    /// Its number, counted from 1.
+    pub number: u32,
+    /// How many batteries the computer has.
+    pub of: u32,
+}
+
+impl BatteryPlace {
+    /// The place, when there is more than one battery.
+    pub fn among(number: usize, of: usize) -> Option<BatteryPlace> {
+        let (number, of) = (u32::try_from(number).ok()?, u32::try_from(of).ok()?);
+        (of > 1).then_some(BatteryPlace { number, of })
+    }
 }
 
 impl BatteryCapacity {
@@ -146,6 +166,7 @@ mod tests {
             full: 4000,
             cycles: Some(300),
             rated_cycles: None,
+            place: None,
         };
         assert_eq!(b.health_percent(), Some(80.0));
         assert_eq!(BatteryCapacity { design: 0, ..b }.health_percent(), None);

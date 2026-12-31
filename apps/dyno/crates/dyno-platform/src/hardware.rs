@@ -10,7 +10,7 @@
 use crate::parse::hardware::{parse_smartctl_ssd, smartctl_refusal_kind, Refusal};
 use crate::parse::smart::{scan_devices, ScanDevice};
 use crate::smartctl_search::{self, SearchEnv, SystemEnv};
-use dyno_core::hardware::{BatteryCapacity, DiskWear, NoLimit, OsThrottle};
+use dyno_core::hardware::{BatteryCapacity, BatteryPlace, DiskWear, NoLimit, OsThrottle};
 use dyno_core::helper::HelperHost;
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
@@ -510,7 +510,7 @@ impl BatteryCapacitySource for MacBattery {
     }
 }
 
-/// Linux (and anything with `/sys/class/power_supply`): the first battery's energy or charge figures.
+/// Linux (and anything with `/sys/class/power_supply`): the energy or charge figures of the first battery that has them.
 pub struct SysfsBattery {
     dir: PathBuf,
 }
@@ -530,16 +530,24 @@ impl BatteryCapacitySource for SysfsBattery {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Reading::unavailable(NO_BATTERY),
             Err(e) => return Reading::Unavailable(format!("{} could not be read: {e}.", self.dir.display())),
         };
-        let mut silent = false;
-        let mut dirs: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+        let mut dirs = match rd.map(|entry| entry.map(|e| e.path())).collect::<Result<Vec<PathBuf>, _>>() {
+            Ok(dirs) => dirs,
+            Err(e) => return Reading::Unavailable(format!("{} could not be read: {e}.", self.dir.display())),
+        };
         dirs.sort();
-        for d in dirs {
+        dirs.retain(|d| {
             let says = |file: &str, word: &str| std::fs::read_to_string(d.join(file)).is_ok_and(|t| t.trim().eq_ignore_ascii_case(word));
-            // The battery of a mouse or a headset is one of a device.
-            if !says("type", "battery") || says("scope", "device") {
-                continue;
-            }
-            silent = true;
+            let battery = match std::fs::read_to_string(d.join("type")) {
+                Ok(kind) => kind.trim().eq_ignore_ascii_case("battery"),
+                Err(why) => {
+                    log::debug!(target: "dyno::hardware", "the kind of a power supply could not be read, so it may be a battery: {why}");
+                    true
+                }
+            };
+            // The battery of a mouse or a headset is one of a device, and an empty bay is none.
+            battery && !says("scope", "device") && !says("present", "0")
+        });
+        for (n, d) in dirs.iter().enumerate() {
             let pair = |full: &str, design: &str| Some((read_u64(&d.join(full))?, read_u64(&d.join(design))?));
             let Some((full, design)) = pair("energy_full", "energy_full_design").or_else(|| pair("charge_full", "charge_full_design"))
             else {
@@ -565,12 +573,13 @@ impl BatteryCapacitySource for SysfsBattery {
                     .filter(|c| *c > 0)
                     .and_then(|c| u32::try_from(c).ok()),
                 rated_cycles: None,
+                place: BatteryPlace::among(n + 1, dirs.len()),
             });
         }
-        Reading::unavailable(if silent {
-            "The battery does not say its capacity."
-        } else {
+        Reading::unavailable(if dirs.is_empty() {
             NO_BATTERY
+        } else {
+            "The battery does not say its capacity."
         })
     }
 }
@@ -891,6 +900,21 @@ mod tests {
             Reading::unavailable(NO_BATTERY),
             "that of a mouse"
         );
+        // One of two, a bay without its battery, and one whose kind can't be read.
+        write(&dir.join("BAT1/type"), "Battery\n");
+        write(&dir.join("BAT1/energy_full_design"), "24000000\n");
+        write(&dir.join("BAT1/energy_full"), "20000000\n");
+        let place = || SysfsBattery::new(dir.clone()).read().value().map(|b| (b.id.clone(), b.place));
+        assert_eq!(place(), Some(("BAT1".into(), None)), "a mouse is no second battery");
+        std::fs::remove_file(dir.join("BAT0/scope")).unwrap();
+        assert_eq!(place(), Some(("BAT1".into(), BatteryPlace::among(2, 2))));
+        write(&dir.join("BAT0/present"), "0\n");
+        assert_eq!(place(), Some(("BAT1".into(), None)), "an empty bay");
+        std::fs::remove_dir_all(dir.join("BAT0")).unwrap();
+        std::fs::create_dir_all(dir.join("BAT0/type")).unwrap();
+        assert_eq!(place(), Some(("BAT1".into(), BatteryPlace::among(2, 2))));
+        std::fs::remove_dir_all(dir.join("BAT1")).unwrap();
+        assert_ne!(SysfsBattery::new(dir.clone()).read(), Reading::unavailable(NO_BATTERY));
         assert_eq!(
             SysfsBattery::new(PathBuf::from("/dyno/none")).read(),
             Reading::unavailable(NO_BATTERY)
