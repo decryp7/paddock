@@ -406,7 +406,13 @@ impl DiskWearSource for SmartctlWear {
                 return Reading::unavailable(format!("smartctl could not list the drives: {e}"));
             }
         };
-        let (devices, rejected) = scan_devices(&scan, MAX_DRIVES);
+        let (devices, rejected) = match scan_devices(&scan, MAX_DRIVES) {
+            Ok(found) => found,
+            Err(e) => {
+                log::warn!(target: "dyno::hardware", "SSD wear: the scan could not be read: {e}");
+                return Reading::unavailable(format!("smartctl could not list the drives: {e}"));
+            }
+        };
         log::info!(target: "dyno::hardware", "SSD wear: the scan listed {} drive(s), {rejected} left out as unusable names", devices.len());
         if devices.is_empty() {
             return Reading::unavailable(if rejected > 0 {
@@ -478,6 +484,16 @@ impl DiskWearSource for SmartctlWear {
 
 // ---------------------------------------------------------------------------------------------------- battery
 
+/// What a tool said about the battery. That there is none has words of its own, because then nobody needs to hear of it.
+#[cfg(any(windows, target_os = "macos"))]
+fn capacity(said: Result<Option<BatteryCapacity>, String>) -> Reading<BatteryCapacity> {
+    match said {
+        Ok(Some(battery)) => Reading::Available(battery),
+        Ok(None) => Reading::unavailable(NO_BATTERY),
+        Err(why) => Reading::Unavailable(why),
+    }
+}
+
 /// macOS: `ioreg -rn AppleSmartBattery` (read-only).
 #[cfg(target_os = "macos")]
 pub struct MacBattery;
@@ -488,9 +504,7 @@ impl BatteryCapacitySource for MacBattery {
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-rn", "AppleSmartBattery"]);
         match crate::process::output_text(cmd, tool_timeout()) {
-            Ok(text) => {
-                crate::parse::hardware::parse_mac_battery(&text).map_or_else(|| Reading::unavailable(NO_BATTERY), Reading::Available)
-            }
+            Ok(text) => capacity(crate::parse::hardware::parse_mac_battery(&text)),
             Err(e) => Reading::unavailable(e.to_string()),
         }
     }
@@ -510,16 +524,22 @@ impl SysfsBattery {
 
 impl BatteryCapacitySource for SysfsBattery {
     fn read(&mut self) -> Reading<BatteryCapacity> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return Reading::unavailable(NO_BATTERY);
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            // A computer whose kernel knows no batteries has no folder for them.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Reading::unavailable(NO_BATTERY),
+            Err(e) => return Reading::Unavailable(format!("{} could not be read: {e}.", self.dir.display())),
         };
+        let mut silent = false;
         let mut dirs: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
         dirs.sort();
         for d in dirs {
-            let is_battery = std::fs::read_to_string(d.join("type")).is_ok_and(|t| t.trim().eq_ignore_ascii_case("battery"));
-            if !is_battery {
+            let says = |file: &str, word: &str| std::fs::read_to_string(d.join(file)).is_ok_and(|t| t.trim().eq_ignore_ascii_case(word));
+            // The battery of a mouse or a headset is one of a device.
+            if !says("type", "battery") || says("scope", "device") {
                 continue;
             }
+            silent = true;
             let pair = |full: &str, design: &str| Some((read_u64(&d.join(full))?, read_u64(&d.join(design))?));
             let Some((full, design)) = pair("energy_full", "energy_full_design").or_else(|| pair("charge_full", "charge_full_design"))
             else {
@@ -547,7 +567,11 @@ impl BatteryCapacitySource for SysfsBattery {
                 rated_cycles: None,
             });
         }
-        Reading::unavailable(NO_BATTERY)
+        Reading::unavailable(if silent {
+            "The battery does not say its capacity."
+        } else {
+            NO_BATTERY
+        })
     }
 }
 
@@ -635,10 +659,8 @@ impl BatteryCapacitySource for WindowsBattery {
         match with_report(&std::env::temp_dir(), run) {
             Err(_) => Reading::unavailable("Dyno could not create a temporary folder for the battery report."),
             Ok((Err(e), _)) => Reading::unavailable(e.to_string()),
-            Ok((Ok(_), Some(xml))) => {
-                crate::parse::hardware::parse_powercfg_battery(&xml).map_or_else(|| Reading::unavailable(NO_BATTERY), Reading::Available)
-            }
-            Ok((Ok(_), None)) => Reading::unavailable(NO_BATTERY),
+            Ok((Ok(_), Some(xml))) => capacity(crate::parse::hardware::parse_powercfg_battery(&xml)),
+            Ok((Ok(_), None)) => Reading::unavailable("Windows wrote no battery report that Dyno can read."),
         }
     }
 }
@@ -859,7 +881,14 @@ mod tests {
         let b = b.value().unwrap();
         assert_eq!((b.id.as_str(), b.full, b.cycles), ("BAT0", 3_500_000, None));
         write(&dir.join("BAT0/charge_full_design"), "0\n");
-        assert_eq!(SysfsBattery::new(dir.clone()).read(), Reading::unavailable(NO_BATTERY));
+        let unread = SysfsBattery::new(dir.clone()).read();
+        assert_eq!(unread, Reading::unavailable("The battery does not say its capacity."));
+        write(&dir.join("BAT0/scope"), "Device\n");
+        assert_eq!(
+            SysfsBattery::new(dir.clone()).read(),
+            Reading::unavailable(NO_BATTERY),
+            "that of a mouse"
+        );
         assert_eq!(
             SysfsBattery::new(PathBuf::from("/dyno/none")).read(),
             Reading::unavailable(NO_BATTERY)

@@ -283,6 +283,7 @@ mod tests {
             total: 100,
             free: 40,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         });
         let group = |name: &str, cpu: f32| AppGroup {
             id: name.into(),
@@ -492,6 +493,7 @@ mod tests {
                 total: 100,
                 free: 40,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
         }
         let apps = [AppGroup {

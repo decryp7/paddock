@@ -699,7 +699,7 @@ fn the_other_pushes_reach_the_windows_and_the_menu() {
         rows: vec![],
         route: dyno_core::power::schedule::WakeRouteState::HelperReady,
     });
-    s.shell.disk_volumes(vec![]);
+    s.shell.disk_volumes(dyno_core::process::ListOrReason::capped(vec![]));
     s.shell.alert(alert("a"));
     s.shell.activity(row("b"));
     s.shell.job(job());
@@ -764,7 +764,7 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
     let pushes: [(&str, Told); 3] = [
         ("an alarm", |s, _| s.alarm(alarm(false, AlarmState::Active))),
         ("a job", |s, job| s.job(job)),
-        ("the disks", |s, _| s.disk_volumes(vec![])),
+        ("the disks", |s, _| s.disk_volumes(dyno_core::process::ListOrReason::capped(vec![]))),
     ];
     for (what, push) in pushes {
         let s = stage();

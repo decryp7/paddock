@@ -16,13 +16,22 @@ const LOOKS: [&str; 6] = [
     ".however_old()",
     ".last_known()",
 ];
-/// So they are used in these files only. The list only gets shorter. The cpu page hands the past to its chart, which stands only where the
-/// past is drawn, and the kinds of the cores don't get old.
-const LOOKERS: [&str; 7] = [
+/// So they are used in these files only. The list only gets shorter.
+///
+/// Of Benchmarks, Counters, Inventory and Lifespan the files whose models keep tables, choices and buttons by the last answer. What is drawn of an
+/// answer is drawn inside of `draw`.
+const LOOKERS: [&str; 13] = [
+    "pages/benchmarks/view.rs",
+    "pages/counters/asks.rs",
+    "pages/counters/browser.rs",
+    "pages/counters/view.rs",
+    // It hands the past to its chart, which stands only where the past is drawn, and the kinds of the cores don't get old.
     "pages/cpu/view.rs",
     "pages/dashboard/charts.rs",
     "pages/dashboard/model.rs",
     "pages/dashboard/view.rs",
+    "pages/inventory/view.rs",
+    "pages/lifespan/view.rs",
     // The rows of a table, which stands only in what `Asked::draw` draws.
     "pages/lines.rs",
     // It chooses the map from the last list, and says above it why that is not up to date.

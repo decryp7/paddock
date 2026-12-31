@@ -101,6 +101,8 @@ paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Tests start an in-process agent over the fake platform (never the real sensors); the doubles exist only here (ADR 0033).
 dyno-platform = { workspace = true, features = ["test-support"] }
+# Its benchmarks run through a stand-in there.
+dyno-agent = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # Writes the PNGs of the tray style sheet (examples/tray_style_sheet.rs).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }

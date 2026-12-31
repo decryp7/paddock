@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 pub use elsewhere::{Elsewhere, Refused, add_elsewhere, tell};
 pub use paddock_settings as store;
+pub use values::words;
 
 const SIZE: Size<gpui::Pixels> = size(px(860.0), px(640.0));
 const LEAST: Size<gpui::Pixels> = size(px(560.0), px(400.0));

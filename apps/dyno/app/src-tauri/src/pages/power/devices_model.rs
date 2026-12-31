@@ -107,7 +107,7 @@ pub(super) fn of_device(device: &WolDevice) -> WolDeviceInput {
 /// The form for a computer that was seen on the network.
 pub(super) fn of_neighbour(near: &Neighbour) -> WolDeviceInput {
     WolDeviceInput {
-        name: near.name.clone().unwrap_or_default(),
+        name: near.name.value().cloned().flatten().unwrap_or_default(),
         mac: near.mac.to_string(),
         last_ip: Some(near.ip.clone()),
         interface: Some(near.interface.clone()),
@@ -230,7 +230,7 @@ mod tests {
             ip: "192.0.2.7".into(),
             interface: "en0".into(),
             state: NeighbourState::Stale,
-            name: None,
+            name: dyno_core::metrics::Reading::Available(None),
         };
         let form = of_neighbour(&near);
         assert_eq!(

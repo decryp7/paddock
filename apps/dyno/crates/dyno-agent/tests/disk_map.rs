@@ -24,8 +24,8 @@ use std::time::Duration;
 struct OneVolume(PathBuf);
 
 impl VolumeLister for OneVolume {
-    fn list(&self) -> Vec<ListedVolume> {
-        vec![ListedVolume {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
+        Ok(vec![ListedVolume {
             volume: Volume {
                 id: "Test disk".into(),
                 name: "Test disk".into(),
@@ -35,6 +35,7 @@ impl VolumeLister for OneVolume {
                 capacity: Some(1000),
                 free: Some(400),
                 rotational: Some(false),
+                identity: None,
                 read_only: false,
                 reachable: true,
                 whole_volume: true,
@@ -42,8 +43,8 @@ impl VolumeLister for OneVolume {
                 freshness: Default::default(),
             },
             root: self.0.clone(),
-            identity: None,
-        }]
+            folder: None,
+        }])
     }
 }
 
@@ -55,7 +56,7 @@ struct SlowVolumes {
 }
 
 impl VolumeLister for SlowVolumes {
-    fn list(&self) -> Vec<ListedVolume> {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
         let _ = self.asked.lock().unwrap().send(());
         let (flag, cv) = &*self.open;
         let mut released = flag.lock().unwrap();
@@ -195,7 +196,7 @@ fn a_folder_scan_is_pushed_and_read_one_level_at_a_time() {
         panic!("volumes")
     };
     assert_eq!(
-        volumes.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+        volumes.items().unwrap().iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
         ["Test disk"],
         "the invented list, not the machine's"
     );
@@ -215,7 +216,7 @@ fn a_folder_scan_is_pushed_and_read_one_level_at_a_time() {
 fn unknown_scans_and_bad_folders_answer_with_typed_errors() {
     let (running, dirs, _tmp, _) = start();
     let peer = connect(&dirs).unwrap().0;
-    let code = |r: Request| match peer.call(Message::Request(Box::new(r)), Duration::from_secs(15)) {
+    let code = |r: Request| match peer.call(Message::request(r), Duration::from_secs(15)) {
         Ok(Message::Reply(reply)) => (*reply).unwrap_err().code,
         other => panic!("expected an error reply, got {other:?}"),
     };
@@ -298,7 +299,7 @@ fn a_node_is_revealed_by_id_and_only_a_node_of_a_kept_scan_can_be() {
         Reply::Ok
     ));
     assert_eq!(*shown.lock().unwrap(), vec![work.join("big")], "the path is the scan's own");
-    let err = |r: Request| match peer.call(Message::Request(Box::new(r)), Duration::from_secs(15)) {
+    let err = |r: Request| match peer.call(Message::request(r), Duration::from_secs(15)) {
         Ok(Message::Reply(reply)) => (*reply).unwrap_err().code,
         other => panic!("expected an error reply, got {other:?}"),
     };
@@ -395,7 +396,7 @@ fn the_volume_list_is_asked_for_in_the_background_and_never_holds_other_requests
     let Reply::DiskVolumes(v) = ask(&peer, Request::DiskVolumes).unwrap() else {
         panic!("volumes")
     };
-    assert_eq!(v.len(), 1);
+    assert_eq!(v.items().unwrap().len(), 1);
     drop(peer);
     running.stop();
 }

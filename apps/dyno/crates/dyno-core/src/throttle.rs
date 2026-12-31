@@ -130,7 +130,7 @@ impl ThrottleInput {
             expected_mhz: s.cpu.base_frequency_mhz,
             temperature_c: hottest.map(|t| t.celsius),
             critical_c: hottest.and_then(|t| t.critical),
-            on_battery: s.battery.value().map(|b| b.source == crate::metrics::PowerSource::Battery),
+            on_battery: s.on_battery().value().copied(),
             power_saver,
             os,
         }
@@ -743,13 +743,13 @@ mod tests {
         let mut s = sample(1_000);
         s.cpu.total = 80.0;
         s.cpu.frequency_mhz = 1_000;
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
             source: PowerSource::Battery,
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
-        });
+        }));
         s.temperatures = Reading::Available(vec![Temperature {
             label: "CPU".into(),
             celsius: 70.0,
@@ -762,7 +762,7 @@ mod tests {
             (Some(70.0), Some(100.0), Some(true), Some(false))
         );
         let bare = ThrottleInput::from_sample(&sample(0), None, OsThrottle::default());
-        assert_eq!((bare.temperature_c, bare.on_battery), (None, None));
+        assert_eq!((bare.temperature_c, bare.on_battery), (None, Some(false)), "no battery");
     }
 
     fn feed(t: &mut ThrottleTracker, from: i64, to: i64, f: impl Fn(&mut ThrottleInput)) -> Vec<TrackerEvent> {

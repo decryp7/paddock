@@ -3,11 +3,10 @@ use crate::data::{self, Asked, Came, Counts, From, How, Live, Question, Shows};
 use crate::pages;
 use crate::pages::cores::kinds;
 use crate::pages::parts::{card, column, heading, row, said, text, title};
-use crate::pages::words::{self, NOTHING};
+use crate::pages::words::{self, Short};
 use dyno_core::grouping::AppGroup;
 use dyno_core::history::{CoreStat, HistoryRange};
 use dyno_core::metrics::{CoreKind, CpuSample};
-use dyno_core::process::Measured;
 use dyno_core::protocol::{History, LiveDetail, Reply, Request};
 use gpui::button::{Button, IconButton, Kind};
 use gpui::chart::{Axis, Chart, Data, Line, Measure, Reading as Point, Scale};
@@ -217,9 +216,11 @@ fn line(core: Past, apart: i64) -> Line {
         .gap_after(apart.saturating_mul(2))
         .says(move |point, region| {
             let found = stats.binary_search_by_key(&point.at, |s| s.0);
-            found.map_or_else(|_| NOTHING.into(), |n| says(&stats[n].1, region).into())
+            found.map_or_else(|_| "not known".into(), |n| says(&stats[n].1, region).into())
         })
 }
+
+const NOT_GIVEN: &str = "The system did not give it for this core.";
 
 fn cores(cpu: &CpuSample, cx: &App) -> impl IntoElement + use<> {
     let t = *Theme::get(cx);
@@ -228,10 +229,13 @@ fn cores(cpu: &CpuSample, cx: &App) -> impl IntoElement + use<> {
     let groups = kinds(&cpu.core_kinds, cpu.per_core.len()).into_iter().map(|kind| {
         let lines = kind.cores.into_iter().map(|core| {
             let load = cpu.per_core.get(core.at).copied();
-            let percent = load.map_or_else(|| NOTHING.into(), |load| words::percent(load.into(), region));
-            let speed = cpu.core_frequency_mhz.get(core.at).copied().filter(|mhz| *mhz > 0);
-            let speed = speed.map(|mhz| words::frequency(mhz, region)).unwrap_or_default();
-            let named = SharedString::from(format!("{}: {percent}", core.label));
+            let percent = Short::or(load.map(|load| words::percent(load.into(), region)), NOT_GIVEN);
+            // Without any the system gives none, and the column stays empty.
+            let speed = (!cpu.core_frequency_mhz.is_empty()).then(|| {
+                let speed = cpu.core_frequency_mhz.get(core.at).copied().filter(|mhz| *mhz > 0);
+                Short::or(speed.map(|mhz| words::frequency(mhz, region)), NOT_GIVEN)
+            });
+            let named = SharedString::from(format!("{}: {}", core.label, percent.text()));
             let full = div()
                 .h_full()
                 .w(relative((load.unwrap_or_default() / 100.0).clamp(0.0, 1.0)))
@@ -242,8 +246,16 @@ fn cores(cpu: &CpuSample, cx: &App) -> impl IntoElement + use<> {
                 .w(px(270.0))
                 .child(div().w(px(28.0)).flex_none().text_color(muted).child(core.label))
                 .child(div().flex_1().h(px(6.0)).rounded(t.radius.pill).bg(t.colors.hairline).child(full))
-                .child(div().w(px(44.0)).flex_none().text_right().child(percent))
-                .child(div().w(px(70.0)).flex_none().text_right().text_color(muted).child(speed))
+                .child(div().w(px(44.0)).flex_none().flex().justify_end().child(percent.draw(cx)))
+                .child(
+                    div()
+                        .w(px(70.0))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_color(muted)
+                        .children(speed.map(|s| s.draw(cx))),
+                )
         });
         column(t.space.s2)
             .child(said(t.text.label, kind.title).text_color(muted).font_weight(FontWeight::MEDIUM))
@@ -263,13 +275,7 @@ fn hottest(apps: &[AppGroup], cx: &App) -> impl IntoElement + use<> {
     let t = *Theme::get(cx);
     let region = Region::get(cx);
     let lines = apps.iter().enumerate().map(|(n, app)| {
-        let used = match &app.cpu {
-            Measured::Value(v) => div().child(words::percent((*v).into(), region)),
-            Measured::Unavailable { reason } => div()
-                .text_color(t.colors.text_muted)
-                .italic()
-                .child(format!("Unavailable: {}", words::why(*reason))),
-        };
+        let used = Short::measured(&app.cpu, |v| words::percent((*v).into(), region));
         let name = SharedString::from(app.name.clone());
         let named = name.clone();
         row(t.space.s3)
@@ -283,7 +289,7 @@ fn hottest(apps: &[AppGroup], cx: &App) -> impl IntoElement + use<> {
                     .tooltip(tip(name.clone()))
                     .child(name),
             )
-            .child(used)
+            .child(div().flex_none().child(used.draw(cx)))
     });
     let none = apps
         .is_empty()

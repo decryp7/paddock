@@ -964,7 +964,7 @@ impl Sink for Shell {
         self.front.tell(Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status))));
     }
 
-    fn disk_volumes(&self, volumes: Vec<dyno_core::disk::volume::Volume>) {
+    fn disk_volumes(&self, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
         self.popover_changed();
         self.front.tell(Push::DiskVolumes(volumes));
     }

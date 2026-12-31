@@ -13,6 +13,7 @@ use dyno_core::helper::HelperHost;
 use dyno_core::helper_extras::{Requester, WakeRequest};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
+use dyno_core::process::ListOrReason;
 use dyno_core::read_via::ReadVia;
 use dyno_platform::fake::Fake;
 use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
@@ -102,18 +103,18 @@ impl Drop for Rig {
 fn the_owner_gets_the_requesters_from_the_helper() {
     let rig = Rig::start(Caller::Owner, true);
     let s = rig.sleep();
-    assert_eq!(s.blockers_via, ReadVia::Helper, "{:?}", s.blockers_unavailable);
-    let names: Vec<&str> = s.blockers.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(s.blockers_via, ReadVia::Helper, "{:?}", s.blockers);
+    let names: Vec<&str> = s.blockers.items().unwrap().iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, vec!["player.exe", "Display driver"]);
-    assert!(s.blockers_unavailable.is_none());
 }
 
 #[test]
 fn a_standard_user_gets_the_counts_and_is_told_who_sees_more() {
     let rig = Rig::start(Caller::Other, true);
     let s = rig.sleep();
-    assert!(s.blockers.is_empty(), "no requester names reach a standard user: {:?}", s.blockers);
-    let why = s.blockers_unavailable.clone().unwrap_or_default();
+    let ListOrReason::Unavailable(why) = &s.blockers else {
+        panic!("no requester names reach a standard user: {:?}", s.blockers)
+    };
     assert!(why.contains("2 requests") && why.contains("administrator"), "{why}");
 }
 
@@ -121,10 +122,7 @@ fn a_standard_user_gets_the_counts_and_is_told_who_sees_more() {
 fn without_the_helper_the_refusal_stays_and_the_source_asks_for_the_helper() {
     let rig = Rig::start(Caller::Owner, false);
     let s = rig.sleep();
-    assert!(s.blockers.is_empty());
-    assert!(s
-        .blockers_unavailable
-        .unwrap_or_default()
-        .contains("Windows only lets an administrator list what keeps it awake"));
+    assert!(matches!(s.blockers, ListOrReason::Unavailable(why)
+        if why.contains("Windows only lets an administrator list what keeps it awake")));
     assert!(matches!(s.blockers_via, ReadVia::NeedsHelper { .. }), "{:?}", s.blockers_via);
 }

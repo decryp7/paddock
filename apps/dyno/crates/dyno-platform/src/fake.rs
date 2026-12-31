@@ -40,6 +40,8 @@ pub enum FakeOp {
 pub struct FakeState {
     /// Samples returned in order; the last one repeats (with `at` set to the call's time).
     pub samples: VecDeque<SystemSample>,
+    /// Why the system can't be measured (`None`: it can).
+    pub no_sample: Option<String>,
     /// The last sample returned.
     pub last_sample: Option<SystemSample>,
     /// The process table.
@@ -52,10 +54,10 @@ pub struct FakeState {
     pub lockers_out_of_sight: u32,
     /// Startup entries (`set_state` changes them).
     pub startup: Vec<StartupEntry>,
-    /// A startup reader that does not read publishers (the Windows one); default `false`, a reader that does.
-    pub startup_signer_unread: bool,
     /// The coverage sentence the startup list gives (default: none).
     pub startup_coverage: Option<String>,
+    /// How often the startup list was to be read anew.
+    pub startup_refreshes: usize,
     /// Facts (default: nothing known).
     pub facts: Option<SystemFacts>,
     /// Seconds since input.
@@ -103,10 +105,26 @@ impl FakeState {
 }
 
 /// A set of fakes sharing one state.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Fake {
     state: Arc<Mutex<FakeState>>,
     gate: Arc<Gate>,
+    /// Its counters: `set` changes them at any time.
+    pub counters: Arc<crate::counters::FakeCounters>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        let of_memory = |name, value| Entry::new("Memory", None, name, CounterUnit::Bytes, CounterKind::Gauge, value);
+        Self {
+            state: Arc::default(),
+            gate: Arc::default(),
+            counters: Arc::new(crate::counters::FakeCounters::new(vec![
+                of_memory("Free", 5.0),
+                of_memory("Used", 7.0),
+            ])),
+        }
+    }
 }
 
 /// Whether [`SystemSensors::sample`] is held, and whether a caller waits at the hold.
@@ -232,10 +250,7 @@ impl Fake {
             issues: Vec::new(),
             links: Box::new(self.clone()),
             zone: dyno_core::time::FixedZone::shared(0),
-            counters: Arc::new(crate::counters::FakeCounters::new(vec![
-                Entry::new("Memory", None, "Free", CounterUnit::Bytes, CounterKind::Gauge, 5.0),
-                Entry::new("Memory", None, "Used", CounterUnit::Bytes, CounterKind::Gauge, 7.0),
-            ])),
+            counters: self.counters.clone(),
             network: NetworkPorts {
                 sockets: Box::new(self.clone()),
                 dns: Arc::new(self.clone()),
@@ -308,9 +323,12 @@ impl NetworkLinks for Fake {
 }
 
 impl SystemSensors for Fake {
-    fn sample(&mut self, now: Timestamp) -> SystemSample {
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
         self.gate.pass();
         let mut st = self.lock();
+        if let Some(why) = &st.no_sample {
+            return Err(PlatformError::Failed(why.clone()));
+        }
         let mut s = match st.samples.pop_front() {
             Some(s) => s,
             None => st.last_sample.clone().unwrap_or_else(|| quiet_sample(now)),
@@ -318,7 +336,7 @@ impl SystemSensors for Fake {
         s.at = now;
         st.sample_role = crate::priority::current_role();
         st.last_sample = Some(s.clone());
-        s
+        Ok(s)
     }
 }
 
@@ -367,8 +385,8 @@ impl StartupItems for Fake {
         Ok(st.startup.clone())
     }
 
-    fn signer_read(&self) -> bool {
-        !self.lock().startup_signer_unread
+    fn refresh(&mut self) {
+        self.lock().startup_refreshes += 1;
     }
 
     fn coverage(&self) -> Option<String> {
@@ -508,7 +526,7 @@ pub fn quiet_sample(at: Timestamp) -> SystemSample {
         },
         network: Vec::new(),
         gpu: Reading::unavailable("Fake"),
-        battery: Reading::unavailable(crate::battery::NO_BATTERY),
+        battery: Reading::Available(None),
         temperatures: Reading::unavailable("Fake"),
         fans: Reading::unavailable("Fake"),
         uptime_secs: 60,
@@ -537,20 +555,20 @@ pub fn process(pid: Pid, name: &str, cpu: f32) -> ProcessSample {
 pub fn details_of(process: ProcessSample) -> ProcessDetails {
     let none = || "Fake".to_string();
     ProcessDetails {
-        command_line: vec![process.exe.clone().unwrap_or_else(|| process.name.clone())],
+        command_line: ListOrReason::capped(vec![process.exe.clone().unwrap_or_else(|| process.name.clone())]),
         process,
-        cwd: None,
-        priority: None,
-        affinity: None,
-        efficiency_mode: None,
-        threads: None,
-        handles: None,
-        parents: Vec::new(),
+        cwd: Reading::unavailable(none()),
+        priority: Reading::unavailable(none()),
+        affinity: Reading::unavailable(none()),
+        efficiency_mode: Reading::unavailable(none()),
+        threads: Reading::unavailable(none()),
+        handles: Reading::unavailable(none()),
+        parents: ListOrReason::Unavailable(none()),
         signature: SignatureInfo::Unknown(none()),
         open_files: ListOrReason::Unavailable(none()),
         connections: ListOrReason::Unavailable(none()),
         modules: ListOrReason::Unavailable(none()),
-        startup_source: None,
+        startup_source: Reading::unavailable(none()),
     }
 }
 
@@ -578,7 +596,6 @@ mod tests {
             exe: Some("x.exe".into()),
             location,
             state: dyno_core::startup::StartupState::Enabled,
-            publisher: None,
             impact: StartupImpact {
                 cpu_secs: 0.0,
                 disk_bytes: 0,
@@ -591,12 +608,12 @@ mod tests {
     fn sensors_replay_and_repeat() {
         let fake = Fake::new();
         let mut p = fake.platform();
-        assert_eq!(p.sensors.sample(Timestamp(5)).at, Timestamp(5));
+        assert_eq!(p.sensors.sample(Timestamp(5)).unwrap().at, Timestamp(5));
         let mut busy = quiet_sample(Timestamp(0));
         busy.cpu.total = 90.0;
         fake.push_sample(busy);
-        assert_eq!(p.sensors.sample(Timestamp(6)).cpu.total, 90.0);
-        let again = p.sensors.sample(Timestamp(7));
+        assert_eq!(p.sensors.sample(Timestamp(6)).unwrap().cpu.total, 90.0);
+        let again = p.sensors.sample(Timestamp(7)).unwrap();
         assert_eq!((again.cpu.total, again.at), (90.0, Timestamp(7)));
     }
 

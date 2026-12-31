@@ -469,7 +469,7 @@ pub struct ListStatus {
     /// When a subscription may be updated again (ms since the epoch), when that is later than now.
     pub next_allowed_ms: Option<i64>,
     /// The text of a typed or imported list for the editor, when it is at most [`EDITABLE_TEXT_BYTES`]; `None` for a
-    /// subscription and for a larger list (those are changed by importing again or by "Remove duplicates").
+    /// subscription and for a larger list (those are changed by importing again or by "Remove duplicates"). `source` says which.
     pub text: Option<String>,
 }
 

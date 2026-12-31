@@ -24,6 +24,8 @@ pub enum Refused {
     Value(String),
     /// It did not work now. The person can try the same once more.
     Now(String),
+    /// The person was asked first, and keeps the value that is there.
+    Kept,
 }
 
 type Changed = Result<(), Refused>;
@@ -39,7 +41,8 @@ pub(super) struct Others {
 impl Global for Others {}
 
 /// Shows these settings too, below the program's own. `change` gets a section and an object with the new values, which are all allowed. It
-/// tells the values that hold now by [`tell`] before it is done, and with a reason nothing was changed. `again` reads the settings again.
+/// tells the values that hold now by [`tell`] before it is done, also when it was refused because somebody else changed them; with a reason
+/// nothing was changed. `again` reads the settings again.
 pub fn add_elsewhere(
     shown: Elsewhere,
     change: impl Fn(&str, Value, &mut App) -> Task<Changed> + 'static,
@@ -115,6 +118,7 @@ pub(super) fn change(section: &str, values: &Value, cx: &mut App) -> Option<Task
                     errors: vec![FieldError::new("", why)],
                     ..result
                 }),
+                Err(Refused::Kept) => Ok(SetResult { applied: false, ..result }),
                 Err(Refused::Now(message)) => Err(SettingsError::Apply { section: id, message }),
             }
         })

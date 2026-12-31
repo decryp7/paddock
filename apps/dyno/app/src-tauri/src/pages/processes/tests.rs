@@ -1,6 +1,7 @@
 //! What the list decides, over made-up processes.
 
 use super::model::*;
+use crate::pages::words::Short;
 use dyno_core::others::OtherUsers;
 use dyno_core::process::{Measured, Owner, ProcessRef, ProcessSample, RunState, UnavailableReason};
 use dyno_core::protocol::LiveUpdate;
@@ -150,6 +151,10 @@ fn what_is_not_known_stands_last_in_both_orders() {
     assert_eq!(pids, [40, 20, 11, 12, 10], "the same names stand by their numbers");
     list.sort(by("pid", Order::Down));
     assert_eq!(names(&list), "quiet player helper helper editor");
+    for order in [Order::Up, Order::Down] {
+        list.sort(by("user", order));
+        assert_eq!(list.rows().last().unwrap().name, "quiet", "whose account is not known");
+    }
 }
 
 #[test]
@@ -157,7 +162,7 @@ fn what_was_not_read_is_never_a_zero() {
     let list = model(some(), Shape::All);
     let quiet = list.rows().last().unwrap();
     assert_eq!(quiet.cpu, Err("The system does not let Dyno read this process"));
-    assert_eq!(quiet.user, None);
+    assert_eq!(quiet.user, Short::NotKnown("The system does not let Dyno read this process".into()));
     let mut half = process(1, "half", 0.0);
     half.disk_read_bps = Measured::unavailable(LOCKED);
     half.disk_write_bps = Measured::Value(5.0);
@@ -174,14 +179,20 @@ fn an_app_stands_for_its_processes() {
     let app = |all: &[ProcessSample]| {
         let list = model(all.to_vec(), Shape::Apps);
         let app = list.rows().iter().find(|r| r.count == 2).unwrap();
-        (app.user.clone(), app.pid, app.suspended)
+        (app.user.text(), app.pid, app.suspended)
     };
-    assert_eq!(app(&all), (Some("Several".into()), None, false));
+    assert_eq!(app(&all), ("Several".into(), None, false));
     all[1].state = RunState::Suspended;
     assert!(!app(&all).2);
     all[2].state = RunState::Suspended;
     all[2].user = Measured::Value("tester".into());
-    assert_eq!(app(&all), (Some("tester".into()), None, true));
+    assert_eq!(app(&all), ("tester".into(), None, true));
+    // Whichever of them it is.
+    for unread in [1, 2] {
+        let mut all = all.clone();
+        all[unread].user = Measured::unavailable(LOCKED);
+        assert_eq!(app(&all).0, "not known", "it could be another one");
+    }
     let list = model(all, Shape::Apps);
     let player = list.rows().iter().find(|r| r.name.to_lowercase() == "player").unwrap();
     assert_eq!((player.pid, player.open), (Some(20), None));
@@ -337,7 +348,7 @@ mod page {
     use crate::app::tests::Stage;
     use dyno_core::network::{Proto, SocketRow, SocketState};
     use dyno_core::ports::PlatformError;
-    use dyno_core::process::{ParentLink, SignatureInfo};
+    use dyno_core::process::{ListOrReason, ParentLink, SignatureInfo};
     use dyno_platform::fake::{details_of, FakeOp};
     use gpui::test_support::Page;
     use gpui::TestAppContext;
@@ -362,12 +373,12 @@ mod page {
         assert!(main.shows("2\u{a0}processes, 5\u{a0}% CPU, 4\u{a0}GB memory in use"));
         stage.agent.fake.with(|s| {
             let mut d = details_of(process(10, "editor", 30.0));
-            d.command_line = vec!["editor".into(), "x".repeat(200)];
+            d.command_line = ListOrReason::capped(vec!["editor".into(), "x".repeat(200)]);
             d.signature = SignatureInfo::Unsigned;
-            d.parents = vec![ParentLink {
+            d.parents = ListOrReason::capped(vec![ParentLink {
                 pid: 5,
                 name: "player".into(),
-            }];
+            }]);
             s.details.insert(d.process.reference(), d);
             s.sockets = vec![SocketRow {
                 pid: Some(10),
@@ -392,6 +403,72 @@ mod page {
         stage.until("the parent shows", || main.shows("PID 5, tester"));
         main.press("escape");
         assert!(!main.shows("details-name") && main.has_keyboard());
+    }
+
+    /// What each tab says of a program with files, libraries and connections.
+    #[gpui::test]
+    fn the_tabs_list_what_the_process_has_open(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0)]);
+        stage.until("the list is there", || main.shows(&row("Editor", "30")));
+        stage.agent.fake.with(|s| {
+            let mut d = details_of(process(10, "editor", 30.0));
+            d.open_files = ListOrReason::capped(vec!["/made/up/notes.txt".into()]);
+            d.modules = ListOrReason::Items {
+                items: vec!["libmade.so".into()],
+                truncated: true,
+            };
+            s.details.insert(d.process.reference(), d);
+            s.sockets = vec![SocketRow {
+                pid: Some(10),
+                remote: Some(("192.0.2.7".parse().unwrap(), 443)),
+                state: SocketState::Established,
+                ..socket(50_000)
+            }];
+        });
+        main.click("row-0");
+        stage.until("the details are there", || main.shows("details-inside"));
+        main.click("tab-files");
+        stage.until("its files are there", || main.shows("/made/up/notes.txt"));
+        main.click("tab-libraries");
+        assert!(main.shows("libmade.so") && main.shows("Only the first entries are shown."));
+        main.click("tab-network");
+        stage.until("its connection is there", || {
+            main.shows("Connections") && main.shows("TCP 192.0.2.7:443, ESTABLISHED")
+        });
+        assert!(!main.shows("Listening"));
+        main.click("details-close");
+        assert!(!main.shows("details-name"));
+    }
+
+    /// An app of several processes is none itself, and "Other users" has nothing to choose.
+    #[gpui::test]
+    fn the_menu_offers_only_what_can_be_done(cx: &mut TestAppContext) {
+        const WEB: &str = "Search the web...";
+        const OF_ONE: [&str; 3] = ["Details", "Open file location", "Search file hash on VirusTotal..."];
+        let others = ProcessSample {
+            owner: Owner::Other,
+            ..process(50, "backupd", 7.0)
+        };
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0), process(11, "editor", 1.0), others]);
+        stage.until("the list is there", || main.shows("other-users") && main.shows("row-1"));
+        assert!(!main.shows("row-2"), "one app and the others");
+        main.click("more-0");
+        assert!(main.shows(WEB) && !OF_ONE.iter().any(|entry| main.shows(entry)));
+        main.press("escape").click("All").click("more-0");
+        assert!(main.shows(WEB) && OF_ONE.iter().all(|entry| main.shows(entry)));
+        main.press("escape").click("more-2");
+        assert!(!main.shows(WEB), "nothing can be done with the others together");
+        let dialog = || {
+            let of = main.window().window_id();
+            let window = stage.cx.read(|cx| paddock_desktop::dialogs::blocking(of, cx))?;
+            Some(Page::new("dialog", window, &stage.cx))
+        };
+        for (entry, inside) in [(WEB, "search-cancel"), (OF_ONE[2], "hash-close")] {
+            main.click("more-0").click(entry);
+            stage.until(entry, || dialog().is_some_and(|d| d.shows(inside)));
+            dialog().unwrap().click(inside);
+            stage.until("it is closed", || dialog().is_none());
+        }
     }
 
     /// The agent of a test opens no file manager.
@@ -425,8 +502,10 @@ mod page {
     fn unavailable_shows_its_reason_never_zero(cx: &mut TestAppContext) {
         let mut hidden = process(10, "hidden", 0.0);
         hidden.cpu = Measured::unavailable(LOCKED);
+        hidden.user = Measured::unavailable(LOCKED);
         let (stage, main) = stage(cx, vec![hidden]);
-        stage.until("the list is there", || main.shows("cpu Hidden: Unavailable"));
+        stage.until("the list is there", || main.shows("cpu Hidden: not known"));
+        assert!(main.shows("not-known"), "the sign that has the reason under the pointer");
         assert!(!main.shows(&row("Hidden", "0")) && main.shows("memory Hidden: 100\u{a0}MB"));
     }
 

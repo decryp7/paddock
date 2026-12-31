@@ -4,9 +4,9 @@
 //! information is asked only for file (vnode) descriptors, whose file operations cannot drain (`fo_no_drain`).
 
 use super::libproc::NoFds;
-use crate::unix_proc::started_of;
+use crate::unix_proc::running;
 use dyno_core::ports::{FileLocks, PlatformError};
-use dyno_core::process::{Locker, LockerList, ProcessRef};
+use dyno_core::process::{Locker, LockerList};
 use std::path::Path;
 
 /// Most descriptors looked at in one question (bounded by work, not by a clock: ADR 0031, ER-19). A machine has some
@@ -54,12 +54,9 @@ impl FileLocks for LsofLocks {
             if !holds {
                 continue;
             }
-            let Some(started) = started_of(pid) else { continue };
+            let Some(process) = running(pid) else { continue };
             out.push(Locker {
-                process: ProcessRef {
-                    pid,
-                    started: Some(started),
-                },
+                process,
                 name: super::libproc::name(pid).unwrap_or_default(),
                 kind: Some("Application".into()),
                 via: Default::default(),

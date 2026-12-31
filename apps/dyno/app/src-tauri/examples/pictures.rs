@@ -1,8 +1,10 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>][@<x>,<y>]...]...`, by default the dashboard. The points
-//! are clicked first, one after the other, such as a tab. A page that needs more of the computer gets it in [`computer`], [`TOOLS`] or [`past`].
+//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:<height>][@<x>,<y>]...]...`, by default the dashboard.
+//! `settings/<id>` is a section of the settings. The points are clicked first, one after the other, such as a tab. With `--laptop` the
+//! computer is another one: its memory is soldered, its benchmarks went wrong and its history is short. A page that needs more of the
+//! computer gets it in [`computer`], [`TOOLS`], [`past`] or [`hardware`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,31 +17,52 @@ use dyno_app_lib::{dto, link, login, service_ops};
 #[path = "../src/testrig.rs"]
 mod testrig;
 
+use dyno_agent::bench::BenchLauncher;
+use dyno_agent::bench_child::{ChildEvents, ChildRequest};
 use dyno_agent::paths::Dirs;
 use dyno_agent::store::Store;
 use dyno_app_lib::agent_start::{Paces, Parts};
 use dyno_app_lib::shell::NoPixels;
 use dyno_app_lib::{app, pages, VERSION};
 use dyno_core::alerts::{Alert, AlertKind};
+use dyno_core::bench::cpu::TracePoint;
+use dyno_core::bench::gpu::{AdapterKind, GpuAdapter};
+use dyno_core::bench::wire::PhaseProgress;
+use dyno_core::bench::{BenchHistory, BenchKind, BenchMetric, BenchPhase, BenchRun, BenchStatus, KindResult, LoadAtRun, HISTORY_VERSION};
+use dyno_core::counters::{CounterKind, CounterUnit};
+use dyno_core::disk::volume::{Freshness, NetworkProtocol, Volume, VolumeLocation};
 use dyno_core::extras::changes::{Change, ChangeKind};
+use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
+use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
+use dyno_core::read_via::ReadVia;
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
+use dyno_platform::counters::Entry;
 use dyno_platform::fake::{process, quiet_sample, Fake};
 use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
 use paddock_desktop::notices::FakeToaster;
-use paddock_desktop::settings;
+use paddock_desktop::{settings, windows};
+use paddock_proc::Leftover;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The two computers that are made up here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Machine {
+    Tower,
+    Laptop,
+}
+
 const GB: u64 = 1_000_000_000;
+const GIB: u64 = 1 << 30;
 const APPS: [(&str, f32, u64); 7] = [
     ("Studio", 14.0, 5_200),
     ("Browser", 9.0, 3_900),
@@ -100,6 +123,7 @@ fn sample(at: Timestamp) -> SystemSample {
         total: total * GB,
         free: free * GB,
         removable,
+        read_at: Timestamp(0),
     };
     s.disks = vec![
         disk("System", "/", 1_000, 312, false),
@@ -173,7 +197,7 @@ fn cores(at: i64) -> CoreBucket {
 }
 
 /// What the agent has kept from the days before.
-fn past(store: &Store, now: Timestamp) {
+fn past(store: &Store, machine: Machine, now: Timestamp) {
     let end = now.millis() / MINUTE * MINUTE;
     let all = store.batch();
     for (tier, each, back) in [
@@ -248,22 +272,404 @@ fn past(store: &Store, now: Timestamp) {
         change(27 * HOUR, ChangeKind::Removed, "Removed Old Player", ""),
     ];
     store.put_changes(&changes, now).unwrap();
+    if machine == Machine::Laptop {
+        too_little_wear(store, end);
+        return all.commit().unwrap();
+    }
+    for week in 0..60_u64 {
+        let at = Timestamp(end - week as i64 * 7 * DAY);
+        let wear = DiskWear {
+            id: "made-up-1".into(),
+            name: "Example Drive 1000".into(),
+            capacity: Some(1_000 * GB),
+            percent_used: Some((26.0 - week as f32 * 0.3).max(0.0)),
+            bytes_written: Some((190_000 - week * 1_400) * GB),
+            rated_bytes: Some(600_000 * GB),
+            power_on_hours: Some(9_800 - week * 90),
+        };
+        store.put_hardware_reading("ssd", &wear.id, at, &wear).unwrap();
+        let battery = BatteryCapacity {
+            id: "made-up-2".into(),
+            design: 8_000,
+            full: 6_960 + week as u32 * 14,
+            cycles: Some(412 - week as u32 * 5),
+            rated_cycles: Some(1_000),
+        };
+        store.put_hardware_reading("battery", &battery.id, at, &battery).unwrap();
+    }
     all.commit().unwrap();
 }
 
+/// Five days of a drive and a battery, and four weeks of a card that tells nothing of its wear.
+fn too_little_wear(store: &Store, end: i64) {
+    for day in 0..5_u64 {
+        let at = Timestamp(end - day as i64 * DAY);
+        let wear = |id: &str, name: &str, used| DiskWear {
+            id: id.into(),
+            name: name.into(),
+            capacity: Some(1_000 * GB),
+            percent_used: used,
+            bytes_written: used.map(|_| (9_000 - day * 20) * GB),
+            rated_bytes: None,
+            power_on_hours: Some(310 - day * 9),
+        };
+        let drive = wear("made-up-3", "Example Laptop Drive", Some(1.0));
+        store.put_hardware_reading("ssd", &drive.id, at, &drive).unwrap();
+        let card = wear("made-up-4", "Example Card", None);
+        let week = Timestamp(end - day as i64 * 7 * DAY);
+        store.put_hardware_reading("ssd", &card.id, week, &card).unwrap();
+        let battery = BatteryCapacity {
+            id: "made-up-5".into(),
+            design: 6_000,
+            full: 5_950,
+            cycles: Some(21 - day as u32),
+            rated_cycles: Some(1_000),
+        };
+        store.put_hardware_reading("battery", &battery.id, at, &battery).unwrap();
+    }
+}
+
+/// A run of all four benchmarks; `n` runs ago, and `faster` than the usual.
+fn run(now: Timestamp, n: i64, faster: f64, label: &str, change: Option<(&str, BenchPhase)>) -> BenchRun {
+    let measured = |id: &str, name: &str, value: f64, unit, higher| {
+        let around = [0.985, 1.0, 1.012, 0.996, 1.004].map(|x| if higher { value * x * faster } else { value * x / faster });
+        BenchMetric::measured(id, name, &around, unit, higher)
+    };
+    let of = |kind: BenchKind, metrics, details: &[&str]| KindResult {
+        kind,
+        status: BenchStatus::Done { metrics },
+        millis: 41_000,
+        method: kind.method_version(),
+        trace: Vec::new(),
+        details: details.iter().map(|d| (*d).to_string()).collect(),
+        needs_folder: false,
+        device: (kind == BenchKind::Disk).then(|| "System".to_string()),
+        drive: (kind == BenchKind::Disk).then(|| "made-up-system".to_string()),
+    };
+    let mut cpu = Vec::new();
+    for (id, name, value, unit) in [
+        ("int", "Integer", 612.0, "MB/s"),
+        ("sort", "Sorting", 148.0, "M items/s"),
+        ("float", "Float (f64)", 7.4, "GFLOPS"),
+        ("simd", "Vector (f32, 128-bit)", 58.0, "GFLOPS"),
+    ] {
+        cpu.push(measured(
+            &format!("cpu-{id}-single"),
+            &format!("{name} · one core"),
+            value,
+            unit,
+            true,
+        ));
+        cpu.push(measured(
+            &format!("cpu-{id}-multi"),
+            &format!("{name} · all 12 cores"),
+            value * 8.7,
+            unit,
+            true,
+        ));
+    }
+    let mut memory = vec![
+        measured("mem-stream-copy-single", "Copy · one thread", 41_300.0, "MB/s", true),
+        measured("mem-stream-copy-multi", "Copy · 12 threads", 96_800.0, "MB/s", true),
+        measured("mem-latency", "Main memory latency", 97.0, "ns", false),
+    ];
+    for (n, ns) in [1.1, 1.2, 1.3, 4.4, 5.1, 6.0, 9.5, 14.0, 17.5, 41.0, 88.0, 95.0, 97.0]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = 16_384_u64 << n;
+        let name = format!("Latency · {} KiB", bytes / 1024);
+        memory.push(measured(&dyno_core::bench::memory::sweep_id(bytes), &name, ns, "ns", false));
+    }
+    let mut disk = Vec::new();
+    for (pattern, read, write) in dyno_core::bench::disk::PATTERNS
+        .iter()
+        .zip([(3_150.0, 2_480.0), (5_900.0, 4_700.0), (58.0, 91.0), (1_420.0, 760.0)])
+        .map(|(p, (r, w))| (p, r, w))
+    {
+        for (write, value, does) in [(false, read, "read"), (true, write, "write")] {
+            let id = |suffix| dyno_core::bench::disk::metric_id(pattern, write, suffix);
+            if pattern.random {
+                disk.push(measured(
+                    &id("iops"),
+                    &format!("{} · {does}", pattern.label),
+                    value * 256.0,
+                    "IOPS",
+                    true,
+                ));
+                disk.push(measured(&id("mbps"), &format!("{} · {does}", pattern.label), value, "MB/s", true));
+            } else {
+                disk.push(measured(&id(""), &format!("{} · {does}", pattern.label), value, "MB/s", true));
+            }
+        }
+    }
+    let gpu = vec![
+        measured("gpu-compute", "Compute throughput", 4_350.0, "GFLOPS", true),
+        measured("gpu-copy", "Memory copy", 188.0, "GB/s", true),
+        measured("gpu-fill", "Fill rate", 121.0, "Gpixel/s", true),
+        measured("gpu-geometry", "Geometry", 2_900.0, "Mtri/s", true),
+    ];
+    BenchRun {
+        id: format!("made-up-{n}"),
+        started_at: Timestamp(now.millis() - n * 3 * DAY - 2 * HOUR),
+        label: label.into(),
+        group: change.map(|(group, _)| group.into()),
+        phase: change.map(|(_, phase)| phase),
+        load: LoadAtRun {
+            cpu_percent: 6.0,
+            memory_percent: 48.0,
+            on_battery: Some(false),
+        },
+        machine: "Example OS 1.0, Example Processor 12".into(),
+        results: vec![
+            of(BenchKind::Cpu, cpu, &["Vector width 128 bits"]),
+            of(BenchKind::Memory, memory, &[]),
+            of(BenchKind::Disk, disk, &["File system apfs", "The cache was bypassed"]),
+            of(BenchKind::Gpu, gpu, &[]),
+        ],
+        old_way: false,
+        limited: None,
+    }
+}
+
+/// A run in which only the memory was measured.
+fn went_wrong(now: Timestamp) -> BenchRun {
+    let mut run = run(now, 0, 1.0, "After the update", None);
+    let mut memory = run.results.remove(1);
+    memory.details.clear();
+    let ended = |kind: BenchKind, status, device: Option<&str>| KindResult {
+        kind,
+        status,
+        device: device.map(String::from),
+        drive: device.map(|name| format!("made-up-{}", name.to_lowercase())),
+        trace: Vec::new(),
+        ..memory.clone()
+    };
+    let hot = BenchStatus::Stopped {
+        reason: "Stopped for safety: the processor was too hot.".into(),
+    };
+    let failed = BenchStatus::Failed {
+        reason: "The program that measures ended early.".into(),
+    };
+    let locked = BenchStatus::Unavailable {
+        reason: "Dyno could not make a folder to test Work (permission denied). Choose a folder on that drive that you can write to."
+            .into(),
+    };
+    let none = BenchStatus::Unavailable {
+        reason: "This computer has no graphics adapter that Dyno can measure.".into(),
+    };
+    run.results = vec![
+        KindResult {
+            trace: (1..95).map(trace).collect(),
+            ..ended(BenchKind::Cpu, hot, None)
+        },
+        ended(BenchKind::Disk, failed, Some("System")),
+        KindResult {
+            needs_folder: true,
+            ..ended(BenchKind::Disk, locked, Some("Work"))
+        },
+        ended(BenchKind::Gpu, none, None),
+        memory,
+    ];
+    run
+}
+
+/// A second of a processor that gets hot and slow.
+fn trace(secs: u32) -> TracePoint {
+    let slow = 1.0 - 0.3 * (f64::from(secs) / 60.0).min(1.0);
+    TracePoint {
+        secs,
+        throughput: 380.0 * slow + f64::from(secs % 7) * 2.0,
+        freq_mhz: Some((3_600.0 * slow) as u32),
+        temp_c: Some((62.0 + f64::from(secs).min(50.0) * 0.7) as f32),
+    }
+}
+
+/// A benchmark that has come half way and stays there until it is cancelled.
+struct HalfWay;
+
+impl BenchLauncher for HalfWay {
+    fn gpu_adapters(&self) -> Result<Vec<GpuAdapter>, String> {
+        Err("The program that lists them ended.".into())
+    }
+
+    fn run(&self, _: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
+        for secs in 1..=75 {
+            events.sample(secs, trace(secs).throughput);
+        }
+        // As the real one: again and again, in seconds.
+        while events.stop().is_none() {
+            events.progress(&PhaseProgress {
+                phase: "cpu-sustained".into(),
+                label: "Sustained run, all cores".into(),
+                rep: 75,
+                of: 300,
+                count: 75,
+                total: Some(300),
+            });
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let reason = "Cancelled.".into();
+        (BenchStatus::Stopped { reason }, Leftover::Nobody)
+    }
+}
+
+fn benchmarks(machine: Machine, now: Timestamp) -> BenchHistory {
+    if machine == Machine::Laptop {
+        return BenchHistory {
+            version: HISTORY_VERSION,
+            runs: vec![went_wrong(now), run(now, 1, 1.0, "Baseline", None)],
+        };
+    }
+    BenchHistory {
+        version: HISTORY_VERSION,
+        runs: vec![
+            run(now, 0, 1.06, "New memory", Some(("New memory", BenchPhase::After))),
+            run(now, 1, 1.0, "New memory", Some(("New memory", BenchPhase::Before))),
+            run(now, 3, 0.97, "Baseline", None),
+        ],
+    }
+}
+
+/// What the counters say at a time.
+fn counters(at: i64) -> Vec<Entry> {
+    fn gauge(object: &str, instance: Option<&str>, name: &str, unit: CounterUnit, value: f64) -> Entry {
+        Entry::new(object, instance, name, unit, CounterKind::Gauge, value)
+    }
+    let busy = f64::from(load(at));
+    let mut all = vec![
+        gauge("Memory", None, "Used", CounterUnit::Bytes, (14.0 + busy * 9.0) * GIB as f64),
+        gauge("Memory", None, "Free", CounterUnit::Bytes, (18.0 - busy * 9.0) * GIB as f64),
+        gauge("Memory", None, "Compressed", CounterUnit::Bytes, (1.2 + busy * 3.0) * GIB as f64),
+        gauge("System", None, "Processes", CounterUnit::Count, 480.0 + (busy * 60.0).round()),
+        gauge("System", None, "Threads", CounterUnit::Count, 2_900.0 + (busy * 700.0).round()),
+    ];
+    for core in 0..12 {
+        let of = f64::from(load(at + core * 977_123));
+        all.push(gauge("Processor", Some(&core.to_string()), "Busy", CounterUnit::Percent, of * 90.0));
+        all.push(gauge(
+            "Processor",
+            Some(&core.to_string()),
+            "Idle",
+            CounterUnit::Percent,
+            100.0 - of * 90.0,
+        ));
+    }
+    for disk in ["System", "Archive"] {
+        all.push(gauge("Disk", Some(disk), "Read", CounterUnit::BytesPerSec, busy * busy * 180e6));
+        all.push(gauge("Disk", Some(disk), "Queue", CounterUnit::Number, busy * 3.0));
+    }
+    all
+}
+
+/// What the agent would ask the real computer for; it never does here.
+fn hardware(agent: &testrig::InProcess, machine: Machine, now: Timestamp) {
+    let volume = |name: &str, mount: &str, capacity, free, location| Volume {
+        id: mount.into(),
+        name: name.into(),
+        identity: Some(format!("made-up-{}", name.to_lowercase())),
+        mount: mount.into(),
+        fs: "apfs".into(),
+        location,
+        capacity: Some(capacity * GB),
+        free: Some(free * GB),
+        rotational: Some(false),
+        read_only: false,
+        reachable: true,
+        whole_volume: true,
+        measured_at: None,
+        freshness: Freshness::default(),
+    };
+    let mut drives = vec![
+        volume("System", "/", 1_000, 312, VolumeLocation::Internal),
+        volume(
+            "Archive",
+            "/Volumes/Archive",
+            4_000,
+            640,
+            VolumeLocation::External { bus: Some("USB".into()) },
+        ),
+    ];
+    if machine == Machine::Laptop {
+        let share = VolumeLocation::Network {
+            protocol: NetworkProtocol::Smb,
+            host: "nas.example".into(),
+        };
+        drives.push(volume("Backup", "/Volumes/Backup", 8_000, 2_100, share));
+    }
+    agent.drives_with(drives);
+    let measures = testrig::Measures::until_stopped();
+    *measures.adapters.lock().unwrap() = Ok(vec![GpuAdapter {
+        index: 0,
+        name: "Example Graphics".into(),
+        kind: AdapterKind::Discrete,
+        backend: "Metal".into(),
+        driver: "1.0".into(),
+    }]);
+    if machine == Machine::Laptop {
+        agent.bench_with(Arc::new(HalfWay));
+    } else {
+        agent.bench_with(measures);
+    }
+
+    let shared = agent.shared();
+    let module = |slot: &str| MemoryModule {
+        slot: slot.into(),
+        bank: None,
+        capacity_bytes: 16 * GIB,
+        speed_mts: Some(6000),
+        configured_speed_mts: Some(4800),
+        kind: MemoryKind::Ddr5,
+        form_factor: FormFactor::Dimm,
+        manufacturer: Some("Example".into()),
+        part_number: Some("EX5-6000-16".into()),
+    };
+    let memory = MemoryLayout::Slots(MemoryArray {
+        slots: 4,
+        max_capacity_bytes: Some(128 * GIB),
+        modules: vec![module("DIMM_A2"), module("DIMM_B2")],
+    });
+    let memory = match machine {
+        Machine::Tower => memory,
+        Machine::Laptop => MemoryLayout::unified(32 * GIB, MemoryKind::Lpddr5, None),
+    };
+    let cpu = CpuInfo {
+        name: match machine {
+            Machine::Tower => "Example Processor 12",
+            Machine::Laptop => "Apple M4 Pro",
+        }
+        .into(),
+        physical_cores: Some(12),
+        logical_cores: if machine == Machine::Tower { 24 } else { 12 },
+        frequency_mhz: Some(3_200),
+    };
+    dyno_agent::inventory::has(&shared, cpu, memory, ReadVia::Local);
+
+    let paths: Vec<_> = ["\\Memory\\Used", "\\Memory\\Free", "\\Processor(0)\\Busy", "\\Processor(1)\\Busy"]
+        .map(String::from)
+        .into();
+    for back in (0..150).rev() {
+        let at = now.millis() - back * 2_000;
+        agent.fake.counters.set(counters(at));
+        shared.counters.values(&paths, Timestamp(at)).unwrap();
+    }
+}
+
 /// Dyno with this history on this computer; then `take` with a program that shows it.
-fn with_dyno(scheme: Scheme, take: impl FnOnce(&mut Studio)) {
+fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
     paddock_env::create_private_dir_all(dirs.root()).unwrap();
     let now = Timestamp(jiff::Timestamp::now().as_millisecond());
     let (store, trouble) = Store::open(&dirs.database(), now).unwrap();
     assert_eq!(trouble, None);
-    past(&store, now);
+    past(&store, machine, now);
     drop(store);
+    std::fs::write(dirs.benchmarks(), serde_json::to_string(&benchmarks(machine, now)).unwrap()).unwrap();
 
     let agent = testrig::InProcess::new(dirs.clone(), testrig::Log::default());
     computer(&agent.fake, now);
+    agent.fake.counters.set(counters(now.millis()));
     let login = testrig::FakeLogin::new(tmp.path());
     let look = Look {
         scheme,
@@ -295,6 +701,7 @@ fn with_dyno(scheme: Scheme, take: impl FnOnce(&mut Studio)) {
     while !answers(&mut studio) {
         lives(&mut studio, 1);
     }
+    hardware(&agent, machine, Timestamp(jiff::Timestamp::now().as_millisecond()));
     agent.tools("linux", testrig::Tools::new(TOOLS));
     take(&mut studio);
     let link = studio.update(|cx| app::link(cx));
@@ -314,39 +721,53 @@ fn main() {
     let mut said = std::env::args().skip(1);
     let out = said.next().expect("the folder for the pictures");
     let mut ids: Vec<_> = said.collect();
+    let laptop = ids.first().is_some_and(|id| id == "--laptop");
+    let machine = if laptop { Machine::Laptop } else { Machine::Tower };
+    ids.drain(..usize::from(laptop));
     if ids.is_empty() {
         ids.push("dashboard".into());
     }
     std::fs::create_dir_all(&out).unwrap();
-    for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
-        with_dyno(scheme, |studio| {
+    for (look, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
+        with_dyno(machine, scheme, |studio| {
             for id in &ids {
                 let mut said = id.split('@');
                 let id = said.next().unwrap_or_default();
                 let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let height = height.parse().expect("a height in units of length");
-                studio.update(|cx| {
-                    let window = cx.windows()[0];
+                let section = id.strip_prefix("settings/");
+                studio.update(|cx| match section {
+                    Some(section) => drop(settings::show_at(section.to_owned().leak(), cx)),
+                    None => pages::go(id, cx),
+                });
+                lives(studio, 1);
+                let (name, width) = section.map_or(("main", 1440.0), |_| ("settings", 900.0));
+                let window = studio.update(|cx| {
+                    let window = windows::get(name, cx).expect("the window is open");
                     let ready = window.update(cx, |_, w, _| {
-                        w.resize(size(px(1440.0), px(height)));
+                        w.resize(size(px(width), px(height)));
                         // A person looks at it, so the end of a job that the page waits for is not told. It is a window in memory.
                         w.activate_window();
                     });
                     ready.unwrap();
-                    pages::go(id, cx);
+                    window
                 });
-                let window = studio.update(|cx| cx.windows()[0]);
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
-                let mut file = format!("{id}-{name}.png");
+                let id = id.replace('/', "-");
+                let mut file = format!("{id}-{look}.png");
+                if !points.is_empty() {
+                    // What is clicked may first have to come from the agent.
+                    lives(studio, 6);
+                }
                 for (x, y) in points {
                     let number = |n: &str| n.parse().expect("a place in the window");
                     studio.click(window, number(x), number(y));
                     lives(studio, 1);
                     // What came by the click is there only once it was drawn.
                     drop(studio.picture(window));
-                    file = format!("{id}-{x}-{y}-{name}.png");
+                    file = format!("{id}-{x}-{y}-{look}.png");
                 }
                 lives(studio, 6);
                 let file = Path::new(&out).join(file);

@@ -5,8 +5,9 @@
 
 use dyno_agent::firewall::FirewallCentre;
 use dyno_agent::helper_first::CentrePort;
-use dyno_core::firewall::{FirewallProfile, FirewallRule, FirewallSource, RuleAction, RuleDirection, RuleSource};
+use dyno_core::firewall::{FirewallRule, FirewallSource, RuleAction, RuleDirection, RuleSource};
 use dyno_core::helper::HelperHost;
+use dyno_core::metrics::Reading;
 use dyno_core::read_via::ReadVia;
 use std::sync::Arc;
 
@@ -16,18 +17,8 @@ use helper_rig::{centre_over, dispatcher, Caller, DispatcherTransport, Readers};
 
 fn nft() -> FirewallSource {
     let rule = |i: usize| FirewallRule {
-        name: format!("rule {i}"),
-        direction: RuleDirection::In,
-        action: RuleAction::Allow,
-        enabled: true,
-        program: None,
-        ports: Some("22".into()),
-        addresses: None,
-        profile: FirewallProfile::All,
-        source: RuleSource::Nftables,
-        group: None,
-        service: None,
-        protocol: None,
+        ports: Reading::Available(Some("22".into())),
+        ..FirewallRule::new(RuleSource::Nftables, format!("rule {i}"), RuleDirection::In, RuleAction::Allow)
     };
     FirewallSource::new(RuleSource::Nftables).with_rules((0..3).map(rule).collect())
 }
@@ -47,7 +38,7 @@ fn view_as(caller: Caller) -> FirewallSource {
     let c = Arc::new(centre_over(DispatcherTransport::new(d, caller), HelperHost::Linux));
     let centre = FirewallCentre::new(HelperHost::Linux, vec![], vec![RuleSource::Nftables]);
     centre.bind_helper(Arc::new(CentrePort(c)));
-    let v = centre.view().unwrap();
+    let v = centre.view(dyno_core::read_at::Wants::WhatIsKept).unwrap().into_value();
     v.sources.into_iter().next().unwrap()
 }
 

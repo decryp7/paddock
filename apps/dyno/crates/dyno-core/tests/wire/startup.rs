@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The wire shape of `StartupOverview` and `StartupLocation` after ADR 0033, WP-4 (still protocol 8): `signer_read` and `coverage` were
+//! The wire shape of `StartupOverview` and `StartupLocation` after ADR 0033, WP-4 (still protocol 8): `coverage` was
 //! added to the overview, and `UserRunOnceKey`, `MachineRunOnceKey` and `PackagedApp` were appended after `LoginItem`. Two checks:
 //! - the JSON equals `contract/startup.wire.json`, after a deliberate change updated with
 //!   `DYNO_UPDATE_WIRE_FIXTURE=1`;
@@ -9,6 +9,7 @@
 use dyno_core::protocol::Reply;
 use dyno_core::read_via::ReadVia;
 use dyno_core::startup::{ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupOverview, StartupState};
+use dyno_core::time::Timestamp;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -20,7 +21,6 @@ fn entry(id: &str, name: &str, location: StartupLocation) -> StartupEntry {
         exe: Some("C:\\Tools\\a.exe".into()),
         location,
         state: StartupState::Enabled,
-        publisher: None,
         impact: StartupImpact {
             cpu_secs: 0.0,
             disk_bytes: 0,
@@ -38,10 +38,9 @@ fn overview() -> StartupOverview {
         ],
         total: 3,
         os_count: 0,
-        signed_count: 0,
         unavailable: vec!["The all-users Run key (32-bit) could not be read: access denied (error 5).".into()],
         btm_via: ReadVia::Local,
-        signer_read: false,
+        btm_at: Some(Timestamp(1_000)),
         coverage: Some("Lists Run entries.".into()),
     }
 }
@@ -69,6 +68,6 @@ fn a_startup_overview_has_these_postcard_bytes() {
     assert_eq!(back, Reply::StartupOverview(Box::new(overview())));
 }
 
-/// Reply::StartupOverview (2b), three entries (id, name, command, exe as Some, location 08/09/0a, state 00, no publisher, impact zero
-/// and NotMeasured), total 3, os 0, signed 0, one unavailable sentence, btm_via Local (00), signer_read false (00), coverage Some.
-const EXPECTED: &str = "2b03157265673a484b43553a72756e6f6e63653a36343a6101611422433a5c546f6f6c735c612e65786522202d2d78010e433a5c546f6f6c735c612e657865080000000000000000157265673a484b4c4d3a72756e6f6e63653a36343a6201621422433a5c546f6f6c735c612e65786522202d2d78010e433a5c546f6f6c735c612e6578650900000000000000000d617070783a46616d215461736b01631422433a5c546f6f6c735c612e65786522202d2d78010e433a5c546f6f6c735c612e6578650a0000000000000000030000014a54686520616c6c2d75736572732052756e206b6579202833322d6269742920636f756c64206e6f7420626520726561643a206163636573732064656e69656420286572726f722035292e010001124c697374732052756e20656e74726965732e";
+/// Reply::StartupOverview (2b), three entries (id, name, command, exe as Some, location 08/09/0a, state 00, impact zero
+/// and NotMeasured), total 3, os 0, one unavailable sentence, btm_via Local (01), read at 1000 ms, coverage Some.
+const EXPECTED: &str = "2b03157265673a484b43553a72756e6f6e63653a36343a6101611422433a5c546f6f6c735c612e65786522202d2d78010e433a5c546f6f6c735c612e6578650800000000000000157265673a484b4c4d3a72756e6f6e63653a36343a6201621422433a5c546f6f6c735c612e65786522202d2d78010e433a5c546f6f6c735c612e65786509000000000000000d617070783a46616d215461736b01631422433a5c546f6f6c735c612e65786522202d2d78010e433a5c546f6f6c735c612e6578650a000000000000000300014a54686520616c6c2d75736572732052756e206b6579202833322d6269742920636f756c64206e6f7420626520726561643a206163636573732064656e69656420286572726f722035292e0101d00f01124c697374732052756e20656e74726965732e";

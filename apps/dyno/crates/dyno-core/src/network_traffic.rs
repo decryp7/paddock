@@ -5,6 +5,8 @@
 use crate::helper_policy::{OthersPolicy, Visibility};
 use crate::helper_processes::{RawOwner, RawProcess, Sweep, MAX_NAME, MAX_SWEEP};
 use crate::helper_wire::HelperUser;
+use crate::metrics::Reading;
+use crate::read_via::ReadVia;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -174,6 +176,21 @@ pub fn parse_nettop(text: &str) -> Vec<TrafficCounter> {
     out
 }
 
+/// What the programs moved, as one reading found it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Traffic {
+    /// Bytes per second per program, busiest first.
+    pub rows: Reading<Vec<TrafficRow>>,
+    /// Who read it.
+    pub via: ReadVia,
+    /// What other accounts' programs moved together, for a caller who may not see them one by one (the helper's scoping).
+    pub others: Option<OthersTraffic>,
+}
+
+/// Why the first reading has no rates.
+pub const NO_RATES_YET: &str = "A rate needs two readings. The next one brings it.";
+
 /// Turns consecutive counter reads into rates.
 #[derive(Debug, Default)]
 pub struct TrafficTracker {
@@ -188,8 +205,9 @@ impl TrafficTracker {
     }
 
     /// Learns `counters` read at `at` and returns the programs that moved bytes since the previous read, busiest first.
-    /// A counter that went backwards (a pid reused by a new process) restarts from zero instead of going negative.
-    pub fn update(&mut self, at: Timestamp, counters: &[TrafficCounter]) -> Vec<TrafficRow> {
+    /// A counter that went backwards (a pid reused by a new process) restarts from zero instead of going negative. The first read has
+    /// nothing to compare with, so its rates are not known.
+    pub fn update(&mut self, at: Timestamp, counters: &[TrafficCounter]) -> Reading<Vec<TrafficRow>> {
         let secs = self.at.map(|prev| at.since(prev) as f64 / 1000.0).filter(|s| *s > 0.0);
         let mut rows = Vec::new();
         if let Some(secs) = secs {
@@ -214,7 +232,10 @@ impl TrafficTracker {
         rows.truncate(MAX_TRAFFIC_ROWS);
         self.last = counters.iter().map(|c| (c.pid, (c.bytes_in, c.bytes_out))).collect();
         self.at = Some(at);
-        rows
+        match secs {
+            Some(_) => Reading::Available(rows),
+            None => Reading::unavailable(NO_RATES_YET),
+        }
     }
 }
 
@@ -318,10 +339,14 @@ mod tests {
     fn rates_come_from_the_difference_between_two_reads() {
         let mut t = TrafficTracker::new();
         assert!(
-            t.update(Timestamp(0), &[counter(1, 100, 100), counter(2, 0, 0)]).is_empty(),
+            t.update(Timestamp(0), &[counter(1, 100, 100), counter(2, 0, 0)]).value().is_none(),
             "the first read has no rates"
         );
-        let rows = t.update(Timestamp(2_000), &[counter(1, 2_100, 300), counter(2, 0, 0), counter(3, 50, 50)]);
+        let rows = t
+            .update(Timestamp(2_000), &[counter(1, 2_100, 300), counter(2, 0, 0), counter(3, 50, 50)])
+            .value()
+            .unwrap()
+            .clone();
         assert_eq!(rows.len(), 1, "idle programs and programs first seen now are not listed");
         assert_eq!((rows[0].pid, rows[0].rx_bps, rows[0].tx_bps), (1, 1_000.0, 100.0));
     }
@@ -330,12 +355,16 @@ mod tests {
     fn busiest_first_and_a_reset_counter_never_goes_negative() {
         let mut t = TrafficTracker::new();
         t.update(Timestamp(0), &[counter(1, 1_000, 1_000), counter(2, 0, 0)]);
-        let rows = t.update(Timestamp(1_000), &[counter(1, 10, 10), counter(2, 5_000, 0)]);
+        let rows = t
+            .update(Timestamp(1_000), &[counter(1, 10, 10), counter(2, 5_000, 0)])
+            .value()
+            .unwrap()
+            .clone();
         assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![2]);
         assert_eq!(rows[0].rx_bps, 5_000.0);
         // A clock that did not move gives no rates instead of dividing by zero.
         let rows = t.update(Timestamp(1_000), &[counter(2, 9_000, 0)]);
-        assert!(rows.is_empty());
+        assert_eq!(rows.unavailable_reason(), Some(NO_RATES_YET));
     }
 
     #[test]
@@ -344,7 +373,7 @@ mod tests {
         let first: Vec<_> = (0..100).map(|p| counter(p, 0, 0)).collect();
         let next: Vec<_> = (0..100).map(|p| counter(p, 10 * u64::from(p + 1), 0)).collect();
         t.update(Timestamp(0), &first);
-        let rows = t.update(Timestamp(1_000), &next);
+        let rows = t.update(Timestamp(1_000), &next).value().unwrap().clone();
         assert_eq!(rows.len(), MAX_TRAFFIC_ROWS);
         assert_eq!(rows[0].pid, 99);
     }

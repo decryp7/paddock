@@ -550,7 +550,7 @@ fn the_inventory_is_read_once_and_cached() {
         panic!("inventory")
     };
     assert!(!a.os.is_empty());
-    assert!(a.memory.total() > 0);
+    assert!(a.memory.value().unwrap().total() > 0);
     let Reply::Inventory(b) = ask_within(&peer, Request::Inventory, SLOW).unwrap() else {
         panic!("inventory")
     };
@@ -865,10 +865,11 @@ fn the_counters_browser_lists_searches_reads_and_charts_the_platforms_counters()
             other => panic!("objects: {other:?}"),
         })
         .expect("the counters were listed");
-    assert!(objects.objects.iter().any(|o| o.name == "Memory" && o.counters > 0));
+    assert!(objects.value().objects.iter().any(|o| o.name == "Memory" && o.counters > 0));
     let Reply::CounterObject(memory) = ask_slow(Request::CounterObject { name: "Memory".into() }).unwrap() else {
         panic!("object")
     };
+    let memory = memory.into_value();
     let path = format!("\\Memory\\{}", memory.counters[0].name);
     let Reply::CounterHits(hits) = ask_slow(Request::CounterSearch {
         query: memory.counters[0].name.clone(),
@@ -877,7 +878,7 @@ fn the_counters_browser_lists_searches_reads_and_charts_the_platforms_counters()
     .unwrap() else {
         panic!("hits")
     };
-    assert!(hits.iter().any(|x| x.path == path));
+    assert!(hits.value().iter().any(|x| x.path == path));
     for _ in 0..2 {
         let Reply::CounterValues(values) = ask_slow(Request::CounterValues { paths: vec![path.clone()] }).unwrap() else {
             panic!("values")
@@ -948,7 +949,7 @@ fn shared(h: &Harness) -> std::sync::Arc<dyno_agent::agent::Shared> {
 
 /// The code the agent refused a request with.
 fn ask_code(peer: &BodyPeer<Message>, request: Request) -> dyno_core::protocol::ErrorCode {
-    match peer.call(Message::Request(Box::new(request)), Duration::from_secs(15)) {
+    match peer.call(Message::request(request), Duration::from_secs(15)) {
         Ok(Message::Reply(r)) => (*r).expect_err("the request is refused").code,
         other => panic!("not a reply: {other:?}"),
     }

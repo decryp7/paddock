@@ -9,6 +9,7 @@ use crate::data::{self, job, Asked, Counts, From, How, Live, Question};
 use crate::pages::parts::{badge, card, column, note, row, said, title, Tone};
 use crate::pages::trouble;
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::metrics::Reading;
 use dyno_core::power::Capability;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::wol::{Neighbour, ThisPcWol, WolDevice, WolOutcome, WolView};
@@ -307,7 +308,10 @@ impl Devices {
             return Instead::nothing("nobody-near", "No other computers seen", words).into_any_element();
         }
         let one = |(i, near): (usize, &Neighbour)| {
-            let name = near.name.as_deref().unwrap_or("Name not known").to_owned();
+            let name = match &near.name {
+                Reading::Available(name) => name.clone().unwrap_or_else(|| "The network knows no name".into()),
+                Reading::Unavailable(why) => format!("Name not known: {why}"),
+            };
             let about = format!("{}, {}, {}, {}", near.mac, near.ip, near.interface, heard(near.state));
             let input = of_neighbour(near);
             let words = column(px(0.0))
@@ -315,7 +319,7 @@ impl Devices {
                 .min_w(px(0.0))
                 .child(said(t.text.body, name))
                 .child(said(t.text.label, about).text_color(t.colors.text_muted));
-            let label = format!("Add {}", near.name.as_ref().unwrap_or(&near.ip));
+            let label = format!("Add {}", near.name.value().and_then(Option::as_ref).unwrap_or(&near.ip));
             let add = Button::new(("add-near", i), Kind::Ordinary, label)
                 .on_click(move |_, window, cx| device_form::show(input.clone(), false, window, cx));
             row(t.space.s3).child(words).child(add)

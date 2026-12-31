@@ -19,7 +19,7 @@ pub struct AppGroup {
     pub id: String,
     /// Friendly name, e.g. "Google Chrome".
     pub name: String,
-    /// The main executable (the group's first or root process), when known.
+    /// The main executable (the group's first or root process). `None`: it could not be read, or it has none (a thread of the kernel).
     pub exe: Option<String>,
     /// Every process in the group; the root process first.
     pub pids: Vec<Pid>,

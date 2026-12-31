@@ -6,6 +6,7 @@
 )]
 
 use super::state_of_nl;
+use dyno_core::metrics::Reading;
 use dyno_core::ports::PlatformError;
 use dyno_core::wol::{Mac, Neighbour};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -70,7 +71,7 @@ pub(super) fn table() -> Result<Vec<Neighbour>, PlatformError> {
         };
         let interface = names.entry(row.InterfaceIndex).or_insert_with(|| alias(row.InterfaceIndex)).clone();
         out.push(Neighbour {
-            name: None,
+            name: Reading::unavailable(dyno_core::wol::NAME_NOT_ASKED),
             mac,
             ip,
             interface,

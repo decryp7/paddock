@@ -3,22 +3,24 @@
 //! costs the user an error with a Retry, never a frozen agent; only two calls may be in flight at once. Observe-only.
 
 use crate::cache::Cache;
+use crate::keeps::{Keeps, Readers, Turn};
 use dyno_core::counters::{
     search, CounterCatalog, CounterHistory, CounterHit, CounterObject, CounterObjectList, CounterPath, CounterReading, CounterRing,
     CounterSeries, CounterUnit, RateTracker, RawCounter, MAX_HITS, MAX_READ,
 };
 use dyno_core::metrics::Reading;
-use dyno_core::ports::{CounterSource, PlatformError};
+use dyno_core::ports::CounterSource;
 use dyno_core::protocol::{AgentError, ErrorCode};
+use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::time::{Timestamp, MINUTE};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The key of the saved catalog in the cache (`view_saved`) and its document format.
 const SAVED_KEY: &str = "counters.catalog";
-const SAVED_FORMAT: u32 = 1;
+const SAVED_FORMAT: u32 = 2;
 /// How long the catalog is reused (it changes when a device appears or a program starts).
 const CATALOG_TTL: Duration = Duration::from_secs(5 * 60);
 /// How long listing everything may take on the user's click (a slow provider finishes into the cache for the retry).
@@ -59,28 +61,13 @@ struct Series {
 struct Inner {
     source: Arc<dyn CounterSource>,
     in_flight: AtomicUsize,
-    catalog: Mutex<Option<(Instant, Arc<CounterCatalog>)>>,
+    catalog: Keeps<Arc<CounterCatalog>>,
     rates: Mutex<RateTracker>,
     rings: Mutex<HashMap<String, Series>>,
     /// The pinned counters the background reading covers, so a page's reads do not make the rate tracker forget them.
     pinned: Mutex<Vec<String>>,
-    /// The listing of every counter while one runs (callers join it).
-    listing: Mutex<Option<Arc<Listing>>>,
     /// The saved-views cache (ADR 0029), when there is one.
     cache: Mutex<Option<Cache>>,
-    /// The catalog an earlier run saved and when: shown at once until the first listing of this run ends.
-    saved: Mutex<Option<(Timestamp, Arc<CounterCatalog>)>>,
-    /// A background listing for the saved catalog is under way.
-    refreshing: AtomicBool,
-    /// Its thread, so a test can wait for it to end.
-    refresh_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-/// One listing of every counter: its result once it ended.
-#[derive(Default)]
-struct Listing {
-    result: Mutex<Option<Result<Arc<CounterCatalog>, PlatformError>>>,
-    done: Condvar,
 }
 
 /// The error of a call that did not end within `deadline`.
@@ -102,6 +89,8 @@ impl Drop for Slot {
         self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 }
+
+impl Readers for Arc<CounterCatalog> {}
 
 /// The counters browser.
 pub struct CounterCentre {
@@ -148,6 +137,22 @@ fn record(inner: &Inner, raws: Vec<RawCounter>, now: Timestamp) -> Vec<CounterRe
     readings
 }
 
+/// Lists everything the OS offers and saves it for the next run.
+fn list(inner: &Inner, began: Timestamp) -> Result<Arc<CounterCatalog>, AgentError> {
+    let found = inner.source.catalog().map_err(|e| {
+        log::warn!(Cause = e.to_string().as_str(); "Counter catalog could not be listed; next step: open the page again");
+        AgentError::from(e)
+    })?;
+    let catalog = Arc::new(CounterCatalog::bounded(found.objects));
+    if let Some(cache) = lock(&inner.cache).clone() {
+        match serde_json::to_string(&ReadAt::new(&*catalog, began)) {
+            Ok(json) => cache.put_view(SAVED_KEY, SAVED_FORMAT, json),
+            Err(e) => log::warn!("dyno-agent: the counter catalog could not be saved for the next start: {e}"),
+        }
+    }
+    Ok(catalog)
+}
+
 impl CounterCentre {
     /// A centre reading through `source`.
     pub fn new(source: Arc<dyn CounterSource>) -> CounterCentre {
@@ -155,33 +160,32 @@ impl CounterCentre {
             inner: Arc::new(Inner {
                 source,
                 in_flight: AtomicUsize::new(0),
-                catalog: Mutex::new(None),
+                catalog: Keeps::new(CATALOG_TTL),
                 rates: Mutex::new(RateTracker::new()),
                 rings: Mutex::new(HashMap::new()),
                 pinned: Mutex::new(Vec::new()),
-                listing: Mutex::new(None),
                 cache: Mutex::new(None),
-                saved: Mutex::new(None),
-                refreshing: AtomicBool::new(false),
-                refresh_thread: Mutex::new(None),
             }),
         }
     }
 
     /// Gives the centre the saved-views cache and reads the catalog an earlier run saved: the objects list then answers at once
-    /// (with `saved_at`) while the first listing of this run happens in the background. A document that does not parse, or is
-    /// of another format, is ignored.
+    /// while the first listing of this run happens in the background. A document that does not parse, or is of another format, is ignored.
     pub fn attach_cache(&self, cache: Option<Cache>) {
-        let saved = cache.as_ref().and_then(|c| c.view(SAVED_KEY)).and_then(|(format, at, data)| {
+        let saved = cache.as_ref().and_then(|c| c.view(SAVED_KEY)).and_then(|(format, _, data)| {
             if format != SAVED_FORMAT {
                 return None;
             }
             // Parse, then bound again: the file is not trusted more than the OS is.
-            let parsed: CounterCatalog = serde_json::from_str(&data).ok()?;
-            Some((Timestamp(at), Arc::new(CounterCatalog::bounded(parsed.objects))))
+            let parsed: ReadAt<CounterCatalog> = serde_json::from_str(&data)
+                .inspect_err(|e| log::warn!("dyno-agent: the saved counter catalog can't be used, so it is listed anew: {e}"))
+                .ok()?;
+            Some(parsed.map(|catalog| Arc::new(CounterCatalog::bounded(catalog.objects))))
         });
         *lock(&self.inner.cache) = cache;
-        *lock(&self.inner.saved) = saved;
+        if let Some(saved) = saved {
+            self.inner.catalog.of_an_earlier_run(saved);
+        }
     }
 
     /// Runs `f` on a thread and waits at most `deadline`. The thread keeps going after a timeout (its result is
@@ -230,129 +234,68 @@ impl CounterCentre {
         Ok(())
     }
 
-    fn catalog(&self) -> Result<Arc<CounterCatalog>, AgentError> {
-        self.catalog_with_origin().map(|(c, _)| c)
-    }
-
-    /// The catalog, and when it was saved if this is the one an earlier run saved. Before the first listing of this run a saved
-    /// catalog is answered at once and the listing runs in the background; otherwise as always: the catalog of the last five
-    /// minutes, or a listing the caller waits for.
-    fn catalog_with_origin(&self) -> Result<(Arc<CounterCatalog>, Option<Timestamp>), AgentError> {
-        let fresh = lock(&self.inner.catalog).as_ref().is_some_and(|(at, _)| at.elapsed() < CATALOG_TTL);
-        if !fresh {
-            let first_of_this_run = lock(&self.inner.catalog).is_none();
-            let saved = lock(&self.inner.saved).clone();
-            if let (true, Some((at, c))) = (first_of_this_run, saved) {
-                self.list_in_background();
-                return Ok((c, Some(at)));
+    /// The catalog: at once the one there is, while a newer one is listed, or a listing the caller waits for. A person who reads again waits
+    /// for what is there now.
+    fn catalog(&self, wants: Wants) -> Result<ReadAt<Arc<CounterCatalog>>, AgentError> {
+        let kept = &self.inner.catalog;
+        if wants == Wants::WhatIsKept && !kept.is_empty() {
+            let inner = self.inner.clone();
+            if let Ok(catalog) = kept.meanwhile("dyno-counters-refresh", move |began| list(&inner, began)) {
+                return Ok(catalog);
             }
         }
-        self.catalog_within(CATALOG_DEADLINE).map(|c| (c, None))
+        self.catalog_within(wants, CATALOG_DEADLINE)
     }
 
-    /// Lists everything on a thread nobody waits for; the saved catalog is replaced when it ends. One at a time.
-    fn list_in_background(&self) {
-        if self.inner.refreshing.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let me = CounterCentre { inner: self.inner.clone() };
-        let spawned = std::thread::Builder::new().name("dyno-counters-refresh".into()).spawn(move || {
-            let outcome = me.catalog_within(CATALOG_DEADLINE);
-            match outcome {
-                Ok(_) => log::info!("Counter catalog listed again in the background"),
-                Err(e) => log::warn!(Cause = e.message.as_str(); "Counter catalog could not be listed again; the saved one stays; next step: open the page again"),
-            }
-            me.inner.refreshing.store(false, Ordering::SeqCst);
-        });
-        match spawned {
-            Ok(h) => *lock(&self.inner.refresh_thread) = Some(h),
-            Err(_) => self.inner.refreshing.store(false, Ordering::SeqCst),
-        }
-    }
-
-    /// Waits for the background listing of the saved catalog to end, if one is running.
+    /// Tests: waits for the background listing to end, if one is running.
     pub fn wait_background_listing(&self) {
-        let handle = lock(&self.inner.refresh_thread).take();
-        if let Some(h) = handle {
-            let _ = h.join();
-        }
+        assert!(self.inner.catalog.is_quiet(Duration::from_secs(300)), "a hang guard");
     }
 
-    fn catalog_within(&self, deadline: Duration) -> Result<Arc<CounterCatalog>, AgentError> {
-        if let Some((at, c)) = lock(&self.inner.catalog).as_ref() {
-            if at.elapsed() < CATALOG_TTL {
-                return Ok(c.clone());
-            }
-        }
+    fn catalog_within(&self, wants: Wants, deadline: Duration) -> Result<ReadAt<Arc<CounterCatalog>>, AgentError> {
         const WHAT: &str = "listing the performance counters";
         // One listing at a time: a retry after a timeout waits for the listing still running instead of starting another
         // (on a busy machine a fresh one would time out again, and every retry would add one more).
-        let listing = {
-            let mut running = lock(&self.inner.listing);
-            match running.as_ref() {
-                Some(l) => l.clone(),
-                None => {
-                    let l = Arc::new(Listing::default());
-                    let mine = l.clone();
-                    self.start(WHAT, move |inner| {
-                        let found = inner.source.catalog().map(|c| Arc::new(CounterCatalog::bounded(c.objects)));
-                        if let Ok(c) = &found {
-                            *lock(&inner.catalog) = Some((Instant::now(), c.clone()));
-                            // Listed in this run: the saved one is no longer the latest, and this one is kept for the next run.
-                            *lock(&inner.saved) = None;
-                            if let (Some(cache), Ok(json)) = (lock(&inner.cache).clone(), serde_json::to_string(&**c)) {
-                                cache.put_view(SAVED_KEY, SAVED_FORMAT, json);
-                            }
-                        }
-                        // Ended: a later call starts afresh (after a failure, too); callers already waiting get this result.
-                        *lock(&inner.listing) = None;
-                        move || {
-                            *lock(&mine.result) = Some(found);
-                            mine.done.notify_all();
-                        }
-                    })?;
-                    *running = Some(l.clone());
-                    l
-                }
+        let joined = match self.inner.catalog.turn(wants) {
+            Turn::Have(kept) => return kept,
+            Turn::Join(joined) => joined,
+            Turn::Read(mine) => {
+                let joined = mine.joined();
+                self.start(WHAT, move |inner| {
+                    let found = list(inner, mine.began());
+                    // Whoever waits for it gets it, also why there is none.
+                    move || drop(mine.ends(found))
+                })?;
+                joined
             }
         };
-        let result = lock(&listing.result);
-        let (result, _) = listing
-            .done
-            .wait_timeout_while(result, deadline, |r| r.is_none())
-            .unwrap_or_else(|e| e.into_inner());
-        match result.as_ref() {
-            Some(found) => found.clone().map_err(AgentError::from),
-            None => Err(timed_out(WHAT, deadline)),
-        }
+        joined.waits(deadline).unwrap_or_else(|| Err(timed_out(WHAT, deadline)))
     }
 
     /// The first level of the browser.
-    pub fn objects(&self) -> Result<CounterObjectList, AgentError> {
-        let (catalog, saved_at) = self.catalog_with_origin()?;
-        let mut list = catalog.summaries();
-        list.saved_at = saved_at;
-        Ok(list)
+    pub fn objects(&self, wants: Wants) -> Result<ReadAt<CounterObjectList>, AgentError> {
+        Ok(self.catalog(wants)?.map(|catalog| catalog.summaries()))
     }
 
     /// One object with its counters and instances.
-    pub fn object(&self, name: &str) -> Result<CounterObject, AgentError> {
-        self.catalog()?.object(name).cloned().ok_or_else(|| {
+    pub fn object(&self, name: &str, wants: Wants) -> Result<ReadAt<CounterObject>, AgentError> {
+        let catalog = self.catalog(wants)?;
+        let found = catalog.value().object(name).cloned().ok_or_else(|| {
             AgentError::new(
                 ErrorCode::NotFound,
                 format!("This computer has no counter object named \"{name}\" (any more)."),
             )
-        })
+        })?;
+        Ok(catalog.map(|_| found))
     }
 
     /// Counters matching the words.
-    pub fn search(&self, query: &str, limit: u32) -> Result<Vec<CounterHit>, AgentError> {
+    pub fn search(&self, query: &str, limit: u32, wants: Wants) -> Result<ReadAt<Vec<CounterHit>>, AgentError> {
         if query.chars().count() > 200 {
             return Err(bad("Type fewer than 200 characters to search."));
         }
         let limit = usize::try_from(limit).unwrap_or(MAX_HITS).clamp(1, MAX_HITS);
-        let catalog = self.catalog()?;
-        Ok(search(&catalog, query, limit))
+        Ok(self.catalog(wants)?.map(|catalog| search(&catalog, query, limit)))
     }
 
     /// Parses the paths of a request: at most [`MAX_READ`], each valid.
@@ -484,7 +427,10 @@ mod tests {
     use super::*;
     use dyno_core::counters::{CounterKind, CounterUnit as U};
     use dyno_core::metrics::Reading;
+    use dyno_core::ports::PlatformError;
+    use dyno_core::read_at::Newer;
     use dyno_platform::counters::{Entry, FakeCounters};
+    use Wants::{Anew, WhatIsKept};
 
     fn entry(inst: Option<&str>, name: &str, kind: CounterKind, v: f64) -> Entry {
         Entry::new("Network Interface", inst, name, U::Bytes, kind, v)
@@ -506,13 +452,13 @@ mod tests {
     #[test]
     fn it_lists_objects_opens_one_and_searches() {
         let (c, _) = centre();
-        assert_eq!(c.objects().unwrap().objects.len(), 2);
-        assert_eq!(c.object("Network Interface").unwrap().instances, ["en0", "lo0"]);
-        assert_eq!(c.object("Nope").unwrap_err().code, ErrorCode::NotFound);
-        let hits = c.search("received", 10).unwrap();
+        assert_eq!(c.objects(WhatIsKept).unwrap().value().objects.len(), 2);
+        assert_eq!(c.object("Network Interface", WhatIsKept).unwrap().value().instances, ["en0", "lo0"]);
+        assert_eq!(c.object("Nope", WhatIsKept).unwrap_err().code, ErrorCode::NotFound);
+        let hits = c.search("received", 10, WhatIsKept).unwrap().into_value();
         assert_eq!(hits.len(), 2);
-        assert_eq!(c.search("free", 0).unwrap().len(), 1);
-        assert_eq!(c.search(&"x".repeat(201), 5).unwrap_err().code, ErrorCode::BadRequest);
+        assert_eq!(c.search("free", 0, WhatIsKept).unwrap().value().len(), 1);
+        assert_eq!(c.search(&"x".repeat(201), 5, WhatIsKept).unwrap_err().code, ErrorCode::BadRequest);
     }
 
     #[test]
@@ -592,18 +538,18 @@ mod tests {
     fn a_failing_catalog_is_an_error_and_recovers() {
         let (c, fake) = centre();
         fake.fail_catalog(Some(PlatformError::AccessDenied("Run as administrator.".into())));
-        let e = c.objects().unwrap_err();
+        let e = c.objects(WhatIsKept).unwrap_err();
         assert_eq!((e.code, e.message.as_str()), (ErrorCode::AccessDenied, "Run as administrator."));
         fake.fail_catalog(None);
-        assert!(c.objects().is_ok());
+        assert!(c.objects(WhatIsKept).is_ok());
     }
 
     #[test]
     fn the_catalog_is_cached() {
         let (c, fake) = centre();
-        c.objects().unwrap();
+        c.objects(WhatIsKept).unwrap();
         fake.fail_catalog(Some(PlatformError::Failed("gone".into())));
-        assert!(c.objects().is_ok(), "the second look reuses the cached catalog");
+        assert!(c.objects(WhatIsKept).is_ok(), "the second look reuses the cached catalog");
     }
 
     #[test]
@@ -744,16 +690,16 @@ mod tests {
             changed: std::sync::Condvar::new(),
         });
         let c = CounterCentre::new(src.clone());
-        let first = c.catalog_within(Duration::from_millis(50));
+        let first = c.catalog_within(WhatIsKept, Duration::from_millis(50));
         assert_eq!(first.unwrap_err().code, ErrorCode::Timeout);
-        let retry = c.catalog_within(Duration::from_millis(50));
+        let retry = c.catalog_within(Anew, Duration::from_millis(50));
         assert_eq!(retry.unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "the retry joined the running listing");
         *lock(&src.released) = true;
         src.changed.notify_all();
         // Bounded far above any scheduling delay (a hang guard): the running listing ends and the retry gets it.
-        let listed = c.catalog_within(Duration::from_secs(20)).unwrap();
-        assert!(listed.object("Memory").is_some());
+        let listed = c.catalog_within(Anew, Duration::from_secs(20)).unwrap();
+        assert!(listed.value().object("Memory").is_some());
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "listed once");
     }
 
@@ -787,8 +733,8 @@ mod tests {
         )])));
         let cache = cache_in(dir.path(), clock.clone());
         first.attach_cache(Some(cache.clone()));
-        let listed = first.objects().unwrap();
-        assert_eq!((listed.objects.len(), listed.saved_at), (1, None), "read just now");
+        let listed = first.objects(WhatIsKept).unwrap();
+        assert_eq!((listed.value().objects.len(), listed.newer()), (1, &Newer::None), "read just now");
         cache.flush();
         drop(first);
         drop(cache);
@@ -802,19 +748,24 @@ mod tests {
         let second = CounterCentre::new(src.clone());
         let cache = cache_in(dir.path(), clock);
         second.attach_cache(Some(cache.clone()));
-        let at_once = second.objects().unwrap();
-        assert_eq!(at_once.saved_at, Some(Timestamp(5_000)), "the time it was saved");
-        assert_eq!(at_once.objects[0].name, "Memory");
+        let at_once = second.objects(WhatIsKept).unwrap();
+        assert_eq!(
+            (at_once.at(), at_once.newer()),
+            (listed.at(), &Newer::IsRead),
+            "with the time of its reading"
+        );
+        assert_eq!(at_once.value().objects[0].name, "Memory");
         assert!(
-            second.object("Memory").is_ok(),
+            second.object("Memory", WhatIsKept).is_ok(),
             "the objects below it come from the saved catalog too"
         );
-        assert!(!second.search("free", 5).unwrap().is_empty());
+        assert!(!second.search("free", 5, WhatIsKept).unwrap().value().is_empty());
         *lock(&src.released) = true;
         src.changed.notify_all();
         // The background listing ends (joined, not polled): the next answer is fresh.
         second.wait_background_listing();
-        assert_eq!(second.objects().unwrap().saved_at, None);
+        let fresh = second.objects(WhatIsKept).unwrap();
+        assert!(fresh.at() >= listed.at() && *fresh.newer() == Newer::None);
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "listed once, in the background");
         cache.flush();
         assert_eq!(
@@ -830,8 +781,8 @@ mod tests {
         let clock = Arc::new(crate::cache::testing::FakeClock::new(1));
         let cache = cache_in(dir.path(), clock);
         for (format, data) in [
-            (1u32, "{not json".to_string()),
-            (2, "{\"objects\":[],\"truncated\":false}".to_string()),
+            (SAVED_FORMAT, "{not json".to_string()),
+            (1, "{\"objects\":[],\"truncated\":false}".to_string()),
         ] {
             cache.put_view(SAVED_KEY, format, data);
             cache.flush();
@@ -844,9 +795,9 @@ mod tests {
                 1.0,
             )])));
             c.attach_cache(Some(cache.clone()));
-            let l = c.objects().unwrap();
-            assert_eq!(l.saved_at, None, "listed, not taken from the file");
-            assert_eq!(l.objects.len(), 1);
+            let l = c.objects(WhatIsKept).unwrap();
+            assert_eq!(*l.newer(), Newer::None, "listed, not taken from the file");
+            assert_eq!(l.value().objects.len(), 1);
         }
     }
 
@@ -896,7 +847,7 @@ mod tests {
         use dyno_platform::priority::ThreadRole;
         let src = Arc::new(Roles(Mutex::new(Vec::new())));
         let c = CounterCentre::new(src.clone());
-        c.objects().unwrap();
+        c.objects(WhatIsKept).unwrap();
         c.values(&["\\Memory\\Free".into()], Timestamp(1)).unwrap();
         assert!(c.poll_pinned(&["\\Memory\\Free".into()], Timestamp(2)));
         // The background reading ends on its own thread: wait for it (a hang guard bounds the loop).

@@ -151,7 +151,7 @@ pub struct DiskScanStatus {
     /// unknown or too little is counted.
     pub eta_seconds: Option<u64>,
     /// Used space the scan did not count (used minus counted, for a whole-volume scan that is done): snapshots, purgeable
-    /// space, protected folders. `None` when the scan has no known total or is not done.
+    /// space, protected folders. `None`: the scan is not done, which `state` says, or its total is not known.
     pub hidden_bytes: Option<u64>,
     /// When the latest pass ended (the "scanned 2 min ago" line); `None` while the first pass runs.
     pub scanned_at: Option<crate::time::Timestamp>,
@@ -159,7 +159,8 @@ pub struct DiskScanStatus {
     #[serde(default)]
     pub origin: ScanOrigin,
     /// For a saved whole-volume map: the net change in used space since the scan (used now minus used then; a net figure,
-    /// ten GB deleted and ten GB written show as none). `None` for folder maps, live scans, or when either figure is unknown.
+    /// ten GB deleted and ten GB written show as none). `None` for folder maps, live scans, or when
+    /// either figure is not known; which of them is not told.
     #[serde(default)]
     pub changed_bytes: Option<i64>,
     /// The kept scan this one replaces (a Rescan): that map stays on screen until this pass is done.

@@ -8,6 +8,7 @@ use dyno_agent::cli::{ask, connect};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::metrics::Reading;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
 use dyno_core::wol::fake::{FakeClock, FakeInterfaces, FakeNeighbours, FakeProber, FakeReadiness, FakeUdp};
 use dyno_core::wol::readiness::{cant_tell, ReadinessItem, ReadinessKind};
@@ -185,7 +186,7 @@ fn wake(c: &BodyPeer<Message>, jobs: &Receiver<WireSnapshot>, id: u64, test: boo
 
 fn neighbour(state: NeighbourState, ip: &str) -> Neighbour {
     Neighbour {
-        name: None,
+        name: Reading::Available(None),
         mac: Mac::parse(MAC).unwrap(),
         ip: ip.into(),
         interface: "en0".into(),
@@ -442,7 +443,7 @@ fn add_from_network_lists_only_unsaved_computers_and_can_be_turned_off() {
     let table = vec![
         neighbour(NeighbourState::Reachable, "192.0.2.40"),
         Neighbour {
-            name: None,
+            name: Reading::Available(None),
             mac: Mac::parse("02:00:5e:10:00:09").unwrap(),
             ip: "192.0.2.90".into(),
             interface: "en0".into(),

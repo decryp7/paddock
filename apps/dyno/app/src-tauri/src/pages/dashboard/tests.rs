@@ -206,7 +206,7 @@ fn history(to: i64) -> History {
         top_consumers: Vec::new(),
         disk_trends: Vec::new(),
         boots: Vec::new(),
-        crashes: Vec::new(),
+        crashes: dyno_core::metrics::Reading::Available(dyno_core::issues::Counted::all(Vec::new())),
         core_points: Vec::new(),
     }
 }

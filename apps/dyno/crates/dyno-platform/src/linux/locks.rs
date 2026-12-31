@@ -4,9 +4,9 @@
 
 use super::paths::{read_text, HostPaths};
 use crate::parse::linux_proc::{dev_major_minor, locks};
-use crate::unix_proc::started_of;
+use crate::unix_proc::running;
 use dyno_core::ports::{FileLocks, PlatformError};
-use dyno_core::process::{Locker, LockerList, ProcessRef};
+use dyno_core::process::{Locker, LockerList};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -93,15 +93,12 @@ impl FileLocks for LinuxLocks {
         let mut out = Vec::new();
         for (pid, f) in found.into_iter().take(MAX_LOCKERS) {
             // A process that exited meanwhile has no start time and is not a locker any more.
-            let Some(started) = started_of(pid) else { continue };
+            let Some(process) = running(pid) else { continue };
             let name = read_text(&self.paths.pid(pid).join("comm"))
                 .map(|c| c.trim().to_string())
                 .filter(|c| !c.is_empty());
             out.push(Locker {
-                process: ProcessRef {
-                    pid,
-                    started: Some(started),
-                },
+                process,
                 name: name.unwrap_or_else(|| format!("Process {pid}")),
                 kind: Some(kind(&f)),
                 via: Default::default(),

@@ -213,9 +213,9 @@ mod tests {
     #[test]
     fn samples_this_mac_end_to_end() {
         let mut s = SysinfoSensors::new(Box::new(MacProbe::new()));
-        s.sample(Timestamp(1));
+        s.sample(Timestamp(1)).unwrap();
         std::thread::sleep(Duration::from_millis(400));
-        let x = s.sample(Timestamp(2));
+        let x = s.sample(Timestamp(2)).unwrap();
         assert!(x.cpu.per_core.len() >= 2, "per-core CPU");
         assert!(x.memory.total > 1 << 30 && x.memory.used > 0 && x.memory.used <= x.memory.total);
         assert!(x.memory.pressure.value().is_some());
@@ -243,7 +243,7 @@ mod tests {
     fn this_mac_reports_disk_busy_time_from_two_readings() {
         let mut p = MacProbe::new();
         let mut s = SysinfoSensors::new(Box::new(MacProbe::new()));
-        let mut sample = s.sample(Timestamp(1));
+        let mut sample = s.sample(Timestamp(1)).unwrap();
         // Two readings of the real statistics a moment apart (the second drives the percentage).
         p.enrich(&mut sample);
         assert!(

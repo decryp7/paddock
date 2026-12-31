@@ -8,12 +8,12 @@ pub mod stats;
 
 use crate::health::Severity;
 use crate::ports::PlatformError;
-use crate::time::Timestamp;
+use crate::time::{Timestamp, DAY, HOUR, MINUTE, SECOND};
 use serde::{Deserialize, Serialize};
 
 pub use stats::{
-    build_overview, collapse_across_sources, crash_days, crash_loops, daily_scores, day_score, stability, DayScore, IssuesOverview,
-    Stability, Tally, Trend,
+    build_overview, collapse_across_sources, crash_days, crash_loops, crashes_counted, daily_scores, day_score, stability, Counted,
+    DayScore, IssuesOverview, Stability, Tally, Trend,
 };
 
 /// Longest app name kept, in characters.
@@ -157,6 +157,14 @@ impl IssueSourceId {
             IssueSourceId::WindowsEvents => "Windows Event Log",
             IssueSourceId::Journal => "System journal",
             IssueSourceId::Coredumps => "Core dumps",
+        }
+    }
+
+    /// Whether the crashes of apps stand in it.
+    pub fn tells_of_crashes(self) -> bool {
+        match self {
+            IssueSourceId::MacReports | IssueSourceId::WindowsEvents | IssueSourceId::Coredumps => true,
+            IssueSourceId::MacLog | IssueSourceId::Journal => false,
         }
     }
 }
@@ -455,6 +463,50 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Parses `2026-10-23 10:09:54.318304+0800`, `2026-10-22 20:48:57.00 +0800`, `2026-10-22T10:11:12.1234567Z` and
+/// `2026-10-22T10:11:12+08:00`. A time without a zone is refused (it would be a guess).
+pub fn parse_timestamp(text: &str) -> Option<Timestamp> {
+    let t = text.trim();
+    let b = t.as_bytes();
+    if b.len() < 19 || !t.is_char_boundary(19) {
+        return None;
+    }
+    let num = |a: usize, z: usize| t.get(a..z)?.parse::<i64>().ok();
+    if b[4] != b'-' || b[7] != b'-' || !(b[10] == b' ' || b[10] == b'T') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    let mut rest = &t[19..];
+    let mut millis = 0i64;
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits: String = frac.chars().take_while(char::is_ascii_digit).collect();
+        let three: String = format!("{digits:0<3}").chars().take(3).collect();
+        millis = three.parse().ok()?;
+        rest = &frac[digits.len()..];
+    }
+    let rest = rest.trim_start();
+    let offset_minutes: i64 = if rest == "Z" || rest == "z" {
+        0
+    } else {
+        let sign = match rest.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        let z: String = rest[1..].chars().filter(|c| *c != ':').collect();
+        if z.len() != 4 || !z.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        sign * (z[..2].parse::<i64>().ok()? * 60 + z[2..].parse::<i64>().ok()?)
+    };
+    let days = days_from_civil(y, mo as u32, d as u32);
+    let ms = days * DAY + h * HOUR + mi * MINUTE + s * SECOND + millis - offset_minutes * MINUTE;
+    Some(Timestamp(ms))
 }
 
 /// Days since 1970-01-01 for a civil date.

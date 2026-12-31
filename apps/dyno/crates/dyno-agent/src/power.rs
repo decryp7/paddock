@@ -569,11 +569,7 @@ impl PowerCentre {
         let processes = &core.latest.processes;
         IdleInputs {
             idle_secs,
-            // No battery reads as plugged in (a desktop).
-            on_battery: match sample.map(|s| &s.battery) {
-                Some(Reading::Available(b)) => Reading::Available(b.source == dyno_core::metrics::PowerSource::Battery),
-                _ => Reading::Available(false),
-            },
+            on_battery: sample.map_or_else(no_sample, |s| s.on_battery()),
             audio: signals.as_ref().map_or_else(not_yet, |s| s.audio.clone()),
             full_screen: signals.as_ref().map_or_else(not_yet, |s| s.full_screen.clone()),
             stay_awake: signals

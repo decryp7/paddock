@@ -1,8 +1,12 @@
 //! One model of a firewall for every OS (ADR 0027 WP-9): per-profile state, default policies, and bounded rules with a direction,
 //! an action, a program, ports, addresses, a profile, whether the rule is on, and where it came from. The OS readers (the
 //! agent's Windows and macOS Application Firewall readers, the helper's `pf` and `nft` readers) all produce a [`FirewallSource`].
+//!
+//! What a reader could not find out is [`Reading::Unavailable`] with the reason, never "off", "allow" or "names none": a wrong
+//! word about a firewall can do harm. `Reading<Option<T>>` tells three things apart: a value, none, and not known.
 
 use crate::helper_policy::Access;
+use crate::metrics::Reading;
 use crate::ports::PlatformError;
 use serde::{Deserialize, Serialize};
 
@@ -68,37 +72,58 @@ pub struct FirewallRule {
     /// A name for the list: the rule's own name, or its place in the rule set.
     pub name: String,
     /// The direction.
-    pub direction: RuleDirection,
+    pub direction: Reading<RuleDirection>,
     /// The action.
-    pub action: RuleAction,
+    pub action: Reading<RuleAction>,
     /// Whether the rule is switched on.
-    pub enabled: bool,
-    /// The program it names, when it names one.
-    pub program: Option<String>,
-    /// The ports it names, as the firewall prints them.
-    pub ports: Option<String>,
-    /// The addresses it names, as the firewall prints them.
-    pub addresses: Option<String>,
+    pub enabled: Reading<bool>,
+    /// The program it names; `None`: it holds for every program.
+    pub program: Reading<Option<String>>,
+    /// The ports it names, as the firewall prints them; `None`: every port.
+    pub ports: Reading<Option<String>>,
+    /// The addresses it names, as the firewall prints them; `None`: every address.
+    pub addresses: Reading<Option<String>>,
     /// The profile.
-    pub profile: FirewallProfile,
+    pub profile: Reading<FirewallProfile>,
     /// Where it came from.
     pub source: RuleSource,
-    /// The rule group (Windows `Grouping`, for example "Core Networking"), when it has one.
-    pub group: Option<String>,
-    /// The Windows service the rule applies to, when it names one.
-    pub service: Option<String>,
-    /// The protocol as the firewall prints it (`tcp`, `udp`, `icmp`, a number), when the rule names one.
-    pub protocol: Option<String>,
+    /// The rule group (Windows `Grouping`, for example "Core Networking"); `None`: it is in none.
+    pub group: Reading<Option<String>>,
+    /// The Windows service the rule applies to; `None`: it names none.
+    pub service: Reading<Option<String>>,
+    /// The protocol as the firewall prints it (`tcp`, `udp`, `icmp`, a number); `None`: every protocol.
+    pub protocol: Reading<Option<String>>,
+}
+
+impl FirewallRule {
+    /// A rule that is switched on, holds everywhere and names nothing: a reader puts in what its rule narrows.
+    pub fn new(source: RuleSource, name: impl Into<String>, direction: RuleDirection, action: RuleAction) -> FirewallRule {
+        let none = || Reading::Available(None);
+        FirewallRule {
+            name: name.into(),
+            direction: Reading::Available(direction),
+            action: Reading::Available(action),
+            enabled: Reading::Available(true),
+            program: none(),
+            ports: none(),
+            addresses: none(),
+            profile: Reading::Available(FirewallProfile::All),
+            source,
+            group: none(),
+            service: none(),
+            protocol: none(),
+        }
+    }
 }
 
 /// Whether the firewall is on for one profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileState {
     /// The profile.
     pub profile: FirewallProfile,
     /// Whether the firewall is on for it.
-    pub enabled: bool,
+    pub enabled: Reading<bool>,
 }
 
 /// A switch some firewalls have besides rules.
@@ -120,11 +145,11 @@ pub struct FirewallSource {
     /// On or off per profile.
     pub states: Vec<ProfileState>,
     /// Extra switches that are on or off.
-    pub switches: Vec<(FirewallSwitch, bool)>,
-    /// The default policy for incoming traffic, when the firewall has one.
-    pub default_in: Option<RuleAction>,
-    /// The default policy for outgoing traffic, when the firewall has one.
-    pub default_out: Option<RuleAction>,
+    pub switches: Vec<(FirewallSwitch, Reading<bool>)>,
+    /// The default policy for incoming traffic; `None`: this firewall states none.
+    pub default_in: Reading<Option<RuleAction>>,
+    /// The default policy for outgoing traffic; `None`: this firewall states none.
+    pub default_out: Reading<Option<RuleAction>>,
     /// How many rules there are (the cap does not limit this count).
     pub rule_count: u32,
     /// The rules, at most [`MAX_FIREWALL_RULES`]; empty when `rules_hidden`.
@@ -147,8 +172,8 @@ impl FirewallSource {
             source,
             states: Vec::new(),
             switches: Vec::new(),
-            default_in: None,
-            default_out: None,
+            default_in: Reading::Available(None),
+            default_out: Reading::Available(None),
             rule_count: 0,
             rules: Vec::new(),
             truncated: 0,
@@ -218,18 +243,8 @@ mod tests {
 
     fn rule(i: usize) -> FirewallRule {
         FirewallRule {
-            name: format!("rule {i}"),
-            direction: RuleDirection::In,
-            action: RuleAction::Allow,
-            enabled: true,
-            program: None,
-            ports: Some("22".into()),
-            addresses: None,
-            profile: FirewallProfile::All,
-            source: RuleSource::Nftables,
-            group: None,
-            service: None,
-            protocol: None,
+            ports: Reading::Available(Some("22".into())),
+            ..FirewallRule::new(RuleSource::Nftables, format!("rule {i}"), RuleDirection::In, RuleAction::Allow)
         }
     }
 

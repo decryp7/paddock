@@ -89,7 +89,7 @@ fn a_tab_whose_program_is_missing_says_why(cx: &mut TestAppContext) {
     for (tab, part) in [
         ("tab-sleep", "no-blockers"),
         ("tab-gpu", "no-gpu"),
-        ("tab-inventory", "no-software"),
+        ("tab-inventory", "software-again"),
     ] {
         main.click(tab);
         stage.until(tab, || main.shows(part));
@@ -514,9 +514,9 @@ fn a_saved_list_that_can_not_be_read_again_says_why(cx: &mut TestAppContext) {
     main.click("Try again");
     stage.until("it says so", || {
         stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
-        main.shows("not-read-again")
+        main.shows("software-reason")
     });
-    assert!(main.shows("3\u{a0}programs") && main.shows("software-time"));
+    assert!(main.shows("3\u{a0}programs") && main.shows("software-above"));
 }
 
 /// On the first day there is only what the system says (403).

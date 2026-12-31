@@ -28,7 +28,7 @@ pub struct BootRow {
     pub at: Timestamp,
     /// Seconds until the system was up, when known.
     pub boot_secs: Option<f32>,
-    /// Seconds until it was ready for use (settled), when known.
+    /// Seconds until it was ready for use (settled). `None`: as in [`crate::protocol::BootRecord::ready_secs`].
     pub ready_secs: Option<f32>,
 }
 

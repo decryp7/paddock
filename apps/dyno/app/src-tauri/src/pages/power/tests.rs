@@ -148,14 +148,13 @@ fn alone<V: gpui::Render>(
     use gpui::AppContext;
     let made = std::rc::Rc::new(std::cell::RefCell::new(None));
     let keeps = made.clone();
-    stage.cx.update(|cx| {
-        // The window is asked for below.
-        let _opening = paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
+    drop(stage.cx.update(|cx| {
+        paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
             let view = cx.new(|cx| make(window, cx));
             keeps.replace(Some(view.clone()));
             view
-        });
-    });
+        })
+    }));
     stage.cx.run_until_parked();
     let page = stage.window("alone");
     page.resize(1200.0, 1600.0);
@@ -554,7 +553,7 @@ fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
         ip: "192.0.2.9".into(),
         interface: "en0".into(),
         state: dyno_core::wol::NeighbourState::Reachable,
-        name: Some("nas".into()),
+        name: dyno_core::metrics::Reading::Available(Some("nas".into())),
     };
     stage.cx.update(|cx| {
         let read = crate::data::Asked::<Near>::kept(cx);

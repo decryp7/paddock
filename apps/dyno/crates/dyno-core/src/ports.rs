@@ -120,7 +120,10 @@ pub trait SystemSensors: Send {
         std::any::type_name::<Self>()
     }
     /// Measures everything at `now`. Rates (CPU, disk, network) cover the time since the previous call.
-    fn sample(&mut self, now: Timestamp) -> SystemSample;
+    ///
+    /// # Errors
+    /// The system did not tell its processors or its memory, and why. There is no sample then: a load of 0 would look measured.
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError>;
 }
 
 /// The process table.
@@ -184,11 +187,6 @@ pub trait StartupItems: Send {
     fn unavailable(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Whether this reader gives entries a publisher (`StartupEntry::publisher`). `false` makes the page disable "Hide signed apps"
-    /// (ADR 0033 D8); the Windows reader does not read signers in 1.1.1.
-    fn signer_read(&self) -> bool {
-        true
-    }
     /// What the list covers and does not, one sentence for the page to show under the list (`None`: nothing to add).
     fn coverage(&self) -> Option<String> {
         None
@@ -199,6 +197,10 @@ pub trait StartupItems: Send {
     /// Who read the login items and background tasks of the last [`StartupItems::list`] (macOS); everything else needs no helper.
     fn btm_via(&self) -> crate::read_via::ReadVia {
         crate::read_via::ReadVia::Local
+    }
+    /// When they were read, for a source that keeps them between two lists (macOS). `None`: with the rest of the list.
+    fn btm_at(&self) -> Option<Timestamp> {
+        None
     }
 }
 

@@ -10,6 +10,7 @@ use dyno_core::grouping::AppGroup;
 use dyno_core::health::Severity;
 use dyno_core::metrics::{MemoryPressure, Reading};
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::time::{Timestamp, SECOND};
 use dyno_core::units::{bytes, duration, storage};
 use serde::Serialize;
 
@@ -154,7 +155,7 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
         s.network.iter().map(|n| n.tx_bps).sum::<f64>(),
     );
     out += &format!("Network   down {}, up {}\n", rate(down), rate(up));
-    if let Reading::Available(b) = &s.battery {
+    if let Ok(b) = s.battery() {
         out += &format!("Battery   {:.0}%\n", b.charge);
     }
     out += &format!("Uptime    {}\n", duration(s.uptime_secs));
@@ -264,6 +265,15 @@ pub fn objects_text(l: &CounterObjectList) -> String {
         out += "(The list was cut to keep it small; search by name to find the rest.)\n";
     }
     out
+}
+
+/// "(Dyno read this 12m ago.)"; nothing for a list of the last minute.
+pub fn read_ago(at: Timestamp, now: Timestamp) -> String {
+    let secs = now.since(at) / SECOND;
+    if secs < 60 {
+        return String::new();
+    }
+    format!("(Dyno read this {} ago.)\n", duration(secs.unsigned_abs()))
 }
 
 /// One object's counters and instances.
@@ -428,6 +438,14 @@ mod tests {
     use dyno_core::protocol::Overhead;
     use dyno_platform::fake::quiet_sample as sample;
 
+    #[test]
+    fn a_kept_list_says_how_old_it_is() {
+        let ago = |secs: i64| read_ago(Timestamp(10_000_000), Timestamp(10_000_000 + secs * SECOND));
+        assert_eq!((ago(0), ago(59)), (String::new(), String::new()));
+        assert_eq!(ago(12 * 60), "(Dyno read this 12m ago.)\n");
+        assert_eq!(ago(-5), "", "the clock was set back");
+    }
+
     fn live() -> LiveUpdate {
         let mut system = sample(dyno_core::time::Timestamp(1));
         system.cpu.total = 34.4;
@@ -494,7 +512,6 @@ mod tests {
                 instances_total: 0,
             }],
             truncated: true,
-            saved_at: None,
         };
         let t = objects_text(&objects);
         assert!(t.contains("Memory") && t.contains("cut"));
