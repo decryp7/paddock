@@ -12,6 +12,7 @@ use crate::pages::trouble::trouble;
 use crate::pages::words;
 use dyno_core::metrics;
 use gpui::number::Region;
+use gpui::press::Still;
 use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Subscription, Window,
@@ -799,23 +800,23 @@ impl<V: Copy> Joined<V> {
             reading.asks();
         }
         let drawn = reading.draw(id, again, None, |value| draw(*value), cx);
-        let Some(above) = above else { return drawn };
         let t = Theme::get(cx);
-        let line = div()
-            .debug_selector(move || format!("{id}-time"))
-            .flex_none()
-            .text_size(t.text.label.size)
-            .line_height(t.text.label.line)
-            .text_color(t.colors.text_muted)
-            .child(SharedString::from(above));
-        div()
+        let line = above.map(|above| {
+            div()
+                .debug_selector(move || format!("{id}-time"))
+                .pb(t.space.s2)
+                .text_size(t.text.label.size)
+                .line_height(t.text.label.line)
+                .text_color(t.colors.text_muted)
+                .child(SharedString::from(above))
+        });
+        let whole = div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(t.space.s2)
-            .child(line)
-            .child(div().flex_1().min_h(px(0.0)).child(drawn))
-            .into_any_element()
+            .child(Still::new(format!("{id}-when"), div().flex_none().children(line)))
+            .child(div().flex_1().min_h(px(0.0)).child(drawn));
+        Still::new(format!("{id}-joined"), whole).into_any_element()
     }
 }
 

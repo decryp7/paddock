@@ -69,8 +69,7 @@ fn page(cx: &TestAppContext) -> (Stage, Page) {
     let main = stage.main();
     main.resize(1300.0, 1600.0);
     main.click("recorder");
-    // The switch stands above the list and would move it when it comes.
-    stage.until("the page is known", || main.shows("no-captures") && main.shows("record"));
+    stage.until("the captures are known", || main.shows("no-captures"));
     (stage, main)
 }
 
@@ -89,7 +88,7 @@ fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
     stage.cx.run_until_parked();
     let main = stage.window("recorder-test");
     main.resize(1300.0, 1600.0);
-    stage.until("the page is known", || main.shows("no-captures") && main.shows("record"));
+    stage.until("the captures are known", || main.shows("no-captures"));
     answers_captures(&stage, Ok(vec![info(1), info(2)]));
     let open = view.clone();
     // The agent of this test has no such capture and has said so; then the made-up one comes.
@@ -246,6 +245,39 @@ fn a_list_that_did_not_come_says_why_and_can_be_asked_for_again(cx: &mut TestApp
     main.click("captures-again");
     stage.until("it has answered", || !main.shows("The recorder is not answering."));
     assert!(main.shows("no-captures"));
+}
+
+/// What comes or grows above a button while the person presses it doesn't take the click away.
+#[gpui::test]
+fn a_click_arrives_while_the_page_above_it_changes(cx: &mut TestAppContext) {
+    use crate::data::Live;
+    use crate::pages::told::{at_rest, Told};
+    use dyno_core::settings::Settings;
+    let (stage, main) = page(cx);
+    let told = stage.cx.update(Told::<Settings>::kept);
+    for (is_known, recorder) in [(false, true), (true, false)] {
+        stage.until("no question is on its way", || stage.cx.read(at_rest));
+        if !is_known {
+            stage.cx.update(|cx| {
+                told.update(cx, |told, cx| {
+                    told.live = Live::told();
+                    told.live.asks();
+                    cx.notify();
+                });
+            });
+        }
+        answers_captures(&stage, Err(CommandError::internal("The recorder is not answering.")));
+        let at = main.bounds("captures-again");
+        main.hold("captures-again", 0.0, 0.0);
+        stage.shell().settings_saved(&Settings {
+            flight_recorder: recorder,
+            ..Settings::default()
+        });
+        stage.cx.run_until_parked();
+        assert_eq!(main.bounds("captures-again"), at, "it moved, known: {is_known}");
+        main.release();
+        stage.until("it has answered", || !main.shows("The recorder is not answering."));
+    }
 }
 
 /// The list stays usable beside a capture that is gone.
