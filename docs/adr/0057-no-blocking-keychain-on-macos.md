@@ -9,6 +9,7 @@
 - Also decided by the user, 28 December 2026: the cases of §6 are the checklist for roadmap entry 1159, gone through by hand on the user's test machine before a
   release. Spotter, Debrief and Pitcrew follow with their move to GPUI, and the waivers stay until then. "No Keychain" stays, also when the apps have a
   signature of their own; only the reason changes: files work on every system, are built and tested, and one rule is simpler.
+- Amendment of 31 December 2026, proposed: [GPUI brings a keychain file that nobody uses](amendments/0057-the-keychain-file-of-gpui-2026-12-31.md).
 - Date: 2026-11-06
 - Related: ER-21 / rule 40 (a recurring bug means a missing design rule), ER-33 (a release check counts only with a
   positive control), rule 10 (nothing long on the UI thread), rule 12 (the UI never times out a job), rule 23 (ad-hoc

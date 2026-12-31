@@ -101,6 +101,32 @@ fn countdown_notice(cause: String, title: &str, text: String) -> paddock_health:
         .primary(NoticeAction::new(STOP_COUNTDOWN))
 }
 
+/// So long after it, a planned action that was not carried out is still told.
+const TOLD_FOR_MS: i64 = 24 * dyno_core::time::HOUR;
+
+/// What was planned and not carried out, as far as `before` didn't say it already: the person may believe that the computer is off.
+fn not_carried_out(
+    before: Option<&dyno_core::power::PowerView>,
+    view: &dyno_core::power::PowerView,
+    now: Timestamp,
+) -> Vec<paddock_health::notify::centre::NewNotice> {
+    use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
+    let runs = |view: &dyno_core::power::PowerView| {
+        let timed = view.timed.entries.iter().filter_map(|e| Some((e.title(), e.last_run.clone()?)));
+        let idle = view.timed.idle_missed.clone().map(|run| ("The idle rule".to_owned(), run));
+        timed.chain(idle).collect::<Vec<_>>()
+    };
+    let known = before.map(runs).unwrap_or_default();
+    let new = runs(view).into_iter().filter(|run| !known.contains(run));
+    new.filter(|(_, run)| run.end.is_news() && now.since(run.at) < TOLD_FOR_MS)
+        .map(|(title, run)| {
+            let cause = format!("dy.power.not-done.{}", run.at.millis());
+            let title = format!("{title} was not carried out");
+            NewNotice::new(cause, "dy.power", NoticeSeverity::Warning, title, NoticeScope::App).body(run.words)
+        })
+        .collect()
+}
+
 /// When it happens, as a time of day: the message stays as it is while the seconds run, and may be read much later.
 pub(crate) fn countdown_text(verb: &str, deadline: Timestamp, zone: &jiff::tz::TimeZone) -> String {
     match crate::power_menu::clock_time(deadline, zone) {
@@ -984,6 +1010,9 @@ impl Sink for Shell {
             let title = format!("Dyno is about to {verb}");
             self.front.post(countdown_notice(countdown_cause(*deadline), &title, body));
         }
+        for notice in not_carried_out(before.as_ref(), &view, Timestamp(now_millis())) {
+            self.front.post(notice);
+        }
         self.draw_power_menu();
         self.front.tell(Push::Power(Box::new(view)));
     }
@@ -998,7 +1027,7 @@ impl Sink for Shell {
         self.front.tell(Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status))));
     }
 
-    fn disk_volumes(&self, volumes: Vec<dyno_core::disk::volume::Volume>) {
+    fn disk_volumes(&self, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
         self.popover_changed();
         self.front.tell(Push::DiskVolumes(volumes));
     }

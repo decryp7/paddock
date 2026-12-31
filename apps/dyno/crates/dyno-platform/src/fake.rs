@@ -33,6 +33,8 @@ pub enum FakeOp {
     Lockers,
     /// [`StartupItems::list`].
     StartupList,
+    /// [`NetworkSockets::sockets`].
+    Sockets,
 }
 
 /// Everything the fakes read and record. Tests reach it through [`Fake::with`].
@@ -40,6 +42,8 @@ pub enum FakeOp {
 pub struct FakeState {
     /// Samples returned in order; the last one repeats (with `at` set to the call's time).
     pub samples: VecDeque<SystemSample>,
+    /// Why the system can't be measured (`None`: it can).
+    pub no_sample: Option<String>,
     /// The last sample returned.
     pub last_sample: Option<SystemSample>,
     /// The process table.
@@ -52,10 +56,10 @@ pub struct FakeState {
     pub lockers_out_of_sight: u32,
     /// Startup entries (`set_state` changes them).
     pub startup: Vec<StartupEntry>,
-    /// A startup reader that does not read publishers (the Windows one); default `false`, a reader that does.
-    pub startup_signer_unread: bool,
     /// The coverage sentence the startup list gives (default: none).
     pub startup_coverage: Option<String>,
+    /// How often the startup list was to be read anew.
+    pub startup_refreshes: usize,
     /// Facts (default: nothing known).
     pub facts: Option<SystemFacts>,
     /// Seconds since input.
@@ -66,6 +70,10 @@ pub struct FakeState {
     pub net: Option<dyno_core::netchange::NetState>,
     /// The sockets the network port shows (default: none).
     pub sockets: Vec<dyno_core::network::SocketRow>,
+    /// What the name server says of an address (default: it knows no name).
+    pub names: HashMap<std::net::IpAddr, Result<Option<String>, String>>,
+    /// The addresses that it was asked for, in that order.
+    pub names_asked: Vec<std::net::IpAddr>,
     /// What each program sent and received (default: nobody can tell).
     pub traffic: Option<Vec<dyno_core::network_traffic::TrafficCounter>>,
     /// Injected failures and how many more calls they affect (`None`: every call).
@@ -107,6 +115,7 @@ impl FakeState {
 pub struct Fake {
     state: Arc<Mutex<FakeState>>,
     gate: Arc<Gate>,
+    wakes: Arc<Gate>,
     /// Its counters: `set` changes them at any time.
     pub counters: Arc<crate::counters::FakeCounters>,
 }
@@ -117,6 +126,7 @@ impl Default for Fake {
         Self {
             state: Arc::default(),
             gate: Arc::default(),
+            wakes: Arc::default(),
             counters: Arc::new(crate::counters::FakeCounters::new(vec![
                 of_memory("Free", 5.0),
                 of_memory("Used", 7.0),
@@ -125,7 +135,7 @@ impl Default for Fake {
     }
 }
 
-/// Whether [`SystemSensors::sample`] is held, and whether a caller waits at the hold.
+/// Whether something of the fake is held, and whether a caller waits at the hold.
 #[derive(Debug, Default)]
 struct Gate {
     state: Mutex<GateState>,
@@ -143,7 +153,7 @@ impl Gate {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits while held (the sampler's side).
+    /// Waits while held (the agent's side).
     fn pass(&self) {
         let mut g = self.lock();
         while g.held {
@@ -155,12 +165,12 @@ impl Gate {
     }
 }
 
-/// Holds the fake's sensors (from [`Fake::hold_samples`]): every [`SystemSensors::sample`] waits until this is dropped.
+/// Holds what the fake would do at once (from [`Fake::hold_samples`] and [`Fake::hold_wakes`]) until this is dropped.
 #[derive(Debug)]
 pub struct SampleHold(Arc<Gate>);
 
 impl SampleHold {
-    /// Waits until a sampler waits at the hold, so no sample is on its way any more; false if none came within `limit`
+    /// Waits until the agent waits at the hold, so no sample is on its way any more; false if none came within `limit`
     /// (a hang guard).
     pub fn wait_parked(&self, limit: Duration) -> bool {
         let g = self.0.lock();
@@ -177,6 +187,27 @@ impl Drop for SampleHold {
     fn drop(&mut self) {
         self.0.lock().held = false;
         self.0.changed.notify_all();
+    }
+}
+
+/// The clock of a wake: its pauses take no time, and with [`Fake::hold_wakes`] it stands still.
+struct HeldClock {
+    clock: dyno_core::wol::fake::FakeClock,
+    gate: Arc<Gate>,
+}
+
+impl dyno_core::wol::WolClock for HeldClock {
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    fn sleep(&self, d: Duration) {
+        if self.gate.lock().held {
+            // The wake looks after each pause whether somebody cancelled it.
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            self.clock.sleep(d);
+        }
     }
 }
 
@@ -200,6 +231,13 @@ impl Fake {
     pub fn hold_samples(&self) -> SampleHold {
         self.gate.lock().held = true;
         SampleHold(self.gate.clone())
+    }
+
+    /// Until the returned guard is dropped, a wake of another computer goes on waiting for its answer. Without it a wake has ended
+    /// before anybody can cancel it.
+    pub fn hold_wakes(&self) -> SampleHold {
+        self.wakes.lock().held = true;
+        SampleHold(self.wakes.clone())
     }
 
     /// Queues a sample.
@@ -267,7 +305,13 @@ impl Fake {
                 actions: std::sync::Arc::new(FakePowerActions::default()),
                 signals: std::sync::Arc::new(FakeIdleSignals::default()),
             },
-            wol: crate::wol::WolPorts::fake(),
+            wol: crate::wol::WolPorts {
+                clock: Arc::new(HeldClock {
+                    clock: dyno_core::wol::fake::FakeClock::default(),
+                    gate: self.wakes.clone(),
+                }),
+                ..crate::wol::WolPorts::fake()
+            },
             memory: Box::new(FakeMemory),
         }
     }
@@ -290,13 +334,18 @@ impl dyno_core::ports::MemoryLayoutSource for FakeMemory {
 
 impl NetworkSockets for Fake {
     fn sockets(&self) -> Result<Vec<dyno_core::network::SocketRow>, PlatformError> {
-        Ok(self.lock().sockets.clone())
+        let mut state = self.lock();
+        state.failure(FakeOp::Sockets)?;
+        Ok(state.sockets.clone())
     }
 }
 
 impl ReverseDns for Fake {
-    fn lookup(&self, _ip: std::net::IpAddr) -> Result<Option<String>, PlatformError> {
-        Ok(None)
+    fn lookup(&self, ip: std::net::IpAddr) -> Result<Option<String>, PlatformError> {
+        let mut state = self.lock();
+        state.names_asked.push(ip);
+        let said = state.names.get(&ip).cloned();
+        said.unwrap_or(Ok(None)).map_err(PlatformError::Failed)
     }
 }
 
@@ -321,9 +370,12 @@ impl NetworkLinks for Fake {
 }
 
 impl SystemSensors for Fake {
-    fn sample(&mut self, now: Timestamp) -> SystemSample {
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
         self.gate.pass();
         let mut st = self.lock();
+        if let Some(why) = &st.no_sample {
+            return Err(PlatformError::Failed(why.clone()));
+        }
         let mut s = match st.samples.pop_front() {
             Some(s) => s,
             None => st.last_sample.clone().unwrap_or_else(|| quiet_sample(now)),
@@ -331,7 +383,7 @@ impl SystemSensors for Fake {
         s.at = now;
         st.sample_role = crate::priority::current_role();
         st.last_sample = Some(s.clone());
-        s
+        Ok(s)
     }
 }
 
@@ -380,8 +432,8 @@ impl StartupItems for Fake {
         Ok(st.startup.clone())
     }
 
-    fn signer_read(&self) -> bool {
-        !self.lock().startup_signer_unread
+    fn refresh(&mut self) {
+        self.lock().startup_refreshes += 1;
     }
 
     fn coverage(&self) -> Option<String> {
@@ -521,7 +573,7 @@ pub fn quiet_sample(at: Timestamp) -> SystemSample {
         },
         network: Vec::new(),
         gpu: Reading::unavailable("Fake"),
-        battery: Reading::unavailable(crate::battery::NO_BATTERY),
+        battery: Reading::Available(None),
         temperatures: Reading::unavailable("Fake"),
         fans: Reading::unavailable("Fake"),
         uptime_secs: 60,
@@ -550,20 +602,20 @@ pub fn process(pid: Pid, name: &str, cpu: f32) -> ProcessSample {
 pub fn details_of(process: ProcessSample) -> ProcessDetails {
     let none = || "Fake".to_string();
     ProcessDetails {
-        command_line: vec![process.exe.clone().unwrap_or_else(|| process.name.clone())],
+        command_line: ListOrReason::capped(vec![process.exe.clone().unwrap_or_else(|| process.name.clone())]),
         process,
-        cwd: None,
-        priority: None,
-        affinity: None,
-        efficiency_mode: None,
-        threads: None,
-        handles: None,
-        parents: Vec::new(),
+        cwd: Reading::unavailable(none()),
+        priority: Reading::unavailable(none()),
+        affinity: Reading::unavailable(none()),
+        efficiency_mode: Reading::unavailable(none()),
+        threads: Reading::unavailable(none()),
+        handles: Reading::unavailable(none()),
+        parents: ListOrReason::Unavailable(none()),
         signature: SignatureInfo::Unknown(none()),
         open_files: ListOrReason::Unavailable(none()),
         connections: ListOrReason::Unavailable(none()),
         modules: ListOrReason::Unavailable(none()),
-        startup_source: None,
+        startup_source: Reading::unavailable(none()),
     }
 }
 
@@ -591,7 +643,6 @@ mod tests {
             exe: Some("x.exe".into()),
             location,
             state: dyno_core::startup::StartupState::Enabled,
-            publisher: None,
             impact: StartupImpact {
                 cpu_secs: 0.0,
                 disk_bytes: 0,
@@ -604,12 +655,12 @@ mod tests {
     fn sensors_replay_and_repeat() {
         let fake = Fake::new();
         let mut p = fake.platform();
-        assert_eq!(p.sensors.sample(Timestamp(5)).at, Timestamp(5));
+        assert_eq!(p.sensors.sample(Timestamp(5)).unwrap().at, Timestamp(5));
         let mut busy = quiet_sample(Timestamp(0));
         busy.cpu.total = 90.0;
         fake.push_sample(busy);
-        assert_eq!(p.sensors.sample(Timestamp(6)).cpu.total, 90.0);
-        let again = p.sensors.sample(Timestamp(7));
+        assert_eq!(p.sensors.sample(Timestamp(6)).unwrap().cpu.total, 90.0);
+        let again = p.sensors.sample(Timestamp(7)).unwrap();
         assert_eq!((again.cpu.total, again.at), (90.0, Timestamp(7)));
     }
 

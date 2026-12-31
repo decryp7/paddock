@@ -4,6 +4,7 @@ use super::view::HITS;
 use crate::data::{all, standing, All, Answer, Asker, Counts, From, How, Live, Question, Shows};
 use dyno_core::counters::{CounterHit, CounterObject, CounterObjectList};
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::ReadAt;
 use dyno_core::settings::Settings;
 use gpui::number::Region;
 use gpui::{Context, Task};
@@ -14,10 +15,10 @@ use std::time::Duration;
 pub(super) struct Objects;
 
 impl Question for Objects {
-    type Answer = CounterObjectList;
+    type Answer = ReadAt<CounterObjectList>;
     const COUNTS: Counts = Counts::Once;
 
-    fn how(&self) -> How<CounterObjectList> {
+    fn how(&self) -> How<ReadAt<CounterObjectList>> {
         let read = |reply| match reply {
             Reply::CounterObjects(x) => Some(*x),
             _ => None,
@@ -29,8 +30,8 @@ impl Question for Objects {
         "this computer".into()
     }
 
-    fn from(list: &CounterObjectList) -> From {
-        list.saved_at.map_or(From::Asked, From::ReadsAnother)
+    fn from(list: &ReadAt<CounterObjectList>) -> From {
+        From::of(list)
     }
 }
 
@@ -41,10 +42,10 @@ pub(super) struct Inside {
 }
 
 impl Question for Inside {
-    type Answer = CounterObject;
+    type Answer = ReadAt<CounterObject>;
     const COUNTS: Counts = Counts::Once;
 
-    fn how(&self) -> How<CounterObject> {
+    fn how(&self) -> How<ReadAt<CounterObject>> {
         let read = |reply| match reply {
             Reply::CounterObject(x) => Some(*x),
             _ => None,
@@ -56,8 +57,8 @@ impl Question for Inside {
         self.name.clone()
     }
 
-    fn from(_: &CounterObject) -> From {
-        From::Asked
+    fn from(object: &ReadAt<CounterObject>) -> From {
+        From::of(object)
     }
 }
 
@@ -68,10 +69,10 @@ pub(super) struct Found {
 }
 
 impl Question for Found {
-    type Answer = Vec<CounterHit>;
+    type Answer = ReadAt<Vec<CounterHit>>;
     const COUNTS: Counts = Counts::Once;
 
-    fn how(&self) -> How<Vec<CounterHit>> {
+    fn how(&self) -> How<ReadAt<Vec<CounterHit>>> {
         let read = |reply| match reply {
             Reply::CounterHits(x) => Some(x),
             _ => None,
@@ -84,8 +85,8 @@ impl Question for Found {
         format!("“{}”", self.words)
     }
 
-    fn from(_: &Vec<CounterHit>) -> From {
-        From::Asked
+    fn from(hits: &ReadAt<Vec<CounterHit>>) -> From {
+        From::of(hits)
     }
 }
 

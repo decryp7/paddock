@@ -13,6 +13,7 @@ use dyno_core::bench::export::ExportFormat;
 use dyno_core::bench::gpu::GpuAdapter;
 use dyno_core::bench::{BenchOverview, BenchProgress, BenchRun, Comparison, KindResult, MetricDelta};
 use dyno_core::disk::volume::Volume;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::input::{InputEvent, InputState};
@@ -111,12 +112,12 @@ impl Benchmarks {
         let runs = Runs::new(cx.weak_entity());
         let overview = asks(cx, Measured, Self::looked);
         let drives = asks(cx, Drives, |page, cx| {
-            if let Some(volumes) = page.drives.read(cx).last_known() {
+            if let Some(volumes) = page.drives.read(cx).last_known().and_then(ListOrReason::items) {
                 page.picked.volumes_came(volumes);
             }
         });
         // Another list of drives is news. An answer that is on its way may be from before it, so that one isn't waited for.
-        let come = data::news(cx, |page: &mut Self, _: Answer<Vec<Volume>>, cx| {
+        let come = data::news(cx, |page: &mut Self, _: Answer<ListOrReason<Volume>>, cx| {
             page.drives.update(cx, |drives, cx| drives.ask(Drives, cx))
         });
         let graphics = cx.new(Asked::new);
@@ -217,19 +218,31 @@ impl Benchmarks {
 
     /// The drives that are there now, when the agent told them.
     pub(super) fn volumes<'a>(&self, cx: &'a App) -> Option<&'a [Volume]> {
-        self.drives.read(cx).current(cx).ok().map(Vec::as_slice)
+        self.drives.read(cx).current(cx).ok().and_then(ListOrReason::items)
     }
 
     pub(super) fn turn_network(&mut self, cx: &App) {
         // The box stands below this list.
-        if let Some(volumes) = self.drives.read(cx).last_known() {
+        if let Some(volumes) = self.drives.read(cx).last_known().and_then(ListOrReason::items) {
             self.picked.turn_network(volumes);
         }
     }
 
     /// The drives as `draw` draws them, or why they are not known.
-    pub(super) fn drives_drawn(&self, high: Pixels, draw: impl FnOnce(&Vec<Volume>) -> Div, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn drives_drawn(&self, high: Pixels, draw: impl FnOnce(&[Volume]) -> Div, cx: &Context<Self>) -> AnyElement {
         let drives = self.drives.read(cx);
+        let draw = |list: &ListOrReason<Volume>| match list {
+            ListOrReason::Items { items, .. } => draw(items),
+            ListOrReason::Unavailable(why) => column(Theme::get(cx).space.s2)
+                .items_start()
+                .child(note(
+                    "drives-unknown",
+                    Tone::Warning,
+                    format!("The drives are not known. {why}"),
+                    cx,
+                ))
+                .child(drives.refresh("drives-again")),
+        };
         in_place(drives.last_known().is_some(), high, drives.draw("bench-drives", draw, cx))
     }
 

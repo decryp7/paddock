@@ -139,6 +139,11 @@ impl Alerts {
         Alerts::default()
     }
 
+    /// The system could not be measured at this tick: whether a condition still holds is not known, so what was building up begins again.
+    pub fn not_measured(&mut self) {
+        self.since.clear();
+    }
+
     /// Evaluates one tick.
     pub fn tick(&mut self, settings: &AlertSettings, s: &SystemSample, groups: &[AppGroup], anomalies: &[Anomaly]) -> Vec<Alert> {
         self.latest.clear();
@@ -315,6 +320,22 @@ mod tests {
         s.disks[0].removable = true;
         s.at = Timestamp(20 * HOUR);
         assert!(a.tick(&st, &s, &[], &[]).is_empty(), "removable disks don't alert");
+    }
+
+    #[test]
+    fn a_tick_without_a_reading_begins_the_minutes_again() {
+        let long = |s: &mut SystemSample, minutes: i64| {
+            s.at = Timestamp(minutes * MINUTE);
+            s.clone()
+        };
+        let (st, mut s) = (AlertSettings::default(), sample(0));
+        let needs = i64::from(st.long_high_cpu_minutes);
+        let fires = |a: &mut Alerts, s: &SystemSample| !a.tick(&st, s, &[group(80.0)], &[]).is_empty();
+        let (mut seen, mut missed) = (Alerts::new(), Alerts::new());
+        assert!(!fires(&mut seen, &long(&mut s, 0)) && !fires(&mut missed, &long(&mut s, 0)));
+        missed.not_measured();
+        assert!(fires(&mut seen, &long(&mut s, needs)) && !fires(&mut missed, &long(&mut s, needs)));
+        assert!(fires(&mut missed, &long(&mut s, 2 * needs)));
     }
 
     #[test]

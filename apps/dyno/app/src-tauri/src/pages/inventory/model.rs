@@ -3,6 +3,7 @@
 use crate::pages::parts::Tone;
 use crate::pages::words::{count, frequency, memory, Short};
 use dyno_core::inventory::{CpuInfo, FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryModule};
+use dyno_core::metrics::Reading;
 use gpui::number::Region;
 use std::cmp::Ordering;
 
@@ -309,19 +310,27 @@ pub(super) fn hint_tone(kind: HintKind) -> Tone {
     }
 }
 
-/// "8 physical, 16 logical cores · 3.42 GHz". What is 0 isn't known.
+/// "8 physical, 16 logical cores · 3.42 GHz". What the system doesn't say is left out.
 pub(super) fn cores(cpu: &CpuInfo, region: &Region) -> String {
     let cores = match (cpu.physical_cores, cpu.logical_cores) {
-        (0, 0) => None,
-        (0, n) => Some(count(n.into(), "logical core", "logical cores", region)),
-        (n, 0) => Some(count(n.into(), "physical core", "physical cores", region)),
-        (physical, logical) => {
+        (None, 0) => None,
+        (None, n) => Some(count(n.into(), "logical core", "logical cores", region)),
+        (Some(n), 0) => Some(count(n.into(), "physical core", "physical cores", region)),
+        (Some(physical), logical) => {
             let whole = |n: u32| region.number(n.into(), 0);
             Some(format!("{} physical, {} logical cores", whole(physical), whole(logical)))
         }
     };
-    let speed = (cpu.frequency_mhz > 0).then(|| frequency(cpu.frequency_mhz, region));
+    let speed = cpu.frequency_mhz.map(|mhz| frequency(mhz, region));
     [cores, speed].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// The name of the processor and what is known of it, or why it isn't known.
+pub(super) fn processor(cpu: &Reading<CpuInfo>, region: &Region) -> (String, String) {
+    match cpu {
+        Reading::Available(cpu) => (cpu.name.clone(), cores(cpu, region)),
+        Reading::Unavailable(why) => ("Not known".into(), why.clone()),
+    }
 }
 
 /// What a drive looks like.

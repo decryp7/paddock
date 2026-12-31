@@ -1,16 +1,21 @@
-//! The hardware inventory: read once (warmed on a background thread at agent start, or on the first request) and
-//! cached, never in the sampling loop; only the drives are those of the newest sample. The slow part (the memory slot table) runs without holding the core lock.
+//! The hardware inventory: the processor and the memory are read once (warmed on a background thread at agent start, or on the first
+//! request), never in the sampling loop. The slow part (the memory slot table) runs without holding the core lock.
 
-use crate::agent::{lock, Core, Shared};
-use dyno_core::inventory::{CpuInfo, DiskInfo, MemoryLayout, SystemInventory};
-use dyno_core::metrics::{DiskSample, Reading};
+use crate::agent::{lock, Shared};
+use crate::keeps::Keeps;
+use dyno_core::inventory::{CpuInfo, DiskInfo, MemoryLayout, SystemInventory, Unavailable};
+use dyno_core::metrics::Reading;
+use dyno_core::process::ListOrReason;
+use dyno_core::read_at::{ReadAt, Wants};
+use dyno_core::read_via::ReadVia;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Starts reading the inventory in the background so the first request is instant. Failure to spawn is harmless:
 /// the first request reads it.
 pub fn warm(shared: &Arc<Shared>) {
     in_background(shared.clone(), |s| {
-        let _ = get(&s);
+        get(&s, Wants::WhatIsKept);
     });
 }
 
@@ -23,81 +28,116 @@ fn in_background<T: Send + 'static>(state: T, read: impl FnOnce(T) + Send + 'sta
     });
 }
 
-/// The inventory, from the cache when present. What the helper reads (the memory slots) is read again when the helper epoch moves:
-/// the helper coming up after the first read must not leave "turn it on" on the page.
-pub fn get(shared: &Shared) -> SystemInventory {
+/// What doesn't change while the computer runs: the processor, and the memory with who read it.
+#[derive(Clone)]
+pub struct Machine {
+    cpu: Reading<CpuInfo>,
+    memory: Reading<MemoryLayout>,
+    via: ReadVia,
+}
+
+impl crate::keeps::Readers for Machine {
+    fn readers(&self) -> Vec<&ReadVia> {
+        vec![&self.via]
+    }
+}
+
+/// Where the machine is kept, as long as the agent runs. What could not be read is read again for the next one who asks.
+pub fn keeps() -> Keeps<Machine> {
+    Keeps::when(Duration::MAX, |m: &Machine| m.cpu.value().is_some() && m.memory.value().is_some())
+}
+
+/// The computer has this processor and memory from now on, as if they had been read. Only tests have it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn has(shared: &Shared, cpu: CpuInfo, memory: MemoryLayout, via: ReadVia) {
+    shared.machine.belongs_to(lock(&shared.memory).epoch());
+    shared.machine.forget();
+    let made = Machine {
+        cpu: Reading::Available(cpu),
+        memory: Reading::Available(memory),
+        via,
+    };
+    let read = shared.machine.get(Wants::Anew, |_| Ok(made));
+    assert!(read.is_ok(), "nothing was read");
+}
+
+/// The inventory. The disks are those of the newest measurement, so one that was plugged in later is among them. What the helper reads
+/// (the memory slots) is read again when the helper epoch moves: the helper coming up after the first read must not leave "turn it on" on
+/// the page.
+pub fn get(shared: &Shared, wants: Wants) -> SystemInventory {
     let epoch = lock(&shared.memory).epoch();
-    if let Some(i) = fresh(shared, epoch) {
-        return i;
-    }
-    // One reader at a time (the warm-up thread and a request can arrive together), and wait a moment for the first
-    // sample so the volumes are known; otherwise the two would cache different answers.
-    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(i) = fresh(shared, epoch) {
-        return i;
-    }
-    let cached = lock(&shared.core).inventory.clone();
-    if let Some(old) = cached {
-        let (memory, via) = read_memory(shared, old.memory.total());
-        let mut core = lock(&shared.core);
-        let disks = drives_now(&core).unwrap_or(old.disks);
-        let inv = SystemInventory::new(old.os, old.host_name, old.cpu, memory, disks).with_memory_via(via);
-        core.inventory = Some(inv.clone());
-        core.inventory_epoch = epoch;
-        return inv;
-    }
-    for _ in 0..30 {
-        if lock(&shared.core).recent.back().is_some() {
-            break;
+    shared.machine.belongs_to(epoch);
+    let read = shared.machine.get(wants, |_| {
+        let (memory, via) = read_memory(shared, wants);
+        Ok(Machine {
+            cpu: Reading::from_result(cpu_info()),
+            memory,
+            via,
+        })
+    });
+    let machine = read.map(ReadAt::into_value).unwrap_or_else(|e| Machine {
+        cpu: Reading::Unavailable(e.message.clone()),
+        memory: Reading::Unavailable(e.message),
+        via: ReadVia::Local,
+    });
+    SystemInventory::new(
+        os_name(),
+        sysinfo::System::host_name().ok(),
+        machine.cpu,
+        machine.memory,
+        disks(shared, FIRST_MEASUREMENT),
+    )
+    .with_memory_via(machine.via)
+}
+
+/// So many tenths of a second a question waits for the first measurement.
+const FIRST_MEASUREMENT: u32 = 30;
+
+/// The disks of the newest measurement. Right after the start it waits a moment for the first one.
+fn disks(shared: &Shared, tenths: u32) -> ListOrReason<DiskInfo> {
+    for _ in 0..=tenths {
+        if let Some(sample) = lock(&shared.core).recent.back() {
+            let disks = sample.disks.iter().map(|d| DiskInfo {
+                name: d.name.clone(),
+                total_bytes: d.total,
+                removable: d.removable,
+            });
+            return ListOrReason::Items {
+                items: disks.collect(),
+                truncated: false,
+            };
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let (total, disks) = {
-        let core = lock(&shared.core);
-        let sample = core.recent.back();
-        (sample.map_or(0, |s| s.memory.total), drives_now(&core).unwrap_or_default())
-    };
-    let total = if total > 0 { total } else { os_total_memory() };
-    let (memory, via) = read_memory(shared, total);
-    let inv = SystemInventory::new(os_name(), sysinfo::System::host_name().ok(), cpu_info(), memory, disks).with_memory_via(via);
-    let mut core = lock(&shared.core);
-    core.inventory = Some(inv.clone());
-    core.inventory_epoch = epoch;
-    inv
-}
-
-/// The cached inventory, when its helper readings were made at `epoch`.
-fn fresh(shared: &Shared, epoch: u64) -> Option<SystemInventory> {
-    let core = lock(&shared.core);
-    let mut kept = core.inventory.clone().filter(|_| core.inventory_epoch == epoch)?;
-    kept.disks = drives_now(&core).unwrap_or(kept.disks);
-    Some(kept)
-}
-
-/// The drives of the newest sample, because some of them come and go. None before the first sample.
-fn drives_now(core: &Core) -> Option<Vec<DiskInfo>> {
-    let info = |d: &DiskSample| DiskInfo {
-        name: d.name.clone(),
-        total_bytes: d.total,
-        removable: d.removable,
-    };
-    Some(core.recent.back()?.disks.iter().map(info).collect())
+    ListOrReason::Unavailable("Dyno has not measured the disks yet. Try again in a moment.".into())
 }
 
 /// The memory layout and who read it: the helper first, then this computer.
-fn read_memory(shared: &Shared, total: u64) -> (MemoryLayout, dyno_core::read_via::ReadVia) {
+fn read_memory(shared: &Shared, wants: Wants) -> (Reading<MemoryLayout>, ReadVia) {
+    let measured = lock(&shared.core).recent.back().map_or(0, |s| s.memory.total);
+    let total = if measured > 0 { Ok(measured) } else { os_total_memory() };
     let mut seam = lock(&shared.memory);
-    seam.reading_mut().set_total(total);
+    // A person wants to know it now, so a helper that was left alone after a failure is asked too.
+    if wants == Wants::Anew {
+        seam.retry_now();
+    }
+    seam.reading_mut().set_total(total.as_ref().copied().unwrap_or(0));
     let got = seam.read();
     let layout = match got.value {
         Reading::Available(l) => l,
         Reading::Unavailable(reason) => MemoryLayout::TotalOnly {
-            total,
-            reason: dyno_core::inventory::Unavailable::failed(reason),
+            total: total.as_ref().copied().unwrap_or(0),
+            reason: Unavailable::failed(reason),
         },
     };
-    (layout, got.via)
+    // The slots bring a total of their own. The other two only hand on the one from above.
+    match (&layout, total) {
+        (MemoryLayout::Unified { total: 0, .. } | MemoryLayout::TotalOnly { total: 0, .. }, total) => {
+            let why = total.err().unwrap_or_else(|| "The system says that there is no memory.".into());
+            (Reading::Unavailable(why), got.via)
+        }
+        _ => (Reading::Available(layout), got.via),
+    }
 }
 
 fn os_name() -> String {
@@ -106,36 +146,115 @@ fn os_name() -> String {
         .unwrap_or_else(|_| "Unknown OS".into())
 }
 
-fn os_total_memory() -> u64 {
-    let Ok(mut sys) =
-        sysinfo::System::new().inspect_err(|why| log::warn!("installed RAM unavailable (sysinfo): {why}; the total reads zero"))
-    else {
-        return 0;
-    };
+fn os_total_memory() -> Result<u64, String> {
+    let mut sys = sysinfo::System::new().map_err(|why| format!("The system did not say how much memory there is: {why}"))?;
     sys.refresh_memory();
-    sys.total_memory()
+    Ok(sys.total_memory())
 }
 
-fn cpu_info() -> CpuInfo {
-    let sys = sysinfo::System::new()
-        .inspect_err(|why| log::warn!("CPU details unavailable (sysinfo): {why}; the CPU reads empty"))
-        .ok()
-        .map(|mut sys| {
-            sys.refresh_cpu_all();
-            sys
-        });
-    let cpus = sys.as_ref().map_or(&[][..], |s| s.cpus());
-    let first = cpus.first();
-    CpuInfo {
-        name: first.map(|c| c.brand().trim().to_string()).unwrap_or_default(),
-        physical_cores: sysinfo::System::physical_core_count().map_or(0, |n| n as u32),
+fn cpu_info() -> Result<CpuInfo, String> {
+    let mut sys = sysinfo::System::new().map_err(|why| format!("The system did not say which processor this is: {why}"))?;
+    sys.refresh_cpu_all();
+    let cpus = sys.cpus();
+    let first = cpus.first().ok_or("The system named no processor.")?;
+    Ok(CpuInfo {
+        name: first.brand().trim().to_string(),
+        physical_cores: sysinfo::System::physical_core_count().ok().and_then(|n| u32::try_from(n).ok()),
         logical_cores: cpus.len() as u32,
-        frequency_mhz: first.map_or(0, |c| c.frequency() as u32),
-    }
+        frequency_mhz: u32::try_from(first.frequency()).ok().filter(|mhz| *mhz > 0),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use dyno_platform::fake::{quiet_sample, Fake};
+
+    /// One that was plugged in later is among them, and before the first measurement nobody says that there is none.
+    #[test]
+    fn the_disks_are_those_of_now_and_not_none_before_the_first_look() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let dirs = crate::paths::Dirs::at(tmp.path().join("data"));
+        let (shared, _sensors, _processes) = Shared::build(dirs, fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        assert!(matches!(disks(&shared, 0), ListOrReason::Unavailable(_)));
+        let mut sample = quiet_sample(dyno_core::time::Timestamp(1));
+        let mut named = |names: &[&str]| {
+            let disk = |name: &&str| dyno_core::metrics::DiskSample {
+                id: (*name).into(),
+                name: (*name).into(),
+                mount: "/".into(),
+                total: 10,
+                free: 5,
+                removable: false,
+                read_at: dyno_core::time::Timestamp(1),
+            };
+            sample.disks = names.iter().map(disk).collect();
+            lock(&shared.core).recent.push_back(sample.clone());
+            let ListOrReason::Items { items, .. } = disks(&shared, 0) else {
+                panic!("it was measured")
+            };
+            items.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        assert_eq!(named(&["system"]), ["system"]);
+        assert_eq!(named(&["system", "stick"]), ["system", "stick"]);
+    }
+
+    /// The helper was silent, so it is left alone for a while. That is for readings of the agent's own; a person who reads again wants it asked.
+    #[test]
+    fn read_again_asks_a_helper_that_was_left_alone_for_the_memory() {
+        use crate::helper_first::testkit::{centre, port, Net};
+        use crate::helper_first::HelperFirst;
+        use crate::helper_link::TransportError;
+        use crate::helper_readers::memory::MemoryModules;
+        use dyno_core::helper::HelperHost;
+        use dyno_core::helper_wire::HelperReply;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let dirs = crate::paths::Dirs::at(tmp.path().join("data"));
+        let (shared, _sensors, _processes) = Shared::build(dirs, fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        let only = |total| MemoryLayout::TotalOnly {
+            total,
+            reason: Unavailable::failed("no table"),
+        };
+        for (wants, wanted) in [(Wants::WhatIsKept, false), (Wants::Anew, true)] {
+            let script = vec![Err(TransportError::Silent("late".into())), Ok(HelperReply::Memory(only(8)))];
+            let (net, clock) = (Net::new(true, script), paddock_jobs::time::FakeClock::new());
+            *lock(&shared.memory) = HelperFirst::new(MemoryModules::new(HelperHost::Linux, Box::new(only)), port(&centre(&net, &clock)));
+            assert_ne!(read_memory(&shared, Wants::WhatIsKept).1, ReadVia::Helper, "it is silent");
+            assert_eq!(read_memory(&shared, wants).1 == ReadVia::Helper, wanted, "{wants:?}");
+        }
+    }
+
+    /// The helper was busy once. The next one who asks gets another try, not that answer for as long as the agent runs.
+    #[test]
+    fn a_helper_that_was_late_once_is_asked_again() {
+        let machine = |via| Machine {
+            cpu: Reading::Available(CpuInfo {
+                name: "made up".into(),
+                physical_cores: None,
+                logical_cores: 1,
+                frequency_mhz: None,
+            }),
+            memory: Reading::Available(MemoryLayout::TotalOnly {
+                total: 1,
+                reason: Unavailable::failed("late"),
+            }),
+            via,
+        };
+        for (first, wanted) in [(ReadVia::retry("late"), 2), (ReadVia::needs_admin("off"), 1), (ReadVia::Helper, 1)] {
+            let (keeps, mut reads) = (keeps(), 0);
+            for _ in 0..2 {
+                let read = keeps.get(Wants::WhatIsKept, |_| {
+                    reads += 1;
+                    Ok(machine(first.clone()))
+                });
+                assert!(read.is_ok());
+            }
+            assert_eq!(reads, wanted, "{first:?}");
+        }
+    }
+
     /// Rule 52 (coordinator re-review, 2026-10-30): the warm-up holds the gate a Hardware page request waits on, so it runs
     /// as live work.
     #[test]

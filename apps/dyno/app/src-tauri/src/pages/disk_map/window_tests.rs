@@ -329,3 +329,54 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
         main.shows("scan-again") && !main.shows("progress")
     });
 }
+
+/// Of two maps that the agent has saved, "Forget this map" takes the one that is shown.
+#[gpui::test]
+fn only_the_map_that_is_shown_is_forgotten(cx: &mut TestAppContext) {
+    use dyno_core::protocol::{Reply, Request};
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1100.0, 900.0);
+    main.click("disk-map");
+    stage.until("the page is ready", || main.shows("scan"));
+    let saved = || {
+        let Ok(Reply::DiskScans(scans)) = stage.link().call(Request::DiskScans) else {
+            panic!("the maps")
+        };
+        let saved = scans.into_iter().filter(|s| s.scanned_at.is_some());
+        let mut names: Vec<_> = saved.map(|s| s.name).collect();
+        names.sort();
+        names
+    };
+    for name in ["films", "music"] {
+        let folder = tmp.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.bin"), vec![7; 4096]).unwrap();
+        // Without a map the button has the same words as the entry.
+        if main.shows("scan") {
+            main.click("scan");
+        } else {
+            main.click("pick-volume").click("Choose a folder…");
+        }
+        stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
+        stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+        stage.until("it is scanned", || {
+            main.shows("scan-again") && saved().iter().any(|n| n.contains(name))
+        });
+    }
+    // A map is saved after its scan has ended.
+    let on_disk = || stage.agent.shared().disk.cache().map_or(0, |cache| cache.list().len());
+    stage.until("both are saved", || on_disk() == 2);
+    // Only a map that an earlier agent has saved offers it.
+    stage.agent_goes();
+    stage.next_agent();
+    stage.until("the next agent has both", || saved().len() == 2);
+    let films = saved()[0].clone();
+    main.click("pick-volume").click(&films);
+    stage.until("the saved map is shown", || main.shows("saved") && main.shows("rings"));
+    main.click("forget");
+    stage.until("one is gone", || saved().len() == 1);
+    assert!(saved()[0].contains("music"), "{:?}", saved());
+    stage.until("the page has another one", || !main.shows(&films));
+}

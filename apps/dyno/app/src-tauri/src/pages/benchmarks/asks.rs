@@ -4,6 +4,7 @@ use crate::data::{Counts, From, How, Question};
 use dyno_core::bench::gpu::GpuAdapter;
 use dyno_core::bench::{BenchOverview, Comparison};
 use dyno_core::disk::volume::Volume;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use gpui::number::Region;
 use std::time::Duration;
@@ -36,15 +37,15 @@ impl Question for Measured {
     }
 }
 
-/// The drives that a test can write to.
+/// The drives that a test can write to, or why the system gives no list of them.
 #[derive(Clone, PartialEq)]
 pub(super) struct Drives;
 
 impl Question for Drives {
-    type Answer = Vec<Volume>;
+    type Answer = ListOrReason<Volume>;
     const COUNTS: Counts = Counts::Once;
 
-    fn how(&self) -> How<Vec<Volume>> {
+    fn how(&self) -> How<ListOrReason<Volume>> {
         let read = |reply| match reply {
             Reply::DiskVolumes(x) => Some(x),
             _ => None,
@@ -56,7 +57,7 @@ impl Question for Drives {
         "this computer".into()
     }
 
-    fn from(_: &Vec<Volume>) -> From {
+    fn from(_: &ListOrReason<Volume>) -> From {
         From::Asked
     }
 }

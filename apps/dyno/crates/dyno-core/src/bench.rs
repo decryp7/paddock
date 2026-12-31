@@ -342,7 +342,7 @@ pub struct LoadAtRun {
     pub cpu_percent: f32,
     /// Memory in use, percent.
     pub memory_percent: f32,
-    /// Whether the machine ran on battery (`None` when unknown or no battery).
+    /// Whether the machine ran on battery. `None`: it has no battery, or Dyno could not tell.
     pub on_battery: Option<bool>,
 }
 

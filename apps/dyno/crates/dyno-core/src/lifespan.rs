@@ -96,6 +96,8 @@ pub struct LifeForecast {
     pub history_days: f32,
     /// How many readings were used.
     pub readings: u32,
+    /// When the newest of them was taken (one is kept every twelve hours). `None`: there is none.
+    pub last_at: Option<Timestamp>,
     /// Set when the series was cut because a different disk or battery appeared (or a counter reset) at this time.
     pub restarted_at: Option<Timestamp>,
 }
@@ -149,6 +151,7 @@ pub fn unavailable(subject: LifeSubject, name: &str, reason: &str) -> LifeForeca
         basis: vec![],
         history_days: 0.0,
         readings: 0,
+        last_at: None,
         restarted_at: None,
     }
 }
@@ -345,6 +348,7 @@ pub fn ssd_life(facts: &SsdFacts<'_>, readings: &[WearPoint], now: Timestamp) ->
         basis: vec![],
         history_days: 0.0,
         readings: seg.len() as u32,
+        last_at: seg.last().map(|p| p.at),
         restarted_at: restarted,
     };
     let Some(last) = seg.last() else {
@@ -510,6 +514,7 @@ pub fn battery_life(facts: &BatteryFacts<'_>, readings: &[CapacityPoint], now: T
         )],
         history_days: span as f32,
         readings: seg.len() as u32,
+        last_at: seg.last().map(|p| p.at),
         restarted_at: restarted,
     };
     if let Some(c) = last.cycles {

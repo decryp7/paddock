@@ -438,12 +438,13 @@ fn measured(widget: &DashboardWidget, update: &LiveUpdate, known: &Known, region
 
 /// How the battery is used.
 fn power(widget: &DashboardWidget, update: &LiveUpdate) -> Option<&'static str> {
-    let battery = update.system.battery.value().filter(|_| widget.metric == Metric::Battery)?;
+    let battery = update.system.battery().ok().filter(|_| widget.metric == Metric::Battery)?;
     Some(match battery.source {
         PowerSource::Battery => "On battery",
         PowerSource::Ac if battery.charge >= 99.5 => "Full",
         // Whether it charges isn't told.
         PowerSource::Ac => "Plugged in",
+        PowerSource::NotKnown => "Not known if plugged in",
     })
 }
 

@@ -34,12 +34,13 @@ use dyno_core::extras::changes::{Change, ChangeKind};
 use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
-use dyno_core::inventory::{CpuInfo, DiskInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule, SystemInventory};
+use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
+use dyno_core::read_via::ReadVia;
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use dyno_core::widgets::Metric;
 use dyno_core::widgets::{PopoverWidget, SurfaceEdit};
@@ -127,6 +128,7 @@ fn sample(at: Timestamp) -> SystemSample {
         total: total * GB,
         free: free * GB,
         removable,
+        read_at: Timestamp(0),
     };
     s.disks = vec![
         disk("System", "/", 1_000, 312, false),
@@ -616,8 +618,6 @@ fn hardware(agent: &testrig::InProcess, machine: Machine, now: Timestamp) {
     }
 
     let shared = agent.shared();
-    // It reads the real one at its start. What it has afterwards it keeps.
-    drop(dyno_agent::inventory::get(&shared));
     let module = |slot: &str| MemoryModule {
         slot: slot.into(),
         bank: None,
@@ -644,18 +644,11 @@ fn hardware(agent: &testrig::InProcess, machine: Machine, now: Timestamp) {
             Machine::Laptop => "Apple M4 Pro",
         }
         .into(),
-        physical_cores: 12,
+        physical_cores: Some(12),
         logical_cores: if machine == Machine::Tower { 24 } else { 12 },
-        frequency_mhz: 3_200,
+        frequency_mhz: Some(3_200),
     };
-    let disk = |name: &str, total, removable| DiskInfo {
-        name: name.into(),
-        total_bytes: total * GB,
-        removable,
-    };
-    let disks = vec![disk("System", 1_000, false), disk("Archive", 4_000, true)];
-    let inventory = SystemInventory::new("Example OS 1.0".into(), Some("example".into()), cpu, memory, disks);
-    dyno_agent::agent::lock(&shared.core).inventory = Some(inventory);
+    dyno_agent::inventory::has(&shared, cpu, memory, ReadVia::Local);
 
     let paths: Vec<_> = ["\\Memory\\Used", "\\Memory\\Free", "\\Processor(0)\\Busy", "\\Processor(1)\\Busy"]
         .map(String::from)

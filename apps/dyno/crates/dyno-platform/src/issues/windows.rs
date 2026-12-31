@@ -5,6 +5,7 @@
 
 use super::{timeout_for, ToolRunner};
 use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, MAX_PER_READ};
+use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::time::Timestamp;
 
@@ -181,10 +182,16 @@ impl IssueSource for WindowsEvents {
                 "/f:RenderedXml".into(),
             ];
             match self.runner.run("wevtutil.exe", &args, timeout_for(hours)) {
-                Ok(text) => {
-                    readable += 1;
-                    out.extend(parse_events(&text).into_iter().filter(|i| i.at >= since && i.at <= until));
-                }
+                Ok(text) => match parse_events(&text) {
+                    Ok(events) => {
+                        readable += 1;
+                        out.extend(events.into_iter().filter(|i| i.at >= since && i.at <= until));
+                    }
+                    Err(why) => {
+                        log::warn!(Channel = channel; "the event log could not be read: {why}");
+                        failure.get_or_insert(PlatformError::Failed(why));
+                    }
+                },
                 // The update channel is absent on some editions; that is not a failure of the whole source.
                 Err(PlatformError::Failed(m)) if m.contains("not found") || m.contains("0x3ff") => readable += 1,
                 Err(PlatformError::Failed(m)) if m.contains("Access is denied") => {
@@ -286,18 +293,34 @@ pub fn render_source_events(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every curated event in `wevtutil ... /f:RenderedXml` output. Pure; a malformed event is skipped.
-pub fn parse_events(text: &str) -> Vec<Issue> {
-    text.split("<Event ")
+/// Every curated event in `wevtutil ... /f:RenderedXml` output. Pure. One malformed event among good ones is skipped.
+///
+/// # Errors
+/// It says something, and no event in it can be read.
+pub fn parse_events(text: &str) -> Result<Vec<Issue>, String> {
+    let events: Vec<&str> = text
+        .split("<Event ")
         .skip(1)
-        .filter_map(|chunk| event_issue(chunk.split("</Event>").next().unwrap_or(chunk)))
-        .collect()
+        .map(|chunk| chunk.split("</Event>").next().unwrap_or(chunk))
+        .collect();
+    let said_nothing = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty();
+    if !said_nothing && !events.iter().any(|xml| event_head(xml).is_some()) {
+        return Err(not_understood("wevtutil"));
+    }
+    Ok(events.into_iter().filter_map(event_issue).collect())
+}
+
+/// Who wrote an event, its number and its time.
+fn event_head(xml: &str) -> Option<(String, u32, Timestamp)> {
+    Some((
+        attr(xml, "<Provider", "Name")?,
+        element(xml, "EventID")?.trim().parse().ok()?,
+        super::parse_timestamp(&attr(xml, "<TimeCreated", "SystemTime")?)?,
+    ))
 }
 
 fn event_issue(xml: &str) -> Option<Issue> {
-    let provider = attr(xml, "<Provider", "Name")?;
-    let id: u32 = element(xml, "EventID")?.trim().parse().ok()?;
-    let at = super::parse_timestamp(&attr(xml, "<TimeCreated", "SystemTime")?)?;
+    let (provider, id, at) = event_head(xml)?;
     let record = element(xml, "EventRecordID").unwrap_or_default();
     let rule = RULES
         .iter()
@@ -443,7 +466,7 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
 
     #[test]
     fn crashes_services_and_unknowns() {
-        let issues = parse_events(&format!("{CRASH}\n{SERVICE}\n{OTHER}\n<Event garbage"));
+        let issues = parse_events(&format!("{CRASH}\n{SERVICE}\n{OTHER}\n<Event garbage")).unwrap();
         assert_eq!(issues.len(), 2);
         let c = &issues[0];
         assert_eq!((c.kind, c.app.as_str()), (IssueKind::AppCrash, "chrome"));
@@ -458,22 +481,28 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
             "{}",
             s.evidence
         );
-        assert!(parse_events("").is_empty());
+        assert_eq!(parse_events("\r\n"), Ok(vec![]));
+        for unread in ["garbage", "<Event garbage", "<Event xmlns='x'><System/></Event>"] {
+            assert!(parse_events(unread).is_err(), "{unread}");
+        }
     }
 
     #[test]
     fn events_without_a_name_get_a_general_title() {
         let xml = r#"<Event x><System><Provider Name='Service Control Manager'/><EventID>7000</EventID><TimeCreated SystemTime='2026-10-22T11:00:00Z'/></System></Event>"#;
-        let i = &parse_events(xml)[0];
+        let i = &parse_events(xml).unwrap()[0];
         assert_eq!(i.title, "A service did not start");
         let xml = r#"<Event x><System><Provider Name='Application Hang'/><EventID>1002</EventID><TimeCreated SystemTime='2026-10-22T11:00:00Z'/></System></Event>"#;
-        assert_eq!(parse_events(xml)[0].title, "A program stopped responding");
+        assert_eq!(parse_events(xml).unwrap()[0].title, "A program stopped responding");
     }
 
     #[test]
     fn the_same_record_has_the_same_id() {
-        assert_eq!(parse_events(CRASH)[0].id, parse_events(CRASH)[0].id);
-        assert_ne!(parse_events(CRASH)[0].id, parse_events(&CRASH.replace("4242", "4243"))[0].id);
+        assert_eq!(parse_events(CRASH).unwrap()[0].id, parse_events(CRASH).unwrap()[0].id);
+        assert_ne!(
+            parse_events(CRASH).unwrap()[0].id,
+            parse_events(&CRASH.replace("4242", "4243")).unwrap()[0].id
+        );
     }
 
     #[test]

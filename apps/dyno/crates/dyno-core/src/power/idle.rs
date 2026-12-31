@@ -6,9 +6,14 @@
 //! page says which); a **countdown** with Cancel before anything happens; at zero **every input is read once more** and the
 //! action runs only if all still pass; **one attempt per idle period** (after a cancel, an action or a failure the rule
 //! re-arms only after new activity); `ac_only` is re-checked at zero.
+//!
+//! A countdown never catches up. At each look it asks whether what it is from is still wanted, whether time went by as it should since the
+//! last look, whether it is in time, and, when open work can be lost, whether somebody could see the warning. One "no" ends it.
 
+use super::planned::GRACE_MS;
+use super::timed::{Order, TimedEnd, TimedRun, TimedSettings, TimedSnooze, TimedView, TimedWait};
 use crate::metrics::Reading;
-use crate::time::{local_epoch_day, local_minute, LocalZone, Timestamp, MINUTE, SECOND};
+use crate::time::{Timestamp, MINUTE, SECOND};
 use serde::{Deserialize, Serialize};
 
 /// The shortest countdown, in seconds.
@@ -23,8 +28,14 @@ pub const LIMIT_BYTES: (u64, u64) = (1024, 10 << 30);
 pub const MAX_PROGRAMS: usize = 16;
 /// How long after asking the agent waits before it says "it did not happen".
 pub const ACT_WAIT_SECS: i64 = 120;
-/// At most this many timed actions.
-pub const MAX_TIMED: usize = 16;
+/// When the clock and the steady time between two looks differ by more than this, the computer slept or its clock was set.
+pub const MAX_JUMP_MS: i64 = 5 * SECOND;
+/// The longest time between two looks at a countdown. After a longer one nobody knows what happened meanwhile.
+pub const MAX_PAUSE_MS: i64 = 60 * SECOND;
+/// A countdown that is looked at later than this after its end is missed.
+pub const MAX_LATE_MS: i64 = 10 * SECOND;
+/// A warning counts as seen when the person has at least this long to answer it.
+pub const MIN_SEEN_MS: i64 = 15 * SECOND;
 
 /// What to do to the computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,104 +142,6 @@ impl IdleSettings {
             .take(MAX_PROGRAMS)
             .collect();
         self
-    }
-}
-
-/// How often a timed action repeats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Repeat {
-    /// Once, then it is done.
-    Once,
-    /// Every day.
-    Daily,
-    /// On these days: bit 0 Monday to bit 6 Sunday.
-    Weekdays(u8),
-}
-
-/// An action at a time of day.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimedAction {
-    /// Identifies it for Cancel.
-    pub id: u32,
-    /// What to do.
-    pub action: IdleAction,
-    /// When, as the minute of the local day (0 to 1439).
-    pub at_minute: u16,
-    /// How often.
-    pub repeat: Repeat,
-    /// The local day it last ran (so a repeated hour in a DST fold runs once, and a skipped one runs at the first minute after).
-    #[serde(default)]
-    pub last_day: Option<i64>,
-    /// Set after a `Once` entry ran.
-    #[serde(default)]
-    pub done: bool,
-}
-
-/// The timed actions (`power.timed.*`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TimedSettings {
-    /// On: acts on the machine, so off by default.
-    pub enabled: bool,
-    /// The actions.
-    pub entries: Vec<TimedAction>,
-}
-
-impl TimedSettings {
-    /// Validation with a message that says what to fix.
-    pub fn validate(&self) -> Result<(), String> {
-        if self.entries.len() > MAX_TIMED {
-            return Err(format!("At most {MAX_TIMED} timed actions."));
-        }
-        for e in &self.entries {
-            if e.at_minute >= 1440 {
-                return Err("Pick a time of day between 00:00 and 23:59.".into());
-            }
-            if let Repeat::Weekdays(mask) = e.repeat {
-                if mask & 0x7f == 0 || mask > 0x7f {
-                    return Err("Pick at least one day of the week.".into());
-                }
-            }
-        }
-        let mut ids: Vec<u32> = self.entries.iter().map(|e| e.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        if ids.len() != self.entries.len() {
-            return Err("Every timed action needs its own id.".into());
-        }
-        Ok(())
-    }
-
-    /// The entries due at `now` (their ids and actions), in order. An entry is due once per local day when the clock has reached
-    /// its minute: a time that does not exist (a DST gap) is due at the first minute after it, a repeated one runs once.
-    pub fn due(&self, now: Timestamp, zone: &dyn LocalZone) -> Vec<(u32, IdleAction)> {
-        if !self.enabled {
-            return Vec::new();
-        }
-        let day = local_epoch_day(now, zone);
-        let minute = local_minute(now, zone);
-        // 1970-01-01 was a Thursday; bit 0 is Monday.
-        let weekday = (day + 3).rem_euclid(7) as u8;
-        self.entries
-            .iter()
-            .filter(|e| !e.done && e.last_day != Some(day) && minute >= e.at_minute)
-            .filter(|e| match e.repeat {
-                Repeat::Once | Repeat::Daily => true,
-                Repeat::Weekdays(mask) => mask & (1 << weekday) != 0,
-            })
-            .map(|e| (e.id, e.action))
-            .collect()
-    }
-
-    /// Notes that entry `id` ran at `now` (a `Once` entry is done; the others will not run again today).
-    pub fn mark_run(&mut self, id: u32, now: Timestamp, zone: &dyn LocalZone) {
-        let day = local_epoch_day(now, zone);
-        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
-            e.last_day = Some(day);
-            e.done = e.repeat == Repeat::Once;
-        }
     }
 }
 
@@ -448,12 +361,12 @@ pub enum IdleView {
 pub enum IdleEvent {
     /// A reading round.
     Tick(Box<IdleInputs>),
-    /// The settings changed (`timed_on`: the timed actions are on).
+    /// The settings as they are now. The agent says it before each look too.
     Configure {
         /// The idle rule.
         idle: Box<IdleSettings>,
-        /// Whether timed actions are on.
-        timed_on: bool,
+        /// The timed actions.
+        timed: Box<TimedSettings>,
     },
     /// The person cancelled (tray, dialog, page, CLI).
     Cancel,
@@ -464,18 +377,25 @@ pub enum IdleEvent {
     },
     /// A timed action's time came.
     TimedDue {
-        /// What to do.
-        action: IdleAction,
+        /// Which one.
+        order: Box<Order>,
         /// The countdown, in seconds.
         countdown_secs: u32,
     },
     /// A timed action's time came, and that it runs could not be noted. It doesn't start: after a restart it would run once more.
     TimedNotKept {
-        /// What was planned.
-        action: IdleAction,
+        /// Which one.
+        order: Box<Order>,
         /// Why it could not be noted.
         why: String,
     },
+    /// A person can see the countdown that ends then: in an open window, or in a message that the system took.
+    Seen {
+        /// The countdown's end.
+        deadline: Timestamp,
+    },
+    /// The computer goes to sleep, or it woke.
+    Slept,
     /// The system did not take the request.
     ActFailed {
         /// Why.
@@ -499,9 +419,147 @@ pub enum IdleEffect {
     Act {
         /// What.
         action: IdleAction,
+        /// Not after this: the computer can sleep between the last look and this.
+        until: Timestamp,
+    },
+    /// Note how the turn of a timed action goes, and tell the person when it was not carried out.
+    Note {
+        /// Which one.
+        order: Box<Order>,
+        /// How it goes.
+        run: TimedRun,
+    },
+    /// Tell the person that the idle rule did not carry something out.
+    Tell {
+        /// In a few words.
+        title: String,
+        /// Why.
+        words: String,
     },
     /// Write one decision to the log.
     Log(String),
+}
+
+/// Whether the person's open work can be lost when this is done to the computer. Then nothing happens without a warning that somebody could
+/// see. Sleep keeps the work. So does hibernating on Windows; on Linux `systemctl hibernate` can turn the computer off without a place to
+/// resume from (systemd 249, the one of Ubuntu 22.04, only logs it when no `resume=` is set).
+pub fn loses_open_work(action: IdleAction, os: &str) -> bool {
+    match action {
+        IdleAction::Sleep => false,
+        IdleAction::Hibernate => os != "windows",
+        IdleAction::ShutDown => true,
+    }
+}
+
+/// Where time stands: on the computer's clock, and on one that nobody can set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment {
+    /// The computer's clock.
+    pub at: Timestamp,
+    /// Milliseconds since some moment. It never goes back.
+    pub steady_ms: i64,
+}
+
+#[cfg(test)]
+impl From<Timestamp> for Moment {
+    fn from(at: Timestamp) -> Moment {
+        Moment {
+            at,
+            steady_ms: at.millis(),
+        }
+    }
+}
+
+/// Why nothing may go on from the last look to this one. `None`: time went by as it should.
+fn broken(last: Moment, now: Moment) -> Option<&'static str> {
+    let (by_clock, steady) = (now.at.since(last.at), now.steady_ms - last.steady_ms);
+    if (by_clock - steady).abs() > MAX_JUMP_MS {
+        Some("The computer slept meanwhile, or its clock was changed.")
+    } else if steady > MAX_PAUSE_MS {
+        Some("Dyno could not look for a while: the computer slept or was very busy.")
+    } else {
+        None
+    }
+}
+
+/// Where a countdown comes from.
+#[derive(Debug, Clone, PartialEq)]
+enum Source {
+    Idle,
+    Timed(Box<Order>),
+}
+
+/// A warning that runs. It knows what it is from, when it ends and when it was last looked at.
+#[derive(Debug, Clone, PartialEq)]
+struct Countdown {
+    source: Source,
+    action: IdleAction,
+    ends: Timestamp,
+    seen: bool,
+    last: Moment,
+}
+
+/// A timed action whose warning comes back.
+#[derive(Debug, Clone, PartialEq)]
+struct Snoozed {
+    order: Box<Order>,
+    until: Timestamp,
+    last: Moment,
+}
+
+/// What becomes of a countdown at one look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    On,
+    Act,
+    /// It ends and nothing is carried out.
+    Over(TimedEnd, &'static str),
+}
+
+impl Countdown {
+    /// The one place that lets an action through. Each answer that isn't a clear yes ends the countdown; nothing is made up for later.
+    fn look(&self, rules: &Rules, now: Moment) -> Goes {
+        if let Some(why) = broken(self.last, now) {
+            return Goes::Over(TimedEnd::Missed, why);
+        }
+        if !rules.want(&self.source, self.action) {
+            return Goes::Over(TimedEnd::Missed, CHANGED);
+        }
+        if now.at < self.ends {
+            return Goes::On;
+        }
+        if now.at.since(self.ends) > MAX_LATE_MS {
+            return Goes::Over(TimedEnd::Missed, "Dyno looked too late: the computer slept or was very busy.");
+        }
+        if !self.seen && loses_open_work(self.action, rules.os) {
+            return Goes::Over(TimedEnd::NotSeen, NOT_SEEN);
+        }
+        Goes::Act
+    }
+}
+
+const CHANGED: &str = "It was changed, removed or switched off meanwhile.";
+const NOT_SEEN: &str = "Nobody could see the warning: Dyno was not running, or the system showed no message.";
+
+/// What the person set, and the system it is for.
+#[derive(Debug, Clone, PartialEq)]
+struct Rules {
+    idle: IdleSettings,
+    timed: TimedSettings,
+    os: &'static str,
+}
+
+impl Rules {
+    fn want(&self, source: &Source, action: IdleAction) -> bool {
+        match source {
+            Source::Idle => self.idle.enabled && self.idle.action == action,
+            Source::Timed(order) => self.timed.has(order),
+        }
+    }
+
+    fn on(&self) -> bool {
+        self.idle.enabled || self.timed.enabled
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -511,18 +569,15 @@ enum State {
         armed: bool,
         last_idle: u64,
         snooze_until: Option<Timestamp>,
-        /// A timed action whose countdown was snoozed: its countdown shows again when the snooze ends.
-        timed_resume: Option<IdleAction>,
         last_blockers: Vec<Blocker>,
         unavailable: Option<String>,
     },
-    Countdown {
-        action: IdleAction,
-        deadline: Timestamp,
-        cause: Cause,
+    Counting {
+        countdown: Countdown,
         last_idle: u64,
     },
     Acting {
+        source: Source,
         action: IdleAction,
         since: Timestamp,
         last_idle: u64,
@@ -536,22 +591,13 @@ enum State {
 /// The idle and timed state machine. Owns no clock and calls nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdleMachine {
-    settings: IdleSettings,
-    timed_on: bool,
+    rules: Rules,
     state: State,
+    snoozed: Option<Snoozed>,
+    /// The idle rule's countdown that nobody could see.
+    idle_missed: Option<TimedRun>,
     /// Why a timed action that is due has not started.
-    timed_not_kept: Option<String>,
-}
-
-impl Default for IdleMachine {
-    fn default() -> Self {
-        Self {
-            settings: IdleSettings::default(),
-            timed_on: false,
-            state: State::Off,
-            timed_not_kept: None,
-        }
-    }
+    waiting: Option<(Box<Order>, String)>,
 }
 
 fn watching(armed: bool, last_idle: u64) -> State {
@@ -559,16 +605,44 @@ fn watching(armed: bool, last_idle: u64) -> State {
         armed,
         last_idle,
         snooze_until: None,
-        timed_resume: None,
         last_blockers: Vec::new(),
         unavailable: None,
     }
 }
 
+fn note(order: Box<Order>, end: TimedEnd, words: impl Into<String>, now: Moment) -> IdleEffect {
+    IdleEffect::Note {
+        order,
+        run: TimedRun {
+            at: now.at,
+            end,
+            words: words.into(),
+        },
+    }
+}
+
+/// The system was asked and nothing came of it. The entry of a timed action says so; the idle rule stops until the computer is used.
+fn did_not_happen(source: Source, why: String, last_idle: u64, log: IdleEffect, now: Moment) -> (State, Vec<IdleEffect>) {
+    match source {
+        Source::Timed(order) => (watching(false, last_idle), vec![log, note(order, TimedEnd::Failed, why, now)]),
+        Source::Idle => (State::Stopped { why, last_idle }, vec![log]),
+    }
+}
+
 impl IdleMachine {
-    /// An idle machine with both rules off.
-    pub fn new() -> Self {
-        Self::default()
+    /// A machine with both rules off, for the system `os` (as [`std::env::consts::OS`] names it).
+    pub fn new(os: &'static str) -> Self {
+        Self {
+            rules: Rules {
+                idle: IdleSettings::default(),
+                timed: TimedSettings::default(),
+                os,
+            },
+            state: State::Off,
+            snoozed: None,
+            idle_missed: None,
+            waiting: None,
+        }
     }
 
     /// Whether the agent should keep reading inputs.
@@ -576,15 +650,12 @@ impl IdleMachine {
         !matches!(self.state, State::Off)
     }
 
-    /// What the page shows.
+    /// What the page shows of the idle rule, and of the warning that runs.
     pub fn view(&self) -> IdleView {
         match &self.state {
             State::Off => IdleView::Disabled,
-            State::Watching { .. } | State::Stopped { .. } if self.timed_not_kept.is_some() => IdleView::Stopped {
-                why: self.timed_not_kept.clone().unwrap_or_default(),
-            },
-            // The idle rule is off (only timed actions are on): the card never reports a rule that is off.
-            State::Watching { timed_resume: None, .. } if !self.settings.enabled => IdleView::Disabled,
+            // Only timed actions are on: nothing is said about a rule that is off.
+            State::Watching { .. } if !self.rules.idle.enabled => IdleView::Disabled,
             State::Watching {
                 unavailable: Some(reason), ..
             } => IdleView::Unavailable { reason: reason.clone() },
@@ -598,12 +669,13 @@ impl IdleMachine {
                 blockers: last_blockers.clone(),
                 snoozed_until: *snooze_until,
             },
-            State::Countdown {
-                action, deadline, cause, ..
-            } => IdleView::Countdown {
-                action: *action,
-                deadline: *deadline,
-                cause: *cause,
+            State::Counting { countdown, .. } => IdleView::Countdown {
+                action: countdown.action,
+                deadline: countdown.ends,
+                cause: match countdown.source {
+                    Source::Idle => Cause::Idle,
+                    Source::Timed(_) => Cause::Timed,
+                },
             },
             State::Acting { action, since, .. } => IdleView::Acting {
                 action: *action,
@@ -613,149 +685,287 @@ impl IdleMachine {
         }
     }
 
+    /// What the page shows of the timed actions.
+    pub fn timed_view(&self) -> TimedView {
+        TimedView {
+            entries: self.rules.timed.entries.clone(),
+            snoozed: self.snoozed.as_ref().map(|s| TimedSnooze {
+                action: s.order.entry.action,
+                until: s.until,
+            }),
+            waiting: self.waiting.as_ref().map(|(order, why)| TimedWait {
+                action: order.entry.action,
+                why: why.clone(),
+                until: order.planned.plus(GRACE_MS),
+            }),
+            idle_missed: self.idle_missed.clone(),
+        }
+    }
+
     /// When the machine next needs a tick on its own (the countdown's end).
     pub fn next_deadline(&self) -> Option<Timestamp> {
         match &self.state {
-            State::Countdown { deadline, .. } => Some(*deadline),
+            State::Counting { countdown, .. } => Some(countdown.ends),
             _ => None,
         }
     }
 
+    /// Whether somebody could see the countdown that runs.
+    pub fn is_seen(&self) -> bool {
+        matches!(&self.state, State::Counting { countdown, .. } if countdown.seen)
+    }
+
     /// Whether a timed action that is due can start now. Until then it stays due.
     pub fn takes_timed(&self) -> bool {
-        matches!(self.state, State::Watching { timed_resume: None, .. } | State::Stopped { .. })
+        self.snoozed.is_none() && matches!(self.state, State::Watching { .. } | State::Stopped { .. })
     }
 
     /// The idle rule as configured.
     pub fn settings(&self) -> &IdleSettings {
-        &self.settings
+        &self.rules.idle
     }
 
     /// Applies one event at `now`.
-    pub fn step(&mut self, event: IdleEvent, now: Timestamp) -> Vec<IdleEffect> {
+    pub fn step(&mut self, event: IdleEvent, now: impl Into<Moment>) -> Vec<IdleEffect> {
+        let now = now.into();
+        if let IdleEvent::Configure { idle, timed } = event {
+            return self.configure(idle.normalised(), *timed, now);
+        }
+        // Before the event: what the person says to a warning that is no longer valid must not bring it back. A cancel ends it anyway, and
+        // is noted as what it is.
+        let mut fx = Vec::new();
+        if event != IdleEvent::Cancel {
+            self.end_what_is_over(event == IdleEvent::Slept, now, &mut fx);
+        }
         let state = std::mem::replace(&mut self.state, State::Off);
-        let (next, fx) = self.transition(state, event, now);
+        let (next, more) = self.transition(state, event, now);
         self.state = next;
+        fx.extend(more);
         fx
     }
 
-    fn transition(&mut self, state: State, event: IdleEvent, now: Timestamp) -> (State, Vec<IdleEffect>) {
-        use IdleEffect::{HideCountdown, Log};
-        let log = Log;
-        if matches!(event, IdleEvent::Configure { .. } | IdleEvent::Cancel | IdleEvent::TimedDue { .. }) {
-            self.timed_not_kept = None;
+    fn configure(&mut self, idle: IdleSettings, timed: TimedSettings, now: Moment) -> Vec<IdleEffect> {
+        let was_on = self.is_on();
+        self.rules.idle = idle;
+        self.rules.timed = timed;
+        let mut fx = Vec::new();
+        if self.waiting.as_ref().is_some_and(|(order, _)| !self.rules.timed.has(order)) {
+            self.waiting = None;
         }
-        match (state, event) {
-            (state, IdleEvent::TimedNotKept { action, why }) => {
-                let why = format!("Dyno did not {} at the planned time. {why}", action.verb());
-                let known = self.timed_not_kept.as_ref() == Some(&why);
-                self.timed_not_kept = Some(why.clone());
-                (state, if known { vec![] } else { vec![log(why)] })
+        self.end_what_is_over(false, now, &mut fx);
+        match (self.rules.on(), was_on) {
+            (false, true) => {
+                self.state = State::Off;
+                fx.push(IdleEffect::Log("idle and timed actions turned off".into()));
             }
-            (state, IdleEvent::Configure { idle, timed_on }) => {
-                self.settings = idle.normalised();
-                self.timed_on = timed_on;
-                let on = self.settings.enabled || timed_on;
-                match (on, state) {
-                    (false, State::Countdown { .. }) => (
-                        State::Off,
-                        vec![HideCountdown, log("idle and timed actions turned off; countdown removed".into())],
-                    ),
-                    (false, _) => (State::Off, vec![]),
-                    (true, State::Off) => (watching(true, 0), vec![log("idle and timed actions turned on".into())]),
-                    (true, s) => (s, vec![]),
+            (true, false) => {
+                self.state = watching(true, 0);
+                fx.push(IdleEffect::Log("idle and timed actions turned on".into()));
+            }
+            _ => {}
+        }
+        fx
+    }
+
+    /// Ends the countdown and the snooze that are no longer valid.
+    fn end_what_is_over(&mut self, slept: bool, now: Moment, fx: &mut Vec<IdleEffect>) {
+        const SLEPT: &str = "The computer went to sleep meanwhile.";
+        if let State::Counting { countdown, last_idle } = &mut self.state {
+            let goes = match slept {
+                true => Goes::Over(TimedEnd::Missed, SLEPT),
+                false => countdown.look(&self.rules, now),
+            };
+            countdown.last = now;
+            if let Goes::Over(end, why) = goes {
+                fx.push(IdleEffect::HideCountdown);
+                fx.push(IdleEffect::Log(format!(
+                    "countdown to {} ended without it: {why}",
+                    countdown.action.verb()
+                )));
+                let (last_idle, action) = (*last_idle, countdown.action);
+                let source = countdown.source.clone();
+                self.state = watching(true, last_idle);
+                match source {
+                    Source::Timed(order) => {
+                        // The idle rule doesn't step in at once.
+                        self.state = watching(false, last_idle);
+                        fx.push(note(order, end, why, now));
+                    }
+                    Source::Idle if end == TimedEnd::NotSeen => {
+                        self.idle_missed = Some(TimedRun {
+                            at: now.at,
+                            end,
+                            words: NOT_SEEN.into(),
+                        });
+                        fx.push(IdleEffect::Tell {
+                            title: format!("The idle rule did not {}", action.verb()),
+                            words: NOT_SEEN.into(),
+                        });
+                        self.state = State::Stopped {
+                            why: format!("Dyno did not {}. {NOT_SEEN}", action.verb()),
+                            last_idle,
+                        };
+                    }
+                    Source::Idle => {}
                 }
             }
+        }
+        if let Some(snoozed) = &mut self.snoozed {
+            let why = match slept {
+                true => Some(SLEPT),
+                false if !self.rules.timed.has(&snoozed.order) => Some(CHANGED),
+                false => broken(snoozed.last, now),
+            };
+            snoozed.last = now;
+            if let Some(why) = why {
+                fx.push(IdleEffect::Log(format!("the snoozed timed action ended without it: {why}")));
+                fx.push(note(snoozed.order.clone(), TimedEnd::Missed, why, now));
+                self.snoozed = None;
+            }
+        }
+    }
+
+    /// A new warning for a timed action.
+    fn warn(&self, order: Box<Order>, secs: u32, last_idle: u64, now: Moment) -> (State, Vec<IdleEffect>) {
+        let action = order.entry.action;
+        self.count(Source::Timed(order), action, secs, last_idle, now)
+    }
+
+    fn count(&self, source: Source, action: IdleAction, secs: u32, last_idle: u64, now: Moment) -> (State, Vec<IdleEffect>) {
+        let ends = now.at.plus(i64::from(secs.clamp(MIN_COUNTDOWN_SECS, MAX_COUNTDOWN_SECS)) * SECOND);
+        let countdown = Countdown {
+            source,
+            action,
+            ends,
+            seen: false,
+            last: now,
+        };
+        (
+            State::Counting { countdown, last_idle },
+            vec![IdleEffect::ShowCountdown { action, deadline: ends }],
+        )
+    }
+
+    fn transition(&mut self, state: State, event: IdleEvent, now: Moment) -> (State, Vec<IdleEffect>) {
+        use IdleEffect::{HideCountdown, Log};
+        const BY_PERSON: &str = "You cancelled it.";
+        match (state, event) {
+            // Handled before.
+            (s, IdleEvent::Configure { .. }) => (s, vec![]),
             (State::Off, _) => (State::Off, vec![]),
+            (s, IdleEvent::TimedNotKept { order, why }) => {
+                let waits = Some((order, why));
+                let known = self.waiting == waits;
+                self.waiting = waits;
+                let fx = match &self.waiting {
+                    Some((order, why)) if !known => vec![Log(format!(
+                        "the timed action to {} is due and can't begin yet: {why}",
+                        order.entry.action.verb()
+                    ))],
+                    _ => vec![],
+                };
+                (s, fx)
+            }
+            (State::Counting { mut countdown, last_idle }, IdleEvent::Seen { deadline }) => {
+                countdown.seen |= deadline == countdown.ends && countdown.ends.since(now.at) >= MIN_SEEN_MS;
+                let words = format!("the countdown can be seen by a person: {}", countdown.seen);
+                (State::Counting { countdown, last_idle }, vec![Log(words)])
+            }
+            (s, IdleEvent::Seen { .. }) => (s, vec![]),
+            (
+                State::Acting {
+                    action: IdleAction::Sleep | IdleAction::Hibernate,
+                    last_idle,
+                    ..
+                },
+                IdleEvent::Slept,
+            ) => (
+                watching(false, last_idle),
+                vec![Log("the computer sleeps after the request".into())],
+            ),
+            (s, IdleEvent::Slept) => (s, vec![]),
+            (State::Counting { countdown, last_idle }, IdleEvent::Cancel) => {
+                let mut fx = vec![
+                    HideCountdown,
+                    Log("countdown cancelled by the person; no new attempt until there is new activity".into()),
+                ];
+                if let Source::Timed(order) = countdown.source {
+                    fx.push(note(order, TimedEnd::Cancelled, BY_PERSON, now));
+                }
+                (watching(false, last_idle), fx)
+            }
+            (s, IdleEvent::Cancel) if self.snoozed.is_some() => {
+                let ended = self.snoozed.take().map(|s| note(s.order, TimedEnd::Cancelled, BY_PERSON, now));
+                let mut fx = vec![Log("the snoozed timed action was cancelled by the person".into())];
+                fx.extend(ended);
+                (s, fx)
+            }
             (State::Watching { last_idle, .. }, IdleEvent::Cancel) => (
                 watching(false, last_idle),
-                vec![log(
+                vec![Log(
                     "this idle period skipped by the person; no action until there is new activity".into()
                 )],
             ),
-            (State::Countdown { last_idle, .. }, IdleEvent::Cancel) => (
-                watching(false, last_idle),
-                vec![
-                    HideCountdown,
-                    log("countdown cancelled by the person; no new attempt until there is new activity".into()),
-                ],
-            ),
             (State::Acting { last_idle, .. }, IdleEvent::Cancel) => (
                 watching(false, last_idle),
-                vec![log(
+                vec![Log(
                     "cancel after the request: the system may still go on; waiting for activity".into()
                 )],
             ),
             (State::Stopped { last_idle, .. }, IdleEvent::Cancel) => (watching(false, last_idle), vec![]),
-            (
-                State::Countdown {
-                    last_idle, action, cause, ..
-                },
-                IdleEvent::Snooze { minutes },
-            ) => {
-                let until = now.plus(i64::from(minutes.clamp(1, 24 * 60)) * MINUTE);
-                // A timed action was already marked as run when its countdown began; the snooze delays it, so it comes back.
-                let timed_resume = (cause == Cause::Timed).then_some(action);
-                (
-                    State::Watching {
-                        armed: true,
-                        last_idle,
-                        snooze_until: Some(until),
-                        timed_resume,
-                        last_blockers: Vec::new(),
-                        unavailable: None,
-                    },
-                    vec![HideCountdown, log(format!("countdown snoozed for {minutes} min"))],
-                )
+            (State::Counting { countdown, last_idle }, IdleEvent::Snooze { minutes }) => {
+                let until = now.at.plus(i64::from(minutes.clamp(1, 24 * 60)) * MINUTE);
+                let mut next = watching(true, last_idle);
+                match countdown.source {
+                    Source::Timed(order) => self.snoozed = Some(Snoozed { order, until, last: now }),
+                    Source::Idle => {
+                        if let State::Watching { snooze_until, .. } = &mut next {
+                            *snooze_until = Some(until);
+                        }
+                    }
+                }
+                (next, vec![HideCountdown, Log(format!("countdown snoozed for {minutes} min"))])
             }
             (s, IdleEvent::Snooze { .. }) => (s, vec![]),
-            // Another timed action is due while one is snoozed: it stays due until this one has had its turn.
-            (s @ State::Watching { timed_resume: Some(_), .. }, IdleEvent::TimedDue { .. }) => (s, vec![]),
-            (State::Watching { last_idle, .. }, IdleEvent::TimedDue { action, countdown_secs })
-            | (State::Stopped { last_idle, .. }, IdleEvent::TimedDue { action, countdown_secs }) => {
-                let deadline = now.plus(i64::from(countdown_secs.clamp(MIN_COUNTDOWN_SECS, MAX_COUNTDOWN_SECS)) * SECOND);
-                (
-                    State::Countdown {
-                        action,
-                        deadline,
-                        cause: Cause::Timed,
-                        last_idle,
-                    },
-                    vec![
-                        IdleEffect::ShowCountdown { action, deadline },
-                        log(format!("timed action due: will {} unless cancelled", action.verb())),
-                    ],
-                )
+            (State::Watching { last_idle, .. } | State::Stopped { last_idle, .. }, IdleEvent::TimedDue { order, countdown_secs })
+                if self.snoozed.is_none() =>
+            {
+                self.waiting = None;
+                let verb = order.entry.action.verb();
+                let (state, mut fx) = self.warn(order, countdown_secs, last_idle, now);
+                fx.push(Log(format!("timed action due: will {verb} unless cancelled")));
+                (state, fx)
             }
             (s, IdleEvent::TimedDue { .. }) => (s, vec![]),
-            (State::Acting { action, last_idle, .. }, IdleEvent::ActFailed { why }) => (
-                State::Stopped {
-                    why: why.clone(),
-                    last_idle,
+            (
+                State::Acting {
+                    source, action, last_idle, ..
                 },
-                vec![log(format!("the system did not take the {} request: {why}", action.verb()))],
-            ),
+                IdleEvent::ActFailed { why },
+            ) => {
+                let log = Log(format!("the system did not take the {} request: {why}", action.verb()));
+                did_not_happen(source, why, last_idle, log, now)
+            }
             (s, IdleEvent::ActFailed { .. }) => (s, vec![]),
             (
                 State::Watching {
                     armed,
                     last_idle,
                     snooze_until,
-                    timed_resume,
                     ..
                 },
                 IdleEvent::Tick(i),
-            ) => self.tick_watching(armed, last_idle, snooze_until, timed_resume, &i, now),
+            ) => self.tick_watching(armed, last_idle, snooze_until, &i, now),
+            (State::Counting { countdown, last_idle }, IdleEvent::Tick(i)) => self.tick_countdown(countdown, last_idle, &i, now),
             (
-                State::Countdown {
+                State::Acting {
+                    source,
                     action,
-                    deadline,
-                    cause,
+                    since,
                     last_idle,
                 },
                 IdleEvent::Tick(i),
-            ) => self.tick_countdown(action, deadline, cause, last_idle, &i, now),
-            (State::Acting { action, since, last_idle }, IdleEvent::Tick(i)) => {
+            ) => {
                 let idle = i.idle_secs.value().copied().unwrap_or(last_idle);
                 if idle < last_idle {
                     (
@@ -763,35 +973,31 @@ impl IdleMachine {
                             why: format!("the computer was used again after the {} request", action.verb()),
                             last_idle: idle,
                         },
-                        vec![log("resumed or used again after the request".into())],
+                        vec![Log("resumed or used again after the request".into())],
                     )
-                } else if now.since(since) >= ACT_WAIT_SECS * SECOND {
+                } else if now.at.since(since) >= ACT_WAIT_SECS * SECOND {
                     let why = match action {
                         IdleAction::ShutDown => "Shutdown did not happen: an app may be asking you to save".to_string(),
                         a => format!("The computer did not {}", a.verb()),
                     };
-                    (
-                        State::Stopped {
-                            why: why.clone(),
-                            last_idle: idle,
-                        },
-                        vec![log(format!("{why}; no retry in this idle period"))],
-                    )
+                    let log = Log(format!("{why}; no retry in this idle period"));
+                    did_not_happen(source, why, idle, log, now)
                 } else {
-                    (
-                        State::Acting {
-                            action,
-                            since,
-                            last_idle: idle,
-                        },
-                        vec![],
-                    )
+                    let state = State::Acting {
+                        source,
+                        action,
+                        since,
+                        last_idle: idle,
+                    };
+                    (state, vec![])
                 }
             }
             (State::Stopped { why, last_idle }, IdleEvent::Tick(i)) => {
                 let idle = i.idle_secs.value().copied().unwrap_or(last_idle);
                 if idle < last_idle {
-                    (watching(true, idle), vec![log("new activity: watching again".into())])
+                    (watching(true, idle), vec![Log("new activity: watching again".into())])
+                } else if self.snooze_is_over(now) {
+                    self.tick_watching(false, idle, None, &i, now)
                 } else {
                     (State::Stopped { why, last_idle: idle }, vec![])
                 }
@@ -799,159 +1005,129 @@ impl IdleMachine {
         }
     }
 
+    fn snooze_is_over(&self, now: Moment) -> bool {
+        self.snoozed.as_ref().is_some_and(|s| now.at >= s.until)
+    }
+
     fn tick_watching(
-        &self,
+        &mut self,
         armed: bool,
         last_idle: u64,
         snooze_until: Option<Timestamp>,
-        timed_resume: Option<IdleAction>,
         i: &IdleInputs,
-        now: Timestamp,
+        now: Moment,
     ) -> (State, Vec<IdleEffect>) {
-        let s = &self.settings;
         let (idle, unavailable) = match &i.idle_secs {
             Reading::Available(v) => (*v, None),
             Reading::Unavailable(r) => (last_idle, Some(r.clone())),
         };
         let armed = armed || idle < last_idle;
-        let snooze_until = snooze_until.filter(|t| *t > now);
-        // The snooze of a timed action is over: its countdown shows again (the timed rule does not look at idle time or blockers).
-        if let (None, Some(action)) = (snooze_until, timed_resume) {
-            let deadline = now.plus(i64::from(s.countdown_secs.clamp(MIN_COUNTDOWN_SECS, MAX_COUNTDOWN_SECS)) * SECOND);
-            return (
-                State::Countdown {
-                    action,
-                    deadline,
-                    cause: Cause::Timed,
-                    last_idle: idle,
-                },
-                vec![
-                    IdleEffect::ShowCountdown { action, deadline },
-                    IdleEffect::Log(format!("snooze over: the timed action will {} unless cancelled", action.verb())),
-                ],
-            );
+        let snooze_until = snooze_until.filter(|t| *t > now.at);
+        // The snooze of a timed action is over: a whole new warning. The timed rule does not look at idle time or blockers.
+        if self.snooze_is_over(now) {
+            if let Some(snoozed) = self.snoozed.take() {
+                let verb = snoozed.order.entry.action.verb();
+                let (state, mut fx) = self.warn(snoozed.order, self.rules.idle.countdown_secs, idle, now);
+                fx.push(IdleEffect::Log(format!(
+                    "snooze over: the timed action will {verb} unless cancelled"
+                )));
+                return (state, fx);
+            }
         }
+        let s = &self.rules.idle;
         let blockers = if s.enabled { blockers(s, i) } else { Vec::new() };
-        let ready =
-            s.enabled && unavailable.is_none() && armed && snooze_until.is_none() && idle >= u64::from(s.after_secs) && blockers.is_empty();
+        let ready = s.enabled
+            && unavailable.is_none()
+            && armed
+            && snooze_until.is_none()
+            && self.snoozed.is_none()
+            && idle >= u64::from(s.after_secs)
+            && blockers.is_empty();
         if ready {
-            let deadline = now.plus(i64::from(s.countdown_secs) * SECOND);
-            let fx = vec![
-                IdleEffect::ShowCountdown {
-                    action: s.action,
-                    deadline,
-                },
-                IdleEffect::Log(format!(
-                    "idle for {idle} s (rule {} s) and nothing blocks: will {} in {} s unless cancelled",
-                    s.after_secs,
-                    s.action.verb(),
-                    s.countdown_secs
-                )),
-            ];
-            return (
-                State::Countdown {
-                    action: s.action,
-                    deadline,
-                    cause: Cause::Idle,
-                    last_idle: idle,
-                },
-                fx,
-            );
+            let (state, mut fx) = self.count(Source::Idle, s.action, s.countdown_secs, idle, now);
+            fx.push(IdleEffect::Log(format!(
+                "idle for {idle} s (rule {} s) and nothing blocks: will {} in {} s unless cancelled",
+                s.after_secs,
+                s.action.verb(),
+                s.countdown_secs
+            )));
+            return (state, fx);
         }
         let state = State::Watching {
             armed,
             last_idle: idle,
             snooze_until,
-            timed_resume,
             last_blockers: if idle >= u64::from(s.after_secs) { blockers } else { Vec::new() },
             unavailable,
         };
         (state, vec![])
     }
 
-    fn tick_countdown(
-        &self,
-        action: IdleAction,
-        deadline: Timestamp,
-        cause: Cause,
-        last_idle: u64,
-        i: &IdleInputs,
-        now: Timestamp,
-    ) -> (State, Vec<IdleEffect>) {
-        use IdleEffect::{HideCountdown, Log};
-        let s = &self.settings;
+    fn tick_countdown(&self, countdown: Countdown, last_idle: u64, i: &IdleInputs, now: Moment) -> (State, Vec<IdleEffect>) {
+        use IdleEffect::{Act, HideCountdown, Log, Note};
+        let s = &self.rules.idle;
         let idle = i.idle_secs.value().copied().unwrap_or(last_idle);
-        let stay = |idle: u64| {
-            (
-                State::Countdown {
-                    action,
-                    deadline,
-                    cause,
-                    last_idle: idle,
-                },
-                Vec::new(),
-            )
-        };
-        match cause {
-            Cause::Idle => {
-                let blockers = blockers(s, i);
-                let active = i.idle_secs.value().is_some_and(|v| *v < u64::from(s.after_secs));
-                if active || !blockers.is_empty() {
-                    let why = if active {
-                        "there was new activity".to_string()
-                    } else {
-                        blockers.iter().map(|b| b.reason.clone()).collect::<Vec<_>>().join("; ")
-                    };
-                    return (
-                        watching(true, idle),
-                        vec![HideCountdown, Log(format!("countdown cancelled: {why}"))],
-                    );
-                }
-                if now >= deadline {
-                    return (
-                        State::Acting {
-                            action,
-                            since: now,
-                            last_idle: idle,
-                        },
-                        vec![
-                            Log(format!(
-                                "countdown over; every input re-read and passes: asking the system to {} the normal way",
-                                action.verb()
-                            )),
-                            IdleEffect::Act { action },
-                        ],
-                    );
-                }
-                stay(idle)
-            }
-            Cause::Timed => {
-                if now >= deadline {
-                    return (
-                        State::Acting {
-                            action,
-                            since: now,
-                            last_idle: idle,
-                        },
-                        vec![
-                            Log(format!(
-                                "timed countdown over: asking the system to {} the normal way",
-                                action.verb()
-                            )),
-                            IdleEffect::Act { action },
-                        ],
-                    );
-                }
-                stay(idle)
+        if countdown.source == Source::Idle {
+            let blockers = blockers(s, i);
+            let active = i.idle_secs.value().is_some_and(|v| *v < u64::from(s.after_secs));
+            if active || !blockers.is_empty() {
+                let why = if active {
+                    "there was new activity".to_string()
+                } else {
+                    blockers.iter().map(|b| b.reason.clone()).collect::<Vec<_>>().join("; ")
+                };
+                return (
+                    watching(true, idle),
+                    vec![HideCountdown, Log(format!("countdown cancelled: {why}"))],
+                );
             }
         }
+        match countdown.look(&self.rules, now) {
+            Goes::Act => {}
+            // A countdown that is over has ended before this.
+            Goes::On | Goes::Over(..) => {
+                return (
+                    State::Counting {
+                        countdown,
+                        last_idle: idle,
+                    },
+                    vec![],
+                )
+            }
+        }
+        let (action, source) = (countdown.action, countdown.source);
+        let mut fx = vec![Log(format!(
+            "countdown over and nothing is against it: asking the system to {} the normal way",
+            action.verb()
+        ))];
+        if let Source::Timed(order) = &source {
+            // Before the system is asked: afterwards there may be no time to write it.
+            let run = TimedRun {
+                at: now.at,
+                end: TimedEnd::Asked,
+                words: format!("Dyno asked the system to {}.", action.verb()),
+            };
+            fx.push(Note { order: order.clone(), run });
+        }
+        fx.push(Act {
+            action,
+            until: countdown.ends.plus(MAX_LATE_MS),
+        });
+        let state = State::Acting {
+            source,
+            action,
+            since: now.at,
+            last_idle: idle,
+        };
+        (state, fx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{FixedZone, DAY, HOUR};
+    use crate::power::timed::{Repeat, TimedAction};
+    use crate::time::HOUR;
     use Reading::{Available, Unavailable};
 
     const T0: Timestamp = Timestamp(1_700_000_000_000);
@@ -979,16 +1155,62 @@ mod tests {
         }
     }
 
-    fn machine(s: IdleSettings, timed: bool) -> IdleMachine {
-        let mut m = IdleMachine::new();
-        m.step(
-            IdleEvent::Configure {
-                idle: Box::new(s),
-                timed_on: timed,
-            },
-            T0,
-        );
+    /// The timed actions that the tests use: 1 sleeps, 2 hibernates, 3 shuts down, each at 23:30.
+    fn timed(enabled: bool) -> TimedSettings {
+        let entry = |id, action| TimedAction::new(id, action, 23 * 60 + 30, Repeat::Daily);
+        TimedSettings {
+            enabled,
+            entries: vec![
+                entry(1, IdleAction::Sleep),
+                entry(2, IdleAction::Hibernate),
+                entry(3, IdleAction::ShutDown),
+            ],
+        }
+    }
+
+    fn configure(idle: IdleSettings, timed: TimedSettings) -> IdleEvent {
+        IdleEvent::Configure {
+            idle: Box::new(idle),
+            timed: Box::new(timed),
+        }
+    }
+
+    fn order(action: IdleAction) -> Box<Order> {
+        let entry = timed(true).entries.into_iter().find(|e| e.action == action).unwrap();
+        Box::new(Order { entry, planned: T0 })
+    }
+
+    fn due(action: IdleAction) -> IdleEvent {
+        IdleEvent::TimedDue {
+            order: order(action),
+            countdown_secs: 60,
+        }
+    }
+
+    fn machine(s: IdleSettings, timed_on: bool) -> IdleMachine {
+        let mut m = IdleMachine::new("windows");
+        m.step(configure(s, timed(timed_on)), T0);
         m
+    }
+
+    /// Ticks from second `from` to second `to`, as often as the agent does, and says how often the system was asked.
+    fn pass(m: &mut IdleMachine, i: &IdleInputs, from: i64, to: i64) -> usize {
+        (from..=to).step_by(5).chain([to]).map(|at| acts(&tick(m, i.clone(), at))).sum()
+    }
+
+    /// Somebody sees the warning at once.
+    fn seen(m: &mut IdleMachine) {
+        let deadline = m.next_deadline().unwrap();
+        m.step(IdleEvent::Seen { deadline }, T0);
+    }
+
+    /// What was noted of a timed action, in order.
+    fn ends(fx: &[IdleEffect]) -> Vec<TimedEnd> {
+        let noted = fx.iter().filter_map(|f| match f {
+            IdleEffect::Note { run, .. } => Some(run.end),
+            _ => None,
+        });
+        noted.collect()
     }
 
     fn tick(m: &mut IdleMachine, i: IdleInputs, at: i64) -> Vec<IdleEffect> {
@@ -1001,33 +1223,19 @@ mod tests {
 
     #[test]
     fn it_is_off_until_configured_and_off_again_removes_the_countdown() {
-        let mut m = IdleMachine::new();
+        let mut m = IdleMachine::new("windows");
         assert_eq!(m.view(), IdleView::Disabled);
         assert!(tick(&mut m, inputs(9999), 0).is_empty());
         let mut m = machine(rule(), false);
         assert!(m.is_on());
         tick(&mut m, inputs(700), 1);
         assert!(matches!(m.view(), IdleView::Countdown { .. }));
-        let fx = m.step(
-            IdleEvent::Configure {
-                idle: Box::new(IdleSettings::default()),
-                timed_on: false,
-            },
-            T0.plus(2 * SECOND),
-        );
+        let fx = m.step(configure(IdleSettings::default(), timed(false)), T0.plus(2 * SECOND));
         assert!(fx.contains(&IdleEffect::HideCountdown));
         assert_eq!(m.view(), IdleView::Disabled);
         assert!(!m.is_on());
         let mut off = machine(IdleSettings::default(), false);
-        assert!(off
-            .step(
-                IdleEvent::Configure {
-                    idle: Box::new(IdleSettings::default()),
-                    timed_on: false
-                },
-                T0
-            )
-            .is_empty());
+        assert!(off.step(configure(IdleSettings::default(), timed(false)), T0).is_empty());
     }
 
     #[test]
@@ -1188,6 +1396,7 @@ mod tests {
             false,
         );
         tick(&mut m, inputs(700), 0);
+        seen(&mut m);
         tick(&mut m, inputs(760), 60);
         assert!(tick(&mut m, inputs(800), 100).is_empty());
         tick(&mut m, inputs(1000), 60 + 121);
@@ -1225,6 +1434,7 @@ mod tests {
         ] {
             let mut m = machine(IdleSettings { action, ..rule() }, false);
             tick(&mut m, inputs(700), 0);
+            seen(&mut m);
             tick(&mut m, inputs(760), 60);
             tick(&mut m, inputs(900), 60 + 121);
             assert!(
@@ -1254,22 +1464,10 @@ mod tests {
             "an unavailable idle source is not news while the rule is off"
         );
         // Turning the rule on shows it; turning it off again hides it at once.
-        m.step(
-            IdleEvent::Configure {
-                idle: Box::new(rule()),
-                timed_on: true,
-            },
-            T0.plus(10 * SECOND),
-        );
+        m.step(configure(rule(), timed(true)), T0.plus(10 * SECOND));
         tick(&mut m, inputs(5), 10);
         assert!(matches!(m.view(), IdleView::Watching { .. }));
-        m.step(
-            IdleEvent::Configure {
-                idle: Box::new(IdleSettings::default()),
-                timed_on: true,
-            },
-            T0.plus(11 * SECOND),
-        );
+        m.step(configure(IdleSettings::default(), timed(true)), T0.plus(11 * SECOND));
         assert_eq!(m.view(), IdleView::Disabled);
         // Cancel while watching skips this idle period; activity re-arms it.
         let mut m = machine(rule(), false);
@@ -1289,103 +1487,6 @@ mod tests {
             assert_eq!(acts(&tick(&mut m, i.clone(), t * 1000)), 0);
         }
         assert!(matches!(m.view(), IdleView::Unavailable { ref reason } if reason.contains("idle source")));
-    }
-
-    #[test]
-    fn snoozing_a_timed_countdown_brings_it_back_after_the_snooze_and_cancel_ends_it() {
-        let due = |action| IdleEvent::TimedDue {
-            action,
-            countdown_secs: 60,
-        };
-        let mut m = machine(IdleSettings::default(), true);
-        m.step(due(IdleAction::Hibernate), T0);
-        let fx = m.step(IdleEvent::Snooze { minutes: 10 }, T0.plus(5 * SECOND));
-        assert!(fx.contains(&IdleEffect::HideCountdown));
-        assert!(
-            matches!(
-                m.view(),
-                IdleView::Watching {
-                    snoozed_until: Some(_),
-                    ..
-                }
-            ),
-            "the snooze shows"
-        );
-        assert!(
-            m.step(due(IdleAction::Sleep), T0.plus(6 * SECOND)).is_empty(),
-            "another due entry waits"
-        );
-        assert!(tick(&mut m, inputs(1), 300).is_empty(), "still snoozed");
-        let fx = tick(&mut m, inputs(1), 10 * 60 + 6);
-        assert!(
-            matches!(fx[0], IdleEffect::ShowCountdown { action: IdleAction::Hibernate, deadline } if deadline == T0.plus((10 * 60 + 66) * SECOND)),
-            "{fx:?}"
-        );
-        assert_eq!(acts(&tick(&mut m, inputs(1), 10 * 60 + 66)), 1);
-        // A longer request than a day is a day.
-        let mut m = machine(IdleSettings::default(), true);
-        m.step(due(IdleAction::Hibernate), T0);
-        m.step(IdleEvent::Snooze { minutes: 5000 }, T0);
-        assert!(matches!(m.view(), IdleView::Watching { snoozed_until: Some(t), .. } if t == T0.plus(24 * HOUR)));
-        // Cancel during the snooze ends it: nothing comes back.
-        let mut m = machine(IdleSettings::default(), true);
-        m.step(due(IdleAction::Hibernate), T0);
-        m.step(IdleEvent::Snooze { minutes: 10 }, T0.plus(SECOND));
-        m.step(IdleEvent::Cancel, T0.plus(2 * SECOND));
-        assert!(tick(&mut m, inputs(1), 3600).is_empty());
-        assert!(
-            !m.step(due(IdleAction::Sleep), T0.plus(3601 * SECOND)).is_empty(),
-            "the machine takes the next entry"
-        );
-    }
-
-    #[test]
-    fn a_timed_action_warns_then_acts_and_input_does_not_cancel_it_but_cancel_does() {
-        let mut m = machine(IdleSettings::default(), true);
-        let fx = m.step(
-            IdleEvent::TimedDue {
-                action: IdleAction::Hibernate,
-                countdown_secs: 5,
-            },
-            T0,
-        );
-        assert!(
-            matches!(fx[0], IdleEffect::ShowCountdown { action: IdleAction::Hibernate, deadline } if deadline == T0.plus(30 * SECOND)),
-            "the countdown is at least 30 s"
-        );
-        assert_eq!(
-            acts(&tick(&mut m, inputs(1), 10)),
-            0,
-            "using the computer does not cancel a timed action"
-        );
-        assert_eq!(acts(&tick(&mut m, inputs(1), 30)), 1);
-        let mut m = machine(IdleSettings::default(), true);
-        m.step(
-            IdleEvent::TimedDue {
-                action: IdleAction::Sleep,
-                countdown_secs: 60,
-            },
-            T0,
-        );
-        assert!(
-            m.step(
-                IdleEvent::TimedDue {
-                    action: IdleAction::ShutDown,
-                    countdown_secs: 60
-                },
-                T0
-            )
-            .is_empty(),
-            "one at a time"
-        );
-        m.step(IdleEvent::Cancel, T0.plus(SECOND));
-        assert_eq!(acts(&tick(&mut m, inputs(5000), 100)), 0);
-        assert_eq!(
-            m.view(),
-            IdleView::Disabled,
-            "the idle rule is off, so the card says so even while a timed action is on"
-        );
-        assert!(m.settings().action == IdleAction::Sleep);
     }
 
     #[test]
@@ -1424,77 +1525,6 @@ mod tests {
     }
 
     #[test]
-    fn timed_actions_are_due_once_per_local_day_at_or_after_their_minute() {
-        let zone = FixedZone(480);
-        // 2023-11-14 22:13:20 UTC is Wednesday 06:13:20 local (UTC+8).
-        let now = T0;
-        let e = |id, at_minute, repeat| TimedAction {
-            id,
-            action: IdleAction::Sleep,
-            at_minute,
-            repeat,
-            last_day: None,
-            done: false,
-        };
-        let mut s = TimedSettings {
-            enabled: true,
-            entries: vec![
-                e(1, 6 * 60, Repeat::Daily),
-                e(2, 7 * 60, Repeat::Daily),
-                e(3, 6 * 60 + 10, Repeat::Weekdays(0b0000_0100)),
-                e(4, 6 * 60, Repeat::Weekdays(0b0001_1011)),
-                e(5, 0, Repeat::Once),
-            ],
-        };
-        assert!(s.validate().is_ok());
-        // Wednesday: bit 2. Due: 1 (06:00 passed), 3 (06:10 passed, Wednesday), 5 (once, 00:00 passed). Not 2 (07:00), not 4 (no Wednesday).
-        assert_eq!(s.due(now, &zone).iter().map(|d| d.0).collect::<Vec<_>>(), [1, 3, 5]);
-        s.mark_run(1, now, &zone);
-        s.mark_run(5, now, &zone);
-        assert_eq!(
-            s.due(now, &zone).iter().map(|d| d.0).collect::<Vec<_>>(),
-            [3],
-            "a daily one ran today, a once one is done"
-        );
-        assert_eq!(
-            s.due(now.plus(DAY), &zone).iter().map(|d| d.0).collect::<Vec<_>>(),
-            [1, 4],
-            "tomorrow (Thursday) the daily and the Monday-Tuesday-Thursday-Friday ones are due, the once one never"
-        );
-        assert_eq!(
-            s.due(now.plus(HOUR), &zone).iter().map(|d| d.0).collect::<Vec<_>>(),
-            [2, 3],
-            "07:13 local: the 07:00 one is due"
-        );
-        s.enabled = false;
-        assert!(s.due(now, &zone).is_empty());
-        s.mark_run(99, now, &zone);
-    }
-
-    #[test]
-    fn timed_settings_are_validated_with_what_to_fix() {
-        let e = |id, at_minute, repeat| TimedAction {
-            id,
-            action: IdleAction::ShutDown,
-            at_minute,
-            repeat,
-            last_day: None,
-            done: false,
-        };
-        let ok = |v: Vec<TimedAction>| TimedSettings { enabled: true, entries: v }.validate();
-        assert!(ok(vec![e(1, 1439, Repeat::Once)]).is_ok());
-        assert!(ok(vec![e(1, 1440, Repeat::Once)]).unwrap_err().contains("00:00"));
-        assert!(ok(vec![e(1, 5, Repeat::Weekdays(0))]).unwrap_err().contains("day of the week"));
-        assert!(ok(vec![e(1, 5, Repeat::Weekdays(0x80))]).unwrap_err().contains("day of the week"));
-        assert!(ok(vec![e(1, 5, Repeat::Daily), e(1, 6, Repeat::Daily)])
-            .unwrap_err()
-            .contains("own id"));
-        assert!(ok((0..17).map(|i| e(i, 5, Repeat::Daily)).collect())
-            .unwrap_err()
-            .contains("At most"));
-    }
-
-    #[test]
     fn settings_are_off_by_default_clamped_and_optional_on_the_wire() {
         let d = IdleSettings::default();
         assert!(!d.enabled && d.ac_only && d.action == IdleAction::Sleep && d.after_secs == 1800 && d.countdown_secs == 60);
@@ -1530,5 +1560,321 @@ mod tests {
         }
         .normalised();
         assert_eq!(big.countdown_secs, MAX_COUNTDOWN_SECS);
+    }
+
+    #[test]
+    fn a_warning_that_was_snoozed_comes_back_whole_and_cancel_ends_it() {
+        let mut m = machine(rule(), true);
+        m.step(due(IdleAction::Hibernate), T0);
+        let fx = m.step(IdleEvent::Snooze { minutes: 10 }, T0.plus(5 * SECOND));
+        assert!(fx.contains(&IdleEffect::HideCountdown));
+        let until = T0.plus((10 * 60 + 5) * SECOND);
+        let action = IdleAction::Hibernate;
+        assert_eq!(m.timed_view().snoozed, Some(TimedSnooze { action, until }));
+        assert!(!m.takes_timed(), "another one that is due waits");
+        assert!(m.step(due(IdleAction::Sleep), T0.plus(6 * SECOND)).is_empty());
+        // Nobody is at the computer, and yet the idle rule waits for it as well.
+        assert_eq!(pass(&mut m, &inputs(5000), 10, 600), 0);
+        let fx = tick(&mut m, inputs(5000), 605);
+        let deadline = until.plus(60 * SECOND);
+        assert_eq!(fx[0], IdleEffect::ShowCountdown { action, deadline });
+        assert_eq!(m.timed_view().snoozed, None);
+        assert_eq!(pass(&mut m, &inputs(1), 610, 660), 0);
+        assert_eq!(acts(&tick(&mut m, inputs(1), 665)), 1);
+        // A longer request than a day is a day.
+        let mut m = machine(IdleSettings::default(), true);
+        m.step(due(action), T0);
+        m.step(IdleEvent::Snooze { minutes: 5000 }, T0);
+        assert_eq!(m.timed_view().snoozed.unwrap().until, T0.plus(24 * HOUR));
+        // Cancel while it is snoozed: nothing comes back, and the next one is taken.
+        let mut m = machine(IdleSettings::default(), true);
+        m.step(due(action), T0);
+        m.step(IdleEvent::Snooze { minutes: 1 }, T0);
+        assert_eq!(ends(&m.step(IdleEvent::Cancel, T0.plus(2 * SECOND))), [TimedEnd::Cancelled]);
+        assert_eq!(m.timed_view().snoozed, None);
+        assert_eq!(pass(&mut m, &inputs(1), 5, 300), 0);
+        assert_eq!(m.view(), IdleView::Disabled);
+        assert!(m.takes_timed());
+    }
+
+    #[test]
+    fn using_the_computer_does_not_stop_a_timed_action_but_cancel_does() {
+        let mut m = machine(IdleSettings::default(), true);
+        let short = IdleEvent::TimedDue {
+            order: order(IdleAction::Hibernate),
+            countdown_secs: 5,
+        };
+        let fx = m.step(short, T0);
+        let deadline = T0.plus(30 * SECOND);
+        let action = IdleAction::Hibernate;
+        assert_eq!(fx[0], IdleEffect::ShowCountdown { action, deadline }, "at least 30 s");
+        assert_eq!(pass(&mut m, &inputs(1), 5, 25), 0);
+        let fx = tick(&mut m, inputs(1), 30);
+        assert_eq!((acts(&fx), ends(&fx)), (1, vec![TimedEnd::Asked]));
+        assert!(
+            matches!(fx.last(), Some(IdleEffect::Act { .. })),
+            "it is noted before the system is asked"
+        );
+        let fx = m.step(IdleEvent::ActFailed { why: "no".into() }, T0.plus(31 * SECOND));
+        assert_eq!(ends(&fx), [TimedEnd::Failed]);
+        assert_eq!(m.view(), IdleView::Disabled, "the idle rule is off, so nothing is said about it");
+        let mut m = machine(IdleSettings::default(), true);
+        m.step(due(IdleAction::Sleep), T0);
+        assert!(m.step(due(IdleAction::ShutDown), T0).is_empty(), "one at a time");
+        assert_eq!(ends(&m.step(IdleEvent::Cancel, T0.plus(SECOND))), [TimedEnd::Cancelled]);
+        assert_eq!(pass(&mut m, &inputs(5000), 5, 100), 0);
+    }
+
+    #[test]
+    fn one_that_cannot_be_noted_waits_and_says_until_when() {
+        let mut m = machine(rule(), true);
+        let refused = || IdleEvent::TimedNotKept {
+            order: order(IdleAction::ShutDown),
+            why: "The disk is full.".into(),
+        };
+        assert_eq!(m.step(refused(), T0).len(), 1);
+        assert!(m.step(refused(), T0.plus(5 * SECOND)).is_empty(), "it is logged once");
+        let waiting = m.timed_view().waiting.unwrap();
+        assert_eq!((waiting.why.as_str(), waiting.until), ("The disk is full.", T0.plus(GRACE_MS)));
+        assert!(matches!(m.view(), IdleView::Watching { .. }), "the idle rule goes on by itself");
+        m.step(configure(rule(), timed(false)), T0.plus(6 * SECOND));
+        assert_eq!(m.timed_view().waiting, None);
+        let mut m = machine(rule(), true);
+        m.step(refused(), T0);
+        m.step(due(IdleAction::ShutDown), T0.plus(5 * SECOND));
+        assert_eq!(m.timed_view().waiting, None);
+    }
+
+    /// What can happen between the warning and its end.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Meanwhile {
+        Nothing,
+        ClockSetByASecond,
+        SwitchedOff,
+        Removed,
+        OtherAction,
+        OtherTime,
+        Sleeps,
+        SleptUnnoticed,
+        ClockForward,
+        ClockBack,
+        LookedLate,
+        NobodyLooked,
+        AgentRestarted,
+    }
+
+    const MEANWHILE: [Meanwhile; 13] = [
+        Meanwhile::Nothing,
+        Meanwhile::ClockSetByASecond,
+        Meanwhile::SwitchedOff,
+        Meanwhile::Removed,
+        Meanwhile::OtherAction,
+        Meanwhile::OtherTime,
+        Meanwhile::Sleeps,
+        Meanwhile::SleptUnnoticed,
+        Meanwhile::ClockForward,
+        Meanwhile::ClockBack,
+        Meanwhile::LookedLate,
+        Meanwhile::NobodyLooked,
+        Meanwhile::AgentRestarted,
+    ];
+
+    /// One countdown from the warning to well after its end. Says how often the system was asked, and what was noted.
+    fn one_countdown(
+        m: &mut IdleMachine,
+        idle: &IdleSettings,
+        timed_now: &TimedSettings,
+        seen: bool,
+        what: Meanwhile,
+        began: i64,
+    ) -> (usize, Vec<TimedEnd>) {
+        let i = inputs(5000);
+        let (mut clock, mut steady) = (began, began);
+        let (mut asked, mut noted) = (0, Vec::new());
+        let mut look = |m: &mut IdleMachine, event, clock: i64, steady: i64| {
+            let now = Moment {
+                at: T0.plus(clock * SECOND),
+                steady_ms: T0.millis() + steady * SECOND,
+            };
+            let fx = m.step(event, now);
+            asked += acts(&fx);
+            noted.extend(ends(&fx));
+        };
+        let Some(deadline) = m.next_deadline() else { panic!("no warning") };
+        if seen {
+            look(m, IdleEvent::Seen { deadline }, clock, steady);
+        }
+        for step in 1..=30 {
+            (clock, steady) = (clock + 5, steady + 5);
+            if step == 3 {
+                let mut timed = timed_now.clone();
+                let mut idle = idle.clone();
+                match what {
+                    Meanwhile::Nothing => {}
+                    Meanwhile::ClockSetByASecond => clock += 1,
+                    Meanwhile::SwitchedOff => (timed.enabled, idle.enabled) = (false, false),
+                    Meanwhile::Removed => {
+                        timed.entries.clear();
+                        idle.enabled = false;
+                    }
+                    Meanwhile::OtherAction => {
+                        let other = |a| {
+                            if a == IdleAction::Sleep {
+                                IdleAction::ShutDown
+                            } else {
+                                IdleAction::Sleep
+                            }
+                        };
+                        timed.entries.iter_mut().for_each(|e| e.action = other(e.action));
+                        idle.action = other(idle.action);
+                    }
+                    Meanwhile::OtherTime => {
+                        timed.entries.iter_mut().for_each(|e| e.at_minute = 0);
+                        // The idle rule has no time of day.
+                        idle.enabled = false;
+                    }
+                    Meanwhile::Sleeps => look(m, IdleEvent::Slept, clock, steady),
+                    Meanwhile::SleptUnnoticed | Meanwhile::ClockForward => clock += 3600,
+                    Meanwhile::ClockBack => clock -= 3600,
+                    Meanwhile::LookedLate => (clock, steady) = (clock + 58, steady + 58),
+                    Meanwhile::NobodyLooked => (clock, steady) = (clock + 3600, steady + 3600),
+                    Meanwhile::AgentRestarted => {
+                        // The entry has noted that it ran, and nothing else is left of the countdown.
+                        *m = IdleMachine::new(m.rules.os);
+                        timed.entries.iter_mut().for_each(|e| e.done = true);
+                    }
+                }
+                look(m, configure(idle, timed), clock, steady);
+            }
+            // Somebody is at the computer from then on, so that the idle rule doesn't begin a warning of its own.
+            let used = step > 3 && what != Meanwhile::Nothing && what != Meanwhile::ClockSetByASecond;
+            let i = if used { inputs(0) } else { i.clone() };
+            look(m, IdleEvent::Tick(Box::new(i)), clock, steady);
+        }
+        (asked, noted)
+    }
+
+    /// Every combination: the system, the action, by the idle rule, at a time or after a snooze, seen or not, and what happens meanwhile.
+    #[test]
+    fn nothing_is_carried_out_unless_every_answer_is_yes() {
+        let mut looked = 0;
+        for os in ["macos", "windows", "linux"] {
+            for action in [IdleAction::Sleep, IdleAction::Hibernate, IdleAction::ShutDown] {
+                // Written down here once more: sleep keeps open work, and hibernating does on Windows.
+                let keeps_work = matches!((action, os), (IdleAction::Sleep, _) | (IdleAction::Hibernate, "windows"));
+                for from in ["idle", "timed", "snoozed"] {
+                    for seen in [true, false] {
+                        for what in MEANWHILE {
+                            let case = format!("{os} {action:?} {from} seen={seen} {what:?}");
+                            looked += 1;
+                            let idle = IdleSettings {
+                                enabled: from == "idle",
+                                action,
+                                after_secs: 600,
+                                countdown_secs: 60,
+                                ..Default::default()
+                            };
+                            let timed_now = timed(from != "idle");
+                            let mut m = IdleMachine::new(os);
+                            m.step(configure(idle.clone(), timed_now.clone()), T0);
+                            let mut began = 0;
+                            if from == "idle" {
+                                tick(&mut m, inputs(700), 0);
+                            } else {
+                                m.step(due(action), T0);
+                            }
+                            if from == "snoozed" {
+                                m.step(IdleEvent::Snooze { minutes: 1 }, T0);
+                                assert_eq!(pass(&mut m, &inputs(5000), 5, 60), 0, "{case}");
+                                began = 60;
+                            }
+                            let (asked, noted) = one_countdown(&mut m, &idle, &timed_now, seen, what, began);
+                            let fine = matches!(what, Meanwhile::Nothing | Meanwhile::ClockSetByASecond);
+                            let expected = usize::from(fine && (seen || keeps_work));
+                            assert_eq!(asked, expected, "{case}");
+                            let first = match () {
+                                () if from == "idle" || what == Meanwhile::AgentRestarted => None,
+                                () if expected == 1 => Some(TimedEnd::Asked),
+                                () if fine => Some(TimedEnd::NotSeen),
+                                () => Some(TimedEnd::Missed),
+                            };
+                            assert_eq!(noted.first().copied(), first, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(looked, 3 * 3 * 3 * 2 * 13);
+    }
+
+    #[test]
+    fn a_snooze_ends_with_what_would_end_the_warning() {
+        for (what, event, clock) in [
+            ("switched off", configure(IdleSettings::default(), timed(false)), 5),
+            (
+                "removed",
+                configure(
+                    IdleSettings::default(),
+                    TimedSettings {
+                        enabled: true,
+                        entries: vec![],
+                    },
+                ),
+                5,
+            ),
+            ("asleep", IdleEvent::Slept, 5),
+            ("clock forward", IdleEvent::Tick(Box::new(inputs(1))), 3600),
+            ("clock back", IdleEvent::Tick(Box::new(inputs(1))), -3600),
+        ] {
+            let mut m = machine(IdleSettings::default(), true);
+            m.step(due(IdleAction::ShutDown), T0);
+            m.step(IdleEvent::Snooze { minutes: 30 }, T0);
+            let now = Moment {
+                at: T0.plus(clock * SECOND),
+                steady_ms: T0.millis() + 5 * SECOND,
+            };
+            assert_eq!(ends(&m.step(event, now)), [TimedEnd::Missed], "{what}");
+            assert_eq!(m.timed_view().snoozed, None, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_warning_seen_in_the_last_seconds_was_not_seen() {
+        for (at, asked) in [(45, 1), (46, 0)] {
+            let mut m = machine(IdleSettings::default(), true);
+            m.step(due(IdleAction::ShutDown), T0);
+            assert_eq!(pass(&mut m, &inputs(1), 5, 40), 0);
+            let deadline = m.next_deadline().unwrap();
+            m.step(IdleEvent::Seen { deadline }, T0.plus(at * SECOND));
+            assert_eq!(pass(&mut m, &inputs(1), 50, 60), asked, "seen at {at} s");
+        }
+        // Another countdown was meant.
+        let mut m = machine(IdleSettings::default(), true);
+        m.step(due(IdleAction::ShutDown), T0);
+        m.step(IdleEvent::Seen { deadline: T0 }, T0);
+        assert_eq!(pass(&mut m, &inputs(1), 5, 60), 0);
+    }
+
+    #[test]
+    fn the_idle_rule_says_that_nobody_could_see_its_warning() {
+        let mut m = machine(
+            IdleSettings {
+                action: IdleAction::ShutDown,
+                ..rule()
+            },
+            false,
+        );
+        tick(&mut m, inputs(700), 0);
+        assert_eq!(pass(&mut m, &inputs(800), 5, 55), 0);
+        let fx = tick(&mut m, inputs(800), 60);
+        assert!(fx
+            .iter()
+            .any(|f| matches!(f, IdleEffect::Tell { title, .. } if title == "The idle rule did not shut down")));
+        assert!(matches!(m.view(), IdleView::Stopped { ref why } if why.starts_with("Dyno did not shut down. Nobody could see")));
+        assert_eq!(
+            pass(&mut m, &inputs(900), 65, 300),
+            0,
+            "it doesn't begin again while nobody is there"
+        );
     }
 }

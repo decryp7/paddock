@@ -6,18 +6,22 @@
 //! removes it, so finding it at the next start means Dyno crashed or was restarted and the hold is not taken again (D4).
 //! Logs say every decision with the OS reference and no user content (ER-27).
 
-use crate::agent::{lock, now, Shared};
+use crate::agent::{lock, now, Core, Shared};
+use dyno_core::activity::ActivityKind;
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{IdleSignals, PowerActions};
 use dyno_core::power::awake::{AwakeMachine, AwakeScope, AwakeSpec, Effect, Event, Inputs};
 use dyno_core::power::energy::{PowerLogEntry, PowerLogKind, ALIVE_EVERY};
-use dyno_core::power::idle::{IdleAction, IdleEffect, IdleEvent, IdleInputs, IdleMachine};
+use dyno_core::power::idle::{IdleAction, IdleEffect, IdleEvent, IdleInputs, IdleMachine, Moment};
+use dyno_core::power::planned::Due;
+use dyno_core::power::timed::{Order, TimedEnd, TimedRun};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
 use dyno_core::process::{Measured, ProcessSample};
 use dyno_core::time::Timestamp;
 use paddock_power::{HoldRequest, KeepAwake, PowerError, PowerEvent, PowerOs, Scope, SleepWakeSource};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -46,7 +50,11 @@ pub struct PowerCentre {
     actions: Arc<dyn PowerActions>,
     signals: Arc<dyn IdleSignals>,
     idle: Mutex<IdleMachine>,
-    skew_ms: std::sync::atomic::AtomicI64,
+    /// Where the steady time begins.
+    began: std::time::Instant,
+    /// What a test let pass, and by how much it set the computer's clock.
+    passed_ms: AtomicI64,
+    set_by_ms: AtomicI64,
     /// Generations of the views pushed to the apps (Dyno ADR 0034).
     views: dyno_core::newer::Generation,
     pending: Mutex<VecDeque<PowerEvent>>,
@@ -96,8 +104,10 @@ impl PowerCentre {
             events,
             actions,
             signals,
-            idle: Mutex::new(IdleMachine::new()),
-            skew_ms: std::sync::atomic::AtomicI64::new(0),
+            idle: Mutex::new(IdleMachine::new(std::env::consts::OS)),
+            began: std::time::Instant::now(),
+            passed_ms: AtomicI64::new(0),
+            set_by_ms: AtomicI64::new(0),
             views: dyno_core::newer::Generation::new(),
             pending: Mutex::new(VecDeque::new()),
             wake: (Mutex::new(false), Condvar::new()),
@@ -123,7 +133,7 @@ impl PowerCentre {
             None => Capability::Known,
         };
         let awake = inner.machine.view();
-        let idle = idle_machine.view();
+        let (idle, timed) = (idle_machine.view(), idle_machine.timed_view());
         drop(idle_machine);
         drop(inner);
         let cap = |a: IdleAction| match self.actions.can(a) {
@@ -133,6 +143,7 @@ impl PowerCentre {
         let view = PowerView {
             awake,
             idle,
+            timed,
             caps: PowerCaps {
                 keep_awake,
                 sleep: cap(IdleAction::Sleep),
@@ -279,6 +290,8 @@ impl PowerCentre {
                 // Volumes may have come or gone, and free space moved, while the computer slept.
                 shared.disk.on_system_event("wake");
             }
+            // Nothing that began before a sleep goes on after it. Both are told: the system may leave one of them out.
+            self.idle_apply(shared, IdleEvent::Slept);
             self.apply(shared, mapped, now());
         }
     }
@@ -330,82 +343,121 @@ impl PowerCentre {
 }
 
 impl PowerCentre {
-    /// The idle rules' clock: the real time, plus whatever a test moved it by (rule 60: tests control time, never sleep).
-    fn at(&self) -> Timestamp {
-        now().plus(self.skew_ms.load(std::sync::atomic::Ordering::SeqCst))
+    /// Where time stands for the idle and timed rules: the real time, plus whatever a test moved it by.
+    fn moment(&self) -> Moment {
+        let passed = self.passed_ms.load(Ordering::SeqCst);
+        // An i64 of milliseconds is 292 million years.
+        let steady = i64::try_from(self.began.elapsed().as_millis()).unwrap_or(i64::MAX);
+        Moment {
+            at: now().plus(passed + self.set_by_ms.load(Ordering::SeqCst)),
+            steady_ms: steady.saturating_add(passed),
+        }
     }
 
-    /// Moves this service's idle clock forward by `ms` (tests only: a 30 s countdown is never waited out).
+    /// Lets `ms` pass for this service (tests only: a 30 s countdown is never waited out).
     pub fn skew_clock(&self, ms: i64) {
-        self.skew_ms.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+        self.passed_ms.fetch_add(ms, Ordering::SeqCst);
     }
 
-    /// Reads the idle and timed settings into the machine (at start and after every settings save).
+    /// Whether somebody could see the countdown that runs (tests only).
+    pub fn countdown_is_seen(&self) -> bool {
+        locked(&self.idle).is_seen()
+    }
+
+    /// Sets the clock that this service reads by `ms`, as a person or a sleep does (tests only).
+    pub fn set_clock(&self, ms: i64) {
+        self.set_by_ms.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    /// Reads the idle and timed settings into the machine (at start, after every settings save and before each look).
     ///
     /// The settings are read and given to the machine under one hold of the core lock (core, then idle): the power thread's
     /// configure at start and a save's configure can run at once, and the one that read older settings must never be applied
     /// last, or the machine keeps rules the person has since switched on or off.
     pub fn configure_idle(&self, shared: &Shared) {
         let before = self.view();
-        let at = self.at();
-        let effects = {
-            let core = lock(&shared.core);
-            let event = IdleEvent::Configure {
-                idle: Box::new(core.settings.power.idle.clone()),
-                timed_on: core.settings.power.timed.enabled,
-            };
-            locked(&self.idle).step(event, at)
-        };
-        self.idle_effects(shared, before, effects, at);
+        let effects = self.configure_locked(shared, &mut lock(&shared.core));
+        self.idle_effects(shared, before, effects);
         self.wake();
     }
 
-    /// The person cancelled the countdown (or the wait after the request).
+    /// Arms the timed actions that wait for no time yet, and gives the machine the settings as they are.
+    fn configure_locked(&self, shared: &Shared, core: &mut Core) -> Vec<IdleEffect> {
+        let zone = core.zone.clone();
+        if core.settings.power.timed.arm(self.moment().at, zone.as_ref()) {
+            core.note_in_settings(&shared.dirs);
+        }
+        let event = IdleEvent::Configure {
+            idle: Box::new(core.settings.power.idle.clone()),
+            timed: Box::new(core.settings.power.timed.clone()),
+        };
+        // Lock order: core, then idle; nothing takes core while holding idle.
+        self.idle_step(event)
+    }
+
+    /// The one way to the machine. The time is read last of all: what came before may have taken long, and the computer may have slept.
+    fn idle_step(&self, event: IdleEvent) -> Vec<IdleEffect> {
+        let mut idle = locked(&self.idle);
+        let now = self.moment();
+        idle.step(event, now)
+    }
+
+    /// The person cancelled the countdown, the snoozed one or the wait after the request.
     pub fn idle_cancel(&self, shared: &Shared) -> PowerView {
-        self.idle_apply(shared, IdleEvent::Cancel, self.at());
+        self.idle_apply(shared, IdleEvent::Cancel);
         self.view()
     }
 
     /// The person snoozed the countdown.
     pub fn idle_snooze(&self, shared: &Shared, minutes: u32) -> PowerView {
-        self.idle_apply(shared, IdleEvent::Snooze { minutes }, self.at());
+        self.idle_apply(shared, IdleEvent::Snooze { minutes });
+        self.view()
+    }
+
+    /// A window says that a person can see the countdown that ends at `deadline`.
+    pub fn countdown_seen(&self, shared: &Shared, deadline: Timestamp) -> PowerView {
+        self.idle_apply(shared, IdleEvent::Seen { deadline });
         self.view()
     }
 
     /// Feeds one event to the idle machine, runs what it asks for and pushes the view when it changed.
-    fn idle_apply(&self, shared: &Shared, event: IdleEvent, at: Timestamp) {
+    fn idle_apply(&self, shared: &Shared, event: IdleEvent) {
         let before = self.view();
-        let effects = locked(&self.idle).step(event, at);
-        self.idle_effects(shared, before, effects, at);
+        let effects = self.idle_step(event);
+        self.idle_effects(shared, before, effects);
     }
 
-    /// Runs what the idle machine asked for and pushes the view when it changed from `before`.
-    fn idle_effects(&self, shared: &Shared, before: PowerView, effects: Vec<IdleEffect>, at: Timestamp) {
-        let mut failed: Option<String> = None;
-        for effect in effects {
+    /// Runs what the idle machine asked for and pushes the view when it changed from `before`. Takes the core lock.
+    fn idle_effects(&self, shared: &Shared, before: PowerView, effects: Vec<IdleEffect>) {
+        let mut queue = VecDeque::from(effects);
+        while let Some(effect) = queue.pop_front() {
             match effect {
                 IdleEffect::Log(text) => log::info!(target: "dyno_agent::power", "{text}"),
                 IdleEffect::ShowCountdown { action, deadline } => {
-                    log::info!(target: "dyno_agent::power", "countdown shown: {} at {}", action.verb(), deadline.millis());
+                    log::info!(target: "dyno_agent::power", "countdown to {} begins, it ends at {}", action.verb(), deadline.millis());
                 }
                 IdleEffect::HideCountdown => {}
-                IdleEffect::Act { action } => match self.actions.request(action) {
+                IdleEffect::Tell { title, words } => tell(shared, &mut lock(&shared.core), title, words),
+                IdleEffect::Note { order, run } => {
+                    let mut core = lock(&shared.core);
+                    core.settings.power.timed.note(&order, run.clone());
+                    core.note_in_settings(&shared.dirs);
+                    went(shared, &mut core, &order, &run);
+                    queue.extend(self.configure_locked(shared, &mut core));
+                }
+                IdleEffect::Act { until, .. } if self.moment().at > until => {
+                    let why = "The computer slept or its clock was changed just before.".to_owned();
+                    queue.extend(self.idle_step(IdleEvent::ActFailed { why }));
+                }
+                IdleEffect::Act { action, .. } => match self.actions.request(action) {
                     Ok(()) => {
                         log::info!(target: "dyno_agent::power", "the system took the {} request (the normal way, not forced)", action.verb())
                     }
                     Err(e) => {
                         log::warn!(target: "dyno_agent::power", "the system refused the {} request: {e}", action.verb());
-                        failed = Some(e.to_string());
+                        queue.extend(self.idle_step(IdleEvent::ActFailed { why: e.to_string() }));
                     }
                 },
-            }
-        }
-        if let Some(why) = failed {
-            let more = locked(&self.idle).step(IdleEvent::ActFailed { why }, at);
-            for effect in more {
-                if let IdleEffect::Log(text) = effect {
-                    log::info!(target: "dyno_agent::power", "{text}");
-                }
             }
         }
         let (generation, after) = self.view_stamped();
@@ -416,57 +468,82 @@ impl PowerCentre {
 
     /// One reading round for the idle and timed rules.
     pub fn idle_tick(&self, shared: &Shared) {
+        self.timed_tick(shared);
         if !locked(&self.idle).is_on() {
             return;
         }
-        let at = self.at();
-        self.timed_tick(shared, at);
         let inputs = self.idle_inputs(shared);
-        self.idle_apply(shared, IdleEvent::Tick(Box::new(inputs)), at);
+        self.idle_apply(shared, IdleEvent::Tick(Box::new(inputs)));
     }
 
-    /// Starts the countdown of a timed action whose time has come, one at a time; the others stay due.
+    /// Starts the countdown of a timed action whose time has come, one at a time; the others stay due until they are too late.
     ///
     /// That it runs is on disk first: a one-time shutdown that nobody noted would come again after the restart. When that can't be written,
     /// the action doesn't start, the page says why, and the next round tries again. All of it happens under one hold of the core lock, so
     /// nobody sees the countdown of an entry that is still due.
-    fn timed_tick(&self, shared: &Shared, at: Timestamp) {
+    fn timed_tick(&self, shared: &Shared) {
         let before = self.view();
-        let effects = {
+        let mut effects = Vec::new();
+        {
             let mut core = lock(&shared.core);
             let zone = core.zone.clone();
-            let Some((id, action)) = core.settings.power.timed.due(at, zone.as_ref()).first().copied() else {
-                return;
-            };
-            let countdown_secs = core.settings.power.idle.countdown_secs;
-            // Lock order: core, then idle; nothing takes core while holding idle.
-            let mut idle = locked(&self.idle);
-            if !idle.takes_timed() {
-                return;
-            }
-            let noted = core.write_settings_first(&shared.dirs, |settings| {
-                settings.power.timed.mark_run(id, at, zone.as_ref());
-                Ok(())
-            });
-            let event = match noted {
-                Ok(()) => {
-                    log::info!(target: "dyno_agent::power", "timed entry {id} is due and noted as run");
-                    IdleEvent::TimedDue { action, countdown_secs }
+            effects.extend(self.configure_locked(shared, &mut core));
+            let at = self.moment().at;
+            // Each one that is missed waits for its next time after this, so it ends.
+            let order = loop {
+                match core.settings.power.timed.look(at) {
+                    None => break None,
+                    Some((order, Due::Missed)) => {
+                        let run = TimedRun {
+                            at,
+                            end: TimedEnd::Missed,
+                            words: MISSED.into(),
+                        };
+                        core.settings.power.timed.over(&order, run.clone(), zone.as_ref());
+                        core.note_in_settings(&shared.dirs);
+                        went(shared, &mut core, &order, &run);
+                        effects.extend(self.configure_locked(shared, &mut core));
+                    }
+                    Some((order, _)) => break Some(Box::new(order)),
                 }
-                Err(e) => IdleEvent::TimedNotKept { action, why: e.message },
             };
-            let effects = idle.step(event, at);
-            drop(idle);
-            #[cfg(test)]
-            {
-                let hook = locked(&self.after_timed_accept).take();
-                if let Some(hook) = hook {
-                    hook();
+            if let Some(order) = order.filter(|_| locked(&self.idle).takes_timed()) {
+                effects.extend(self.begin(shared, &mut core, order, at));
+                #[cfg(test)]
+                {
+                    let hook = locked(&self.after_timed_accept).take();
+                    if let Some(hook) = hook {
+                        hook();
+                    }
                 }
             }
-            effects
+        }
+        self.idle_effects(shared, before, effects);
+    }
+
+    fn begin(&self, shared: &Shared, core: &mut Core, order: Box<Order>, at: Timestamp) -> Vec<IdleEffect> {
+        let zone = core.zone.clone();
+        let countdown_secs = core.settings.power.idle.countdown_secs;
+        let run = TimedRun {
+            at,
+            end: TimedEnd::Began,
+            words: "The warning began. How it ended is not known: Dyno stopped meanwhile.".into(),
         };
-        self.idle_effects(shared, before, effects, at);
+        let noted = core.write_settings_first(&shared.dirs, |settings| {
+            settings.power.timed.over(&order, run, zone.as_ref());
+            Ok(())
+        });
+        let mut effects = Vec::new();
+        let event = match noted {
+            Ok(()) => {
+                log::info!(target: "dyno_agent::power", "timed entry {} is due and noted as run", order.entry.id);
+                effects.extend(self.configure_locked(shared, core));
+                IdleEvent::TimedDue { order, countdown_secs }
+            }
+            Err(e) => IdleEvent::TimedNotKept { order, why: e.message },
+        };
+        effects.extend(self.idle_step(event));
+        effects
     }
 
     fn idle_inputs(&self, shared: &Shared) -> IdleInputs {
@@ -492,11 +569,7 @@ impl PowerCentre {
         let processes = &core.latest.processes;
         IdleInputs {
             idle_secs,
-            // No battery reads as plugged in (a desktop).
-            on_battery: match sample.map(|s| &s.battery) {
-                Some(Reading::Available(b)) => Reading::Available(b.source == dyno_core::metrics::PowerSource::Battery),
-                _ => Reading::Available(false),
-            },
+            on_battery: sample.map_or_else(no_sample, |s| s.on_battery()),
             audio: signals.as_ref().map_or_else(not_yet, |s| s.audio.clone()),
             full_screen: signals.as_ref().map_or_else(not_yet, |s| s.full_screen.clone()),
             stay_awake: signals
@@ -514,6 +587,26 @@ impl PowerCentre {
                 Reading::Available(processes.iter().map(|p| p.name.clone()).collect())
             },
         }
+    }
+}
+
+/// Why a planned time was not kept when the agent finds it too late.
+const MISSED: &str =
+    "Its time was over by more than 10 minutes when Dyno could look: the computer was off or asleep, Dyno was not running, or \
+                      another action was on.";
+
+/// Writes into the activity that something was not carried out, for whoever opens Dyno later.
+fn tell(shared: &Shared, core: &mut Core, title: String, words: String) {
+    let entry = core.log(now(), ActivityKind::System, title, words);
+    shared.broadcast_activity(&entry);
+}
+
+/// Logs how the turn of a timed action went, and tells what the person expected and didn't get.
+fn went(shared: &Shared, core: &mut Core, order: &Order, run: &TimedRun) {
+    log::info!(target: "dyno_agent::power", "timed entry {}: {:?}: {}", order.entry.id, run.end, run.words);
+    if run.end.is_news() {
+        let title = format!("{} was not carried out", order.entry.title());
+        tell(shared, core, title, run.words.clone());
     }
 }
 
@@ -603,7 +696,7 @@ pub fn run(shared: &Arc<Shared>) {
         };
         let wait = if idle_on {
             let until = deadline.map_or(IDLE_TICK, |d| {
-                Duration::from_millis(u64::try_from(d.since(centre.at())).unwrap_or(0).max(50))
+                Duration::from_millis(u64::try_from(d.since(centre.moment().at)).unwrap_or(0).max(50))
             });
             wait.min(IDLE_TICK).min(until)
         } else {
@@ -618,7 +711,7 @@ pub fn run(shared: &Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dyno_core::power::idle::{Repeat, TimedAction};
+    use dyno_core::power::timed::{Repeat, TimedAction};
     use std::sync::mpsc::channel;
 
     /// A guard against a hung run, never the expected wait.
@@ -692,15 +785,17 @@ mod tests {
             std::thread::spawn(move || {
                 {
                     let mut core = lock(&shared.core);
+                    // The minute that runs now, so it is due.
+                    let minute = Timestamp(now().millis().div_euclid(60_000) * 60_000);
                     core.settings.power.timed.enabled = true;
-                    // Minute 0: due at any time of the day, so a run near midnight cannot miss it.
                     core.settings.power.timed.entries = vec![TimedAction {
-                        id: 7,
-                        action: IdleAction::Hibernate,
-                        at_minute: 0,
-                        repeat: Repeat::Once,
-                        last_day: None,
-                        done: false,
+                        next_at: Some(minute),
+                        ..TimedAction::new(
+                            7,
+                            IdleAction::Hibernate,
+                            dyno_core::time::local_minute(minute, core.zone.as_ref()),
+                            Repeat::Once,
+                        )
                     }];
                 }
                 // Configuring wakes the power thread, which finds the entry due.

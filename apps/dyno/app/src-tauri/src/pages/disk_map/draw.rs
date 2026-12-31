@@ -2,25 +2,11 @@
 
 use super::rings::{room, Part, Radii, Rings, What};
 use super::words;
+use crate::pages::paint::{ink, mix, word};
 use gpui::number::Region;
 use gpui::theme::Theme;
-use gpui::{
-    pattern_slash, point, px, App, Background, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, ShapedLine, SharedString, TextAlign, Window,
-};
+use gpui::{pattern_slash, point, px, App, Background, Bounds, Hsla, PathBuilder, Pixels, Point, TextAlign, Window};
 use std::f64::consts::TAU;
-
-/// `part` of the colour `a`, the rest of `b`.
-fn mix(a: Hsla, b: Hsla, part: f32) -> Hsla {
-    let (a, b) = (Rgba::from(a), Rgba::from(b));
-    let of = |x: f32, y: f32| x * part + y * (1.0 - part);
-    Rgba {
-        r: of(a.r, b.r),
-        g: of(a.g, b.g),
-        b: of(a.b, b.b),
-        a: 1.0,
-    }
-    .into()
-}
 
 /// The colour of a branch in a ring. Further out it goes towards the background, so that the inner folders count most.
 pub(super) fn color(branch: Option<usize>, ring: u8, second: bool, t: &Theme) -> Hsla {
@@ -36,34 +22,6 @@ pub(super) fn fill(what: What, color: Hsla, t: &Theme) -> Background {
         What::Hidden => pattern_slash(t.colors.text_muted, 1.0, 5.0),
         What::Pending => t.colors.surface_2.into(),
         What::Node(_) | What::Small(_) | What::Loose(_) => color.into(),
-    }
-}
-
-/// How bright a colour is (WCAG 2.2, relative luminance).
-fn light(color: Hsla) -> f32 {
-    let c = Rgba::from(color);
-    let part = |v: f32| {
-        if v <= 0.040_45 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
-}
-
-fn contrast(a: Hsla, b: Hsla) -> f32 {
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// Black or white, whichever reads better on this colour.
-fn ink(on: Hsla) -> Hsla {
-    let (black, white) = (gpui::black(), gpui::white());
-    if contrast(on, black) >= contrast(on, white) {
-        black
-    } else {
-        white
     }
 }
 
@@ -103,13 +61,6 @@ fn paint(path: PathBuilder, color: impl Into<Background>, window: &mut Window) {
         Ok(path) => window.paint_path(path, color),
         Err(e) => log::warn!("a part of the disk map can't be drawn: {e:#}"),
     }
-}
-
-fn word(text: &str, size: Pixels, color: Hsla, window: &Window) -> ShapedLine {
-    let text = SharedString::from(text.replace(['\n', '\r'], " "));
-    let mut run = window.text_style().to_run(text.len());
-    run.color = color;
-    window.text_system().shape_line(text, size, &[run], None)
 }
 
 /// Level words where they fit whole; the others stand in the line below the rings and in the list.
@@ -180,6 +131,7 @@ pub(super) fn rings(rings: &Rings, marked: Option<usize>, bounds: Bounds<Pixels>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::paint::contrast;
     use gpui::theme::{Accent, Look, Scheme};
 
     #[test]

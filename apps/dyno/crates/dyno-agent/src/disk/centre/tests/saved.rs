@@ -430,7 +430,7 @@ fn a_map_of_a_different_disk_is_not_offered_and_comes_back_with_its_disk() {
     let mut a = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
     a.volume.identity = Some("DISK-A".into());
     *lock(&r.lister.0) = vec![a];
-    r.centre.refresh();
+    r.centre.refresh().unwrap();
     assert!(!r.centre.hidden(&lock(&r.centre.scans)[0].clone()));
     assert_eq!(r.centre.scans().len(), 1);
 }
@@ -455,7 +455,7 @@ fn a_map_of_another_folder_of_the_share_is_not_offered() {
     let (r, _cache) = restarted(first, &fs, d.path(), Some("smb nas/media"));
     let on = |folder| {
         *lock(&r.lister.0) = share(folder);
-        r.centre.refresh();
+        r.centre.refresh().unwrap();
         r.centre.scans().len()
     };
     assert_eq!([on(Some("films")), on(Some("music")), on(None), on(Some("films"))], [1, 0, 0, 1]);

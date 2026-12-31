@@ -3,8 +3,9 @@
 //! ([`DynoJob`]: never a command line). Pure: the zone and the clock are passed in; the OS wake events and the actions are the
 //! agent's. Nothing wakes a computer that is shut down; the page says so.
 
+use super::planned::{due, next_time, Days, Due};
 use crate::refused::Refused;
-use crate::time::{from_local, to_local, LocalZone, Timestamp, DAY, MINUTE};
+use crate::time::{LocalZone, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// The most schedules Dyno keeps: the helper holds at most 8 pending wakes (`MAX_WAKES`), one per schedule.
@@ -15,8 +16,6 @@ pub const MAX_DEVICES: usize = 8;
 pub const MAX_STAY_MINUTES: u32 = 12 * 60;
 /// The longest name, in characters.
 pub const MAX_NAME_CHARS: usize = 48;
-/// How late a wake may still be acted on (the agent was busy or just started): ten minutes. Later than that it is "missed".
-pub const GRACE_MS: i64 = 10 * MINUTE;
 
 /// When it repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,50 +208,18 @@ pub fn validate(input: &WakeInput, saved: &[WakeSchedule], known_devices: &[u64]
     })
 }
 
-fn weekday_of_local_day(epoch_day: i64) -> u32 {
-    // 1970-01-01 was a Thursday; Monday is 0.
-    u32::try_from((epoch_day + 3).rem_euclid(7)).unwrap_or(0)
-}
-
-/// The first local occurrence of the schedule's time strictly after `after` (a nonexistent local time in a DST gap runs at the first
-/// minute after it, a repeated one once: through the zone port). `None` for a schedule with no day.
+/// The first local occurrence of the schedule's time strictly after `after` ([`next_time`]). `None` for a schedule with no day.
 pub fn next_occurrence(s: &WakeSchedule, after: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
-    let day0 = to_local(after, zone).div_euclid(DAY);
-    let offset = i64::from(s.minute_of_day) * MINUTE;
-    (0..9).find_map(|k| {
-        let day = day0 + k;
-        let on = match s.repeat {
-            Repeat::Once | Repeat::Daily => true,
-            Repeat::Days { mask } => mask & (1 << weekday_of_local_day(day)) != 0,
-        };
-        let cand = from_local(day * DAY + offset, zone);
-        (on && cand > after).then_some(cand)
-    })
+    let days = match s.repeat {
+        Repeat::Once | Repeat::Daily => Days::Every,
+        Repeat::Days { mask } => Days::Of(mask),
+    };
+    next_time(s.minute_of_day, days, after, zone)
 }
 
-/// What a schedule does at `now`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fire {
-    /// Its time has not come, or it is switched off.
-    NotYet,
-    /// It is due and within the grace: run its actions.
-    Run,
-    /// Its time passed more than [`GRACE_MS`] ago (the computer was off or the agent was not running): skip it.
-    Missed,
-}
-
-/// Whether `s` is due at `now`, by its armed time.
-pub fn fire(s: &WakeSchedule, now: Timestamp) -> Fire {
-    match s.next_at {
-        Some(at) if s.enabled && now >= at => {
-            if now.since(at) <= GRACE_MS {
-                Fire::Run
-            } else {
-                Fire::Missed
-            }
-        }
-        _ => Fire::NotYet,
-    }
+/// Whether `s` is due at `now`, by its armed time. A schedule that is switched off never is.
+pub fn fire(s: &WakeSchedule, now: Timestamp) -> Due {
+    due(s.next_at.filter(|_| s.enabled), now)
 }
 
 /// The schedule after its armed time was handled: armed for the next occurrence, or switched off when it was a one-time wake.
@@ -355,7 +322,8 @@ pub struct WakesView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::FixedZone;
+    use crate::power::planned::GRACE_MS;
+    use crate::time::{to_local, FixedZone, DAY, MINUTE};
 
     const T0: Timestamp = Timestamp(1_700_000_000_000); // 2023-11-14 22:13:20 UTC = 06:13:20 on the 15th at +08:00 (a Wednesday)
 
@@ -416,13 +384,13 @@ mod tests {
     fn a_due_schedule_runs_within_the_grace_and_is_missed_after_it() {
         let mut x = s(420, Repeat::Daily);
         x.next_at = Some(T0);
-        assert_eq!(fire(&x, T0.minus(1)), Fire::NotYet);
-        assert_eq!(fire(&x, T0), Fire::Run);
-        assert_eq!(fire(&x, T0.plus(GRACE_MS)), Fire::Run);
-        assert_eq!(fire(&x, T0.plus(GRACE_MS + 1)), Fire::Missed);
+        assert_eq!(fire(&x, T0.minus(1)), Due::NotYet);
+        assert_eq!(fire(&x, T0), Due::Now);
+        assert_eq!(fire(&x, T0.plus(GRACE_MS)), Due::Now);
+        assert_eq!(fire(&x, T0.plus(GRACE_MS + 1)), Due::Missed);
         x.enabled = false;
-        assert_eq!(fire(&x, T0.plus(1)), Fire::NotYet);
-        assert_eq!(fire(&s(420, Repeat::Daily), T0), Fire::NotYet, "an unarmed schedule never fires");
+        assert_eq!(fire(&x, T0.plus(1)), Due::NotYet);
+        assert_eq!(fire(&s(420, Repeat::Daily), T0), Due::NotYet, "an unarmed schedule never fires");
     }
 
     #[test]
@@ -557,11 +525,7 @@ mod tests {
         };
         let eve = Timestamp(1_678_564_800_000); // 2023-03-11 20:00 UTC = 15:00 EST
         let next = next_occurrence(&s(150, Repeat::Daily), eve, &spring).unwrap(); // 02:30 daily
-        assert_eq!(
-            local_minute_of(next, &spring),
-            3 * 60 + 30,
-            "02:30 does not exist that night: 03:30"
-        );
+        assert_eq!(local_minute_of(next, &spring), 3 * 60, "02:30 does not exist that night: 03:00");
         assert!(next >= spring.at);
         let fall = StepZone {
             at: Timestamp(1_699_164_000_000),
@@ -577,12 +541,5 @@ mod tests {
             DAY + 3_600_000,
             "once that night: the next is the next day's 01:30 EST"
         );
-    }
-
-    #[test]
-    fn the_weekday_of_a_day_counts_from_monday() {
-        assert_eq!(weekday_of_local_day(0), 3, "1970-01-01 was a Thursday");
-        assert_eq!(weekday_of_local_day(4), 0);
-        assert_eq!(weekday_of_local_day(-3), 0);
     }
 }

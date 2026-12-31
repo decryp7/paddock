@@ -356,12 +356,16 @@ fn cv(name: &'static str, deps: &[&'static str], version: &'static str) -> (&'st
 }
 
 fn metadata(crates: &Crates) -> Value {
-    let id = |n: &str, v: &str| format!("{n} {v} (registry+x)");
+    metadata_from(crates, "registry+https://github.com/rust-lang/crates.io-index")
+}
+
+fn metadata_from(crates: &Crates, source: &str) -> Value {
+    let id = |n: &str, v: &str| format!("{n} {v} ({source})");
     let packages: Vec<Value> = crates
         .iter()
         .enumerate()
         .map(|(i, (n, _, _, v))| {
-            json!({"id": id(n, v), "name": n, "version": v, "source": if i == 0 { Value::Null } else { json!("registry+x") }, "manifest_path": format!("/reg/{n}/Cargo.toml")})
+            json!({"id": id(n, v), "name": n, "version": v, "source": if i == 0 { Value::Null } else { json!(source) }, "manifest_path": format!("/reg/{n}/Cargo.toml")})
         })
         .collect();
     json!({"packages": packages, "workspace_members": [id(crates[0].0, crates[0].3)]})
@@ -507,6 +511,114 @@ fn c99_graph_a_binding_crate_is_allowed_only_below_a_reviewed_parent_at_the_revi
     ] {
         assert_eq!(keys(&osm(f)), ["objc2-security:features"], "{f}");
     }
+}
+
+/// An app with GPUI at `version`, whose Apple part brings objc2-security with these features on.
+fn with_gpui(version: &'static str, features: &'static str) -> Crates {
+    vec![
+        c("app", &["gpui"]),
+        cv("gpui", &["gpui_platform_macos"], version),
+        cv("gpui_platform_macos", &["gpui_platform_apple"], version),
+        cv("gpui_platform_apple", &["objc2-security"], version),
+        ("objc2-security", vec![], features, "0.3.2"),
+    ]
+}
+
+/// Decided by the user, 31 December 2026: one file of GPUI, in one version.
+#[test]
+fn c99_graph_gpui_may_bring_its_keychain_binding_in_the_one_version_that_was_read() {
+    const PARENT: &str = "objc2-security<-gpui_platform_apple";
+    const FEATURES: &str = "objc2-security:features";
+    assert!(keys(&with_gpui("0.3.0", "SecBase,SecItem,std")).is_empty());
+    // per-item: each case is a made-up tree in memory, no model of the repository
+    for other in ["0.3.1", "0.2.0", "1.0.0"] {
+        assert_eq!(keys(&with_gpui(other, "SecItem")), [PARENT, FEATURES], "{other}");
+    }
+    assert_eq!(
+        keys(&with_gpui("0.3.0", "SecItem,SecKeychain")),
+        [FEATURES],
+        "GPUI has no use for this one"
+    );
+    // The crate of another place has the name and the version, and another text.
+    let fork = with_gpui("0.3.0", "SecItem");
+    let fork = read_graph(&metadata_from(&fork, "git+https://example.com/gpui"), &tree(&fork)).unwrap();
+    assert_eq!(
+        graph_findings(&fork).into_iter().map(|f| f.key).collect::<Vec<_>>(),
+        [PARENT, FEATURES]
+    );
+    // Beside GPUI, an unknown parent is found as before.
+    let mut beside = with_gpui("0.3.0", "SecItem");
+    beside[0].1.push("sneaky");
+    beside.push(c("sneaky", &["objc2-security"]));
+    assert_eq!(keys(&beside), ["objc2-security<-sneaky"]);
+}
+
+#[test]
+fn c99_graph_only_the_keychain_file_of_gpui_may_call_it_and_only_gpui_may_name_its_functions() {
+    let scan = |crates: &Crates, at: &'static str, path: &'static str, text: &'static str| -> Vec<String> {
+        let read = move |m: &str| {
+            if m.split('/').nth(2) == Some(at) {
+                file(path, text)
+            } else {
+                file("src/lib.rs", "fn ok() {}")
+            }
+        };
+        let found = source_scan(&graph_of(crates).crates, &sources(read, no_bins), false).findings;
+        found.into_iter().map(|f| f.key).collect()
+    };
+    let (now, next) = (with_gpui("0.3.0", ""), with_gpui("0.3.1", ""));
+    const CALL: &str = "SecItemAdd(q, p);";
+    assert!(scan(&now, "gpui_platform_apple", "src/keychain.rs", CALL).is_empty());
+    assert_eq!(
+        scan(&next, "gpui_platform_apple", "src/keychain.rs", CALL),
+        ["src:gpui_platform_apple@0.3.1:SecItemAdd"]
+    );
+    assert_eq!(
+        scan(&now, "gpui_platform_apple", "src/window.rs", CALL),
+        ["src:gpui_platform_apple@0.3.0:SecItemAdd"]
+    );
+    assert_eq!(
+        scan(&now, "gpui_platform_macos", "src/keychain.rs", CALL),
+        ["src:gpui_platform_macos@0.3.0:SecItemAdd"]
+    );
+    // What the exception rests on: nobody calls it, no library either.
+    let mut library = now.clone();
+    library[0].1.push("widgets");
+    library.push(c("widgets", &["gpui"]));
+    for name in GPUI_FUNCTIONS {
+        let text: &'static str = format!("cx.{name}(url);").leak();
+        assert!(scan(&library, "gpui", "src/app.rs", text).is_empty(), "GPUI's own");
+        assert_eq!(
+            scan(&library, "widgets", "src/login.rs", text),
+            [format!("src:widgets@1.0.0:{name}")]
+        );
+    }
+}
+
+const GPUI_FUNCTIONS: [&str; 4] = [
+    "write_credentials",
+    "write_credentials_if_not_exists",
+    "read_credentials",
+    "delete_credentials",
+];
+
+/// In return for GPUI's file, none of our code calls it: in the kit, a shared crate or an app.
+#[test]
+fn c99_sources_gpui_s_functions_for_passwords_are_found_in_all_our_code() {
+    for name in GPUI_FUNCTIONS {
+        let call = format!("fn f(cx: &App) {{\n    cx.{name}(\"url\");\n}}\n");
+        assert_eq!(source_findings("src/a.rs", &call), one(2, name));
+        for place in [
+            "kit/paddock-kit/src/a.rs",
+            "crates/paddock-net/src/a.rs",
+            "apps/dyno/app/src-tauri/src/a.rs",
+        ] {
+            let d = fixture(&[(place, &call)]);
+            let found = run_with(d.path(), probed(vec![c("app", &["ok"]), c("ok", &[])], ok_source), None);
+            assert_eq!(files_of(&found), [place], "{name}");
+        }
+    }
+    assert!(source_findings("src/a.rs", "let credentials = read(credentials_file);\n").is_empty());
 }
 
 fn sources(read: impl Fn(&str) -> Vec<(String, String)> + 'static, bins: impl Fn(&str) -> Vec<String> + 'static) -> Sources {

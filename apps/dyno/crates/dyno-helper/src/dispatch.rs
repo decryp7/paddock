@@ -347,12 +347,12 @@ impl Dispatcher {
                 let view = self.firewall.read();
                 let ms = started.elapsed().as_millis() as u64;
                 match &view {
-                    Ok(v) => log::info!(rules = v.rule_count, access:? = ctx.access, ms = ms; "Helper: firewall read"),
+                    Ok(v) => log::info!(rules:? = v.rule_count, access:? = ctx.access, ms = ms; "Helper: firewall read"),
                     Err(e) => log::warn!(error = e.to_string().as_str(), ms = ms; "Helper: firewall read failed"),
                 }
                 view.map_err(|e| remote(&e))?
                     .for_access(ctx.access)
-                    .map(HelperReply::Firewall)
+                    .map(|v| HelperReply::Firewall(Box::new(v)))
                     .ok_or_else(|| RemoteError::new(codes::REFUSED, "This account may not read the firewall."))
             }
             HelperRequest::Uninstall => {
@@ -789,20 +789,13 @@ mod tests {
     }
 
     fn firewall_view() -> dyno_core::firewall::FirewallSource {
-        use dyno_core::firewall::{FirewallProfile, FirewallRule, RuleAction, RuleDirection, RuleSource};
+        use dyno_core::firewall::{FirewallRule, RuleAction, RuleDirection, RuleSource};
+        use dyno_core::metrics::Reading;
         let rule = FirewallRule {
-            name: "pf rule 1".into(),
-            direction: RuleDirection::In,
-            action: RuleAction::Block,
-            enabled: true,
-            program: None,
-            ports: Some("= 22".into()),
-            addresses: Some("from 192.0.2.0/24 to any".into()),
-            profile: FirewallProfile::All,
-            source: RuleSource::Pf,
-            group: None,
-            service: None,
-            protocol: Some("tcp".into()),
+            ports: Reading::Available(Some("= 22".into())),
+            addresses: Reading::Available(Some("from 192.0.2.0/24 to any".into())),
+            protocol: Reading::Available(Some("tcp".into())),
+            ..FirewallRule::new(RuleSource::Pf, "pf rule 1", RuleDirection::In, RuleAction::Block)
         };
         dyno_core::firewall::FirewallSource::new(RuleSource::Pf).with_rules(vec![rule])
     }
@@ -818,13 +811,16 @@ mod tests {
         let r = rig_firewall(FakeFirewall(Ok(firewall_view())));
         let full = r.d.handle(None, HelperRequest::Firewall).unwrap();
         match full {
-            HelperReply::Firewall(v) => assert_eq!((v.rule_count, v.rules.len(), v.rules_hidden), (1, 1, false)),
+            HelperReply::Firewall(v) => assert_eq!(
+                (v.rule_count, v.rules.value().map(Vec::len)),
+                (dyno_core::metrics::Reading::Available(1), Some(1))
+            ),
             other => panic!("{other:?}"),
         }
         let mut other = Ctx::anonymous(Some(9));
         other.access = Access::CountsOnly;
         match r.d.handle_for(&other, HelperRequest::Firewall).unwrap() {
-            HelperReply::Firewall(v) => assert_eq!((v.rule_count, v.rules.len(), v.rules_hidden), (1, 0, true)),
+            HelperReply::Firewall(v) => assert_eq!((v.rule_count, v.rules.value()), (dyno_core::metrics::Reading::Available(1), None)),
             other => panic!("{other:?}"),
         }
         other.access = Access::Denied;
@@ -1357,7 +1353,7 @@ mod tests {
     struct FakeExtras;
     impl ExtrasReader for FakeExtras {
         fn wake_requests(&self) -> Result<Vec<dyno_core::helper_extras::WakeRequest>, PlatformError> {
-            Ok(dyno_core::helper_extras::parse_requests("SYSTEM:\n[PROCESS] a.exe\n"))
+            Ok(dyno_core::helper_extras::parse_requests("DISPLAY:\nNone.\n\nSYSTEM:\n[PROCESS] a.exe\n").unwrap())
         }
     }
 

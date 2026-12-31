@@ -174,6 +174,12 @@ pub(super) fn answers(offer: ToolOffer, cx: &mut App) {
 }
 
 #[cfg(test)]
+pub(super) fn is_over(cx: &mut App) {
+    let doing = kept(Tool::new, cx).read(cx).doing.clone();
+    doing.update(cx, |_, cx| cx.emit(Over));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use dyno_core::helper::HelperHost;

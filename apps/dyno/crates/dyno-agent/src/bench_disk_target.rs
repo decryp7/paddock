@@ -111,24 +111,41 @@ fn chosen_folder(folder: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// What stands for the drives when the system gives no list of them.
+pub fn not_listed(why: &str, scratch_root: &Path) -> Target {
+    Target {
+        refusal: Some(format!("The drives are not known. {why}")),
+        ..unlisted("Drives".into(), None, scratch_root, scratch_root)
+    }
+}
+
+/// A drive of which nothing is known but its place.
+fn unlisted(name: String, identity: Option<String>, mount: &Path, scratch_root: &Path) -> Target {
+    Target {
+        name,
+        identity,
+        mount: mount.to_path_buf(),
+        is_system: false,
+        scratch_root: scratch_root.to_path_buf(),
+        rotational: None,
+        fs: String::new(),
+        bus: None,
+        network: false,
+        capacity: None,
+        free: None,
+        folder_root: None,
+        refusal: None,
+    }
+}
+
 fn resolve_drives(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<Target> {
     if plan.drives.is_empty() {
         return vec![match volumes.iter().find(|v| is_system_mount(&v.mount)) {
             Some(v) => target_of(v, v.identity.as_ref(), plan.allow_network, scratch_root),
             None => Target {
-                name: "System drive".into(),
-                identity: None,
-                mount: scratch_root.to_path_buf(),
                 is_system: true,
-                scratch_root: scratch_root.to_path_buf(),
-                rotational: None,
-                fs: String::new(),
-                bus: None,
-                network: false,
-                capacity: None,
-                free: None,
-                folder_root: None,
                 refusal: Some(cannot_tell("The system drive")),
+                ..unlisted("System drive".into(), None, scratch_root, scratch_root)
             },
         }];
     }
@@ -138,19 +155,8 @@ fn resolve_drives(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Ve
             |ChosenDrive { volume: id, identity }| match volumes.iter().find(|v| &v.id == id || &v.mount == id) {
                 Some(v) => target_of(v, identity.as_ref(), plan.allow_network, scratch_root),
                 None => Target {
-                    name: id.clone(),
-                    identity: identity.clone(),
-                    mount: PathBuf::from(id),
-                    is_system: false,
-                    scratch_root: scratch_root.to_path_buf(),
-                    rotational: None,
-                    fs: String::new(),
-                    bus: None,
-                    network: false,
-                    capacity: None,
-                    free: None,
-                    folder_root: None,
                     refusal: Some(format!("{id} is not connected any more.")),
+                    ..unlisted(id.clone(), identity.clone(), Path::new(id), scratch_root)
                 },
             },
         )
@@ -271,15 +277,16 @@ mod tests {
     fn a_target_keeps_the_identity_that_was_chosen_and_without_one_it_is_refused() {
         let mut there = vol("/Volumes/USB", "USB", VolumeLocation::External { bus: None });
         there.identity = Some("another".into());
+        let scratch = paddock_testkit::path::abs(["tmp"]);
         let mut p = plan(&["/Volumes/USB"], false);
-        let t = resolve(&p, std::slice::from_ref(&there), Path::new("/tmp"));
+        let t = resolve(&p, std::slice::from_ref(&there), &scratch);
         assert_eq!(
             t[0].identity.as_deref(),
             Some("one"),
             "not the one of the drive that is there by now"
         );
         p.drives[0].identity = None;
-        let t = resolve(&p, &[there], Path::new("/tmp"));
+        let t = resolve(&p, &[there], &scratch);
         assert!(t[0].refusal.as_ref().unwrap().contains("no identity"));
     }
 

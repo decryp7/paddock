@@ -5,6 +5,7 @@ use super::view::{Counters, Opened, HITS};
 use crate::pages::parts::{card, column, row, said, text, title};
 use crate::pages::words::count;
 use dyno_core::counters::{CounterHit, CounterObject, CounterObjectList};
+use dyno_core::read_at::ReadAt;
 use gpui::button::IconButton;
 use gpui::component::{Icon, IconName};
 use gpui::field::Field;
@@ -100,7 +101,7 @@ impl Counters {
             return vec![title("Search", cx).into_any_element()];
         };
         let head = asked.current(cx).ok().map(|hits| {
-            let n = hits.len() as u64;
+            let n = hits.value().len() as u64;
             let region = Region::get(cx);
             if n >= u64::from(HITS) {
                 format!("{}+ matches", region.number(n as f64, 0))
@@ -108,13 +109,14 @@ impl Counters {
                 count(n, "match", "matches", region)
             }
         });
-        let draw = |hits: &Vec<CounterHit>| {
+        let draw = |hits: &ReadAt<Vec<CounterHit>>| {
+            let hits = hits.value();
             if hits.is_empty() {
                 let more = "Try fewer or different words, for example the object (memory, disk) or part of the name.";
                 return div().size_full().child(Instead::nothing("no-counter", "No counter matches", more));
             }
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
-                let hit = page.hits.as_ref()?.read(cx).last_known()?.get(n)?;
+                let hit = page.hits.as_ref()?.read(cx).last_known()?.value().get(n)?;
                 Some(page.line(n, hit.path.clone(), &model::title(&hit.path), hit.object.clone(), None, cx))
             };
             div().flex().size_full().child(list("counter-hits", hits.len(), one, cx))
@@ -133,14 +135,15 @@ impl Counters {
         let n = inside
             .current(cx)
             .ok()
-            .map(|o| count(o.counters.len() as u64, "counter", "counters", region));
+            .map(|o| count(o.value().counters.len() as u64, "counter", "counters", region));
         let back = IconButton::new("all-objects", IconName::ChevronLeft, "Back to all objects")
             .on_click(cx.listener(|page, _, _, cx| page.shut(cx)));
         let head = row(t.space.s2)
             .child(back)
             .child(title(opened.name.clone(), cx).flex_1().min_w(px(0.0)).truncate())
             .children(n.map(|n| Self::small(n, cx)));
-        let draw = |o: &CounterObject| {
+        let draw = |o: &ReadAt<CounterObject>| {
+            let o = o.value();
             let choice = opened.instance.as_ref().map(|c| Field::choice("instance", "Instance", c, cx));
             let cut = (o.instances_total as usize > o.instances.len()).then(|| {
                 let whole = |n: usize| region.number(n as f64, 0);
@@ -149,7 +152,7 @@ impl Counters {
             });
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
                 let opened = page.opened.as_ref()?;
-                let inside = opened.inside.read(cx).last_known()?;
+                let inside = opened.inside.read(cx).last_known()?.value();
                 let counter = inside.counters.get(n)?;
                 let path = model::path(&inside.name, opened.chosen.as_deref(), &counter.name)?;
                 Some(page.line(n, path, &counter.name, unit_word(counter.unit).into(), counter.help.clone(), cx))
@@ -171,13 +174,14 @@ impl Counters {
         let n = objects
             .current(cx)
             .ok()
-            .map(|l| format!("{} found", region.number(l.objects.len() as f64, 0)));
+            .map(|l| format!("{} found", region.number(l.value().objects.len() as f64, 0)));
         let head = row(t.space.s2)
             .child(title("Objects", cx).flex_1())
             .children(n.map(|n| Self::small(n, cx)));
-        let draw = |l: &CounterObjectList| {
+        let draw = |l: &ReadAt<CounterObjectList>| {
+            let l = l.value();
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
-                let object = page.objects.read(cx).last_known()?.objects.get(n)?;
+                let object = page.objects.read(cx).last_known()?.value().objects.get(n)?;
                 Some(object_line(n, &object.name, object.counters, cx).into_any_element())
             };
             let cut = "The list was cut to keep it small. Search by name to find the rest.";

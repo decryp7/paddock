@@ -178,13 +178,13 @@ fn edge_parts(pen: &mut Pen, width: f32, height: f32, pad: f32, from_edge: f32) 
 }
 
 /// The die of an Apple chip with its memory beside it. `memory` is its size in words.
-pub(super) fn apple_package(name: &str, cores: u32, memory: &str, kind: MemoryKind) -> Package {
+pub(super) fn apple_package(name: &str, cores: Option<u32>, memory: &str, kind: MemoryKind) -> Package {
     const PAD: f32 = 24.0;
     const BESIDE: f32 = 14.0;
     const MEMORY: f32 = 52.0;
     let chip = apple(name);
     let tier = chip.map_or(Tier::Base, |c| c.tier);
-    let split = split(chip, cores);
+    let split = cores.and_then(|cores| split(chip, cores));
     let size = size(tier);
     let (dies, bridge) = if tier == Tier::Ultra { (2, 10.0) } else { (1, 0.0) };
     let block = size.w * dies as f32 + bridge;
@@ -211,15 +211,16 @@ pub(super) fn apple_package(name: &str, cores: u32, memory: &str, kind: MemoryKi
     }
     for n in 0..dies {
         let at = Rect::new(first + n as f32 * (size.w + bridge), PAD, size.w, size.h);
-        die(&mut pen, at, tier, split, cores);
+        die(&mut pen, at, tier, split, cores.unwrap_or(1));
     }
     if dies == 2 {
         let middle = PAD + size.h / 2.0;
         pen.rect("bridge", Rect::new(first + size.w - 2.0, middle - 14.0, 14.0, 28.0), 2.0);
     }
-    let cores = match split {
-        Some((fast, efficient)) => format!("{cores} cores: {fast} performance, {efficient} efficiency"),
-        None => format!("{cores} cores"),
+    let cores = match (cores, split) {
+        (Some(cores), Some((fast, efficient))) => format!("{cores} cores: {fast} performance, {efficient} efficiency"),
+        (Some(cores), None) => format!("{cores} cores"),
+        (None, _) => "The number of cores is not known".into(),
     };
     let memory = format!("{memory} {} in {} packages", kind.label(), size.memory);
     Package {

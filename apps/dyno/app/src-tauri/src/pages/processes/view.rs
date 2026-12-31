@@ -380,3 +380,27 @@ impl Render for Processes {
             .child(div().flex_1().min_h(px(0.0)).child(body))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_counted_the_others_is_said() {
+        let region = Region::new("en-GB").unwrap();
+        assert_eq!(
+            about_others((1, true), &region),
+            "“Other users” is one row for the 1 process of other accounts on this computer. It is counted by the administrator helper."
+        );
+        assert_eq!(
+            about_others((1_200, false), &region),
+            "“Other users” is one row for the 1,200 processes of other accounts on this computer. It adds up only the values Dyno can read."
+        );
+    }
+
+    #[test]
+    fn before_the_first_reading_it_says_that_it_reads() {
+        let region = Region::new("en-GB").unwrap();
+        assert_eq!(summary(Shows::Waiting, &region), "Reading processes...");
+    }
+}

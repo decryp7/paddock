@@ -209,6 +209,7 @@ fn report() -> HealthReport {
     let costs = [1, 9, 5, 7].map(|n| reason(&n.to_string(), n, None));
     HealthReport {
         at: Timestamp(NOW),
+        facts_at: Timestamp(NOW),
         score: 60,
         grade: Grade::Fair,
         performance_score: 88,
@@ -231,7 +232,7 @@ fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
         peak_cpu: 0.0,
         avg_memory: 0.0,
         top_apps: Vec::new(),
-        crashes: 0,
+        crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
         alerts: 0,
         highlights: Vec::new(),
         score_trend: Vec::new(),
@@ -363,7 +364,7 @@ fn history(change: impl FnOnce(&mut History)) -> History {
         top_consumers: Vec::new(),
         disk_trends: Vec::new(),
         boots: Vec::new(),
-        crashes: Vec::new(),
+        crashes: Reading::Available(dyno_core::issues::Counted::all(Vec::new())),
         core_points: Vec::new(),
     };
     change(&mut history);
@@ -571,7 +572,7 @@ fn a_battery_says_how_it_is_used() {
             cycles: None,
             seconds_to_empty: None,
         };
-        let known = known(|u| u.system.battery = Reading::Available(battery));
+        let known = known(|u| u.system.battery = Reading::Available(Some(battery)));
         let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::Battery);
         match at(&widget, &known, &made::standing(1)) {
             Some(WidgetState::Ready {
@@ -581,8 +582,14 @@ fn a_battery_says_how_it_is_used() {
             _ => panic!("a number"),
         }
     };
-    let words = [(PowerSource::Battery, 80.0), (PowerSource::Ac, 80.0), (PowerSource::Ac, 100.0)].map(|(s, c)| word(s, c));
-    assert_eq!(words, ["On battery", "Plugged in", "Full"].map(Some));
+    let words = [
+        (PowerSource::Battery, 80.0),
+        (PowerSource::Ac, 80.0),
+        (PowerSource::Ac, 100.0),
+        (PowerSource::NotKnown, 100.0),
+    ]
+    .map(|(s, c)| word(s, c));
+    assert_eq!(words, ["On battery", "Plugged in", "Full", "Not known if plugged in"].map(Some));
 }
 
 /// A computer that doesn't tell the load of each core.
@@ -646,6 +653,14 @@ fn what_is_unusual_stands_with_the_strong_ones_first() {
     let titles: Vec<_> = found.iter().map(|u| u.title.as_str()).collect();
     assert_eq!(titles, ["Mail CPU: Higher than usual", "CPU: Higher than usual"]);
     assert_eq!(found[0].more, "78 % now, usually 12 %");
+    // Four at the most. What nobody judged isn't one of them.
+    let mut many: Vec<_> = (0..6).map(|_| item("CPU", "Mail", State::Lower(Strength::Notable))).collect();
+    many.push(item("CPU", "Late", State::Higher(Strength::Strong)));
+    many.extend([State::NotJudged, State::NoBaseline].map(|state| item("CPU", "Nobody", state)));
+    let Some(Usual::Unusual(found)) = of(ready(), many) else {
+        panic!("four")
+    };
+    assert_eq!((found.len(), found[0].title.as_str()), (4, "Late CPU: Higher than usual"));
     let learning = |day| {
         let learning = Learning::Learning {
             day,
@@ -662,4 +677,83 @@ fn what_is_unusual_stands_with_the_strong_ones_first() {
     assert_eq!(learning(3), format!("{begin}day 3 of 14"));
     assert!(learning(14).starts_with(&format!("{begin}day 14 of 14, ready ")));
     assert!(learning(15).starts_with(&format!("{begin}almost done, ready ")));
+}
+
+#[test]
+fn an_event_looks_like_its_kind_and_the_oldest_ones_are_said_to_be_missing() {
+    let update = live(1.0);
+    let entry = |kind| ActivityEntry {
+        id: String::new(),
+        at: Timestamp(1),
+        kind,
+        title: String::new(),
+        detail: String::new(),
+    };
+    let looks = |activities: &[ActivityEntry], alerts: &[Alert]| match happens(activities, alerts, &update) {
+        Ok(Shown::Events(all, full)) => (all.iter().map(|e| e.tone).collect::<Vec<_>>(), full),
+        _ => panic!("events"),
+    };
+    use ActivityKind as K;
+    assert_eq!(looks(&[entry(K::Alert), entry(K::System)], &[]).0, [Tone::Warning, Tone::Quiet]);
+    let of = |severity| Alert { severity, ..alert("a") };
+    let alerts = [Severity::Critical, Severity::Warning, Severity::Info].map(of);
+    assert_eq!(looks(&[], &alerts).0, [Tone::Danger, Tone::Warning, Tone::Info]);
+    // As many as were asked for: there may be older ones.
+    let many = |n: u32| vec![entry(K::System); n as usize];
+    assert_eq!([EVENTS - 1, EVENTS].map(|n| looks(&many(n), &[]).1), [false, true]);
+}
+
+#[test]
+fn every_finding_is_listed() {
+    use dyno_core::anomaly::Anomaly;
+    let mut known = known(|_| {});
+    let one = |n: i64| Anomaly {
+        id: n.to_string(),
+        kind: AnomalyKind::RestartLoop,
+        app: String::new(),
+        since: Timestamp(n),
+        title: n.to_string(),
+        explanation: String::new(),
+        evidence: Vec::new(),
+    };
+    came(&mut known, Topic::Anomalies, Found::Anomalies((0..60).map(one).collect()));
+    let Shown::Anomalies(all) = shown(DashboardKind::Issues, &known) else {
+        panic!("findings")
+    };
+    assert_eq!((all.len(), all[59].title.as_str()), (60, "59"));
+}
+
+/// What is not read on this system yet is a gap, and no reason for "Nothing needs your attention".
+#[test]
+fn a_fact_that_is_not_read_yet_is_a_gap() {
+    let mut known = report();
+    (known.capped_by, known.reasons) = (None, Vec::new());
+    known.not_checked = vec![NotChecked {
+        what: ["Disk health", "Restart needed", "Pending updates"].map(String::from).into(),
+        why: "Not on Windows yet.".into(),
+        kind: NotCheckedKind::NotReadYet,
+    }];
+    let score = score(&known, Shows::Unasked, Timestamp(NOW), &region());
+    let gap = "Disk health, restart needed and pending updates";
+    assert_eq!(score.gaps, [(gap.into(), "Not on Windows yet.".into())]);
+    assert_eq!(score.calm, Some((Tone::Info, "Nothing found in what Dyno could check.")));
+    assert_eq!(score.cover, None);
+    assert!(plain(&score.said).ends_with("3 facts not checked"));
+}
+
+#[test]
+fn the_six_that_needed_the_most_stand_in_their_order() {
+    let one = |n: u8| Consumer {
+        app: n.to_string(),
+        cpu_avg: f32::from(n),
+        memory_avg: 0,
+    };
+    let past = history(|h| h.top_consumers = (1..=8).rev().map(one).collect());
+    let shown: Vec<_> = consumers(&past, &region())
+        .iter()
+        .map(|a| (a.name.clone(), plain(&a.says)))
+        .collect();
+    let want = [8, 7, 6, 5, 4, 3].map(|n| (n.to_string(), format!("{n} %")));
+    assert_eq!(shown, want);
+    assert!(consumers(&history(|_| {}), &region()).is_empty());
 }

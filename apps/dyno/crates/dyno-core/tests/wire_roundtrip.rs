@@ -87,7 +87,7 @@ fn tag_live_detail(v: &LiveDetail) -> &'static str {
 
 fn tag_message(v: &Message) -> &'static str {
     match v {
-        Message::Request(_) => "Request",
+        Message::Request { .. } => "Request",
         Message::Reply(_) => "Reply",
         Message::Live(_) => "Live",
         Message::Alert(_) => "Alert",
@@ -270,6 +270,7 @@ fn tag_request(v: &Request) -> &'static str {
         Request::PowerWakes => "PowerWakes",
         Request::OldHistory => "OldHistory",
         Request::OldHistorySeen => "OldHistorySeen",
+        Request::ImportList { .. } => "ImportList",
         Request::PowerSetWake { .. } => "PowerSetWake",
         Request::PowerCancelWake { .. } => "PowerCancelWake",
         Request::WolDevices => "WolDevices",
@@ -282,6 +283,7 @@ fn tag_request(v: &Request) -> &'static str {
         Request::PowerStopKeepAwake => "PowerStopKeepAwake",
         Request::PowerIdleCancel => "PowerIdleCancel",
         Request::PowerIdleSnooze { .. } => "PowerIdleSnooze",
+        Request::PowerCountdownSeen { .. } => "PowerCountdownSeen",
         Request::EnergyReport { .. } => "EnergyReport",
         Request::SaveBenchmarks { .. } => "SaveBenchmarks",
         Request::BenchGpuAdapters => "BenchGpuAdapters",
@@ -505,7 +507,7 @@ fn helper_reply_samples() -> Vec<HelperReply> {
         HelperReply::Entries(vec![]),
         HelperReply::Bye,
         HelperReply::Build("0123456789abcdef".into()),
-        HelperReply::Firewall(zero()),
+        HelperReply::Firewall(Box::new(zero())),
         HelperReply::Wakes(vec![]),
         HelperReply::WakeCancelled(true),
         HelperReply::Wol(zero()),
@@ -714,6 +716,10 @@ fn request_samples() -> Vec<Request> {
         Request::PowerWakes,
         Request::OldHistory,
         Request::OldHistorySeen,
+        Request::ImportList {
+            name: "Made up".into(),
+            path: "/made/up/list.txt".into(),
+        },
         Request::PowerSetWake { entry: zero() },
         Request::PowerCancelWake { id: 2 },
         Request::WolDevices,
@@ -726,6 +732,7 @@ fn request_samples() -> Vec<Request> {
         Request::PowerStopKeepAwake,
         Request::PowerIdleCancel,
         Request::PowerIdleSnooze { minutes: 5 },
+        Request::PowerCountdownSeen { deadline: Timestamp(5) },
         Request::EnergyReport { days: 30 },
         Request::IntelStatus,
         Request::IntelEdit { edit: zero() },
@@ -821,7 +828,7 @@ fn old_files() -> TakenFiles {
 }
 
 fn reply_samples() -> Vec<Reply> {
-    use dyno_core::{counters, extras, issues, recorder, report, widgets};
+    use dyno_core::{extras, issues, recorder, report, widgets};
     let index = dyno_core::disk::index::DiskIndex::new("r", dyno_core::disk::index::ScanLimits::default());
     vec![
         Reply::Ok,
@@ -845,8 +852,8 @@ fn reply_samples() -> Vec<Reply> {
             String::new(),
             None,
             zero(),
-            dyno_core::inventory::MemoryLayout::unified(1, zero(), None),
-            vec![],
+            dyno_core::metrics::Reading::Available(dyno_core::inventory::MemoryLayout::unified(1, zero(), None)),
+            zero(),
         ))),
         Reply::Alarms(vec![]),
         Reply::AlarmStats(zero()),
@@ -869,13 +876,8 @@ fn reply_samples() -> Vec<Reply> {
             bytes: 1,
         }),
         Reply::CounterObjects(zero()),
-        Reply::CounterObject(Box::new(counters::CounterObject {
-            name: "Memory".into(),
-            counters: vec![],
-            instances: vec![],
-            instances_total: 0,
-        })),
-        Reply::CounterHits(vec![]),
+        Reply::CounterObject(zero()),
+        Reply::CounterHits(zero()),
         Reply::CounterValues(vec![]),
         Reply::CounterHistory(zero()),
         Reply::Throttling(zero()),
@@ -900,7 +902,7 @@ fn reply_samples() -> Vec<Reply> {
             bytes: 1,
         }),
         Reply::Maintenance(extras::maintenance::MaintenanceSettings::default().status(Timestamp(0), &dyno_core::time::FixedZone::UTC)),
-        Reply::DiskVolumes(vec![]),
+        Reply::DiskVolumes(zero()),
         Reply::DiskScan(Box::new(disk_status())),
         Reply::DiskScans(vec![disk_status()]),
         Reply::DiskChildren(Box::new(index.children(index.root(), 0, 10, 0.0).unwrap())),
@@ -953,7 +955,7 @@ fn reply_samples() -> Vec<Reply> {
 
 fn message_samples() -> Vec<Message> {
     vec![
-        Message::Request(Box::new(Request::Health)),
+        Message::request(Request::Health),
         Message::Reply(Box::new(Ok(Reply::Ok))),
         Message::Reply(Box::new(Err(AgentError::new(ErrorCode::Busy, "busy")))),
         Message::Live(Box::new(LiveUpdate {
@@ -971,7 +973,7 @@ fn message_samples() -> Vec<Message> {
         Message::Activity(zero()),
         Message::Alarm(zero()),
         Message::DiskScan(Box::new(disk_status())),
-        Message::DiskVolumes(vec![]),
+        Message::DiskVolumes(zero()),
         Message::Job(Box::new(wire_job())),
         Message::WidgetLayoutChanged(dyno_core::widgets::DynoSurface::Popover),
         Message::PowerChanged(Box::default()),

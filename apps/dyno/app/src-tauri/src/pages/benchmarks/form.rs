@@ -175,7 +175,7 @@ impl Benchmarks {
             });
             row(t.space.s1).child(small("Test file", cx)).children(sizes)
         });
-        let all = |volumes: &Vec<Volume>| {
+        let all = |volumes: &[Volume]| {
             let none = "The system names no drive. Dyno tests the system drive.";
             column(t.space.s2)
                 .children(volumes.is_empty().then(|| small(none, cx)))

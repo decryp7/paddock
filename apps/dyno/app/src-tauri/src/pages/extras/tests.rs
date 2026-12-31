@@ -12,22 +12,22 @@ use gpui::number::Region;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 
-pub(super) fn british() -> Region {
+pub(in crate::pages) fn british() -> Region {
     Region::new("en-GB").unwrap()
 }
 
 /// With ordinary spaces.
-pub(super) fn plain(text: &str) -> String {
+pub(in crate::pages) fn plain(text: &str) -> String {
     text.replace(['\u{a0}', '\u{202f}'], " ")
 }
 
-pub(super) fn line(line: &Line) -> String {
+pub(in crate::pages) fn line(line: &Line) -> String {
     let cells: Vec<_> = line.iter().map(|c| plain(c.says())).collect();
     cells.join(" | ")
 }
 
 /// The headings and the rows, as a person reads them.
-pub(super) fn said_by(groups: &[Group]) -> Vec<String> {
+pub(in crate::pages) fn said_by(groups: &[Group]) -> Vec<String> {
     let of = |g: &Group| {
         g.heading
             .iter()
@@ -89,7 +89,7 @@ fn a_tab_whose_program_is_missing_says_why(cx: &mut TestAppContext) {
     for (tab, part) in [
         ("tab-sleep", "no-blockers"),
         ("tab-gpu", "no-gpu"),
-        ("tab-inventory", "no-software"),
+        ("tab-inventory", "software-again"),
     ] {
         main.click(tab);
         stage.until(tab, || main.shows(part));
@@ -369,18 +369,12 @@ fn windows_that_were_changed_elsewhere_can_be_taken(cx: &mut TestAppContext) {
 /// The agent refuses the settings.
 #[gpui::test]
 fn a_save_that_did_not_work_says_why(cx: &mut TestAppContext) {
-    use dyno_core::power::idle::{IdleAction, Repeat, TimedAction};
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction};
     let (stage, main) = extras(cx);
     main.click("tab-maintenance");
     stage.until("the windows are read", || main.shows("only-in-windows"));
-    let no_such_time = TimedAction {
-        id: 1,
-        action: IdleAction::Sleep,
-        at_minute: 1500,
-        repeat: Repeat::Daily,
-        last_day: None,
-        done: false,
-    };
+    let no_such_time = TimedAction::new(1, IdleAction::Sleep, 1500, Repeat::Daily);
     let shared = stage.agent.shared();
     shared.core.lock().unwrap().settings.power.timed.entries.push(no_such_time);
     main.click("only-in-windows").click("save-windows");
@@ -520,9 +514,9 @@ fn a_saved_list_that_can_not_be_read_again_says_why(cx: &mut TestAppContext) {
     main.click("Try again");
     stage.until("it says so", || {
         stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
-        main.shows("not-read-again")
+        main.shows("software-reason")
     });
-    assert!(main.shows("3\u{a0}programs") && main.shows("software-time"));
+    assert!(main.shows("3\u{a0}programs") && main.shows("software-above"));
 }
 
 /// On the first day there is only what the system says (403).

@@ -20,11 +20,12 @@ use dyno_core::health::Severity;
 use dyno_core::history::{HistoryPoint, HistoryRange};
 use dyno_core::inventory::SystemInventory;
 use dyno_core::lifespan::{LifeForecast, LifeOutcome, LifeSubject, LifespanOverview};
-use dyno_core::metrics::{MemoryPressure, PowerSource, Reading};
+use dyno_core::metrics::{MemoryPressure, Reading};
 use dyno_core::network::{Exposure, NetworkQuery, NetworkSnapshot, SocketState};
 use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::protocol::{History, LiveUpdate, Reply, Request};
 use dyno_core::read_via::{ReadVia, NEEDS_ADMIN};
+use dyno_core::time::Timestamp;
 use paddock_mcp::{CallCtx, ToolDef, ToolError, ToolOutput};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -405,7 +406,7 @@ fn system_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
     let inv = inventory(calls);
     let (os, cpu_name) = match &inv {
-        Ok(i) => (json!(clean(&i.os)), json!(clean(&i.cpu.name))),
+        Ok(i) => (json!(clean(&i.os)), reading(&i.cpu, |cpu| json!(clean(&cpu.name)))),
         Err(why) => (not_available(why), not_available(why)),
     };
     let s = &l.system;
@@ -478,7 +479,8 @@ fn lifespan(calls: &Arc<dyn AgentCalls>) -> Result<LifespanOverview, String> {
 fn health_row(f: &LifeForecast) -> Value {
     match &f.outcome {
         LifeOutcome::Unavailable { reason } => json!({"name": clean(&f.name), "available": false, "reason": clean(reason)}),
-        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence)}),
+        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence),
+            "readAtMs": f.last_at.map(Timestamp::millis)}),
     }
 }
 
@@ -494,6 +496,7 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
             let mut v = json!({
                 "name": clean(&d.name), "totalBytes": d.total, "freeBytes": d.free,
                 "usedBytes": used, "usedPercent": percent(used, d.total), "removable": d.removable,
+                "readAtMs": d.read_at.millis(),
             });
             if let Some(m) = public_mount(&d.mount) {
                 v["mount"] = json!(m);
@@ -844,10 +847,10 @@ fn sensors(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         }
         Reading::Unavailable(why) => not_available(&with_via(why, &l.via.temperatures)),
     };
-    let battery = reading(&s.battery, |b| {
+    let battery = s.battery().map_or_else(not_available, |b| {
         json!({
             "chargePercent": r1(f64::from(b.charge)),
-            "pluggedIn": b.source == PowerSource::Ac,
+            "pluggedIn": s.on_battery().value().map(|on| !on),
             "healthPercent": r1(f64::from(b.health)),
             "cycles": b.cycles,
             "secondsToEmpty": b.seconds_to_empty,

@@ -33,7 +33,9 @@ use dyno_core::disk::scan::DiskScanStatus;
 use dyno_core::disk::volume::{freshness_of, Freshness, Volume};
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Overhead, Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
@@ -104,7 +106,7 @@ tells!(
     Answer<PopoverSurfaceValues>,
     Answer<PowerView>,
     Answer<Settings>,
-    Answer<Vec<Volume>>,
+    Answer<ListOrReason<Volume>>,
     Answer<WakesView>,
     Answer<WolView>,
     Answer<paddock_jobs::JobSnapshot>,
@@ -471,7 +473,12 @@ impl Asker {
 
     /// Asks the agent. `read` takes the answer apart; an answer of another kind is an error.
     pub fn ask<T: Send + 'static>(&self, request: Request, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Answer<T>> {
-        answer_to(request, None, read, cx)
+        self.ask_as(request, Wants::WhatIsKept, read, cx)
+    }
+
+    /// The same, with what the asker wants.
+    fn ask_as<T: Send + 'static>(&self, request: Request, wants: Wants, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Answer<T>> {
+        answer_to(request, wants, None, read, cx)
     }
 
     /// Asks for a part of something with a number. Another agent than the one that gave the number isn't asked.
@@ -483,14 +490,14 @@ impl Asker {
         cx: &App,
     ) -> Task<Answer<T>> {
         let (agent, id) = of.apart();
-        answer_to(request(id), Some(agent), read, cx)
+        answer_to(request(id), Wants::WhatIsKept, Some(agent), read, cx)
     }
 }
 
 /// Does something for the person that only the agent can: start, cancel, open, save. For a value that a page shows there are
 /// [`Asked`] and [`Asker`].
 pub fn act<T: Send + 'static>(request: Request, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Outcome<T>> {
-    let done = answer_to(request, None, read, cx);
+    let done = answer_to(request, Wants::WhatIsKept, None, read, cx);
     cx.foreground_executor().spawn(async move { Outcome(done.await) })
 }
 
@@ -502,7 +509,7 @@ pub fn act_on<I, T: Send + 'static>(
     cx: &App,
 ) -> Task<Outcome<T>> {
     let (agent, id) = of.apart();
-    let done = answer_to(request(id), Some(agent), read, cx);
+    let done = answer_to(request(id), Wants::WhatIsKept, Some(agent), read, cx);
     cx.foreground_executor().spawn(async move { Outcome(done.await) })
 }
 
@@ -517,9 +524,15 @@ pub fn command<T: Send + 'static>(cx: &App, work: impl FnOnce(&Commands) -> Resu
     cx.foreground_executor().spawn(async move { Outcome(done.await) })
 }
 
-fn answer_to<T: Send + 'static>(request: Request, only: Option<AgentRun>, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Answer<T>> {
+fn answer_to<T: Send + 'static>(
+    request: Request,
+    wants: Wants,
+    only: Option<AgentRun>,
+    read: fn(Reply) -> Option<T>,
+    cx: &App,
+) -> Task<Answer<T>> {
     let work = move |commands: &Commands| {
-        let answer = commands.ask_only(request, only.as_ref())?;
+        let answer = commands.ask_as(request, wants, only.as_ref())?;
         read(answer)
             .ok_or_else(|| CommandError::internal("The agent gave an answer of another kind. Restart Dyno, and if it stays, reinstall it."))
     };

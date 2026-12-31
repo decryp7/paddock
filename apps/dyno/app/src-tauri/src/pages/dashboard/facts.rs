@@ -548,4 +548,32 @@ mod tests {
         known.fills_with(&[point(12_000, 1.0), point(30_000, 2.0), point(58_000, 3.0)]);
         assert_eq!(known.past[&Metric::CpuTotal], [(10_000, 40.0), (30_000, 2.0), (60_000, 50.0)]);
     }
+
+    /// The line has the unit of the value beside it: how busy the disk is, not its bytes.
+    #[test]
+    fn the_line_of_the_disk_is_how_busy_it_is() {
+        use dyno_core::metrics::Reading;
+        let mut known = Known::default();
+        let mut busy = |at, busy| {
+            let mut update = reading(at, 1.0);
+            (update.system.disk_io.busy, update.system.disk_io.read_bps) = (busy, 5e8);
+            hears(&mut known, update);
+        };
+        busy(1_000, Reading::Available(40.0));
+        busy(2_000, Reading::unavailable("It is not told."));
+        assert_eq!(known.past[&Metric::DiskActivity], [(1_000, 40.0)]);
+        assert_eq!(known.past[&Metric::NetworkDown].len(), 2, "the others go on");
+    }
+
+    #[test]
+    fn an_hour_is_kept_and_not_more() {
+        let mut past = Vec::new();
+        for second in 0..5_000 {
+            push(&mut past, second * 1000, second as f64);
+        }
+        let (first, last) = (past[0].0, past.last().unwrap().0);
+        assert_eq!(last, 4_999_000);
+        // What is older goes a minute's worth at a time.
+        assert!((KEPT..=KEPT + 61_000).contains(&(last - first)), "{first}");
+    }
 }

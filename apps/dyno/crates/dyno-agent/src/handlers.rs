@@ -1,7 +1,7 @@
 //! Answers the app's requests (command–query separation: queries only read; open, save and the like change only
 //! Dyno's own files). Every argument is validated here even though the app validated it too.
 
-use crate::agent::{lock, now, Shared, FACTS_TTL};
+use crate::agent::{lock, now, Shared};
 use dyno_core::alarms::{Alarm, AlarmEvent, ShelveFor};
 use dyno_core::anomaly;
 use dyno_core::diagnosis;
@@ -9,8 +9,11 @@ use dyno_core::facts::SystemFacts;
 use dyno_core::forecast::{disk_full, DiskTrend};
 use dyno_core::health::{assess, HealthInput};
 use dyno_core::history::{downsample, top_consumers, window, Tier};
-use dyno_core::metrics::SystemSample;
+use dyno_core::intel_lists::{EditError, EditOutcome, IntelEdit, NewSource};
+use dyno_core::jobs::JobSpec;
+use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::protocol::{AgentError, ErrorCode, History, LiveDetail, Message, PluginInfo, PluginState, Reply, Request};
+use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::recorder::CaptureReason;
 use dyno_core::report::{self, ReportDisk, ReportFormat, ReportInput, ReportIssue, SavedReport, ScorePoint, WeeklyReport};
 use dyno_core::snapshot;
@@ -21,8 +24,36 @@ use std::sync::Arc;
 
 type Answer = Result<Reply, AgentError>;
 
-fn bad_edit(e: dyno_core::intel_lists::EditError) -> AgentError {
-    bad(e.to_string())
+fn bad_edit(e: EditError) -> AgentError {
+    match e {
+        EditError::NotSaved(_) | EditError::NotRead(_) => internal(e),
+        e => bad(e.to_string()),
+    }
+}
+
+/// Starts what has to follow a change of the lists.
+fn edited(shared: &Arc<Shared>, edit: &IntelEdit, outcome: EditOutcome) -> Reply {
+    let begins = |spec: JobSpec| {
+        if let Err(e) = shared.jobs.start(shared, spec) {
+            log::warn!(target: "dyno::intel", "the lists were changed, and the work after it did not begin: {}", e.message);
+        }
+    };
+    if crate::intel_centre::needs_rebuild(edit, &outcome) {
+        // A rebuild already running covers a second edit shortly after (the job reads the lists when it starts).
+        begins(JobSpec::RebuildIntel);
+    }
+    let subscribes = matches!(
+        edit,
+        IntelEdit::AddList {
+            source: NewSource::Url { .. },
+            ..
+        }
+    );
+    if let (true, EditOutcome::Added { id }) = (subscribes, &outcome) {
+        // A new subscription fetches at once (the user just asked for it).
+        begins(JobSpec::UpdateList { id: id.clone() });
+    }
+    Reply::IntelEdited(Box::new(outcome))
 }
 
 fn bad(msg: impl Into<String>) -> AgentError {
@@ -40,8 +71,8 @@ pub struct Conn {
 }
 
 /// Handles one request. Never panics: a panic becomes an internal error for that request only.
-pub fn handle(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(shared, conn, request))) {
+pub fn handle(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -> Answer {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(shared, conn, request, wants))) {
         Ok(a) => a,
         Err(_) => Err(internal("Dyno hit an internal error answering that; the agent keeps running.")),
     }
@@ -62,19 +93,22 @@ fn start_benchmark(
             .map(|s| dyno_core::bench::LoadAtRun {
                 cpu_percent: s.cpu.total,
                 memory_percent: s.memory_percent(),
-                on_battery: s.battery.value().map(|b| b.source == dyno_core::metrics::PowerSource::Battery),
+                on_battery: s.on_battery().value().copied(),
             })
             .unwrap_or_default()
     };
-    let inv = crate::inventory::get(shared);
-    let machine = format!("{} · {}", inv.os, inv.cpu.name);
+    let inv = crate::inventory::get(shared, Wants::WhatIsKept);
+    let machine = match &inv.cpu {
+        Reading::Available(cpu) => format!("{} · {}", inv.os, cpu.name),
+        Reading::Unavailable(_) => inv.os,
+    };
     shared
         .bench
         .start(plan, phase, load, machine, allow_battery)
         .map(|o| Reply::Benchmarks(Box::new(o)))
 }
 
-fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
+fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -> Answer {
     match request {
         Request::Subscribe { detail } => subscribe(shared, conn, detail),
         Request::ProcessDetails { target } => {
@@ -120,7 +154,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             Ok(Reply::Diff(Box::new(snapshot::diff(&get(&before)?, &get(&after)?))))
         }
         Request::WhySlow => Ok(Reply::Diagnosis(why_slow(shared))),
-        Request::Anomalies => Ok(Reply::Anomalies(anomalies(shared))),
+        Request::Anomalies => Ok(Reply::Anomalies(anomalies(shared)?)),
         Request::History { range, end } => history(shared, range, end).map(|h| Reply::History(Box::new(h))),
         Request::Activity { limit } => Ok(Reply::Activities(
             lock(&shared.core).store.activity(limit.clamp(1, 500)).map_err(internal)?,
@@ -153,27 +187,17 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             Ok(Reply::Settings(Box::new(s)))
         }
         Request::Plugins => Ok(Reply::Plugins(plugins(shared))),
-        Request::Network { query } => shared.network.snapshot(shared, query).map(|s| Reply::Network(Box::new(s))),
+        Request::Network { query } => shared.network.snapshot(shared, query, wants).map(|s| Reply::Network(Box::new(s))),
         Request::ResolveHosts { addresses } => shared.network.resolve(&addresses).map(Reply::HostNames),
-        Request::Firewall => shared.firewall.view().map(|v| Reply::Firewall(Box::new(v))),
+        Request::Firewall => shared.firewall.view(wants).map(|v| Reply::Firewall(Box::new(v))),
         Request::IntelStatus => Ok(Reply::Intel(Box::new(shared.intel.status()))),
         Request::IntelEdit { edit } => {
             let outcome = shared.intel.edit(edit.clone()).map_err(bad_edit)?;
-            if crate::intel_centre::needs_rebuild(&edit, &outcome) {
-                // A rebuild already running covers a second edit shortly after (the job reads the lists when it starts).
-                let _ = shared.jobs.start(shared, dyno_core::jobs::JobSpec::RebuildIntel);
-            }
-            if let dyno_core::intel_lists::IntelEdit::AddList {
-                source: dyno_core::intel_lists::NewSource::Url { .. },
-                ..
-            } = &edit
-            {
-                if let dyno_core::intel_lists::EditOutcome::Added { id } = &outcome {
-                    // A new subscription fetches at once (the user just asked for it).
-                    let _ = shared.jobs.start(shared, dyno_core::jobs::JobSpec::UpdateList { id: id.clone() });
-                }
-            }
-            Ok(Reply::IntelEdited(Box::new(outcome)))
+            Ok(edited(shared, &edit, outcome))
+        }
+        Request::ImportList { name, path } => {
+            let (edit, outcome) = shared.intel.import(name, std::path::Path::new(&path)).map_err(bad_edit)?;
+            Ok(edited(shared, &edit, outcome))
         }
         Request::GeoSummary => {
             if shared.intel.wants_geo() {
@@ -219,9 +243,9 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             };
             settings.url(&ip).map(Reply::Url).map_err(|e| bad(e.to_string()))
         }
-        Request::CounterObjects => shared.counters.objects().map(|o| Reply::CounterObjects(Box::new(o))),
-        Request::CounterObject { name } => shared.counters.object(&name).map(|o| Reply::CounterObject(Box::new(o))),
-        Request::CounterSearch { query, limit } => shared.counters.search(&query, limit).map(Reply::CounterHits),
+        Request::CounterObjects => shared.counters.objects(wants).map(|o| Reply::CounterObjects(Box::new(o))),
+        Request::CounterObject { name } => shared.counters.object(&name, wants).map(|o| Reply::CounterObject(Box::new(o))),
+        Request::CounterSearch { query, limit } => shared.counters.search(&query, limit, wants).map(Reply::CounterHits),
         Request::CounterValues { paths } => shared
             .counters
             .values(&paths, now())
@@ -276,10 +300,10 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
                 &find(&after)?,
             ))))
         }
-        Request::Inventory => Ok(Reply::Inventory(Box::new(crate::inventory::get(shared)))),
+        Request::Inventory => Ok(Reply::Inventory(Box::new(crate::inventory::get(shared, wants)))),
         Request::HelperStatus => Ok(Reply::HelperStatus(Box::new(shared.helper.status()))),
         Request::Issues { query } => crate::issues::overview(shared, query).map(|o| Reply::Issues(Box::new(o))),
-        Request::StartJob { spec } => shared.jobs.start(shared, spec).map(|s| Reply::Job(Box::new(s))),
+        Request::StartJob { spec } => shared.jobs.start_as(shared, spec, wants).map(|s| Reply::Job(Box::new(s))),
         Request::Jobs => Ok(Reply::Jobs(shared.jobs.statuses())),
         Request::CancelJob { id } => Ok(Reply::JobCancelled(shared.jobs.cancel(id))),
         Request::JobResult { id } => shared.jobs.output(id).map(|o| Reply::JobOutput(Box::new(o))),
@@ -358,7 +382,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         Request::AlarmHistory { alarm_id, limit } => Ok(Reply::AlarmChanges(
             lock(&shared.core).store.alarm_events(alarm_id, limit).map_err(internal)?,
         )),
-        Request::Health => Ok(Reply::Health(Box::new(health(shared)?))),
+        Request::Health => Ok(Reply::Health(Box::new(health(shared, wants)?))),
         Request::StartupEntries => {
             // The explicit request reads the OS again; the filter changes and the health report reuse the cached read.
             let mut startup = lock(&shared.ports.startup);
@@ -380,6 +404,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             .map(|r| Reply::Energy(Box::new(r)))
             .map_err(internal),
         Request::PowerIdleCancel => Ok(Reply::Power(Box::new(shared.power.idle_cancel(shared)))),
+        Request::PowerCountdownSeen { deadline } => Ok(Reply::Power(Box::new(shared.power.countdown_seen(shared, deadline)))),
         Request::PowerIdleSnooze { minutes } => Ok(Reply::Power(Box::new(shared.power.idle_snooze(shared, minutes)))),
         Request::PowerStopKeepAwake => Ok(Reply::Power(Box::new(shared.power.stop(shared)))),
         Request::WolDevices => shared.wol.view(shared).map(|v| Reply::Wol(Box::new(v))),
@@ -421,7 +446,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         | Request::DiskRings { .. }
         | Request::OpenFullDiskAccessSettings) => crate::disk::handle(shared, r),
         r @ (Request::SearchSeed { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. } | Request::StartupOverview { .. }) => {
-            crate::handlers_search::handle(shared, r)
+            crate::handlers_search::handle(shared, r, wants)
         }
         r @ (Request::Changes { .. } | Request::GpuProcesses | Request::SaveInventoryReport { .. } | Request::Maintenance) => {
             crate::extras::handle(shared, r)
@@ -506,19 +531,8 @@ fn save_settings(
     // The alert rules change only through `UpsertAlertRule` and `DeleteAlertRule`, whatever a window's copy holds.
     incoming.custom_alerts = core.settings.custom_alerts.clone();
     incoming.revision = core.settings.revision + 1;
-    // What the timed actions did (last day run, done) is the agent's own: a window's copy never rewinds it.
-    for e in &mut incoming.power.timed.entries {
-        if let Some(cur) = core
-            .settings
-            .power
-            .timed
-            .entries
-            .iter()
-            .find(|c| c.id == e.id && c.at_minute == e.at_minute && c.repeat == e.repeat)
-        {
-            (e.last_day, e.done) = (cur.last_day, cur.done);
-        }
-    }
+    // When the timed actions come next and how they went is the agent's own: a window's copy never rewinds it.
+    incoming.power.timed.keep_notes(&core.settings.power.timed);
     core.change_settings(&shared.dirs, |settings| {
         *settings = incoming;
         Ok(())
@@ -615,7 +629,12 @@ fn history(shared: &Shared, range: dyno_core::history::HistoryRange, end: Option
         top_consumers: top_consumers(&rows, 8),
         disk_trends,
         boots: s.boots(w.from.minus(30 * DAY), w.to).map_err(internal)?,
-        crashes: dyno_core::issues::crash_days(&s.issues(w.from, w.to, 20_000).map_err(internal)?, w.from, w.to, core.zone.as_ref()),
+        crashes: {
+            let issues = s.issues(w.from, w.to, 20_000).map_err(internal)?;
+            let days = dyno_core::issues::crash_days(&issues, w.from, w.to, core.zone.as_ref());
+            let any = days.iter().any(|d| d.crashes > 0);
+            dyno_core::issues::crashes_counted(days, any, &shared.issues.snapshot().0)
+        },
         core_points: {
             let raw = s.core_points(w.tier, w.from, w.to).map_err(internal)?;
             if w.resolution_ms > w.tier.step_ms() {
@@ -650,39 +669,49 @@ fn throttling(shared: &Shared) -> dyno_core::throttle::ThrottleOverview {
     shared.hardware.throttle_overview(&core.store, core.recent.back(), now())
 }
 
-fn anomalies(shared: &Shared) -> Vec<dyno_core::anomaly::Anomaly> {
+fn anomalies(shared: &Shared) -> Result<Vec<dyno_core::anomaly::Anomaly>, AgentError> {
     let core = lock(&shared.core);
     let t = now();
-    let rows = core.store.app_minutes(t.minus(6 * HOUR), t).unwrap_or_default();
-    let points = core.store.points(Tier::Minute, t.minus(6 * HOUR), t).unwrap_or_default();
+    let rows = core.store.app_minutes(t.minus(6 * HOUR), t).map_err(internal)?;
+    let points = core.store.points(Tier::Minute, t.minus(6 * HOUR), t).map_err(internal)?;
     let mut out = anomaly::memory_growth(&rows);
     out.extend(anomaly::periodic_spikes(&points, &rows));
     out.extend(core.crash_loops.clone());
-    out
+    Ok(out)
 }
 
-pub(crate) fn facts(shared: &Shared) -> SystemFacts {
-    {
-        let core = lock(&shared.core);
-        if let Some((at, f)) = &core.facts {
-            if at.elapsed() < FACTS_TTL {
-                return f.clone();
-            }
+/// The facts about this computer. `wants`: whether the kept ones are good enough.
+pub(crate) fn facts(shared: &Shared, wants: Wants) -> Result<ReadAt<SystemFacts>, AgentError> {
+    shared.facts.get(wants, |_| Ok(lock(&shared.ports.facts).facts()))
+}
+
+/// Why something is missing that Dyno keeps itself.
+const STORE_UNREAD: &str = "Dyno's own store could not be read.";
+
+/// Something of the store that the health score needs, or its gap among `unread`.
+fn or_unread<T: Default>(what: &'static str, read: Result<T, AgentError>, unread: &mut Vec<(&'static str, String)>) -> T {
+    read.unwrap_or_else(|e| {
+        log::error!("dyno-agent: health could not read from the store ({what}): {}", e.message);
+        unread.push((what, STORE_UNREAD.into()));
+        T::default()
+    })
+}
+
+fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthReport, AgentError> {
+    let facts = facts(shared, wants)?;
+    let mut unread = Vec::new();
+    let startup_read = {
+        let mut startup = lock(&shared.ports.startup);
+        if wants == Wants::Anew {
+            startup.refresh();
         }
-    }
-    let f = lock(&shared.ports.facts).facts();
-    lock(&shared.core).facts = Some((std::time::Instant::now(), f.clone()));
-    f
-}
-
-fn health(shared: &Shared) -> Result<dyno_core::health::HealthReport, AgentError> {
-    let facts = facts(shared);
-    let startup_read = lock(&shared.ports.startup).list();
+        startup.list()
+    };
     let (startup, startup_unread) = match startup_read {
         Ok(list) => (list, None),
         Err(e) => (Vec::new(), Some(e)),
     };
-    let anomalies = anomalies(shared);
+    let anomalies = or_unread("Unusual behaviour of apps", anomalies(shared), &mut unread);
     let core = lock(&shared.core);
     let sample = core.recent.back().cloned().ok_or_else(|| {
         AgentError::new(
@@ -691,13 +720,12 @@ fn health(shared: &Shared) -> Result<dyno_core::health::HealthReport, AgentError
         )
     })?;
     let t = now();
-    let trends: Vec<(String, dyno_core::forecast::Forecast)> = core
-        .store
-        .disk_free(t.minus(14 * DAY), t)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(disk, _, pts)| (disk, disk_full(&pts)))
-        .collect();
+    let free = or_unread(
+        "Free space over the last days",
+        core.store.disk_free(t.minus(14 * DAY), t).map_err(internal),
+        &mut unread,
+    );
+    let trends: Vec<(String, dyno_core::forecast::Forecast)> = free.into_iter().map(|(disk, _, pts)| (disk, disk_full(&pts))).collect();
     let system_disk = sample.disks.first().map(|d| d.id.clone()).unwrap_or_default();
     let lifespans = shared.hardware.lifespan_overview(&core.store, t).forecasts;
     // Shelved alarms are listed too; `assess` leaves them out of the cap.
@@ -718,13 +746,17 @@ fn health(shared: &Shared) -> Result<dyno_core::health::HealthReport, AgentError
         forecasts: &trends,
         startup: &startup,
         anomalies: &anomalies,
-        crashes_7d: core
-            .store
-            .count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t)
-            .unwrap_or(0),
+        crashes_7d: match core.store.count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t) {
+            Ok(n) => dyno_core::issues::crashes_counted(n, n > 0, &shared.issues.snapshot().0),
+            Err(e) => {
+                log::error!("dyno-agent: health could not read the crashes from the store: {e}");
+                Reading::unavailable(STORE_UNREAD)
+            }
+        },
         lifespans: &lifespans,
         alarms: &alarms,
         startup_unread: startup_unread.as_ref(),
+        unread,
     });
     // Bookkeeping for the weekly report's trend (one row per hour; a failed write loses one point, nothing else).
     let _ = core.store.put_score(t, report.score);
@@ -753,7 +785,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
     let from = to.minus(7 * DAY);
     // The score now is measured (and recorded for the trend); earlier weeks use what was recorded.
     let live_score = if weeks_ago == 0 {
-        health(shared).ok().map(|h| h.score)
+        health(shared, Wants::WhatIsKept).ok().map(|h| h.score)
     } else {
         None
     };
@@ -776,7 +808,8 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
             detail: a.detail,
         })
         .collect();
-    let crashes = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
+    let seen = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
+    let crashes = dyno_core::issues::crashes_counted(seen, seen > 0, &shared.issues.snapshot().0);
     let disks = s
         .disk_free(from.minus(14 * DAY), to)
         .map_err(internal)?

@@ -72,8 +72,11 @@ pub trait BenchEnv: Send + Sync {
     /// Whether the machine runs on battery now (`None` when unknown or no battery).
     fn on_battery(&self) -> Option<bool>;
     /// The volumes mounted now (the disk map's list); empty where the agent has none.
-    fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-        Vec::new()
+    ///
+    /// # Errors
+    /// The system did not give its list, and why.
+    fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+        Ok(Vec::new())
     }
     /// Memory available to start new work now, bytes (`None` when the agent has no reading).
     fn available_memory(&self) -> Option<u64> {
@@ -151,17 +154,15 @@ impl SystemctlControl {
 }
 
 impl UnitControl for SystemctlControl {
-    fn live(&self) -> Vec<unit::LiveUnit> {
-        let Ok(listed) = run_unit_command(&unit::list_command(), Duration::from_secs(5)) else {
-            return Vec::new();
-        };
-        unit::parse_unit_list(&listed)
+    fn live(&self) -> Result<Vec<unit::LiveUnit>, String> {
+        let listed = run_unit_command(&unit::list_command(), Duration::from_secs(5))?;
+        Ok(unit::parse_unit_list(&listed)
             .into_iter()
             .map(|u| {
                 let invocation_id = self.invocation_id(&u);
                 unit::LiveUnit { unit: u, invocation_id }
             })
-            .collect()
+            .collect())
     }
 
     fn stop(&self, unit_name: &str) {
@@ -921,10 +922,13 @@ impl BenchCentre {
             // The disk test is one measurement per drive; every other kind runs once.
             let targets: Vec<Option<disk_target::Target>> = if *kind == BenchKind::Disk {
                 let env = lock(&self.inner.env).clone();
-                disk_target::resolve(plan, &env.volumes(), &self.inner.scratch_root)
-                    .into_iter()
-                    .map(Some)
-                    .collect()
+                match env.volumes() {
+                    Ok(volumes) => disk_target::resolve(plan, &volumes, &self.inner.scratch_root),
+                    Err(why) => vec![disk_target::not_listed(&why, &self.inner.scratch_root)],
+                }
+                .into_iter()
+                .map(Some)
+                .collect()
             } else {
                 vec![None]
             };
@@ -1316,8 +1320,8 @@ mod tests {
             None
         }
 
-        fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-            self.volumes.clone()
+        fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+            Ok(self.volumes.clone())
         }
 
         fn space(&self, _: &str) -> Option<(u64, u64)> {
@@ -1474,8 +1478,8 @@ mod tests {
     }
 
     impl BenchEnv for Env {
-        fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-            vec![system_volume()]
+        fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+            Ok(vec![system_volume()])
         }
 
         fn identity(&self, _: &Path) -> std::io::Result<String> {

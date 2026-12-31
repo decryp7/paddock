@@ -1,6 +1,6 @@
 //! Which rows the list of processes has, and in which order.
 
-use crate::pages::words;
+use crate::pages::words::{self, Short};
 use dyno_core::grouping::AppGroup;
 use dyno_core::others::OtherUsers;
 use dyno_core::process::{Measured, Owner, Pid, ProcessRef, ProcessSample, RunState};
@@ -51,7 +51,7 @@ pub(super) struct Row {
     /// Read and written together, each second.
     pub disk: Cell,
     pub partial: Partial,
-    pub user: Option<String>,
+    pub user: Short,
     pub pid: Option<Pid>,
     /// The process, when it is one: an app with a single process is that process too.
     pub process: Option<ProcessRef>,
@@ -71,6 +71,21 @@ fn cell<T: Copy>(value: &Measured<T>, number: impl Fn(T) -> f64) -> Cell {
         Measured::Value(v) => Ok(number(*v)),
         Measured::Unavailable { reason } => Err(words::why(*reason)),
     }
+}
+
+fn account(p: &ProcessSample) -> Short {
+    Short::measured(&p.user, Clone::clone)
+}
+
+/// The account of all of them. One that isn't known could be another one.
+fn accounts(members: &[&ProcessSample]) -> Short {
+    let known: HashSet<&str> = members.iter().filter_map(|m| m.user_name()).collect();
+    if known.len() > 1 {
+        return Short::Says("Several".into());
+    }
+    let mut all = members.iter().map(|m| account(m));
+    let first = all.next().unwrap_or(Short::Nothing);
+    all.find(|one| matches!(one, Short::NotKnown(_))).unwrap_or(first)
 }
 
 /// Both halves together, or the one that could be read.
@@ -115,7 +130,7 @@ impl Row {
             memory: cell(&p.memory, |v| v as f64),
             disk: disk(p),
             partial: Partial::of(&[p], true),
-            user: p.user_name().map(str::to_owned),
+            user: account(p),
             pid: Some(p.pid),
             process: Some(p.reference()),
             open,
@@ -124,8 +139,6 @@ impl Row {
     }
 
     fn app(app: &AppGroup, members: &[&ProcessSample], open: Option<bool>) -> Self {
-        let mut users = members.iter().filter_map(|m| m.user_name());
-        let user = users.next().map(|first| if users.all(|u| u == first) { first } else { "Several" });
         Self {
             key: Key::App(app.id.clone()),
             level: 0,
@@ -141,7 +154,7 @@ impl Row {
             } else {
                 Partial::default()
             },
-            user: user.map(str::to_owned),
+            user: accounts(members),
             pid: match app.pids[..] {
                 [one] => Some(one),
                 _ => None,
@@ -170,7 +183,7 @@ impl Row {
                 memory: all.partial,
                 disk: false,
             },
-            user: None,
+            user: Short::Nothing,
             pid: None,
             process: None,
             open: None,
@@ -198,10 +211,10 @@ fn turned(ordering: Ordering, order: Order) -> Ordering {
 
 /// Rows that are alike stand by their names, so that they don't jump.
 fn compare(a: &Row, b: &Row, by: Sort) -> Ordering {
-    let lower = |r: &Row| r.user.as_ref().map(|u| u.to_lowercase());
+    let lower = |r: &Row| r.user.text().to_lowercase();
     let first = match by.column {
         "name" => turned(a.lower.cmp(&b.lower), by.order),
-        "user" => turned(lower(a).cmp(&lower(b)), by.order),
+        "user" => (a.user.rank().cmp(&b.user.rank())).then_with(|| turned(lower(a).cmp(&lower(b)), by.order)),
         "pid" => turned(a.pid.cmp(&b.pid), by.order),
         "memory" => known_first(&a.memory, &b.memory, by.order),
         "disk" => known_first(&a.disk, &b.disk, by.order),

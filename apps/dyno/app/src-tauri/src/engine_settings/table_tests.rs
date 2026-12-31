@@ -257,3 +257,52 @@ fn a_lookup_site_fills_in_both_addresses() {
     );
     assert!(set(&usual, IP, "").is_err() && set(&routing, ASN, "").is_ok());
 }
+
+fn object(key: &str, value: Value) -> Map<String, Value> {
+    Map::from_iter([(key.to_owned(), value)])
+}
+
+#[test]
+fn what_somebody_else_changed_is_named_in_words() {
+    let mut now = Settings::default();
+    now.alerts.low_disk_percent = 20.0;
+    now.alerts.enabled = false;
+    let says = |key: &str, seen: Value, wanted: Value| changed_elsewhere(&now, "alerts", &object(key, seen), &object(key, wanted));
+    let disk = "alerts.lowDiskPercent";
+    assert_eq!(
+        says(disk, json!(10.0), json!(15)).as_deref(),
+        Some("Another program changed this to 20 % free meanwhile, so yours was not saved.")
+    );
+    assert_eq!(says(disk, json!(20.0), json!(15)), None, "the window had it");
+    assert_eq!(says(disk, json!(10.0), json!(20)), None, "it is as wanted already");
+    // A switch has two places, so whoever turns it finds it so already.
+    assert_eq!(says("alerts.enabled", json!(true), json!(false)), None);
+    assert!(says("alerts.enabled", json!(true), json!(true)).unwrap().contains("to Off "));
+    // What the window never showed can't be compared.
+    assert!(changed_elsewhere(&now, "alerts", &Map::new(), &object(disk, json!(15))).is_some());
+}
+
+#[test]
+fn a_shorter_history_says_what_goes() {
+    let asks = |key: &str, before: i64, after: i64| loses("measuring", &object(key, before.into()), &object(key, after.into()));
+    let question = |title: &str, message: &str| Some((title.to_owned(), message.to_owned()));
+    assert_eq!(
+        asks("retention.minuteDays", 30, 3),
+        question(
+            "Keep 1-minute averages for 3 days?",
+            "Older ones are deleted for good, up to 27 days of them."
+        )
+    );
+    assert_eq!(
+        asks("retention.rawHours", 2, 1),
+        question(
+            "Keep raw samples for 1 hour?",
+            "Older ones are deleted for good, up to 1 hour of them."
+        )
+    );
+    for key in ["retention.quarterHourDays", "retention.hourDays"] {
+        assert!(asks(key, 90, 89).is_some(), "{key}");
+        assert_eq!([asks(key, 90, 90), asks(key, 90, 91)], [None, None], "{key}");
+    }
+    assert_eq!(asks("sampling.intervalMs", 5000, 500), None);
+}

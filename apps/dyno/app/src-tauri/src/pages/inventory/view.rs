@@ -1,11 +1,13 @@
 use super::art::{self, Art};
 use super::chip::{apple_package, is_apple, soldered, Package, Part};
-use super::model::{cell, cores, drive, facts, hint_tone, maker, slots, speed, tags, Drive, Slot, Slots};
+use super::model::{cell, drive, facts, hint_tone, maker, processor, slots, speed, tags, Drive, Slot, Slots};
 use crate::data::{Asked, Came, Counts, From, How, Question};
 use crate::pages::parts::{badge, card, column, heading, in_place, note, row, said, text, title, Tone};
 use crate::pages::source::source;
 use crate::pages::words::memory;
 use dyno_core::inventory::{FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, SystemInventory};
+use dyno_core::metrics::Reading;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use gpui::button::{Button, Kind};
 use gpui::component::{Icon, IconName};
@@ -280,12 +282,28 @@ fn device(art: &Art, wide: f32, kind: &'static str, name: &str, about: String, c
         .child(words)
 }
 
+fn known<T>(reading: &Reading<T>) -> Result<&T, &str> {
+    match reading {
+        Reading::Available(value) => Ok(value),
+        Reading::Unavailable(why) => Err(why),
+    }
+}
+
 fn devices(inventory: &SystemInventory, cx: &App) -> Div {
     let t = *Theme::get(cx);
     let region = Region::get(cx);
-    let cpu = &inventory.cpu;
-    let processor = device(&art::processor(), 72.0, "Processor", &cpu.name, cores(cpu, region), cx);
-    let drives = inventory.disks.iter().map(|d| {
+    let (name, about) = processor(&inventory.cpu, region);
+    let processor = device(&art::processor(), 72.0, "Processor", &name, about, cx);
+    let unknown = match &inventory.disks {
+        ListOrReason::Items { .. } => None,
+        ListOrReason::Unavailable(why) => Some(note(
+            "inventory-drives-unknown",
+            Tone::Info,
+            format!("The drives are not known. {why}"),
+            cx,
+        )),
+    };
+    let drives = inventory.disks.items().unwrap_or_default().iter().map(|d| {
         let kind = drive(&d.name, d.removable);
         let wide = match kind {
             Drive::Nvme => 144.0,
@@ -297,7 +315,7 @@ fn devices(inventory: &SystemInventory, cx: &App) -> Div {
         device(&art::drive(kind, d.total_bytes), wide, "Drive", &d.name, about, cx)
     });
     let all = div().flex().flex_wrap().gap(t.space.s3).child(processor).children(drives);
-    card(cx).child(title("Processor and storage", cx)).child(all)
+    card(cx).child(title("Processor and storage", cx)).child(all).children(unknown)
 }
 
 impl Inventory {
@@ -315,7 +333,7 @@ impl Inventory {
     }
 
     fn came(&mut self, cx: &mut Context<Self>) {
-        let rows = self.inventory.read(cx).last_known().and_then(|x| match &x.memory {
+        let rows = self.inventory.read(cx).last_known().and_then(|x| match x.memory.value()? {
             MemoryLayout::Slots(array) => Some(Modules(slots(array, &x.hints))),
             MemoryLayout::Unified { .. } | MemoryLayout::TotalOnly { .. } => None,
         });
@@ -339,8 +357,12 @@ impl Inventory {
         let region = Region::get(cx);
         let asked = self.inventory.clone();
         let again = move |cx: &mut App| asked.update(cx, Asked::again);
-        let (views, body): (_, AnyElement) = match (&x.memory, &self.modules) {
-            (MemoryLayout::Slots(array), Some(table)) => {
+        let (views, body): (_, AnyElement) = match (known(&x.memory), &self.modules) {
+            (Err(why), _) => {
+                let why = format!("The memory is not known. {why}");
+                (None, note("inventory-memory-unknown", Tone::Info, why, cx).into_any_element())
+            }
+            (Ok(MemoryLayout::Slots(array)), Some(table)) => {
                 let slots = &table.read(cx).rows().0;
                 let body = if self.as_table {
                     let high: Pixels = table.read(cx).whole_height(cx).min(px(420.0));
@@ -352,17 +374,16 @@ impl Inventory {
                 (Some(self.views(cx)), body.into_any_element())
             }
             // The rows are made as soon as the answer is there.
-            (MemoryLayout::Slots(_), None) => (None, div().into_any_element()),
-            (MemoryLayout::Unified { total, kind, .. }, _) => {
+            (Ok(MemoryLayout::Slots(_)), None) => (None, div().into_any_element()),
+            (Ok(MemoryLayout::Unified { total, kind, .. }), _) => {
                 let size = memory(*total, region);
-                let (name, package) = if is_apple(&x.cpu.name) {
-                    (x.cpu.name.clone(), apple_package(&x.cpu.name, x.cpu.physical_cores, &size, *kind))
-                } else {
-                    ("Memory soldered to the mainboard".into(), soldered(*total, &size, *kind))
+                let (name, package) = match x.cpu.value().filter(|cpu| is_apple(&cpu.name)) {
+                    Some(cpu) => (cpu.name.clone(), apple_package(&cpu.name, cpu.physical_cores, &size, *kind)),
+                    None => ("Memory soldered to the mainboard".into(), soldered(*total, &size, *kind)),
                 };
                 (None, chip(name.into(), &package, cx).into_any_element())
             }
-            (MemoryLayout::TotalOnly { total, reason }, _) => {
+            (Ok(MemoryLayout::TotalOnly { total, reason }), _) => {
                 let why = format!("Dyno could not read the individual modules: {}", reason.reason);
                 let size = title(format!("{} installed", memory(*total, region)), cx);
                 let body = column(t.space.s2).child(size);

@@ -199,7 +199,7 @@ impl Counters {
         let Some(opened) = &mut self.opened else {
             return;
         };
-        let Some(inside) = opened.inside.read(cx).last_known().cloned() else {
+        let Some(inside) = opened.inside.read(cx).last_known().map(|o| o.value().clone()) else {
             return;
         };
         // The person's choice stays when the object is read again.

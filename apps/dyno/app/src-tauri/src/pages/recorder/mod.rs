@@ -9,7 +9,7 @@ use super::told::{switch, Does, Told};
 use super::words::{memory, moment, percent};
 use crate::data::{self, Asked, Came, Counts, From, How, Question};
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::recorder::{RecorderSample, RecorderSnapshot, RecorderSnapshotInfo};
+use dyno_core::recorder::{RecorderSample, RecorderSnapshot, RecorderSnapshotInfo, MAX_SNAPSHOTS};
 use dyno_core::settings::Settings;
 use gpui::button::{Button, Kind};
 use gpui::chart::{Axis, Chart, Data, Measure, Scale};
@@ -85,6 +85,9 @@ pub struct Recorder {
     settings: Entity<Told<Settings>>,
     /// The capture that the person chose. `None`: the newest.
     chosen: Option<u64>,
+    /// Whether the chosen one stood in the list, and whether it went since.
+    listed: bool,
+    gone: bool,
     /// The time of all charts, with the moment that the person chose.
     axis: Entity<Axis>,
     charts: [Entity<Chart>; 5],
@@ -130,6 +133,8 @@ impl Recorder {
             capture,
             settings,
             chosen: None,
+            listed: false,
+            gone: false,
             axis,
             charts,
             captures_now: Does::default(),
@@ -159,10 +164,14 @@ impl Recorder {
 
     /// The capture that is to be shown, asked for once. The one before goes, so that it never stands under the name of another.
     fn opens(&mut self, cx: &mut Context<Self>) {
-        let captures = answered(&self.captures, cx);
-        let Some(id) = captures.and_then(|list| shown(list, self.chosen)) else {
-            return;
-        };
+        let Some(list) = answered(&self.captures, cx) else { return };
+        let is_there = self.chosen.is_some_and(|id| list.iter().any(|info| info.id == id));
+        let first = shown(list, self.chosen);
+        if self.listed && !is_there {
+            (self.chosen, self.gone) = (None, true);
+        }
+        self.listed = is_there;
+        let Some(id) = first else { return };
         if self.capture.read(cx).chosen() != Some(&Capture(id)) {
             self.capture = cx.new(Asked::new);
             self._hears_capture = Self::hears(&self.capture, cx);
@@ -171,7 +180,7 @@ impl Recorder {
     }
 
     fn chooses(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.chosen = Some(id);
+        (self.chosen, self.listed, self.gone) = (Some(id), false, false);
         self.opens(cx);
         cx.notify();
     }
@@ -225,7 +234,7 @@ impl Recorder {
             let then = |page: &mut Self, outcome: data::Outcome<u64>, cx: &mut Context<Self>| {
                 // at once: which capture is chosen; why it didn't work stands on the page already
                 if let Ok(id) = outcome.into_result() {
-                    page.chosen = Some(id);
+                    (page.chosen, page.listed, page.gone) = (Some(id), false, false);
                     page.captures.update(cx, |captures, cx| captures.again(cx));
                 }
             };
@@ -271,7 +280,7 @@ impl Recorder {
 
     fn recording(&self, on: bool, cx: &Context<Self>) -> Div {
         let change = cx.listener(|page: &mut Self, on: &bool, _, cx| page.records(*on, cx));
-        let words = "Recording is off, so an alarm can't save the minutes before it. You can still capture what the agent has.";
+        let words = "Recording is off, so an alarm can't save the minutes before it, and there is nothing to capture.";
         column(Theme::get(cx).space.s2)
             .child(
                 div()
@@ -305,7 +314,15 @@ impl Recorder {
                         .child(said(t.text.label, size(info, region)).text_color(t.colors.text_muted)),
                 )
         });
-        card(cx).w(px(260.0)).flex_none().child(title("Saved captures", cx)).children(lines)
+        let gone = "The capture that you had open is no longer kept. This is the newest one.";
+        let keeps = format!("Dyno keeps the last {MAX_SNAPSHOTS}. An older one goes when a new one comes.");
+        card(cx)
+            .w(px(260.0))
+            .flex_none()
+            .child(title("Saved captures", cx))
+            .child(said(t.text.label, keeps).text_color(t.colors.text_muted))
+            .children(self.gone.then(|| note("capture-gone", Tone::Info, gone, cx)))
+            .children(lines)
     }
 
     fn timeline(&self, capture: &RecorderSnapshot, cx: &Context<Self>) -> AnyElement {

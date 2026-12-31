@@ -1,8 +1,8 @@
 //! The rows of a table that is read as a whole: words in cells, in one list or in groups that fold.
 
-use crate::data::{self, Asked, Question};
-use crate::pages::parts::{badge, Tone};
-use crate::pages::words::Short;
+use super::parts::{badge, Tone};
+use super::words::Short;
+use crate::data::{self, Asked, Came, Question};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
 use gpui::table::{Branch, Column, Order, Rows, Sort, Table, Width};
@@ -10,7 +10,7 @@ use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
     div, px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -35,8 +35,8 @@ pub(crate) struct Cell {
     look: Look,
 }
 
-#[cfg(test)]
 impl Cell {
+    /// Its words.
     pub fn says(&self) -> &str {
         &self.words
     }
@@ -163,6 +163,11 @@ impl Lines {
 
     fn at(&self, place: u64) -> Option<(usize, Option<usize>)> {
         self.shown.get(usize::try_from(place).ok()?).copied()
+    }
+
+    /// A row by its key, however the rows are sorted.
+    pub fn line(&self, key: &(usize, Option<usize>)) -> Option<&Line> {
+        self.groups.get(key.0)?.lines.get(key.1?)
     }
 
     fn cell_at(&self, place: u64, column: &'static str) -> Option<&Cell> {
@@ -328,6 +333,16 @@ pub(crate) fn list(columns: Vec<Column>, sort: Option<Sort>, empty: &'static str
 /// The last answer, to make the rows of a table from it. How old it is is said by [`Asked::draw`], and the table stands only in that.
 pub(crate) fn answered<'a, Q: Question>(asked: &'a Entity<Asked<Q>>, cx: &'a App) -> Option<&'a Q::Answer> {
     data::all(asked.read(cx)).shows(&data::standing(cx)).however_old()
+}
+
+/// Calls `sees` after each answer, and draws it again when anything about the question changes.
+pub(super) fn hears<V: 'static, Q: Question>(
+    asked: &Entity<Asked<Q>>,
+    sees: fn(&mut V, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> [Subscription; 2] {
+    let came = cx.subscribe(asked, move |page, _, _: &Came, cx| sees(page, cx));
+    [came, cx.observe(asked, |_, _, cx| cx.notify())]
 }
 
 /// What a table does with its rows.

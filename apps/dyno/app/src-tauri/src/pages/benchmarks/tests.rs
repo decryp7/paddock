@@ -16,6 +16,7 @@ use dyno_core::bench::{
 };
 use dyno_core::disk::volume::{NetworkProtocol, Volume, VolumeLocation};
 use dyno_core::metrics::{BatterySample, PowerSource, Reading};
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use dyno_platform::fake::quiet_sample;
@@ -891,17 +892,22 @@ fn two_runs_are_compared_and_one_is_deleted(cx: &mut TestAppContext) {
 fn on_battery_the_person_is_asked_first(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let mut sample = quiet_sample(Timestamp(jiff::Timestamp::now().as_millisecond()));
-    sample.battery = Reading::Available(BatterySample {
+    sample.battery = Reading::Available(Some(BatterySample {
         charge: 80.0,
         source: PowerSource::Battery,
         health: 100.0,
         cycles: None,
         seconds_to_empty: None,
-    });
+    }));
     stage.agent.fake.push_sample(sample);
     let main = page_with(&stage, Measures::until_stopped());
     let shared = stage.agent.shared();
-    let on_battery = || lock(&shared.core).recent.back().is_some_and(|s| s.battery.value().is_some());
+    let on_battery = || {
+        lock(&shared.core)
+            .recent
+            .back()
+            .is_some_and(|s| s.battery.value().is_some_and(Option::is_some))
+    };
     stage.until("the agent knows of the battery", on_battery);
     main.click("run-benchmarks");
     stage.until("it asks", || main.shows("battery-question"));
@@ -1122,7 +1128,7 @@ fn a_drive_that_comes_while_the_page_asks_is_seen_too(cx: &mut TestAppContext) {
     stage.until("the page asks", || asked.load(Ordering::SeqCst));
     let mut cx = stage.cx.clone();
     let hears = cx.new(|cx| {
-        let news = data::news(cx, |hears: &mut Hears, _: Answer<Vec<Volume>>, _| hears.times += 1);
+        let news = data::news(cx, |hears: &mut Hears, _: Answer<ListOrReason<Volume>>, _| hears.times += 1);
         Hears { times: 0, _news: news }
     });
     stage.agent.drives_with(vec![OnWork::system()]);
@@ -1130,6 +1136,24 @@ fn a_drive_that_comes_while_the_page_asks_is_seen_too(cx: &mut TestAppContext) {
     stage.until("the page heard of the new drive", || stage.cx.read(|cx| hears.read(cx).times > 0));
     drop(goes_on);
     stage.until("the new drive is there", || main.shows("drive /Volumes/Work"));
+}
+
+/// No list of drives is not a computer without drives: the form says why, and takes them when they are there.
+#[gpui::test]
+fn drives_that_nobody_could_read_are_not_no_drives(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = OnWork::page(&stage, false, &OnWork::system(), vec![OnWork::system()]);
+    main.click("lifespan");
+    stage.agent.drives_unread("The system refused it.");
+    main.click("benchmarks");
+    stage.until("the form is there", || main.shows("preset Full"));
+    main.click("preset Full");
+    stage.until("the reason is there", || {
+        main.shows("The drives are not known. The system refused it.")
+    });
+    assert!(main.shows("drives-again") && !main.shows("The system names no drive. Dyno tests the system drive."));
+    stage.agent.drives_with(volumes());
+    stage.until("the drives are there", || main.shows("drive /Volumes/Work"));
 }
 
 /// Another window or the command line deletes a run that is compared here.

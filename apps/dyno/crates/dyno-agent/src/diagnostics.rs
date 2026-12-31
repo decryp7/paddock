@@ -8,6 +8,7 @@ use crate::helper_link::CallError;
 use dyno_core::diagnostics::{DiagnosticsFile, DiagnosticsFiles};
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::metrics::Reading;
+use dyno_core::read_at::Wants;
 use dyno_core::recorder::CaptureReason;
 use serde::Serialize;
 
@@ -66,7 +67,7 @@ fn json<T: Serialize>(v: &T) -> String {
 /// Collects the agent's files. Slow only the first time (the inventory is read then). A part that cannot be collected becomes a
 /// note, never a failure of the rest.
 pub fn collect(shared: &Shared) -> DiagnosticsFiles {
-    let inventory = crate::inventory::get(shared);
+    let inventory = crate::inventory::get(shared, Wants::WhatIsKept);
     let t = now();
     let (zone, settings, alarms, stats, events, activity, alerts, recorder) = {
         let core = lock(&shared.core);
@@ -97,6 +98,7 @@ pub fn collect(shared: &Shared) -> DiagnosticsFiles {
             show_loopback: true,
             ..Default::default()
         },
+        dyno_core::read_at::Wants::WhatIsKept,
     );
     let mut out = DiagnosticsFiles::default();
     let mut add = |name: &str, what: &str, text: String| out.files.push(DiagnosticsFile::new(name, what, text));

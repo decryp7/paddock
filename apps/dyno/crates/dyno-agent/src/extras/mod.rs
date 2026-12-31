@@ -7,6 +7,7 @@ pub mod finder;
 use crate::agent::{lock, now, Shared};
 use crate::helper_first::HelperPort;
 use crate::helper_readers::extras::HelperExtras;
+use crate::keeps::{Keeps, Readers};
 use dyno_core::extras::boot::{self, BootReport, BootRow, SettleTracker};
 use dyno_core::extras::changes::{diff_software, diff_startup, timeline, Change, ChangesQuery};
 use dyno_core::extras::gpu::GpuReport;
@@ -15,6 +16,7 @@ use dyno_core::extras::software::{render_report, validate_destination, Inventory
 use dyno_core::extras::usage::{self, UsageReport};
 use dyno_core::metrics::Reading;
 use dyno_core::protocol::{AgentError, BootRecord, ErrorCode, Reply, Request, SavedInventory};
+use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::{Timestamp, DAY, HOUR, SECOND};
 use dyno_platform::runner::{SystemRunner as OsRunner, ToolRunner};
@@ -54,43 +56,15 @@ fn internal(msg: impl std::fmt::Display) -> AgentError {
     AgentError::new(ErrorCode::Internal, msg.to_string())
 }
 
-/// So long after a reading in the background the page that waits for it gets what it brought. The page asks every ten seconds. Later it is
-/// somebody else who asks, and wants to know what is there then.
-const AWAITED: Duration = Duration::from_secs(60);
-
-/// The software list as it was read last in this run.
-struct KeptSoftware {
-    since: Instant,
-    read_at: Timestamp,
-    /// The page waits for it: it got the list of an earlier run, and this one was read for it meanwhile.
-    is_awaited: bool,
-    list: SoftwareInventory,
-}
-
-impl KeptSoftware {
-    /// The list with the time of its reading, so that nobody takes it for one that was read for them. `None` when it is older than this.
-    fn given(&self, longest: Duration) -> Option<SoftwareInventory> {
-        (self.since.elapsed() < longest).then(|| SoftwareInventory {
-            read_at: Some(self.read_at),
-            ..self.list.clone()
-        })
-    }
-}
+impl Readers for SoftwareInventory {}
 
 /// See the module docs.
 pub struct ExtrasCentre {
     tools: Mutex<Arc<dyn ToolRunner>>,
     os: Mutex<&'static str>,
     own_folder: bool,
-    software: Arc<Mutex<Option<KeptSoftware>>>,
-    /// A read of the software list for the saved one is under way in the background.
-    software_refreshing: Arc<std::sync::atomic::AtomicBool>,
-    /// When and why that read brought nothing, until the page has got it.
-    software_failed: Arc<Mutex<Option<(Instant, String)>>>,
-    /// [`AWAITED`]; a test waits less.
-    awaited: Mutex<Duration>,
-    /// Its thread, so a test can wait for it to end.
-    software_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The software list. Its reader ends with a sentence for the person.
+    software: Keeps<SoftwareInventory, String>,
     /// The readings the helper can give better (what keeps Windows awake); none until the agent is
     /// composed with a helper port ([`ExtrasCentre::use_helper`]), and then everything is read on this computer as before.
     pub(crate) helper: Mutex<Option<HelperExtras>>,
@@ -106,23 +80,16 @@ impl ExtrasCentre {
             tools: Mutex::new(Arc::new(OsRunner)),
             os: Mutex::new(std::env::consts::OS),
             own_folder,
-            software: Arc::new(Mutex::new(None)),
-            software_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            software_failed: Arc::new(Mutex::new(None)),
-            awaited: Mutex::new(AWAITED),
-            software_thread: Mutex::new(None),
+            software: Keeps::new(SOFTWARE_TTL),
             helper: Mutex::new(None),
             helper_port: Mutex::new(None),
             counter: AtomicU64::new(1),
         }
     }
 
-    /// Waits for the background read of the software list (started to replace a saved list), if one is running.
+    /// Tests: waits for the background read of the software list, if one is running.
     pub fn wait_background_software(&self) {
-        let handle = lock(&self.software_thread).take();
-        if let Some(h) = handle {
-            let _ = h.join();
-        }
+        assert!(self.software.is_quiet(Duration::from_secs(300)), "a hang guard");
     }
 
     /// Gives the extras the helper: what keeps Windows awake is then read helper first, and say
@@ -142,12 +109,12 @@ impl ExtrasCentre {
         let (tools, os) = (self.tools(), self.os());
         let mut helper = lock(&self.helper);
         let Some(h) = helper.as_mut().filter(|_| os == "windows") else {
-            return dyno_platform::extras::sleep_report(tools.as_ref(), os);
+            return dyno_platform::extras::sleep_report(tools.as_ref(), os, now());
         };
         let mut via = ReadVia::Local;
         // This runs as the job a person started (the Sleep tab's refresh): a helper left alone after a hang is asked again now.
         h.wakes.retry_now();
-        let mut report = dyno_platform::extras::sleep_report_with(tools.as_ref(), os, &mut || {
+        let mut report = dyno_platform::extras::sleep_report_with(tools.as_ref(), os, now(), &mut || {
             let own = tools.clone();
             h.wakes
                 .reading_mut()
@@ -166,12 +133,12 @@ impl ExtrasCentre {
     /// Tests: replaces the tool runner for system tools.
     pub fn use_tools(&self, tools: Arc<dyn ToolRunner>) {
         *lock(&self.tools) = tools;
-        *lock(&self.software) = None;
+        self.software.forget();
     }
 
     /// Tests: how long the page gets what was read for it in the background.
     pub fn use_awaited(&self, longest: Duration) {
-        *lock(&self.awaited) = longest;
+        self.software.remembers_failures_for(longest);
     }
 
     /// Tests: pretend to be another OS (`macos`, `windows`, `linux`).
@@ -209,104 +176,69 @@ pub fn handle(shared: &Arc<Shared>, request: Request) -> Result<Reply, AgentErro
 
 /// The key of the saved software list in the cache (`view_saved`) and its document format.
 const SAVED_SOFTWARE: &str = "extras.software";
-const SAVED_FORMAT: u32 = 1;
+const SAVED_FORMAT: u32 = 2;
 
-/// The software list as read now, or from the last ten minutes. Always a list that was read in this run (the changes timeline
+/// Reads the list from the system and saves it for the next run.
+fn reads_software(shared: &Shared) -> impl FnOnce(Timestamp) -> Result<SoftwareInventory, String> + Send + 'static {
+    let (tools, os, cache) = (shared.extras.tools(), shared.extras.os(), shared.cache.clone());
+    move |began| {
+        let list = dyno_platform::extras::software_list(tools.as_ref(), os, &dyno_platform::extras::registry_has)
+            .inspect_err(|why| log::warn!("dyno-agent: the installed software could not be listed: {why}"))?;
+        if let Some(cache) = cache {
+            match serde_json::to_string(&ReadAt::new(&list, began)) {
+                Ok(json) => cache.put_view(SAVED_SOFTWARE, SAVED_FORMAT, json),
+                Err(e) => log::warn!("dyno-agent: the software list could not be saved for the next start: {e}"),
+            }
+        }
+        Ok(list)
+    }
+}
+
+/// The software list as read now, or from the last ten minutes. Always one that was read in this run (the changes timeline
 /// compares it with the last baseline, which a saved list would make look like nothing changed).
-pub fn software(shared: &Shared) -> SoftwareInventory {
-    let x = &shared.extras;
-    if let Some(list) = lock(&x.software).as_ref().and_then(|kept| kept.given(SOFTWARE_TTL)) {
-        return list;
-    }
-    read_software(&x.software, false, x.tools(), x.os(), shared.cache.as_ref())
+///
+/// # Errors
+/// It could not be read.
+pub fn software(shared: &Shared, wants: Wants) -> Result<ReadAt<SoftwareInventory>, String> {
+    shared.extras.software.get(wants, reads_software(shared))
 }
 
-/// Reads the list from the system, remembers it for [`SOFTWARE_TTL`] and keeps it for the next run.
-fn read_software(
-    memory: &Mutex<Option<KeptSoftware>>,
-    is_awaited: bool,
-    tools: Arc<dyn ToolRunner>,
-    os: &'static str,
-    cache: Option<&crate::cache::Cache>,
-) -> SoftwareInventory {
-    let list = dyno_platform::extras::software_list(tools.as_ref(), os);
-    if list.unavailable.is_none() {
-        *lock(memory) = Some(KeptSoftware {
-            since: Instant::now(),
-            read_at: now(),
-            is_awaited,
-            list: list.clone(),
-        });
-        if let (Some(cache), Ok(json)) = (cache, serde_json::to_string(&list)) {
-            cache.put_view(SAVED_SOFTWARE, SAVED_FORMAT, json);
-        }
-    }
-    list
-}
-
-/// The software list for the Extras page. Before the first read of this run, the list an earlier run saved answers at once (with
-/// `saved_at`) and the system is read again in the background, so asking again a moment later gives the fresh one. Otherwise the person
-/// wants to know what is there now, so the system is read, however new the kept list is.
-pub fn software_for_page(shared: &Shared) -> SoftwareInventory {
-    let x = &shared.extras;
-    let longest = *lock(&x.awaited);
-    let first_of_this_run = lock(&x.software).is_none();
-    let saved = first_of_this_run.then(|| saved_software(shared)).flatten();
-    let Some(mut saved) = saved else {
-        let awaited = lock(&x.software)
-            .as_mut()
-            .and_then(|kept| std::mem::take(&mut kept.is_awaited).then(|| kept.given(longest)).flatten());
-        return awaited.unwrap_or_else(|| read_software(&x.software, false, x.tools(), x.os(), shared.cache.as_ref()));
-    };
-    // It is said once, and the page asks no more. Whoever wants to try again asks, and the system is read again.
-    if let Some((_, why)) = lock(&x.software_failed).take().filter(|(since, _)| since.elapsed() < longest) {
-        saved.unavailable = Some(why);
-        return saved;
-    }
-    if !x.software_refreshing.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        let (memory, failed, tools, os, cache, flag) = (
-            x.software.clone(),
-            x.software_failed.clone(),
-            x.tools(),
-            x.os(),
-            shared.cache.clone(),
-            x.software_refreshing.clone(),
-        );
-        let spawned = std::thread::Builder::new().name("dyno-software-refresh".into()).spawn({
-            let flag = flag.clone();
-            move || {
-                match read_software(&memory, true, tools, os, cache.as_ref()).unavailable {
-                    None => log::info!("Installed software listed again in the background"),
-                    Some(why) => {
-                        log::warn!("Installed software could not be listed again in the background: {why}");
-                        *lock(&failed) = Some((Instant::now(), why));
-                    }
-                }
-                flag.store(false, std::sync::atomic::Ordering::SeqCst);
+/// The software list for the Extras page: at once the one there is, also of an earlier run, while a newer one is read. A person who reads
+/// again gets what is there now.
+///
+/// # Errors
+/// It could not be read, and there is none from before.
+pub fn software_for_page(shared: &Shared, wants: Wants) -> Result<ReadAt<SoftwareInventory>, String> {
+    let kept = &shared.extras.software;
+    if wants == Wants::WhatIsKept {
+        if kept.is_empty() {
+            if let Some(saved) = saved_software(shared) {
+                kept.of_an_earlier_run(saved);
             }
-        });
-        match spawned {
-            Ok(h) => *lock(&x.software_thread) = Some(h),
-            Err(e) => {
-                *lock(&x.software_failed) = Some((Instant::now(), format!("Dyno could not begin to read it: {e}")));
-                flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        if !kept.is_empty() {
+            if let Ok(list) = kept.meanwhile("dyno-software-refresh", reads_software(shared)) {
+                return Ok(list);
             }
         }
     }
-    saved
+    software(shared, wants)
 }
 
-/// The list an earlier run saved, with the time it was saved; `None` when there is none or it does not parse.
-fn saved_software(shared: &Shared) -> Option<SoftwareInventory> {
-    let (format, at, data) = shared.cache.as_ref()?.view(SAVED_SOFTWARE)?;
+/// The list an earlier run saved; `None` when there is none or it does not parse.
+fn saved_software(shared: &Shared) -> Option<ReadAt<SoftwareInventory>> {
+    let (format, _, data) = shared.cache.as_ref()?.view(SAVED_SOFTWARE)?;
     if format != SAVED_FORMAT {
         return None;
     }
-    let parsed: SoftwareInventory = serde_json::from_str(&data).ok()?;
+    let parsed: ReadAt<SoftwareInventory> = serde_json::from_str(&data)
+        .inspect_err(|e| log::warn!("dyno-agent: the saved software list can't be used, so it is read anew: {e}"))
+        .ok()?;
     // Bound it again as the system's answer is: the file is not trusted more.
-    let mut list = SoftwareInventory::from_items(parsed.items);
-    list.saved_at = Some(Timestamp(at));
-    Some(list)
+    Some(parsed.map(|list| SoftwareInventory {
+        left_out: list.left_out,
+        ..SoftwareInventory::from_items(list.items)
+    }))
 }
 
 fn changes(shared: &Shared, query: ChangesQuery) -> Result<dyno_core::extras::changes::ChangeTimeline, AgentError> {
@@ -328,7 +260,13 @@ fn changes(shared: &Shared, query: ChangesQuery) -> Result<dyno_core::extras::ch
 /// as the baseline (a baseline is not a change). Slow (it reads the software list): background only.
 pub fn record_changes(shared: &Shared) {
     let t = now();
-    let list = software(shared);
+    // A list with a hole would make every program in the hole look removed. That it failed is in the log.
+    let list = software(shared, Wants::WhatIsKept).ok().map(ReadAt::into_value).filter(|list| {
+        if let Some(why) = &list.left_out {
+            log::warn!("dyno-agent: programs are not compared with the last time, because the list has a hole: {why}");
+        }
+        list.left_out.is_none()
+    });
     let startup: Option<Vec<(String, String)>> = lock(&shared.ports.startup)
         .list()
         .ok()
@@ -337,7 +275,7 @@ pub fn record_changes(shared: &Shared) {
     let store = &core.store;
     let mut found: Vec<Change> = Vec::new();
     let mut baseline = false;
-    if list.unavailable.is_none() {
+    if let Some(list) = list {
         match store
             .meta(KEY_SOFTWARE)
             .ok()
@@ -445,7 +383,12 @@ fn save_inventory(shared: &Shared, path: &str, format: InventoryFormat) -> Resul
     if !dest.parent().is_some_and(std::path::Path::is_dir) {
         return Err(bad("The folder to save the report in does not exist."));
     }
-    let text = render_report(format, now(), &crate::inventory::get(shared), &software(shared));
+    let text = render_report(
+        format,
+        now(),
+        &crate::inventory::get(shared, Wants::WhatIsKept),
+        &Reading::from_result(software(shared, Wants::WhatIsKept)),
+    );
     std::fs::write(&dest, text.as_bytes()).map_err(|e| {
         let code = if e.kind() == std::io::ErrorKind::PermissionDenied {
             ErrorCode::AccessDenied

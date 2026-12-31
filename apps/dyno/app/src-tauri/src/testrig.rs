@@ -17,6 +17,7 @@ use dyno_core::bench::{BenchMetric, BenchStatus};
 use dyno_core::disk::volume::Volume;
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_platform::fake::{process, Fake};
 use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
 use paddock_proc::Leftover;
@@ -79,6 +80,11 @@ impl InProcess {
     /// The running agent has these drives, and none of the real computer.
     pub(crate) fn drives_with(&self, volumes: Vec<Volume>) {
         self.shared().disk.list_with(Arc::new(Drives { volumes, held: None }));
+    }
+
+    /// The system gives the running agent no list of its drives.
+    pub(crate) fn drives_unread(&self, why: &'static str) {
+        self.shared().disk.list_anew_with(Arc::new(NoDrives(why)));
     }
 
     /// Whoever asks the running agent for the drives next is told these, but only once the sender is dropped. The flag: somebody waits.
@@ -201,6 +207,14 @@ impl ToolRunner for Tools {
     }
 }
 
+struct NoDrives(&'static str);
+
+impl VolumeLister for NoDrives {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
+        Err(self.0.into())
+    }
+}
+
 struct Drives {
     volumes: Vec<Volume>,
     held: Option<(Arc<AtomicBool>, Mutex<Receiver<()>>)>,
@@ -219,7 +233,7 @@ impl VolumeLister for Drives {
         drive.ok_or_else(|| std::io::Error::other("no drive of these"))
     }
 
-    fn list(&self) -> Vec<ListedVolume> {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
         let listed = |volume: &Volume| ListedVolume {
             volume: volume.clone(),
             root: PathBuf::from(&volume.mount),
@@ -230,7 +244,7 @@ impl VolumeLister for Drives {
             // An error is that the other end went, and that is what it waits for.
             let _ = waits.lock().unwrap().recv();
         }
-        self.volumes.iter().map(listed).collect()
+        Ok(self.volumes.iter().map(listed).collect())
     }
 }
 
@@ -532,7 +546,7 @@ impl crate::link::Agent for Scripted {
         self.asked.lock().unwrap().push(request);
         answer.ok_or_else(|| CommandError::new(ErrorCode::Timeout, "The script has no answer."))
     }
-    fn call_only(&self, request: Request, _: &crate::link::AgentRun) -> Result<Reply, CommandError> {
+    fn call_as(&self, request: Request, _: Wants, _: Option<&crate::link::AgentRun>) -> Result<Reply, CommandError> {
         self.call(request)
     }
     fn call_within(&self, request: Request, _: Duration) -> Result<Reply, CommandError> {

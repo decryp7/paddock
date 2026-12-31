@@ -4,7 +4,7 @@
 
 use crate::battery::BatteryReader;
 use dyno_core::metrics::{derive_pressure, CpuSample, DiskIo, DiskSample, MemorySample, NetworkSample, Reading, SystemSample, Temperature};
-use dyno_core::ports::SystemSensors;
+use dyno_core::ports::{PlatformError, SystemSensors};
 use dyno_core::time::Timestamp;
 use std::time::Instant;
 use sysinfo::{Components, CpuRefreshKind, DiskRefreshKind, Disks, MemoryRefreshKind, Networks, System};
@@ -61,20 +61,28 @@ pub struct SysinfoSensors {
     ticks: u64,
     last_storage: Option<Instant>,
     storage_refreshes: u64,
+    /// When the library read the space the last time.
+    storage_at: Timestamp,
     /// Capacity and free by `volumes::capacity`, read only when the space is due (the call is not free on macOS).
-    space: std::collections::HashMap<String, (u64, u64)>,
+    space: std::collections::HashMap<String, Space>,
     temperatures: Reading<Vec<Temperature>>,
 }
 
+/// The space of one volume and when it was read.
+#[derive(Clone, Copy)]
+struct Space {
+    total: u64,
+    free: u64,
+    at: Timestamp,
+}
+
 /// Keeps only the mounts in `listed` in the space map.
-fn prune_space(space: &mut std::collections::HashMap<String, (u64, u64)>, listed: &[String]) {
+fn prune_space(space: &mut std::collections::HashMap<String, Space>, listed: &[String]) {
     space.retain(|mount, _| listed.contains(mount));
 }
 
 /// The reason given when no temperature sensor is visible.
 pub const NO_TEMPERATURES: &str = "This computer reports no temperature sensors";
-/// The reason given for the memory pressure when the OS memory reading failed.
-pub const NO_MEMORY_READING: &str = "The memory reading is unavailable on this computer";
 /// The reason given for fans (sysinfo reads none).
 pub const NO_FANS: &str = "This computer reports no fan speeds";
 
@@ -87,7 +95,7 @@ impl SysinfoSensors {
     /// Sensors over a constructor of the sysinfo `System` (tests give one that fails).
     fn with_system(probe: Box<dyn SensorProbe>, make: impl FnOnce() -> Result<System, sysinfo::Error>) -> Self {
         let sys = make()
-            .inspect_err(|why| log::warn!("CPU and memory readings are unavailable (sysinfo): {why}; they read zero"))
+            .inspect_err(|why| log::warn!("CPU and memory readings are unavailable (sysinfo): {why}; no sample is taken"))
             .ok()
             .map(|mut sys| {
                 sys.refresh_cpu_list(CpuRefreshKind::nothing());
@@ -110,75 +118,57 @@ impl SysinfoSensors {
             ticks: 0,
             last_storage: None,
             storage_refreshes: 0,
+            storage_at: Timestamp(0),
             space: std::collections::HashMap::new(),
             temperatures: Reading::unavailable(NO_TEMPERATURES),
         }
     }
 
-    fn cpu(&mut self) -> CpuSample {
+    /// The processors and the memory, or what the system did not tell.
+    fn cpu_and_memory(&mut self) -> Result<(CpuSample, MemorySample), PlatformError> {
         let Some(sys) = self.sys.as_mut() else {
-            return CpuSample {
-                total: 0.0,
-                per_core: Vec::new(),
-                frequency_mhz: 0,
-                base_frequency_mhz: 0,
-                core_kinds: Vec::new(),
-                core_frequency_mhz: Vec::new(),
-            };
+            return Err(PlatformError::Unsupported(
+                "The system gives no processor load and no memory.".into(),
+            ));
         };
         sys.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage().with_frequency());
+        sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
         let cpus = sys.cpus();
-        let per_core: Vec<f32> = cpus.iter().map(|c| clamp_pct(c.usage())).collect();
-        let freq = if cpus.is_empty() {
-            0
-        } else {
-            cpus.iter().map(|c| c.frequency()).sum::<u64>() / cpus.len() as u64
-        };
-        CpuSample {
+        if cpus.is_empty() {
+            return Err(PlatformError::Failed("The system did not tell its processors.".into()));
+        }
+        if sys.total_memory() == 0 {
+            return Err(PlatformError::Failed("The system did not tell its memory.".into()));
+        }
+        let freq = cpus.iter().map(|c| c.frequency()).sum::<u64>() / cpus.len() as u64;
+        let cpu = CpuSample {
             total: clamp_pct(sys.global_cpu_usage()),
-            per_core,
+            per_core: cpus.iter().map(|c| clamp_pct(c.usage())).collect(),
             frequency_mhz: u32::try_from(freq).unwrap_or(0),
             base_frequency_mhz: 0,
             core_kinds: Vec::new(),
             core_frequency_mhz: cpus.iter().map(|c| u32::try_from(c.frequency()).unwrap_or(0)).collect(),
-        }
-    }
-
-    fn memory(&mut self) -> MemorySample {
-        let (total, sys_available, sys_used, swap_used, swap_total) = match self.sys.as_mut() {
-            Some(sys) => {
-                sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
-                (
-                    sys.total_memory(),
-                    sys.available_memory(),
-                    sys.used_memory(),
-                    sys.used_swap(),
-                    sys.total_swap(),
-                )
-            }
-            None => (0, 0, 0, 0, 0),
         };
-        let (used, available) = split_memory(cfg!(target_os = "macos"), total, sys_available, sys_used);
-        let measured = self.sys.is_some();
-        let mut m = MemorySample {
-            total,
+        let (used, available) = split_memory(
+            cfg!(target_os = "macos"),
+            sys.total_memory(),
+            sys.available_memory(),
+            sys.used_memory(),
+        );
+        let mut memory = MemorySample {
+            total: sys.total_memory(),
             used,
             available,
             commit: Reading::unavailable("Commit charge is a Windows measure"),
-            swap_used,
-            swap_total,
+            swap_used: sys.used_swap(),
+            swap_total: sys.total_swap(),
             pressure: Reading::unavailable("Not measured"),
         };
-        // Without a memory reading the zeros are not a measurement: the pressure is "unavailable", never a derived "normal".
-        m.pressure = if measured {
-            Reading::Available(derive_pressure(&m))
-        } else {
-            Reading::unavailable(NO_MEMORY_READING)
-        };
-        m
+        memory.pressure = Reading::Available(derive_pressure(&memory));
+        Ok((cpu, memory))
     }
 
-    fn disks(&mut self, secs: f64) -> (Vec<DiskSample>, DiskIo) {
+    fn disks(&mut self, secs: f64, now: Timestamp) -> (Vec<DiskSample>, DiskIo) {
         // Free space is polled rarely: calling the OS' volume-space API often can stall Finder on macOS (an iStat Menus
         // lesson). I/O counters are cheap and refresh every tick.
         let storage_due = self.last_storage.is_none_or(|t| t.elapsed() >= STORAGE_EVERY);
@@ -186,6 +176,7 @@ impl SysinfoSensors {
         if storage_due {
             kind = kind.with_storage();
             self.last_storage = Some(Instant::now());
+            self.storage_at = now;
         }
         // New volumes (a USB drive) are looked for on every fifth space refresh.
         let relist = storage_due && self.storage_refreshes.is_multiple_of(RELIST_DISKS_EVERY);
@@ -216,15 +207,15 @@ impl SysinfoSensors {
             // A network mount is not asked here (the call can block as long as the server is gone): sysinfo's figures stand.
             let local = dyno_core::disk::volume::network_protocol(&d.file_system().to_string_lossy()).is_none();
             if storage_due && local {
-                if let Some(c) = crate::volumes::capacity(&mount) {
-                    self.space.insert(mount.clone(), c);
+                if let Some((total, free)) = crate::volumes::capacity(&mount) {
+                    self.space.insert(mount.clone(), Space { total, free, at: now });
                 }
             }
-            let (total, free) = self
-                .space
-                .get(&mount)
-                .copied()
-                .unwrap_or((d.total_space(), d.available_space().min(d.total_space())));
+            let Space { total, free, at: read_at } = self.space.get(&mount).copied().unwrap_or(Space {
+                total: d.total_space(),
+                free: d.available_space().min(d.total_space()),
+                at: self.storage_at,
+            });
             out.push(DiskSample {
                 id: mount.clone(),
                 name,
@@ -232,6 +223,7 @@ impl SysinfoSensors {
                 total,
                 free,
                 removable: d.is_removable(),
+                read_at,
             });
         }
         // A volume that is no longer listed (an unplugged drive) does not stay in the map for the life of the agent.
@@ -305,13 +297,12 @@ impl SysinfoSensors {
 }
 
 impl SystemSensors for SysinfoSensors {
-    fn sample(&mut self, now: Timestamp) -> SystemSample {
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
         let instant = Instant::now();
         let secs = self.last.map(|l| instant.duration_since(l).as_secs_f64()).unwrap_or(0.0);
         self.last = Some(instant);
-        let cpu = self.cpu();
-        let memory = self.memory();
-        let (disks, disk_io) = self.disks(secs);
+        let (cpu, memory) = self.cpu_and_memory()?;
+        let (disks, disk_io) = self.disks(secs, now);
         let network = self.network(secs);
         let temperatures = self.temperatures();
         let mut sample = SystemSample {
@@ -329,7 +320,7 @@ impl SystemSensors for SysinfoSensors {
         };
         self.probe.enrich(&mut sample);
         self.ticks = self.ticks.wrapping_add(1);
-        sample
+        Ok(sample)
     }
 }
 
@@ -369,7 +360,12 @@ mod tests {
 
     #[test]
     fn the_space_map_forgets_volumes_that_are_no_longer_listed() {
-        let mut space = std::collections::HashMap::from([("/".to_string(), (10, 5)), ("/Volumes/usb".to_string(), (20, 9))]);
+        let of = |total, free| Space {
+            total,
+            free,
+            at: Timestamp(0),
+        };
+        let mut space = std::collections::HashMap::from([("/".to_string(), of(10, 5)), ("/Volumes/usb".to_string(), of(20, 9))]);
         prune_space(&mut space, &["/".to_string()]);
         assert_eq!(space.keys().collect::<Vec<_>>(), ["/"]);
     }
@@ -406,22 +402,20 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_system_reading_is_unavailable_not_a_calm_zero() {
+    fn a_failed_system_reading_is_no_sample_and_not_a_calm_zero() {
         let mut s = SysinfoSensors::with_system(Box::new(NoProbe), || Err(sysinfo::Error::Unsupported));
-        let sample = s.sample(Timestamp(1));
-        assert_eq!(sample.memory.total, 0);
-        assert_eq!(sample.memory.pressure, Reading::unavailable(NO_MEMORY_READING));
-        assert!(sample.cpu.per_core.is_empty());
+        let refused = s.sample(Timestamp(1)).expect_err("a load of 0 would look measured");
+        assert_eq!(refused.to_string(), "The system gives no processor load and no memory.");
         let mut ok = SysinfoSensors::with_system(Box::new(NoProbe), System::new);
-        assert!(ok.sample(Timestamp(1)).memory.pressure.value().is_some());
+        assert!(ok.sample(Timestamp(1)).unwrap().memory.pressure.value().is_some());
     }
 
     #[test]
     fn samples_this_machine() {
         let mut s = SysinfoSensors::new(Box::new(Mark));
-        let first = s.sample(Timestamp(1));
+        let first = s.sample(Timestamp(1)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(250));
-        let second = s.sample(Timestamp(2));
+        let second = s.sample(Timestamp(2)).unwrap();
         assert_eq!(second.at, Timestamp(2));
         assert!(!second.cpu.per_core.is_empty());
         assert!(second.cpu.total >= 0.0 && second.cpu.total <= 100.0);
@@ -433,6 +427,6 @@ mod tests {
         assert_eq!(second.fans, Reading::unavailable("probe ran"));
         assert!(second.uptime_secs > 0);
         let mut quiet = SysinfoSensors::new(Box::new(NoProbe));
-        assert_eq!(quiet.sample(Timestamp(0)).fans, Reading::unavailable(NO_FANS));
+        assert_eq!(quiet.sample(Timestamp(0)).unwrap().fans, Reading::unavailable(NO_FANS));
     }
 }

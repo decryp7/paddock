@@ -6,9 +6,11 @@ use super::model::{Ask, Model, Seen, View, PAGE, SMALL};
 use super::rings::{Beside, Rings, Spot, What, MIN_SHARE, MOST, RINGS};
 use super::words;
 use crate::data::{self, done, Answer, Asker, Of, Outcome, Standing};
+use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble;
 use dyno_core::disk::scan::DiskScanStatus;
 use dyno_core::disk::volume::{Volume, VolumeLocation};
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::menu::{self, At, Entry};
@@ -82,8 +84,8 @@ impl DiskMap {
                 let asks = page.model.hears(status);
                 page.does(asks, cx);
             }),
-            data::news(cx, |page, volumes: Answer<Vec<Volume>>, cx| {
-                let asks = page.model.volumes_came(volumes);
+            data::news(cx, |page, volumes: Answer<ListOrReason<Volume>>, cx| {
+                let asks = page.model.volumes_came(volumes.and_then(listed));
                 page.does(asks, cx);
             }),
         ]);
@@ -171,7 +173,10 @@ impl DiskMap {
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
         match ask {
-            Ask::Volumes => self.put(Request::DiskVolumes, volumes, Model::volumes_came, cx),
+            Ask::Volumes => {
+                let came = |model: &mut Model, answer: Answer<_>| model.volumes_came(answer.and_then(listed));
+                self.put(Request::DiskVolumes, volumes, came, cx);
+            }
             Ask::Scans => self.put(Request::DiskScans, scans, Model::scans_came, cx),
             Ask::RefreshOnOpen => {
                 let read = |reply| match reply {
@@ -604,7 +609,15 @@ impl DiskMap {
     }
 }
 
-fn volumes(reply: Reply) -> Option<Vec<Volume>> {
+/// The volumes, or why the system gives no list of them.
+fn listed(volumes: ListOrReason<Volume>) -> Result<Vec<Volume>, CommandError> {
+    match volumes {
+        ListOrReason::Items { items, .. } => Ok(items),
+        ListOrReason::Unavailable(why) => Err(CommandError::new(ErrorCode::Internal, why)),
+    }
+}
+
+fn volumes(reply: Reply) -> Option<ListOrReason<Volume>> {
     match reply {
         Reply::DiskVolumes(volumes) => Some(volumes),
         _ => None,

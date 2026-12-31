@@ -7,6 +7,7 @@ use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
 use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
@@ -21,6 +22,7 @@ use std::sync::Mutex;
 struct Door {
     front: Arc<dyn Front>,
     open: Arc<Mutex<bool>>,
+    newest: Arc<Mutex<Option<Timestamp>>>,
 }
 
 impl Front for Door {
@@ -30,8 +32,15 @@ impl Front for Door {
     fn tell(&self, push: Push) {
         // Held while it goes through, so nothing comes after the door is shut.
         let open = self.open.lock().unwrap();
-        if *open || !matches!(push, Push::Live(_)) {
+        let at = match &push {
+            Push::Live(update) => Some(update.system.at),
+            _ => None,
+        };
+        if *open || at.is_none() {
             self.front.tell(push);
+        }
+        if at.is_some() {
+            *self.newest.lock().unwrap() = at;
         }
     }
     fn post(&self, notice: NewNotice) {
@@ -77,6 +86,8 @@ pub(crate) struct Stage {
     earlier: usize,
     /// Whether the agent's own readings reach the windows.
     pub readings: Arc<Mutex<bool>>,
+    /// The moment of the last one that came as far as the windows.
+    pub newest: Arc<Mutex<Option<Timestamp>>>,
     pub login: FakeLogin,
     tmp: paddock_testkit::PrivateTemp,
 }
@@ -116,12 +127,14 @@ impl Stage {
         cx.executor().allow_parking();
         let readings = Arc::new(Mutex::new(true));
         let open = readings.clone();
+        let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
+        let sees = newest.clone();
         let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
-            front: Arc::new(Door { front, open }),
+            front: Arc::new(Door { front, open, newest: sees }),
             pixels,
             hub,
             jobs,
@@ -145,6 +158,7 @@ impl Stage {
             icon,
             earlier: 0,
             readings,
+            newest,
             login,
             tmp,
         };
@@ -590,6 +604,102 @@ fn a_countdown_stands_in_the_window_until_it_is_over(cx: &mut TestAppContext) {
     assert_eq!(shown, [title]);
     stage.shell().power_changed(Default::default());
     stage.until("it is over", || !stage.main().shows(title));
+}
+
+/// The agent plans `action`, and its time comes. Nothing of this computer is asked: the agent's power is a stand-in.
+pub(crate) fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -> Arc<dyno_agent::agent::Shared> {
+    use dyno_core::power::timed::{Repeat, TimedAction};
+    let shared = stage.agent.shared();
+    {
+        let mut core = shared.core.lock().unwrap();
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction::new(7, action, 12 * 60, Repeat::Daily)];
+    }
+    shared.power.configure_idle(&shared);
+    let next = shared.power.view().timed.entries[0].next_at.unwrap();
+    shared.power.skew_clock(next.since(dyno_agent::agent::now()));
+    shared.power.idle_tick(&shared);
+    shared
+}
+
+/// Lets a minute pass for the agent.
+#[cfg(target_os = "macos")]
+fn a_minute_passes(shared: &Arc<dyno_agent::agent::Shared>) {
+    for _ in 0..13 {
+        shared.power.skew_clock(5_000);
+        shared.power.idle_tick(shared);
+    }
+}
+
+pub(crate) fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::power::timed::TimedEnd> {
+    shared.power.view().timed.entries[0].last_run.as_ref().map(|run| run.end)
+}
+
+/// With every window closed the warning of a shutdown could not be seen, so a window opens for it. Only then the agent goes on.
+// Elsewhere Dyno ends with its last window, as long as it has no tray icon.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("a window shows the warning", || {
+        stage.cx.read(|cx| windows::get("main", cx).is_some()) && stage.main().shows("Dyno is about to shut down")
+    });
+    stage.until("the agent knows that it is seen", || {
+        stage.cx.executor().advance_clock(Duration::from_millis(500));
+        shared.power.countdown_is_seen()
+    });
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
+/// A window that is open behind another program's comes to the front with it.
+#[gpui::test]
+fn the_window_comes_to_the_front_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    let is_in_front = || stage.cx.read(|cx| cx.active_window()) == Some(main.window());
+    gpui::VisualTestContext::from_window(main.window(), &stage.cx).deactivate_window();
+    stage.cx.run_until_parked();
+    assert!(!is_in_front());
+    plans(&stage, IdleAction::ShutDown);
+    stage.until("it is in front", is_in_front);
+}
+
+/// Sleep keeps the open work: the system's message is enough, and no window jumps up.
+// Elsewhere Dyno ends with its last window, as long as it has no tray icon.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let shared = plans(&stage, IdleAction::Sleep);
+    stage.until("the system shows it", || stage.toasts() == ["Dyno is about to sleep"]);
+    stage.cx.executor().advance_clock(Duration::from_secs(1));
+    stage.cx.run_until_parked();
+    assert!(stage.cx.read(|cx| windows::get("main", cx).is_none()));
+    assert!(!shared.power.countdown_is_seen());
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
+/// The button of the message ends the countdown in the agent, not only on the screen.
+#[gpui::test]
+fn the_button_of_the_warning_stops_the_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("it is said", || main.shows("Dyno is about to shut down"));
+    main.click("Don't do it");
+    stage.until("the agent has stopped it", || ended(&shared) == Some(TimedEnd::Cancelled));
 }
 
 /// Nobody may believe that the computer stays on when it doesn't.

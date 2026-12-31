@@ -2,7 +2,7 @@
 
 use crate::dto::ErrorCode;
 use dyno_core::metrics::Reading;
-use dyno_core::process::UnavailableReason;
+use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use gpui::number::{Region, Thousand};
 use gpui::theme::Theme;
@@ -28,7 +28,6 @@ pub(crate) enum Short {
     NotKnown(SharedString),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the Firewall page and the options take them"))]
 impl Short {
     /// A value that there always is.
     pub fn of<T, S: Into<SharedString>>(reading: &Reading<T>, says: impl FnOnce(&T) -> S) -> Self {
@@ -49,6 +48,14 @@ impl Short {
 }
 
 impl Short {
+    /// A value of a process.
+    pub fn measured<T, S: Into<SharedString>>(value: &Measured<T>, says: impl FnOnce(&T) -> S) -> Self {
+        match value {
+            Measured::Value(value) => Self::Says(says(value).into()),
+            Measured::Unavailable { reason } => Self::NotKnown(why(*reason).into()),
+        }
+    }
+
     /// A value, or why nobody knows it.
     pub fn or(value: Option<impl Into<SharedString>>, why: &'static str) -> Self {
         value.map_or(Self::NotKnown(why.into()), |words| Self::Says(words.into()))
@@ -95,6 +102,7 @@ impl Short {
             (words, None) => div().min_w(px(0.0)).truncate().child(words).into_any_element(),
             (sign, Some(why)) => div()
                 .id("not-known")
+                .debug_selector(|| "not-known".into())
                 .text_color(Theme::get(cx).colors.text_muted)
                 .tooltip(tip(why))
                 .child(sign)
@@ -231,6 +239,12 @@ mod tests {
         assert_eq!(
             Short::of(&Reading::Unavailable(why()), on),
             Short::NotKnown("The helper is off.".into())
+        );
+
+        assert_eq!(Short::measured(&Measured::Value(true), on), Short::Says("Yes".into()));
+        assert_eq!(
+            Short::measured(&Measured::unavailable(UnavailableReason::NeedsAdmin), on),
+            Short::NotKnown("Needs administrator rights to read".into())
         );
 
         let ports = |ports: &String| ports.clone();

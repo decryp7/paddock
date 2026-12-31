@@ -15,7 +15,7 @@ use crate::window::Main;
 use crate::{ai_access, mcp, quit, CHANGELOG, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
 use dyno_core::names;
-use dyno_core::protocol::Request;
+use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Entity, Global, Result, SharedString};
@@ -32,6 +32,8 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+mod warning;
 
 /// So long the end waits for the agent.
 const END: Duration = Duration::from_secs(10);
@@ -165,6 +167,7 @@ pub fn start(
     paddock_desktop::login::start(names::NAME, entry, cx);
     engine_settings::start(cx);
     end_with_the_agent(cx);
+    warning::start(cx);
     let jobs = data::job::start(cx);
     cx.set_global(Dyno {
         started: behind.started,
@@ -264,7 +267,7 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
 /// The button of the message that the computer is about to sleep.
 fn stop_countdown() -> notices::Action {
     notices::Action::new(crate::shell::STOP_COUNTDOWN, "Don't do it", |_, cx| {
-        let asked = data::act(Request::PowerIdleCancel, data::done, cx);
+        let asked = data::act(Request::PowerIdleCancel, |reply| matches!(reply, Reply::Power(_)).then_some(()), cx);
         cx.spawn(async move |cx| {
             // When it worked, the countdown's end takes the message away. It may be seconds until the computer sleeps, so a failure is said.
             if let Some(e) = asked.await.problem() {

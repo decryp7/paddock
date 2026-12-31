@@ -53,14 +53,14 @@ impl FakeAgent {
             inventory: SystemInventory::new(
                 "macOS 15.1".into(),
                 Some("alices-macbook".into()),
-                CpuInfo {
+                Reading::Available(CpuInfo {
                     name: "Test CPU".into(),
-                    physical_cores: 2,
+                    physical_cores: Some(2),
                     logical_cores: 4,
-                    frequency_mhz: 2400,
-                },
-                MemoryLayout::unified(8 << 30, MemoryKind::Lpddr5, None),
-                vec![],
+                    frequency_mhz: Some(2400),
+                }),
+                Reading::Available(MemoryLayout::unified(8 << 30, MemoryKind::Lpddr5, None)),
+                dyno_core::process::ListOrReason::capped(vec![]),
             ),
             lifespan: LifespanOverview {
                 at: Timestamp(0),
@@ -140,6 +140,7 @@ fn live() -> LiveUpdate {
         total: 500_000_000_000,
         free: 125_000_000_000,
         removable: false,
+        read_at: dyno_core::time::Timestamp(0),
     }];
     system.network = vec![
         NetworkSample {
@@ -162,13 +163,13 @@ fn live() -> LiveUpdate {
         label: "Left fan".into(),
         rpm: 1800,
     }]);
-    system.battery = Reading::Available(BatterySample {
+    system.battery = Reading::Available(Some(BatterySample {
         charge: 80.0,
         source: PowerSource::Battery,
         health: 91.0,
         cycles: Some(212),
         seconds_to_empty: Some(7200),
-    });
+    }));
     LiveUpdate {
         system,
         pressure: MemoryPressure::Normal,
@@ -197,6 +198,7 @@ fn forecast(name: &str, subject: LifeSubject, mid: f32) -> LifeForecast {
         basis: vec![],
         history_days: 30.0,
         readings: 40,
+        last_at: None,
         restarted_at: None,
     }
 }
@@ -301,7 +303,7 @@ fn history(n: usize) -> History {
         top_consumers: vec![],
         disk_trends: vec![],
         boots: vec![],
-        crashes: vec![],
+        crashes: Reading::Available(dyno_core::issues::Counted::all(vec![])),
         core_points: vec![],
     }
 }
@@ -784,7 +786,7 @@ fn a_sensor_that_needs_the_helper_or_is_missing_gets_a_reason() {
     let live = agent.live.as_mut().unwrap();
     live.system.temperatures = Reading::unavailable("Needs a vendor driver");
     live.via.temperatures = ReadVia::needs_admin("Temperatures need the helper");
-    live.system.battery = Reading::unavailable("No battery");
+    live.system.battery = Reading::Available(None);
     let r = rig_with(agent, Policy::read_only());
     let v = answer(&r, "sensors", json!({}));
     assert_eq!(v["temperatures"]["available"], json!(false));
@@ -799,7 +801,7 @@ fn a_sensor_that_needs_the_helper_or_is_missing_gets_a_reason() {
     let live = agent.live.as_mut().unwrap();
     live.system.temperatures = Reading::unavailable("Not on this OS");
     live.system.fans = Reading::unavailable("Not on this OS");
-    live.system.battery = Reading::unavailable("No battery");
+    live.system.battery = Reading::Available(None);
     live.system.gpu = Reading::unavailable("Not on this OS");
     let t = error_text(&rig_with(agent, Policy::read_only()), "sensors", json!({}));
     assert!(t.contains("Not on this OS") && t.contains("No battery"), "{t}");
@@ -899,6 +901,7 @@ fn output_is_bounded_in_rows_and_bytes_even_when_the_agent_sends_too_much() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         })
         .collect();
     agent.live.as_mut().unwrap().system.temperatures = Reading::Available(
@@ -1011,6 +1014,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: true,
+            read_at: dyno_core::time::Timestamp(0),
         },
         DiskSample {
             id: "b".into(),
@@ -1019,6 +1023,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         },
         DiskSample {
             id: "c".into(),
@@ -1027,6 +1032,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         },
         DiskSample {
             id: "d".into(),
@@ -1035,6 +1041,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         },
     ];
     let v = answer(&rig_with(agent, Policy::read_only()), "disks", json!({}));

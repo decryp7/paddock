@@ -4,10 +4,8 @@ use super::model::{by_name, cell, channel, cores, drive, facts, kind_and_speed, 
 use crate::app::tests::Stage;
 use crate::pages::parts::Tone;
 use crate::pages::words::Short;
-use dyno_core::inventory::{
-    memory_hints, CpuInfo, FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, MemoryModule, SystemInventory,
-};
-use dyno_core::metrics::DiskSample;
+use dyno_core::inventory::{memory_hints, CpuInfo, FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
+use dyno_core::metrics::{DiskSample, Reading};
 use dyno_core::read_via::{NextStep, ReadVia};
 use dyno_core::time::Timestamp;
 use dyno_platform::fake::quiet_sample;
@@ -191,7 +189,7 @@ fn a_slot_says_what_is_wrong_with_it() {
     assert_eq!(tags(&of(HintKind::Unknown, true)), [("Dual channel", Tone::Good)]);
 }
 
-/// What the system reports as 0 isn't known, and nothing says "0 cores".
+/// What the system doesn't say is left out, and nothing says "0 cores".
 #[test]
 fn cores_that_are_not_known_are_left_out() {
     let cpu = |physical_cores, logical_cores, frequency_mhz| CpuInfo {
@@ -201,13 +199,17 @@ fn cores_that_are_not_known_are_left_out() {
         frequency_mhz,
     };
     for (cpu, says) in [
-        (cpu(8, 16, 3420), "8 physical, 16 logical cores · 3.42 GHz"),
-        (cpu(0, 1, 0), "1 logical core"),
-        (cpu(4, 0, 0), "4 physical cores"),
-        (cpu(0, 0, 0), ""),
+        (cpu(Some(8), 16, Some(3420)), "8 physical, 16 logical cores · 3.42 GHz"),
+        (cpu(None, 1, None), "1 logical core"),
+        (cpu(Some(4), 0, None), "4 physical cores"),
+        (cpu(None, 0, None), ""),
     ] {
         assert_eq!(cores(&cpu, &british()).replace('\u{a0}', " "), says);
+        let named = super::model::processor(&Reading::Available(cpu), &british());
+        assert_eq!((named.0.as_str(), named.1.replace('\u{a0}', " ").as_str()), ("Example", says));
     }
+    let unread = super::model::processor(&Reading::unavailable("It was refused."), &british());
+    assert_eq!(unread, ("Not known".into(), "It was refused.".into()));
 }
 
 #[test]
@@ -349,7 +351,7 @@ fn legend(package: &super::chip::Package) -> Vec<String> {
 
 #[test]
 fn the_legend_says_what_the_drawing_shows() {
-    let package = apple_package("Apple M4 Pro", 14, "48 GB", MemoryKind::Lpddr5);
+    let package = apple_package("Apple M4 Pro", Some(14), "48 GB", MemoryKind::Lpddr5);
     assert_eq!(
         legend(&package),
         [
@@ -359,6 +361,8 @@ fn the_legend_says_what_the_drawing_shows() {
             "Unified memory: 48 GB LPDDR5 in 2 packages",
         ]
     );
+    let untold = apple_package("Apple M4 Pro", None, "48 GB", MemoryKind::Lpddr5);
+    assert_eq!(legend(&untold)[0], "CPU: The number of cores is not known");
     for (gib, packages) in [(4, 2), (16, 4), (32, 8), (256, 8)] {
         let says = legend(&soldered(gib * GIB, "x", MemoryKind::Lpddr5));
         assert_eq!(says[1], format!("Memory: x LPDDR5 in {packages} packages, soldered"));
@@ -379,7 +383,7 @@ fn rects(art: &Art) -> Vec<Rect> {
 
 #[test]
 fn a_chip_is_drawn_with_its_cores_and_its_memory() {
-    let of = |name: &str, cores| apple_package(name, cores, "1", MemoryKind::Lpddr5).art;
+    let of = |name: &str, cores| apple_package(name, Some(cores), "1", MemoryKind::Lpddr5).art;
     let count = |art: &Art, class: &str| art.inside.matches(&format!("class=\"{class}\"")).count();
     let parts = ["cell-cpu", "cell-eff", "cell-gpu", "cell-npu", "memlid", "region-gpu", "bridge"];
     for (name, cores, has) in [
@@ -415,7 +419,7 @@ fn no_memory_chip_is_drawn_over_the_notch() {
 /// Every drawing is an SVG that the renderer reads, with a colour for each name in its style, and it isn't empty.
 #[test]
 fn every_drawing_can_be_shown() {
-    let of = |name: &str, cores| apple_package(name, cores, "1", MemoryKind::Lpddr5).art;
+    let of = |name: &str, cores| apple_package(name, Some(cores), "1", MemoryKind::Lpddr5).art;
     let mut all: Vec<Art> = vec![processor(), soldered(16 * GIB, "1", MemoryKind::Lpddr5).art];
     all.extend(["Apple M4", "Apple M4 Pro", "Apple M4 Max", "Apple M3 Ultra", "Apple"].map(|name| of(name, 12)));
     all.extend([Drive::Nvme, Drive::Sata, Drive::Soldered, Drive::Removable].map(|kind| super::art::drive(kind, 4000 * GIB)));
@@ -454,7 +458,9 @@ fn the_drives_are_those_of_now(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let with = |names: &[&str]| {
         let mut sample = quiet_sample(Timestamp(jiff::Timestamp::now().as_millisecond()));
+        let at = sample.at;
         let drive = |name: &&str| DiskSample {
+            read_at: at,
             id: format!("/Volumes/{name}"),
             name: (*name).into(),
             mount: format!("/Volumes/{name}"),
@@ -482,18 +488,21 @@ fn the_drives_are_those_of_now(cx: &mut TestAppContext) {
     assert!(!main.shows("Made-up stick"));
 }
 
+fn a_cpu(name: &str) -> CpuInfo {
+    CpuInfo {
+        name: name.into(),
+        physical_cores: Some(14),
+        logical_cores: 14,
+        frequency_mhz: None,
+    }
+}
+
 /// The board is shown as a drawing or as a table, with its numbers, and the page says who read it.
 #[gpui::test]
 fn a_board_is_shown_as_slots_or_as_a_table(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shared = stage.agent.shared();
-    // It is read once first: what it has afterwards it keeps.
-    let read = dyno_agent::inventory::get(&shared);
-    let has = |array: MemoryArray, via: ReadVia| {
-        let layout = MemoryLayout::Slots(array);
-        let made = SystemInventory::new(read.os.clone(), None, read.cpu.clone(), layout, Vec::new()).with_memory_via(via);
-        dyno_agent::agent::lock(&shared.core).inventory = Some(made);
-    };
+    let has = |array: MemoryArray, via: ReadVia| dyno_agent::inventory::has(&shared, a_cpu("Example"), MemoryLayout::Slots(array), via);
     let main = stage.main();
     let array = MemoryArray {
         max_capacity_bytes: Some(128 * GIB),
@@ -527,28 +536,19 @@ fn a_board_is_shown_as_slots_or_as_a_table(cx: &mut TestAppContext) {
 fn soldered_memory_is_part_of_the_chip(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shared = stage.agent.shared();
-    let read = dyno_agent::inventory::get(&shared);
-    let cpu = CpuInfo {
-        name: "Apple M4 Pro".into(),
-        ..read.cpu.clone()
-    };
-    let has = |cpu| {
+    let has = |name| {
         let layout = MemoryLayout::unified(48 * GIB, MemoryKind::Lpddr5, None);
-        let made = SystemInventory::new(read.os.clone(), None, cpu, layout, Vec::new());
-        let hint = made.hints[0].message.clone();
-        dyno_agent::agent::lock(&shared.core).inventory = Some(made);
+        let hint = layout.hints()[0].message.clone();
+        dyno_agent::inventory::has(&shared, a_cpu(name), layout, ReadVia::Local);
         hint
     };
     let main = stage.main();
     // Only an Apple chip has its memory in its own package.
     let beside = "Memory soldered to the mainboard";
-    has(CpuInfo {
-        name: "Made-up 5".into(),
-        ..read.cpu.clone()
-    });
+    has("Made-up 5");
     main.click("inventory");
     stage.until("the board came", || main.shows(beside));
-    let hint = has(cpu);
+    let hint = has("Apple M4 Pro");
     main.click("lifespan").click("inventory");
     stage.until("the chip came", || main.shows("Unified memory"));
     assert!(main.shows(&hint) && !main.shows("inventory-table") && !main.shows(beside));

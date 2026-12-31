@@ -332,7 +332,12 @@ mod tests {
         let file = File::create_new(dir.path().join("file")).unwrap();
         assert_eq!(of_open(&file).unwrap(), folder);
         assert!(of_folder(&dir.path().join("missing")).is_err());
-        let listed: Vec<_> = crate::volumes::mounts().iter().map(of_mount).filter_map(Result::ok).collect();
+        let listed: Vec<_> = crate::volumes::mounts()
+            .unwrap()
+            .iter()
+            .map(of_mount)
+            .filter_map(Result::ok)
+            .collect();
         assert!(listed.contains(&folder), "{folder} is not among {listed:?}");
     }
 }

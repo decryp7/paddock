@@ -3,13 +3,15 @@
 //! The helper seam end to end (helper-wiring plan sections 3 and 4.2): a real agent over the fake platform whose `Shared.helper`
 //! is served by a real helper `Dispatcher` (`common/helper_rig.rs`). Memory modules are the second instance of the seam.
 
-use dyno_agent::cli::{ask_within, connect};
+use dyno_agent::cli::{ask_as, connect};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::HelperState;
 use dyno_core::inventory::{MemoryLayout, SystemInventory};
+use dyno_core::metrics::Reading;
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::read_via::{NextStep, ReadVia};
 use dyno_platform::fake::Fake;
 use dyno_platform::inventory::linux;
@@ -149,11 +151,15 @@ impl Rig {
     /// agent's threads and descriptors for it) open, so a polling test would pile them up (CI run 7763).
     /// A failure names the open files at that moment (the count at the guard's drop comes after the agent stopped).
     fn ask(&self, request: Request) -> Result<Reply, String> {
+        self.ask_as(request, Wants::WhatIsKept)
+    }
+
+    fn ask_as(&self, request: Request, wants: Wants) -> Result<Reply, String> {
         let peer = match connect(&self.dirs) {
             Ok((peer, _)) => peer,
             Err(e) => panic!("{e} ({})", agent_log::descriptors()),
         };
-        let reply = ask_within(&peer, request, SLOW).map_err(|e| format!("{e} ({})", agent_log::descriptors()));
+        let reply = ask_as(&peer, request, wants, SLOW).map_err(|e| format!("{e} ({})", agent_log::descriptors()));
         peer.close();
         reply
     }
@@ -166,16 +172,15 @@ impl Rig {
     }
 
     fn network(&self) -> dyno_core::network::NetworkSnapshot {
-        self.network_asking(false)
+        self.network_as(Wants::WhatIsKept)
     }
 
-    fn network_asking(&self, retry_helper: bool) -> dyno_core::network::NetworkSnapshot {
+    fn network_as(&self, wants: Wants) -> dyno_core::network::NetworkSnapshot {
         let query = dyno_core::network::NetworkQuery {
             show_loopback: true,
-            retry_helper,
             ..Default::default()
         };
-        let Reply::Network(n) = self.ask(Request::Network { query }).unwrap() else {
+        let Reply::Network(n) = self.ask_as(Request::Network { query }, wants).unwrap() else {
             panic!("network")
         };
         *n
@@ -230,7 +235,7 @@ fn memory_modules_come_from_a_real_helper_dispatcher_and_say_so() {
     let rig = Rig::start(Caller::Owner, HelperHost::Linux, true);
     let inv = rig.inventory();
     assert!(
-        matches!(&inv.memory, MemoryLayout::Slots(a) if a.slots == 4 && a.modules.len() == 1),
+        matches!(&inv.memory, Reading::Available(MemoryLayout::Slots(a)) if a.slots == 4 && a.modules.len() == 1),
         "{:?}",
         inv.memory
     );
@@ -247,14 +252,14 @@ fn the_helper_path_and_the_local_path_give_the_same_domain_type_for_the_same_inp
     // own reader on a computer where the table is readable parses them with the same function.
     let local = linux::parse(&dmi_table(), TOTAL);
     let rig = Rig::start(Caller::Owner, HelperHost::Linux, true);
-    assert_eq!(rig.inventory().memory, local);
+    assert_eq!(rig.inventory().memory, Reading::Available(local));
 }
 
 #[test]
 fn without_the_helper_the_total_is_shown_and_the_source_asks_for_the_helper() {
     let rig = Rig::start(Caller::Owner, HelperHost::Linux, false);
     let inv = rig.inventory();
-    assert!(matches!(inv.memory, MemoryLayout::TotalOnly { .. }));
+    assert!(matches!(inv.memory, Reading::Available(MemoryLayout::TotalOnly { .. })));
     let ReadVia::NeedsHelper { reason, next } = inv.memory_via else {
         panic!("{:?}", inv.memory_via)
     };
@@ -266,7 +271,11 @@ fn without_the_helper_the_total_is_shown_and_the_source_asks_for_the_helper() {
     assert_eq!(rig.state(), HelperState::Ready);
     // The inventory was cached while the helper was off; the helper coming up moves the epoch and it is read again.
     let inv = rig.inventory();
-    assert!(matches!(&inv.memory, MemoryLayout::Slots(a) if a.slots == 4), "{:?}", inv.memory);
+    assert!(
+        matches!(&inv.memory, Reading::Available(MemoryLayout::Slots(a)) if a.slots == 4),
+        "{:?}",
+        inv.memory
+    );
     assert_eq!(inv.memory_via, ReadVia::Helper);
 }
 
@@ -355,7 +364,7 @@ fn counters_reach_the_energy_report_and_the_temperature_source(caller: Caller) {
     };
     assert!(reason.contains("thermal pressure"), "{reason}");
     let peer = connect(&rig.dirs).unwrap().0;
-    let Reply::Energy(report) = ask_within(&peer, Request::EnergyReport { days: 1 }, SLOW).unwrap() else {
+    let Reply::Energy(report) = dyno_agent::cli::ask_within(&peer, Request::EnergyReport { days: 1 }, SLOW).unwrap() else {
         panic!("energy")
     };
     assert_eq!(report.cpu_via, ReadVia::Helper);
@@ -660,7 +669,11 @@ fn without_the_helper_what_holds_this_file_is_the_agents_own_answer_marked_local
 fn the_cached_inventory_reads_the_memory_slots_again_when_the_helper_comes_up() {
     let rig = Rig::start(Caller::Owner, HelperHost::Linux, false);
     let before = rig.inventory();
-    assert!(matches!(before.memory, MemoryLayout::TotalOnly { .. }), "{:?}", before.memory);
+    assert!(
+        matches!(before.memory, Reading::Available(MemoryLayout::TotalOnly { .. })),
+        "{:?}",
+        before.memory
+    );
     assert!(matches!(before.memory_via, ReadVia::NeedsHelper { .. }), "{:?}", before.memory_via);
     rig.up.store(true, Ordering::SeqCst);
     // The readiness answer is kept a few seconds: wait on the condition, not on a fixed time.
@@ -674,7 +687,7 @@ fn the_cached_inventory_reads_the_memory_slots_again_when_the_helper_comes_up() 
     let after = latest.expect("polled at least once");
     assert_eq!(after.memory_via, ReadVia::Helper);
     assert!(
-        matches!(&after.memory, MemoryLayout::Slots(a) if a.slots == 4),
+        matches!(&after.memory, Reading::Available(MemoryLayout::Slots(a)) if a.slots == 4),
         "{:?}",
         after.memory
     );
@@ -818,16 +831,15 @@ fn try_again_on_the_owners_asks_the_helper_for_the_map_now() {
     // Inside the ten seconds the kept map is used; a person's retry reads it again.
     rig.network();
     assert_eq!(asked(), before, "the poll reuses the kept map");
-    assert_eq!(rig.network_asking(true).owners_via, ReadVia::Helper);
+    assert_eq!(rig.network_as(Wants::Anew).owners_via, ReadVia::Helper);
     assert_eq!(asked(), before + 1, "Try again reads the helper's map at once");
 }
 
-/// A due scheduled wake arms the OS wake for its next time first (a helper call the stop does not wait for), and only then runs its
-/// actions and saves, both together: a stop at that point starts no keep-awake and no job, and leaves the schedule as it was, so
-/// the next start still sees it due (or missed) and arms it again. Before, the actions ran and the next time was saved before the
-/// OS wake was armed, so a stop there left a keep-awake started after the stop and a saved wake the OS did not have.
+/// A due scheduled wake is saved with its next time, acts, and sets the OS wake for the next time last (a helper call that the stop does
+/// not wait for). A stop there loses nothing: what is saved is what happened, it is not due again at the next start, and the call that
+/// runs still sets the OS wake; the next start sets every one from what is saved.
 #[test]
-fn a_stop_while_a_due_wake_is_being_armed_starts_nothing_and_leaves_the_schedule_due() {
+fn a_stop_while_the_next_wake_is_being_set_does_not_wait_and_what_happened_is_saved() {
     use dyno_core::power::awake::AwakeView;
     use dyno_core::power::schedule::{DynoJob, Repeat, WakeSchedule};
     struct OpenOnDrop(std::sync::Arc<helper_rig::Gate>);
@@ -883,14 +895,15 @@ fn a_stop_while_a_due_wake_is_being_armed_starts_nothing_and_leaves_the_schedule
         let all = shared.core.lock().unwrap().store.wake_schedules().unwrap();
         all.into_iter().find(|s| s.id == id).unwrap()
     };
+    assert!(matches!(shared.power.view().awake, AwakeView::Holding { .. }), "it has acted");
+    let before = saved(&shared);
+    assert!(before.next_at > Some(due), "not due again: {:?}", before.next_at);
     assert!(
-        matches!(shared.power.view().awake, AwakeView::Off),
-        "the actions ran before the OS wake was armed"
-    );
-    assert_eq!(
-        saved(&shared).next_at,
-        Some(due),
-        "the next time was saved before the OS wake was armed"
+        before
+            .last_run
+            .as_ref()
+            .is_some_and(|run| run.summary.contains("staying awake 5 min")),
+        "{before:?}"
     );
     let running = rig.running.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -905,15 +918,7 @@ fn a_stop_while_a_due_wake_is_being_armed_starts_nothing_and_leaves_the_schedule
     paddock_testkit::wait_until("the wake thread left behind to end", || std::sync::Arc::strong_count(&shared) == 1);
     assert!(
         matches!(shared.power.view().awake, AwakeView::Off),
-        "a keep-awake started after the stop"
+        "the stop ends what keeps the computer awake"
     );
-    let jobs = shared.jobs.statuses();
-    // (The match index the agent builds at every start is a job of its own, not the schedule's.)
-    assert!(
-        !jobs.iter().any(|j| j.kind == "software-inventory"),
-        "the schedule's job started after the stop: {jobs:?}"
-    );
-    let after = saved(&shared);
-    assert_eq!(after.next_at, Some(due), "the schedule moved on without its actions");
-    assert_eq!(after.last_run, None);
+    assert_eq!(saved(&shared), before);
 }

@@ -1,22 +1,17 @@
 //! What the details of one process say, in words.
 
 use crate::pages::parts::Tone;
-use crate::pages::words::{self, NOTHING};
+use crate::pages::words;
+use dyno_core::metrics::Reading;
 use dyno_core::network::{ConnectionRow, Exposure, ListenerRow, NetworkSnapshot, Owner, Proto};
-use dyno_core::process::{priority_name, Measured, Pid, ProcessDetails, ProcessSample, SignatureInfo};
+use dyno_core::process::{priority_name, ListOrReason, Measured, ParentLink, Pid, ProcessDetails, ProcessSample, SignatureInfo};
 use dyno_core::time::Timestamp;
 use gpui::number::Region;
 
-/// This system doesn't have it.
-const NOT_HERE: &str = "Not available on this computer";
 const NOT_READ: &str = "Not available";
 
-/// Only the Linux agent looks for what starts a process.
-const NO_STARTUP: &str = if cfg!(target_os = "linux") {
-    "No startup entry found"
-} else {
-    NOT_HERE
-};
+/// The system was asked, and nothing starts it.
+const NO_STARTUP: &str = "No startup entry found";
 
 /// A word with a colour of its own.
 #[derive(Debug, PartialEq)]
@@ -60,7 +55,7 @@ pub(super) fn cores(mask: u64, count: usize) -> String {
 fn measured<T: Copy>(value: &Measured<T>, write: impl Fn(T) -> String) -> String {
     match value {
         Measured::Value(v) => write(*v),
-        Measured::Unavailable { reason } => format!("Unavailable: {}", words::why(*reason)),
+        Measured::Unavailable { reason } => format!("Not known: {}", words::why(*reason)),
     }
 }
 
@@ -80,9 +75,8 @@ pub(super) fn facts(
     now: Timestamp,
     region: &Region,
 ) -> Vec<(&'static str, String)> {
-    let number = |n: Option<u32>| n.map_or(NOTHING.into(), |n| region.number(n.into(), 0));
+    let number = |n: &Reading<u32>| known(n, |n| region.number((*n).into(), 0));
     let handles = if cfg!(windows) { "Handles" } else { "File descriptors" };
-    let or = |value: Option<String>, else_: &str| value.unwrap_or_else(|| else_.into());
     let live = live.map(|p| {
         let cpu = measured(&p.cpu, |v| words::percent(v.into(), region));
         let memory = measured(&p.memory, |v| words::memory(v, region));
@@ -90,34 +84,57 @@ pub(super) fn facts(
     });
     vec![
         ("Started", measured(&d.process.started, |at| words::ago(at, now))),
-        ("Priority", or(d.priority.map(|p| priority_name(p).into()), NOT_HERE)),
-        ("Cores", or(d.affinity.map(|mask| cores(mask, count)), NOT_HERE)),
+        ("Priority", known(&d.priority, |p| priority_name(*p).into())),
+        ("Cores", known(&d.affinity, |mask| cores(*mask, count))),
         (
             "Efficiency mode",
-            or(d.efficiency_mode.map(|on| if on { "On" } else { "Off" }.into()), NOT_HERE),
+            known(&d.efficiency_mode, |on| if *on { "On" } else { "Off" }.into()),
         ),
-        ("Threads", number(d.threads)),
-        (handles, number(d.handles)),
-        ("Starts with", or(d.startup_source.clone(), NO_STARTUP)),
-        ("In use", or(live, NOT_READ)),
+        ("Threads", number(&d.threads)),
+        (handles, number(&d.handles)),
+        (
+            "Starts with",
+            known(&d.startup_source, |by| by.clone().unwrap_or_else(|| NO_STARTUP.into())),
+        ),
+        ("In use", live.unwrap_or_else(|| NOT_READ.into())),
     ]
 }
 
-/// The command line in one, and the folder that it runs in.
-pub(super) fn command(d: &ProcessDetails) -> Option<String> {
-    let line = d.command_line.join(" ");
-    (!line.is_empty()).then_some(line)
+/// The value, or why it is not known: there is room for the sentence.
+fn known<T>(value: &Reading<T>, write: impl Fn(&T) -> String) -> String {
+    match value {
+        Reading::Available(value) => write(value),
+        Reading::Unavailable(why) => why.clone(),
+    }
 }
 
+/// The command line in one, or what to say in its place.
+pub(super) fn command(d: &ProcessDetails) -> Result<String, String> {
+    match &d.command_line {
+        ListOrReason::Items { items, .. } if items.is_empty() => Err("It has none.".into()),
+        ListOrReason::Items { items, truncated } => {
+            let cut = if *truncated { " …" } else { "" };
+            Ok(items.join(" ") + cut)
+        }
+        ListOrReason::Unavailable(why) => Err(why.clone()),
+    }
+}
+
+/// The folder that it runs in.
 pub(super) fn folder(d: &ProcessDetails) -> String {
-    d.cwd.clone().unwrap_or_else(|| NOT_READ.into())
+    known(&d.cwd, String::clone)
 }
 
-/// Why the details name no process that started this one.
-pub(super) fn no_parents(d: &ProcessDetails) -> String {
-    match d.process.parent {
-        Some(pid) => format!("Dyno could not find out more about the process that started this one (PID {pid})."),
-        None => "Dyno finds no process that started this one. It may have ended.".into(),
+/// The processes that started this one, the nearest first, and what is to be said of the first of all.
+pub(super) fn parents(d: &ProcessDetails) -> (&[ParentLink], Option<String>) {
+    match &d.parents {
+        ListOrReason::Items { items, truncated: true } => {
+            let last = items.last().map_or(&d.process.name, |link| &link.name);
+            (items, Some(format!("What started {last} is not known. It may have ended.")))
+        }
+        ListOrReason::Items { items, .. } if items.is_empty() => (items, Some("The system itself started this process.".into())),
+        ListOrReason::Items { items, .. } => (items, None),
+        ListOrReason::Unavailable(why) => (&[], Some(why.clone())),
     }
 }
 
@@ -154,9 +171,21 @@ fn connected(c: &ConnectionRow) -> String {
 
 pub(super) fn network(all: &NetworkSnapshot, pid: Pid) -> Network {
     let own = |owner: &Owner| matches!(owner, Owner::Process { pid: p, .. } if *p == pid);
-    let traffic = all.traffic.iter().find(|t| t.pid == pid).map(|t| (t.rx_bps, t.tx_bps));
     let mut notes = Vec::new();
-    notes.extend(all.traffic_note.clone().filter(|_| traffic.is_none()));
+    let rows = match &all.traffic {
+        Reading::Available(read) => match &read.value().rows {
+            Reading::Available(rows) => rows.as_slice(),
+            Reading::Unavailable(why) => {
+                notes.push(why.clone());
+                &[]
+            }
+        },
+        Reading::Unavailable(why) => {
+            notes.push(why.clone());
+            &[]
+        }
+    };
+    let traffic = rows.iter().find(|t| t.pid == pid).map(|t| (t.rx_bps, t.tx_bps));
     notes.extend(all.note.clone());
     match all.truncated {
         0 => {}
@@ -222,28 +251,66 @@ mod tests {
     }
 
     #[test]
-    fn what_was_not_read_says_so() {
+    fn what_was_not_read_says_why() {
         let mut d = details_of(process(10, "editor", 3.0));
-        (d.priority, d.affinity, d.efficiency_mode) = (None, None, None);
-        (d.threads, d.handles, d.startup_source, d.cwd) = (None, None, None, None);
-        d.command_line.clear();
+        let why = |what: &str| format!("{what} was refused.");
+        d.priority = Reading::Unavailable(why("priority"));
+        d.affinity = Reading::Unavailable(why("affinity"));
+        d.efficiency_mode = Reading::Unavailable(why("mode"));
+        d.threads = Reading::Unavailable(why("threads"));
+        d.handles = Reading::Unavailable(why("handles"));
+        d.startup_source = Reading::Unavailable(why("startup"));
+        d.cwd = Reading::Unavailable(why("folder"));
+        d.command_line = ListOrReason::Unavailable(why("command"));
         d.process.started = Measured::unavailable(UnavailableReason::NeedsAdmin);
-        let facts = facts(&d, None, 8, Timestamp(1), &british());
-        let of = |name| &facts.iter().find(|f| f.0 == name).unwrap().1;
-        assert_eq!(of("Started"), "Unavailable: Needs administrator rights to read");
-        for name in ["Priority", "Cores", "Efficiency mode"] {
-            assert_eq!(of(name), NOT_HERE);
+        let handles = if cfg!(windows) { "Handles" } else { "File descriptors" };
+        let says = |d: &ProcessDetails, name: &str| {
+            facts(d, None, 8, Timestamp(1), &british())
+                .into_iter()
+                .find(|f| f.0 == name)
+                .unwrap()
+                .1
+        };
+        for (name, wanted) in [
+            ("Started", "Not known: Needs administrator rights to read"),
+            ("Priority", "priority was refused."),
+            ("Cores", "affinity was refused."),
+            ("Efficiency mode", "mode was refused."),
+            ("Threads", "threads was refused."),
+            (handles, "handles was refused."),
+            ("Starts with", "startup was refused."),
+            ("In use", NOT_READ),
+        ] {
+            assert_eq!(says(&d, name), wanted, "{name}");
         }
-        assert_eq!((of("Threads").as_str(), of("In use").as_str()), (NOTHING, NOT_READ));
-        assert_eq!((command(&d), folder(&d).as_str()), (None, NOT_READ));
-        assert_eq!(of("Starts with"), NO_STARTUP);
-        (d.process.parent, d.parents) = (Some(7), Vec::new());
+        assert_eq!((command(&d), folder(&d)), (Err(why("command")), why("folder")));
+        // There is none, which is something else.
+        d.startup_source = Reading::Available(None);
+        d.command_line = ListOrReason::capped(Vec::new());
+        assert_eq!(says(&d, "Starts with"), NO_STARTUP);
+        assert_eq!(command(&d), Err("It has none.".into()));
+    }
+
+    #[test]
+    fn the_first_of_the_parents_says_whether_it_is_the_first() {
+        let mut d = details_of(process(10, "editor", 3.0));
+        let mut says = |parents| {
+            d.parents = parents;
+            let (links, more) = super::parents(&d);
+            (links.len(), more)
+        };
+        let link = |name: &str| ParentLink { pid: 7, name: name.into() };
+        let items = |items, truncated| ListOrReason::Items { items, truncated };
+        assert_eq!(says(items(vec![link("shell"), link("login")], false)), (2, None));
         assert_eq!(
-            no_parents(&d),
-            "Dyno could not find out more about the process that started this one (PID 7)."
+            says(items(vec![link("shell")], true)),
+            (1, Some("What started shell is not known. It may have ended.".into()))
         );
-        d.process.parent = None;
-        assert_eq!(no_parents(&d), "Dyno finds no process that started this one. It may have ended.");
+        assert_eq!(
+            says(items(vec![], false)),
+            (0, Some("The system itself started this process.".into()))
+        );
+        assert_eq!(says(ListOrReason::Unavailable("Not read.".into())), (0, Some("Not read.".into())));
     }
 
     /// The details are read once. The line "In use" is of the newest reading, or it says that there is none.
@@ -256,7 +323,7 @@ mod tests {
         let of = |name| facts.iter().find(|f| f.0 == name).unwrap().1.replace('\u{a0}', " ");
         assert_eq!(
             of("In use"),
-            "CPU 40 %\nMemory Unavailable: The system does not let Dyno read this process"
+            "CPU 40 %\nMemory Not known: The system does not let Dyno read this process"
         );
         assert_eq!(of("Started"), "1 minute ago");
     }
@@ -279,7 +346,7 @@ mod tests {
         };
         let all = NetworkSnapshot {
             listeners: vec![listens(1, Exposure::AllInterfaces), listens(2, Exposure::Loopback)],
-            traffic_note: Some("Not on this system.".into()),
+            traffic: Reading::unavailable("Not on this system."),
             unknown_owners: 2,
             truncated: 3,
             ..Default::default()

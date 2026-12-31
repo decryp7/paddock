@@ -2,6 +2,7 @@
 
 use super::doing::{kept, looks_each};
 use crate::data::{self, all, Asked, Counts, From, How, Question};
+use crate::dto::CommandError;
 use crate::pages::parts::{column, note, said, Tone};
 use crate::pages::trouble;
 use dyno_core::intel_lists::{GeoStatus, IntelEdit, IntelStatus, NetSwitches};
@@ -44,7 +45,10 @@ impl Question for Online {
 }
 
 /// A switch: its name in the window, its words, and where it stands.
-type Row = (&'static str, &'static str, fn(&mut NetSwitches) -> &mut bool);
+type Row = (&'static str, &'static str, Switch);
+
+/// Where one of them stands.
+type Switch = fn(&mut NetSwitches) -> &mut bool;
 
 const SWITCHES: [Row; 2] = [
     ("online-databases", "Download the location databases (DB-IP, once a month)", |s| {
@@ -103,18 +107,24 @@ impl Page {
         }
     }
 
-    /// Whoever has seen the page has read what goes online.
-    fn sets(&mut self, mut switches: NetSwitches, cx: &mut Context<Self>) {
+    /// Turns this one on or off, whatever the others are by then. Whoever has seen the page has read what goes online.
+    fn sets(&mut self, switch: Switch, on: bool, cx: &mut Context<Self>) {
         if self.saves.is_some() {
             return;
         }
-        switches.first_run_note_seen = true;
-        let edit = IntelEdit::SetSwitches { switches };
-        let saved = data::act(
-            Request::IntelEdit { edit },
-            |reply| matches!(reply, Reply::IntelEdited(_)).then_some(()),
-            cx,
-        );
+        let saved = data::command(cx, move |commands| {
+            let Reply::Intel(status) = commands.ask(Request::IntelStatus)? else {
+                return Err(CommandError::internal(
+                    "The agent gave another answer than its online data. Restart Dyno.",
+                ));
+            };
+            let mut switches = status.geo.switches;
+            *switch(&mut switches) = on;
+            switches.first_run_note_seen = true;
+            let edit = IntelEdit::SetSwitches { switches };
+            commands.ask(Request::IntelEdit { edit })?;
+            Ok(switches)
+        });
         self.saves = Some(cx.spawn(async move |page, cx| {
             let saved = saved.await;
             // conformance: dropped-error — the settings are closed
@@ -123,7 +133,7 @@ impl Page {
                 page.wrong = saved.problem().map(|e| trouble::said(e).into());
                 // Other lines of the page follow from the switches.
                 page.asked.update(cx, |asked, cx| {
-                    asked.takes(saved, |status, ()| status.geo.switches = switches);
+                    asked.takes(saved, |status, switches| status.geo.switches = switches);
                     asked.ask(Online, cx);
                 });
                 cx.notify();
@@ -136,13 +146,8 @@ impl Page {
         let t = Theme::get(cx);
         let quiet = |words: String| said(t.text.label, words).text_color(t.colors.text_muted);
         let switches = SWITCHES.map(|(id, label, part)| {
-            let mut all = status.geo.switches;
-            let is_on = *part(&mut all);
-            let set = cx.listener(move |page, on: &bool, _, cx| {
-                let mut wanted = all;
-                *part(&mut wanted) = *on;
-                page.sets(wanted, cx);
-            });
+            let is_on = *part(&mut status.geo.switches.clone());
+            let set = cx.listener(move |page, on: &bool, _, cx| page.sets(part, *on, cx));
             Checkbox::new(id)
                 .label(label)
                 .checked(is_on)

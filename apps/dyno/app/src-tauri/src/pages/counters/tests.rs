@@ -8,6 +8,7 @@ use crate::pages::saved;
 use dyno_core::counters::{CounterKind, CounterObjectList, CounterSeries, CounterSettings, CounterUnit};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{Reply, Request, TimelineEvent, TimelineEventKind};
+use dyno_core::read_at::{Newer, ReadAt};
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit};
 use dyno_platform::counters::Entry;
@@ -547,11 +548,7 @@ fn a_page_that_was_left_reads_nothing(cx: &mut TestAppContext) {
 #[test]
 fn a_saved_list_is_read_again_until_the_new_one_is_there() {
     let at = Timestamp(5_000);
-    let mut list = CounterObjectList {
-        saved_at: Some(at),
-        ..CounterObjectList::default()
-    };
-    assert!(matches!(<Objects as Question>::from(&list), From::ReadsAnother(then) if then == at));
-    list.saved_at = None;
-    assert!(matches!(<Objects as Question>::from(&list), From::Asked));
+    let list = |newer| ReadAt::new(CounterObjectList::default(), at).with_newer(newer);
+    assert!(matches!(<Objects as Question>::from(&list(Newer::IsRead)), From::ReadsAnother(then) if then == at));
+    assert!(matches!(<Objects as Question>::from(&list(Newer::None)), From::Then(then) if then == at));
 }

@@ -844,7 +844,7 @@ mod tests {
     fn answers_pass_through_and_requests_carry_exactly_what_was_asked() {
         let src = FirewallSource::new(RuleSource::Pf);
         let l = link(vec![
-            Ok(HelperReply::Firewall(src.clone())),
+            Ok(HelperReply::Firewall(Box::new(src.clone()))),
             Ok(HelperReply::Installed(ToolStatus {
                 tool: ToolKind::Smartmontools,
                 installed: Some("7.5".into()),
@@ -875,7 +875,7 @@ mod tests {
     fn whatever_the_helper_wrote_in_via_the_agent_says_helper() {
         // `FirewallSource.via` travels on the helper wire (HELPER_API 5), so the helper could send anything; the agent decides.
         let lie = FirewallSource::new(RuleSource::Pf).with_via(ReadVia::unavailable("made up"));
-        let l = link(vec![Ok(HelperReply::Firewall(lie))]);
+        let l = link(vec![Ok(HelperReply::Firewall(Box::new(lie)))]);
         assert_eq!(l.firewall().unwrap().via, ReadVia::Helper);
     }
 

@@ -48,7 +48,10 @@ pub trait VolumeLister: Send + Sync {
     }
 
     /// The volumes mounted now.
-    fn list(&self) -> Vec<ListedVolume>;
+    ///
+    /// # Errors
+    /// The system did not give its list, and why.
+    fn list(&self) -> Result<Vec<ListedVolume>, String>;
     /// The capacity and free bytes of one local volume right now (a scan's total is the used space as of its start, not as of
     /// the last listing). `None` when the lister cannot say quickly; the listing's numbers are used then.
     fn capacity_now(&self, _volume: &ListedVolume) -> Option<(u64, u64)> {
@@ -178,19 +181,22 @@ type Medium = (String, String, Option<String>);
 #[derive(Default)]
 pub struct OsVolumes {
     inflight: InFlight,
-    /// By the volume's identity too: another stick at the same drive letter is another medium.
-    media: Mutex<HashMap<Medium, MediaTraits>>,
+    media: Media,
 }
 
-impl OsVolumes {
+/// What is known of each medium, by the volume's identity too: another stick at the same drive letter is another medium.
+#[derive(Default)]
+struct Media(Mutex<HashMap<Medium, MediaTraits>>);
+
+impl Media {
     /// What is known of the medium of `m`, asked with `traits` once for each volume. `identity`: the one that the volume has in this list.
     fn medium(&self, m: &RawMount, identity: Option<String>, traits: impl FnOnce(&RawMount) -> MediaTraits) -> MediaTraits {
         let key = (m.mount.clone(), m.source.clone(), identity.clone());
-        if let Some(known) = lock(&self.media).get(&key) {
+        if let Some(known) = lock(&self.0).get(&key) {
             return known.clone();
         }
         let medium = MediaTraits { identity, ..traits(m) };
-        lock(&self.media).insert(key, medium.clone());
+        lock(&self.0).insert(key, medium.clone());
         medium
     }
 }
@@ -217,20 +223,20 @@ impl VolumeLister for OsVolumes {
         rx.recv_timeout(NETWORK_PROBE).ok().flatten()
     }
 
-    fn list(&self) -> Vec<ListedVolume> {
-        list_mounts(
-            dyno_platform::volumes::mounts(),
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
+        Ok(list_mounts(
+            dyno_platform::volumes::mounts()?,
             |m| {
                 let identity = dyno_platform::volume_identity::of_mount(m);
                 if let Err(e) = &identity {
                     log::debug!("dyno-agent: disk {}: its identity is not known: {e}", m.mount);
                 }
-                self.medium(m, identity.ok(), dyno_platform::volumes::media_traits)
+                self.media.medium(m, identity.ok(), dyno_platform::volumes::media_traits)
             },
             dyno_platform::volumes::capacity,
             NETWORK_PROBE,
             &self.inflight,
-        )
+        ))
     }
 }
 
@@ -271,11 +277,11 @@ mod tests {
 
     #[test]
     fn another_volume_at_the_same_place_is_another_medium_and_the_same_one_is_asked_once() {
-        let volumes = OsVolumes::default();
+        let media = Media::default();
         let stick = raw("E:", "exfat");
         let asked = std::cell::Cell::new(0);
         let look = |identity: Option<&str>, bus: &str| {
-            let medium = volumes.medium(&stick, identity.map(String::from), |_| {
+            let medium = media.medium(&stick, identity.map(String::from), |_| {
                 asked.set(asked.get() + 1);
                 MediaTraits {
                     bus: Some(bus.into()),

@@ -72,12 +72,20 @@ fn clip(s: &str) -> String {
 }
 
 /// `powercfg /requests`: a heading (`SYSTEM:`), then `None.` or entries `[PROCESS] \Device\...\x.exe` each followed by an
-/// optional reason line.
-pub fn parse_requests(text: &str) -> Vec<WakeRequest> {
+/// optional reason line. Every entry begins with `[`, so a line that doesn't is a reason or says that there is nothing.
+///
+/// # Errors
+/// It isn't such a list: a heading that counts is missing (Windows translates some of them), an entry can't be read, or the text ends in
+/// the middle.
+pub fn parse_requests(text: &str) -> Result<Vec<WakeRequest>, String> {
+    const ODD: &str = "Dyno does not understand what powercfg says about what keeps the computer awake.";
+    let odd = || ODD.to_string();
     let mut out: Vec<WakeRequest> = Vec::new();
+    let mut headings = Vec::new();
+    let mut said_nothing = true;
     let mut category = String::new();
     let mut last_open = false;
-    for line in text.lines().take(10_000) {
+    for line in text.lines() {
         let t = line.trim();
         if t.is_empty() {
             last_open = false;
@@ -85,12 +93,13 @@ pub fn parse_requests(text: &str) -> Vec<WakeRequest> {
             .strip_suffix(':')
             .filter(|h| h.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c == ' '))
         {
-            category = h.trim().to_string();
+            category = clip(h);
+            headings.push(category.clone());
             last_open = false;
-        } else if t.ends_with('.') && !t.starts_with('[') && !last_open {
-            // "None." under a heading: nothing is asking.
+            said_nothing = true;
+            continue;
         } else if let Some(rest) = t.strip_prefix('[') {
-            let Some((kind, name)) = rest.split_once(']') else { continue };
+            let (kind, name) = rest.split_once(']').filter(|_| !category.is_empty()).ok_or_else(odd)?;
             let requester = match kind.trim().to_ascii_uppercase().as_str() {
                 "PROCESS" => Requester::Process,
                 "DRIVER" => Requester::Driver,
@@ -112,8 +121,13 @@ pub fn parse_requests(text: &str) -> Vec<WakeRequest> {
             }
             last_open = false;
         }
+        said_nothing &= t.is_empty();
     }
-    out
+    let has = |heading: &str| headings.iter().any(|h| h == heading);
+    if said_nothing || !has("DISPLAY") || !has("SYSTEM") {
+        return Err(odd());
+    }
+    Ok(out)
 }
 
 /// The answer for a caller who sees `detail` (or counts only).
@@ -132,7 +146,7 @@ mod tests {
 
     #[test]
     fn requests_group_by_heading_with_their_reasons() {
-        let r = parse_requests(REQUESTS);
+        let r = parse_requests(REQUESTS).unwrap();
         assert_eq!(r.len(), 3);
         assert_eq!(
             (r[0].category.as_str(), r[0].requester, r[0].reason.as_deref()),
@@ -143,7 +157,26 @@ mod tests {
             (Requester::Driver, "Realtek Audio (HDAUDIO\\FUNC_01)")
         );
         assert_eq!((r[2].category.as_str(), r[2].reason.clone()), ("EXECUTION", None));
-        assert!(parse_requests("DISPLAY:\nNone.\n").is_empty());
+    }
+
+    /// The idle rule puts the computer to sleep when nobody asks for it to stay awake, so only a whole list may say so.
+    #[test]
+    fn nobody_asks_only_when_the_list_says_so() {
+        for (text, wanted) in [
+            ("DISPLAY:\nNone.\n\nSYSTEM:\nNone.\n", Some(0)),
+            ("DISPLAY:\nNone.\n\nSYSTEM:\nKeine\n", Some(0)),
+            ("DISPLAY:\nNone.\n\nSYSTEM:\n[PROCESS] a.exe\n", Some(1)),
+            ("", None),
+            ("garbage\n", None),
+            ("SYSTEM:\nNone.\n", None),
+            ("DISPLAY:\nNone.\n", None),
+            ("DISPLAY:\nNone.\n\nSYSTEM:\n", None),
+            ("DISPLAY:\nNone.\n\nSYSTEM:\n[PROCESS a.exe\n", None),
+            ("[PROCESS] a.exe\nDISPLAY:\nNone.\n\nSYSTEM:\nNone.\n", None),
+            ("ANZEIGE:\n[PROCESS] film.exe\n\nSYSTEM:\nKeine.\n", None),
+        ] {
+            assert_eq!(parse_requests(text).ok().map(|all| all.len()), wanted, "{text:?}");
+        }
     }
 
     /// Every way of damaging a fixture that a real tool run could produce (cut short, lines lost, repeated, replaced, a stray
@@ -176,9 +209,12 @@ mod tests {
     #[test]
     fn damaged_output_never_panics_and_keeps_its_bounds() {
         let mut changed_requests = 0;
-        let base_r = parse_requests(REQUESTS);
+        let base_r = parse_requests(REQUESTS).unwrap();
         for m in mutations(REQUESTS) {
-            let r = parse_requests(&m);
+            let Ok(r) = parse_requests(&m) else {
+                changed_requests += 1;
+                continue;
+            };
             assert!(r.len() <= MAX_ITEMS);
             assert!(r
                 .iter()
@@ -193,7 +229,7 @@ mod tests {
 
     #[test]
     fn a_huge_listing_is_capped() {
-        let many = "SYSTEM:\n".to_string() + &"[PROCESS] \\a\\b.exe\n".repeat(MAX_ITEMS + 50);
-        assert_eq!(parse_requests(&many).len(), MAX_ITEMS);
+        let many = "DISPLAY:\nNone.\n\nSYSTEM:\n".to_string() + &"[PROCESS] \\a\\b.exe\n".repeat(MAX_ITEMS + 50);
+        assert_eq!(parse_requests(&many).unwrap().len(), MAX_ITEMS);
     }
 }

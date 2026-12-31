@@ -9,6 +9,7 @@ use crate::shell::Shell;
 use dyno_core::bench::export::ExportFormat;
 use dyno_core::extras::software::InventoryFormat;
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::report::ReportFormat;
 use dyno_core::widgets::popover_values::{Navigate, WidgetActionId};
 use dyno_core::widgets::{DynoSurface, SurfaceEdit};
@@ -32,10 +33,13 @@ pub fn allowed(request: &Request) -> Result<(), CommandError> {
         Request::DiagnosticsFiles => Err(CommandError::bad(
             "Use Report a problem: it redacts the files and shows them before saving.",
         )),
-        // The layouts and the popup's values have functions of their own; the shell keeps the popup's values.
-        Request::WidgetLayout { .. } | Request::EditWidgetLayout { .. } | Request::PopoverValues { .. } => {
-            Err(CommandError::bad("Use the widget commands for layouts and the popup's values."))
+        // These have functions of their own: the previews need the dashboard's arrangement, an edit needs its revision, and the shell
+        // keeps the popup's values.
+        Request::WidgetLayout {
+            surface: DynoSurface::Dashboard,
         }
+        | Request::EditWidgetLayout { .. }
+        | Request::PopoverValues { .. } => Err(CommandError::bad("Use the widget commands for layouts and the popup's values.")),
         // The wish for live detail belongs to a window ([`AgentLink::wish`]).
         Request::Subscribe { .. } => Err(CommandError::bad(
             "A window says which readings it shows; it does not subscribe itself.",
@@ -76,14 +80,14 @@ impl Commands {
     /// # Errors
     /// The request is refused, the agent did not answer, or what the answer asks for did not work.
     pub fn ask(&self, request: Request) -> Result<Reply, CommandError> {
-        self.ask_only(request, None)
+        self.ask_as(request, Wants::WhatIsKept, None)
     }
 
-    /// [`Commands::ask`], but only when it is this agent that would get the request.
+    /// [`Commands::ask`] with what the asker wants. `only`: when it is this agent that would get the request.
     ///
     /// # Errors
     /// As [`Commands::ask`], and when it is another one.
-    pub fn ask_only(&self, request: Request, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+    pub fn ask_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         allowed(&request)?;
         check_picked(&self.picked, &request)?;
         let opens_browser = matches!(
@@ -91,7 +95,7 @@ impl Commands {
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
         let saves = matches!(request, Request::SaveSettings { .. });
-        let reply = self.logged(request, only)?;
+        let reply = self.logged(request, wants, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {
                 self.open_in_browser(url)?;
@@ -113,11 +117,8 @@ impl Commands {
     }
 
     /// Asks the agent; an action of the person leaves its line in the log.
-    fn logged(&self, request: Request, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
-        let call = |request| match only {
-            Some(agent) => self.agent.call_only(request, agent),
-            None => self.agent.call(request),
-        };
+    fn logged(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        let call = |request| self.agent.call_as(request, wants, only);
         let Some(action) = crate::breadcrumb::describe(&request) else {
             return call(request);
         };
@@ -465,6 +466,8 @@ mod tests {
                 "asks where",
             ),
             (json!({"widgetLayout": {"surface": "dashboard"}}), "widget commands"),
+            (json!({"editWidgetLayout": {"edit": {"menuBar": "undo"}}}), "widget commands"),
+            (json!({"popoverValues": {"placements": []}}), "widget commands"),
             (json!({"subscribe": {"detail": "processes"}}), "does not subscribe"),
         ] {
             let e = d.commands.ask(parsed(request)).unwrap_err();
@@ -472,8 +475,20 @@ mod tests {
             assert!(e.message.contains(says), "{}", e.message);
         }
         assert!(d.agent.asked().is_empty());
-        d.commands.ask(Request::WhySlow).unwrap();
-        assert_eq!(d.agent.asked(), [Request::WhySlow]);
+        // The settings read these two lists. Only the dashboard's arrangement has previews that need it.
+        let free = [
+            Request::WhySlow,
+            Request::WidgetLayout {
+                surface: DynoSurface::MenuBar,
+            },
+            Request::WidgetLayout {
+                surface: DynoSurface::Popover,
+            },
+        ];
+        for request in &free {
+            d.commands.ask(request.clone()).unwrap();
+        }
+        assert_eq!(d.agent.asked(), free);
     }
 
     /// The finder and the scan of a folder look only where the person pointed in the system's dialog; a volume is one the agent listed.
@@ -591,6 +606,27 @@ mod tests {
     }
 
     /// Another name would be another file than the one the person chose.
+    /// "Read again" is a wish beside the request and gives no right.
+    #[test]
+    fn what_a_window_may_not_ask_it_may_not_ask_anew_either() {
+        let d = desktop(FakeDesk::default(), |_| Some(Reply::Ok));
+        for request in [
+            Request::Shutdown,
+            Request::DiagnosticsFiles,
+            Request::SaveInventoryReport {
+                path: "/x".into(),
+                format: InventoryFormat::Json,
+            },
+        ] {
+            let answers = [Wants::WhatIsKept, Wants::Anew].map(|wants| d.commands.ask_as(request.clone(), wants, None));
+            assert!(
+                answers.iter().all(|a| a.as_ref().is_err_and(|e| e.code == ErrorCode::BadRequest)),
+                "{request:?}"
+            );
+        }
+        assert!(d.agent.asked().is_empty());
+    }
+
     #[test]
     fn a_place_that_is_not_unicode_is_refused_not_altered() {
         assert_eq!(utf8_path(Path::new("report.md")).unwrap(), "report.md");

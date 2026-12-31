@@ -4,35 +4,45 @@
       "interface": "en0",
       "ip": "192.0.2.50",
       "mac": "02:00:5e:10:00:02",
-      "name": "laptop.example",
+      "name": {
+        "available": "laptop.example"
+      },
       "state": "reachable"
     },
     {
       "interface": "en0",
       "ip": "192.0.2.51",
       "mac": "02:00:5e:10:00:03",
-      "name": null,
+      "name": {
+        "available": null
+      },
       "state": "stale"
     },
     {
       "interface": "en1",
       "ip": "2001:db8::4",
       "mac": "02:00:5e:10:00:04",
-      "name": null,
+      "name": {
+        "available": null
+      },
       "state": "probe"
     },
     {
       "interface": "en0",
       "ip": "192.0.2.52",
       "mac": "02:00:5e:10:00:05",
-      "name": null,
+      "name": {
+        "available": null
+      },
       "state": "permanent"
     },
     {
       "interface": "en0",
       "ip": "192.0.2.53",
       "mac": "02:00:5e:10:00:06",
-      "name": null,
+      "name": {
+        "available": null
+      },
       "state": "unknown"
     }
   ],
