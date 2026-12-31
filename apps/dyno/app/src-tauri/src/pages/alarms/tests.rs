@@ -892,14 +892,15 @@ fn on_a_small_window_the_details_stand_below_and_the_list_stays(cx: &mut TestApp
     sizes::fits_everywhere(&main);
 }
 
-/// Usual titles, and the longest state.
+/// Usual titles, and the longest state. The letters of a window in memory are wider than the real ones, each 7.8 px, so 34 of them here
+/// stand for about 45.
 #[gpui::test]
 fn titles_and_states_stand_whole_in_a_usual_window(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, "tab-active");
     main.resize(1280.0, 800.0);
     let titles = [
         "GPU load is over its limit",
-        "node started listening on TCP port 3000",
+        "node is listening on TCP port 3000",
         "VirtualBox service keeps restarting",
     ];
     for (n, title) in titles.into_iter().enumerate() {
@@ -917,13 +918,16 @@ fn titles_and_states_stand_whole_in_a_usual_window(cx: &mut TestAppContext) {
     // By a name of its own, because the notice in the corner says the title too.
     let names = titles.map(|title| format!("title {title}"));
     let at = |id: &str| main.bounds(id).unwrap_or_else(|| panic!("{id}"));
-    let (alarm, state) = (at("title-alarm"), at("title-state"));
+    let cell = at("title-alarm");
     // Words that are cut off take all the room of their cell, up to the free 6 px at its side.
-    for (words, cell) in names.iter().map(|name| (name.as_str(), alarm)).chain([(returned, state)]) {
-        let room = f32::from(cell.right() - at(words).right());
-        assert!(room > 6.6, "{words}: {room} px to the end of its column");
+    for name in &names {
+        let room = f32::from(cell.right() - at(name).right());
+        assert!(room > 6.6, "{name}: {room} px to the end of its column");
     }
-    assert!(f32::from(state.size.width) <= 200.0);
+    // In these letters the longest state is cut off. In IBM Plex Sans, by the widths in its file, it takes 167.9 px.
+    let state = f32::from(at(returned).size.width);
+    assert!(state >= 167.9, "{returned}: room for {state} px");
+    assert!(f32::from(at("title-state").size.width) <= 200.0);
     // Beside a second word a title is cut off earlier: then it is wider in a wide window.
     let wide = || names.each_ref().map(|name| f32::from(at(name).size.width));
     let usual = wide();
