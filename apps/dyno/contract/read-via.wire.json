@@ -6,14 +6,17 @@
     "defaultOut": {
       "available": null
     },
+    "leftOut": [],
     "note": null,
-    "ruleCount": 0,
-    "rules": [],
-    "rulesHidden": false,
+    "ruleCount": {
+      "unavailable": "Nobody has read them."
+    },
+    "rules": {
+      "unavailable": "Nobody has read them."
+    },
     "source": "pf",
     "states": [],
     "switches": [],
-    "truncated": 0,
     "via": "helper"
   },
   "inventory": {

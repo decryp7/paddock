@@ -30,13 +30,13 @@ pub struct WinProfile {
 }
 
 /// The rules read, and how many there are in all.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WinRules {
     /// At most [`MAX_FIREWALL_RULES`] rules.
     pub rules: Vec<RawWinRule>,
     /// `INetFwRules.Count`.
-    pub total: u32,
-    /// Why the list or its count may be short of what Windows has, beyond the cap; `None`: every rule was read.
+    pub total: Reading<u32>,
+    /// Why the list is short of what Windows has, beyond the cap; `None`: Windows gave every rule.
     pub incomplete: Option<String>,
 }
 
@@ -88,14 +88,21 @@ pub fn assemble(profiles: &[WinProfile], rules: &WinRules) -> FirewallSource {
         .collect();
     v.switches.push((FirewallSwitch::BlockAll, blocks_all(profiles)));
     (v.default_in, v.default_out) = defaults(profiles);
-    v.note = rules
-        .incomplete
-        .as_ref()
-        .map(|why| format!("Not every rule could be read, so the list is incomplete. {why}"));
     let mapped: Vec<_> = rules.rules.iter().take(MAX_FIREWALL_RULES).map(map_windows_rule).collect();
     let mut v = v.with_rules(mapped);
-    v.rule_count = rules.total.max(v.rule_count);
-    v.truncated = v.rule_count.saturating_sub(u32::try_from(v.rules.len()).unwrap_or(u32::MAX));
+    let came = u32::try_from(rules.rules.len()).unwrap_or(u32::MAX);
+    v.rule_count = match &rules.total {
+        Reading::Available(total) => Reading::Available((*total).max(came)),
+        // It came to the end of the list, so that is all of them.
+        Reading::Unavailable(_) if rules.incomplete.is_none() && rules.rules.len() < MAX_FIREWALL_RULES => Reading::Available(came),
+        Reading::Unavailable(why) => Reading::unavailable(why.as_str()),
+    };
+    match &rules.incomplete {
+        // Not one came: the list says nothing about what there is.
+        Some(why) if came == 0 => v.rules = Reading::unavailable(why.as_str()),
+        Some(why) => v = v.leaving_out(None, why),
+        None => {}
+    }
     v
 }
 
@@ -143,7 +150,7 @@ impl<P: WinFirewallPort> FirewallReader for WindowsFirewallReader<P> {
         let (rules, names) = self.readable(rules);
         let names_ms = self.clock.monotonic().saturating_sub(named).as_millis() as u64;
         let v = assemble(&profiles, &rules);
-        log::info!(Profiles = v.states.len(), Rules = v.rule_count, Truncated = v.truncated, ReadMs = read_ms; "Windows firewall read");
+        log::info!(Profiles = v.states.len(), Rules:? = v.rule_count, Listed:? = v.rules.value().map(Vec::len), ReadMs = read_ms; "Windows firewall read");
         if names.resolved + names.fallbacks > 0 {
             let first_error = names.first_error.as_deref().unwrap_or("none");
             log::info!(
@@ -183,6 +190,15 @@ mod tests {
         }
     }
 
+    /// Windows was asked, and it has no rule.
+    fn none() -> WinRules {
+        WinRules {
+            rules: Vec::new(),
+            total: Reading::Available(0),
+            incomplete: None,
+        }
+    }
+
     fn unread<T>() -> Reading<T> {
         Reading::unavailable("no answer")
     }
@@ -206,7 +222,7 @@ mod tests {
         ];
         let rules = WinRules {
             rules: vec![win_rule("a"), win_rule("b")],
-            total: 7,
+            total: Reading::Available(7),
             incomplete: None,
         };
         let v = assemble(&profiles, &rules);
@@ -223,7 +239,7 @@ mod tests {
             ),
             "from the active profile"
         );
-        assert_eq!((v.rules.len(), v.rule_count, v.truncated), (2, 7, 5));
+        assert_eq!((v.rules.value().unwrap().len(), v.rule_count), (2, Reading::Available(7)));
     }
 
     #[test]
@@ -231,10 +247,10 @@ mod tests {
         let mut off = profile(FirewallProfile::Public, false, false);
         off.block_all_inbound = Reading::Available(true);
         assert_eq!(
-            assemble(&[off], &WinRules::default()).switches,
+            assemble(&[off], &none()).switches,
             [(FirewallSwitch::BlockAll, Reading::Available(false))]
         );
-        let v = assemble(&[], &WinRules::default());
+        let v = assemble(&[], &none());
         assert_eq!((v.states.len(), v.default_in), (0, Reading::Available(None)));
     }
 
@@ -245,7 +261,7 @@ mod tests {
         let of = |spoil: fn(&mut WinProfile)| {
             let mut p = on();
             spoil(&mut p);
-            assemble(&[p], &WinRules::default())
+            assemble(&[p], &none())
         };
         assert_eq!(of(|p| p.enabled = unread()).states[0].enabled, unread());
         assert_eq!(of(|p| p.default_in = unread()).default_in, unread());
@@ -288,20 +304,32 @@ mod tests {
         assert_eq!(blocks_all(&[open, sure]), yes, "one that certainly blocks settles it");
     }
 
+    /// Reading failed: which answer. Never "0 rules", and never a list that looks whole.
     #[test]
     fn a_list_that_broke_off_says_so() {
-        let broken = WinRules {
-            rules: vec![win_rule("a")],
-            total: 1,
-            incomplete: Some("no answer".into()),
-        };
-        let v = assemble(&[], &broken);
-        assert_eq!(v.rules.len(), 1);
-        assert_eq!(
-            v.note.as_deref(),
-            Some("Not every rule could be read, so the list is incomplete. no answer")
-        );
-        assert_eq!(assemble(&[], &WinRules::default()).note, None);
+        let known = |n: u32| Reading::Available(n);
+        let broke = || Some("it broke off".to_string());
+        let silent = unread::<u32>;
+        // (rules that came, how many Windows says, why it stopped), (how many, listed, a line about more)
+        for ((came, total, incomplete), (count, listed, more)) in [
+            ((2, known(2), None), (known(2), Some(2), false)),
+            ((2, known(7), broke()), (known(7), Some(2), true)),
+            ((0, known(7), broke()), (known(7), None, false)),
+            ((2, silent(), None), (known(2), Some(2), false)),
+            ((2, silent(), broke()), (silent(), Some(2), true)),
+            ((0, silent(), broke()), (silent(), None, false)),
+            ((0, known(0), None), (known(0), Some(0), false)),
+        ] {
+            let read = WinRules {
+                rules: vec![win_rule("a"); came],
+                total,
+                incomplete,
+            };
+            let v = assemble(&[], &read);
+            assert_eq!((&v.rule_count, v.rules.value().map(Vec::len)), (&count, listed), "{read:?}");
+            assert_eq!(!v.left_out.is_empty(), more, "{read:?}");
+            assert!(v.left_out.iter().all(|l| l.count.is_none() && l.why == "it broke off"));
+        }
     }
 
     fn reader(port: Fake) -> WindowsFirewallReader<Fake> {
@@ -310,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_reader_passes_errors_on() {
-        let ok = reader(Fake(Ok((vec![profile(FirewallProfile::Public, true, true)], WinRules::default()))));
+        let ok = reader(Fake(Ok((vec![profile(FirewallProfile::Public, true, true)], none()))));
         assert_eq!(ok.read().unwrap().states.len(), 1);
         let down = reader(Fake(Err(PlatformError::Failed("COM said no".into()))));
         assert!(matches!(down.read(), Err(PlatformError::Failed(m)) if m == "COM said no"));
@@ -342,18 +370,24 @@ mod tests {
                 rule("@{Contoso.Notes_1.2_x64__abc?ms-resource://Contoso.Notes/Resources/N}", None),
                 rule("Core Networking", Some("Core Networking")),
             ],
-            total: 3,
+            total: Reading::Available(3),
             incomplete: None,
         };
         let r = WindowsFirewallReader::new(Fake(Ok((vec![], rules))), Box::new(Resolves), Arc::new(FakeClock::new()));
         let v = r.read().unwrap();
-        let names: Vec<_> = v.rules.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<_> = v.rules.value().unwrap().iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Out of box experience", "Contoso Notes (app rule)", "Core Networking"]);
-        let groups: Vec<_> = v.rules.iter().map(|r| r.group.value().unwrap().as_deref()).collect();
+        let groups: Vec<_> = v
+            .rules
+            .value()
+            .unwrap()
+            .iter()
+            .map(|r| r.group.value().unwrap().as_deref())
+            .collect();
         assert_eq!(
             groups,
             [Some("Windows rule group (Firewall API 23255)"), None, Some("Core Networking")]
         );
-        assert!(v.rules.iter().all(|r| !r.name.contains("@{")));
+        assert!(v.rules.value().unwrap().iter().all(|r| !r.name.contains("@{")));
     }
 }

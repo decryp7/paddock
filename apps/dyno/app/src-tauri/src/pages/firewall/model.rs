@@ -2,8 +2,10 @@
 
 use crate::pages::lines::{file, marked, short, words, Cell, Line};
 use crate::pages::parts::Tone;
-use crate::pages::words::{count, Short};
-use dyno_core::firewall::{FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, RuleAction, RuleDirection, RuleSource};
+use crate::pages::words::{count, list, Short};
+use dyno_core::firewall::{
+    FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, LeftOut, Networks, RuleAction, RuleDirection, RuleSource,
+};
 use dyno_core::metrics::Reading;
 use dyno_core::read_via::ReadVia;
 use gpui::number::Region;
@@ -18,13 +20,18 @@ pub(super) fn name(source: RuleSource) -> &'static str {
     }
 }
 
-fn networks(profile: FirewallProfile) -> &'static str {
-    match profile {
-        FirewallProfile::Domain => "Domain networks",
-        FirewallProfile::Private => "Private networks",
-        FirewallProfile::Public => "Public networks",
-        FirewallProfile::All => "All networks",
+/// Every kind of network that a rule holds in.
+fn networks(of: Networks) -> String {
+    if of == Networks::ALL {
+        return "All networks".into();
     }
+    let kinds = [("domain", of.domain), ("private", of.private), ("public", of.public)];
+    let kinds: Vec<_> = kinds.iter().filter(|(_, on)| *on).map(|(kind, _)| *kind).collect();
+    if kinds.is_empty() {
+        return "No network".into();
+    }
+    let said = format!("{} networks", list(&kinds));
+    said[..1].to_uppercase() + &said[1..]
 }
 
 /// Somebody read this firewall. Otherwise the line about the reader says why not, and there are no states and no counts.
@@ -49,7 +56,9 @@ pub(super) fn states(source: &FirewallSource) -> Vec<(String, Tone)> {
 fn state_of(profile: FirewallProfile) -> &'static str {
     match profile {
         FirewallProfile::All => "Firewall",
-        one => networks(one),
+        FirewallProfile::Domain => "Domain networks",
+        FirewallProfile::Private => "Private networks",
+        FirewallProfile::Public => "Public networks",
     }
 }
 
@@ -102,17 +111,31 @@ pub(super) fn reasons(source: &FirewallSource) -> Vec<String> {
         .collect()
 }
 
-/// How many rules there are, and how many of them are shown.
-pub(super) fn how_many(source: &FirewallSource, region: &Region) -> String {
-    let all = count(source.rule_count.into(), "rule", "rules", region);
-    if source.rules_hidden {
-        format!("{all}. Only the owner of this computer or an administrator sees them.")
-    } else if source.truncated > 0 {
-        let shown = region.number(source.rules.len() as f64, 0);
-        format!("Showing {shown} of {all}.")
-    } else {
-        format!("{all}.")
-    }
+/// How many rules there are and how many of them are shown, and a line for those that nobody can show.
+pub(super) fn how_many(source: &FirewallSource, region: &Region) -> Vec<String> {
+    let rules = |n: u32| count(n.into(), "rule", "rules", region);
+    let listed = source.rules.value().map(|rules| u32::try_from(rules.len()).unwrap_or(u32::MAX));
+    let first = match (listed, &source.rule_count) {
+        (_, Reading::Available(0)) if !source.left_out.is_empty() => "No rule that Dyno can show.".into(),
+        (Some(listed), Reading::Available(all)) if listed < *all => {
+            format!("Showing {} of {}.", region.number(f64::from(listed), 0), rules(*all))
+        }
+        (Some(_), Reading::Available(all)) | (None, Reading::Available(all @ 0)) => format!("{}.", rules(*all)),
+        (None, Reading::Available(all)) => {
+            let why = source.rules.unavailable_reason().unwrap_or_default();
+            format!("{}. {why}", rules(*all))
+        }
+        (Some(listed), Reading::Unavailable(why)) => format!("At least {}. How many there are is not known. {why}", rules(listed)),
+        (None, Reading::Unavailable(why)) => {
+            format!("The rules are not known. {}", source.rules.unavailable_reason().unwrap_or(why))
+        }
+    };
+    let rest = source.left_out.iter().map(|LeftOut { count: n, why }| match n {
+        Some(1) => format!("1 more rule is not listed. {why}"),
+        Some(n) => format!("{} are not listed. {why}", count((*n).into(), "more rule", "more rules", region)),
+        None => format!("The list may not be complete. {why}"),
+    });
+    std::iter::once(first).chain(rest).collect()
 }
 
 /// A rule, a cell for each column of the page.
@@ -133,7 +156,7 @@ pub(super) fn line(rule: &FirewallRule) -> Line {
         program(rule),
         ports(rule),
         known(&rule.addresses, |a| words(a.clone().unwrap_or_else(|| "Any".into()))),
-        known(&rule.profile, |p| one(networks(*p))),
+        known(&rule.networks, |of| words(networks(*of))),
     ]
 }
 
@@ -148,10 +171,12 @@ fn not_known(why: &str) -> Cell {
     short(Short::NotKnown(why.to_owned().into()))
 }
 
-/// A rule without a program can still hold for one service only.
+/// A rule can hold for one service only, also of a program that runs many.
 fn program(rule: &FirewallRule) -> Cell {
     known(&rule.program, |program| match (program, &rule.service) {
-        (Some(path), _) => file(path),
+        (Some(path), Reading::Available(None)) => file(path),
+        (Some(path), Reading::Available(Some(service))) => words(format!("The service {service} in {path}")),
+        (Some(path), Reading::Unavailable(_)) => words(format!("{path} (service not known)")),
         (None, Reading::Available(None)) => words("Any"),
         (None, Reading::Available(Some(service))) => words(format!("The service {service}")),
         (None, Reading::Unavailable(why)) => not_known(why),
@@ -249,7 +274,7 @@ mod tests {
             program: unknown(),
             ports: unknown(),
             addresses: unknown(),
-            profile: unknown(),
+            networks: unknown(),
             ..rule()
         };
         let cells = line(&unknown);
@@ -262,12 +287,15 @@ mod tests {
             ports: Reading::Available(Some("443".into())),
             protocol: Reading::Available(Some("tcp".into())),
             addresses: Reading::Available(Some("LocalSubnet".into())),
-            profile: Reading::Available(FirewallProfile::Private),
+            networks: Reading::Available(Networks {
+                public: false,
+                ..Networks::ALL
+            }),
             ..rule()
         };
         assert_eq!(
             says(&narrow),
-            r"Made up | Both | Block | No | C:\made up\player.exe | 443 (TCP) | LocalSubnet | Private networks"
+            r"Made up | Both | Block | No | C:\made up\player.exe | 443 (TCP) | LocalSubnet | Domain and private networks"
         );
     }
 
@@ -278,29 +306,79 @@ mod tests {
         let service = |service| program(&FirewallRule { service, ..rule() });
         assert_eq!(service(Reading::Available(Some("Spooler".into()))).says(), "The service Spooler");
         assert_eq!(service(unknown()), not_known(WHY));
+        let host = r"C:\made up\svchost.exe";
+        let of_a_program = |service| {
+            let program = Reading::Available(Some(host.to_string()));
+            super::program(&FirewallRule {
+                service,
+                program,
+                ..rule()
+            })
+        };
+        assert_eq!(
+            of_a_program(Reading::Available(Some("Spooler".into()))).says(),
+            r"The service Spooler in C:\made up\svchost.exe"
+        );
+        assert_eq!(of_a_program(unknown()).says(), r"C:\made up\svchost.exe (service not known)");
+        assert_eq!(of_a_program(Reading::Available(None)).says(), host);
         let protocol = |protocol| ports(&FirewallRule { protocol, ..rule() });
         assert_eq!(protocol(Reading::Available(Some("icmp".into()))).says(), "Any (ICMP)");
         assert_eq!(protocol(unknown()).says(), "Any (protocol not known)");
     }
 
+    /// All three kinds for a rule that holds in two would be too much, the first of them alone too little.
+    #[test]
+    fn a_rule_names_every_kind_of_network_it_holds_in() {
+        for (domain, private, public, says) in [
+            (true, false, false, "Domain networks"),
+            (false, true, false, "Private networks"),
+            (true, true, false, "Domain and private networks"),
+            (false, false, true, "Public networks"),
+            (true, false, true, "Domain and public networks"),
+            (false, true, true, "Private and public networks"),
+            (true, true, true, "All networks"),
+            (false, false, false, "No network"),
+        ] {
+            assert_eq!(networks(Networks { domain, private, public }), says);
+        }
+    }
+
     #[test]
     fn counted_only_says_who_sees_the_rules() {
-        let says = |rules, all, truncated, rules_hidden| {
-            let rule = FirewallRule::new(RuleSource::Pf, "Made up", RuleDirection::In, RuleAction::Allow);
+        let (some, all) = (Reading::Available, |n: u32| Reading::Available(n));
+        let rule = FirewallRule::new(RuleSource::Pf, "Made up", RuleDirection::In, RuleAction::Allow);
+        let says = |rules: Reading<usize>, rule_count: Reading<u32>, left_out: &[(Option<u32>, &str)]| {
             let source = FirewallSource {
-                rules: vec![rule; rules],
-                rule_count: all,
-                truncated,
-                rules_hidden,
+                rules: rules.map(|n| vec![rule.clone(); n]),
+                rule_count,
+                left_out: left_out
+                    .iter()
+                    .map(|(count, why)| LeftOut {
+                        count: *count,
+                        why: (*why).into(),
+                    })
+                    .collect(),
                 ..FirewallSource::new(RuleSource::Pf)
             };
-            plain(&how_many(&source, &british()))
+            plain(&how_many(&source, &british()).join(" | "))
         };
-        assert_eq!(says(1, 1, 0, false), "1 rule.");
-        assert_eq!(says(2, 5120, 5118, false), "Showing 2 of 5,120 rules.");
+        assert_eq!(says(some(0), all(0), &[]), "0 rules.");
+        assert_eq!(says(some(1), all(1), &[]), "1 rule.");
+        assert_eq!(says(some(2), all(5120), &[]), "Showing 2 of 5,120 rules.");
+        assert_eq!(says(Reading::unavailable("Not for you."), all(12), &[]), "12 rules. Not for you.");
+        // What nobody could read is no number, and no "0 rules" either.
+        assert_eq!(says(unknown(), unknown(), &[]), "The rules are not known. Windows did not answer.");
         assert_eq!(
-            says(0, 12, 0, true),
-            "12 rules. Only the owner of this computer or an administrator sees them."
+            says(some(2), unknown(), &[(None, "It broke off.")]),
+            "At least 2 rules. How many there are is not known. Windows did not answer. | The list may not be complete. It broke off."
+        );
+        assert_eq!(
+            says(some(12), all(12), &[(Some(3), "Not understood."), (Some(1), "Not said.")]),
+            "12 rules. | 3 more rules are not listed. Not understood. | 1 more rule is not listed. Not said."
+        );
+        assert_eq!(
+            says(some(0), all(0), &[(Some(3), "Not understood.")]),
+            "No rule that Dyno can show. | 3 more rules are not listed. Not understood."
         );
     }
 

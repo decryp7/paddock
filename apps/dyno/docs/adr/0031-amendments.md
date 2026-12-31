@@ -92,3 +92,14 @@ test host's /24 was staged in the cache folder. What differed from the mock, and
 | `http://` is refused at the door with a clear message (as in the mock). | none needed |
 | The Application Firewall read took 120 ms on the first run and 253 ms on the second in the VM (about 0 ms per command on the Mac itself). | The read runs on its own thread; a request waits at most 2 s and otherwise answers "Still reading", with the result served to the next request. |
 | The connection to the test host was placed in "Testland" by the real database lookup, was flagged by the list holding its /24, and the Connections request filtered to that country returned it. | matches the mock |
+
+## Amendment 5 (proposed 2026-12-31, roadmap 937): a firewall rule is shown as what it is, or counted
+
+- `FirewallSource.rules` and `rule_count` are `Reading`s: a list that could not be read is "not known" with the reason, never empty.
+  `truncated` and `rules_hidden` are gone; the first is the count beside the list, the second the reason of `rules`.
+- A rule with a condition that Dyno does not understand is not in the list, because without the condition it would look wider than it is.
+  It is counted in `left_out` with the reason. This holds for `pf` and nftables; Dyno has no full reader of either language and gets none.
+- nftables has no switch, so its state is never "off". Only chains of the type `filter` say what the default is, and one that blocks wins.
+- A Windows rule names all the kinds of network it holds in, and the service beside the program.
+- On Linux the agent asks `firewall-cmd --state`, which needs no rights, and says that firewalld runs the firewall. `ufw status` needs root
+  and is not asked.

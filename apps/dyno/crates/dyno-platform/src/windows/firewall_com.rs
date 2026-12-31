@@ -109,11 +109,8 @@ fn read_in_apartment() -> Result<(Vec<WinProfile>, WinRules), PlatformError> {
         // The first thing that went wrong while listing; the rules that were read are still shown.
         let mut incomplete = None;
         let total = match rules.Count() {
-            Ok(n) => u32::try_from(n).unwrap_or(0),
-            Err(e) => {
-                incomplete = Some(format!("Windows would not say how many there are: {e}"));
-                0
-            }
+            Ok(n) => Reading::from_result(u32::try_from(n).map_err(|e| format!("Windows gave a count that is none: {e}"))),
+            Err(e) => Reading::unavailable(format!("Windows would not say how many there are: {e}")),
         };
         let mut out = Vec::new();
         let en: IEnumVARIANT = rules._NewEnum().and_then(|u| u.cast()).map_err(unreachable)?;
@@ -132,12 +129,11 @@ fn read_in_apartment() -> Result<(Vec<WinProfile>, WinRules), PlatformError> {
                 Err(e) => incomplete = incomplete.or(Some(format!("Windows would not give one of them: {e}"))),
             }
         }
-        let read = u32::try_from(out.len()).unwrap_or(u32::MAX);
         Ok((
             profiles,
             WinRules {
                 rules: out,
-                total: total.max(read),
+                total,
                 incomplete,
             },
         ))

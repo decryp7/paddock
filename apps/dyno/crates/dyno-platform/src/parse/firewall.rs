@@ -3,11 +3,11 @@
 //! output. Rule addresses are data for the answer only: nothing here logs them.
 
 use dyno_core::firewall::{
-    clip, FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, ProfileState, RuleAction, RuleDirection, RuleSource,
-    MAX_FIREWALL_RULES,
+    clip, FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, Networks, ProfileState, RuleAction, RuleDirection, RuleSource,
 };
 use dyno_core::metrics::Reading;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 /// The most lines or JSON items read from one output.
 const MAX_ITEMS: usize = 100_000;
@@ -15,6 +15,10 @@ const MAX_ITEMS: usize = 100_000;
 pub const MAX_NFT_BYTES: usize = 4 * 1024 * 1024;
 /// The most bytes of `pfctl` rule output read.
 pub const MAX_PF_BYTES: usize = 4 * 1024 * 1024;
+
+/// Why a rule with a condition outside this file's grammar is left out: shown without the condition it would say something else.
+const NOT_UNDERSTOOD: &str = "Dyno does not understand every condition.";
+const TOO_LONG: &str = "The list is longer than Dyno reads.";
 
 /// Why an output could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,15 +78,18 @@ pub fn parse_alf_switch(text: &str) -> Option<bool> {
     }
 }
 
-/// `socketfilterfw --listapps`: "N :  /path/App.app" followed by "( Allow incoming connections )" or "( Block ... )".
-pub fn parse_alf_apps(text: &str) -> Vec<FirewallRule> {
+/// `socketfilterfw --listapps`: "N :  /path/App.app" followed by "( Allow incoming connections )" or "( Block ... )". With the number
+/// of apps that have no such line.
+pub fn parse_alf_apps(text: &str) -> (Vec<FirewallRule>, u32) {
     let mut out: Vec<FirewallRule> = Vec::new();
+    let mut apps = 0_u32;
     let mut path: Option<String> = None;
     for line in text.lines().take(MAX_ITEMS) {
         let t = line.trim();
         if let Some((num, rest)) = t.split_once(" :") {
             if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
                 path = Some(clip(rest));
+                apps = apps.saturating_add(1);
                 continue;
             }
         }
@@ -104,7 +111,8 @@ pub fn parse_alf_apps(text: &str) -> Vec<FirewallRule> {
             }
         }
     }
-    out
+    let silent = apps.saturating_sub(u32::try_from(out.len()).unwrap_or(u32::MAX));
+    (out, silent)
 }
 
 /// The Application Firewall as a view from the four outputs. Only the first has to be there: what one of the others could not say
@@ -118,8 +126,13 @@ pub fn alf_view(
     let enabled = parse_alf_global_state(global).ok_or_else(|| FirewallParseError::Unrecognised(first_line(global)))?;
     let mut v = FirewallSource::new(RuleSource::ApplicationFirewall);
     match apps {
-        Reading::Available(text) => v = v.with_rules(parse_alf_apps(&text)),
-        Reading::Unavailable(why) => v.note = Some(format!("The list of apps could not be read. {why}")),
+        Reading::Available(text) => {
+            let (rules, silent) = parse_alf_apps(&text);
+            v = v
+                .with_rules(rules)
+                .leaving_out(Some(silent), "macOS does not say what holds for the program.");
+        }
+        Reading::Unavailable(why) => (v.rules, v.rule_count) = (Reading::unavailable(why.as_str()), Reading::unavailable(why)),
     }
     v.states.push(ProfileState {
         profile: FirewallProfile::All,
@@ -153,77 +166,95 @@ pub fn parse_pf_status(text: &str) -> Option<bool> {
     }
 }
 
-const PF_STOP: [&str; 14] = [
-    "port", "flags", "keep", "modulate", "synproxy", "queue", "label", "user", "group", "tagged", "tag", "os", "to", "from",
-];
-
-/// The words after `key` up to the next keyword: one word, `= word`, or a `{ a b }` list kept whole.
-fn pf_value(tokens: &[&str], key: &str) -> Option<String> {
-    let at = tokens.iter().position(|t| *t == key)?;
-    let (mut words, mut depth): (Vec<&str>, i32) = (Vec::new(), 0);
-    for t in &tokens[at + 1..] {
-        match *t {
-            "{" => {
-                depth += 1;
-                words.push(t);
-            }
-            "}" => {
-                depth -= 1;
-                words.push(t);
-                if depth <= 0 {
-                    break;
-                }
-            }
-            _ if depth > 0 => words.push(t),
-            "=" => words.push(t),
-            s if PF_STOP.contains(&s) => break,
-            _ => {
-                words.push(t);
+/// One value: a word, or a list in braces kept whole. `None` when it is turned round ("!") or is none.
+fn pf_value<'a>(rest: &mut impl Iterator<Item = &'a str>) -> Option<String> {
+    let first = rest.next()?;
+    let mut words = vec![first];
+    if first == "{" {
+        loop {
+            let word = rest.next()?;
+            words.push(word);
+            if word == "}" {
                 break;
             }
         }
     }
-    let joined = words.join(" ");
-    (!joined.is_empty()).then(|| clip(&joined))
+    (!words.iter().any(|w| w.starts_with('!'))).then(|| clip(&words.join(" ")))
 }
 
-/// `pfctl -s rules`: one rule per line. Lines that are not filter rules (anchors, `scrub`, `set`, ALTQ notices) are skipped.
-pub fn parse_pf_rules(text: &str) -> Vec<FirewallRule> {
-    let mut out = Vec::new();
+/// "= ssh" or "1000:2000". Every other comparison says something that a list of ports can't.
+fn pf_port<'a>(rest: &mut impl Iterator<Item = &'a str>) -> Option<String> {
+    match rest.next()? {
+        "=" => rest.next().map(clip),
+        range if range.contains(':') && range.bytes().all(|b| b.is_ascii_digit() || b == b':') => Some(clip(range)),
+        _ => None,
+    }
+}
+
+/// One filter rule, whose every word is known. The words are those of `pf-rule` in the grammar of pf.conf(5). The ones that are not
+/// here (an interface, a user, a limit of its states and more) limit the rule, so `None` stands for a rule that has one.
+fn pf_rule(line: &str, action: RuleAction, name: String) -> Option<FirewallRule> {
+    let mut rest = line.split_whitespace().skip(1).peekable();
+    let (mut direction, mut family) = (RuleDirection::Any, None);
+    let (mut protocol, mut ports, mut addresses) = (None, Vec::new(), Vec::new());
+    while let Some(word) = rest.next() {
+        match word {
+            "in" => direction = RuleDirection::In,
+            "out" => direction = RuleDirection::Out,
+            "inet" => family = Some("Any IPv4 address"),
+            "inet6" => family = Some("Any IPv6 address"),
+            "proto" => protocol = Some(pf_value(&mut rest)?),
+            "from" | "to" => {
+                addresses.push((word, pf_value(&mut rest)?));
+                if rest.next_if_eq(&"port").is_some() {
+                    let side = if word == "from" { "from port" } else { "port" };
+                    ports.push(format!("{side} {}", pf_port(&mut rest)?));
+                }
+            }
+            // How it answers what it blocks, its log and its place among the others change nothing about what it is for.
+            "drop" | "return" | "return-rst" | "log" | "quick" | "all" => {}
+            // What pfctl adds to every rule that says nothing else.
+            "flags" => {
+                rest.next_if(|of| matches!(*of, "S/SA" | "any"))?;
+            }
+            "keep" | "no" => {
+                rest.next_if_eq(&"state")?;
+            }
+            _ => return None,
+        }
+    }
+    let named = addresses.iter().any(|(_, of)| of != "any");
+    let addresses: Vec<_> = addresses.iter().map(|(side, of)| format!("{side} {of}")).collect();
+    let addresses = if named {
+        Some(addresses.join(" "))
+    } else {
+        family.map(String::from)
+    };
+    Some(FirewallRule {
+        ports: Reading::Available((!ports.is_empty()).then(|| clip(&ports.join("; ")))),
+        addresses: Reading::Available(addresses.map(|a| clip(&a))),
+        protocol: Reading::Available(protocol),
+        ..FirewallRule::new(RuleSource::Pf, name, direction, action)
+    })
+}
+
+/// `pfctl -s rules`: one rule per line, and how many of them have a condition that is not understood. Lines that are not filter rules
+/// (anchors, `scrub`, `set`, ALTQ notices) are skipped.
+pub fn parse_pf_rules(text: &str) -> (Vec<FirewallRule>, u32) {
+    let (mut out, mut left_out) = (Vec::new(), 0_u32);
     for line in text.lines().take(MAX_ITEMS) {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let action = match tokens.first().copied() {
+        let action = match line.split_whitespace().next() {
             Some("pass") => RuleAction::Allow,
             Some("block") => RuleAction::Block,
             _ => continue,
         };
-        let direction = if tokens.contains(&"in") {
-            RuleDirection::In
-        } else if tokens.contains(&"out") {
-            RuleDirection::Out
-        } else {
-            RuleDirection::Any
-        };
-        let from = pf_value(&tokens, "from");
-        let to = pf_value(&tokens, "to");
-        let addresses = match (from, to) {
-            (Some(f), Some(t)) => Some(clip(&format!("from {f} to {t}"))),
-            (Some(f), None) => Some(clip(&format!("from {f}"))),
-            (None, Some(t)) => Some(clip(&format!("to {t}"))),
-            (None, None) => None,
-        }
-        .filter(|a| a != "from any to any");
-        out.push(FirewallRule {
-            ports: Reading::Available(pf_value(&tokens, "port")),
-            addresses: Reading::Available(addresses),
-            protocol: Reading::Available(pf_value(&tokens, "proto")),
-            ..FirewallRule::new(RuleSource::Pf, format!("pf rule {}", out.len() + 1), direction, action)
-        });
-        if out.len() > MAX_FIREWALL_RULES + 1024 {
-            break;
+        let place = out.len() + left_out as usize + 1;
+        match pf_rule(line, action, format!("pf rule {place}")) {
+            Some(rule) => out.push(rule),
+            None => left_out = left_out.saturating_add(1),
         }
     }
-    out
+    (out, left_out)
 }
 
 /// `pfctl -s info` plus `pfctl -s rules` (and the anchors' rules, appended) as a view.
@@ -232,7 +263,13 @@ pub fn pf_view(info: &str, rules: &str) -> Result<FirewallSource, FirewallParseE
         return Err(FirewallParseError::TooLarge);
     }
     let enabled = parse_pf_status(info).ok_or_else(|| FirewallParseError::Unrecognised(first_line(info)))?;
-    let mut v = FirewallSource::new(RuleSource::Pf).with_rules(parse_pf_rules(rules));
+    let (listed, left_out) = parse_pf_rules(rules);
+    let mut v = FirewallSource::new(RuleSource::Pf)
+        .with_rules(listed)
+        .leaving_out(Some(left_out), NOT_UNDERSTOOD);
+    if rules.lines().nth(MAX_ITEMS).is_some() {
+        v = v.leaving_out(None, TOO_LONG);
+    }
     v.states.push(ProfileState {
         profile: FirewallProfile::All,
         enabled: Reading::Available(enabled),
@@ -269,11 +306,110 @@ fn nft_list(items: &[Value]) -> Option<String> {
     Some(clip(&known?.join(",")))
 }
 
-/// What the matches of an nft rule on ports or addresses name: `None` for no such match, not known when one has a form Dyno does not know.
-fn nft_named(matches: &[Option<String>], what: &str) -> Reading<Option<String>> {
-    match matches.iter().cloned().collect::<Option<Vec<String>>>() {
-        Some(all) => Reading::Available((!all.is_empty()).then(|| clip(&all.join("; ")))),
-        None => Reading::unavailable(format!("The rule names {what} in a form that Dyno does not know.")),
+/// What a rule of nftables is for the list.
+enum NftRule {
+    /// Its every condition is understood.
+    Is(Box<FirewallRule>),
+    /// It decides nothing by itself: it counts, logs, or leads to another chain.
+    DecidesNothing,
+    NotUnderstood,
+}
+
+/// Reads one rule. The statements and expressions are those of libnftables-json(5).
+fn nft_rule(r: &Value, direction: RuleDirection) -> NftRule {
+    let (mut ports, mut addresses, mut protocol) = (Vec::new(), Vec::new(), None);
+    let (mut verdict, mut leads_on, mut odd) = (None, false, false);
+    for statement in r["expr"].as_array().map_or(&[][..], Vec::as_slice) {
+        let one = statement.as_object().and_then(|o| o.iter().next());
+        match one.map(|(what, how)| (what.as_str(), how)) {
+            Some(("accept", _)) => verdict = Some(RuleAction::Allow),
+            Some(("drop" | "reject", _)) => verdict = Some(RuleAction::Block),
+            Some(("jump" | "goto", _)) => leads_on = true,
+            Some(("counter" | "log", _)) => {}
+            Some(("match", how)) => match nft_match(how) {
+                Some(NftMatch::Port(of, port)) => {
+                    ports.push(port);
+                    protocol = Some(of);
+                }
+                Some(NftMatch::Address(address)) => addresses.push(address),
+                None => odd = true,
+            },
+            _ => odd = true,
+        }
+    }
+    let action = match verdict {
+        _ if leads_on => return NftRule::DecidesNothing,
+        None if !odd => return NftRule::DecidesNothing,
+        Some(action) if !odd => action,
+        _ => return NftRule::NotUnderstood,
+    };
+    if addresses.is_empty() {
+        addresses.extend(match r["family"].as_str() {
+            Some("ip") => Some("Any IPv4 address".to_string()),
+            Some("ip6") => Some("Any IPv6 address".to_string()),
+            _ => None,
+        });
+    }
+    let (table, chain) = (r["table"].as_str().unwrap_or("?"), r["chain"].as_str().unwrap_or("?"));
+    let name = clip(&format!("{table} {chain} #{}", r["handle"]));
+    let all = |named: Vec<String>| Reading::Available((!named.is_empty()).then(|| clip(&named.join("; "))));
+    NftRule::Is(Box::new(FirewallRule {
+        ports: all(ports),
+        addresses: all(addresses),
+        protocol: Reading::Available(protocol),
+        ..FirewallRule::new(RuleSource::Nftables, name, direction, action)
+    }))
+}
+
+enum NftMatch {
+    /// Its protocol, and the words.
+    Port(String, String),
+    Address(String),
+}
+
+/// A condition on ports or addresses that says "is one of these". `None` for every other one.
+fn nft_match(of: &Value) -> Option<NftMatch> {
+    if of["op"].as_str() != Some("==") {
+        return None;
+    }
+    let left = &of["left"]["payload"];
+    let (protocol, field) = (left["protocol"].as_str()?, left["field"].as_str()?);
+    let value = nft_text(&of["right"])?;
+    match (protocol, field) {
+        ("tcp" | "udp" | "sctp" | "dccp" | "udplite", "dport" | "sport") => {
+            Some(NftMatch::Port(protocol.into(), format!("{protocol} {field} {value}")))
+        }
+        ("ip" | "ip6", "saddr" | "daddr") => Some(NftMatch::Address(format!("{field} {value}"))),
+        _ => None,
+    }
+}
+
+/// The chains that this leads to.
+fn nft_targets<'a>(v: &'a Value, into: &mut Vec<&'a str>) {
+    match v {
+        Value::Object(o) => {
+            for (name, inside) in o {
+                if name == "jump" || name == "goto" {
+                    into.extend(inside["target"].as_str());
+                } else {
+                    nft_targets(inside, into);
+                }
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|inside| nft_targets(inside, into)),
+        _ => {}
+    }
+}
+
+/// What several chains at the same place say together: traffic has to pass all of them, so one that blocks decides, and one that is not
+/// known leaves it open.
+fn nft_together(one: Reading<Option<RuleAction>>, other: Reading<Option<RuleAction>>) -> Reading<Option<RuleAction>> {
+    let blocks = Reading::Available(Some(RuleAction::Block));
+    match (one, other) {
+        (a, b) if a == blocks || b == blocks => blocks,
+        (Reading::Unavailable(why), _) | (_, Reading::Unavailable(why)) => Reading::Unavailable(why),
+        (Reading::Available(None), b) => b,
+        (a, _) => a,
     }
 }
 
@@ -287,19 +423,29 @@ fn nft_policy(p: &Value) -> Reading<Option<RuleAction>> {
     }
 }
 
-/// Whether nftables filters. It has no off switch: it counts as on when a base chain blocks or a rule decides something. A policy that
-/// is not known decides it only when nothing else does.
-fn nft_filters(policies: [&Reading<Option<RuleAction>>; 2], any_rule: bool) -> Reading<bool> {
-    if any_rule || policies.iter().any(|p| p.value() == Some(&Some(RuleAction::Block))) {
+/// Whether nftables filters. It has no switch, so nobody can say "off": it counts as on when a chain blocks or a rule decides something.
+fn nft_filters(v: &FirewallSource) -> Reading<bool> {
+    let decides = v.rules.value().is_some_and(|rules| !rules.is_empty());
+    let defaults = [&v.default_in, &v.default_out];
+    if decides || defaults.iter().any(|p| p.value() == Some(&Some(RuleAction::Block))) {
         return Reading::Available(true);
     }
-    match policies.iter().find_map(|p| p.unavailable_reason()) {
-        Some(why) => Reading::unavailable(why),
-        None => Reading::Available(false),
+    if !v.left_out.is_empty() {
+        return Reading::unavailable("nftables has no switch, and Dyno can't show the rules that it has.");
     }
+    let unknown = defaults.into_iter().find_map(|p| p.unavailable_reason());
+    Reading::unavailable(unknown.unwrap_or("nftables has no switch, and it has no rule and no default that blocks something."))
 }
 
-/// `nft -j list ruleset` as a view: rules of base chains with a hook (`input`, `output`, `forward`) and their policies.
+/// A chain of one table: its family, its table and its name.
+type NftChain<'a> = (&'a str, &'a str, &'a str);
+
+fn nft_chain<'a>(of: &'a Value, name: &str) -> Option<NftChain<'a>> {
+    Some((of["family"].as_str()?, of["table"].as_str()?, of[name].as_str()?))
+}
+
+/// `nft -j list ruleset` as a view: the rules of the chains that filter what comes in, goes out or is passed on, and their policies.
+/// Chains for other work, such as `nat`, filter nothing. The rules of a chain that is reached only from another rule are counted.
 pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
     if json.len() > MAX_NFT_BYTES {
         return Err(FirewallParseError::TooLarge);
@@ -308,100 +454,69 @@ pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
     let items = v["nftables"]
         .as_array()
         .ok_or_else(|| FirewallParseError::Unrecognised(first_line(json)))?;
-    // First pass: which chains are hooked, and with which policy.
-    let mut hooks: Vec<(String, String, String, String)> = Vec::new();
+    let of_kind = |kind: &'static str| items.iter().take(MAX_ITEMS).filter_map(move |item| item.get(kind));
     let mut view = FirewallSource::new(RuleSource::Nftables);
-    for item in items.iter().take(MAX_ITEMS) {
-        let Some(c) = item.get("chain") else { continue };
-        let Some(hook) = c["hook"].as_str() else { continue };
-        let (fam, table, name) = (c["family"].as_str(), c["table"].as_str(), c["name"].as_str());
-        let default = match hook {
-            "input" => Some(&mut view.default_in),
-            "output" => Some(&mut view.default_out),
-            _ => None,
-        };
-        // The first chain that states a policy counts.
-        if let Some(d) = default.filter(|d| **d == Reading::Available(None)) {
-            *d = nft_policy(&c["policy"]);
-        }
-        if let (Some(f), Some(t), Some(n)) = (fam, table, name) {
-            hooks.push((f.into(), t.into(), n.into(), hook.into()));
-        }
-    }
-    let mut rules = Vec::new();
-    for item in items.iter().take(MAX_ITEMS) {
-        let Some(r) = item.get("rule") else { continue };
-        let key = (
-            r["family"].as_str().unwrap_or(""),
-            r["table"].as_str().unwrap_or(""),
-            r["chain"].as_str().unwrap_or(""),
-        );
-        let Some(hook) = hooks
-            .iter()
-            .find(|h| (h.0.as_str(), h.1.as_str(), h.2.as_str()) == key)
-            .map(|h| h.3.as_str())
-        else {
+    let mut filters: Vec<(NftChain<'_>, RuleDirection)> = Vec::new();
+    for chain in of_kind("chain") {
+        let of_the_internet = matches!(chain["family"].as_str(), Some("ip" | "ip6" | "inet"));
+        if !of_the_internet || chain["type"].as_str() != Some("filter") {
             continue;
-        };
-        let exprs = r["expr"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let action = exprs.iter().rev().find_map(|e| {
-            let o = e.as_object()?;
-            if o.contains_key("accept") {
-                Some(RuleAction::Allow)
-            } else if o.contains_key("drop") || o.contains_key("reject") {
-                Some(RuleAction::Block)
-            } else {
-                None
-            }
-        });
-        let Some(action) = action else { continue };
-        let (mut ports, mut addrs, mut protocols) = (Vec::new(), Vec::new(), Vec::<String>::new());
-        // A match that is there and cannot be written down is kept as such: without it the rule would look wider than it is.
-        for e in exprs {
-            let m = &e["match"];
-            let (left, right) = (&m["left"]["payload"], &m["right"]);
-            if let Some(field) = left["field"].as_str() {
-                let val = nft_text(right);
-                let proto = left["protocol"].as_str().unwrap_or("");
-                match field {
-                    "dport" | "sport" => {
-                        ports.push(val.map(|v| format!("{proto} {field} {v}")));
-                        if !proto.is_empty() && !protocols.iter().any(|p| p == proto) {
-                            protocols.push(proto.to_string());
-                        }
-                    }
-                    "saddr" | "daddr" => addrs.push(val.map(|v| format!("{field} {v}"))),
-                    _ => {}
-                }
-            }
         }
-        let name = clip(&format!(
-            "{} {} #{}",
-            r["table"].as_str().unwrap_or("?"),
-            r["chain"].as_str().unwrap_or("?"),
-            r["handle"]
-        ));
-        let direction = match hook {
-            "input" => RuleDirection::In,
-            "output" => RuleDirection::Out,
-            _ => RuleDirection::Any,
+        let (direction, default) = match chain["hook"].as_str() {
+            Some("input") => (RuleDirection::In, Some(&mut view.default_in)),
+            Some("output") => (RuleDirection::Out, Some(&mut view.default_out)),
+            Some("forward") => (RuleDirection::Any, None),
+            _ => continue,
         };
-        rules.push(FirewallRule {
-            ports: nft_named(&ports, "ports"),
-            addresses: nft_named(&addrs, "addresses"),
-            protocol: Reading::Available(protocols.into_iter().next()),
-            ..FirewallRule::new(RuleSource::Nftables, name, direction, action)
-        });
-        if rules.len() > MAX_FIREWALL_RULES + 1024 {
-            break;
+        if let Some(default) = default {
+            *default = nft_together(default.clone(), nft_policy(&chain["policy"]));
+        }
+        filters.extend(nft_chain(chain, "name").map(|chain| (chain, direction)));
+    }
+    let filters: HashMap<_, _> = filters.into_iter().collect();
+    let all: Vec<_> = of_kind("rule").filter_map(|rule| Some((nft_chain(rule, "chain")?, rule))).collect();
+    let reached = nft_reached(&all, filters.keys().copied().collect());
+    let (mut rules, mut not_understood, mut elsewhere) = (Vec::new(), 0_u32, 0_u32);
+    for (chain, rule) in &all {
+        let direction = filters.get(chain).copied();
+        match nft_rule(rule, direction.unwrap_or(RuleDirection::Any)) {
+            NftRule::DecidesNothing => {}
+            _ if direction.is_none() => elsewhere += u32::from(reached.contains(chain)),
+            NftRule::Is(rule) => rules.push(*rule),
+            NftRule::NotUnderstood => not_understood += 1,
         }
     }
-    let enabled = nft_filters([&view.default_in, &view.default_out], !rules.is_empty());
+    let mut view = view
+        .with_rules(rules)
+        .leaving_out(Some(not_understood), NOT_UNDERSTOOD)
+        .leaving_out(Some(elsewhere), "Such a rule holds only when another one leads to it.");
+    if items.len() > MAX_ITEMS {
+        view = view.leaving_out(None, TOO_LONG);
+    }
     view.states.push(ProfileState {
         profile: FirewallProfile::All,
-        enabled,
+        enabled: nft_filters(&view),
     });
-    Ok(view.with_rules(rules))
+    Ok(view)
+}
+
+/// Every chain that traffic comes to, from these on.
+fn nft_reached<'a>(rules: &[(NftChain<'a>, &'a Value)], from: HashSet<NftChain<'a>>) -> HashSet<NftChain<'a>> {
+    let mut leads: HashMap<NftChain<'a>, Vec<&'a str>> = HashMap::new();
+    for (chain, rule) in rules {
+        nft_targets(&rule["expr"], leads.entry(*chain).or_default());
+    }
+    let mut next: Vec<_> = from.iter().copied().collect();
+    let mut reached = from;
+    while let Some(chain) = next.pop() {
+        for target in leads.get(&chain).into_iter().flatten() {
+            let to = (chain.0, chain.1, *target);
+            if reached.insert(to) {
+                next.push(to);
+            }
+        }
+    }
+    reached
 }
 
 // ---------------------------------------------------------------- Windows
@@ -436,13 +551,17 @@ pub struct RawWinRule {
     pub protocol: Reading<i32>,
 }
 
-fn win_profile(mask: i32) -> FirewallProfile {
-    match mask {
-        1 => FirewallProfile::Domain,
-        2 => FirewallProfile::Private,
-        4 => FirewallProfile::Public,
-        _ => FirewallProfile::All,
+/// All the kinds of network in the mask of `NET_FW_PROFILE_TYPE2`.
+fn win_networks(mask: i32) -> Reading<Networks> {
+    const ALL: i32 = 0x7fff_ffff;
+    if mask != ALL && !(1..=7).contains(&mask) {
+        return Reading::unavailable(format!("Windows gave networks that Dyno does not know: {mask}"));
     }
+    Reading::Available(Networks {
+        domain: mask & 1 != 0,
+        private: mask & 2 != 0,
+        public: mask & 4 != 0,
+    })
 }
 
 /// The protocol name for an IANA number as `INetFwRule.Protocol` gives it; 256 (any) is none.
@@ -477,14 +596,8 @@ fn win_ports(local: &Reading<String>, remote: &Reading<String>) -> Reading<Optio
     Reading::Available((!named.is_empty()).then(|| clip(&named.join("; "))))
 }
 
-/// Maps one Windows rule. Rules of several profiles (not all) are reported for the first profile in the mask.
+/// Maps one Windows rule.
 pub fn map_windows_rule(r: &RawWinRule) -> FirewallRule {
-    let first = |mask: i32| {
-        [1, 2, 4]
-            .into_iter()
-            .find(|b| mask != 0x7fff_ffff && mask & b != 0)
-            .unwrap_or(0x7fff_ffff)
-    };
     FirewallRule {
         name: match &r.name {
             Reading::Available(n) => clip(n),
@@ -500,7 +613,10 @@ pub fn map_windows_rule(r: &RawWinRule) -> FirewallRule {
         program: win_named(&r.application),
         ports: win_ports(&r.local_ports, &r.remote_ports),
         addresses: win_named(&r.addresses),
-        profile: r.profiles.clone().map(|m| win_profile(first(m))),
+        networks: match &r.profiles {
+            Reading::Available(mask) => win_networks(*mask),
+            Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
+        },
         source: RuleSource::WindowsFirewall,
         group: win_named(&r.group),
         service: win_named(&r.service),
@@ -552,6 +668,12 @@ mod tests {
     fn unread<T>() -> Reading<T> {
         Reading::unavailable("no answer")
     }
+    fn listed(v: &FirewallSource) -> &[FirewallRule] {
+        v.rules.value().unwrap()
+    }
+    fn left_out(v: &FirewallSource) -> Vec<(Option<u32>, &str)> {
+        v.left_out.iter().map(|l| (l.count, l.why.as_str())).collect()
+    }
 
     const APPS: &str = "Total number of apps = 3 \n\n1 :  /Applications/Example Sync.app\n\t ( Allow incoming connections ) \n\n\
 2 :  /usr/libexec/exampled\n\t ( Block incoming connections ) \n\n3 :  /Applications/NoVerdict.app\n";
@@ -576,13 +698,17 @@ mod tests {
             v.switches,
             [(FirewallSwitch::BlockAll, said(false)), (FirewallSwitch::Stealth, said(true))]
         );
-        assert_eq!(v.rule_count, 2, "an app with no verdict line is not a rule");
+        assert_eq!(v.rule_count, said(2));
+        assert!(
+            matches!(left_out(&v)[..], [(Some(1), why)] if why.contains("does not say")),
+            "an app without a verdict"
+        );
         assert_eq!(
-            (v.rules[0].name.as_str(), &v.rules[0].action),
+            (listed(&v)[0].name.as_str(), &listed(&v)[0].action),
             ("Example Sync", &said(RuleAction::Allow))
         );
         assert_eq!(
-            (&v.rules[1].program, &v.rules[1].action),
+            (&listed(&v)[1].program, &listed(&v)[1].action),
             (&names("/usr/libexec/exampled"), &said(RuleAction::Block))
         );
         assert_eq!(parse_alf_global_state("Firewall is disabled. (State = 0)"), Some(false));
@@ -605,28 +731,34 @@ mod tests {
             "{:?}",
             v.switches
         );
-        assert_eq!(v.note.as_deref(), Some("The list of apps could not be read. no answer"));
+        assert_eq!(
+            (v.rules, v.rule_count),
+            (unread(), unread()),
+            "not one of them says that there is none"
+        );
         let read = alf_view(on, text("Block all DISABLED!"), text("Stealth mode disabled"), text("")).unwrap();
-        assert_eq!((read.note, read.rule_count), (None, 0), "read, and there are none");
+        assert_eq!((read.rules, read.rule_count), (said(vec![]), said(0)), "read, and there are none");
     }
 
+    // The forms are those of `pfctl -s rules` for rules of the grammar in pf.conf(5).
     const PF: &str = "No ALTQ support in kernel\nscrub-anchor \"com.apple/*\" all fragment reassemble\nblock drop in all\n\
-pass out all flags S/SA keep state\npass in quick on en0 inet proto tcp from 192.0.2.0/24 to any port = ssh flags S/SA keep state\n\
-block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port = 5353\nanchor \"com.apple/*\" all\n";
+pass out all flags S/SA keep state\npass in quick inet proto tcp from 192.0.2.0/24 to any port = ssh flags S/SA keep state\n\
+block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port 5000:5353\nanchor \"com.apple/*\" all\n";
 
     #[test]
     fn pf_rules_keep_direction_action_ports_and_addresses() {
-        let rules = parse_pf_rules(PF);
-        assert_eq!(rules.len(), 4);
+        let (rules, left_out) = parse_pf_rules(PF);
+        assert_eq!((rules.len(), left_out), (4, 0));
         assert_eq!(
             (&rules[0].direction, &rules[0].action, &rules[0].addresses),
             (&said(RuleDirection::In), &said(RuleAction::Block), &said(None))
         );
         assert_eq!(rules[1].direction, said(RuleDirection::Out));
         assert_eq!(rules[2].addresses, names("from 192.0.2.0/24 to any"));
-        assert_eq!(rules[2].ports, names("= ssh"));
+        assert_eq!(rules[2].ports, names("port ssh"));
         assert_eq!(rules[2].protocol, names("tcp"));
         assert_eq!(rules[3].addresses, names("from any to { 2001:db8::1 2001:db8::2 }"));
+        assert_eq!(rules[3].ports, names("port 5000:5353"));
         assert!(rules.iter().all(|r| r.source == RuleSource::Pf && r.name.starts_with("pf rule ")));
         let v = pf_view("Status: Enabled for 1 days 02:03:04   Debug: Urgent\n", PF).unwrap();
         assert_eq!(v.states[0].enabled, said(true));
@@ -634,6 +766,37 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         assert!(pf_view("pfctl: /dev/pf: Permission denied", "").is_err());
     }
 
+    /// Each of these conditions stands in the grammar of pf.conf(5). A rule without its condition would say more, or the opposite.
+    #[test]
+    fn a_pf_rule_with_a_condition_that_is_not_understood_is_counted_and_not_shown() {
+        for odd in [
+            "block drop in proto tcp from any to any port != 22",
+            "pass in proto tcp from any to any port 1024 >< 2048",
+            "pass in proto tcp from any to any port > 1023",
+            "block drop in from ! 192.0.2.1 to any",
+            "block drop in from { 192.0.2.1 !192.0.2.2 } to any",
+            "pass in quick on en0 all flags S/SA keep state",
+            "pass out proto tcp all user = 501 keep state",
+            "pass in inet proto icmp all icmp-type echoreq keep state",
+            "pass in proto tcp all flags S/SAFR keep state",
+            "pass in all keep state (max 10)",
+            "pass in all probability 20%",
+            "pass in all tagged GREEN",
+            "pass in from any to",
+        ] {
+            let v = pf_view("Status: Enabled", &format!("{odd}\nblock drop in all\n")).unwrap();
+            assert_eq!(
+                (v.rule_count.clone(), left_out(&v)),
+                (said(1), vec![(Some(1), NOT_UNDERSTOOD)]),
+                "{odd}"
+            );
+            assert_eq!(listed(&v)[0].name, "pf rule 2", "the place in pf's own list");
+        }
+        let only_one_family = parse_pf_rules("block drop in inet6 all").0;
+        assert_eq!(only_one_family[0].addresses, names("Any IPv6 address"));
+    }
+
+    /// The structures are those of libnftables-json(5); the rule for port 22 is the one of its section "Command objects".
     const NFT: &str = r#"{"nftables":[{"metainfo":{"version":"1.0.9"}},
 {"table":{"family":"inet","name":"filter","handle":1}},
 {"chain":{"family":"inet","table":"filter","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"drop"}},
@@ -652,60 +815,125 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             (&said(Some(RuleAction::Block)), &said(Some(RuleAction::Allow)))
         );
         assert_eq!(v.states[0].enabled, said(true));
-        assert_eq!(v.rule_count, 2, "unhooked chains and rules with no verdict are not listed");
         assert_eq!(
-            (&v.rules[0].direction, &v.rules[0].action),
+            (&v.rule_count, left_out(&v)),
+            (&said(2), vec![]),
+            "nothing leads to the other chain"
+        );
+        let rules = listed(&v);
+        assert_eq!(
+            (&rules[0].direction, &rules[0].action),
             (&said(RuleDirection::In), &said(RuleAction::Allow))
         );
-        assert_eq!(v.rules[0].ports, names("tcp dport 22"));
-        assert_eq!(v.rules[0].protocol, names("tcp"));
+        assert_eq!((&rules[0].ports, &rules[0].protocol), (&names("tcp dport 22"), &names("tcp")));
         assert_eq!(
-            (&v.rules[1].action, &v.rules[1].addresses),
+            (&rules[1].action, &rules[1].addresses),
             (&said(RuleAction::Block), &names("saddr 198.51.100.0/24"))
         );
     }
 
-    fn nft_chains(input: &str, output: &str) -> FirewallSource {
-        let chain = |name: &str, policy: &str| {
-            format!(r#"{{"chain":{{"family":"inet","table":"f","name":"{name}","type":"filter","hook":"{name}","prio":0{policy}}}}}"#)
+    /// A table of nftables: its base chains as (name, type, hook, policy), its other chains, and its rules as (chain, expressions).
+    fn nft(chains: &[(&str, &str, &str, &str)], rules: &[(&str, &str)]) -> FirewallSource {
+        let chain = |(name, kind, hook, policy): &(&str, &str, &str, &str)| {
+            format!(
+                r#"{{"chain":{{"family":"inet","table":"t","name":"{name}","type":"{kind}","hook":"{hook}","prio":0,"policy":"{policy}"}}}}"#
+            )
         };
-        parse_nft(&format!(
-            r#"{{"nftables":[{},{}]}}"#,
-            chain("input", input),
-            chain("output", output)
-        ))
-        .unwrap()
+        let rule = |(at, (chain, expr)): (usize, &(&str, &str))| {
+            format!(r#"{{"rule":{{"family":"inet","table":"t","chain":"{chain}","handle":{at},"expr":[{expr}]}}}}"#)
+        };
+        let all: Vec<_> = chains.iter().map(chain).chain(rules.iter().enumerate().map(rule)).collect();
+        parse_nft(&format!(r#"{{"nftables":[{}]}}"#, all.join(","))).unwrap()
     }
 
-    /// Chain policies: what is known, and whether the firewall counts as on.
+    /// Without its condition each of these would look open to everybody, or say the opposite.
     #[test]
-    fn an_nft_policy_that_dyno_does_not_know_is_not_no_policy_and_not_off() {
-        let (allow, block, odd) = (r#","policy":"accept""#, r#","policy":"drop""#, r#","policy":"mystery""#);
-        for (input, output, default_in, enabled) in [
-            (allow, allow, Some(Some(RuleAction::Allow)), Some(false)),
-            (block, allow, Some(Some(RuleAction::Block)), Some(true)),
-            ("", allow, Some(None), Some(false)),
-            (odd, allow, None, None),
-            (odd, block, None, Some(true)),
+    fn an_nft_rule_with_a_condition_that_is_not_understood_is_counted_and_not_shown() {
+        const DPORT: &str = r#"{"payload":{"protocol":"tcp","field":"dport"}}"#;
+        let port = |op: &str, right: &str| format!(r#"{{"match":{{"op":"{op}","left":{DPORT},"right":{right}}}}},{{"drop":null}}"#);
+        let is = |left: &str, right: &str| format!(r#"{{"match":{{"op":"==","left":{left},"right":{right}}}}},{{"accept":null}}"#);
+        for odd in [
+            port("!=", "22"),
+            port("<", "1024"),
+            port("==", r#"{"set":[22,{"map":7}]}"#),
+            r#"{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":["established","related"]}},{"accept":null}"#.into(),
+            is(r#"{"meta":{"key":"iif"}}"#, r#""lo""#),
+            is(r#"{"payload":{"protocol":"ether","field":"saddr"}}"#, r#""02:00:5e:10:00:01""#),
+            is(r#"{"payload":{"base":"th","offset":16,"len":16}}"#, "22"),
+            r#"{"limit":{"rate":5,"per":"second"}},{"accept":null}"#.into(),
+            r#"{"vmap":{"key":{"ct":{"key":"state"}},"data":{"set":[["established",{"accept":null}]]}}}"#.into(),
+            r#"{"xt":{"type":"target","name":"REJECT"}}"#.into(),
         ] {
-            let v = nft_chains(input, output);
-            assert_eq!(v.default_in.value().copied(), default_in, "{input} {output}");
-            assert_eq!(v.states[0].enabled.value().copied(), enabled, "{input} {output}");
+            let v = nft(&[("in", "filter", "input", "accept")], &[("in", &odd), ("in", r#"{"drop":null}"#)]);
+            assert_eq!(
+                (v.rule_count.clone(), left_out(&v)),
+                (said(1), vec![(Some(1), NOT_UNDERSTOOD)]),
+                "{odd}"
+            );
         }
-        assert!(nft_chains(odd, allow).default_in.unavailable_reason().unwrap().contains("mystery"));
+        let v = nft(&[("in", "filter", "input", "accept")], &[("in", &port("==", r#"{"set":[22,80]}"#))]);
+        assert_eq!((&listed(&v)[0].ports, left_out(&v)), (&names("tcp dport 22,80"), vec![]));
     }
 
+    /// `ufw` and Docker have their rules in chains that the first ones lead to.
     #[test]
-    fn an_nft_match_in_an_unknown_form_does_not_make_the_rule_look_wider() {
-        let odd = NFT.replace(r#""right":22"#, r#""right":{"set":[22,{"map":7}]}"#);
-        let v = parse_nft(&odd).unwrap();
-        assert!(
-            v.rules[0].ports.unavailable_reason().is_some_and(|why| why.contains("ports")),
-            "{:?}",
-            v.rules[0]
-        );
-        assert_eq!(v.rules[0].addresses, said(None), "it names no address, and that is known");
-        assert_eq!(v.rules[1].ports, said(None));
+    fn nft_rules_behind_a_jump_are_counted_and_the_state_is_not_off() {
+        const JUMP: &str = r#"{"jump":{"target":"mine"}}"#;
+        let rules = [
+            ("in", JUMP),
+            ("mine", r#"{"accept":null}"#),
+            ("mine", r#"{"goto":{"target":"deeper"}}"#),
+            ("deeper", r#"{"drop":null}"#),
+            // It leads back, which must end.
+            ("deeper", JUMP),
+            ("unused", r#"{"drop":null}"#),
+        ];
+        let v = nft(&[("in", "filter", "input", "accept")], &rules);
+        assert_eq!((&v.rule_count, listed(&v).len()), (&said(0), 0));
+        assert!(matches!(left_out(&v)[..], [(Some(2), why)] if why.contains("leads to it")), "{v:?}");
+        assert!(v.states[0].enabled.unavailable_reason().is_some(), "{v:?}");
+        // One that only changes addresses leads to it: that filters nothing.
+        let v = nft(&[("in", "nat", "input", "accept")], &rules);
+        assert_eq!(left_out(&v), []);
+    }
+
+    /// Which chains say what happens with the rest. "Off" is never said, because nftables has no switch.
+    #[test]
+    fn nft_defaults_come_from_every_filter_chain_and_block_wins() {
+        let (allow, block) = (Some(Some(RuleAction::Allow)), Some(Some(RuleAction::Block)));
+        let filter = |policy| ("a", "filter", "input", policy);
+        let nat = |policy| ("n", "nat", "input", policy);
+        for (chains, default_in, on) in [
+            (vec![nat("accept"), filter("drop")], block, Some(true)),
+            (vec![nat("drop"), filter("accept")], allow, None),
+            (vec![nat("accept")], Some(None), None),
+            (vec![filter("accept"), ("b", "filter", "input", "drop")], block, Some(true)),
+            (vec![filter("drop"), ("b", "filter", "input", "accept")], block, Some(true)),
+            (vec![filter("mystery"), ("b", "filter", "input", "accept")], None, None),
+            (vec![filter("mystery"), ("b", "filter", "input", "drop")], block, Some(true)),
+            (vec![], Some(None), None),
+        ] {
+            let v = nft(&chains, &[]);
+            assert_eq!(v.default_in.value().copied(), default_in, "{chains:?}");
+            assert_eq!(v.states[0].enabled.value().copied(), on, "{chains:?}");
+        }
+        let v = nft(&[filter("accept")], &[]);
+        assert!(v.states[0].enabled.unavailable_reason().unwrap().contains("no switch"));
+    }
+
+    /// Of a table for one family only, a rule without an address is not for every address.
+    #[test]
+    fn an_nft_rule_of_one_family_says_so() {
+        for (family, says) in [
+            ("inet", said(None)),
+            ("ip", names("Any IPv4 address")),
+            ("ip6", names("Any IPv6 address")),
+        ] {
+            let v = parse_nft(&NFT.replace(r#""family":"inet""#, &format!(r#""family":"{family}""#))).unwrap();
+            assert_eq!(listed(&v)[0].addresses, says, "{family}");
+        }
+        let bridge = parse_nft(&NFT.replace(r#""family":"inet""#, r#""family":"bridge""#)).unwrap();
+        assert_eq!((listed(&bridge).len(), &bridge.default_in), (0, &said(None)));
     }
 
     #[test]
@@ -720,10 +948,10 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         ] {
             let r = parse_nft(junk);
             if let Ok(v) = r {
-                assert_eq!(v.rule_count, 0);
+                assert_eq!(v.rule_count, said(0));
             }
         }
-        assert!(parse_pf_rules("block").len() == 1 && parse_pf_rules("pass in port").len() == 1);
+        assert_eq!((parse_pf_rules("block").0.len(), parse_pf_rules("pass in port").1), (1, 1));
     }
 
     #[test]
@@ -782,7 +1010,8 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             .into_iter()
             .flatten()
             {
-                assert!(v.rules.len() <= MAX_FIREWALL_RULES && v.rules.iter().all(|r| r.name.chars().count() <= 256));
+                let rules = listed(&v);
+                assert!(rules.len() <= dyno_core::firewall::MAX_FIREWALL_RULES && rules.iter().all(|r| r.name.chars().count() <= 256));
             }
         }
     }
@@ -801,10 +1030,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             ..win_rule("Example allow")
         };
         let r = map_windows_rule(&raw);
-        assert_eq!(
-            (r.direction, r.action, r.profile),
-            (said(RuleDirection::Out), said(RuleAction::Allow), said(FirewallProfile::Private))
-        );
+        assert_eq!((r.direction, r.action), (said(RuleDirection::Out), said(RuleAction::Allow)));
         assert_eq!((r.ports, r.addresses), (said(None), names("203.0.113.0/24")));
         assert_eq!(
             (r.group, r.service, r.protocol),
@@ -828,9 +1054,30 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             ..raw
         });
         assert_eq!(
-            (all.profile, all.action, all.direction),
-            (said(FirewallProfile::All), said(RuleAction::Block), said(RuleDirection::In))
+            (all.networks, all.action, all.direction),
+            (said(Networks::ALL), said(RuleAction::Block), said(RuleDirection::In))
         );
+    }
+
+    /// The mask is `NET_FW_PROFILE_TYPE2` of icftypes.h: 1 domain, 2 private, 4 public, 0x7FFFFFFF all.
+    #[test]
+    fn a_windows_rule_holds_in_all_the_networks_of_its_mask() {
+        for (mask, domain, private, public) in [
+            (1, true, false, false),
+            (2, false, true, false),
+            (3, true, true, false),
+            (4, false, false, true),
+            (5, true, false, true),
+            (6, false, true, true),
+            (7, true, true, true),
+            (0x7fff_ffff, true, true, true),
+        ] {
+            let wanted = Networks { domain, private, public };
+            assert_eq!(win_networks(mask), said(wanted), "{mask}");
+        }
+        for odd in [0, 8, 10, -1] {
+            assert!(win_networks(odd).unavailable_reason().unwrap().contains(&odd.to_string()));
+        }
     }
 
     /// Reading failed: which answer, one row per property of a Windows rule. Never "off", "allow", "any program" or "every port".
@@ -841,7 +1088,7 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
             ("direction", |r| r.direction = unread()),
             ("action", |r| r.action = unread()),
             ("enabled", |r| r.enabled = unread()),
-            ("profile", |r| r.profiles = unread()),
+            ("networks", |r| r.profiles = unread()),
             ("program", |r| r.application = unread()),
             ("ports", |r| r.local_ports = unread()),
             ("ports", |r| r.remote_ports = unread()),

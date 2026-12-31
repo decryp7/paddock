@@ -505,7 +505,7 @@ fn helper_reply_samples() -> Vec<HelperReply> {
         HelperReply::Entries(vec![]),
         HelperReply::Bye,
         HelperReply::Build("0123456789abcdef".into()),
-        HelperReply::Firewall(zero()),
+        HelperReply::Firewall(Box::new(zero())),
         HelperReply::Wakes(vec![]),
         HelperReply::WakeCancelled(true),
         HelperReply::Wol(zero()),

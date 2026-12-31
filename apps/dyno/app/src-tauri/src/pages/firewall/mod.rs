@@ -81,7 +81,10 @@ impl Firewall {
     fn sees(&mut self, cx: &mut Context<Self>) {
         let read = answered(&self.read, cx);
         let rules = read.map(|view| {
-            let of = |s: &FirewallSource| (s.source, s.rules.iter().map(model::line).collect::<Vec<_>>());
+            let of = |s: &FirewallSource| {
+                let rules = s.rules.value().map(Vec::as_slice).unwrap_or_default();
+                (s.source, rules.iter().map(model::line).collect::<Vec<_>>())
+            };
             view.value().sources.iter().map(of).collect::<Vec<_>>()
         });
         for (source, lines) in rules.unwrap_or_default() {
@@ -120,8 +123,12 @@ impl Firewall {
         let again = self.read.clone();
         let reader = source(id, &of.via, None, move |cx| again.update(cx, |read, cx| read.again(cx)), cx);
         let part = card(cx).child(title(model::name(of.source), cx).flex_none());
+        let remark = of
+            .note
+            .clone()
+            .map(|words| note(ids(of.source).1, Tone::Info, words, cx).flex_none());
         if !model::was_read(of) {
-            return part.flex_none().children(reader).into_any_element();
+            return part.flex_none().children(reader).children(remark).into_any_element();
         }
         let quiet = |words: String| said(t.text.body, words).flex_none().text_color(t.colors.text_muted);
         let states: Vec<_> = model::states(of).into_iter().map(|(words, tone)| badge(words, tone, cx)).collect();
@@ -130,14 +137,10 @@ impl Firewall {
             .children(model::defaults(of).map(quiet))
             .children(model::reasons(of).into_iter().map(quiet))
             .children(reader)
-            .children(
-                of.note
-                    .clone()
-                    .map(|words| note(ids(of.source).1, Tone::Info, words, cx).flex_none()),
-            )
-            .child(quiet(model::how_many(of, Region::get(cx))));
+            .children(remark)
+            .children(model::how_many(of, Region::get(cx)).into_iter().map(quiet));
         match self.table(of.source) {
-            Some(table) if !of.rules.is_empty() => part
+            Some(table) if of.rules.value().is_some_and(|rules| !rules.is_empty()) => part
                 .flex_none()
                 .child(div().flex_none().h(table.read(cx).whole_height(cx).min(most)).child(table.clone()))
                 .children(whole(table, cx).map(quiet))
@@ -176,7 +179,7 @@ fn columns() -> Vec<Column> {
         wide("program", program, 1.6).always(),
         fixed("ports", ports, 110.0).always(),
         wide("addresses", addresses, 0.9),
-        fixed("profile", network, 130.0),
+        fixed("networks", network, 130.0),
     ]
     .into_iter()
     .map(|column| column.sorts(Order::Up))
