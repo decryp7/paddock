@@ -209,10 +209,10 @@ fn kept(steps: &[Yaml], at: &str, asked: bool, seen: &mut BTreeSet<String>) -> V
         if !asked && (takes && !only_asks || step["run"].as_str().is_some_and(|run| run.contains("store-restore"))) {
             out.push(format!("{at}: {}", name_of(step)));
         }
-        if let Some(action) = paddock_dev::ci_files::action_name(uses).filter(|_| !asked) {
-            if seen.insert(action.to_string()) {
-                out.extend(kept(steps_of(&actions()[action]), &format!("{at} > {action}"), asked, seen));
-            }
+        if let Some(action) = paddock_dev::ci_files::action_name(uses).filter(|_| !asked)
+            && seen.insert(action.to_string())
+        {
+            out.extend(kept(steps_of(&actions()[action]), &format!("{at} > {action}"), asked, seen));
         }
     }
     out
@@ -501,12 +501,15 @@ pub(crate) mod started {
             "{}",
             said(&out)
         );
-        assert!(!job.at("opt/minisign").exists(), "nothing of it lies where the signing step looks");
+        assert!(
+            matches!(paddock_env::there(job.at("opt/minisign").metadata()), paddock_env::There::No),
+            "nothing of it lies where the signing step looks"
+        );
 
         job.set("ARCHIVE_SHA256", sha256(&job.at("archive")));
         let out = job.run(&fetch);
         assert!(out.status.success(), "{}", said(&out));
-        assert!(job.at("opt/minisign/minisign").exists());
+        assert!(job.at("opt/minisign/minisign").metadata().unwrap().is_file());
         assert!(job.read("header").contains("the token") && !job.read("asked").contains("the token"));
         // A program that is there already is not ours.
         assert!(!job.run(&fetch).status.success());
@@ -568,8 +571,8 @@ pub(crate) mod started {
 
         let tried = |keychain: &str, image: &str| {
             let mut job = Job::new();
-            let temp = std::fs::canonicalize(job.at("tmp")).unwrap();
-            let temp = temp.to_str().unwrap();
+            let temp = paddock_env::winpath::real_for_tools(&job.at("tmp")).unwrap();
+            let temp = temp.as_str();
             std::fs::create_dir(job.at("work/tools")).unwrap();
             let tool = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../mac-ci-signing.sh")).unwrap();
             job.write("work/tools/mac-ci-signing.sh", &tool);
