@@ -1,14 +1,14 @@
 //! The disk test's scratch folder (ADR 0030 section 1): made by the agent inside a folder Dyno owns (the temp folder for the
 //! system drive, `<mount>/.paddock-dyno-bench-<run>` for another drive), recorded with its identity before the child starts, and removed
-//! when the kind ends, whatever the child did, unless the child may still run. If the agent itself dies mid-run, the next start removes a folder only when the
-//! record's identity still matches what is on disk (rule 53: never by name alone, a name can be reused by someone else).
+//! when the kind ends, whatever the child did, unless the child may still run. If the agent itself dies mid-run, the next start removes a folder only when it
+//! holds the record's own number (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
 
 use crate::bench_records;
 use dyno_core::names::BENCHMARK_FOLDER;
 use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// A folder the agent made and has not yet removed.
@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 pub struct ScratchRecord {
     /// The folder.
     pub path: String,
-    /// Its identity when it was made (device and inode; volume serial and file index on Windows).
+    /// The number in its [`MARK`]. In a record of Dyno 1.1.0, which has no drive, what the system called the folder (see [`identity_of`]).
     pub identity: String,
-    /// The identity of the drive that it is on. A list of an earlier Dyno has none.
+    /// The identity of the drive that it is on.
     #[serde(default)]
     pub drive: Option<String>,
 }
@@ -28,10 +28,76 @@ pub fn records_file(history: &Path) -> PathBuf {
     history.with_file_name("bench-scratch.json")
 }
 
-/// How many folders are remembered whose drive isn't there. A drive that never comes back would keep its record for ever.
-const MOST_AWAY: usize = 20;
+/// How many folders are remembered that can't be recognised or whose drive isn't there. A drive that never comes back would keep its record
+/// for ever.
+const MOST_KEPT: usize = 20;
 
-/// A folder's identity.
+/// The file in a scratch folder that holds its number. The system's own number for a folder is no proof on another day: Linux makes a new one
+/// up for each folder of a FAT or exFAT drive whenever it reads the folder in (`iunique` in fs/fat/inode.c and fs/exfat/inode.c).
+const MARK: &str = "dyno-benchmark-folder";
+
+/// A number that no other folder has.
+fn new_number() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let part = || RandomState::new().hash_one(std::time::SystemTime::now());
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// Puts a new number into the new folder and returns it. It has to be on the drive before the test begins: the drive can be pulled out then.
+fn mark(folder: &Path) -> io::Result<String> {
+    let number = new_number();
+    let mut file = std::fs::File::create_new(folder.join(MARK))?;
+    file.write_all(number.as_bytes())?;
+    // Some network drives can't do this. The test runs all the same: only a pulled out drive could lose the file.
+    let flushed = file.sync_all();
+    // On Unix the names are flushed too: the file's in the folder, and the folder's.
+    #[cfg(unix)]
+    let flushed = [Some(folder), folder.parent()]
+        .into_iter()
+        .flatten()
+        .fold(flushed, |so_far, named_in| {
+            so_far.and(std::fs::File::open(named_in).and_then(|f| f.sync_all()))
+        });
+    if let Err(e) = flushed {
+        log::warn!("dyno-agent: the number of a scratch folder may not be on its drive yet: {e}");
+    }
+    Ok(number)
+}
+
+/// Whether the folder holds this number.
+fn holds(folder: &Path, number: &str) -> io::Result<bool> {
+    let mut found = Vec::new();
+    // One byte more than the number, so that a longer text is another one.
+    std::fs::File::open(folder.join(MARK))?
+        .take(number.len() as u64 + 1)
+        .read_to_end(&mut found)?;
+    Ok(found == number.as_bytes())
+}
+
+/// Removes a folder of ours with everything in it.
+fn remove_folder(folder: &Path) -> io::Result<()> {
+    remove_contents(folder, |entry| {
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())
+        } else {
+            std::fs::remove_file(entry.path())
+        }
+    })
+}
+
+/// [`remove_folder`] over what removes one entry. The number goes last: when something else can't be removed, the next start still
+/// recognises the folder.
+fn remove_contents(folder: &Path, remove: impl Fn(&std::fs::DirEntry) -> io::Result<()>) -> io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_name() != MARK {
+            remove(&entry)?;
+        }
+    }
+    std::fs::remove_dir_all(folder)
+}
+
+/// What the system called a folder when Dyno 1.1.0 made it (device and inode; volume serial and file index on Windows).
 fn identity_of(path: &Path) -> io::Result<String> {
     #[cfg(unix)]
     {
@@ -103,7 +169,7 @@ pub struct ScratchFolder {
 }
 
 impl ScratchFolder {
-    /// Makes the folder (it must not exist) and records its identity before anything is written into it. A disk test writes only in such a
+    /// Makes the folder (it must not exist) and puts its number into it and records it before anything else is written into it. A disk test writes only in such a
     /// folder, so this is where the drive is looked at: before the folder is made, and once more through the folder itself. From then on
     /// the folder is the proof: the runner makes its file only in a folder that exists, and no other drive has one of this name.
     ///
@@ -116,9 +182,8 @@ impl ScratchFolder {
             path: path.to_path_buf(),
             records: records.to_path_buf(),
         };
-        // Cannot be recorded, so a crash could not be cleaned up by identity: do not start (the drop removes the folder).
-        let identity =
-            identity_of(path).map_err(|e| io::Error::new(e.kind(), format!("the new scratch folder's identity cannot be read: {e}")))?;
+        // Without its number nobody could clean it up after a crash: do not start then (the drop removes the folder).
+        let identity = mark(path)?;
         let record = ScratchRecord {
             path: path.to_string_lossy().into_owned(),
             identity,
@@ -154,7 +219,7 @@ impl ScratchFolder {
 
 impl Drop for ScratchFolder {
     fn drop(&mut self) {
-        let removed = std::fs::remove_dir_all(&self.path);
+        let removed = remove_folder(&self.path);
         match &removed {
             Ok(()) => log::info!("dyno-agent: scratch folder removed"),
             // That it isn't found proves nothing: the drive may have been pulled out. The next start looks for it on its drive.
@@ -168,21 +233,21 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// At the agent's start: removes the folders an earlier agent left (it died mid-run, or its runner might still have run) whose identity
-/// still matches their record. A record goes when its folder is removed, or was looked for on its drive and isn't there. A folder of ours that
-/// can't be removed, and one whose drive isn't there or can't be asked, keep theirs for the start after this one; of those with their drive
-/// away, the last [`MOST_AWAY`]. `drive_of` opens a folder and says which drive it is on. Returns what it removed, for the log.
+/// At the agent's start: removes the folders an earlier agent left (it died mid-run, or its runner might still have run) that hold the
+/// number of their record. A record goes when its folder is removed, or was looked for on its drive and isn't there. A folder of ours that
+/// can't be removed, one without its number, and one whose drive isn't at that place or can't be asked keep theirs for the start after this
+/// one; of the last three, the newest [`MOST_KEPT`]. `drive_of` opens a folder and says which drive it is on. Returns what it removed, for the log.
 pub fn cleanup_leftovers(records: &Path, drive_of: &dyn Fn(&Path) -> io::Result<String>) -> Vec<String> {
-    cleanup_with(records, drive_of, |p| std::fs::remove_dir_all(p))
+    cleanup_with(records, drive_of, remove_folder)
 }
 
 /// Where a recorded folder is.
 enum Look {
     /// It is there, and it is the recorded one.
     Ours,
-    /// It isn't there any more, or something else has its name.
+    /// It isn't there any more, or it never was one of ours.
     Gone,
-    /// Its drive isn't there, or nobody can tell.
+    /// Its drive isn't at that place, it can't be recognised, or nobody can tell.
     NotKnown(String),
 }
 
@@ -191,16 +256,12 @@ fn look(r: &ScratchRecord, drive_of: &dyn Fn(&Path) -> io::Result<String>) -> Lo
     if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(BENCHMARK_FOLDER)) {
         return Look::Gone;
     }
-    let there = match identity_of(path) {
-        Ok(there) => Some(there),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Look::NotKnown(e.to_string()),
-    };
     let Some(drive) = &r.drive else {
-        return if there.as_ref() == Some(&r.identity) {
-            Look::Ours
-        } else {
-            Look::Gone
+        return match identity_of(path) {
+            Ok(there) if there == r.identity => Look::Ours,
+            Ok(_) => Look::Gone,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Look::Gone,
+            Err(e) => Look::NotKnown(e.to_string()),
         };
     };
     // The nearest folder that is still there tells whether the drive is: a pulled out one leaves only a place on another drive, or none.
@@ -212,17 +273,22 @@ fn look(r: &ScratchRecord, drive_of: &dyn Fn(&Path) -> io::Result<String>) -> Lo
         }
     }
     match drive_now {
-        Err(e) => Look::NotKnown(e.to_string()),
-        Ok(now) if now != *drive => Look::NotKnown("its drive isn't there".into()),
-        // The system numbers a drive anew each time it is plugged in. So on the same drive only the folder's own number counts.
-        Ok(_) if there.as_deref().map(number) == Some(number(&r.identity)) => Look::Ours,
-        Ok(_) => Look::Gone,
+        Err(e) => return Look::NotKnown(e.to_string()),
+        Ok(now) if now != *drive => return Look::NotKnown("its drive isn't at that place".into()),
+        Ok(_) => {}
     }
-}
-
-/// The folder's own part of its identity.
-fn number(identity: &str) -> &str {
-    identity.rsplit(':').next().unwrap_or(identity)
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Look::Gone,
+        Err(e) => return Look::NotKnown(e.to_string()),
+        Ok(there) if !there.is_dir() => return Look::NotKnown("something else has its name now".into()),
+        Ok(_) => {}
+    }
+    let by_hand = "When no benchmark runs, you can delete it by hand";
+    match holds(path, &r.identity) {
+        Ok(true) => Look::Ours,
+        Ok(false) => Look::NotKnown(format!("it holds another number than the one Dyno gave it. {by_hand}")),
+        Err(e) => Look::NotKnown(format!("the number that Dyno gave it can't be read: {e}. {by_hand}")),
+    }
 }
 
 /// [`cleanup_leftovers`] over what removes a folder.
@@ -243,7 +309,7 @@ fn cleanup_with(
         }
     };
     let mut removed = Vec::new();
-    let (mut stay, mut away) = (Vec::new(), Vec::new());
+    let (mut stay, mut kept) = (Vec::new(), Vec::new());
     for r in all {
         match look(&r, drive_of) {
             Look::Ours => match remove(Path::new(&r.path)) {
@@ -253,21 +319,24 @@ fn cleanup_with(
                     stay.push(r);
                 }
             },
-            Look::Gone => log::info!("dyno-agent: a recorded scratch folder is gone, or something else has its name; its record goes"),
+            Look::Gone => log::info!("dyno-agent: a recorded scratch folder is no longer there; its record goes"),
             Look::NotKnown(why) => {
-                log::info!("dyno-agent: whether a scratch folder is still there is not known ({why}); the agent's next start looks again");
-                away.push(r);
+                log::warn!(
+                    "dyno-agent: the scratch folder {} is not removed ({why}); the agent's next start looks again",
+                    r.path
+                );
+                kept.push(r);
             }
         }
     }
     // The newest stand last.
-    for r in away.drain(..away.len().saturating_sub(MOST_AWAY)) {
+    for r in kept.drain(..kept.len().saturating_sub(MOST_KEPT)) {
         log::warn!(
-            "dyno-agent: the scratch folder {} is no longer looked for; delete it by hand when its drive is back",
+            "dyno-agent: the scratch folder {} is no longer looked for; when it is still on its drive, delete it by hand",
             r.path
         );
     }
-    stay.append(&mut away);
+    stay.append(&mut kept);
     if let Err(e) = bench_records::write(records, &stay) {
         log::warn!("dyno-agent: the scratch folder records could not be written: {e}");
     }
@@ -362,7 +431,11 @@ mod tests {
         assert!(p.is_dir());
         assert_eq!(read_records(&rec).len(), 1);
         f.probe().unwrap();
-        assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0, "the probe removes its file");
+        assert_eq!(
+            std::fs::read_dir(&p).unwrap().count(),
+            1,
+            "the probe removes its file, and the number stays"
+        );
         drop(f);
         assert!(!p.exists());
         assert!(!rec.exists(), "no records left");
@@ -421,16 +494,70 @@ mod tests {
         let p = d.path().join(".paddock-dyno-bench-3");
         std::mem::forget(made(&p, &rec).unwrap());
         // Someone removed it and made another folder under the same name: not ours any more.
-        std::fs::remove_dir(&p).unwrap();
+        std::fs::remove_dir_all(&p).unwrap();
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("theirs"), b"x").unwrap();
-        // The identity of a recreated directory can repeat on some file systems (the inode is reused): make the record unmistakably stale.
-        let mut all = read_records(&rec);
-        all[0].identity = "0:0".into();
-        bench_records::write(&rec, &all).unwrap();
+        // Without a number, with another one, with a longer one, and with one that can't be read.
+        let number = read_records(&rec)[0].identity.clone();
+        for other in [None, Some(new_number()), Some(format!("{number}0"))] {
+            if let Some(other) = other {
+                std::fs::write(p.join(MARK), other).unwrap();
+            }
+            assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
+            assert!(p.join("theirs").exists());
+            assert_eq!(read_records(&rec).len(), 1, "it can't be recognised, so it stays in the list");
+        }
+        std::fs::remove_file(p.join(MARK)).unwrap();
+        std::fs::create_dir(p.join(MARK)).unwrap();
         assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
         assert!(p.join("theirs").exists());
-        assert!(!rec.exists(), "the record is dropped either way");
+        assert_eq!(read_records(&rec).len(), 1);
+    }
+
+    /// On FAT and exFAT, Linux gives a folder a new number of its own each time it is read in.
+    #[test]
+    fn a_folder_is_recognised_when_the_system_calls_it_something_else() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let p = d.path().join(".paddock-dyno-bench-6");
+        std::mem::forget(made(&p, &rec).unwrap());
+        // The same contents in another folder, while the first is still there: so the two can't have the same number.
+        let first = d.path().join("first");
+        std::fs::rename(&p, &first).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        std::fs::copy(first.join(MARK), p.join(MARK)).unwrap();
+        assert_ne!(identity_of(&p).unwrap(), identity_of(&first).unwrap());
+        assert_eq!(cleanup_leftovers(&rec, &same_drive), [p.to_string_lossy().into_owned()]);
+        assert!(!p.exists() && !rec.exists());
+    }
+
+    #[test]
+    fn a_folder_that_is_removed_only_in_part_keeps_its_number() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let p = d.path().join(".paddock-dyno-bench-8");
+        std::mem::forget(made(&p, &rec).unwrap());
+        std::fs::write(p.join("held"), b"x").unwrap();
+        let held = |p: &Path| remove_contents(p, |_| Err(io::Error::other("a program has it open")));
+        assert!(cleanup_with(&rec, &same_drive, held).is_empty());
+        assert_eq!(cleanup_leftovers(&rec, &same_drive), [p.to_string_lossy().into_owned()]);
+        assert!(!p.exists() && !rec.exists());
+    }
+
+    /// Dyno 1.1.0 put no number into its folders and wrote no drive into its list.
+    #[test]
+    fn a_folder_of_an_earlier_dyno_is_removed_only_with_the_identity_that_it_had() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let p = d.path().join(".paddock-dyno-bench-9");
+        std::fs::create_dir(&p).unwrap();
+        let list = |identity: &str| serde_json::json!([{ "path": p, "identity": identity }]).to_string();
+        std::fs::write(&rec, list("0:0")).unwrap();
+        assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
+        assert!(p.is_dir());
+        std::fs::write(&rec, list(&identity_of(&p).unwrap())).unwrap();
+        assert_eq!(cleanup_leftovers(&rec, &same_drive), [p.to_string_lossy().into_owned()]);
+        assert!(!p.exists() && !rec.exists());
     }
 
     /// The folder can't be found, and it is still on the drive.
@@ -470,11 +597,8 @@ mod tests {
         assert!(cleanup_leftovers(&rec, &|_| Err(io::Error::other("no answer"))).is_empty());
         assert_eq!(read_records(&rec).len(), 1);
         std::fs::remove_dir(&mount).unwrap();
-        // It is back. The system may number a drive anew each time it is plugged in.
+        // It is back.
         std::fs::rename(&out, &mount).unwrap();
-        let mut all = read_records(&rec);
-        all[0].identity = format!("77:{}", number(&all[0].identity));
-        bench_records::write(&rec, &all).unwrap();
         assert_eq!(cleanup_leftovers(&rec, &drive_of), [p.to_string_lossy().into_owned()]);
         assert!(!p.exists() && !rec.exists());
         // One that a person deleted, with the folder around it, is looked for on its drive and forgotten.
@@ -485,13 +609,13 @@ mod tests {
     }
 
     #[test]
-    fn of_drives_that_never_come_back_only_the_last_are_remembered() {
+    fn of_folders_that_can_never_be_looked_for_only_the_last_are_remembered() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let all: Vec<_> = (0..MOST_AWAY + 3)
+        let all: Vec<_> = (0..MOST_KEPT + 3)
             .map(|n| ScratchRecord {
                 path: d.path().join(format!("{BENCHMARK_FOLDER}{n}")).to_string_lossy().into_owned(),
-                identity: "1:1".into(),
+                identity: new_number(),
                 drive: Some("one".into()),
             })
             .collect();
@@ -511,7 +635,7 @@ mod tests {
             &[ScratchRecord {
                 path: p.to_string_lossy().into_owned(),
                 identity: identity_of(&p).unwrap(),
-                drive: Some("one".into()),
+                drive: None,
             }],
         )
         .unwrap();

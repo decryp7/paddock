@@ -53,7 +53,7 @@
 - On Linux, the popup no longer says "Offline now." for a moment when the only network connection has just come up.
 - When Dyno can't look for its own copy of smartctl, "Remove" says so. Before, it said that the tool was removed, and it was still there.
 - When the list of folders that a benchmark left after a crash is damaged, Dyno keeps it and says so in the log. Before, it deleted the list, and such a folder, possibly gigabytes, stayed without a word. The list is also written so that a crash no longer damages it.
-- A folder that a benchmark left on a drive is removed at Dyno's next start with that drive plugged in, also when the drive was pulled out during the benchmark. Before, Dyno forgot such a folder when the drive wasn't there.
+- A folder that a benchmark left on a drive is removed at Dyno's next start with that drive at the same place, also when the drive was pulled out during the benchmark. Before, Dyno forgot such a folder when the drive wasn't there.
 - On macOS, `dyno agent service status` and `ensure` say so when the file of Dyno's service can't be read. Before, they said "not installed" and "nothing to do".
 - When the system doesn't say how many processors the computer has, the benchmarks of the processor and the memory are not run and say why, and Dyno's own use of the processor and that of each program are "not known". Before, a result of one processor was kept as that of all.
 - A test of waking another computer says so when Dyno could not look whether it answers. Before, it said "No answer".
