@@ -82,6 +82,9 @@ use serde::{Deserialize, Serialize};
 ///
 /// Also in version 8 (still unreleased, so no further bump; ADR 0033, WP-4): `StartupOverview` gained `signer_read` and `coverage`, and
 /// `StartupLocation` gained `UserRunOnceKey`, `MachineRunOnceKey` and `PackagedApp` appended after `LoginItem`. `tests/wire/startup.rs` pins both.
+///
+/// Also in version 8 (still unreleased, so no further bump; roadmap 937): fields where nothing had more than one meaning say which. They are
+/// `Reading<T>`, or `Reading<Option<T>>` where "there is none" is an answer too, and lists are `ListOrReason`: the firewall's types.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a

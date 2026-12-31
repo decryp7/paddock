@@ -679,7 +679,8 @@ mod tests {
     #[test]
     fn the_agent_gets_the_apps_data_folder_and_nothing_else_of_its_environment() {
         assert!(!job_plist(LABEL, Path::new("/x"), Duration::from_secs(3), &[]).contains("EnvironmentVariables"));
-        let leak = |_: &str| Some("/elsewhere".to_string());
+        let of = |name| paddock_testkit::path::abs([name]);
+        let leak = |_: &str| Some(of("elsewhere").display().to_string());
         assert!(agent_env(&usual(), leak).is_empty());
         let variable = names::DATA_VARIABLE;
         let env = agent_env(&Dirs::at("/tmp/dyno <test> & data"), leak);
@@ -693,7 +694,6 @@ mod tests {
         );
         // Whoever moves the whole app moves its agent with it.
         let home = dyno_agent::paths::app_id().home_var();
-        let of = |name| paddock_testkit::path::abs([name]);
         let moved = Dirs::resolve(&MapVars::new().with(&home, of("elsewhere")), &of("none")).unwrap();
         assert_eq!(agent_env(&moved, leak), [(home, of("elsewhere").display().to_string())]);
     }

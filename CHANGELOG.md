@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Critical messages always get through (roadmap 1968)
+
+- `paddock-health` (breaking): `OsSettings::critical_in_quiet_hours` is gone. A critical message is shown in quiet hours and past the limit of 5 in 5 minutes; only a
+  repeat of the same cause within its cool-down (30 seconds) is held back. `RateLimiter::allow` and `check` take the severity. A stored `criticalInQuietHours` is ignored.
+- `paddock-shell` (breaking): the setting "Critical failures break the quiet" is gone.
+
 ### The old Dyno's start entry is no longer looked for (roadmap 937)
 
 - `paddock-service` (breaking): `login::LegacyLaunchAgent` and `login::LegacyPlist` are gone. Only the web version of Dyno used them, and the new Dyno changes nothing of it.

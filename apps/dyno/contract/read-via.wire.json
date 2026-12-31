@@ -1,7 +1,11 @@
 {
   "firewall": {
-    "defaultIn": null,
-    "defaultOut": null,
+    "defaultIn": {
+      "available": null
+    },
+    "defaultOut": {
+      "available": null
+    },
     "note": null,
     "ruleCount": 0,
     "rules": [],

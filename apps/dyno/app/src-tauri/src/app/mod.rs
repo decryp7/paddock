@@ -95,6 +95,8 @@ struct Dyno {
     name: SharedString,
     health: Entity<health::Health>,
     jobs: Entity<jobs::Jobs>,
+    /// "Quit and stop measuring" is under way.
+    stops: bool,
 }
 
 impl Global for Dyno {}
@@ -144,6 +146,7 @@ pub fn start(
         name: names::NAME.into(),
         health: faults,
         jobs,
+        stops: false,
     });
     Ok(show(cx))
 }
@@ -279,6 +282,47 @@ fn end_with_the_agent(cx: &mut App) {
     });
 }
 
+/// Stops the agent, also one that a service runs, and quits. When the stop can't be confirmed, Dyno stays and says why; the next click tries
+/// it again. A click while it is under way changes nothing. The service comes back at the next start.
+pub(crate) fn quit_and_stop(cx: &mut App) {
+    if std::mem::replace(&mut cx.global_mut::<Dyno>().stops, true) {
+        return;
+    }
+    let mut steps = data::link(cx).read(cx).started().stop_steps();
+    let (tell, told) = futures::channel::oneshot::channel();
+    let runs = crate::background::run("dyno-quit-stop", move || {
+        // Only the end of the program stops listening.
+        let _ = tell.send(quit::stop_all(&mut steps));
+    });
+    cx.spawn(async move |cx| {
+        let stopped = told.await.unwrap_or_else(|_| {
+            Err(if runs {
+                "The work for it broke off.".into()
+            } else {
+                "The computer has no room for one more thread.".into()
+            })
+        });
+        cx.update(|cx| {
+            cx.global_mut::<Dyno>().stops = false;
+            match stopped {
+                Ok(()) => windows::quit(cx),
+                Err(why) => {
+                    let (title, text) = not_stopped(&why);
+                    let notice = NewNotice::new("dy.quit.stop", "dyno", NoticeSeverity::Error, title, NoticeScope::App);
+                    notices::post(notice.body(text), cx);
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+/// What the person reads when the stop is not confirmed.
+fn not_stopped(why: &str) -> (&'static str, String) {
+    let next = "This window shows nothing new until you quit Dyno and open it again.";
+    ("Dyno may still measure", format!("{why} {next}"))
+}
+
 /// What the person reads when the program stays after all, although its link to the agent has ended.
 fn stays(worked: &Worked, left: Option<Left>) -> (&'static str, String) {
     const NEXT: &str = "Quit Dyno and open it again.";
@@ -305,6 +349,7 @@ fn menus(cx: &mut App) -> Result<()> {
     let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let settings = Command::new("settings", "Settings...", |cx| drop(settings::show(cx))).keys("Mod+,");
     let quit = Command::quit(format!("Quit {name}"), windows::quit);
+    let stop = Command::new(quit::QUIT_STOP_ID, quit::QUIT_STOP_LABEL, quit_and_stop);
     let close = Command::new("window.close", "Close window", |cx| {
         if let Some(window) = cx.active_window() {
             windows::ask_to_close(window, cx);
@@ -316,6 +361,7 @@ fn menus(cx: &mut App) -> Result<()> {
         Entry::Separator,
         settings.into(),
         Entry::Separator,
+        stop.into(),
         quit.into(),
     ];
     let menus = vec![

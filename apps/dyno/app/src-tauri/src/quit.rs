@@ -161,30 +161,6 @@ pub fn stop_measuring(
     Ok(StopReport { service: service?, asked })
 }
 
-/// The first claim wins: a second click, or the menu and the tray together, starts one stop.
-pub struct OnceFlag(std::sync::atomic::AtomicBool);
-
-impl OnceFlag {
-    /// A flag nobody has claimed.
-    pub const fn new() -> OnceFlag {
-        OnceFlag(std::sync::atomic::AtomicBool::new(false))
-    }
-
-    /// Whether this call is the first.
-    pub fn claim(&self) -> bool {
-        !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-impl Default for OnceFlag {
-    fn default() -> Self {
-        OnceFlag::new()
-    }
-}
-
-/// The stop on request of this process ([`quit_and_stop`]).
-pub static STOP_BEGUN: OnceFlag = OnceFlag::new();
-
 /// What the start did about a stop on request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartOutcome {
@@ -437,7 +413,7 @@ fn note_the_stop(root: &Path, now_ms: i64) {
 /// What is left to do after the stop: the log and, when the stop is not confirmed, the message for the user. The marker stays in every
 /// case: the agent may be gone (only the service could not be asked, or the look at the end failed), and then the next start has to bring
 /// the service back. When the agent did run on, the next start sees its service at work and clears the marker.
-fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<String> {
+fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Result<(), String> {
     let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
     match result {
         Ok(report) => {
@@ -447,11 +423,11 @@ fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<
                 "Quit and stop measuring: no agent was found"
             };
             log::info!(Ms = ms, Service = format!("{:?}", report.service).as_str(), Asked = report.asked; "{outcome}");
-            None
+            Ok(())
         }
         Err(e) => {
             log::error!(Ms = ms, Error = e.as_str(); "Quit and stop measuring: the agent could not be confirmed gone; the next start brings the service back when it is gone");
-            Some(format!("Dyno could not confirm that the agent stopped. {e}"))
+            Err(format!("Dyno could not confirm that the agent stopped. {e}"))
         }
     }
 }
@@ -461,7 +437,7 @@ const REPAIR_END_WAIT: Duration = Duration::from_secs(10);
 /// How long one command of the service manager may take during the stop.
 const STOP_COMMAND_LIMIT: Duration = Duration::from_secs(10);
 
-/// What "Quit and stop measuring" does, one step per function, in the order in which [`quit_and_stop`] calls them.
+/// What "Quit and stop measuring" does, one step per function, in the order in which [`stop_all`] calls them.
 /// [`ThisDyno`] is the real one.
 pub trait StopSteps {
     /// The data folder, where the marker is written.
@@ -518,35 +494,13 @@ impl StopSteps for ThisDyno {
     }
 }
 
-/// "Quit and stop measuring", on a thread of its own (ER-17). First nothing may start another agent (the running service work ends, then
-/// the link), then the service's job and any agent that still answers are stopped and looked at again, then `quit` ends the app. When the
-/// stop can't be confirmed, `tell` shows the message with the next step first and waits until it is read; the app still quits, as with a
-/// plain Quit. Without a link yet (`steps` is `None`) there is nothing to stop and the app just quits.
+/// "Quit and stop measuring", before the program ends. First nothing may start another agent (the running service work ends, then the link),
+/// then the service's job and any agent that still answers are stopped and looked at again. It waits for the system, so call it on a thread
+/// of its own. Called again after an error it tries the same once more.
 ///
-/// Only the first call with `begun` ([`STOP_BEGUN`]) does this: a second click, or the menu and the tray together, starts one stop.
-pub fn quit_and_stop<S: StopSteps + Send + 'static>(
-    begun: &OnceFlag,
-    steps: Option<S>,
-    tell: impl FnOnce(&str) + Send + 'static,
-    quit: impl FnOnce() + Send + 'static,
-) {
-    if !begun.claim() {
-        log::info!("Quit and stop measuring: already under way");
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("dyno-quit-stop".into()).spawn(move || {
-        if let Some(message) = steps.and_then(|mut steps| stop_all(&mut steps)) {
-            tell(&message);
-        }
-        quit();
-    });
-    if let Err(e) = spawned {
-        log::error!(Error = e.to_string().as_str(); "Quit and stop measuring: the worker could not start");
-    }
-}
-
-/// The steps in their order. The answer is the message for the user when the stop is not confirmed.
-fn stop_all(steps: &mut dyn StopSteps) -> Option<String> {
+/// # Errors
+/// It is not confirmed that the agent is gone; what the person can do.
+pub fn stop_all(steps: &mut dyn StopSteps) -> Result<(), String> {
     let mechanism = steps.mechanism();
     log::info!(Service = format!("{mechanism:?}").as_str(); "Quit and stop measuring: begin");
     let began = std::time::Instant::now();
@@ -910,7 +864,7 @@ mod tests {
             &mut gone,
             FAST,
         );
-        let message = after_the_stop(stopped, Duration::ZERO).unwrap();
+        let message = after_the_stop(stopped, Duration::ZERO).unwrap_err();
         assert_eq!(peek_marker(&dir), Some(5));
         assert!(
             message.contains("could not confirm") && message.contains("did not finish in time"),
@@ -1060,13 +1014,6 @@ mod tests {
         assert_eq!(LiveAgent::new(dirs).ask_to_exit(), Ok(false));
     }
 
-    #[test]
-    fn only_the_first_stop_begins() {
-        let flag = OnceFlag::default();
-        assert!(flag.claim());
-        assert!(!flag.claim());
-    }
-
     /// A process of its own that runs until it is ended (a stand-in for the agent).
     // A test stand-in for the agent, ended by the test itself: the app's bounded, console-less spawn helper is for real children.
     #[allow(clippy::disallowed_methods)]
@@ -1211,26 +1158,19 @@ mod tests {
         }
     }
 
-    /// One whole stop over [`Scripted`]; the answer is everything that happened, in order, the message and the quit among it.
+    /// One whole stop over [`Scripted`]; the answer is everything that happened, in order, the message among it.
     fn whole_stop(ends_in_time: bool, answer: Result<StopReport, String>) -> Vec<String> {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let did = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let steps = Scripted {
+        let mut steps = Scripted {
             root: tmp.path().join("data"),
             did: did.clone(),
             ends_in_time,
             answer,
         };
-        let (told, (tx, rx)) = (did.clone(), std::sync::mpsc::channel());
-        let begun = OnceFlag::new();
-        quit_and_stop(
-            &begun,
-            Some(steps),
-            move |m| told.lock().unwrap().push(format!("tell {m}")),
-            move || tx.send(()).unwrap(),
-        );
-        paddock_testkit::wait::recv("the app quits", &rx);
-        let did = did.lock().unwrap().clone();
+        let ended = stop_all(&mut steps);
+        let mut did = did.lock().unwrap().clone();
+        did.extend(ended.err().map(|m| format!("tell {m}")));
         did
     }
 
@@ -1247,12 +1187,12 @@ mod tests {
     ];
 
     #[test]
-    fn the_whole_stop_ends_what_could_start_an_agent_then_writes_the_marker_then_stops_and_then_quits() {
+    fn the_whole_stop_ends_what_could_start_an_agent_then_writes_the_marker_and_then_stops() {
         assert_eq!(whole_stop(true, Ok(STOPPED)), IN_ORDER, "and there is nothing to tell");
     }
 
     #[test]
-    fn a_stop_that_is_not_confirmed_or_a_repair_that_goes_on_still_quits_and_the_first_says_why() {
+    fn a_stop_that_is_not_confirmed_says_why_and_a_repair_that_goes_on_holds_nothing_up() {
         let not_confirmed = whole_stop(true, Err("End paddock-dyno-agent yourself.".into()));
         assert_eq!(not_confirmed[..4], IN_ORDER);
         assert_eq!(
@@ -1264,17 +1204,6 @@ mod tests {
             IN_ORDER,
             "a repair that does not end holds nothing up"
         );
-    }
-
-    #[test]
-    fn a_second_click_starts_no_second_stop_and_without_a_link_the_app_just_quits() {
-        let begun = OnceFlag::new();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let quit = |tx: std::sync::mpsc::Sender<()>| move || tx.send(()).unwrap();
-        quit_and_stop(&begun, None::<Scripted>, |m| panic!("nothing to tell: {m}"), quit(tx.clone()));
-        paddock_testkit::wait::recv("the app quits", &rx);
-        quit_and_stop(&begun, None::<Scripted>, |m| panic!("nothing to tell: {m}"), quit(tx));
-        assert!(rx.recv().is_err(), "the second call dropped its quit without using it");
     }
 
     /// The real steps: Quit refuses new service work and waits for what runs, and the link ends the agent that this app started.
