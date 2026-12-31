@@ -1095,9 +1095,8 @@ mod in_a_window {
         let page = Page::new("dialog", dialog().unwrap(), &stage.cx);
         stage.until("the words are there", || page.shows("search-for"));
         page.click("search-go");
-        stage.until("the browser was asked for the program", || {
-            stage.opened().is_some_and(|url| !url.contains("ipinfo"))
-        });
+        // The dialog closes when the browser has the address.
+        stage.until("the dialog is closed", || dialog().is_none());
         let url = stage.opened().unwrap();
         assert!(url.contains(program), "{url}");
     }
