@@ -89,7 +89,7 @@ impl OwnCopy {
     }
 
     fn run_ok(&self, program: &str, args: &[&str], timeout: Duration, what: &str) -> Result<String, PlatformError> {
-        let out = self.runner.run_tool(&tool(program, args), timeout)?;
+        let out = self.runner.run_tool(&tool(program, args).to_its_end(), timeout)?;
         if out.ok {
             Ok(out.stdout)
         } else {
@@ -173,7 +173,7 @@ impl OwnCopy {
         // Quarantine: removed from this one file only, and only when it is there.
         let d = dest.to_string_lossy().into_owned();
         if self.runner.run_tool(&tool(XATTR, &["-p", QUARANTINE, &d]), RUN).is_ok_and(|o| o.ok) {
-            let _ = self.runner.run_tool(&tool(XATTR, &["-d", QUARANTINE, &d]), RUN);
+            let _ = self.runner.run_tool(&tool(XATTR, &["-d", QUARANTINE, &d]).to_its_end(), RUN);
             log::info!(target: "dyno::tool", "quarantine flag removed from the extracted smartctl");
         }
         // One run proves macOS lets it run (the package is unsigned).
@@ -209,7 +209,7 @@ impl ToolSink for OwnCopy {
             // Always let go of the image, whatever happened.
             let _ = self
                 .runner
-                .run_tool(&tool(HDIUTIL, &["detach", &mount.to_string_lossy(), "-quiet"]), STEP);
+                .run_tool(&tool(HDIUTIL, &["detach", &mount.to_string_lossy(), "-quiet"]).to_its_end(), STEP);
             r
         });
         let _ = std::fs::remove_dir_all(&self.work);

@@ -77,6 +77,7 @@ fn spawn_signal_watch() {
                 OnSignal::EndNow => {
                     eprintln!("dyno-agent: ended by a signal; the start did not finish in time");
                     log::error!(GraceMs = SIGNAL_STOP_GRACE.as_millis() as u64; "Agent ended by a signal: the start did not finish in time");
+                    dyno_platform::running_tools::end_readers_now();
                     end_process(143);
                 }
                 OnSignal::EndAnyway => {
@@ -88,6 +89,7 @@ fn spawn_signal_watch() {
                         WaitingOn = waiting_on.as_str();
                         "Agent ended by a signal: the stop did not finish in time"
                     );
+                    dyno_platform::running_tools::end_readers_now();
                     end_process(143);
                 }
                 OnSignal::WaitForStop if STOPPED.load(Ordering::SeqCst) => return,

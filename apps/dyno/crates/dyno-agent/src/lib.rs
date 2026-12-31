@@ -117,7 +117,13 @@ pub struct Running {
     /// The data folder's agent lock, held until the agent has stopped (`None` only when the folder cannot hold a lock
     /// file, in which case it cannot hold the history either and the agent keeps it in memory).
     instance: Option<instance::InstanceLock>,
+    /// The programs of the system that this agent runs end with it.
+    system_programs: dyno_platform::running_tools::MayRunTools,
 }
+
+/// How long a stop waits for a program that changes something, such as the one that sets a wake. The whole stop has 10 seconds after a
+/// signal, and `dyno agent stop` waits 5.
+const TOOLS_FINISH_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What a stop in progress is waiting for (a thread's name, "the benchmark"); empty when none.
 static STOP_WAITING_ON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -219,6 +225,7 @@ impl Running {
         lock: Result<instance::InstanceLock, instance::LockError>,
         wiring: Option<agent::HelperWiring>,
     ) -> Result<Running, StartError> {
+        let system_programs = dyno_platform::running_tools::MayRunTools::begin();
         let mut unguarded = None;
         let instance = match lock {
             Ok(lock) => {
@@ -459,6 +466,7 @@ impl Running {
             helper_threads,
             discovery,
             instance,
+            system_programs,
         })
     }
 
@@ -503,6 +511,11 @@ impl Running {
         // A benchmark in progress is cancelled and its child (and Linux unit) ended before the agent goes.
         set_stop_waiting_on("the benchmark");
         self.shared.bench.shutdown(std::time::Duration::from_secs(5));
+        // Last, because the threads above still ask the system when they give back what they hold.
+        set_stop_waiting_on("programs of the system");
+        for program in self.system_programs.end(TOOLS_FINISH_WITHIN) {
+            log::warn!(Program = program.as_str(); "Agent left a program of the system running, which had not finished");
+        }
         drop(self.instance);
         set_stop_waiting_on("");
         log::info!(

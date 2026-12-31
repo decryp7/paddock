@@ -399,6 +399,50 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
     assert!(ask(&peer, req(&dir.path().join("missing/inv.md"))).is_err(), "folder must exist");
 }
 
+/// The agent stops while a program of the system reads for it: the program ends too, and the agent doesn't wait for its answer. The
+/// program is the test's own stand-in and would run for 50 s.
+#[test]
+fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
+    struct Slow(Mutex<std::sync::mpsc::Sender<()>>);
+    impl ToolRunner for Slow {
+        fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
+            let sleeps = if cfg!(windows) {
+                dyno_platform::runner::tool("ping", &["-n", "51", "127.0.0.1"])
+            } else {
+                dyno_platform::runner::tool("sleep", &["50"])
+            };
+            self.0.lock().unwrap().send(()).unwrap();
+            dyno_platform::runner::SystemRunner.run_tool(&sleeps, Duration::from_secs(60))
+        }
+    }
+    let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let sleepers = || {
+        let all = paddock_proc::descendants_of(me).expect("the system lists the programs");
+        let name = if cfg!(windows) { "ping" } else { "sleep" };
+        let named = |id: &paddock_proc::ProcessId| paddock_proc::program_name(*id).is_some_and(|n| n.to_lowercase().contains(name));
+        all.into_iter().filter(named).collect::<Vec<_>>()
+    };
+    let mut h = Harness::start();
+    let (says, starts) = std::sync::mpsc::channel();
+    h.shared().extras.use_os("linux");
+    h.shared().extras.use_tools(Arc::new(Slow(Mutex::new(says))));
+    ask(
+        &h.client(),
+        Request::StartJob {
+            spec: JobSpec::SoftwareInventory,
+        },
+    )
+    .unwrap();
+    starts.recv_timeout(Duration::from_secs(60)).expect("the program is asked");
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while sleepers().is_empty() {
+        assert!(std::time::Instant::now() < until, "the program has started");
+        std::thread::yield_now();
+    }
+    h.running.take().unwrap().stop();
+    assert_eq!(sleepers(), [], "it has ended with the agent");
+}
+
 /// ADR 0029 (D7): the software list read in one run is shown at once, with its time, after the agent restarts, while the system
 /// is read again in the background; the next ask has the fresh list.
 #[test]

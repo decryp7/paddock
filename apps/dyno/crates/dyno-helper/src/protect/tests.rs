@@ -92,6 +92,7 @@ fn tool(program: &str) -> Tool {
         program: program.into(),
         args: vec!["--scan-open".into()],
         env: vec![],
+        at_stop: Default::default(),
     }
 }
 

@@ -71,7 +71,7 @@ pub fn reveal(path: &Path) -> Result<(), PlatformError> {
     // Explorer parses its own command line: `/select,"<path>"` must reach it verbatim.
     cmd.raw_arg(format!("/select,\"{shown}\""));
     // Explorer hands the request to the running shell and exits (often with code 1): only a spawn failure counts.
-    crate::process::run_with_timeout(cmd, std::time::Duration::from_secs(10)).map(|_| ())
+    crate::process::run_to_its_end(cmd, std::time::Duration::from_secs(10)).map(|_| ())
 }
 
 #[cfg(test)]

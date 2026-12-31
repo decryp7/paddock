@@ -7,7 +7,8 @@
 //! convenience that turns a failing run into an error carrying the start of its error output; [`ToolRunner::run_lines`] streams
 //! a heavy read and stops it at once on Cancel.
 
-use crate::process::{command, output_text, run_streaming_lowered, run_with_timeout};
+use crate::process::{command, output_text, run_streaming_lowered, run_until};
+use crate::running_tools::AtStop;
 use dyno_core::issues::ReadControl;
 use dyno_core::ports::PlatformError;
 use std::time::Duration;
@@ -36,6 +37,17 @@ pub struct Tool {
     /// Environment variables for this call (a value that must reach a program unparsed travels here, never in text a
     /// shell or a script would read as code).
     pub env: Vec<(String, String)>,
+    /// What happens to it when Dyno's agent stops.
+    pub at_stop: AtStop,
+}
+
+impl Tool {
+    /// This program changes something: a stop of Dyno waits for its end instead of ending it.
+    #[must_use]
+    pub fn to_its_end(mut self) -> Tool {
+        self.at_stop = AtStop::Finishes;
+        self
+    }
 }
 
 /// A [`Tool`] with no environment.
@@ -44,6 +56,7 @@ pub fn tool(program: impl Into<String>, args: &[&str]) -> Tool {
         program: program.into(),
         args: args.iter().map(|a| a.to_string()).collect(),
         env: Vec::new(),
+        at_stop: AtStop::Ended,
     }
 }
 
@@ -60,6 +73,7 @@ pub trait ToolRunner: Send + Sync {
             program: program.to_string(),
             args: args.to_vec(),
             env: Vec::new(),
+            at_stop: AtStop::Ended,
         };
         self.run_text(&t, timeout)
     }
@@ -108,7 +122,7 @@ impl ToolRunner for SystemRunner {
         for (k, v) in &t.env {
             cmd.env(k, v);
         }
-        let out = run_with_timeout(cmd, timeout)?;
+        let out = run_until(cmd, timeout, t.at_stop)?;
         let stderr = out.stderr_shown();
         Ok(ToolOutput {
             ok: out.status.success(),

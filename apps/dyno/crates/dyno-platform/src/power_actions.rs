@@ -7,6 +7,8 @@ use crate::extras::sleep_blockers;
 use crate::issues::OsRunner;
 #[cfg(any(not(windows), test))]
 use crate::issues::ToolRunner;
+#[cfg(not(windows))]
+use crate::runner::tool;
 use dyno_core::extras::sleep::{Prevents, SleepBlocker};
 use dyno_core::metrics::{not_understood, Reading};
 use dyno_core::names;
@@ -112,8 +114,7 @@ impl PowerActions for OsPowerActions {
         #[cfg(not(windows))]
         {
             let (program, args) = command_for(std::env::consts::OS, action)?;
-            let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
-            OsRunner.run(program, &args, ASK_TIMEOUT).map(|_| ())
+            OsRunner.run_text(&tool(program, args).to_its_end(), ASK_TIMEOUT).map(|_| ())
         }
     }
 }

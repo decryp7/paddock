@@ -139,6 +139,7 @@ pub fn windows_command(setup: &str, dest: &str, staging: &str) -> Tool {
         program: setup.to_string(),
         args: vec!["/S".into(), "/SO".into(), WINDOWS_COMPONENTS.into(), format!("/D={dest}")],
         env: vec![("TEMP".into(), staging.to_string()), ("TMP".into(), staging.to_string())],
+        at_stop: crate::running_tools::AtStop::Finishes,
     }
 }
 
@@ -357,6 +358,11 @@ mod tests {
     #[test]
     fn the_command_line_selects_components_puts_dest_last_and_confines_temp() {
         let t = windows_command(r"C:\s\setup.exe", r"C:\t\smartmontools-7.5", r"C:\s");
+        assert_eq!(
+            t.at_stop,
+            crate::running_tools::AtStop::Finishes,
+            "no half installation when Dyno stops"
+        );
         assert_eq!(t.args, ["/S", "/SO", "x64,smartctl,drivedb", r"/D=C:\t\smartmontools-7.5"]);
         assert_eq!(
             t.env,
