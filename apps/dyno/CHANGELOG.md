@@ -51,6 +51,10 @@
 - On Linux in another language than English, Dyno understands the system's tools. Before, it could miss for example which package a program belongs to, and said so.
 - A program that starts at login shows "not known" when the system doesn't tell whether it is on, with the reason. Before, one that was turned off could show as on.
 - On Linux, the popup no longer says "Offline now." for a moment when the only network connection has just come up.
+- When Dyno can't look for its own copy of smartctl, "Remove" says so. Before, it said that the tool was removed, and it was still there.
+- When the list of folders that a benchmark left after a crash is damaged, Dyno keeps it and says so in the log. Before, it deleted the list, and such a folder, possibly gigabytes, stayed without a word. The list is also written so that a crash no longer damages it.
+- On macOS, `dyno agent service status` and `ensure` say so when the file of Dyno's service can't be read. Before, they said "not installed" and "nothing to do".
+- When the system doesn't say how many processors the computer has, the benchmarks of the processor and the memory are not run and say why, and Dyno's own use of the processor is "not known". Before, a result of one processor was kept as that of all.
 - A test of waking another computer says so when Dyno could not look whether it answers. Before, it said "No answer".
 - When Dyno is closed or updated while it warns that the computer is about to sleep or shut down, it says afterwards that this was not carried out. Before, a planned shutdown was gone without a word, or, where the agent goes on after "Quit", the computer went down although nobody could cancel it any more.
 - Quitting Dyno no longer waits for a search through the system's logs that runs in the background. On Windows and Linux, Cancel now stops such a search at once too.
