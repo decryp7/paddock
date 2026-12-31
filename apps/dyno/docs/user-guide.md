@@ -50,7 +50,7 @@ What goes on measuring depends on how you leave Dyno.
 | What you do | What happens |
 | --- | --- |
 | Close the window | Nothing stops. The icon stays, and Dyno goes on measuring |
-| Choose **Quit** on macOS, or on Linux with the `.deb`, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes; a planned shutdown doesn't, because it needs Dyno's window |
+| Choose **Quit** on macOS, or on Linux with the `.deb`, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes, but a warning that has already begun is called off; a planned shutdown doesn't, because it needs Dyno's window |
 | Choose **Quit** on macOS, or on Linux with the `.deb`, with "Start at login" off | Everything stops until you open Dyno again |
 | Choose **Quit** on Windows, or with the AppImage | Everything stops until you open Dyno again, whether "Start at login" is on or off |
 | Choose **Quit and stop measuring** | Everything stops, on every system, until you open Dyno again or, if it starts at login, until you log in |
@@ -87,7 +87,8 @@ opens the page and looks, unless an update is waiting there already.
 | Linux, AppImage | The new file takes the place of the old one, under the same name. You must be allowed to change its folder |
 
 On macOS and with the AppImage you can also turn on **Install it when the program quits**. Then nothing is restarted now. If Dyno
-goes on measuring after you quit it, it does so after this install too.
+goes on measuring after you quit it, it asks macOS to start the new version's agent after the install. macOS may refuse that. Then Dyno
+measures again, and planned sleep comes again, when you open it the next time.
 
 **What a restart ends.** Dyno stops measuring for a moment. A benchmark that runs is cancelled, and **Keep awake** ends. What you
 planned for later still comes. A sleep or shutdown whose warning has begun, or whose time falls into the restart, isn't carried out; Power
