@@ -14,7 +14,7 @@ use dyno_helper_service::source_check::FamilyKey;
 use dyno_helper_service::{install_in_place, install_roots, uninstall_in_place, uninstall_self_in_place};
 use paddock_env::Os;
 use paddock_service::privileged::files::FileKind;
-use paddock_service::privileged::trust::{parent_of, verify_chain, verify_container, TrustPort};
+use paddock_service::privileged::trust::{parent_of, verify_chain, TrustPort};
 use paddock_service::privileged::trust_real::RealTrust;
 use paddock_service::privileged::{OsKnownFolders, Prepare, ProtectedFiles, RealFiles, Report};
 use paddock_service::{RealSystem, Switch, System};
@@ -570,7 +570,7 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn(), trus
 }
 
 /// Whether the data folder is there, on Windows. Everybody may make folders in `C:\ProgramData`, so what is removed with all rights has to be
-/// what the helper made: a real folder below a real folder, both changed only by administrators ([`verify_container`], [`verify_chain`]).
+/// what the helper made: a real folder, that only administrators can change, below folders of the same kind. [`verify_chain`] looks at them all.
 ///
 /// # Errors
 /// It is there and somebody else could change it, or that isn't known. Then it stays as it is.
@@ -592,9 +592,6 @@ fn is_our_folder(paths: &HelperPaths, trust: &mut dyn TrustPort) -> Result<bool,
                 ))
             }
         }
-    }
-    if let Some(above) = &above {
-        verify_container(trust, above).map_err(|e| stays(e.describe()))?;
     }
     verify_chain(trust, &dir, FileKind::Dir, Some(&dir), false).map_err(|e| stays(e.describe()))?;
     Ok(true)
@@ -765,6 +762,16 @@ mod tests {
         node
     }
 
+    /// It belongs to the administrators, and everybody may still take away what is made in it.
+    fn users_may_delete_in_it() -> trust::Node {
+        let mut node = trust_fake::locked();
+        if let trust::Security::Windows(security) = &mut node.security {
+            let all = trust::Ace::allow(trust::SID_USERS, trust::right::DELETE_CHILD);
+            security.dacl.get_or_insert_default().push(all);
+        }
+        node
+    }
+
     #[test]
     fn only_a_data_folder_that_administrators_alone_can_change_is_removed() {
         for (place, node, says) in [
@@ -772,6 +779,7 @@ mod tests {
             (ABOVE, link(), "link"),
             (ABOVE, made_by_a_user(), ABOVE),
             (DATA, made_by_a_user(), DATA),
+            (ABOVE, users_may_delete_in_it(), "FILE_DELETE_CHILD"),
         ] {
             let (paths, mut pc) = windows_pc();
             pc.put(place, node);
