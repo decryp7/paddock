@@ -2633,7 +2633,7 @@ Usage: dev bundle [OPTIONS] <COMMAND>
 Commands:
   make    Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with the key for updates. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
   tools   Fetches what `bundle make` needs on this system from our package store, each file known by its hash (`crates/paddock-bundle/packing-tools.toml`), with the read token in PADDOCK_DEV_TOKEN. In a CI job the later steps find the tools. Exit 6: the store doesn't have a file yet, and its line says who puts it there
-  finish  Looks at the signed packages of a release before it is published: each one is there, whole and signed with the key in PADDOCK_UPDATE_PUBKEY under its own name and version, and nothing else lies beside them. Then it writes the text of the release's page (`notes.md`, the version's part of the changelog) and `latest.json`, which every installed copy reads. It publishes nothing
+  finish  Looks at the signed packages of a release before it is published: each one is there, whole and signed with the key in PADDOCK_UPDATE_PUBKEY under its own name and version, and nothing else lies beside them. Then it writes the text of the release's page (`notes.md`, the version's part of the changelog and how the app is opened the first time) and `latest.json`, which every installed copy reads. It publishes nothing
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2666,7 +2666,7 @@ Options:
   -h, --help  Print help
 
 === bundle finish
-Looks at the signed packages of a release before it is published: each one is there, whole and signed with the key in PADDOCK_UPDATE_PUBKEY under its own name and version, and nothing else lies beside them. Then it writes the text of the release's page (`notes.md`, the version's part of the changelog) and `latest.json`, which every installed copy reads. It publishes nothing
+Looks at the signed packages of a release before it is published: each one is there, whole and signed with the key in PADDOCK_UPDATE_PUBKEY under its own name and version, and nothing else lies beside them. Then it writes the text of the release's page (`notes.md`, the version's part of the changelog and how the app is opened the first time) and `latest.json`, which every installed copy reads. It publishes nothing
 
 Usage: dev bundle finish [OPTIONS] --version <VERSION> --changelog <CHANGELOG> --packages <PACKAGES> --address <ADDRESS> <APP> <OUT>
 
