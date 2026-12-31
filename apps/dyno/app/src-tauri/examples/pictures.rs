@@ -1,10 +1,11 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:[<width>x]<height>][@<x>,<y>]...]...`, by default the dashboard.
+//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop|--full] [<id of a page>[:[<width>x]<height>][@<x>,<y>]...]...`, by default the dashboard.
 //! `settings/<id>` is a section of the settings. The points are clicked first, one after the other, such as a tab. With `--laptop` the
-//! computer is another one: its memory is soldered, its benchmarks went wrong and its history is short. A page that needs more of the
-//! computer gets it in [`computer`], [`TOOLS`], [`past`], [`hardware`] or [`issues`].
+//! computer is another one: its memory is soldered, its benchmarks went wrong, its history is short and nobody can say how busy its
+//! disk is. With `--full` one program keeps the processor full. A page that needs more of the computer gets it in [`computer`], [`TOOLS`],
+//! [`past`], [`hardware`] or [`issues`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -67,11 +68,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The two computers that are made up here.
+/// The computers that are made up here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Machine {
     Tower,
     Laptop,
+    /// The tower, while one program keeps its processor full.
+    Full,
 }
 
 const GB: u64 = 1_000_000_000;
@@ -168,9 +171,11 @@ fn sample(at: Timestamp) -> SystemSample {
 }
 
 /// What the agent measures from now on.
-fn computer(fake: &Fake, now: Timestamp) {
+fn computer(fake: &Fake, machine: Machine, now: Timestamp) {
     fake.with(|f| f.processes.clear());
+    let full = machine == Machine::Full;
     for (n, (name, cpu, mib)) in APPS.into_iter().enumerate() {
+        let cpu = if full && n == 0 { 81.0 } else { cpu };
         let mut p = process(400 + n as u32, name, cpu);
         p.memory = Measured::Value(mib << 20);
         p.disk_read_bps = Measured::Value(f64::from(cpu) * 1e5);
@@ -193,7 +198,14 @@ fn computer(fake: &Fake, now: Timestamp) {
         f.startup = STARTS.map(starts).into();
     });
     for n in 0..600 {
-        fake.push_sample(sample(Timestamp(now.millis() + n * 7_000)));
+        let mut s = sample(Timestamp(now.millis() + n * 7_000));
+        if full {
+            s.cpu.total = 97.0;
+        }
+        if machine == Machine::Laptop {
+            s.disk_io.busy = Reading::unavailable("The system doesn't say how busy this disk is.");
+        }
+        fake.push_sample(s);
     }
 }
 
@@ -811,17 +823,17 @@ fn hardware(agent: &testrig::InProcess, machine: Machine, now: Timestamp) {
         modules: vec![module("DIMM_A2"), module("DIMM_B2")],
     });
     let memory = match machine {
-        Machine::Tower => memory,
+        Machine::Tower | Machine::Full => memory,
         Machine::Laptop => MemoryLayout::unified(32 * GIB, MemoryKind::Lpddr5, None),
     };
     let cpu = CpuInfo {
         name: match machine {
-            Machine::Tower => "Example Processor 12",
+            Machine::Tower | Machine::Full => "Example Processor 12",
             Machine::Laptop => "Apple M4 Pro",
         }
         .into(),
         physical_cores: Some(12),
-        logical_cores: if machine == Machine::Tower { 24 } else { 12 },
+        logical_cores: if machine == Machine::Laptop { 12 } else { 24 },
         frequency_mhz: Some(3_200),
     };
     dyno_agent::inventory::has(&shared, cpu, memory, ReadVia::Local);
@@ -854,7 +866,7 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
     std::fs::write(dirs.benchmarks(), serde_json::to_string(&benchmarks(machine, now)).unwrap()).unwrap();
 
     let agent = testrig::InProcess::new(dirs.clone(), testrig::Log::default());
-    computer(&agent.fake, now);
+    computer(&agent.fake, machine, now);
     agent.fake.counters.set(counters(now.millis()));
     let login = testrig::FakeLogin::new(tmp.path());
     let look = Look {
@@ -1097,9 +1109,12 @@ fn main() {
     let mut said = std::env::args().skip(1);
     let out = said.next().expect("the folder for the pictures");
     let mut ids: Vec<_> = said.collect();
-    let laptop = ids.first().is_some_and(|id| id == "--laptop");
-    let machine = if laptop { Machine::Laptop } else { Machine::Tower };
-    ids.drain(..usize::from(laptop));
+    let machine = match ids.first().map(String::as_str) {
+        Some("--laptop") => Machine::Laptop,
+        Some("--full") => Machine::Full,
+        _ => Machine::Tower,
+    };
+    ids.drain(..usize::from(machine != Machine::Tower));
     if ids.is_empty() {
         ids.push("dashboard".into());
     }
