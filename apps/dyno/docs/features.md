@@ -349,7 +349,8 @@ the running Dyno refuses with a message. [cli.md](cli.md). [WP-27](roadmap.md#wp
 </picture>
 
 **Built.** A tray icon with a live metric (CPU, memory, …, chosen in Settings; a template image on macOS) and a compact dropdown
-window; closing the window destroys it and keeps the tray and the agent; Quit exits the app and leaves the agent measuring. Settings: tray metric and style, sampling intervals, history
+window; closing the window destroys it and keeps the tray and the agent; when Start at login is on, Quit leaves the
+agent measuring on macOS and Linux; otherwise, and always on Windows, Quit ends it too, with planned sleep and wakes. Settings: tray metric and style, sampling intervals, history
 retention, launch at login, alert settings; the theme, accent and density are the shell's Appearance page. Light and dark themes with a colour-vision-checked palette
 ([ADR 0011](adr/0011-design-system.md)); a desktop feel ([ADR 0009](adr/0009-native-feel.md)): no text selection on chrome,
 Dyno's own Copy menu, no browser keys.
