@@ -807,6 +807,7 @@ fn no_update_is_installed_while_something_runs_on(cx: &mut TestAppContext) {
                 windows::before_end("the service", cx, move |follows, _| {
                     hears.borrow_mut().push(follows);
                     LastWork {
+                        // clock: data — the limit runs on GPUI's clock, which only the test moves on
                         limit: Duration::from_secs(5),
                         task: gpui::Task::ready(Ok(left)),
                         must_end: false,
@@ -853,6 +854,7 @@ fn what_ended_for_an_update_goes_on_after_a_quit(cx: &mut TestAppContext) {
             windows::before_end("the service", cx, move |_, _| {
                 let (counts, installer) = (counts.clone(), installer.clone());
                 LastWork {
+                    // clock: data — the limit runs on GPUI's clock, which only the test moves on
                     limit: Duration::from_secs(5),
                     task: gpui::Task::ready(Ok(Ended::Everything)),
                     must_end: false,
