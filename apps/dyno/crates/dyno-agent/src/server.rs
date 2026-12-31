@@ -77,10 +77,12 @@ impl Inside {
     fn forget_closed(&self) {
         let mut gone = Vec::new();
         lock(&self.peers).retain(|(id, peer, since)| {
-            if peer.is_closed() {
+            // Asked once: one that closes between two questions would go without a word.
+            let closed = peer.is_closed();
+            if closed {
                 gone.push((*id, since.elapsed()));
             }
-            !peer.is_closed()
+            !closed
         });
         if gone.is_empty() {
             return;
