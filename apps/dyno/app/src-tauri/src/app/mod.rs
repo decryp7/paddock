@@ -444,6 +444,7 @@ fn menus(cx: &mut App) -> Result<()> {
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),
         Menu::new("view", "View", palette::commands().map(Entry::from)),
         Menu::new("help", "Help", [Entry::from(report::command())]),
+        crate::pages::commands::menu(),
     ];
     Ok(menus::set(name, menus, cx)?)
 }

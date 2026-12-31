@@ -372,6 +372,29 @@ fn what_can_be_chosen_stays_while_the_history_is_missing(cx: &mut TestAppContext
     });
 }
 
+#[gpui::test]
+fn a_command_reads_the_history_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    // All widgets are in view, the history too.
+    main.resize(1300.0, 2600.0);
+    let window = stage.cx.read(|cx| windows::get("main", cx)).unwrap();
+    let window = window.downcast::<crate::window::Main>().unwrap();
+    let page = stage.cx.read(|cx| window.read(cx).unwrap().page().clone());
+    let dashboard = page.downcast::<Dashboard>().unwrap();
+    let dash = Shown { page: main, dashboard };
+    dash.has_one_chart(&stage);
+    dash.answers(&stage, Err(CommandError::internal("No answer.")));
+    let is_there = || {
+        dash.known(&stage, |known, standing| {
+            matches!(data::all(known.history()).shows(standing), data::Shows::Now(_))
+        })
+    };
+    assert!(!is_there());
+    dash.page.press("secondary-shift-p").type_text("refresh history").press("enter");
+    stage.until("it is read again", is_there);
+}
+
 /// The person chooses twice, and the first answer comes after the second choice.
 #[gpui::test]
 fn an_answer_belongs_to_the_range_that_was_asked_for(cx: &mut TestAppContext) {

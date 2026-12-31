@@ -3,6 +3,7 @@
 pub mod benchmarks;
 pub(crate) mod causes;
 pub(crate) mod clock;
+pub(crate) mod commands;
 pub(crate) mod cores;
 pub mod counters;
 pub(crate) mod cpu;
