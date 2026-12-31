@@ -216,7 +216,10 @@ impl Stage {
     pub fn window(&self, name: &'static str) -> Page {
         self.cx.run_until_parked();
         let window = self.cx.read(|cx| windows::get(name, cx));
-        Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx)
+        let page = Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx);
+        // Every window that a test looks at, so every dialog too, at the size that it has there.
+        assert_eq!(page.cut_off(), Vec::<String>::new(), "of the window {name:?}");
+        page
     }
 
     pub fn main(&self) -> Page {

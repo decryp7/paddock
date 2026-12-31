@@ -29,6 +29,8 @@ pub mod processes;
 pub mod recorder;
 pub mod reports;
 pub(crate) mod saved;
+#[cfg(test)]
+mod sizes;
 pub(crate) mod source;
 pub(crate) mod tabs;
 pub mod throttling;
