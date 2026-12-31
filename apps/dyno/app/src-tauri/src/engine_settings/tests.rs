@@ -462,6 +462,34 @@ fn saved_maps_are_forgotten_only_after_a_question(cx: &mut TestAppContext) {
     stage.until("it says that they are gone", || page.shows("The saved disk maps are forgotten."));
 }
 
+/// A folder stands in the place of the file. Windows lets nobody take an open database away, so it isn't tried there.
+#[cfg(unix)]
+#[gpui::test]
+fn maps_that_could_not_be_deleted_are_not_called_forgotten(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "disk-map");
+    let cache = stage.agent.shared().disk.cache().unwrap();
+    std::fs::remove_file(cache.path()).unwrap();
+    std::fs::create_dir(cache.path()).unwrap();
+    page.click("forget-maps");
+    stage.cx.run_until_parked();
+    let asks = stage.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx));
+    Page::new("dialog", asks.expect("it asks"), &stage.cx).click("forget-maps");
+    stage.until("it says how it went", || page.shows("press-ended"));
+    assert!(!page.shows("The saved disk maps are forgotten."));
+    // Switching the saving off forgets them too. It is off then, and what stayed is told among the activities.
+    let is_on = || at_the_agent(&stage).disk.saved_maps.enabled;
+    assert!(is_on());
+    page.click("disk-map.disk.savedMaps.enabled");
+    stage.until("it is off", || !is_on());
+    stage.until("it is told", || {
+        let Reply::Activities(all) = stage.link().call(Request::Activity { limit: 50 }).unwrap() else {
+            panic!("the activities")
+        };
+        all.iter().any(|a| a.title == "Saved disk maps are still there")
+    });
+}
+
 /// What goes where stands beside the switches, and whose database it is.
 #[gpui::test]
 fn the_online_page_says_what_goes_where_and_whose_data_it_is(cx: &mut TestAppContext) {
@@ -476,7 +504,6 @@ fn the_online_page_says_what_goes_where_and_whose_data_it_is(cx: &mut TestAppCon
     }
 }
 
-/// Forgetting the maps can't fail while the agent is there, so the other one shows the reason.
 #[gpui::test]
 fn a_test_of_the_lookup_that_fails_says_why(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);

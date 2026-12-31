@@ -2,6 +2,7 @@
 //! Dyno's own files). Every argument is validated here even though the app validated it too.
 
 use crate::agent::{lock, now, Shared};
+use dyno_core::activity::ActivityKind;
 use dyno_core::alarms::{Alarm, AlarmEvent, ShelveFor};
 use dyno_core::anomaly;
 use dyno_core::diagnosis;
@@ -527,7 +528,12 @@ fn save_settings(
     during();
     // After the core lock is released: switching saved maps off waits for the cache writer (a save in progress can take
     // seconds), and the sampler takes the core lock every tick.
-    shared.disk.apply_saved_maps(s.disk.saved_maps);
+    if let Err(e) = shared.disk.apply_saved_maps(s.disk.saved_maps) {
+        // The setting holds, so this is no answer to the save; the maps that stayed have to be told all the same.
+        let title = "Saved disk maps are still there".into();
+        let entry = lock(&shared.core).log(now(), ActivityKind::System, title, e.message);
+        shared.broadcast_activity(&entry);
+    }
     shared.power.configure_idle(shared);
     if !s.power.keep_awake.enabled {
         // Turning the feature off ends a hold already taken (and clears a notice).
