@@ -311,7 +311,9 @@ pub fn turn_off(
     elevator: &mut dyn Elevator,
 ) -> Result<(), StepError> {
     log::info!(os:? = os; "turning the helper off");
-    let program = program.asked(os, files)?;
+    let _not_asked = files;
+    let (HelperProgram::Installed(path) | HelperProgram::InTheApp { path, .. }) = program;
+    let program = MayStart { path, only: None };
     program.start(os, &[UNINSTALL_VERB], macos_prompt(HelperAction::TurnOff), sys, elevator)
 }
 
