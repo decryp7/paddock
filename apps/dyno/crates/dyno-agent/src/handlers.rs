@@ -528,12 +528,7 @@ fn save_settings(
     during();
     // After the core lock is released: switching saved maps off waits for the cache writer (a save in progress can take
     // seconds), and the sampler takes the core lock every tick.
-    if let Err(e) = shared.disk.apply_saved_maps(s.disk.saved_maps) {
-        // The setting holds, so this is no answer to the save; the maps that stayed have to be told all the same.
-        let title = "Saved disk maps are still there".into();
-        let entry = lock(&shared.core).log(now(), ActivityKind::System, title, e.message);
-        shared.broadcast_activity(&entry);
-    }
+    follow_saved_maps(shared, s.disk.saved_maps);
     shared.power.configure_idle(shared);
     if !s.power.keep_awake.enabled {
         // Turning the feature off ends a hold already taken (and clears a notice).
@@ -543,6 +538,16 @@ fn save_settings(
     shared.wakes.sync_all(shared);
     shared.wake_sampler();
     Ok(Reply::Settings(Box::new(s)))
+}
+
+/// Has the maps follow their setting: after a save, and at the start of the agent.
+pub(crate) fn follow_saved_maps(shared: &Shared, s: dyno_core::disk::settings::SavedMapsSettings) {
+    if let Err(e) = shared.disk.apply_saved_maps(s) {
+        // The setting holds, so this is no answer to the save; the maps that stayed have to be told all the same.
+        let title = "Saved disk maps are still there".into();
+        let entry = lock(&shared.core).log(now(), ActivityKind::System, title, e.message);
+        shared.broadcast_activity(&entry);
+    }
 }
 
 /// Applies an alarm event, pushes its changes and answers the changed alarms.

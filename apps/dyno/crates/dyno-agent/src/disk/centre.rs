@@ -432,8 +432,6 @@ pub struct DiskCentre {
     keeper: Arc<Keeper>,
     /// A counter that orders the use of kept scans.
     tick: AtomicU64,
-    /// The Setting `disk.savedMaps.enabled` as last applied.
-    saved_on: std::sync::atomic::AtomicBool,
 }
 
 /// A listing or reading slower than this is worth an info line even when nothing changed.
@@ -522,7 +520,6 @@ impl DiskCentre {
             live: Mutex::new(HashMap::new()),
             keeper,
             tick: AtomicU64::new(0),
-            saved_on: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -1483,18 +1480,17 @@ impl DiskCentre {
         Ok(())
     }
 
-    /// Follows the Settings `disk.savedMaps`: the cache's cap and switch. Switching saving off forgets every saved map (the cache
+    /// Follows the Settings `disk.savedMaps`: the cache's cap and switch. While saving is off every saved map is forgotten (the cache
     /// deletes its files; maps read back from it leave the list, scans of this run stay).
     ///
     /// An error: saving is off, and at least one map is still on the disk.
     pub fn apply_saved_maps(&self, s: dyno_core::disk::settings::SavedMapsSettings) -> Result<(), AgentError> {
         let s = s.clamped();
-        let was_on = self.saved_on.swap(s.enabled, Ordering::SeqCst);
-        // The cache switches saving off first, then deletes its files (it forgets everything itself when it goes from on to off).
+        // The cache switches saving off first, then deletes its files.
         if let Some(cache) = self.keeper.cache() {
             cache.set_settings(crate::cache::CacheSettings::from(s)).map_err(still_there)?;
         }
-        if was_on && !s.enabled {
+        if !s.enabled {
             self.drop_saved_entries();
         }
         Ok(())

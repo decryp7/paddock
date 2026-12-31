@@ -577,6 +577,25 @@ fn switching_the_setting_off_forgets_every_saved_map_and_on_again_saves_new_ones
     assert_eq!(cache.list().len(), 1);
 }
 
+/// They could not be deleted when saving was switched off, and Dyno was started again since.
+#[test]
+fn maps_that_stayed_are_forgotten_at_the_next_start() {
+    use dyno_core::disk::settings::SavedMapsSettings;
+    let fs = Arc::new(FakeFs::new());
+    tree(&fs, &fs.root());
+    let d = paddock_testkit::private_tempdir().unwrap();
+    drop(scanned_and_saved(&fs, d.path(), None));
+    let off = SavedMapsSettings {
+        enabled: false,
+        ..SavedMapsSettings::default()
+    };
+    let r = rig(fs.clone(), vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]);
+    let cache = attach(&r, d.path(), Arc::new(Roomy), CacheSettings::from(off));
+    assert_eq!((cache.list().len(), r.centre.scans().len()), (1, 1), "it stayed");
+    r.centre.apply_saved_maps(off).unwrap();
+    assert!(cache.list().is_empty() && r.centre.scans().is_empty());
+}
+
 #[test]
 fn the_size_limit_setting_reaches_the_cache() {
     use dyno_core::disk::settings::SavedMapsSettings;

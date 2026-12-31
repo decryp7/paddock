@@ -323,13 +323,14 @@ impl Cache {
         rx.recv().unwrap_or(Err(CacheError::Ended))
     }
 
-    /// Follows a change of the Settings; switching saving off forgets everything, and the error is [`forget_all`](Self::forget_all)'s.
+    /// Follows the Settings. While saving is off nothing is kept, what stayed from before included; the error is
+    /// [`forget_all`](Self::forget_all)'s.
     pub fn set_settings(&self, s: CacheSettings) -> Result<(), CacheError> {
-        let was = std::mem::replace(&mut *lock(&self.inner.settings), s);
-        if was.enabled && !s.enabled {
-            return self.forget_all();
+        *lock(&self.inner.settings) = s;
+        if s.enabled {
+            return Ok(());
         }
-        Ok(())
+        self.forget_all()
     }
 
     /// Stores a small "last known" document (the counter catalog, the software list).
