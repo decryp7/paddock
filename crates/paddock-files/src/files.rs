@@ -245,12 +245,6 @@ impl Files {
         self.start(&open::open_default(self.os, &path).map_err(Self::refuse)?)
     }
 
-    /// Opens a web address in the user's browser (http, https and mailto only).
-    pub fn open_url(&self, raw: &str) -> Result<()> {
-        let url = open::check_url(raw)?;
-        self.start(&open::open_url_with(self.os, url))
-    }
-
     fn start(&self, invocation: &open::Invocation) -> Result<()> {
         self.launcher.start(invocation).map_err(|e| {
             CommandError::io(format!(
@@ -462,7 +456,6 @@ mod tests {
         let e = f.open_app_folder(AppFolder::Logs).unwrap_err();
         assert_eq!(e.code, ErrorCode::Io);
         assert!(e.hint.is_some());
-        assert!(f.open_url("https://example.org").is_err());
     }
 
     #[test]
@@ -545,18 +538,6 @@ mod tests {
             f.show_folder(&t.path().join("gone")).unwrap_err().code,
             ErrorCode::NotFound
         );
-    }
-
-    #[test]
-    fn web_addresses_are_checked_before_anything_starts() {
-        let rec = Arc::new(Recording::default());
-        let f = files(&rec).os(Os::Linux);
-        f.open_url("https://example.org/docs").unwrap();
-        assert_eq!(rec.started.lock().unwrap()[0].program, "xdg-open");
-        for bad in ["file:///etc/passwd", "javascript:1", "--help", ""] {
-            assert!(f.open_url(bad).is_err(), "{bad:?}");
-        }
-        assert_eq!(rec.started.lock().unwrap().len(), 1);
     }
 
     #[test]

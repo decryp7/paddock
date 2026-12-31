@@ -27,6 +27,7 @@ paddock-diag.workspace = true
 paddock-dialogs.workspace = true
 paddock-download.workspace = true
 paddock-env.workspace = true
+paddock-files.workspace = true
 paddock-health.workspace = true
 paddock-ipc.workspace = true
 paddock-jobs.workspace = true

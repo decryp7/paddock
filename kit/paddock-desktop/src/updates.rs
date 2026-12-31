@@ -5,6 +5,7 @@
 
 use crate::about;
 use crate::app::Spec;
+use crate::browser;
 
 use crate::ending::{self, Way};
 use crate::menus::Command;
@@ -510,7 +511,7 @@ impl Page {
             Do::Quit => ending::quit(cx),
             Do::Releases => {
                 if let Some(page) = &page {
-                    cx.open_url(page);
+                    browser::open(page, cx).detach();
                 }
             }
         })

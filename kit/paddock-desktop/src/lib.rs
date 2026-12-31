@@ -8,6 +8,7 @@ pub mod about;
 mod above;
 pub mod app;
 pub mod board;
+pub mod browser;
 pub mod crash;
 pub mod dialogs;
 pub mod dock;

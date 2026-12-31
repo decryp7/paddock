@@ -346,7 +346,8 @@ fn the_tool_is_offered_with_its_publisher(cx: &mut TestAppContext) {
     stage.cx.update(|cx| tool::answers(offer, cx));
     assert!(page.shows("Not installed") && page.shows("tool-install"));
     page.click("tool-source");
-    assert_eq!(stage.cx.opened_url().as_deref(), Some("https://example.org/key"));
+    stage.until("the browser has it", || stage.opened().is_some());
+    assert_eq!(stage.opened().as_deref(), Some("https://example.org/key"));
     assert!(catch_jobs(&stage).is_empty());
     page.click("tool-install");
     let tool = ToolKind::Smartmontools;
@@ -439,9 +440,7 @@ fn the_lookup_site_is_tested_in_the_browser(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = page(&stage, "ip-lookup");
     page.click("test-lookup");
-    stage.until("the browser has it", || {
-        stage.cx.opened_url().is_some_and(|url| url.contains("8.8.8.8"))
-    });
+    stage.until("the browser has it", || stage.opened().is_some_and(|url| url.contains("8.8.8.8")));
     stage.until("the page says so", || page.shows("press-ended"));
 }
 
@@ -513,7 +512,7 @@ fn a_test_of_the_lookup_that_fails_says_why(cx: &mut TestAppContext) {
     page.click("test-lookup");
     stage.until("it says how it went", || page.shows("press-ended"));
     assert!(page.shows("The lookup address must start with https://."));
-    assert!(!page.shows("Your browser was asked to open it.") && stage.cx.opened_url().is_none());
+    assert!(!page.shows("Your browser was asked to open it.") && stage.opened().is_none());
 }
 
 #[gpui::test]

@@ -8,8 +8,8 @@ use futures::future::{select, Either, FutureExt, Shared};
 use futures::StreamExt;
 use gpui::{App, Task};
 use paddock_desktop::dialogs::{self, Question};
-use paddock_desktop::save;
 use paddock_desktop::windows::Showing;
+use paddock_desktop::{browser, save};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -85,8 +85,20 @@ impl Desk for Windows {
 
     fn open_url(&self, url: &str) -> Result<(), String> {
         let url = url.to_owned();
-        let sent = self.wishes.unbounded_send(Box::new(move |cx| cx.open_url(&url)));
-        sent.map_err(|_| "Dyno is ending.".to_string())
+        let told = self.wait(move |tell, cx| {
+            let opened = browser::open(&url, cx);
+            cx.spawn(async move |_| {
+                opened.await;
+                // As above.
+                let _ = tell.send(());
+            })
+            .detach();
+        });
+        told.ok_or_else(|| "Dyno is ending.".to_string())
+    }
+
+    fn open_settings(&self, page: &str) -> Result<(), String> {
+        browser::open_settings(page)
     }
 
     fn show_main(&self) {

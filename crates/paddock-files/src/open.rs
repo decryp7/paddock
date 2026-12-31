@@ -1,10 +1,8 @@
-//! Hands files, folders and web addresses to the OS: the program associated with a file, the file manager, the browser. The
+//! Hands files and folders to the OS: the program associated with a file, the file manager ([`crate::browser`]: web addresses). The
 //! command lines are pure functions of the platform ([`Os`]) so every variant is tested on any machine; a [`Launcher`] runs one
 //! (no shell, each argument separate, a reaper stops it after [`OPENER_TIMEOUT`]). Nothing that would run on open is opened
-//! ([`runs_on_open`]), and only web addresses of a few schemes are ([`check_url`]).
+//! ([`runs_on_open`]).
 
-use crate::path::Result;
-use paddock_commands::CommandError;
 use paddock_env::winpath::NotPlain;
 use paddock_env::{There, there};
 use std::ffi::{OsStr, OsString};
@@ -15,11 +13,6 @@ use std::time::{Duration, Instant};
 pub const OPENER_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the reaper looks at its child.
 const POLL: Duration = Duration::from_millis(20);
-/// The longest web address accepted from a window, in bytes.
-pub const MAX_URL_LEN: usize = 2048;
-/// The URL schemes that may be opened.
-pub const URL_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
-
 /// The platform a command line is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -52,7 +45,10 @@ pub struct Invocation {
 }
 
 impl Invocation {
-    fn new(program: impl AsRef<OsStr>, args: impl IntoIterator<Item = OsString>) -> Self {
+    pub(crate) fn new(
+        program: impl AsRef<OsStr>,
+        args: impl IntoIterator<Item = OsString>,
+    ) -> Self {
         Invocation {
             program: program.as_ref().to_os_string(),
             args: args.into_iter().collect(),
@@ -109,17 +105,12 @@ pub fn open_default(os: Os, file: &Path) -> std::result::Result<Invocation, NotP
     ))
 }
 
-fn opener_program(os: Os) -> &'static str {
+pub(crate) fn opener_program(os: Os) -> &'static str {
     match os {
         Os::Windows => "explorer",
         Os::Mac => "open",
         Os::Linux => "xdg-open",
     }
-}
-
-/// The browser (or mail program) on a checked address ([`check_url`]).
-pub fn open_url_with(os: Os, url: &str) -> Invocation {
-    Invocation::new(opener_program(os), [OsString::from(url)])
 }
 
 /// `editor` (VS Code's `code` launcher) opening `file` at `line`: `code -g <file>:<line>`.
@@ -269,46 +260,6 @@ fn is_launcher(candidate: &Path) -> bool {
 /// The largest line number accepted for "open at line".
 pub const MAX_LINE: u32 = 10_000_000;
 
-/// A web address a window wants opened: at most [`MAX_URL_LEN`] bytes, no spaces or control characters, one of
-/// [`URL_SCHEMES`]; `http` and `https` need a host. Returns the address unchanged.
-pub fn check_url(raw: &str) -> Result<&str> {
-    let bad = |why: &str| {
-        Err(
-            CommandError::invalid(format!("this web address cannot be opened ({why})"))
-                .field("url"),
-        )
-    };
-    if raw.is_empty() || raw.len() > MAX_URL_LEN {
-        return bad("empty or too long");
-    }
-    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return bad("it has spaces or control characters");
-    }
-    let Some((scheme, rest)) = raw.split_once(':') else {
-        return bad("it has no scheme");
-    };
-    let scheme = scheme.to_ascii_lowercase();
-    if !URL_SCHEMES.contains(&scheme.as_str()) {
-        return bad("only http, https and mailto addresses are opened");
-    }
-    let host_ok = if scheme == "mailto" {
-        !rest.is_empty()
-    } else {
-        rest.strip_prefix("//")
-            .and_then(|r| r.split(['/', '?', '#']).next())
-            .is_some_and(|authority| {
-                authority
-                    .rsplit('@')
-                    .next()
-                    .is_some_and(|host| !host.is_empty())
-            })
-    };
-    if !host_ok {
-        return bad("it names no host");
-    }
-    Ok(raw)
-}
-
 /// Runs an [`Invocation`] without waiting for it. A port, so tests record instead of launching.
 pub trait Launcher: Send + Sync {
     /// Starts `invocation`; fails only when it cannot be started.
@@ -391,7 +342,6 @@ pub fn spawn_detached(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paddock_commands::ErrorCode;
 
     fn args(i: &Invocation) -> Vec<String> {
         i.args
@@ -471,10 +421,6 @@ mod tests {
             assert_eq!(
                 (i.program.to_str(), args(&i)),
                 (Some(program), vec![name.to_string()])
-            );
-            assert_eq!(
-                open_url_with(os, "https://a.example/x").program.to_str(),
-                Some(program)
             );
         }
         let cmd = open_default(Os::Linux, Path::new("/a.log"))
@@ -570,41 +516,6 @@ mod tests {
         assert!(win.is_some());
         assert_eq!(find_vscode(Os::Windows, &vars(vec![]), &nothing), None);
         let _ = Os::CURRENT;
-    }
-
-    #[test]
-    fn only_web_addresses_of_a_few_schemes_open() {
-        for ok in [
-            "https://example.org/a?b=c#d",
-            "HTTP://example.org",
-            "http://user@host:8080/x",
-            "mailto:a@example.org",
-        ] {
-            assert_eq!(check_url(ok).unwrap(), ok);
-        }
-        for bad in [
-            "",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "data:text/html,x",
-            "ftp://x",
-            "https://",
-            "https:///x",
-            "https:x",
-            "mailto:",
-            "no scheme",
-            "example.org",
-            "https://a b",
-            "https://a\nb",
-            "-oProxyCommand=x",
-            "https://?x",
-            "ssh://x",
-        ] {
-            let e = check_url(bad).unwrap_err();
-            assert_eq!(e.code, ErrorCode::Invalid, "{bad:?}");
-        }
-        let long = format!("https://a.example/{}", "x".repeat(MAX_URL_LEN));
-        assert!(check_url(&long).is_err());
     }
 
     #[cfg(unix)]

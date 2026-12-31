@@ -149,12 +149,7 @@ impl Commands {
         if !https_only(url) {
             return Err(CommandError::bad("Only https addresses are opened."));
         }
-        self.desk.open_url(url).map_err(|e| {
-            CommandError::new(
-                ErrorCode::Unsupported,
-                format!("Dyno could not open the browser ({e}). Open this address in one yourself: {url}"),
-            )
-        })
+        self.desk.open_url(url).map_err(CommandError::internal)
     }
 
     /// One surface's widget layout, as the agent has it.
@@ -245,7 +240,7 @@ impl Commands {
         if !cfg!(windows) {
             return Err(CommandError::bad("The taskbar settings page exists on Windows only."));
         }
-        self.desk.open_url(TASKBAR_SETTINGS_URL).map_err(|e| {
+        self.desk.open_settings(TASKBAR_SETTINGS_URL).map_err(|e| {
             CommandError::internal(format!(
                 "The Windows taskbar settings could not be opened ({e}). Open Settings > Personalization > Taskbar."
             ))
@@ -668,13 +663,6 @@ mod tests {
         let d = desktop(FakeDesk::default(), |_| Some(Reply::Url("file:///secret".into())));
         assert_eq!(d.commands.ask(look_up()).unwrap_err().code, ErrorCode::BadRequest);
         assert!(d.desk.take().is_empty());
-        // The browser does not open: the person is told what to do instead.
-        let refuses = FakeDesk {
-            refuses: Some("no browser".into()),
-            ..FakeDesk::default()
-        };
-        let d = desktop(refuses, |_| Some(Reply::Url("https://example.com/".into())));
-        assert!(d.commands.ask(look_up()).unwrap_err().message.ends_with("https://example.com/"));
     }
 
     #[test]
@@ -809,10 +797,17 @@ mod tests {
         let opened = d.commands.open_taskbar_settings();
         if cfg!(windows) {
             opened.unwrap();
-            assert_eq!(d.desk.take(), [format!("open: {TASKBAR_SETTINGS_URL}")]);
+            assert_eq!(d.desk.take(), [format!("settings: {TASKBAR_SETTINGS_URL}")]);
         } else {
             assert!(opened.unwrap_err().message.contains("Windows only"));
             assert!(d.desk.take().is_empty());
+            return;
         }
+        let refuses = FakeDesk {
+            refuses: Some("no such page".into()),
+            ..FakeDesk::default()
+        };
+        let why = desktop(refuses, |_| None).commands.open_taskbar_settings().unwrap_err().message;
+        assert!(why.contains("(no such page)") && why.contains("Personalization"), "{why}");
     }
 }

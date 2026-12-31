@@ -810,7 +810,7 @@ mod in_a_window {
     #[gpui::test]
     fn the_web_is_searched_for_what_the_system_said(cx: &mut TestAppContext) {
         let (stage, main, _) = page_with_three(cx);
-        let sent = || stage.cx.opened_url();
+        let sent = || stage.opened();
         main.click("row-1").click("search-shown-issue");
         let page = opened(&stage);
         assert!(page.shows("About Mail"), "the short name, not the whole text");
@@ -937,7 +937,7 @@ mod in_a_window {
         assert!(main.shows("show-program") && !main.shows("copy-path") && !main.shows("hash-program"));
         main.click("show-program");
         assert!(main.shows("close-details") && !main.shows("copy-shown-path") && !main.shows("hash-shown-program"));
-        assert_eq!(stage.cx.opened_url(), None);
+        assert_eq!(stage.opened(), None);
     }
 
     /// The button and the entry of the menu take the file of their own program.
@@ -966,7 +966,7 @@ mod in_a_window {
         hashes("the menu");
         main.click("row-1").click("copy-shown-path").click("hash-shown-program");
         hashes("the button");
-        assert_eq!(stage.cx.opened_url(), None);
+        assert_eq!(stage.opened(), None);
     }
 
     #[gpui::test]

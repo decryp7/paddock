@@ -21,6 +21,7 @@ paddock-ipc = { path = "../crates/paddock-ipc" }
 paddock-jobs = { path = "../crates/paddock-jobs" }
 paddock-log = { path = "../crates/paddock-log" }
 paddock-startup = { path = "../crates/paddock-startup", features = ["os-probe"] }
+paddock-files = { path = "../crates/paddock-files" }
 paddock-proc = { path = "../crates/paddock-proc" }
 paddock-settings = { path = "../crates/paddock-settings" }
 paddock-menu = { path = "../crates/paddock-menu" }

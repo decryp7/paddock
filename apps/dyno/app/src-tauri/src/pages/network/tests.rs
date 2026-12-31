@@ -681,7 +681,7 @@ mod in_a_window {
         main.press("escape").click("more-1").click("Ask for the host name");
         stage.cx.run_until_parked();
         assert_eq!(stage.agent.fake.with(|s| s.names_asked.clone()), Vec::<std::net::IpAddr>::new());
-        assert_eq!(stage.cx.opened_url(), None);
+        assert_eq!(stage.opened(), None);
     }
 
     /// The switch is off until the person turns it on, and each address is asked for once.
@@ -727,7 +727,7 @@ mod in_a_window {
         stage.until("the hash is there", || page.shows("hash-copy"));
         page.click("hash-copy");
         assert_eq!(copied(&stage).as_deref(), Some(ABC));
-        assert_eq!(stage.cx.opened_url(), None);
+        assert_eq!(stage.opened(), None);
         page.click("hash-close");
     }
 
@@ -946,10 +946,10 @@ mod in_a_window {
     fn a_public_address_is_looked_up_in_the_browser(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
         main.click("row-1");
-        assert!(!main.shows(PRIVATE) && stage.cx.opened_url().is_none());
+        assert!(!main.shows(PRIVATE) && stage.opened().is_none());
         main.click("look-up");
-        stage.until("the browser was asked", || stage.cx.opened_url().is_some());
-        assert_eq!(stage.cx.opened_url().as_deref(), Some("https://ipinfo.io/9.9.9.9"));
+        stage.until("the browser was asked", || stage.opened().is_some());
+        assert_eq!(stage.opened().as_deref(), Some("https://ipinfo.io/9.9.9.9"));
     }
 
     /// The page stays in the window, and its last row can be reached.
@@ -1079,8 +1079,8 @@ mod in_a_window {
         assert_eq!(copied(&stage), Some(line));
 
         main.click("more-1").click("Look up address in the browser");
-        stage.until("the browser was asked", || stage.cx.opened_url().is_some());
-        assert_eq!(stage.cx.opened_url(), Some(format!("https://ipinfo.io/{address}")));
+        stage.until("the browser was asked", || stage.opened().is_some());
+        assert_eq!(stage.opened(), Some(format!("https://ipinfo.io/{address}")));
         // The panel has a button with the same words, so the keys choose the third entry.
         main.click("more-1").press("down down down enter");
         let asked = || stage.agent.fake.with(|s| s.names_asked.clone());
@@ -1095,9 +1095,9 @@ mod in_a_window {
         stage.until("the words are there", || page.shows("search-for"));
         page.click("search-go");
         stage.until("the browser was asked for the program", || {
-            stage.cx.opened_url().is_some_and(|url| !url.contains("ipinfo"))
+            stage.opened().is_some_and(|url| !url.contains("ipinfo"))
         });
-        let url = stage.cx.opened_url().unwrap();
+        let url = stage.opened().unwrap();
         assert!(url.contains(program), "{url}");
     }
 
