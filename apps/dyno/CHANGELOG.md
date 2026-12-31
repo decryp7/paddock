@@ -18,9 +18,11 @@
 - The new window has the page Health: the health score with every reason, what was not checked, and what starts when you sign in. The columns for what each start costs are gone, because Dyno has never measured that.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
 - With "Start at login" on, macOS and Linux no longer start an agent again and again while the app's own runs. The one that they start waits and takes over as soon as the first one ends.
+- On macOS, and with the AppImage, the settings have "Remove Paddock Dyno". It takes away the administrator helper, the wakes that it set, start at login and the agent, and names what is still there. Your data stays.
 
 ### Changed
 
+- The AppImage sets up no service for the agent. With "Start at login" on, Dyno itself opens when you log in, and it measures only while it is open. Before, the service named a folder that is gone after the next login.
 - Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
 - Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent.

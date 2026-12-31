@@ -188,3 +188,36 @@ fn after_the_removal_the_switch_is_off(cx: &mut TestAppContext) {
     app.press("login-switch");
     assert_eq!(app.entry.now().state, Ok(State::On), "a press on a switch that is off");
 }
+
+/// What the others need stays until they are through, and then it is the only one that is tried again.
+#[gpui::test]
+fn a_step_that_goes_last_waits_for_the_others(cx: &mut TestAppContext) {
+    let (helper, agent) = (Arc::new(Mutex::new(Err("it is busy"))), Arc::new(Mutex::new(Err("it hangs"))));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let step = |what: &'static str, answer: &Arc<Mutex<Result<(), &'static str>>>| {
+        let (answer, asked) = (answer.clone(), asked.clone());
+        Step::new(what, move || {
+            asked.lock().unwrap().push(what);
+            answer.lock().unwrap().map_err(str::to_owned)
+        })
+    };
+    let steps = vec![step("The agent", &agent).goes_last(), step("The helper", &helper)];
+    let app = App::at(cx, removal::SECTION, Memory::default(), steps);
+    let prepare = || {
+        app.press("removal-prepare");
+        app.dialog().unwrap().click("prepare");
+        app.cx.run_until_parked();
+        std::mem::take(&mut *asked.lock().unwrap())
+    };
+    assert_eq!(prepare(), ["The helper"]);
+    let waits = format!("The helper: it is busy\nThe agent: {}", gpui::text::t("removal-waits"));
+    assert!(app.page.shows(&waits));
+    *helper.lock().unwrap() = Ok(());
+    assert_eq!(prepare(), ["The helper", "The agent"]);
+    assert!(app.page.shows("The agent: it hangs") && !app.page.shows("removal-quit"));
+    // Without the agent the helper could no longer say that it is gone.
+    *helper.lock().unwrap() = Err("the agent is not there");
+    *agent.lock().unwrap() = Ok(());
+    assert_eq!(prepare(), ["The agent"]);
+    assert!(app.page.shows("removal-quit"));
+}
