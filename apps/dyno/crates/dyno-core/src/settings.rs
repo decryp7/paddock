@@ -79,7 +79,7 @@ impl Default for WebApi {
 pub struct Settings {
     /// Schema version.
     pub version: u32,
-    /// Start Dyno at login, in the tray. Off until the person turns it on or the takeover from the older Dyno finds it on there: two
+    /// Start Dyno at login, in the tray. Off until the person turns it on, also after the takeover from the older Dyno: two
     /// Dynos that start at login would both measure.
     pub launch_at_login: bool,
     /// Sampling.

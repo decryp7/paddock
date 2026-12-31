@@ -568,8 +568,8 @@ jobs:
       PADDOCK_AUDIT_BESIDE: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # Its read credential is set only on the steps that make ./dev and on the one that fetches the packing tools: the kit builds
+      # many foreign build scripts (tools/paddock-dev/tests/it/job_credentials.rs).
       CARGO_TERM_COLOR: always
     steps:
       # Linux: the tree without the folders that the profile `lean` leaves out. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
@@ -613,9 +613,13 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
@@ -629,6 +633,8 @@ jobs:
           name: paddock-${{ github.job }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           components: clippy,rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -701,7 +707,7 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         # A test that could not look is no pass here either.
-        run: ../dev ci step --name "Coverage (each library >= 90 % lines)" --kind test --must-look -- ../dev ci run kit coverage --kind test
+        run: ../dev ci step --name "Coverage (each library >= 90 % lines)" --kind test --must-look -- bash ../dev ci run kit coverage --kind test
 
       # The bundler's tests and the packages of the sample, with the real tools that make packages; `./dev bundle tools` fetches those, each
       # known by its hash. Nothing is signed with a key, published or installed for everybody. Not on macOS: that runner is a computer that
@@ -711,6 +717,7 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'macOS' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
 
@@ -720,17 +727,18 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         env:
-          PADDOCK_DEV_TOKEN: ''
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer)::/)'
+        # The report of the kit's own tests is kept first, because every run of nextest writes the same file.
+        run: |
+          ../dev ci test-results keep --label kit
+          ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
 
       - name: Packages of the sample
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
-          PADDOCK_DEV_TOKEN: ''
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci step --name "Packages of the sample" --kind installer -- ./dev bundle make kit/sample "$RUNNER_TEMP/packages"
+        run: ./dev bundle make kit/sample "$RUNNER_TEMP/packages"
 
       # Licences, known holes and sources (kit/deny.toml); the image has cargo-deny.
       - name: Deny

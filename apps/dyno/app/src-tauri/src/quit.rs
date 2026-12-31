@@ -127,8 +127,6 @@ pub trait DirectAgent {
     /// # Errors
     /// That can't be found out, and the next step.
     fn gone(&mut self) -> Result<bool, String>;
-    /// The agent's program, for the person who has to end it.
-    fn program(&self) -> &'static str;
 }
 
 /// "Quit and stop measuring": stops the service's job (when one supervises), asks any agent still answering to exit and reads the
@@ -154,7 +152,7 @@ pub fn stop_measuring(
         if waited >= timings.gone_wait {
             return Err(format!(
                 "The agent was asked to exit but still answers. Quit Dyno, then end {} in Activity Monitor or Task Manager.",
-                direct.program()
+                dyno_core::names::AGENT
             ));
         }
         sys.pause(timings.poll);
@@ -308,7 +306,7 @@ impl LiveAgent {
                     return Err(lock_not_known());
                 }
                 HeldState::Held if began.elapsed() >= self.wait => {
-                    return Err(format!("An agent holds this data folder, but the discovery file that names it is missing or unreadable, so Dyno cannot ask it to exit. End {} in Activity Monitor or Task Manager.", self.program()));
+                    return Err(format!("An agent holds this data folder, but the discovery file that names it is missing or unreadable, so Dyno cannot ask it to exit. End {} in Activity Monitor or Task Manager.", dyno_core::names::AGENT));
                 }
                 HeldState::Held => (self.pause)(),
             }
@@ -332,9 +330,6 @@ impl LiveAgent {
 }
 
 impl DirectAgent for LiveAgent {
-    fn program(&self) -> &'static str {
-        dyno_core::names::AGENT
-    }
     fn ask_to_exit(&mut self) -> Result<bool, String> {
         // The discovery file is only a hint (rule 53): the lock the agent holds says whether one runs here at all.
         let file = dyno_agent::discovery::Discovery::read(&self.dirs.discovery());
@@ -345,7 +340,7 @@ impl DirectAgent for LiveAgent {
         let (peer, _) = dyno_agent::cli::connect(&self.dirs).map_err(|e| {
             format!(
                 "The agent ({id}) is running but does not answer: {e} End {} in Activity Monitor or Task Manager.",
-                self.program()
+                dyno_core::names::AGENT
             )
         })?;
         self.target = Some(id);
@@ -375,9 +370,6 @@ fn confirmed_gone(p: paddock_proc::Presence) -> bool {
 struct LeftAgent(LiveAgent);
 
 impl DirectAgent for LeftAgent {
-    fn program(&self) -> &'static str {
-        self.0.program()
-    }
     fn ask_to_exit(&mut self) -> Result<bool, String> {
         self.0.ask_to_exit()
     }
@@ -669,9 +661,6 @@ mod tests {
     }
 
     impl DirectAgent for Direct {
-        fn program(&self) -> &'static str {
-            dyno_core::names::AGENT
-        }
         fn ask_to_exit(&mut self) -> Result<bool, String> {
             self.asked += 1;
             Ok(self.there)
@@ -842,9 +831,6 @@ mod tests {
         );
         struct Broken;
         impl DirectAgent for Broken {
-            fn program(&self) -> &'static str {
-                dyno_core::names::AGENT
-            }
             fn ask_to_exit(&mut self) -> Result<bool, String> {
                 Err("The agent did not answer.".into())
             }
@@ -1363,11 +1349,10 @@ mod tests {
             crate::testrig::noted(&log).iter().any(|l| l == "first-run service install")
         });
         let quits = std::thread::spawn(move || quit_plainly(&mut steps, StopTimings::default()));
-        paddock_testkit::wait::wait_until("Quit waits for it", || ops.known() == 0 || quits.is_finished());
-        assert!(
-            !quits.is_finished() && rig.link.connected(),
-            "Quit went on while the system registers the service"
-        );
+        paddock_testkit::wait::wait_until("Quit waits for it, and the agent is there", || {
+            (ops.known() == 0 && rig.link.connected()) || quits.is_finished()
+        });
+        assert!(!quits.is_finished(), "Quit went on while the system registers the service");
         assert!(ops.begin().is_none());
         over.store(true, std::sync::atomic::Ordering::SeqCst);
         registers.join().unwrap();

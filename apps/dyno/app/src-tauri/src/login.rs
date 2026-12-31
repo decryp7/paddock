@@ -371,7 +371,7 @@ pub fn apply_first_run_once(
 /// an agent of the app may already run, so the link is told to look at the service again.
 pub fn run_first_run(system: &dyn LoginSystem, ops: &crate::service_ops::ServiceOps, link: &crate::link::AgentLink, handover: bool) {
     let Some(marker_file) = system.first_run_marker() else {
-        crate::logging::info("first run: start at login is not applied (this Dyno has none, or there is no folder for its marker)");
+        crate::logging::info("first run: start at login is not applied (there is no folder for its marker)");
         return;
     };
     // Until the end of this function, so that Quit waits for all of it.

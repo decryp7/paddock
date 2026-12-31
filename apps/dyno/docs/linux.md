@@ -22,8 +22,12 @@ The `.deb` of the web version depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and
 ## 2. Install
 
 ```sh
+sudo apt remove dyno                             # only when the earlier Dyno (1.x) is installed
 sudo apt install ./Dyno_<version>_amd64.deb      # or run the AppImage
 ```
+
+On Debian and Ubuntu remove the earlier Dyno first (`sudo apt remove dyno`), because both packages hold `/usr/bin/dyno`. Your measurements and
+settings stay in your home folder, and the new Dyno takes them over at its first start.
 
 Open Dyno. **Launch at login** is off until you turn it on in Settings; then Dyno installs a systemd **user** unit
 (`~/.config/systemd/user/paddock-dyno-agent.service`: `Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,

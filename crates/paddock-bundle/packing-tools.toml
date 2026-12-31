@@ -3,13 +3,15 @@
 #
 # system    as Rust names it: linux, macos, windows
 # variable  how the packer finds the tool, and what it names in the folder
+# names_sha256  the SHA-256 of what it names, when that is one file. The packer compares it again before each start.
 # files     the place in the store, and the SHA-256. A .zip is unpacked.
 
 [[tool]]
 name = "NSIS 3.13"
 system = "windows"
 variable = "PADDOCK_MAKENSIS"
-names = "nsis-3.13/makensis.exe"
+names = "nsis-3.13/Bin/makensis.exe"
+names_sha256 = "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a"
 files = [
     { store = "nsis/3.13/nsis-3.13.zip", sha256 = "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8" },
 ]

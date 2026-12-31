@@ -49,11 +49,11 @@ pub struct FamilyKey {
 }
 
 impl FamilyKey {
-    /// The key this build was made with (`TAURI_UPDATER_PUBKEY` at build time, as the app's updater has it), expecting this
+    /// The key this build was made with (`PADDOCK_UPDATE_PUBKEY` at build time, as the app's updater has it), expecting this
     /// version's and architecture's signed name. A build without a key cannot tell a genuine helper from a replaced one and
     /// refuses every install.
     pub fn compiled_in() -> Self {
-        Self::new(option_env!("TAURI_UPDATER_PUBKEY"), &expected_signed_name())
+        Self::new(option_env!("PADDOCK_UPDATE_PUBKEY"), &expected_signed_name())
     }
 
     /// A key from its text and the signed name to require (tests use a key and names of their own).

@@ -267,7 +267,6 @@ impl HardwareReaders {
 }
 
 /// The ports for the current OS. `secrets_dir` is where the macOS build keeps Wake-on-LAN passwords (see [`wol::os_store`]).
-/// `edition` is the Dyno that asks: its passwords and its own programs go by its names.
 pub fn platform(secrets_dir: &std::path::Path) -> Platform {
     #[cfg(windows)]
     {

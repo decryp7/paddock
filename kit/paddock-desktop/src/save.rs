@@ -202,6 +202,7 @@ pub fn save(
         }
     })
     .detach();
+    // conformance: dropped-error — nobody tells only when the program ends, and then there is no file to name
     cx.spawn(async move |_| told.await.unwrap_or(None))
 }
 
