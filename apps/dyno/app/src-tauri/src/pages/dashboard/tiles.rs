@@ -260,6 +260,7 @@ fn said(number: &Number) -> String {
 fn hero(number: &Number, cx: &App) -> Div {
     let t = Theme::get(cx);
     let said = said(number);
+    let part = |part: &str| format!("{}, its {part}", number.name);
     div()
         .flex()
         .flex_wrap()
@@ -269,10 +270,23 @@ fn hero(number: &Number, cx: &App) -> Div {
             div()
                 .debug_selector(move || said)
                 .flex()
+                // In a narrow widget the unit goes below its number.
+                .flex_wrap()
+                .min_w(px(0.0))
                 .items_baseline()
-                .gap(t.space.s1)
-                .child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(number.text.clone()))
-                .child(text(t.text.body).text_color(t.colors.text_muted).child(number.unit.clone())),
+                .gap_x(t.space.s1)
+                .child(
+                    text(t.text.display)
+                        .debug_selector(|| part("number"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(number.text.clone()),
+                )
+                .child(
+                    text(t.text.body)
+                        .debug_selector(|| part("unit"))
+                        .text_color(t.colors.text_muted)
+                        .child(number.unit.clone()),
+                ),
         )
         .children(number.more.map(|more| muted(more, cx)))
         .children(number.tone.map(|(tone, word)| status(tone, word, cx)))
@@ -383,6 +397,7 @@ impl Place<'_> {
             ring = ring.color(ink(tone, t));
         }
         let said = said(number);
+        let place = self.name("place");
         let middle = div()
             .debug_selector(move || said)
             .flex()
@@ -397,7 +412,15 @@ impl Place<'_> {
             .items_center()
             .justify_center()
             .gap(t.space.s3)
-            .child(div().size(px(108.0)).child(ring.child(middle)))
+            // As high as the widget, so that the smallest one shows it whole.
+            .child(
+                div()
+                    .debug_selector(move || place.to_string())
+                    .w(px(108.0))
+                    .h_full()
+                    .max_h(px(108.0))
+                    .child(ring.child(middle)),
+            )
             .children(number.more.map(|more| muted(more, cx)))
             .children(number.tone.map(|(tone, word)| status(tone, word, cx)))
             .into_any_element()
@@ -450,8 +473,9 @@ impl Place<'_> {
         // A value that was not read says why.
         let missing = apps.iter().filter(|a| a.value.is_none()).map(|a| {
             row(t.space.s2)
-                .child(div().w(px(130.0)).flex_none().truncate().child(a.name.clone()))
-                .child(muted(a.says.clone(), cx).min_w(px(0.0)).truncate())
+                .flex_wrap()
+                .child(div().w(px(130.0)).flex_none().child(a.name.clone()))
+                .child(muted(a.says.clone(), cx).debug_selector(|| a.says.clone()).flex_1().min_w(px(80.0)))
         });
         column(t.space.s2)
             .child(Bars::new(self.name("bars"), read))
@@ -522,11 +546,12 @@ impl Place<'_> {
             Some(verdict) => self.verdict(verdict, cx),
         };
         let figure = |(name, value): &(&'static str, String)| {
-            div()
-                .flex_1()
-                .min_w(px(110.0))
-                .child(muted(*name, cx))
-                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(value.clone()))
+            div().flex_1().min_w(px(110.0)).child(muted(*name, cx)).child(
+                div()
+                    .debug_selector(|| format!("figure-{name}"))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(value.clone()),
+            )
         };
         let figures = div()
             .flex()
@@ -610,8 +635,16 @@ impl Place<'_> {
         let place = place.read(cx).clone();
         let (count, entries) = (all.len(), all.clone());
         let list = uniform_list(self.name("list"), count, move |range, _, cx| {
-            let one = |e: &Entry| event(e, true, cx).h(px(EVENT)).w_full();
-            entries[range].iter().map(one).collect::<Vec<_>>()
+            let one = |n: usize| {
+                let e = &entries[n];
+                let whole = [e.title.as_str(), e.detail.as_str()].join("\n");
+                event(e, true, cx)
+                    .id(n)
+                    .h(px(EVENT))
+                    .w_full()
+                    .tooltip(tip(whole.trim_end().to_owned()))
+            };
+            range.map(one).collect::<Vec<_>>()
         });
         let t = Theme::get(cx);
         let (gap, note) = (t.space.s1, full.then(|| muted(format!("The latest {count} events."), cx)));

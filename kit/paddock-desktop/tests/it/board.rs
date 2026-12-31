@@ -1339,3 +1339,23 @@ fn somebody_else_removed_it_while_its_menu_is_open(cx: &mut TestAppContext) {
     app.page.press("escape");
     assert!(!app.page.shows("board-done"), "Esc does nothing any more");
 }
+
+/// How much room a title has depends on what stands beside it, so its hint is always there, but not over the place where a widget is moved to.
+#[gpui::test]
+fn a_title_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    let widget = note("with a name that is far too long for the widget it stands in, and for the one beside it");
+    app.change(Edit::Replace { id: id("note"), widget });
+    let title = app.page.bounds("board-title-note").unwrap();
+    assert!(title.right() < app.at("note").right(), "cut off: {title:?}");
+    let points = || {
+        app.page.point_at("board-title-note", 0.0, 0.0);
+        app.cx.executor().advance_clock(Duration::from_secs(1));
+        app.cx.run_until_parked();
+        app.page.bounds("whole-text")
+    };
+    let hint = points().expect("the whole title");
+    assert!(hint.size.height > title.size.height * 1.5, "{hint:?}");
+    app.edit();
+    assert_eq!(points(), None, "nothing stands over a widget that can be moved");
+}

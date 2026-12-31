@@ -268,8 +268,10 @@ impl RenderOnce for Bars {
                 .aria_label(whole.clone().unwrap_or(short))
                 .when_some(whole, |d, whole| d.tooltip(named("bar-more", whole)))
                 .flex()
+                // In a narrow place the bar and its number go below the name, so that no number is cut off.
+                .flex_wrap()
                 .items_center()
-                .gap(space.s2)
+                .gap_x(space.s2)
                 .child(
                     super::words((SharedString::from(format!("{id}-name")), n), bar.name, names, &theme, window)
                         .w(names)
@@ -279,7 +281,7 @@ impl RenderOnce for Bars {
                     div()
                         .flex()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(px(104.0))
                         .items_center()
                         .gap(space.s2)
                         .children(part.map(|part| {
@@ -294,7 +296,7 @@ impl RenderOnce for Bars {
                                     move || says.to_string()
                                 })
                                 .flex_none()
-                                .when(part.is_some(), |d| d.w(px(72.0)))
+                                .when(part.is_some(), |d| d.min_w(px(72.0)))
                                 .when(part.is_none(), |d| d.text_color(c.text_subtle))
                                 .child(says),
                         ),
