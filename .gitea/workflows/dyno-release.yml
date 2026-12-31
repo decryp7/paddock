@@ -670,7 +670,7 @@ jobs:
               exit 1
             fi
             # Every list, also one that a run was cut off with before it got its name.
-            for address in $(jq -r '.assets[] | select(.name | startswith("latest")) | .browser_download_url' <<< "$moving"); do
+            for address in $(jq -r '.assets[] | select(.name == "latest.json") | .browser_download_url' <<< "$moving"); do
               if ! published=$(curl -sS --fail --max-time 60 "$address" | jq -er .version); then
                 echo "::error::publish: the version in $address could not be read, so nobody knows whether $VERSION is newer. Nothing was published. Next: open that address, then run this job again."
                 exit 1
