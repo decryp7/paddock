@@ -119,6 +119,15 @@ fn where_it_stands(agent: &InProcess) -> String {
     says
 }
 
+/// One part of a page in a window of its own. As in Dyno's windows it hears the mouse button, so nothing moves away under a press.
+struct Alone<V>(Entity<V>);
+
+impl<V: Render> Render for Alone<V> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(gpui::focus::base(window, cx)).child(self.0.clone())
+    }
+}
+
 /// A whole Dyno whose windows are in memory. Its agent runs in this process and measures a computer that isn't there.
 pub(crate) struct Stage {
     pub cx: TestAppContext,
@@ -264,6 +273,26 @@ impl Stage {
         self.cx.run_until_parked();
         let window = self.cx.read(|cx| windows::get(name, cx));
         Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx)
+    }
+
+    /// A part of a page in a window of its own, so that a test can reach into it.
+    pub fn alone<V: Render>(
+        &self,
+        name: &'static str,
+        make: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    ) -> (Page, Entity<V>) {
+        let made = Rc::new(std::cell::RefCell::new(None));
+        let keeps = made.clone();
+        drop(self.cx.update(|cx| {
+            windows::show(name, WindowOptions::default(), cx, move |window, cx| {
+                let view = cx.new(|cx| make(window, cx));
+                keeps.replace(Some(view.clone()));
+                cx.new(|_| Alone(view))
+            })
+        }));
+        let page = self.window(name);
+        let view = made.take().expect("the window was built");
+        (page, view)
     }
 
     pub fn main(&self) -> Page {
