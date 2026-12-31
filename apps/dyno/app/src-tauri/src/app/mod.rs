@@ -26,7 +26,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::tray::{self, Events, Icon};
 use paddock_desktop::windows::{self, LastWork, Showing, Worked};
-use paddock_desktop::{about, health, jobs, palette, report, settings, updates};
+use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -153,11 +153,11 @@ pub fn start(
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
     let (edge, changed) = Edge::new();
     let parts = parts(bridge.clone(), edge.clone(), hub.clone(), own.clone());
-    let more = parts.report;
+    let (more, mcp_program) = (parts.report, parts.mcp_program);
     let started = agent_start::start(parts)?;
     start_report(&started.link, more, own, cx);
     let (dirs, shell) = (folders(&started.link, cx), started.shell.clone());
-    ai_access::start(move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
+    ai_access::start(mcp_program, move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
     let front = bridge.clone();
@@ -237,6 +237,7 @@ fn start_settings(cx: &mut App) -> Result<()> {
     let about = format!("{} {}", login.description, what_quitting_ends(std::env::consts::OS));
     settings.register(Arc::new(login.describe(about)))?;
     settings.register(Arc::new(ai_access::section()))?;
+    settings.register(logging::section(cx))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }
@@ -266,7 +267,17 @@ fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSec
 }
 
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
-    let program = notices::Program {
+    notices::start(messages(faults, cx), toaster, cx);
+    // The countdown of an earlier run has ended, and so has its stop.
+    for over in crate::shell::COUNTDOWNS {
+        notices::resolve_kind(over, None, cx);
+    }
+    notices::resolve(STOPS, cx);
+}
+
+/// What the messages need of Dyno.
+fn messages(faults: &Entity<health::Health>, cx: &App) -> notices::Program {
+    notices::Program {
         show: Box::new(|cx| drop(show(cx))),
         actions: health::actions(faults)
             .into_iter()
@@ -274,11 +285,22 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
             .collect(),
         // The agent keeps the quiet hours, and Dyno's switch "notifications" is about alarms only.
         settings: SharedOsSettings::new(OsSettings::default()),
-        list: None,
-        file: None,
+        list: Some(Box::new(show_messages)),
+        file: notices::file(cx),
         clock: Arc::new(SystemClock),
-    };
-    notices::start(program, toaster, cx);
+    }
+}
+
+/// Shows the page with the past messages, also when the window was closed.
+fn show_messages(cx: &mut App) {
+    let shows = show(cx);
+    cx.spawn(async move |cx| {
+        // Without a window the log has the reason.
+        if shows.await.is_ok() {
+            cx.update(|cx| crate::pages::go(crate::pages::messages::ID, cx));
+        }
+    })
+    .detach();
 }
 
 /// The button of the message that the computer is about to sleep.
@@ -460,6 +482,7 @@ fn menus(cx: &mut App) -> Result<()> {
         news.into(),
         Entry::Separator,
         settings.into(),
+        safe_mode::command(cx).into(),
         Entry::Separator,
         stop.into(),
         quit.into(),

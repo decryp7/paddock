@@ -156,8 +156,13 @@ impl Stage {
             hub,
             jobs,
             clock,
-            paces: agent_start::Paces::default(),
+            // The repeat of the agent's state would take the place of what a test makes up. Nothing here waits for it.
+            paces: agent_start::Paces {
+                status: Duration::from_secs(24 * 60 * 60),
+                ..agent_start::Paces::default()
+            },
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
+            mcp_program: || Ok(crate::ai_access::Program::at("/made/up/Paddock Dyno/dyno")),
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -1039,4 +1044,113 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
     stage.until("it is read", || page.shows("AI access is off"));
     assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
     assert!(page.shows("Nothing listens, because AI access is off."));
+}
+
+/// Dyno's messages in a run of the program with this folder, and the page that shows them.
+fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestAppContext, Page) {
+    use paddock_env::{AppDirs, AppId, MapVars, Os};
+    let app = AppId::new(names::SHORT, names::NAME).unwrap();
+    let vars = MapVars::new().with("PADDOCK_DYNO_HOME", home);
+    let dirs = AppDirs::resolve(&app, Os::current(), &vars, None, true).unwrap();
+    let asked = paddock_desktop::instance::Asked {
+        args: args.iter().map(ToString::to_string).collect(),
+        folder: None,
+    };
+    let program = Program::begin(&spec(), dirs, &asked, Duration::ZERO, || None).unwrap().unwrap();
+    let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| {
+        cx.set_global(program);
+        let (watched, _) = health::watched(vec![]).unwrap();
+        let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx));
+        start_notices(&faults, Arc::<FakeToaster>::default(), cx);
+        drop(windows::show("messages", WindowOptions::default(), cx, |_, cx| {
+            let page = cx.new(pages::messages::Messages::new);
+            cx.new(|_| Alone(page))
+        }));
+    });
+    cx.run_until_parked();
+    let window = cx.read(|cx| windows::get("messages", cx)).unwrap();
+    let page = Page::new("messages", window, &cx);
+    (cx, page)
+}
+
+fn told(cause: &str, title: &'static str) -> NewNotice {
+    NewNotice::new(cause, "test", NoticeSeverity::Info, title, NoticeScope::App)
+}
+
+/// What a person removed stays gone. A message about something that was under way ends with the program that did it.
+#[gpui::test]
+fn the_messages_come_back_after_a_restart_and_never_in_safe_mode(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let (first, page) = a_run(cx, home.path(), &[]);
+    first.update(|cx| {
+        notices::post(told("a", "The first"), cx);
+        notices::post(told("b", "The second"), cx);
+        notices::post(told(&format!("{}.5", crate::shell::COUNTDOWNS[0]), "Dyno will sleep"), cx);
+        notices::post(told(STOPS, "Dyno stops measuring..."), cx);
+    });
+    first.run_until_parked();
+    assert!(page.shows("The first") && page.shows("Dyno will sleep"));
+    page.click("list-remove-1");
+    first.quit();
+    first.run_until_parked();
+    let shows = |args: &[&str]| {
+        let (cx, page) = a_run(cx, home.path(), args);
+        let all = ["The first", "The second", "Dyno will sleep", "Dyno stops measuring..."];
+        let shown = all.map(|title| page.shows(title));
+        cx.quit();
+        cx.run_until_parked();
+        shown
+    };
+    assert_eq!(shows(&["--safe-mode"]), [false; 4]);
+    assert_eq!(shows(&[]), [false, true, false, false]);
+}
+
+/// A message goes from its corner after a few seconds. The person can read it later, also when no window was open.
+#[gpui::test]
+fn a_message_that_went_can_be_read_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| notices::post(told("a", "Saved the report"), cx));
+    stage.cx.run_until_parked();
+    assert!(main.shows("Saved the report"));
+    stage.later(Duration::from_secs(60));
+    stage.cx.run_until_parked();
+    assert!(!main.shows("Saved the report"));
+    assert!(main.shows("1 unread message"), "beside the page's name");
+    main.click("messages");
+    assert!(main.shows("page-messages") && main.shows("Saved the report"));
+    main.click("dashboard");
+    stage.cx.run_until_parked();
+    assert!(!main.shows("1 unread message"), "it was read there");
+    main.vanish();
+    let faults = stage.cx.read(|cx| cx.global::<Dyno>().health.clone());
+    let list = stage.cx.read(|cx| messages(&faults, cx)).list.expect("a place with the list");
+    stage.cx.update(|cx| list(cx));
+    stage.cx.run_until_parked();
+    assert!(stage.main().shows("page-messages"));
+}
+
+/// Whoever is in safe mode finds the way out where the way in was.
+#[gpui::test]
+fn the_menu_leads_into_safe_mode_and_back(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    for (args, label) in [(&[][..], "Restart in safe mode"), (&["--safe-mode"], "Restart as usual")] {
+        let (cx, _) = a_run(cx, home.path(), args);
+        cx.update(|cx| {
+            menus(cx).unwrap();
+            let menus = cx.get_menus().unwrap();
+            let here = |item: &gpui::OwnedMenuItem| matches!(item, gpui::OwnedMenuItem::Action { name, .. } if name == label);
+            assert!(menus[0].items.iter().any(here), "{label}");
+        });
+        cx.quit();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_settings_have_the_log(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    drop(stage.cx.update(|cx| settings::show_at(logging::SECTION, cx)));
+    let window = stage.window("settings");
+    assert!(window.shows("Size of one day's log") && window.shows("Older days kept"));
 }

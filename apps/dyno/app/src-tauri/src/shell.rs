@@ -73,15 +73,18 @@ pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify:
     notice
 }
 
+/// The kinds of the messages about a countdown. Each says what is about to happen, so none outlives the program.
+pub(crate) const COUNTDOWNS: [&str; 2] = ["dy.power.countdown", "dy.power.countdown-may-go-on"];
+
 /// What the message about the countdown that ends then is known by. Each has a cause of its own, because the system shows only one message
 /// for each cause in half a minute, and two can begin sooner after each other.
 fn countdown_cause(deadline: Timestamp) -> String {
-    format!("dy.power.countdown.{}", deadline.millis())
+    format!("{}.{}", COUNTDOWNS[0], deadline.millis())
 }
 
 /// What the message is known by that this countdown may go on.
 fn may_go_on_cause(deadline: Timestamp) -> String {
-    format!("dy.power.countdown-may-go-on.{}", deadline.millis())
+    format!("{}.{}", COUNTDOWNS[1], deadline.millis())
 }
 
 /// When the countdown that runs is over. `None`: none runs.

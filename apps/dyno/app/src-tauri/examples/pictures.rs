@@ -869,6 +869,11 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
         clock: Arc::new(paddock_jobs::SystemClock),
         paces: Paces::default(),
         report: |_, _| Vec::new(),
+        mcp_program: || {
+            Ok(dyno_app_lib::ai_access::Program::at(
+                "/Applications/Paddock Dyno.app/Contents/MacOS/dyno",
+            ))
+        },
         #[cfg(windows)]
         setup_dir: None,
     };

@@ -3,18 +3,6 @@
 //! and process ids and the redaction layer, which the Report-a-problem bundle reads. The former `logs/app.log` writer is gone
 //! (rule 55: one implementation). Names, codes and millisecond counts only; never file contents or command lines.
 
-static HANDLE: std::sync::OnceLock<paddock_log::LogHandle> = std::sync::OnceLock::new();
-
-/// Keeps the installed log's handle for Report a problem (its Logging section and the level).
-pub fn set_handle(handle: paddock_log::LogHandle) {
-    let _ = HANDLE.set(handle);
-}
-
-/// The installed log's handle, when there is one.
-pub fn handle() -> Option<paddock_log::LogHandle> {
-    HANDLE.get().cloned()
-}
-
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Milliseconds since the app began (the first call, made first thing in `run`): the `UptimeMs` of the start lines, so the gap
