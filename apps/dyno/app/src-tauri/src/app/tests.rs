@@ -308,6 +308,11 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         self.link().quit();
+        // Of two things with one id a click could go to the wrong one when a list moves. This looks at all that the test has drawn.
+        if !std::thread::panicking() {
+            let same = self.cx.update(gpui::press::twins);
+            assert_eq!(same, Vec::<String>::new(), "things to click with one id");
+        }
     }
 }
 
