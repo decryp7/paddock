@@ -208,6 +208,12 @@ impl Link {
         self.bridge.clone()
     }
 
+    /// Whether the windows have heard that the agent answers.
+    #[cfg(test)]
+    pub(crate) fn knows_the_agent(&self) -> bool {
+        self.known.is_some()
+    }
+
     fn hears(&mut self, waiting: Waiting, cx: &mut Context<Self>) {
         for (push, from) in waiting.newest.into_iter().chain(waiting.in_order) {
             self.hear(push, from, cx);
