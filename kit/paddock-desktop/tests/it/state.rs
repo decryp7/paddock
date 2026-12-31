@@ -23,6 +23,8 @@ struct Reports {
     helped: bool,
     /// There is no such page yet.
     later: Option<&'static str>,
+    /// A button stands under what is read, which is as high as it needs to be.
+    under: bool,
 }
 
 impl Render for Reports {
@@ -47,7 +49,9 @@ impl Render for Reports {
             }
             None => self.read.draw("page", again, help, value, cx),
         };
-        Frame::new("Test").child(div().size_full().child(content))
+        let below = self.under.then(|| Button::new("below", Kind::Ordinary, "Below"));
+        let place = if self.under { div().flex_none() } else { div().size_full() };
+        Frame::new("Test").child(div().size_full().child(place.child(content)).children(below))
     }
 }
 
@@ -262,4 +266,24 @@ fn the_reason_of_an_old_value_waits_for_the_release(cx: &mut TestAppContext) {
         app.page.bounds("value").unwrap().top() > before.top(),
         "the reason has its room now"
     );
+}
+
+/// What stands below doesn't move away under a button that is just being pressed when a longer value comes.
+#[gpui::test]
+fn a_higher_value_waits_for_the_release(cx: &mut TestAppContext) {
+    let app = Seen::new(cx);
+    app.cx
+        .update(|cx| app.page.window().update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    let at = date(2026, 12, 31).at(14, 28, 0, 0);
+    app.change(|page| {
+        page.under = true;
+        page.read.came("42", at);
+    });
+    let before = app.page.bounds("below").unwrap();
+    app.page.hold("below", 0.0, 0.0);
+    app.change(|page| page.read.came("42\n43\n44", at));
+    assert_eq!(app.page.bounds("below"), Some(before));
+    app.page.release();
+    assert!(app.page.bounds("below").unwrap().top() > before.top(), "it has its room now");
 }
