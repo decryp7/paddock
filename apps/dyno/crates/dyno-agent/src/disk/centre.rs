@@ -396,7 +396,7 @@ struct Resolved {
 /// The disk map engine.
 pub struct DiskCentre {
     source: Arc<dyn DirSource>,
-    lister: Arc<dyn VolumeLister>,
+    lister: Mutex<Arc<dyn VolumeLister>>,
     sink: Arc<dyn StatusSink>,
     clock: Arc<dyn Clock>,
     access: Arc<dyn AccessProbe>,
@@ -485,7 +485,7 @@ impl DiskCentre {
         let keeper = Arc::new(Keeper::new(lister.clone()));
         DiskCentre {
             source,
-            lister,
+            lister: Mutex::new(lister),
             sink,
             clock,
             access,
@@ -511,6 +511,17 @@ impl DiskCentre {
             tick: AtomicU64::new(0),
             saved_on: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    /// Lists the drives of `lister` from now on, and has asked it. Only tests have it: they show no drive of the real computer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn list_with(&self, lister: Arc<dyn VolumeLister>) {
+        *lock(&self.lister) = lister;
+        self.refresh();
+    }
+
+    fn lister(&self) -> Arc<dyn VolumeLister> {
+        lock(&self.lister).clone()
     }
 
     /// The most nodes kept scans may hold together (tests lower it; the default is [`MAX_KEPT_NODES`]).
@@ -626,7 +637,8 @@ impl DiskCentre {
         let began = std::time::Instant::now();
         let ticket = self.space_ticket.next();
         let Some(listed) = lock(&self.known).clone() else { return };
-        let reads: Vec<(String, Option<(u64, u64)>)> = listed.iter().map(|l| (l.volume.id.clone(), self.lister.space_now(l))).collect();
+        let lister = self.lister();
+        let reads: Vec<(String, Option<(u64, u64)>)> = listed.iter().map(|l| (l.volume.id.clone(), lister.space_now(l))).collect();
         let (wall, now) = (self.clock.wall_ms(), self.clock.now_ms());
         let (changed, volumes) = {
             let mut known = lock(&self.known);
@@ -742,7 +754,7 @@ impl DiskCentre {
     fn refresh_as(&self, trigger: &'static str) -> Vec<ListedVolume> {
         let began = std::time::Instant::now();
         let ticket = self.listing_ticket.next();
-        let mut listed = self.lister.list();
+        let mut listed = self.lister().list();
         let (wall, now) = (self.clock.wall_ms(), self.clock.now_ms());
         for l in &mut listed {
             l.volume.measured_at = l.volume.capacity.map(|_| wall);
@@ -818,7 +830,7 @@ impl DiskCentre {
                     return Err(err(ErrorCode::Timeout, format!("{} is not answering.", listed.volume.name)));
                 }
                 // The used space as of now, not as of the last listing, is what the progress is measured against.
-                let used_now = self.lister.capacity_now(&listed).map(|(total, free)| total.saturating_sub(free));
+                let used_now = self.lister().capacity_now(&listed).map(|(total, free)| total.saturating_sub(free));
                 let (volume, root) = (listed.volume.clone(), listed.root.clone());
                 Ok(Resolved {
                     listed: Some(listed),

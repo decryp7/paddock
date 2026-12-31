@@ -63,6 +63,7 @@ impl CounterSource for OsCounters {
 /// A [`CounterSource`] over fixed entries, for the agent's and the CLI's tests: `fail` makes the next reads fail with
 /// the given reason, as a vanished counter or a refusing OS would.
 #[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
 pub struct FakeCounters {
     entries: std::sync::Mutex<Vec<Entry>>,
     catalog_error: std::sync::Mutex<Option<PlatformError>>,

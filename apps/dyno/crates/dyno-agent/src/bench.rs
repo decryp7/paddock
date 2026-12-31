@@ -474,7 +474,7 @@ struct Inner {
     /// Signalled after every change of the state, so waiters (tests, shutdown) wait on the condition and not on time.
     changed: std::sync::Condvar,
     cancel: AtomicBool,
-    launcher: Box<dyn BenchLauncher>,
+    launcher: Mutex<Arc<dyn BenchLauncher>>,
     env: Mutex<Arc<dyn BenchEnv>>,
     file: PathBuf,
     scratch_root: PathBuf,
@@ -681,7 +681,7 @@ impl BenchCentre {
                     counter: 0,
                 }),
                 cancel: AtomicBool::new(false),
-                launcher,
+                launcher: Mutex::new(launcher.into()),
                 env: Mutex::new(Arc::new(NoEnv)),
                 file,
                 scratch_root,
@@ -695,9 +695,20 @@ impl BenchCentre {
         *lock(&self.inner.env) = env;
     }
 
+    /// Measures through `launcher` from now on, whether the centre is attached already or not. Only tests have it: no real benchmark
+    /// runs in one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn measure_with(&self, launcher: Arc<dyn BenchLauncher>) {
+        *lock(&self.inner.launcher) = launcher;
+    }
+
+    fn launcher(&self) -> Arc<dyn BenchLauncher> {
+        lock(&self.inner.launcher).clone()
+    }
+
     /// The graphics adapters, listed by the graphics runner (the request starts it for a moment).
     pub fn gpu_adapters(&self) -> Result<Vec<dyno_core::bench::gpu::GpuAdapter>, String> {
-        self.inner.launcher.gpu_adapters()
+        self.launcher().gpu_adapters()
     }
 
     /// The history and the run in progress.
@@ -789,6 +800,7 @@ impl BenchCentre {
             dyno_core::bench::cpu::check_length(minutes, readable).map_err(|e| AgentError::new(ErrorCode::BadRequest, e))?;
         }
         let started = now();
+        let limited = self.launcher().limited();
         let run_id = {
             let mut s = lock(&self.inner.state);
             if s.running.is_some() {
@@ -807,7 +819,7 @@ impl BenchCentre {
                 done: Vec::new(),
                 phase: None,
                 liveness: Liveness::Running,
-                limited: self.inner.launcher.limited(),
+                limited,
                 trace: Vec::new(),
             });
             id
@@ -1090,7 +1102,7 @@ impl BenchCentre {
 
     /// Hands the request to the launcher; a panic in it is one failed kind.
     fn launch(&self, req: &ChildRequest, events: &RunEvents) -> (BenchStatus, Leftover) {
-        let launcher = &self.inner.launcher;
+        let launcher = self.launcher();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| launcher.run(req, events))).unwrap_or_else(|_| {
             log::error!("dyno-agent: run {} {}: the launcher panicked", req.run_id, req.kind.name());
             let status = BenchStatus::Failed {
@@ -1271,6 +1283,41 @@ mod tests {
                 ..Fake::plain()
             },
         )
+    }
+
+    /// The stand-in counts, also when it was set before the agent attached itself.
+    #[test]
+    fn a_launcher_that_a_test_set_stays_when_the_agent_attaches() {
+        for set_first in [true, false] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let (own, stand_in) = (Arc::new(Fake::plain()), Arc::new(Fake::plain()));
+            let c = BenchCentre::load(
+                tmp.path().join("bench.json"),
+                tmp.path().to_path_buf(),
+                Box::new(Shared(own.clone())),
+            )
+            .0;
+            if set_first {
+                c.measure_with(stand_in.clone());
+            }
+            c.attach(roomy());
+            if !set_first {
+                c.measure_with(stand_in.clone());
+            }
+            let plan = plan_with(&[BenchKind::Cpu], None, "", None, true).unwrap();
+            c.start(plan, None, LoadAtRun::default(), "m".into(), false).unwrap();
+            assert_eq!(wait_idle(&c).runs.len(), 1);
+            let calls = |of: &Fake| of.calls.load(Ordering::SeqCst);
+            assert_eq!((calls(&own), calls(&stand_in)), (0, 1), "set first: {set_first}");
+        }
+    }
+
+    struct Shared(Arc<Fake>);
+
+    impl BenchLauncher for Shared {
+        fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
+            self.0.run(req, events)
+        }
     }
 
     fn wait_idle(c: &BenchCentre) -> BenchOverview {

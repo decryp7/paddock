@@ -5,14 +5,21 @@ use crate::dto::{AgentStatus, CommandError, ErrorCode};
 use crate::link::{AgentLink, Child, Launcher, ServiceProbe, ServiceState, Sink};
 use crate::login::{AgentService, Autostart, LoginSystem};
 use crate::service_ops::OpCancel;
+use dyno_agent::bench::BenchLauncher;
+use dyno_agent::bench_child::{ChildEvents, ChildRequest};
+use dyno_agent::disk::volumes::{ListedVolume, VolumeLister};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alerts::Alert;
+use dyno_core::bench::gpu::GpuAdapter;
+use dyno_core::bench::{BenchMetric, BenchStatus};
+use dyno_core::disk::volume::Volume;
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_platform::fake::{process, Fake};
 use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
+use paddock_proc::Leftover;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -40,6 +47,8 @@ pub(crate) struct InProcess {
     pub log: Log,
     /// The computer that it measures.
     pub fake: Fake,
+    /// What measures in the place of the benchmark programs.
+    bench: Arc<Mutex<Option<Arc<dyn BenchLauncher>>>>,
 }
 
 impl InProcess {
@@ -52,7 +61,21 @@ impl InProcess {
             launched: Arc::default(),
             log,
             fake,
+            bench: Arc::default(),
         }
+    }
+
+    /// Benchmarks run in `launcher` from now on, also after the agent was started again.
+    pub(crate) fn bench_with(&self, launcher: Arc<dyn BenchLauncher>) {
+        if let Some(running) = self.running.lock().unwrap().as_ref() {
+            running.shared.bench.measure_with(launcher.clone());
+        }
+        *self.bench.lock().unwrap() = Some(launcher);
+    }
+
+    /// The running agent has these drives, and none of the real computer.
+    pub(crate) fn drives_with(&self, volumes: Vec<Volume>) {
+        self.shared().disk.list_with(Arc::new(Drives(volumes)));
     }
 
     /// What the running agent works with.
@@ -84,6 +107,9 @@ impl Launcher for InProcess {
             Box::new(self.fake.clone()),
             Box::new(|_| Ok(())),
         )?;
+        if let Some(launcher) = self.bench.lock().unwrap().clone() {
+            running.shared.bench.measure_with(launcher);
+        }
         *self.running.lock().unwrap() = Some(running);
         self.launched.store(true, Ordering::SeqCst);
         Ok(())
@@ -145,6 +171,79 @@ impl ToolRunner for Tools {
     }
 }
 
+struct Drives(Vec<Volume>);
+
+impl VolumeLister for Drives {
+    fn list(&self) -> Vec<ListedVolume> {
+        let listed = |volume: &Volume| ListedVolume {
+            volume: volume.clone(),
+            root: PathBuf::from(&volume.mount),
+            identity: None,
+        };
+        self.0.iter().map(listed).collect()
+    }
+}
+
+/// Measures nothing. It gives a number at once, or runs until somebody ends it.
+pub(crate) struct Measures {
+    until_stopped: bool,
+    /// None: it fails.
+    value: Mutex<Option<f64>>,
+    /// The graphics adapters that it lists.
+    pub adapters: Mutex<Vec<GpuAdapter>>,
+}
+
+impl Measures {
+    pub(crate) fn at_once(value: f64) -> Arc<Self> {
+        Arc::new(Self {
+            until_stopped: false,
+            value: Mutex::new(Some(value)),
+            adapters: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn until_stopped() -> Arc<Self> {
+        Arc::new(Self {
+            until_stopped: true,
+            value: Mutex::default(),
+            adapters: Mutex::default(),
+        })
+    }
+
+    /// The next run finds this.
+    pub(crate) fn finds(&self, value: f64) {
+        *self.value.lock().unwrap() = Some(value);
+    }
+
+    /// The next run fails.
+    pub(crate) fn fails(&self) {
+        *self.value.lock().unwrap() = None;
+    }
+}
+
+impl BenchLauncher for Measures {
+    fn gpu_adapters(&self) -> Result<Vec<GpuAdapter>, String> {
+        Ok(self.adapters.lock().unwrap().clone())
+    }
+
+    fn run(&self, _: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
+        if self.until_stopped {
+            while events.stop().is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let reason = "Cancelled.".into();
+            return (BenchStatus::Stopped { reason }, Leftover::Nobody);
+        }
+        let Some(value) = *self.value.lock().unwrap() else {
+            let reason = "The made-up program ended.".into();
+            return (BenchStatus::Failed { reason }, Leftover::Nobody);
+        };
+        let mut metric = BenchMetric::higher("cpu-int-single", "Integer, one core", value, "MB/s");
+        (metric.samples, metric.min, metric.max) = (vec![value; 3], value, value);
+        (BenchStatus::Done { metrics: vec![metric] }, Leftover::Nobody)
+    }
+}
+
 /// Hears everything and keeps nothing.
 struct Deaf;
 
@@ -158,7 +257,7 @@ impl Sink for Deaf {
 /// A link and its agent.
 pub(crate) struct Rig {
     pub link: Arc<AgentLink>,
-    agent: InProcess,
+    pub agent: InProcess,
     tmp: paddock_testkit::PrivateTemp,
 }
 
