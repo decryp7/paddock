@@ -18,7 +18,7 @@ sudo apt remove dyno                                  # only when the earlier Dy
 sudo apt install "./<name of the file>.deb"
 ```
 
-Remove the earlier Dyno first, because both packages hold `/usr/bin/dyno`. Your measurements and settings stay in your home folder, and
+Remove the earlier Dyno first: both packages hold `/usr/bin/dyno`, so the new one says `Conflicts: dyno`. Your measurements and settings stay in your home folder, and
 the new Dyno copies them at its first start.
 
 `apt` brings `libgcc-s1`, `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. It also recommends a Vulkan driver
@@ -52,13 +52,16 @@ quits Dyno. A click on the icon opens Dyno's window. Which click opens the menu 
 ## Check that it runs
 
 ```sh
-paddock-dyno-agent status                                   # running: pid …, version …, protocol …
-paddock-dyno-agent service status                           # installed, running
+dyno agent status                                           # running: pid …, version …, protocol …
+dyno agent service status                                   # installed, running
 systemctl --user status paddock-dyno-agent                  # active (running)
 journalctl --user -u paddock-dyno-agent -f                  # the agent's output
-paddock-dyno-agent once | head -30                          # one measurement as JSON
-paddock-dyno-agent bench 25 processes                       # Dyno's own CPU (share of ONE core) and memory
+dyno agent once | head -30                                  # one measurement as JSON
+dyno agent bench 25 processes                               # Dyno's own CPU (share of ONE core) and memory
 ```
+
+The `.deb` puts `dyno` on your `PATH`. The AppImage has it inside, but a terminal doesn't find it there; the two commands of systemd work
+with both.
 
 ## What Dyno can see and do
 
@@ -73,8 +76,15 @@ paddock-dyno-agent bench 25 processes                       # Dyno's own CPU (sh
 
 ## After updating Dyno
 
-This version doesn't look for updates. Install the newer package over the old one. If the agent runs at login, it starts again with the
-new version by itself. If you moved the AppImage, start it once from its new place.
+How to look for a newer version and install it from inside Dyno: [Updates](user-guide.md#updates). You need nothing else afterwards: if the
+agent runs at login, it starts again with the new version by itself.
+
+- **The `.deb`:** the system asks for an administrator's password, and its own package program installs the new package. That needs
+  `pkexec` and a desktop that can ask. Without them, download the new package and install it as you did the first time. If the system is
+  just installing something else, wait and try again.
+- **The AppImage:** the new file takes the place of the old one, under the same name and in the same folder. If you may not change that
+  folder, Dyno says so: quit Dyno, move the file to your home folder and start it from there.
+- **If you moved the AppImage,** start it once from its new place.
 
 ## Logs and files
 

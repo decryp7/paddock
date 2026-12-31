@@ -22,8 +22,12 @@ there stays off.
 
 ## After an update
 
-This version doesn't look for updates. Quit Dyno and put the newer app in the place of the old one. Dyno then registers its agent anew by
-itself. If the agent doesn't come back after a few minutes, turn **Open Paddock Dyno when you log in** off and on again.
+How to look for a newer version and install it from inside Dyno: [Updates](user-guide.md#updates). The new app takes the place of the
+old one, and no password is asked for. If you may not change the folder that the app lies in, Dyno says so: quit Dyno, move the app to
+the folder Applications in your home folder and start it from there. You can also quit Dyno and put a newer app in the place of the old one
+yourself.
+
+After the update Dyno registers its agent anew by itself. If the agent doesn't come back after a few minutes, turn **Open Paddock Dyno when you log in** off and on again.
 
 Why this can fail: `SMAppService` and launch agents refuse a linker-signed bundle (error -67056). After an update
 launchd may keep the previous code requirement and refuse the new agent ("needs LWCR update", spawn failed, exit 78 EX_CONFIG).

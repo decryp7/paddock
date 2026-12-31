@@ -28,7 +28,7 @@ Dyno never shows 0 for something that it could not read.
 The steps for Windows, macOS and Linux are in the [README](../README.md#quick-start). More about each system:
 [macOS](macos.md), [Linux](linux.md).
 
-This version doesn't look for updates. To update, install the newer package over the old one. Your history and settings stay.
+How Dyno gets a newer version later: [Updates](#updates).
 
 ## The first ten minutes
 
@@ -50,7 +50,7 @@ What goes on measuring depends on how you leave Dyno.
 | What you do | What happens |
 | --- | --- |
 | Close the window | Nothing stops. The icon stays, and Dyno goes on measuring |
-| Choose **Quit** on macOS or Linux, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes |
+| Choose **Quit** on macOS or Linux, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes; a planned shutdown doesn't, because it needs Dyno's window |
 | Choose **Quit** on macOS or Linux, with "Start at login" off | Everything stops until you open Dyno again |
 | Choose **Quit** on Windows | Everything stops until you open Dyno again, whether "Start at login" is on or off |
 | Choose **Quit and stop measuring** | Everything stops, on every system, until you open Dyno again or, if it starts at login, until you log in |
@@ -62,6 +62,32 @@ The menu of the icon says in its own words what Quit does: "Quit Dyno (keeps mea
 - **If you switched the start off in the system's own settings,** Dyno leaves it off and says so. On Windows switch it on again in the
   Task Manager, under Startup apps. On macOS allow it in the login items; **Open the system's settings** takes you there.
 
+## Updates
+
+Dyno can look for a newer version, fetch it and install it. Each step waits for you. Your history and settings stay.
+
+1. Open the settings and choose **Updates**.
+2. Choose **Check now**. If there is a newer version, the page shows its number and what is new.
+3. Choose **Download**. Dyno fetches it and checks its signature. A file that wasn't signed for Dyno is never installed, and neither is an
+   older version.
+4. Choose **Restart to update**. Dyno closes, installs the new version and opens again. If you don't want it, choose **Discard the download**.
+
+Turn on **Check for updates automatically** if Dyno should look by itself: a minute after it starts, then once a day. It is off until you
+do that. When Dyno finds something, it tells you; **Show the update** opens the page. It downloads nothing without asking. The page names
+the server that it asks.
+
+| System | What happens at "Restart to update" |
+| --- | --- |
+| Windows | Windows asks for permission once. If you aren't an administrator, one has to enter a name and password. The new version is there for every user of the PC |
+| macOS | The new app takes the place of the old one. No password is asked for, but you must be allowed to change the folder that the app lies in |
+| Linux, `.deb` | The system asks for an administrator's password and installs the package |
+| Linux, AppImage | The new file takes the place of the old one, under the same name. You must be allowed to change its folder |
+
+On macOS and with the AppImage you can also turn on **Install it when the program quits**. Then nothing is restarted now.
+
+**If it doesn't work,** the version that you have stays, and the page says why and what helps. You can always download the new package
+yourself and install it over the old one.
+
 ## Coming from Dyno 1.1.0
 
 The new Dyno is a separate program with its own name, **Paddock Dyno**, and its own folders. At its first start it copies the history
@@ -71,13 +97,14 @@ of the earlier Dyno. It only reads the earlier files and changes nothing in them
 system allows only one of them. Your history stays in your home folder.
 
 **On macOS and Windows** both can be installed, and both can run. They then both measure, which costs twice. What the earlier Dyno
-measures after the copy stays with the earlier Dyno. When you are happy with the new one, quit the earlier Dyno, switch off its start
-at login and uninstall it.
+measures after the copy stays with the earlier Dyno. When you are happy with the new one, turn off Administrator readings and the start
+at login in the earlier Dyno. Then quit it and uninstall it.
 
 | What | What becomes of it | What you do |
 | --- | --- | --- |
 | Measurements, notes on alarms, reports, results of benchmarks | Come along | Nothing |
 | Settings, your alarm rules, the Dashboard | Come along | Nothing |
+| The look of the window, the switches of AI access, saved disk maps | Stay behind | Set them again; scan the disk again |
 | Alarms that you silenced | Stay silent | Nothing |
 | Your lists of internet addresses | Come along | Nothing, but see the next line |
 | A list that is fetched from an address that may hold a key | Is switched off and can't be fetched any more | On **IP lists**, add the list again with its whole address, and remove the one that is off |
@@ -139,8 +166,8 @@ load per core over an hour, a day, a week or a month, and the hottest apps. **Ba
 
 ### Processes
 
-All running programs, with processor, memory, disk and network. Dyno can't end, pause or change a program; use your system's own
-task manager for that.
+All running programs, with processor, memory and disk. The traffic of each program stands on [Network](#network). Dyno can't end, pause
+or change a program; use your system's own task manager for that.
 
 - **Apps** puts the processes of one program together, **Tree** shows who started whom, and **All** lists each process.
 - **To find one,** type its name, account or process number into the field at the top.
@@ -259,8 +286,6 @@ proof, and nothing is blocked. Dyno comes without any list.
   lists.
 
 ### Firewall
-
-![The page Firewall: the state of the macOS Application Firewall and its rules](screenshots/window/firewall.png)
 
 How the firewall of your system is set: on or off, what it does with connections that no rule covers, and its rules. Dyno never changes
 a rule and never switches the firewall.
@@ -476,9 +501,10 @@ Open them with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. Changes are sa
 | --- | --- |
 | Appearance | Light or dark, contrast, how close things stand |
 | Start at login | Whether Dyno starts when you log in |
+| Updates | Whether Dyno looks for a newer version by itself; [its own chapter](#updates) |
 | AI access | Whether an AI program may ask Dyno; [its own chapter](#ai-access) |
 | Administrator readings | The helper; [its own chapter](#administrator-readings) |
-| Disk health tool | Installs smartmontools, which reads the wear of drives, on Windows and macOS. On Linux install it with your package manager |
+| Disk health tool | Installs smartmontools, which reads the wear of drives, on Windows. On macOS and Linux install it yourself, for example with Homebrew or your package manager |
 | Menu bar, Taskbar icons or Panel icons | What the icons show |
 | Popup | What the popup shows, and in which order |
 | Measuring and history | How often Dyno measures, and how long it keeps what. If you shorten the time, Dyno asks before it deletes older history |
@@ -614,6 +640,7 @@ Two snapshots are the way to compare the processes of two moments: the window ha
 | Windows: a process shows no details, or Dyno can't say who locks a file | Dyno can't read these on Windows yet |
 | Windows: I can't find the icon | It is behind the arrow ^ of the taskbar. Drag it out |
 | Linux: there is no icon | The desktop has to show such icons; see [linux.md](linux.md#panel-icons) |
+| An update couldn't be installed | The page **Updates** in the settings says why and what helps. Your version stays; see [Updates](#updates) |
 | macOS: the agent doesn't come back after an update | See [macos.md](macos.md#after-an-update) |
 | A planned sleep didn't come | Look at **Power > Sleep and shut down**: it says why. Often Dyno wasn't running; see [Power](#power-keep-awake-sleep-and-wake) |
 | Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept |
