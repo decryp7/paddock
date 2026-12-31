@@ -78,8 +78,20 @@ struct Section {
     rows: &'static [Row],
 }
 
-/// Every section with rows, in the order of the window. Other parts of Dyno open a section by its id.
+/// Every section, in the order of the window. One without rows is a part of Dyno's own. Other parts of Dyno open a section by its id.
 const SECTIONS: &[Section] = &[
+    Section {
+        id: "helper",
+        title: "Administrator readings",
+        help: "A small helper of Dyno reads what the system shows only to administrators. Dyno works without it.",
+        rows: &[],
+    },
+    Section {
+        id: "disk-tool",
+        title: "Disk health tool",
+        help: "For the wear and the health of your drives.",
+        rows: &[],
+    },
     Section {
         id: "measuring",
         title: "Measuring and history",
@@ -135,6 +147,111 @@ const SECTIONS: &[Section] = &[
                 "Keep hourly averages",
                 whole(30, 1100, "days"),
                 "With the minimum and the maximum, for the 30-day view and beyond.",
+            ),
+        ],
+    },
+    Section {
+        id: "online-data",
+        title: "Online data",
+        help: "What Dyno fetches from the internet for the connections map, each with a switch of its own.",
+        rows: &[],
+    },
+    Section {
+        id: "ip-lookup",
+        title: "Address lookup",
+        help: "\"Look up IP\" on the Network page opens this address in your browser with the remote address filled in. Dyno never fetches it, and only the address goes into it. Private and local addresses are never looked up.",
+        rows: &[
+            row(SITE, "Lookup site", Site, "Pick one, or type your own address below."),
+            row(IP, "Address", Address("ip", false), "It begins with https and has {ip} where the address goes."),
+            row(
+                ASN,
+                "Network owner address",
+                Address("asn", true),
+                "Used when the number of a network (AS) is known. It has {asn} where the number goes. Empty: the address above is used.",
+            ),
+        ],
+    },
+    Section {
+        id: "disk-map",
+        title: "Disk map",
+        help: "How much a scan of the disk map keeps. A larger scan is more complete and uses more memory; a scan that reaches a limit says so.",
+        rows: &[
+            row(
+                "disk.scanFolders",
+                "Items kept per scan",
+                whole(10_000, 5_000_000, "items"),
+                "The most folders and large files that one scan keeps.",
+            ),
+            row(
+                "disk.notableFileMib",
+                "Large file size",
+                whole(1, 1024, "MB"),
+                "Files at least this big get a place of their own in the map; smaller ones count toward their folder.",
+            ),
+            row(
+                "disk.savedMaps.enabled",
+                "Keep disk maps",
+                Switch,
+                "The disk map then opens at once on the last scan, with its age, also after a restart. Off forgets every saved map, and the saved counter list and software list too. They are stored in the system's cache folder and never leave this computer. On macOS Dyno marks them out of Time Machine backups; on Windows and Linux most backup tools leave the cache folder out, but Dyno can't make sure of that.",
+            ),
+            row(
+                "disk.savedMaps.maxMb",
+                "Space for saved maps",
+                whole(64, 8192, "MB"),
+                "All saved maps together; the least recently shown go first.",
+            ),
+            row(
+                "disk.savedMaps.refreshOnOpen",
+                "Refresh when opened",
+                OneOf(&[
+                    ("off", "Never (only when I press Rescan)"),
+                    ("olderThanDay", "When the map is more than a day old"),
+                    ("olderThanWeek", "When the map is more than 7 days old"),
+                ]),
+                "Scanning a volume is the heaviest thing Dyno does, so it never refreshes by itself unless you choose. It starts at the first look at the page, never in the background.",
+            ),
+        ],
+    },
+    Section {
+        id: "parallelism",
+        title: "Parallelism and cost",
+        help: "How much of this computer Dyno's long reads may use at once. More threads finish sooner and use more of the disk; Auto picks by the kind of volume.",
+        rows: &[
+            row(
+                "disk.readThreads",
+                "Threads reading folders",
+                Threads(dyno_core::disk::settings::MAX_READ_THREADS),
+                "For the disk map and the file finder. Auto: a few on an SSD, one on a spinning disk, two per server on the network.",
+            ),
+            row(
+                "disk.spaceRefreshSecs",
+                "Free space refresh",
+                Pause(&[10, 30, 120, 300, 600]),
+                "How often Dyno reads the free space of every disk, whether or not a window is open. Auto: every minute.",
+            ),
+            row(
+                "jobs.workers",
+                "Jobs at once",
+                Threads(dyno_core::jobs::MAX_JOB_WORKERS),
+                "Searches, log reads and checks that run side by side; the rest wait their turn. Takes effect the next time Dyno starts.",
+            ),
+            row(
+                "disk.finderFiles",
+                "File finder: files looked at",
+                whole(1000, 5_000_000, "files"),
+                "The search stops after this many files and folders and says so.",
+            ),
+            row(
+                "disk.finderDepth",
+                "File finder: folder depth",
+                whole(1, 256, "levels"),
+                "Folders deeper than this are left out.",
+            ),
+            row(
+                "disk.finderHashGib",
+                "File finder: content compared",
+                whole(1, 4096, "GB"),
+                "The most data read to compare the contents of files that could be duplicates.",
             ),
         ],
     },
@@ -228,105 +345,6 @@ const SECTIONS: &[Section] = &[
                 "Learn quietly first",
                 whole(0, 60, "days"),
                 "For this long after the first look nothing is listed, so a fresh install does not flag everything it already has.",
-            ),
-        ],
-    },
-    Section {
-        id: "disk-map",
-        title: "Disk map",
-        help: "How much a scan of the disk map keeps. A larger scan is more complete and uses more memory; a scan that reaches a limit says so.",
-        rows: &[
-            row(
-                "disk.scanFolders",
-                "Items kept per scan",
-                whole(10_000, 5_000_000, "items"),
-                "The most folders and large files that one scan keeps.",
-            ),
-            row(
-                "disk.notableFileMib",
-                "Large file size",
-                whole(1, 1024, "MB"),
-                "Files at least this big get a place of their own in the map; smaller ones count toward their folder.",
-            ),
-            row(
-                "disk.savedMaps.enabled",
-                "Keep disk maps",
-                Switch,
-                "The disk map then opens at once on the last scan, with its age, also after a restart. Off forgets every saved map, and the saved counter list and software list too. They are stored in the system's cache folder and never leave this computer. On macOS Dyno marks them out of Time Machine backups; on Windows and Linux most backup tools leave the cache folder out, but Dyno can't make sure of that.",
-            ),
-            row(
-                "disk.savedMaps.maxMb",
-                "Space for saved maps",
-                whole(64, 8192, "MB"),
-                "All saved maps together; the least recently shown go first.",
-            ),
-            row(
-                "disk.savedMaps.refreshOnOpen",
-                "Refresh when opened",
-                OneOf(&[
-                    ("off", "Never (only when I press Rescan)"),
-                    ("olderThanDay", "When the map is more than a day old"),
-                    ("olderThanWeek", "When the map is more than 7 days old"),
-                ]),
-                "Scanning a volume is the heaviest thing Dyno does, so it never refreshes by itself unless you choose. It starts at the first look at the page, never in the background.",
-            ),
-        ],
-    },
-    Section {
-        id: "parallelism",
-        title: "Parallelism and cost",
-        help: "How much of this computer Dyno's long reads may use at once. More threads finish sooner and use more of the disk; Auto picks by the kind of volume.",
-        rows: &[
-            row(
-                "disk.readThreads",
-                "Threads reading folders",
-                Threads(dyno_core::disk::settings::MAX_READ_THREADS),
-                "For the disk map and the file finder. Auto: a few on an SSD, one on a spinning disk, two per server on the network.",
-            ),
-            row(
-                "disk.spaceRefreshSecs",
-                "Free space refresh",
-                Pause(&[10, 30, 120, 300, 600]),
-                "How often Dyno reads the free space of every disk, whether or not a window is open. Auto: every minute.",
-            ),
-            row(
-                "jobs.workers",
-                "Jobs at once",
-                Threads(dyno_core::jobs::MAX_JOB_WORKERS),
-                "Searches, log reads and checks that run side by side; the rest wait their turn. Takes effect the next time Dyno starts.",
-            ),
-            row(
-                "disk.finderFiles",
-                "File finder: files looked at",
-                whole(1000, 5_000_000, "files"),
-                "The search stops after this many files and folders and says so.",
-            ),
-            row(
-                "disk.finderDepth",
-                "File finder: folder depth",
-                whole(1, 256, "levels"),
-                "Folders deeper than this are left out.",
-            ),
-            row(
-                "disk.finderHashGib",
-                "File finder: content compared",
-                whole(1, 4096, "GB"),
-                "The most data read to compare the contents of files that could be duplicates.",
-            ),
-        ],
-    },
-    Section {
-        id: "ip-lookup",
-        title: "Address lookup",
-        help: "\"Look up IP\" on the Network page opens this address in your browser with the remote address filled in. Dyno never fetches it, and only the address goes into it. Private and local addresses are never looked up.",
-        rows: &[
-            row(SITE, "Lookup site", Site, "Pick one, or type your own address below."),
-            row(IP, "Address", Address("ip", false), "It begins with https and has {ip} where the address goes."),
-            row(
-                ASN,
-                "Network owner address",
-                Address("asn", true),
-                "Used when the number of a network (AS) is known. It has {asn} where the number goes. Empty: the address above is used.",
             ),
         ],
     },
@@ -458,6 +476,12 @@ const SECTIONS: &[Section] = &[
                 "Lets Dyno wake this computer at the times you choose on the Power page's Schedule tab, and act then. It can't wake a computer that is shut down. On macOS and Linux it needs the administrator helper.",
             ),
         ],
+    },
+    Section {
+        id: "plugins",
+        title: "Plugins",
+        help: "What others have added to Dyno.",
+        rows: &[],
     },
 ];
 

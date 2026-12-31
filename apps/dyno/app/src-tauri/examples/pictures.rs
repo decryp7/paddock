@@ -2,9 +2,9 @@
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
 //! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:<height>][@<x>,<y>]...]...`, by default the dashboard.
-//! The points are clicked first, one after the other, such as a tab. With `--laptop` the computer is another one: its memory is soldered, its
-//! benchmarks went wrong and its history is short. A page that needs more of the computer gets it in [`computer`], [`TOOLS`], [`past`] or
-//! [`hardware`].
+//! `settings/<id>` is a section of the settings. The points are clicked first, one after the other, such as a tab. With `--laptop` the
+//! computer is another one: its memory is soldered, its benchmarks went wrong and its history is short. A page that needs more of the
+//! computer gets it in [`computer`], [`TOOLS`], [`past`] or [`hardware`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -47,7 +47,7 @@ use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
 use paddock_desktop::notices::FakeToaster;
-use paddock_desktop::settings;
+use paddock_desktop::{settings, windows};
 use paddock_proc::Leftover;
 use std::path::Path;
 use std::sync::Arc;
@@ -476,19 +476,20 @@ impl BenchLauncher for HalfWay {
     }
 
     fn run(&self, _: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
-        events.progress(&PhaseProgress {
-            phase: "cpu-sustained".into(),
-            label: "Sustained run, all cores".into(),
-            rep: 15,
-            of: 60,
-            count: 75,
-            total: Some(300),
-        });
         for secs in 1..=75 {
             events.sample(secs, trace(secs).throughput);
         }
+        // As the real one: again and again, in seconds.
         while events.stop().is_none() {
-            std::thread::sleep(Duration::from_millis(5));
+            events.progress(&PhaseProgress {
+                phase: "cpu-sustained".into(),
+                label: "Sustained run, all cores".into(),
+                rep: 75,
+                of: 300,
+                count: 75,
+                total: Some(300),
+            });
+            std::thread::sleep(Duration::from_millis(50));
         }
         let reason = "Cancelled.".into();
         (BenchStatus::Stopped { reason }, Leftover::Nobody)
@@ -717,7 +718,7 @@ fn main() {
         ids.push("dashboard".into());
     }
     std::fs::create_dir_all(&out).unwrap();
-    for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
+    for (look, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
         with_dyno(machine, scheme, |studio| {
             for id in &ids {
                 let mut said = id.split('@');
@@ -725,20 +726,27 @@ fn main() {
                 let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let height = height.parse().expect("a height in units of length");
-                studio.update(|cx| {
-                    let window = cx.windows()[0];
+                let section = id.strip_prefix("settings/");
+                studio.update(|cx| match section {
+                    Some(section) => drop(settings::show_at(section.to_owned().leak(), cx)),
+                    None => pages::go(id, cx),
+                });
+                lives(studio, 1);
+                let (name, width) = section.map_or(("main", 1440.0), |_| ("settings", 900.0));
+                let window = studio.update(|cx| {
+                    let window = windows::get(name, cx).expect("the window is open");
                     let ready = window.update(cx, |_, w, _| {
-                        w.resize(size(px(1440.0), px(height)));
+                        w.resize(size(px(width), px(height)));
                         // A person looks at it, so the end of a job that the page waits for is not told. It is a window in memory.
                         w.activate_window();
                     });
                     ready.unwrap();
-                    pages::go(id, cx);
+                    window
                 });
-                let window = studio.update(|cx| cx.windows()[0]);
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
-                let mut file = format!("{id}-{name}.png");
+                let id = id.replace('/', "-");
+                let mut file = format!("{id}-{look}.png");
                 if !points.is_empty() {
                     // What is clicked may first have to come from the agent.
                     lives(studio, 6);
@@ -749,7 +757,7 @@ fn main() {
                     lives(studio, 1);
                     // What came by the click is there only once it was drawn.
                     drop(studio.picture(window));
-                    file = format!("{id}-{x}-{y}-{name}.png");
+                    file = format!("{id}-{x}-{y}-{look}.png");
                 }
                 lives(studio, 6);
                 let file = Path::new(&out).join(file);

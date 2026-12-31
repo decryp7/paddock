@@ -56,6 +56,7 @@ pub(crate) fn change(change: impl Fn(&mut Settings) -> Result<(), String> + Send
 }
 
 /// A part of the settings that the person changes in a draft, and saves as a whole.
+#[cfg_attr(not(test), expect(dead_code, reason = "the first page with a draft takes this line away"))]
 pub(crate) struct Draft<P> {
     /// Where the part stands in the settings.
     pub part: fn(&mut Settings) -> &mut P,
@@ -72,6 +73,7 @@ pub(crate) struct Draft<P> {
 ///
 /// # Errors
 /// The part was changed elsewhere, the agent refuses it or doesn't answer.
+#[cfg_attr(not(test), expect(dead_code, reason = "the first page with a draft takes this line away"))]
 pub(crate) fn save_draft_with<P: PartialEq + Clone>(commands: &Commands, draft: &Draft<P>) -> Result<Settings, CommandError> {
     save(commands, |settings| {
         let part = (draft.part)(settings);
@@ -84,6 +86,7 @@ pub(crate) fn save_draft_with<P: PartialEq + Clone>(commands: &Commands, draft: 
 }
 
 /// [`save_draft_with`] beside the window.
+#[expect(dead_code, reason = "the first page with a draft takes this line away")]
 pub(crate) fn save_draft<P: PartialEq + Clone + Send + 'static>(draft: Draft<P>, cx: &App) -> Task<Outcome<Settings>> {
     data::command(cx, move |commands| save_draft_with(commands, &draft))
 }
