@@ -179,8 +179,9 @@ in the chart. This view is the declared accessible equivalent of the chart (WCAG
   `statfs` can block in the kernel uninterruptibly; no timeout or signal frees the thread. So network walkers run on
   **abandonable worker threads** (ADR 0020 mode-3 leases with a waiver of kind `lease`): Cancel marks the job cancelled
   and returns at once, the coordinator stops waiting, and any worker still inside a syscall is detached, its result
-  discarded when (if ever) the call returns. At most 4 abandoned workers per host; while a host has abandoned workers,
-  a new scan of it says "nas.local still has 2 reads that have not returned" instead of starting more. Honest limit:
+  discarded when (if ever) the call returns. When 4 or more of a host have not returned and none has for 5 minutes, they count as
+  stuck: a new scan or search there is refused with "nas.local still has 4 reads that have not returned". Before that they are only
+  slow, and a new one begins beside them, up to 64 threads that are still ending. Honest limit:
   an abandoned thread holds its stack and the mount until the kernel returns, possibly until the share is unmounted;
   on macOS a thread stuck on a hard NFS mount can also delay the app's exit (the agent exits with `_exit` after its
   shutdown deadline rather than joining it).

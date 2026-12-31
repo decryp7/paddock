@@ -6,6 +6,7 @@
 use crate::agent::{lock, now, Shared};
 use dyno_core::alarms::AlarmFilter;
 use dyno_core::jobs::JobKind;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::AgentError;
 use dyno_core::time::DAY;
 use dyno_core::widgets::popover_values::{
@@ -46,7 +47,11 @@ pub fn values(shared: &Arc<Shared>, asked: &[PlacementId]) -> Result<Vec<Popover
     };
     let volumes = if has(PopoverKind::DiskSpace) {
         // The cached list only: never a listing on the request. Before the first one finishes the widget is loading.
-        shared.disk.cached_volumes().map_or(Source::NotYet, Source::Ready)
+        match shared.disk.cached_volumes() {
+            Some(ListOrReason::Items { items, .. }) => Source::Ready(items),
+            Some(ListOrReason::Unavailable(why)) => Source::Failed(why),
+            None => Source::NotYet,
+        }
     } else {
         Source::NotYet
     };
@@ -69,7 +74,7 @@ pub fn values(shared: &Arc<Shared>, asked: &[PlacementId]) -> Result<Vec<Popover
 
     let minute = Minute::default();
     let mut inputs = Inputs::empty(t, &minute);
-    inputs.alarms = alarms.as_slice();
+    inputs.alarms = alarms.as_ref();
     inputs.volumes = volumes.as_slice();
     inputs.issues = match &issues {
         Source::Ready(l) => Source::Ready(IssuesInput {

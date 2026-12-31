@@ -554,6 +554,26 @@ mod tests {
         assert_eq!(r.totals.cost, None);
     }
 
+    /// The day begins at midnight where the computer stands, never at midnight in UTC, and is as long as the clocks make it.
+    #[test]
+    fn a_day_begins_at_the_local_midnight_and_has_23_or_25_hours_when_the_clocks_change() {
+        use crate::time::tests::{Berlin2026, AUTUMN, SPRING};
+        let unseen = |now: Timestamp, zone: &dyn LocalZone| {
+            let r = report(&[], 2, now, zone, &EnergySettings::default());
+            r.days.iter().map(|d| d.unknown_secs / 60).collect::<Vec<_>>()
+        };
+        // 09:34 in UTC is 17:34 at +8 and 04:34 at -5.
+        let now = T0.plus(9 * HOUR + 34 * MINUTE);
+        assert_eq!(unseen(now, &FixedZone(480)), [24 * 60, 17 * 60 + 34]);
+        assert_eq!(unseen(now, &FixedZone(-300)), [24 * 60, 4 * 60 + 34]);
+        // 24 hours after the change, on the day after it. The change is at one o'clock in UTC.
+        for (change, hours, offset) in [(SPRING, 23, 2), (AUTUMN, 25, 1)] {
+            let day_after = Timestamp(change).plus(24 * HOUR);
+            let clock = 1 + offset;
+            assert_eq!(unseen(day_after, &Berlin2026), [hours * 60, clock * 60]);
+        }
+    }
+
     #[test]
     fn totals_add_the_days_and_the_range_is_capped() {
         let zone = FixedZone(480);

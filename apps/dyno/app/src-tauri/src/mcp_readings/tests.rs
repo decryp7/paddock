@@ -40,6 +40,7 @@ struct FakeAgent {
     lifespan: LifespanOverview,
     network: NetworkSnapshot,
     alarms: Vec<Alarm>,
+    alarms_not_read: Vec<String>,
     changes: Vec<AlarmChange>,
     history: History,
     asked: Mutex<Vec<Request>>,
@@ -53,14 +54,14 @@ impl FakeAgent {
             inventory: SystemInventory::new(
                 "macOS 15.1".into(),
                 Some("alices-macbook".into()),
-                CpuInfo {
+                Reading::Available(CpuInfo {
                     name: "Test CPU".into(),
-                    physical_cores: 2,
+                    physical_cores: Some(2),
                     logical_cores: 4,
-                    frequency_mhz: 2400,
-                },
-                MemoryLayout::unified(8 << 30, MemoryKind::Lpddr5, None),
-                vec![],
+                    frequency_mhz: Some(2400),
+                }),
+                Reading::Available(MemoryLayout::unified(8 << 30, MemoryKind::Lpddr5, None)),
+                dyno_core::process::ListOrReason::capped(vec![]),
             ),
             lifespan: LifespanOverview {
                 at: Timestamp(0),
@@ -75,6 +76,7 @@ impl FakeAgent {
                 ..NetworkSnapshot::default()
             },
             alarms: vec![alarm(1, "lowDisk", "Disk C: is nearly full")],
+            alarms_not_read: Vec::new(),
             changes: vec![change(1, ChangeKind::Raised)],
             history: history(700),
             asked: Mutex::new(Vec::new()),
@@ -96,7 +98,11 @@ impl AgentCalls for FakeAgent {
             Request::Lifespan => Reply::Lifespan(Box::new(self.lifespan.clone())),
             Request::Network { .. } => Reply::Network(Box::new(self.network.clone())),
             // The fake ignores the limit on purpose: the tool must bound what it shows even if the agent does not.
-            Request::Alarms { .. } => Reply::Alarms(self.alarms.clone()),
+            Request::Alarms { .. } => Reply::AlarmList(dyno_core::alarms::AlarmList {
+                alarms: self.alarms.clone(),
+                not_read: self.alarms_not_read.clone(),
+                tries_again: false,
+            }),
             Request::AlarmHistory { .. } => Reply::AlarmChanges(self.changes.clone()),
             Request::History { .. } => Reply::History(Box::new(self.history.clone())),
             other => return Err(format!("the fake agent was asked something unexpected: {other:?}")),
@@ -119,6 +125,7 @@ fn group(name: &str, pid: u32, cpu: f32, memory: u64) -> AppGroup {
         name: name.into(),
         exe: Some(format!("/Users/alice/Secret Project/{name} --token=hunter2")),
         pids: vec![pid, pid + 1, pid + 2],
+        started: None,
         cpu: Measured::Value(cpu),
         memory: Measured::Value(memory),
         disk_bps: Measured::Value(0.0),
@@ -139,6 +146,7 @@ fn live() -> LiveUpdate {
         total: 500_000_000_000,
         free: 125_000_000_000,
         removable: false,
+        read_at: dyno_core::time::Timestamp(0),
     }];
     system.network = vec![
         NetworkSample {
@@ -161,13 +169,13 @@ fn live() -> LiveUpdate {
         label: "Left fan".into(),
         rpm: 1800,
     }]);
-    system.battery = Reading::Available(BatterySample {
+    system.battery = Reading::Available(Some(BatterySample {
         charge: 80.0,
         source: PowerSource::Battery,
         health: 91.0,
         cycles: Some(212),
         seconds_to_empty: Some(7200),
-    });
+    }));
     LiveUpdate {
         system,
         pressure: MemoryPressure::Normal,
@@ -196,6 +204,7 @@ fn forecast(name: &str, subject: LifeSubject, mid: f32) -> LifeForecast {
         basis: vec![],
         history_days: 30.0,
         readings: 40,
+        last_at: None,
         restarted_at: None,
     }
 }
@@ -251,6 +260,7 @@ fn alarm(id: u64, rule: &str, title: &str) -> Alarm {
         first_seen: Timestamp(1_699_999_000_000),
         last_seen: Timestamp(1_699_999_900_000),
         repeat_count: 3,
+        times_begun: 1,
         current_value: Some(91.5),
         metric: None,
         notes: vec![],
@@ -260,6 +270,8 @@ fn alarm(id: u64, rule: &str, title: &str) -> Alarm {
         muted: false,
         chattering: false,
         expires_at: None,
+        not_known_since: None,
+        shelved_at: None,
     }
 }
 
@@ -300,7 +312,7 @@ fn history(n: usize) -> History {
         top_consumers: vec![],
         disk_trends: vec![],
         boots: vec![],
-        crashes: vec![],
+        crashes: Reading::Available(dyno_core::issues::Counted::all(vec![])),
         core_points: vec![],
     }
 }
@@ -697,6 +709,14 @@ fn alarms_lists_active_alarms_and_recent_history_without_details_or_paths() {
     let v = answer(&rig_with(agent, Policy::read_only()), "alarms", json!({}));
     assert_eq!(v["activeCount"], 0);
     assert_eq!(v["active"], json!([]));
+    // Alarms that could not be read are not none, and an alarm that nobody can check says since when.
+    let mut agent = FakeAgent::new();
+    agent.alarms_not_read = vec!["The saved alarms could not be read.".into()];
+    agent.alarms[0].not_known_since = Some(Timestamp(5));
+    let v = answer(&rig_with(agent, Policy::read_only()), "alarms", json!({}));
+    assert_eq!(v["activeCount"], Value::Null);
+    assert_eq!(v["mayBeMissing"], json!(["The saved alarms could not be read."]));
+    assert_eq!(v["active"][0]["notKnownSinceMs"], 5);
 }
 
 #[test]
@@ -783,7 +803,7 @@ fn a_sensor_that_needs_the_helper_or_is_missing_gets_a_reason() {
     let live = agent.live.as_mut().unwrap();
     live.system.temperatures = Reading::unavailable("Needs a vendor driver");
     live.via.temperatures = ReadVia::needs_admin("Temperatures need the helper");
-    live.system.battery = Reading::unavailable("No battery");
+    live.system.battery = Reading::Available(None);
     let r = rig_with(agent, Policy::read_only());
     let v = answer(&r, "sensors", json!({}));
     assert_eq!(v["temperatures"]["available"], json!(false));
@@ -798,7 +818,7 @@ fn a_sensor_that_needs_the_helper_or_is_missing_gets_a_reason() {
     let live = agent.live.as_mut().unwrap();
     live.system.temperatures = Reading::unavailable("Not on this OS");
     live.system.fans = Reading::unavailable("Not on this OS");
-    live.system.battery = Reading::unavailable("No battery");
+    live.system.battery = Reading::Available(None);
     live.system.gpu = Reading::unavailable("Not on this OS");
     let t = error_text(&rig_with(agent, Policy::read_only()), "sensors", json!({}));
     assert!(t.contains("Not on this OS") && t.contains("No battery"), "{t}");
@@ -898,6 +918,7 @@ fn output_is_bounded_in_rows_and_bytes_even_when_the_agent_sends_too_much() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         })
         .collect();
     agent.live.as_mut().unwrap().system.temperatures = Reading::Available(
@@ -1010,6 +1031,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: true,
+            read_at: dyno_core::time::Timestamp(0),
         },
         DiskSample {
             id: "b".into(),
@@ -1018,6 +1040,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         },
         DiskSample {
             id: "c".into(),
@@ -1026,6 +1049,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         },
         DiskSample {
             id: "d".into(),
@@ -1034,6 +1058,7 @@ fn disks_never_carry_a_user_name_from_a_mount_point_or_a_label() {
             total: 10,
             free: 5,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         },
     ];
     let v = answer(&rig_with(agent, Policy::read_only()), "disks", json!({}));

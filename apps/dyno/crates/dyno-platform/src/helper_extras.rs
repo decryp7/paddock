@@ -30,11 +30,8 @@ impl WindowsExtras {
 
 impl ExtrasReader for WindowsExtras {
     fn wake_requests(&self) -> Result<Vec<WakeRequest>, PlatformError> {
-        Ok(parse_requests(&self.runner.run(
-            &self.tool("powercfg"),
-            &["/requests".to_string()],
-            TIMEOUT,
-        )?))
+        let text = self.runner.run(&self.tool("powercfg"), &["/requests".to_string()], TIMEOUT)?;
+        parse_requests(&text).map_err(PlatformError::Failed)
     }
 }
 
@@ -81,10 +78,12 @@ mod tests {
 
     #[test]
     fn requests_are_parsed() {
-        let ok = ext(Box::new(Fake(true, "SYSTEM:\n[PROCESS] a.exe\n", "")));
+        let ok = ext(Box::new(Fake(true, "DISPLAY:\nNone.\n\nSYSTEM:\n[PROCESS] a.exe\n", "")));
         assert_eq!(ok.wake_requests().unwrap().len(), 1);
         assert!(ext(Box::new(Fake(false, "", "You do not have the permissions required")))
             .wake_requests()
             .is_err());
+        let odd = ext(Box::new(Fake(true, "Something else.\n", ""))).wake_requests();
+        assert!(odd.is_err(), "not an empty list: {odd:?}");
     }
 }

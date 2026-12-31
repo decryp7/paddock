@@ -5,14 +5,14 @@
 //! core lock.
 
 use crate::agent::{lock, now, Shared};
-use crate::store::{hardware_kind, Store};
+use crate::store::{hardware_kind, Store, StoreError};
 use dyno_core::alarms::feed::{from_lifespan, from_throttle, Observation};
 use dyno_core::diagnosis::ThrottleContext;
-use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, OsThrottle, NO_BATTERY};
+use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, NoLimit, OsThrottle, NO_BATTERY};
 use dyno_core::lifespan::{self, BatteryFacts, CapacityPoint, LifeSubject, LifespanOverview, SsdFacts, WearPoint};
 use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
-use dyno_core::throttle::{self, InputStatus, ThrottleInput, ThrottleOverview, ThrottleTracker, TrackerEvent, MAX_EPISODES};
+use dyno_core::throttle::{self, InputStatus, PastEpisodes, Tells, ThrottleInput, ThrottleOverview, ThrottleTracker, TrackerEvent};
 use dyno_core::time::{Timestamp, DAY, HOUR};
 use paddock_jobs::{Answer, SingleFlight};
 use std::sync::{Arc, Mutex};
@@ -39,10 +39,33 @@ struct State {
     tracker: ThrottleTracker,
     os: Reading<OsThrottle>,
     os_at: Option<Instant>,
+    /// Whether the system reports a limit. `None`: Dyno has not asked yet, or no try has worked so far.
+    reports_limit: Option<bool>,
     wear: Reading<Vec<DiskWear>>,
     battery: Reading<BatteryCapacity>,
     power_saver: Option<bool>,
 }
+
+impl State {
+    /// The system's own speed limit as last read, or nothing known when that reading is older than [`OS_SIGNAL_FRESH`].
+    fn fresh_limit(&self) -> OsThrottle {
+        match (&self.os, self.os_at) {
+            (Reading::Available(o), Some(t)) if t.elapsed() < OS_SIGNAL_FRESH => *o,
+            _ => OsThrottle::default(),
+        }
+    }
+
+    /// The same for the page, which says why nothing is known.
+    fn limit_said(&self) -> Reading<OsThrottle> {
+        match (&self.os, self.os_at) {
+            (Reading::Available(_), at) if at.is_none_or(|t| t.elapsed() >= OS_SIGNAL_FRESH) => Reading::unavailable(LIMIT_NOT_READ),
+            (said, _) => said.clone(),
+        }
+    }
+}
+
+/// Said instead of a speed limit that was read a while ago.
+const LIMIT_NOT_READ: &str = "Not known right now: Dyno reads it only while the processor is busy.";
 
 /// The hardware readers and what they last said.
 pub struct HardwareCentre {
@@ -138,6 +161,7 @@ impl HardwareCentre {
                 tracker: ThrottleTracker::new(),
                 os: Reading::unavailable("Not read yet"),
                 os_at: None,
+                reports_limit: None,
                 wear: Reading::unavailable("Not read yet"),
                 // Until the first slow read there is nothing to say about a battery.
                 battery: Reading::unavailable(NO_BATTERY),
@@ -157,7 +181,7 @@ impl HardwareCentre {
         *lock(&self.wear) = wear;
         *lock(&self.battery) = battery;
         let mut s = lock(&self.state);
-        s.os_at = None;
+        (s.os_at, s.reports_limit) = (None, None);
         s.os = Reading::unavailable("Not read yet");
     }
 
@@ -180,7 +204,7 @@ impl HardwareCentre {
     pub fn context(&self) -> ThrottleContext {
         let s = lock(&self.state);
         ThrottleContext {
-            os: s.os.value().copied().unwrap_or_default(),
+            os: s.fresh_limit(),
             power_saver: s.power_saver,
         }
     }
@@ -195,16 +219,19 @@ impl HardwareCentre {
             (stale && (sample.cpu.total >= BUSY_FOR_SIGNAL || limited), s.power_saver)
         };
         if due {
-            let reading = lock(&self.signals).read();
+            let (reading, reports) = match lock(&self.signals).read() {
+                Ok(limit) => (Reading::Available(limit), Some(true)),
+                Err(NoLimit::NotReported(why)) => (Reading::Unavailable(why), Some(false)),
+                Err(NoLimit::NotRead(why)) => (Reading::Unavailable(why), None),
+            };
             let mut s = lock(&self.state);
+            // A yes stays, and a try that failed says neither yes nor no.
+            s.reports_limit = s.reports_limit.max(reports);
             s.os = reading;
             s.os_at = Some(Instant::now());
         }
         let mut s = lock(&self.state);
-        let os = match (&s.os, s.os_at) {
-            (Reading::Available(o), Some(t)) if t.elapsed() < OS_SIGNAL_FRESH => *o,
-            _ => OsThrottle::default(),
-        };
+        let os = s.fresh_limit();
         let events = s.tracker.push(ThrottleInput::from_sample(sample, power_saver, os));
         let confidence = s.tracker.reading().map(|r| r.confidence);
         (events, confidence)
@@ -212,35 +239,51 @@ impl HardwareCentre {
 
     /// The Throttling page.
     pub fn throttle_overview(&self, store: &Store, sample: Option<&SystemSample>, t: Timestamp) -> ThrottleOverview {
-        let (reading, current, os, power_saver) = {
+        let (reading, current, os, reports_limit, power_saver) = {
             let s = lock(&self.state);
-            (s.tracker.reading().cloned(), s.tracker.current(), s.os.clone(), s.power_saver)
+            (
+                s.tracker.reading().cloned(),
+                s.tracker.current(),
+                s.limit_said(),
+                s.reports_limit,
+                s.power_saver,
+            )
         };
-        let episodes = store
-            .throttle_episodes(t.minus(EPISODE_DAYS * DAY), MAX_EPISODES as u32)
-            .unwrap_or_default();
-        let mut all = episodes.clone();
-        all.extend(current.clone());
+        let past = match store.throttle_episodes(t.minus(EPISODE_DAYS * DAY)) {
+            Ok(ended) => Reading::Available(PastEpisodes::of(ended, current.as_ref(), t)),
+            Err(e) => {
+                log::error!("dyno-agent: the throttling episodes could not be read from the store: {e}");
+                Reading::unavailable(crate::store::UNREAD)
+            }
+        };
         ThrottleOverview {
             at: t,
             reading: reading.unwrap_or_else(|| throttle::detect(&[])),
             current,
-            minutes_30d: throttle::total_minutes(&all, t),
-            episodes,
+            past,
+            tells: match reports_limit {
+                _ if sample.is_some_and(|s| clock(s).is_some()) => Tells::Yes,
+                Some(true) => Tells::Yes,
+                Some(false) => Tells::No,
+                None => Tells::NotLookedYet,
+            },
             inputs: inputs(sample, &os, power_saver),
         }
     }
 
     /// The Lifespan page: one forecast per SSD and battery, from the stored readings.
-    pub fn lifespan_overview(&self, store: &Store, t: Timestamp) -> LifespanOverview {
+    ///
+    /// # Errors
+    /// The store could not be read. Nobody takes that for a computer without an SSD and a battery.
+    pub fn lifespan_overview(&self, store: &Store, t: Timestamp) -> Result<LifespanOverview, StoreError> {
         let (wear_now, battery_now) = {
             let s = lock(&self.state);
             (s.wear.clone(), s.battery.clone())
         };
         let mut forecasts = Vec::new();
-        let ssds = store.hardware_devices(hardware_kind::SSD).unwrap_or_default();
+        let ssds = store.hardware_devices(hardware_kind::SSD)?;
         for device in ssds {
-            let rows: Vec<(Timestamp, DiskWear)> = store.hardware_readings(hardware_kind::SSD, &device).unwrap_or_default();
+            let rows: Vec<(Timestamp, DiskWear)> = store.hardware_readings(hardware_kind::SSD, &device)?;
             let Some((last_at, latest)) = rows.last().cloned() else { continue };
             if t.since(last_at) > DEVICE_STALE_MS {
                 continue;
@@ -267,10 +310,10 @@ impl HardwareCentre {
             };
             forecasts.push(lifespan::unavailable(LifeSubject::Ssd, "SSD", &reason));
         }
-        let batteries = store.hardware_devices(hardware_kind::BATTERY).unwrap_or_default();
+        let batteries = store.hardware_devices(hardware_kind::BATTERY)?;
         let mut any_battery = false;
         for device in batteries {
-            let rows: Vec<(Timestamp, BatteryCapacity)> = store.hardware_readings(hardware_kind::BATTERY, &device).unwrap_or_default();
+            let rows: Vec<(Timestamp, BatteryCapacity)> = store.hardware_readings(hardware_kind::BATTERY, &device)?;
             let Some((last_at, latest)) = rows.last().cloned() else { continue };
             if t.since(last_at) > DEVICE_STALE_MS {
                 continue;
@@ -300,7 +343,7 @@ impl HardwareCentre {
                 Reading::Available(_) => {}
             }
         }
-        LifespanOverview { at: t, forecasts }
+        Ok(LifespanOverview { at: t, forecasts })
     }
 
     /// Reads SSD wear and battery capacity now (slow: external tools), remembering the answers.
@@ -314,21 +357,33 @@ impl HardwareCentre {
     }
 }
 
+const LIMIT_LABEL: &str = "The system's own speed limit";
+
+/// The clock and the speed that it should reach, in MHz.
+fn clock(sample: &SystemSample) -> Option<(u32, u32)> {
+    let (now, full) = (sample.cpu.frequency_mhz, sample.cpu.base_frequency_mhz);
+    (now > 0 && full > 0).then_some((now, full))
+}
+
 fn inputs(sample: Option<&SystemSample>, os: &Reading<OsThrottle>, power_saver: Option<bool>) -> Vec<InputStatus> {
     let status = |label: &str, ok: bool, yes: String, no: &str| InputStatus {
         label: label.into(),
         available: ok,
         detail: if ok { yes } else { no.into() },
     };
-    let clock = sample.filter(|s| s.cpu.frequency_mhz > 0 && s.cpu.base_frequency_mhz > 0);
-    let temp = sample.and_then(|s| s.hottest());
+    let Some(sample) = sample else {
+        let labels = ["CPU clock speed", "Temperature", LIMIT_LABEL, "Battery-saving mode"];
+        return labels
+            .map(|label| status(label, false, String::new(), "Dyno has not measured yet."))
+            .into();
+    };
+    let clock = clock(sample);
+    let temp = sample.hottest();
     vec![
         status(
             "CPU clock speed",
             clock.is_some(),
-            clock.map_or(String::new(), |s| {
-                format!("{} MHz of {} MHz", s.cpu.frequency_mhz, s.cpu.base_frequency_mhz)
-            }),
+            clock.map_or(String::new(), |(now, full)| format!("{now} MHz of {full} MHz")),
             "This machine does not report the CPU's clock speed.",
         ),
         status(
@@ -339,7 +394,7 @@ fn inputs(sample: Option<&SystemSample>, os: &Reading<OsThrottle>, power_saver: 
         ),
         match os {
             Reading::Available(o) => InputStatus {
-                label: "The system's own speed limit".into(),
+                label: LIMIT_LABEL.into(),
                 available: true,
                 detail: o.speed_limit_percent.map_or_else(
                     || "Reported: no limit recorded".to_string(),
@@ -347,7 +402,7 @@ fn inputs(sample: Option<&SystemSample>, os: &Reading<OsThrottle>, power_saver: 
                 ),
             },
             Reading::Unavailable(r) => InputStatus {
-                label: "The system's own speed limit".into(),
+                label: LIMIT_LABEL.into(),
                 available: false,
                 detail: r.clone(),
             },
@@ -459,10 +514,11 @@ pub fn slow_cycle(shared: &Arc<Shared>) {
     }
     let (forecasts, alarms) = {
         let core = lock(&shared.core);
-        (
-            shared.hardware.lifespan_overview(&core.store, t).forecasts,
-            core.settings.hardware_alarms.lifespan,
-        )
+        match shared.hardware.lifespan_overview(&core.store, t) {
+            Ok(overview) => (overview.forecasts, core.settings.hardware_alarms.lifespan),
+            // Nobody knows whether an alarm is over, so each stays as it is until the next cycle.
+            Err(e) => return log::error!("dyno-agent: the hardware readings could not be read from the store: {e}"),
+        }
     };
     for f in forecasts {
         observe(shared, from_lifespan(&f, alarms && f.needs_attention()), t);
@@ -495,8 +551,11 @@ pub fn run_background(shared: &Arc<Shared>) {
         let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if last_facts.is_none_or(|t| t.elapsed() >= crate::agent::FACTS_TTL) && started.elapsed() >= Duration::from_secs(5) {
                 last_facts = Some(Instant::now());
-                let f = crate::handlers::facts(shared);
-                shared.hardware.set_power_saver(f.power_plan.value().map(|p| p.power_saver));
+                let facts = crate::handlers::facts(shared, dyno_core::read_at::Wants::WhatIsKept)
+                    .inspect_err(|e| log::warn!("dyno-agent: the facts about this computer could not be read: {}", e.message));
+                // Not known when they could not be read.
+                let plan = facts.ok().and_then(|f| f.into_value().power_plan.value().cloned());
+                shared.hardware.set_power_saver(plan.map(|p| p.power_saver));
             }
             let slow_due = match last_slow {
                 None => started.elapsed() >= SLOW_FIRST_AFTER,
@@ -611,25 +670,24 @@ mod tests {
     }
 
     use super::*;
-    use dyno_core::hardware::OsThrottle;
     use dyno_core::metrics::{BatterySample, PowerSource, Temperature};
     use dyno_core::time::SECOND;
     use dyno_platform::hardware::{FakeBattery, FakeThrottle, FakeWear};
 
     fn sample(at_s: i64, load: f32, mhz: u32) -> SystemSample {
         let mut platform = dyno_platform::fake::Fake::new().platform();
-        let mut s = platform.sensors.sample(Timestamp(at_s * SECOND));
+        let mut s = platform.sensors.sample(Timestamp(at_s * SECOND)).unwrap();
         s.at = Timestamp(at_s * SECOND);
         s.cpu.total = load;
         s.cpu.frequency_mhz = mhz;
         s.cpu.base_frequency_mhz = 3_000;
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 80.0,
             source: PowerSource::Ac,
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
-        });
+        }));
         s.temperatures = Reading::Available(vec![Temperature {
             label: "CPU".into(),
             celsius: 98.0,
@@ -640,7 +698,10 @@ mod tests {
 
     fn centre(os: Reading<OsThrottle>) -> HardwareCentre {
         HardwareCentre::new(
-            Box::new(FakeThrottle(vec![os])),
+            Box::new(FakeThrottle(vec![match os {
+                Reading::Available(limit) => Ok(limit),
+                Reading::Unavailable(why) => Err(NoLimit::NotReported(why)),
+            }])),
             Box::new(FakeWear(Reading::unavailable("no smartctl"))),
             Box::new(FakeBattery(Reading::unavailable(NO_BATTERY))),
         )
@@ -681,6 +742,82 @@ mod tests {
         assert!(!o.inputs[3].available);
     }
 
+    /// 1.1.0 took a store that it could not read for a computer that was never throttled and has no drive.
+    #[test]
+    fn a_store_that_cannot_be_read_is_not_an_empty_one() {
+        let c = centre(Reading::unavailable("never read"));
+        let store = Store::memory().unwrap();
+        assert!(c.lifespan_overview(&store, Timestamp(0)).is_ok());
+        store.loses("throttle_episodes");
+        store.loses("hardware_readings");
+        let past = c.throttle_overview(&store, None, Timestamp(0)).past;
+        assert_eq!(past, Reading::unavailable(crate::store::UNREAD));
+        assert!(c.lifespan_overview(&store, Timestamp(0)).is_err());
+    }
+
+    #[test]
+    fn before_the_first_measurement_nothing_is_said_about_the_computer() {
+        let c = centre(Reading::unavailable("never read"));
+        let overview = c.throttle_overview(&Store::memory().unwrap(), None, Timestamp(0));
+        assert_eq!(overview.tells, Tells::NotLookedYet);
+        let all = overview.inputs;
+        assert!(
+            all.len() == 4 && all.iter().all(|i| i.detail == "Dyno has not measured yet."),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn a_speed_limit_from_a_while_ago_is_not_one_of_now() {
+        let c = centre(Reading::Available(OsThrottle {
+            speed_limit_percent: Some(55),
+            ..OsThrottle::default()
+        }));
+        c.on_sample(&sample(0, 95.0, 1_650));
+        let (now, store) = (sample(0, 95.0, 1_650), Store::memory().unwrap());
+        let said = |c: &HardwareCentre| c.throttle_overview(&store, Some(&now), Timestamp(0)).inputs[2].clone();
+        assert!(said(&c).available && c.context().os.speed_limit_percent == Some(55));
+        lock(&c.state).os_at = Instant::now().checked_sub(OS_SIGNAL_FRESH);
+        assert_eq!(c.context().os, OsThrottle::default(), "a diagnosis doesn't name it as the cause");
+        assert_eq!((said(&c).available, said(&c).detail.as_str()), (false, LIMIT_NOT_READ));
+    }
+
+    /// A Mac reports no base speed, and its limit is read only while it is busy.
+    #[test]
+    fn a_computer_that_reports_a_limit_does_so_also_while_it_is_idle() {
+        let c = centre(Reading::Available(OsThrottle {
+            thermal: Some(false),
+            ..OsThrottle::default()
+        }));
+        let of = |load| {
+            let mut sample = sample(0, load, 3_200);
+            sample.cpu.base_frequency_mhz = 0;
+            sample
+        };
+        let (store, idle) = (Store::memory().unwrap(), of(3.0));
+        let tells = |c: &HardwareCentre| c.throttle_overview(&store, Some(&idle), Timestamp(0)).tells;
+        c.on_sample(&idle);
+        assert_eq!(tells(&c), Tells::NotLookedYet);
+        c.on_sample(&of(95.0));
+        assert_eq!(tells(&c), Tells::Yes);
+        lock(&c.state).os_at = Instant::now().checked_sub(OS_SIGNAL_FRESH);
+        assert_eq!(tells(&c), Tells::Yes, "however long ago that was");
+        *lock(&c.signals) = Box::new(FakeThrottle(vec![Err(NoLimit::NotRead("It did not answer.".into()))]));
+        lock(&c.state).os_at = None;
+        c.on_sample(&of(95.0));
+        assert_eq!(tells(&c), Tells::Yes, "one failed try doesn't take it back");
+        let blind = centre(Reading::unavailable("Windows does not say"));
+        *lock(&blind.signals) = Box::new(FakeThrottle(vec![
+            Err(NoLimit::NotRead("It did not start.".into())),
+            Err(NoLimit::NotReported("Windows does not say".into())),
+        ]));
+        blind.on_sample(&of(95.0));
+        assert_eq!(tells(&blind), Tells::NotLookedYet, "the first try failed");
+        lock(&blind.state).os_at = None;
+        blind.on_sample(&of(95.0));
+        assert_eq!(tells(&blind), Tells::No);
+    }
+
     #[test]
     fn an_idle_machine_never_asks_the_system_and_is_not_throttled() {
         let c = centre(Reading::unavailable("never read"));
@@ -691,7 +828,7 @@ mod tests {
         let store = Store::memory().unwrap();
         let o = c.throttle_overview(&store, None, Timestamp(40 * SECOND));
         assert_eq!(o.reading.verdict, throttle::Verdict::NotBusy);
-        assert_eq!(o.minutes_30d, 0);
+        assert_eq!(o.past, Reading::Available(PastEpisodes::default()));
         assert!(o.inputs.iter().all(|i| !i.available), "{:?}", o.inputs);
         assert_eq!(c.context().os, OsThrottle::default());
     }
@@ -716,7 +853,7 @@ mod tests {
         let c = centre(Reading::unavailable("x"));
         let store = Store::memory().unwrap();
         // Nothing stored and no reader: the SSD says why, the desktop has no battery card.
-        let o = c.lifespan_overview(&store, Timestamp(0));
+        let o = c.lifespan_overview(&store, Timestamp(0)).unwrap();
         assert_eq!(o.forecasts.len(), 1);
         assert!(
             matches!(&o.forecasts[0].outcome, lifespan::LifeOutcome::Unavailable { reason } if reason == "no smartctl")
@@ -743,7 +880,7 @@ mod tests {
                 .unwrap();
         }
         let now = Timestamp(t0 + 160 * 12 * HOUR);
-        let o = c.lifespan_overview(&store, now);
+        let o = c.lifespan_overview(&store, now).unwrap();
         let battery = o
             .forecasts
             .iter()
@@ -752,7 +889,7 @@ mod tests {
         assert!(battery.readings >= 100, "{battery:?}");
         assert!(battery.mid_days().is_some(), "{battery:?}");
         // A device not seen for weeks drops out.
-        let later = c.lifespan_overview(&store, now.plus(40 * DAY));
+        let later = c.lifespan_overview(&store, now.plus(40 * DAY)).unwrap();
         assert!(later.forecasts.iter().all(|f| f.subject != LifeSubject::Battery));
     }
 

@@ -8,7 +8,9 @@ use crate::discovery::Discovery;
 use crate::paths::Dirs;
 use crate::wire;
 use crate::{Running, StartError};
+use dyno_core::names;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
+use dyno_core::read_at::Wants;
 use paddock_ipc::{BodyOptions, BodyPeer};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -98,11 +100,21 @@ fn spawn_signal_watch() {
     }
 }
 
-const USAGE: &str = "dyno-agent — measures your computer and keeps its history\n\n\
-usage:\n  dyno-agent run                 run in the foreground (what the service starts)\n  dyno-agent status              is an agent running?\n  \
-dyno-agent stop                ask the running agent to exit\n  dyno-agent once                print one measurement as JSON (changes nothing)\n  \
-dyno-agent bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
-dyno-agent service install|uninstall|status|ensure   register it to start at login\n";
+/// The help text.
+fn usage() -> String {
+    let agent = names::AGENT;
+    format!(
+        "{agent} — measures your computer and keeps its history\n\n\
+usage:\n  {agent} run                 run in the foreground; with {WAIT} (what the service starts) it waits while another one runs\n  {agent} status              is an agent running?\n  \
+{agent} stop                ask the running agent to exit\n  {agent} once                print one measurement as JSON (changes nothing)\n  \
+{agent} bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
+{agent} service install|uninstall|status|ensure   register it to start at login\n"
+    )
+}
+
+/// The word behind `run` in the login service's definition: while another agent holds the data folder this one waits for its turn.
+/// Without it the service manager would start one after another, each ending with [`EXIT_ALREADY_RUNNING`], for as long as the other runs.
+pub const WAIT: &str = "--wait";
 
 /// The exit code of `run` when another agent already runs for the data folder: this one started nothing and changed
 /// nothing (the app then connects to the running one).
@@ -113,11 +125,21 @@ pub const EXIT_ALREADY_RUNNING: i32 = 3;
 /// `Dirs::current` already uses for "no usable data folder" (`EX_CONFIG`).
 pub const EXIT_DATA_FOLDER_REFUSED: i32 = 78;
 
+/// The agent's whole program. It ends the process.
+pub fn program() -> ! {
+    // Redirected output (the app, CI, `Start-Process -RedirectStandardOutput`) works as is; a terminal's console is attached.
+    paddock_proc::console::attach_parent_console();
+    let code = paddock_proc::self_test::handle(names::AGENT, env!("CARGO_PKG_VERSION"), &[])
+        .unwrap_or_else(|| main(std::env::args().skip(1).collect()));
+    std::process::exit(code)
+}
+
 /// Runs the command line; returns the exit code.
 pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match args.as_slice() {
-        ["run"] => return run_exit_code(run()),
+        ["run"] => return run_exit_code(run(Taken::Refuses)),
+        ["run", WAIT] => return run_exit_code(run(Taken::Waits)),
         ["status"] => status(),
         ["stop"] => stop(),
         ["once"] => once(),
@@ -137,25 +159,26 @@ pub fn main(args: Vec<String>) -> i32 {
             Ok(())
         }
         _ => {
-            eprint!("{USAGE}");
+            eprint!("{}", usage());
             return 2;
         }
     };
     match out {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             1
         }
     }
 }
 
-/// `dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
+/// `paddock-dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
 /// bug report names the exact build; without a commit (a local build) only the version.
 pub fn version_line(version: &str, commit: Option<&str>) -> String {
+    let agent = names::AGENT;
     match commit.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => format!("dyno-agent {version} (build {c})"),
-        None => format!("dyno-agent {version}"),
+        Some(c) => format!("{agent} {version} (build {c})"),
+        None => format!("{agent} {version}"),
     }
 }
 
@@ -169,14 +192,28 @@ pub fn connect(dirs: &Dirs) -> Result<(BodyPeer<Message>, Discovery), String> {
     Ok((peer, d))
 }
 
+/// So long an ordinary answer may take.
+const ASK: Duration = Duration::from_secs(15);
+
 /// Sends one request and unwraps the reply.
 pub fn ask(peer: &BodyPeer<Message>, request: Request) -> Result<Reply, String> {
-    ask_within(peer, request, Duration::from_secs(15))
+    ask_within(peer, request, ASK)
 }
 
 /// Like [`ask`] with an explicit deadline, for requests that read slow system sources (hardware inventory, diagnostics).
 pub fn ask_within(peer: &BodyPeer<Message>, request: Request, within: Duration) -> Result<Reply, String> {
-    match peer.call(Message::Request(Box::new(request)), within) {
+    ask_as(peer, request, Wants::WhatIsKept, within)
+}
+
+/// The same for somebody who may want it read anew.
+pub fn ask_as(peer: &BodyPeer<Message>, request: Request, wants: Wants, within: Duration) -> Result<Reply, String> {
+    match peer.call(
+        Message::Request {
+            request: Box::new(request),
+            wants,
+        },
+        within,
+    ) {
         Ok(Message::Reply(r)) => (*r).map_err(|e| e.message),
         Ok(_) => Err("The agent sent something unexpected.".into()),
         Err(e) => Err(e.to_string()),
@@ -186,9 +223,19 @@ pub fn ask_within(peer: &BodyPeer<Message>, request: Request, within: Duration) 
 /// Starts the job `spec`, waits until it ends and returns what it produced, or the message it ended with. For callers that
 /// want the answer and have nothing to show meanwhile (the CLI, the tests); the app shows the progress instead.
 pub fn run_job(peer: &BodyPeer<Message>, spec: dyno_core::jobs::JobSpec, within: Duration) -> Result<dyno_core::jobs::JobOutput, String> {
+    run_job_as(peer, spec, Wants::WhatIsKept, within)
+}
+
+/// The same for somebody who may want it read anew.
+pub fn run_job_as(
+    peer: &BodyPeer<Message>,
+    spec: dyno_core::jobs::JobSpec,
+    wants: Wants,
+    within: Duration,
+) -> Result<dyno_core::jobs::JobOutput, String> {
     use paddock_jobs::wire::WireState;
     let started = std::time::Instant::now();
-    let Reply::Job(job) = ask(peer, Request::StartJob { spec })? else {
+    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, ASK)? else {
         return Err("The agent sent something unexpected.".into());
     };
     loop {
@@ -248,22 +295,56 @@ fn run_exit_code(out: Result<(), StartError>) -> i32 {
     match out {
         Ok(()) => 0,
         Err(e @ StartError::AlreadyRunning(_)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             EXIT_ALREADY_RUNNING
         }
         Err(StartError::DataFolderRefused(e)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             EXIT_DATA_FOLDER_REFUSED
         }
         Err(StartError::Failed(e)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             log::error!(ErrorCode = "StartFailed", ErrorChain = e.as_str(); "Agent could not start");
             1
         }
     }
 }
 
-fn run() -> Result<(), StartError> {
+/// What `run` does while another agent holds the data folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Refuses,
+    Waits,
+}
+
+/// Waits until nobody holds the data folder. `false`: a signal came first, or the program's file was replaced, and the service manager starts
+/// the new one. It has no other end: the service manager ends it when it isn't wanted any more.
+fn waits_its_turn(dirs: &Dirs) -> bool {
+    let held = || crate::instance::is_held_now(dirs);
+    if !held() {
+        return true;
+    }
+    let holder = Discovery::read(&dirs.discovery()).map_or(0, |d| d.pid);
+    log::info!(HolderPid = holder, ElapsedMs = crate::logging::elapsed_ms(); "Agent waits: another agent holds the data folder");
+    let is_old = || crate::build_id::own_file().is_some_and(crate::build_id::OwnFile::has_changed);
+    // Asked once more when the other one has ended: it often ends because the files were replaced.
+    while held() || is_old() {
+        if is_old() {
+            log::info!(Reason = "the program's file was replaced", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
+        if SIGNALLED.load(Ordering::SeqCst) {
+            log::info!(Reason = "signal", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
+        // pace: how soon it takes over once the other one has ended.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    log::info!(ElapsedMs = crate::logging::elapsed_ms(); "Agent's turn: the data folder is free");
+    true
+}
+
+fn run(taken: Taken) -> Result<(), StartError> {
     let dirs = Dirs::current();
     // Before the log, the lock and the markers: each of them writes into the data folder, and a refused one is never written to.
     if let Err(text) = crate::paths::check_root(&dirs) {
@@ -271,7 +352,6 @@ fn run() -> Result<(), StartError> {
         crate::logging::log_refusal(&dirs);
         return Err(StartError::DataFolderRefused(text));
     }
-    let dirs = dirs.clone().with_log_folder(crate::logging::log_dir(&dirs));
     // First: the agent's own dated log (and its panic hook), so every step below is in a file even under launchd.
     let _log = crate::logging::install(&dirs);
     log::info!(
@@ -282,16 +362,32 @@ fn run() -> Result<(), StartError> {
         Version = env!("CARGO_PKG_VERSION");
         "Agent starting"
     );
+    crate::build_id::own_file();
     install_signal_handlers();
     spawn_signal_watch();
-    let (platform, details) = platforms(&dirs);
-    // Takes the data folder's agent lock first: a second agent exits here, before it opens or writes anything.
     let root = dirs.root().to_path_buf();
-    let running = Running::start_os(dirs, platform, details, reveal())?;
+    let running = loop {
+        if taken == Taken::Waits && !waits_its_turn(&dirs) {
+            STOPPED.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        let (platform, details) = platforms(&dirs);
+        // Takes the data folder's agent lock first: a second agent ends here, before it opens or writes anything.
+        match Running::start_os(dirs.clone(), platform, details, reveal()) {
+            // Another one was quicker.
+            Err(StartError::AlreadyRunning(_)) if taken == Taken::Waits => {}
+            started => break started?,
+        }
+    };
     // The lock is held, so this is the one agent: say whether the last one died, and leave this run's marker.
     let (run_marker, _previous) =
         paddock_startup::run_marker::begin(&root, "agent", std::process::id(), &paddock_startup::lifecycle::os_probe);
-    eprintln!("dyno-agent {} running (pid {})", env!("CARGO_PKG_VERSION"), running.discovery.pid);
+    eprintln!(
+        "{} {} running (pid {})",
+        names::AGENT,
+        env!("CARGO_PKG_VERSION"),
+        running.discovery.pid
+    );
     log::info!(ElapsedMs = crate::logging::elapsed_ms(), Pid = running.discovery.pid; "Agent running");
     log_socket_view();
     RUNNING.store(true, Ordering::SeqCst);
@@ -369,14 +465,14 @@ fn view() -> Result<(), String> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "`dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
+    reason = "`paddock-dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
 )]
 fn once() -> Result<(), String> {
     let mut p = dyno_platform::platform(&std::env::temp_dir());
     let t = crate::agent::now();
-    p.sensors.sample(t);
+    p.sensors.sample(t).map_err(|e| e.to_string())?;
     std::thread::sleep(Duration::from_millis(1_000));
-    let sample = p.sensors.sample(crate::agent::now());
+    let sample = p.sensors.sample(crate::agent::now()).map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&sample).map_err(|e| e.to_string())?);
     Ok(())
 }
@@ -404,7 +500,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     let (platform, details) = platforms(&dirs);
     let running = Running::start_os(dirs.clone(), platform, details, Box::new(|_| Ok(())))?;
     let (peer, _) = connect(&dirs)?;
-    let seen = Arc::new(Mutex::new((0u64, 0f32, 0u64)));
+    let seen = Arc::new(Mutex::new((0u64, None::<dyno_core::protocol::Overhead>)));
     let s = seen.clone();
     let listener = {
         let (conn_peer, _) = connect(&dirs)?;
@@ -417,8 +513,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
                 if let Message::Live(l) = m {
                     let mut g = crate::agent::lock(&s);
                     g.0 += 1;
-                    g.1 = l.overhead.agent_cpu;
-                    g.2 = l.overhead.agent_memory;
+                    g.1 = Some(l.overhead);
                 }
             }),
         )
@@ -435,7 +530,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     std::thread::sleep(Duration::from_secs(seconds.max(5)));
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, kind);
     let (cpu, rss) = sys.process(me).map(|p| (p.cpu_usage(), p.memory())).unwrap_or((0.0, 0));
-    let (updates, reported_cpu, reported_mem) = *crate::agent::lock(&seen);
+    let (updates, reported) = *crate::agent::lock(&seen);
     drop((peer, listener));
     running.stop();
     paddock_proc::cleanup::remove_dir_all_warn(&tmp);
@@ -445,8 +540,8 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
         "liveUpdates": updates,
         "cpuPercentOfOneCore": cpu,
         "residentMegabytes": rss as f64 / 1_048_576.0,
-        "agentReportedCpuPercentOfOneCore": reported_cpu,
-        "agentReportedMegabytes": reported_mem as f64 / 1_048_576.0,
+        "agentReportedCpuPercentOfOneCore": reported.and_then(|own| own.agent_cpu()),
+        "agentReportedMegabytes": reported.and_then(|own| own.agent_memory()).map(|bytes| bytes as f64 / 1_048_576.0),
         "logicalCores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
         "note": "in-process agent + one subscriber asking for the full process list; the sampling loop adapts to the load",
     });
@@ -459,7 +554,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     reason = "the bench command's own scratch folder, removed when the command ends"
 )]
 fn tempfile_dir() -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("dyno-bench-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("paddock-dyno-bench-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -521,9 +616,9 @@ mod tests {
 
     #[test]
     fn the_version_line_names_the_build_commit_when_there_is_one() {
-        assert_eq!(version_line("1.1.0", Some("abc1234")), "dyno-agent 1.1.0 (build abc1234)");
-        assert_eq!(version_line("1.1.0", Some(" ")), "dyno-agent 1.1.0");
-        assert_eq!(version_line("1.1.0", None), "dyno-agent 1.1.0");
+        assert_eq!(version_line("1.1.0", Some("abc1234")), "paddock-dyno-agent 1.1.0 (build abc1234)");
+        assert_eq!(version_line("1.1.0", Some(" ")), "paddock-dyno-agent 1.1.0");
+        assert_eq!(version_line("1.1.0", None), "paddock-dyno-agent 1.1.0");
     }
 
     #[test]

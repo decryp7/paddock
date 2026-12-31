@@ -3,9 +3,10 @@ use gpui::menu;
 use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
+use gpui::tip::tip;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString, Styled,
-    TestAppContext, Window, WindowOptions, div, px,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, TestAppContext, Window, WindowOptions, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -249,8 +250,11 @@ fn the_keyboard_moves_the_selection_and_the_view_follows(cx: &mut TestAppContext
         assert_eq!(s.selected(), Some(place), "{key}");
         assert!(s.page.shows(&format!("row-{place}")), "{key}");
     }
-    s.page.press("enter");
-    assert_eq!(s.said.borrow().last(), Some(&Event::Opened(0)));
+    for key in ["enter", "space"] {
+        s.said.borrow_mut().clear();
+        s.page.press(key);
+        assert_eq!(s.said.borrow()[..], [Event::Opened(0)], "{key}");
+    }
     // Without ranges Shift selects one row too.
     s.page.press("shift-down").press("shift-down");
     assert_eq!(s.read(Table::range), Some(2..=2));
@@ -402,6 +406,15 @@ fn a_menu_belongs_to_its_row_and_gives_the_keyboard_back(cx: &mut TestAppContext
     assert!(s.page.shows("menu-of-5"));
     s.page.press("escape").press("down");
     assert_eq!(s.selected(), Some(6));
+}
+
+/// Numbers end at the right edge of their column, and so does their title.
+#[gpui::test]
+fn the_arrow_of_a_number_column_stands_before_its_title(cx: &mut TestAppContext) {
+    let s = show(cx, 5, |t| t);
+    s.page.click("title-size");
+    let [title, arrow] = ["title-size", "sorted-size"].map(|name| s.page.bounds(name).unwrap());
+    assert!(title.right() - arrow.right() > px(20.0), "{title:?} {arrow:?}");
 }
 
 /// A live list sorts again while its menu is open.
@@ -664,4 +677,58 @@ fn a_text_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
     assert!(!whole(&s, "row-3"));
     // Row 8 holds a long text.
     assert!(whole(&s, "row-8"));
+    // It doesn't cover an open menu.
+    s.page.click_other("row-3");
+    assert!(s.page.shows("menu-0"));
+    assert!(!whole(&s, "row-8"));
+    s.page.press("escape");
+    assert!(whole(&s, "row-8"));
+}
+
+/// Two cells that draw the same sign, as a value does that nobody knows. Each has its own reason.
+struct Signs;
+
+impl Rows for Signs {
+    type Key = u64;
+    fn count(&self) -> u64 {
+        2
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        Some(place)
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        Some(*key)
+    }
+    fn text(&self, _: u64, _: &'static str, _: &App) -> SharedString {
+        SharedString::default()
+    }
+    fn cell(&self, place: u64, column: &'static str, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+        let sign = div()
+            .id("sign")
+            .w_full()
+            .h(px(10.0))
+            .debug_selector(move || format!("{column}-{place}"));
+        Some(sign.tooltip(tip(format!("Why {column} is not known."))).into_any_element())
+    }
+}
+
+/// A page gives its sign one name. The table keeps the cells apart, so that no page has to think of it.
+#[gpui::test]
+fn each_sign_of_a_row_says_its_own_reason(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let columns = vec![Column::new("first", "First"), Column::new("second", "Second")];
+    let window = open(&cx, |cx| Table::new(Signs, columns, cx));
+    let page = Page::new("signs", window.into(), &cx);
+    page.resize(600.0, 200.0);
+    for sign in ["first-0", "second-0", "second-1", "first-1"] {
+        page.point_at(sign, 0.0, 0.0);
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(page.shows("tip"), "{sign} says nothing");
+        // Away from every cell, so that the next one can't live on this tip.
+        page.point_at("table-head", 0.0, 0.0);
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!page.shows("tip"), "{sign}: it stays");
+    }
 }

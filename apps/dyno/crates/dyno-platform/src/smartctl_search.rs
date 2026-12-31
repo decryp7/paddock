@@ -7,6 +7,7 @@
 use crate::tool_install::{smartctl_path, PINS};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_requests::ToolKind;
+use dyno_core::names::HELPER;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -86,7 +87,7 @@ fn windows_stages<'a>(env: &'a dyn SearchEnv) -> Vec<Box<dyn Fn() -> Vec<PathBuf
                 PINS.iter()
                     .find(|p| p.tool == ToolKind::Smartmontools && p.host == HelperHost::Windows),
             ) {
-                let tools = win_join(&data, r"Dyno\Helper\tools");
+                let tools = win_join(&data, &format!(r"{}\Helper\tools", HELPER.folder));
                 v.push(smartctl_path(&tools, pin.version));
             }
             v
@@ -198,7 +199,7 @@ mod tests {
         };
         let pf = at(r"C:\Program Files\smartmontools\bin\smartctl.exe");
         let x86 = at(r"C:\Program Files (x86)\smartmontools\bin\smartctl.exe");
-        let helper = at(r"C:\ProgramData\Dyno\Helper\tools\smartmontools-7.5\bin\smartctl.exe");
+        let helper = at(r"C:\ProgramData\Paddock Dyno\Helper\tools\smartmontools-7.5\bin\smartctl.exe");
         let reg = at(r"E:\Apps\smartmontools\bin\smartctl.exe");
         let path = at(r"D:\Tools\smart\smartctl.exe");
         assert!(pf < x86 && x86 < helper && helper < reg && reg < path, "{list:?}");

@@ -1,6 +1,16 @@
 # Every child process Dyno starts goes through `dyno_platform::process::command` (it opens no console window on
 # Windows and always gets a timeout). Tests and build scripts may allow this lint.
 disallowed-methods = [
+    # As in kit/clippy.toml: a program that uses the kit uses its parts and not those below it. allow-invalid: most crates here have no window.
+    { path = "gpui::App::show_system_notification", allow-invalid = true, reason = "a message is posted with paddock_desktop::notices, which knows the quiet hours, the limits and the level" },
+    { path = "gpui::App::open_window", allow-invalid = true, reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
+    { path = "gpui::AsyncApp::open_window", allow-invalid = true, reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
+    { path = "gpui_kit::open_window", allow-invalid = true, reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
+    { path = "gpui_platform::application", allow-invalid = true, reason = "a test must never start the real platform: it would open windows on the screen of whoever works here; a program starts with paddock_desktop::app::run (tests: paddock_kit::test_support)" },
+    { path = "gpui_platform::current_platform", allow-invalid = true, reason = "a test must never start the real platform: it would open windows on the screen of whoever works here; a program starts with paddock_desktop::app::run (tests: paddock_kit::test_support)" },
+    { path = "gpui_platform::headless", allow-invalid = true, reason = "a test must never start the real platform: it would open windows on the screen of whoever works here; a program starts with paddock_desktop::app::run (tests: paddock_kit::test_support)" },
+    { path = "gpui::StatefulInteractiveElement::on_click", allow-invalid = true, reason = "what can be clicked calls gpui::press::Clicks::clicks: a click belongs to the thing that was pressed" },
+    { path = "gpui_base::Button::on_click", allow-invalid = true, reason = "what can be clicked calls gpui::press::Clicks::clicks: a click belongs to the thing that was pressed" },
     { path = "std::env::vars", reason = "panics on a variable that is not valid Unicode: read the environment through paddock_env::vars (skips and names it)" },
     # ADR 0100 amendment 2026-11-16: the environment is process-wide, and tests share one process under the plain harness; a
     # change made outside the test kit's lock is seen by every other test thread (the hermetic flake, fixed in 9ac185c24). Change
@@ -133,6 +143,14 @@ disallowed-methods = [
 # allow-invalid: Clippy does not report a path into a crate that is not in the graph (measured 2026-11-08), and once keyring
 # is back in the graph the path resolves and the ban bites.
 disallowed-types = [
+    # As in kit/clippy.toml: a program that uses the kit uses its parts and not those below it. allow-invalid: most crates here have no window.
+    { path = "gpui_component::menu::PopupMenu", allow-invalid = true, reason = "every menu is the one of paddock_kit::menu: its edge can be seen in more contrast" },
+    { path = "gpui_component::select::SelectState", allow-invalid = true, reason = "a field with a few entries is paddock_kit::field::Field::choice, which opens the one menu" },
+    { path = "gpui_component::tooltip::Tooltip", allow-invalid = true, reason = "the text under the pointer is paddock_kit::tip::tip: its edge can be seen in more contrast" },
+    { path = "gpui_component::button::Button", allow-invalid = true, reason = "every page has the one button of the design guide: gpui::button::Button" },
+    { path = "gpui_component::switch::Switch", allow-invalid = true, reason = "every switch is gpui::toggle::Switch: a click belongs to the one that was pressed" },
+    { path = "gpui_component::checkbox::Checkbox", allow-invalid = true, reason = "every box is gpui::toggle::Checkbox: a click belongs to the one that was pressed" },
+    { path = "gpui_component::notification::Notification", allow-invalid = true, reason = "a message is posted with paddock_desktop::notices, which holds, counts and shows it in every window" },
     { path = "keyring::Entry", reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72)" },
     { path = "keyring_core::Entry", reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72)" },
     { path = "security_framework::os::macos::keychain::SecKeychain", allow-invalid = true, reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72); allow-invalid: security-framework is empty off Apple targets, so the path does not resolve on the Linux and Windows legs (it resolves on macOS, measured 2026-11-08)" },

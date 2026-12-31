@@ -43,6 +43,32 @@ impl Source {
             Source::Custom => "custom",
         }
     }
+
+    /// The name within this source that the alarm rule `rule` stands for, or `None` for a rule of another source.
+    pub fn name_in(self, rule: &str) -> Option<&str> {
+        rule.strip_prefix(self.prefix())?.strip_prefix(':')
+    }
+}
+
+/// Whether an observed condition holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition {
+    /// It holds: the alarm is raised.
+    Holds,
+    /// It is over: the alarm returns.
+    Over,
+    /// Nobody can tell at the moment: the alarm stays as it is and says since when.
+    NotKnown,
+}
+
+impl From<bool> for Condition {
+    fn from(holds: bool) -> Self {
+        if holds {
+            Condition::Holds
+        } else {
+            Condition::Over
+        }
+    }
 }
 
 /// A condition as some part of Dyno sees it.
@@ -64,19 +90,13 @@ pub struct Observation {
     pub value: Option<f64>,
     /// The metric to chart.
     pub metric: Option<Metric>,
-    /// The condition currently holds (raise) or has gone (return).
-    pub active: bool,
+    /// Whether the condition holds.
+    pub condition: Condition,
     /// A one-off event rather than a continuing condition: it clears itself after [`EVENT_TTL_MS`].
     pub one_off: bool,
 }
 
 impl Observation {
-    /// The same observation with the person's own name for the rule in its title.
-    pub fn titled(mut self, name: &str) -> Observation {
-        self.title = format!("{name} is over its limit");
-        self
-    }
-
     /// The rule key, e.g. "threshold:my-gpu-limit".
     pub fn rule(&self) -> String {
         format!("{}:{}", self.source.prefix(), self.name)
@@ -93,8 +113,10 @@ impl Observation {
 
     /// The alarm event this observation stands for at `at`.
     pub fn into_event(self, at: Timestamp) -> AlarmEvent {
-        if !self.active {
-            return AlarmEvent::Return { key: self.key(), at };
+        match self.condition {
+            Condition::Holds => {}
+            Condition::Over => return AlarmEvent::Return { key: self.key(), at },
+            Condition::NotKnown => return AlarmEvent::NotKnown { key: self.key(), at },
         }
         AlarmEvent::Raise {
             rule: self.rule(),
@@ -142,23 +164,23 @@ pub fn from_alert(alert: &Alert) -> Observation {
         detail: alert.detail.clone(),
         value: None,
         metric: alert_metric(alert.kind),
-        active: true,
+        condition: Condition::Holds,
         one_off: true,
     }
 }
 
-/// A user threshold crossed (or no longer crossed) by `value`.
-pub fn from_threshold(name: &str, metric: Metric, severity: Severity, value: f64, limit: f64, crossed: bool) -> Observation {
+/// The rule `id` of the person's own, without what it says to a person: enough to find its alarm.
+pub fn from_threshold(id: &str, condition: Condition) -> Observation {
     Observation {
         source: Source::Threshold,
-        name: name.into(),
+        name: id.into(),
         subject: String::new(),
-        severity,
-        title: format!("{name} is over its limit"),
-        detail: format!("The value is {value:.1}; the limit is {limit:.1}."),
-        value: Some(value),
-        metric: Some(metric),
-        active: crossed,
+        severity: Severity::Info,
+        title: String::new(),
+        detail: String::new(),
+        value: None,
+        metric: None,
+        condition,
         one_off: false,
     }
 }
@@ -176,7 +198,7 @@ pub fn from_issue(issue: &crate::issues::Issue) -> Observation {
         detail: issue.evidence.clone(),
         value: None,
         metric: None,
-        active: true,
+        condition: Condition::Holds,
         one_off: true,
     }
 }
@@ -221,7 +243,7 @@ pub fn from_throttle(
         ),
         value: Some(f64::from(e.avg_lost_percent)),
         metric: Some(Metric::CpuTotal),
-        active,
+        condition: active.into(),
         one_off: false,
     }
 }
@@ -244,7 +266,7 @@ pub fn from_lifespan(f: &crate::lifespan::LifeForecast, active: bool) -> Observa
         detail: format!("{} Confidence: {}.", f.explanation, f.confidence.word()),
         value: None,
         metric: matches!(f.subject, crate::lifespan::LifeSubject::Battery).then_some(Metric::Battery),
-        active,
+        condition: active.into(),
         one_off: false,
     }
 }
@@ -281,7 +303,7 @@ pub fn from_baseline(
             (M::Network, _) => Some(Metric::NetworkDown),
             (M::AppCpu | M::AppMemory, _) => Some(Metric::Process(subject.into())),
         },
-        active,
+        condition: active.into(),
         one_off: false,
     }
 }
@@ -290,6 +312,15 @@ pub fn from_baseline(
 mod tests {
     use super::*;
     use crate::alarms::{AlarmConfig, AlarmEngine, AlarmState};
+
+    fn over(id: &str, condition: Condition) -> Observation {
+        Observation {
+            title: format!("{id} is above its limit"),
+            detail: "The value is 97.0; the limit is 90.0.".into(),
+            value: Some(97.0),
+            ..from_threshold(id, condition)
+        }
+    }
 
     fn alert(kind: AlertKind, title: &str) -> Alert {
         Alert {
@@ -334,12 +365,11 @@ mod tests {
     #[test]
     fn thresholds_raise_and_return() {
         let mut e = AlarmEngine::new(AlarmConfig::default(), crate::time::FixedZone::shared(0));
-        let up = from_threshold("gpu-limit", Metric::GpuLoad, Severity::Warning, 97.0, 90.0, true);
+        let up = over("gpu-limit", Condition::Holds);
         let c = e.apply(up.into_event(Timestamp(1)));
         assert_eq!(c[0].alarm.current_value, Some(97.0));
         assert!(c[0].alarm.expires_at.is_none());
-        assert!(c[0].alarm.detail.contains("97.0") && c[0].alarm.detail.contains("90.0"));
-        let down = from_threshold("gpu-limit", Metric::GpuLoad, Severity::Warning, 50.0, 90.0, false);
+        let down = over("gpu-limit", Condition::Over);
         let c = e.apply(down.into_event(Timestamp(2)));
         assert_eq!(c[0].alarm.state, AlarmState::ClearedUnacknowledged);
     }
@@ -354,7 +384,7 @@ mod tests {
         assert_eq!(o.rule(), "issue:diskerror");
         assert_ne!(o.key(), from_issue(&b).key());
         assert_eq!(o.severity, Severity::Critical);
-        assert!(o.one_off && o.active);
+        assert!(o.one_off && o.condition == Condition::Holds);
         assert_eq!(o.detail, "I/O error on disk3");
         let mut e = AlarmEngine::new(AlarmConfig::default(), crate::time::FixedZone::shared(0));
         e.apply(o.into_event(Timestamp(5)));
@@ -366,7 +396,7 @@ mod tests {
 
     #[test]
     fn observation_keys() {
-        let o = from_threshold("hot", Metric::Process("a".into()), Severity::Warning, 5.0, 4.0, true);
+        let o = over("hot", Condition::Holds);
         assert_eq!(o.rule(), "threshold:hot");
         for s in [Source::Issue, Source::Custom, Source::Threshold] {
             let o = Observation {
@@ -417,7 +447,7 @@ mod tests {
             &crate::time::FixedZone::UTC,
         );
         assert_eq!(power.severity, Severity::Info);
-        assert!(!power.active);
+        assert!(power.condition == Condition::Over);
 
         let mut f = unavailable(LifeSubject::Battery, "Battery", "n/a");
         f.outcome = LifeOutcome::AlreadyPastLimit;
@@ -471,7 +501,7 @@ mod tests {
         let judged = Judgement::not_judged("Higher than usual for Monday nights", "CPU is 72% now.");
         let all = [
             from_alert(&alert(AlertKind::Overheating, "CPU is hot")),
-            from_threshold("gpu-limit", Metric::GpuLoad, Severity::Warning, 97.0, 90.0, true),
+            over("gpu-limit", Condition::Holds),
             from_issue(&Issue::new(
                 IssueSourceId::MacLog,
                 Timestamp(5),

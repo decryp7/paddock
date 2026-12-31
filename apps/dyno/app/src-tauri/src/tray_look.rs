@@ -4,11 +4,12 @@
 //! returns the pictures and the item's fixed width; the mechanics around them (identity, one image set, sync) do not care.
 
 use crate::tray_model::{Glyph, ItemSpec, Picture};
-use dyno_core::alarms::AlarmState;
+use dyno_core::alarms::Alarm;
 use dyno_core::tray::text::TextRaster;
 use dyno_core::tray::NetDir;
 use dyno_core::tray::{menu_bar as mb, pixel as px};
 use dyno_core::widgets::Metric;
+use std::collections::BTreeMap;
 
 /// How long the fallback level must hold before the alert shows (the sample timestamps' milliseconds).
 pub const ALERT_HOLD_MS: i64 = 3_000;
@@ -180,22 +181,55 @@ impl AlertPolicy {
 /// The alarms that name a metric and whose condition holds now, by alarm id: what decides the alert of an item whose metric a rule
 /// covers. An alarm that cleared but is not acknowledged is not in it, though the alarm list still shows it.
 #[derive(Debug, Default)]
-pub struct OpenAlarms(std::collections::BTreeMap<u64, Metric>);
+pub struct OpenAlarms {
+    open: BTreeMap<u64, Metric>,
+    /// What changed while the whole list is read, for the list may be older than that. `None`: it isn't read now.
+    meanwhile: Option<BTreeMap<u64, Option<Metric>>>,
+}
+
+/// The metric that this alarm marks. `None`: it names none, or its condition doesn't hold now.
+fn marks(alarm: &Alarm) -> Option<Metric> {
+    alarm.metric.clone().filter(|_| alarm.state.holds())
+}
 
 impl OpenAlarms {
-    /// An alarm changed: `metric` is the metric it names (if any) and `state` where it is in its life. Returns the metrics with at
-    /// least one alarm whose condition holds now, each once.
-    pub fn update(&mut self, id: u64, metric: Option<&Metric>, state: AlarmState) -> Vec<Metric> {
-        match (metric, state.holds()) {
-            (Some(m), true) => {
-                self.0.insert(id, m.clone());
-            }
-            _ => {
-                self.0.remove(&id);
+    /// An alarm changed. Returns the metrics with at least one alarm whose condition holds now, each once.
+    pub fn update(&mut self, alarm: &Alarm) -> Vec<Metric> {
+        let marks = marks(alarm);
+        if let Some(meanwhile) = &mut self.meanwhile {
+            meanwhile.insert(alarm.id, marks.clone());
+        }
+        self.set(alarm.id, marks);
+        self.metrics()
+    }
+
+    /// The whole list is read from now on, until [`OpenAlarms::ends`].
+    pub fn begins(&mut self) {
+        self.meanwhile = Some(BTreeMap::new());
+    }
+
+    /// These alarms were in the list. `None`: it could not be read, and what was known stays.
+    pub fn ends(&mut self, all: Option<&[Alarm]>) -> Vec<Metric> {
+        let meanwhile = self.meanwhile.take().unwrap_or_default();
+        if let Some(all) = all {
+            self.open = all.iter().filter_map(|a| Some((a.id, marks(a)?))).collect();
+            for (id, marks) in meanwhile {
+                self.set(id, marks);
             }
         }
+        self.metrics()
+    }
+
+    fn set(&mut self, id: u64, marks: Option<Metric>) {
+        match marks {
+            Some(metric) => self.open.insert(id, metric),
+            None => self.open.remove(&id),
+        };
+    }
+
+    pub(crate) fn metrics(&self) -> Vec<Metric> {
         let mut out: Vec<Metric> = Vec::new();
-        for m in self.0.values() {
+        for m in self.open.values() {
             if !out.contains(m) {
                 out.push(m.clone());
             }
@@ -280,17 +314,6 @@ pub fn render_px(kind: &px::Kind, s: &Sample, state: px::State, size: u32, dark:
         width: icon.size,
         height: icon.size,
         template: false,
-    }
-}
-
-/// The notification-area icon size for a taskbar DPI (100 % is 96): 16, 20, 24 and 32 px at 100, 125, 150 and 200 %, and the 32
-/// layout from 250 % up (the design's table).
-pub fn taskbar_px(dpi: u32) -> u32 {
-    match dpi {
-        0..=108 => 16,
-        109..=132 => 20,
-        133..=167 => 24,
-        _ => 32,
     }
 }
 
@@ -542,51 +565,79 @@ mod tests {
         assert_eq!(off.fallback_level(&Metric::CpuTotal), None);
     }
 
-    /// The user's rule (2026-11-19): a tray metric is alarmed only while its alarm's condition holds now. An alarm that has cleared but
-    /// is not acknowledged is still in the alarm list, and does not mark the tray.
+    use dyno_core::alarms::AlarmState;
+
+    fn alarm(id: u64, metric: Option<Metric>, state: AlarmState) -> Alarm {
+        Alarm {
+            id,
+            rule: "x".into(),
+            key: "x".into(),
+            severity: dyno_core::health::Severity::Warning,
+            state,
+            title: "x".into(),
+            detail: String::new(),
+            first_seen: dyno_core::time::Timestamp(1),
+            last_seen: dyno_core::time::Timestamp(1),
+            repeat_count: 1,
+            times_begun: 1,
+            current_value: None,
+            metric,
+            notes: vec![],
+            acknowledged_at: None,
+            cleared_at: None,
+            shelved: None,
+            muted: false,
+            chattering: false,
+            expires_at: None,
+            not_known_since: None,
+            shelved_at: None,
+        }
+    }
+
+    /// The icon says what holds now. An alarm that is over and not acknowledged is still in the list of alarms, and does not mark the icon.
     #[test]
     fn a_cleared_alarm_does_not_mark_the_tray_whether_or_not_it_was_acknowledged() {
         let mut a = OpenAlarms::default();
-        let cpu = Metric::CpuTotal;
-        assert_eq!(a.update(1, Some(&cpu), AlarmState::Active), [Metric::CpuTotal], "active marks it");
-        assert_eq!(
-            a.update(1, Some(&cpu), AlarmState::Acknowledged),
-            [Metric::CpuTotal],
-            "acknowledged, still holding: marks it"
-        );
-        assert_eq!(
-            a.update(1, Some(&cpu), AlarmState::ClearedUnacknowledged),
-            Vec::<Metric>::new(),
-            "gone but not acknowledged: the list keeps it, the tray does not"
-        );
-        assert_eq!(a.update(1, Some(&cpu), AlarmState::Cleared), Vec::<Metric>::new());
+        for (state, marks) in [
+            (AlarmState::Active, true),
+            (AlarmState::Acknowledged, true),
+            (AlarmState::ClearedUnacknowledged, false),
+            (AlarmState::Cleared, false),
+        ] {
+            let metrics = a.update(&alarm(1, Some(Metric::CpuTotal), state));
+            assert_eq!(!metrics.is_empty(), marks, "{state:?}");
+        }
     }
 
     #[test]
     fn open_alarms_follow_raise_repeat_and_clear_and_list_each_metric_once() {
+        use AlarmState::{Active, Cleared};
+        use Metric::{CpuTotal, Memory};
         let mut a = OpenAlarms::default();
-        assert_eq!(a.update(1, Some(&Metric::CpuTotal), AlarmState::Active), [Metric::CpuTotal]);
-        assert_eq!(
-            a.update(2, Some(&Metric::CpuTotal), AlarmState::Active),
-            [Metric::CpuTotal],
-            "two alarms, one metric, listed once"
-        );
-        assert_eq!(
-            a.update(3, Some(&Metric::Memory), AlarmState::Active),
-            [Metric::CpuTotal, Metric::Memory]
-        );
-        assert_eq!(
-            a.update(1, Some(&Metric::CpuTotal), AlarmState::Cleared),
-            [Metric::CpuTotal, Metric::Memory],
-            "one of two cleared"
-        );
-        assert_eq!(a.update(2, Some(&Metric::CpuTotal), AlarmState::Cleared), [Metric::Memory]);
-        assert_eq!(
-            a.update(4, None, AlarmState::Active),
-            [Metric::Memory],
-            "an alarm that names no metric is ignored"
-        );
-        assert_eq!(a.update(3, Some(&Metric::Memory), AlarmState::Cleared), Vec::<Metric>::new());
+        let mut is = |id, metric, state| a.update(&alarm(id, metric, state));
+        assert_eq!(is(1, Some(CpuTotal), Active), [CpuTotal]);
+        assert_eq!(is(2, Some(CpuTotal), Active), [CpuTotal], "two alarms, one metric");
+        assert_eq!(is(3, Some(Memory), Active), [CpuTotal, Memory]);
+        assert_eq!(is(1, Some(CpuTotal), Cleared), [CpuTotal, Memory], "one of two cleared");
+        assert_eq!(is(2, Some(CpuTotal), Cleared), [Memory]);
+        assert_eq!(is(4, None, Active), [Memory], "it names no metric");
+        assert_eq!(is(3, Some(Memory), Cleared), []);
+    }
+
+    /// The list is as old as the question. What was said meanwhile is newer.
+    #[test]
+    fn the_list_of_the_alarms_does_not_undo_what_was_said_while_it_was_read() {
+        use AlarmState::{Active, Cleared};
+        use Metric::{CpuTotal, Memory, Swap};
+        let mut a = OpenAlarms::default();
+        a.update(&alarm(9, Some(Swap), Active));
+        a.begins();
+        a.update(&alarm(1, Some(CpuTotal), Cleared));
+        a.update(&alarm(2, Some(Memory), Active));
+        let list = [alarm(1, Some(CpuTotal), Active)];
+        assert_eq!(a.ends(Some(&list)), [Memory], "9 is over, and nobody had said so");
+        a.begins();
+        assert_eq!(a.ends(None), [Memory], "it could not be read");
     }
 
     #[test]
@@ -614,12 +665,6 @@ mod tests {
         g.update(Some(50.0), l, 2_000);
         assert!(!g.update(Some(95.0), l, 3_500));
         assert!(g.update(Some(95.0), l, 6_500));
-    }
-
-    #[test]
-    fn the_taskbar_size_follows_the_dpi_table() {
-        let sizes: Vec<u32> = [96, 120, 144, 192, 240, 288].iter().map(|d| taskbar_px(*d)).collect();
-        assert_eq!(sizes, [16, 20, 24, 32, 32, 32]);
     }
 
     #[test]

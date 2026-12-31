@@ -6,10 +6,12 @@
 
 pub mod linux;
 pub mod macos;
+mod macos_log_files;
 pub mod windows;
 
-use dyno_core::issues::{days_from_civil, IssueSource};
-use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE, SECOND};
+pub use dyno_core::issues::parse_timestamp;
+use dyno_core::issues::IssueSource;
+use dyno_core::time::{Timestamp, HOUR};
 use std::time::Duration;
 
 /// The real runner (the old name of [`crate::runner::SystemRunner`]).
@@ -22,7 +24,7 @@ pub fn os_sources() -> Vec<Box<dyn IssueSource>> {
     {
         vec![
             Box::new(macos::MacReports::for_user()),
-            Box::new(macos::MacLog::new(Box::new(OsRunner))),
+            Box::new(macos::MacLog::new(Box::new(OsRunner), macos::LOG_FILES.into())),
         ]
     }
     #[cfg(windows)]
@@ -55,50 +57,6 @@ pub fn timeout_for(hours: u32) -> Duration {
     } else {
         Duration::from_secs(60)
     }
-}
-
-/// Parses `2026-10-23 10:09:54.318304+0800`, `2026-10-22 20:48:57.00 +0800`, `2026-10-22T10:11:12.1234567Z` and
-/// `2026-10-22T10:11:12+08:00`. A time without a zone is refused (it would be a guess).
-pub fn parse_timestamp(text: &str) -> Option<Timestamp> {
-    let t = text.trim();
-    let b = t.as_bytes();
-    if b.len() < 19 || !t.is_char_boundary(19) {
-        return None;
-    }
-    let num = |a: usize, z: usize| t.get(a..z)?.parse::<i64>().ok();
-    if b[4] != b'-' || b[7] != b'-' || !(b[10] == b' ' || b[10] == b'T') || b[13] != b':' || b[16] != b':' {
-        return None;
-    }
-    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
-        return None;
-    }
-    let mut rest = &t[19..];
-    let mut millis = 0i64;
-    if let Some(frac) = rest.strip_prefix('.') {
-        let digits: String = frac.chars().take_while(char::is_ascii_digit).collect();
-        let three: String = format!("{digits:0<3}").chars().take(3).collect();
-        millis = three.parse().ok()?;
-        rest = &frac[digits.len()..];
-    }
-    let rest = rest.trim_start();
-    let offset_minutes: i64 = if rest == "Z" || rest == "z" {
-        0
-    } else {
-        let sign = match rest.as_bytes().first()? {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return None,
-        };
-        let z: String = rest[1..].chars().filter(|c| *c != ':').collect();
-        if z.len() != 4 || !z.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        sign * (z[..2].parse::<i64>().ok()? * 60 + z[2..].parse::<i64>().ok()?)
-    };
-    let days = days_from_civil(y, mo as u32, d as u32);
-    let ms = days * DAY + h * HOUR + mi * MINUTE + s * SECOND + millis - offset_minutes * MINUTE;
-    Some(Timestamp(ms))
 }
 
 #[cfg(test)]

@@ -399,6 +399,26 @@ fn a_heat_map_says_the_row_under_the_pointer(cx: &mut TestAppContext) {
     assert!(said(5, "Not known"), "the pointer was on row 6");
 }
 
+/// In place of the value, for a line as for a row of a heat map. What is not known has no other words.
+#[gpui::test]
+fn a_line_brings_its_own_words_for_the_cursor(cx: &mut TestAppContext) {
+    let around = |r: &Reading, region: &paddock_kit::number::Region| {
+        let v = r.value.unwrap();
+        format!("{} at most {}", region.number(v, 1), region.number(v * 2.0, 1)).into()
+    };
+    let readings = || vec![Reading::new(0, 1.5), Reading::new(300 * MINUTE, None)];
+    for heat in [false, true] {
+        let s = shown(cx, move |c| if heat { c.heat() } else { c });
+        let line = Line::new("Core", readings()).says(around);
+        s.set(1, Data::Lines(vec![line, Line::new("Plain", readings())]));
+        s.page.point_at("box-1", -300.0, -60.0);
+        assert!(s.page.shows("Core: 1.5 at most 3.0"), "heat: {heat}");
+        assert_eq!(s.page.shows("Plain: 1.50"), !heat, "of a heat map one row speaks");
+        s.page.point_at("box-1", 300.0, -60.0);
+        assert!(s.page.shows("Core: Not known"), "heat: {heat}");
+    }
+}
+
 #[gpui::test]
 fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
     struct Small;
@@ -406,7 +426,7 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let long = "a name that is far too long for the room that a bar leaves for it";
             let bars = vec![
-                Bar::new("Mail", 12.0, "12 %"),
+                Bar::new("Mail", 12.0, "12 %").more("1.2 GB of memory"),
                 Bar::unknown("Backup"),
                 Bar::new(long, f64::NAN, "0 %"),
             ];
@@ -425,9 +445,14 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
     let mut seen = VisualTestContext::from_window(window.into(), &cx);
     seen.simulate_accessibility_activation();
     let told = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap().to_string();
-    for says in ["Health: Not known", "Backup: Not known", "Mail: 12 %"] {
+    for says in ["Health: Not known", "Backup: Not known", "Mail: 12 %, 1.2 GB of memory"] {
         assert!(told.contains(says), "{says} in {told}");
     }
+    // What else is known of one stands beside the pointer.
+    page.point_at("12 %", 0.0, 0.0);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(page.shows("bar-more"));
     page.point_at("bars", -200.0, 25.0);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
@@ -467,4 +492,32 @@ fn a_zoom_moves_no_plot_and_the_legend_is_whole(cx: &mut TestAppContext) {
     );
     let line = s.cx.read(|cx| Theme::get(cx).text.label.line);
     assert_eq!(s.page.bounds("chart-line-0").unwrap().size.height, line);
+}
+
+/// Chosen by a click or with Enter, a time stays when the pointer goes, and it is the time of a reading.
+#[gpui::test]
+fn a_chosen_time_stays_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    s.set(0, Data::Lines(vec![Line::new("a", every_minute())]));
+    let chosen = || s.cx.read(|cx| s.axis.read(cx).chosen());
+    s.page.click("chart-plot").press("end enter");
+    assert_eq!(chosen(), None, "this axis lets nobody choose");
+    s.cx.update(|cx| s.axis.update(cx, |axis, _| *axis = axis.clone().choosing()));
+    s.page.click("chart-plot");
+    let at = chosen().unwrap();
+    assert!((280 * MINUTE..310 * MINUTE).contains(&at) && at % MINUTE == 0, "{at}");
+    s.page.point_at("box-1", 0.0, 0.0);
+    assert_eq!(chosen(), Some(at));
+    s.page.click("chart-plot").press("end enter");
+    assert_eq!(chosen(), Some(599 * MINUTE));
+    s.page.press("escape");
+    assert_eq!((s.cursor(), chosen()), (None, Some(599 * MINUTE)));
+    s.page.press("left");
+    assert_eq!(s.cursor(), Some(598 * MINUTE), "the arrows begin at the chosen time");
+    s.page.press("escape");
+    // Moving the time and choosing a part are no choice of a time.
+    s.cx.update(|cx| s.axis.update(cx, |axis, _| axis.show(0.0, (300 * MINUTE) as f64)));
+    s.page.drag("chart-plot", 100.0, 0.0);
+    s.page.click_with("chart-plot", Modifiers::shift()).press("escape enter");
+    assert_eq!(chosen(), Some(599 * MINUTE));
 }

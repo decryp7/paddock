@@ -1,7 +1,7 @@
 //! What is in a widget: its value, or why there is none.
 
 use super::{Board, Tiles, WidgetOf};
-use gpui::button::{Button, Kind};
+use gpui::button::{Button, Kind, focus_ring, own_focus};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
@@ -9,8 +9,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, accesskit::Role, div, px, relative,
+    AnyElement, App, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, point, px, relative,
 };
 use jiff::Timestamp;
 use paddock_widgets::{PlacementId, Progress, WidgetAction, WidgetState};
@@ -33,6 +33,60 @@ fn far(progress: &Progress, region: &Region) -> (String, Option<f32>) {
             (words, part)
         }
     }
+}
+
+/// How far one press of an arrow key goes.
+const LINE: Pixels = px(40.0);
+
+/// A place around something that scrolls: the wheel moves that first, and what lies behind it, such as the board, when it is at its end. While
+/// there is more than fits, the keyboard comes here as well and moves it with the arrow keys, Page Up, Page Down, Home and End. The board has
+/// one around each widget. A widget with a list that scrolls by itself needs one around the list. `title` is what a screen reader calls it.
+pub fn moves_first(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = id.into();
+    let focus = own_focus(&id, window, cx);
+    let ring = focus_ring(&focus, px(0.0), window, cx);
+    let is_more = scroll.max_offset().y > px(0.0);
+    let (moved, by_key, has) = (scroll.clone(), scroll.clone(), focus.clone());
+    div()
+        .id(id)
+        .on_scroll(move |_, _, cx| {
+            let (at, end) = (moved.offset().y, -moved.max_offset().y);
+            if end < px(0.0) && at <= px(0.0) && at >= end {
+                cx.stop_propagation();
+            }
+        })
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            let (at, end) = (by_key.offset(), -by_key.max_offset().y);
+            let page = by_key.bounds().size.height * 0.9;
+            // A button in it has its own keys.
+            if e.keystroke.modifiers.modified() || !has.is_focused(window) || end >= px(0.0) {
+                return;
+            }
+            let to = match e.keystroke.key.as_str() {
+                "up" => at.y + LINE,
+                "down" => at.y - LINE,
+                "pageup" => at.y + page,
+                "pagedown" => at.y - page,
+                "home" => px(0.0),
+                "end" => end,
+                _ => return,
+            };
+            // GPUI keeps it between the beginning and the end.
+            by_key.set_offset(point(at.x, to));
+            cx.stop_propagation();
+            window.refresh();
+        })
+        .when(is_more, |d| {
+            d.track_focus(&focus.tab_stop(true)).role(Role::Group).aria_label(title.into())
+        })
+        .relative()
+        .children(ring)
 }
 
 impl<T: Tiles> Board<T> {
@@ -88,6 +142,7 @@ impl<T: Tiles> Board<T> {
             div()
                 .id("state")
                 .role(role)
+                .debug_selector(|| said.clone())
                 .aria_label(said)
                 .flex()
                 .items_start()
@@ -164,18 +219,11 @@ impl<T: Tiles> Board<T> {
                 lines(IconName::CircleX, c.danger, title.into(), cause.map(Into::into), next, Role::Alert).into_any_element()
             }
         };
-        let (name, moved) = (SharedString::from(format!("board-inside-{id}")), scroll.clone());
-        div()
-            .relative()
+        let name = SharedString::from(format!("board-inside-{id}"));
+        let keys = SharedString::from(format!("board-keys-{id}"));
+        moves_first(keys, self.title(id), scroll, window, cx)
             .flex_1()
             .min_h(px(0.0))
-            // The wheel moves what is in the widget first, and the board when that is at its end.
-            .on_scroll(move |_, _, cx| {
-                let (at, end) = (moved.offset().y, -moved.max_offset().y);
-                if end < px(0.0) && at <= px(0.0) && at >= end {
-                    cx.stop_propagation();
-                }
-            })
             .child(
                 div()
                     .id(name.clone())

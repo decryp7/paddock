@@ -2,10 +2,10 @@
 //! `alarm_events` (the change log, bounded by age and count). Added next to the v1 tables with `IF NOT EXISTS`, so
 //! older databases gain them on open and nothing existing changes.
 
-use super::{json, parse, Result, Store};
+use super::{json, parse, Result, Store, StoreError};
 use dyno_core::alarms::{Alarm, AlarmChange};
 use dyno_core::time::{Timestamp, DAY};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 /// The DDL for the alarm tables.
 pub(super) const SCHEMA_SQL: &str = "
@@ -21,6 +21,18 @@ pub const MAX_EVENT_ROWS: i64 = 20_000;
 pub const EVENT_KEEP_DAYS: i64 = 30;
 /// The muted rules live in `meta` under this key (a JSON array).
 pub const MUTED_KEY: &str = "alarm.mutedRules";
+
+/// The rows that can be read as `T`, and the number of the others. A database that fails is an error.
+fn readable<T: serde::de::DeserializeOwned>(rows: impl Iterator<Item = rusqlite::Result<String>>) -> Result<(Vec<T>, usize)> {
+    let (mut read, mut damaged) = (Vec::new(), 0);
+    for row in rows {
+        match parse(&row?) {
+            Some(one) => read.push(one),
+            None => damaged += 1,
+        }
+    }
+    Ok((read, damaged))
+}
 
 impl Store {
     /// Inserts or replaces an alarm.
@@ -55,13 +67,19 @@ impl Store {
         Ok(())
     }
 
-    /// Every stored alarm, newest first, at most `limit`; rows that no longer parse are skipped.
+    /// The stored alarms that can be read, newest first, at most `limit` rows.
+    #[cfg(test)]
     pub fn alarms(&self, limit: u32) -> Result<Vec<Alarm>> {
+        Ok(self.alarms_and_damaged(limit)?.0)
+    }
+
+    /// The stored alarms, newest first, at most `limit` rows, and the number of those rows that can't be read.
+    pub fn alarms_and_damaged(&self, limit: u32) -> Result<(Vec<Alarm>, usize)> {
         let mut st = self
             .conn
             .prepare("SELECT data FROM alarms ORDER BY last_seen DESC, id DESC LIMIT ?1")?;
         let rows = st.query_map([i64::from(limit)], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse::<Alarm>(&s)).collect())
+        readable(rows)
     }
 
     /// Appends a change to the log.
@@ -74,25 +92,31 @@ impl Store {
         Ok(())
     }
 
-    /// The change log, newest first.
+    /// The change log, newest first. A row that can't be read is left out and logged; when that is every row, it is an error, because
+    /// "no changes" would be wrong.
     pub fn alarm_events(&self, alarm_id: Option<u64>, limit: u32) -> Result<Vec<AlarmChange>> {
         let limit = i64::from(limit.clamp(1, 500));
-        let mut out = Vec::new();
-        match alarm_id {
+        let (changes, damaged) = match alarm_id {
             Some(id) => {
                 let mut st = self
                     .conn
                     .prepare("SELECT data FROM alarm_events WHERE alarm_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
                 let rows = st.query_map(params![id as i64, limit], |r| r.get::<_, String>(0))?;
-                out.extend(rows.filter_map(|r| r.ok()).filter_map(|s| parse::<AlarmChange>(&s)));
+                readable(rows)?
             }
             None => {
                 let mut st = self.conn.prepare("SELECT data FROM alarm_events ORDER BY seq DESC LIMIT ?1")?;
                 let rows = st.query_map([limit], |r| r.get::<_, String>(0))?;
-                out.extend(rows.filter_map(|r| r.ok()).filter_map(|s| parse::<AlarmChange>(&s)));
+                readable(rows)?
             }
+        };
+        if damaged > 0 {
+            log::warn!(damaged = damaged, read = changes.len(); "dyno-agent: some saved changes of alarms can't be read");
         }
-        Ok(out)
+        if changes.is_empty() && damaged > 0 {
+            return Err(StoreError::Damaged("changes of the alarms"));
+        }
+        Ok(changes)
     }
 
     /// Deletes change-log rows that are too old or beyond the cap.
@@ -110,7 +134,16 @@ impl Store {
 
     /// The muted rules.
     pub fn muted_rules(&self) -> Result<Vec<String>> {
-        Ok(self.meta(MUTED_KEY)?.and_then(|s| parse::<Vec<String>>(&s)).unwrap_or_default())
+        self.meta(MUTED_KEY)?.map_or(Ok(Vec::new()), |s| Ok(serde_json::from_str(&s)?))
+    }
+
+    /// Those of the earlier Dyno, whose database is attached as `old` ([`crate::old_history`]).
+    pub(crate) fn earlier_muted_rules(&self) -> Result<Vec<String>> {
+        let rules: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM old.meta WHERE key = ?1", [MUTED_KEY], |row| row.get(0))
+            .optional()?;
+        Ok(rules.and_then(|s| parse::<Vec<String>>(&s)).unwrap_or_default())
     }
 
     /// Stores the muted rules.
@@ -158,16 +191,22 @@ mod tests {
         assert!(s.muted_rules().unwrap().is_empty());
         s.set_muted_rules(&["x".into()]).unwrap();
         assert_eq!(s.muted_rules().unwrap(), vec!["x".to_string()]);
-        // Junk rows are skipped, not fatal.
+        // Junk is not fatal, and it is told.
         s.conn
             .execute(
                 "INSERT INTO alarms (id, rule, key, state, last_seen, data) VALUES (99, 'r', 'k', 'active', 9, 'not json')",
                 [],
             )
             .unwrap();
-        assert_eq!(s.alarms(10).unwrap().len(), 1);
+        let (read, damaged) = s.alarms_and_damaged(10).unwrap();
+        assert_eq!((read.len(), damaged), (1, 1));
         s.set_meta(MUTED_KEY, "junk").unwrap();
-        assert!(s.muted_rules().unwrap().is_empty());
+        assert!(s.muted_rules().is_err(), "not known is not none");
+        s.conn
+            .execute("UPDATE alarm_events SET data = 'junk' WHERE alarm_id = 1", [])
+            .unwrap();
+        assert!(s.alarm_events(Some(1), 10).is_err(), "not known is not \"no changes\"");
+        assert!(s.alarm_events(Some(7), 10).unwrap().is_empty());
     }
 
     #[test]

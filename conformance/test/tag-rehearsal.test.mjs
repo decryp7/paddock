@@ -42,7 +42,7 @@ const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
 const green = async () => ({ status: 0, stdout: JSON.stringify({ verdict: 'green', run: 7 }) });
 const gitOn = (tagExists) => (args) => (args[0] === 'branch' ? '  origin/main\n' : args[0] === 'ls-remote' ? (tagExists ? `${SHA}\trefs/tags/dyno-v1.2.0\n` : '') : 'a commit message');
-const base = { tag: 'dyno-v1.2.0', sha: SHA, read: files({ 'apps/dyno/bundle.toml': '', 'apps/dyno/app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.2.0' }), '.gitea/workflows/dyno-release.yml': 'jobs:\n  release:\n    steps:\n      - run: true\n' }), verdict: green };
+const base = { tag: 'dyno-v1.2.0', sha: SHA, read: files({ 'apps/dyno/app/src-tauri/bundle.toml': '', 'apps/dyno/Cargo.toml': '[workspace.package]\nversion = "1.2.0"\n', 'apps/dyno/CHANGELOG.md': '## [1.2.0] - 2026-11-21\n\n- A thing\n', '.gitea/workflows/dyno-release.yml': 'jobs:\n  release:\n    steps:\n      - run: true\n' }), verdict: green };
 
 test('tag checks in dry-run mode: the same checks; only "tag does not exist" is a named exception, and a red verdict is still red', async () => {
   const dry = await runChecks({ ...base, git: gitOn(true), dryRun: true });

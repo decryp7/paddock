@@ -192,3 +192,43 @@ test('--ci-hook in a CI job without the identity is a notice and signs nothing',
   assert.match(r.out, /::notice::mac-ci-signing: no identity .* in .*Library\/Keychains\/paddock-ci-signing\.keychain-db/);
   assert.ok(!calls(m.bin).some((c) => c.startsWith('codesign --force')));
 });
+
+test('unlock names the certificate and the keychain to the later steps, never the password, and only in a CI job', { skip }, () => {
+  const m = mac();
+  const later = join(m.home, 'later-steps');
+  const job = { GITEA_ACTIONS: 'true', GITHUB_ENV: later };
+  const r = signing(['unlock'], { ...m, env: job });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(readFileSync(later, 'utf8'), `PADDOCK_SEAL_CERTIFICATE=${SHA}\nPADDOCK_SEAL_KEYCHAIN=${join(m.home, 'kc', 'ci.keychain-db')}\n`);
+  assert.ok(calls(m.bin).some((c) => c.startsWith('security unlock-keychain')));
+  assert.ok(!r.out.includes('invented-keychain-password'));
+
+  const outside = mac();
+  const o = signing(['unlock'], { ...outside, env: { GITEA_ACTIONS: '', GITHUB_ACTIONS: '', GITHUB_ENV: join(outside.home, 'later-steps') } });
+  assert.equal(o.status, 2, o.out);
+  assert.ok(!calls(outside.bin).some((c) => c.startsWith('security')), 'no keychain is looked at outside a job');
+
+  const none = mac({ identity: false });
+  const n = signing(['unlock'], { ...none, env: { ...job, GITHUB_ENV: join(none.home, 'later-steps') } });
+  assert.equal(n.status, 1, n.out);
+  assert.match(n.out, /no identity .*mac-ci-signing\.sh create/s);
+  assert.ok(!existsSync(join(none.home, 'later-steps')), 'a release without the identity never gets as far as sealing');
+});
+
+test('lock locks the keychain of the identity and no other, only in a CI job, and says when it could not', { skip }, () => {
+  const m = mac();
+  const r = signing(['lock'], { ...m, env: { GITEA_ACTIONS: 'true' } });
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(calls(m.bin).filter((c) => c.startsWith('security')), [`security lock-keychain ${join(m.home, 'kc', 'ci.keychain-db')}`]);
+
+  const outside = mac();
+  const o = signing(['lock'], { ...outside, env: { GITEA_ACTIONS: '', GITHUB_ACTIONS: '' } });
+  assert.equal(o.status, 2, o.out);
+  assert.ok(!calls(outside.bin).some((c) => c.startsWith('security')));
+
+  const stuck = mac();
+  shim(stuck.bin, 'security', 'exit 1');
+  const s = signing(['lock'], { ...stuck, env: { GITEA_ACTIONS: 'true' } });
+  assert.equal(s.status, 1, s.out);
+  assert.match(s.out, /still unlocked[^]*security lock-keychain/);
+});

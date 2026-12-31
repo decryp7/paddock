@@ -44,6 +44,15 @@ pub struct OsThrottle {
     pub power: Option<bool>,
 }
 
+/// Why there is no [`OsThrottle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoLimit {
+    /// The OS doesn't say, however often it is asked.
+    NotReported(String),
+    /// It could not be read this time. Whether the OS says it, this doesn't tell.
+    NotRead(String),
+}
+
 impl OsThrottle {
     /// Whether the OS reports any limit at all.
     pub fn limited(&self) -> bool {

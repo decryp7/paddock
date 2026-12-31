@@ -19,7 +19,7 @@ pub fn schema() -> SettingsSection {
     let d = LogSettings::default();
     let level = |l: LogLevel, label: &str| EnumOption::new(level_name(l), label);
     SettingsSection::new(LOGGING, "Logging", SectionOwner::Shell)
-        .describe("What the app writes to its log, which a problem report (Help > Report a problem) includes. File contents are never logged.")
+        .describe("What the app writes to its log, which a problem report includes. File contents are never logged.")
         .field(
             SettingField::new(
                 "level",

@@ -1,138 +1,96 @@
-# Releasing Dyno (and signed updates)
+# Releasing Dyno
 
-> Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked (`check-bundle.sh`,
-> `check-per-machine-installer.mjs`, `macos-verify-bundle.sh`), signed the helper (`sidecar.mjs`, `sign-helper.mjs`) and published the installers are gone; the bundler of the GPUI apps brings the checks back. This page
-> tells how it was done.
+A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). It tests, builds, signs, checks and publishes.
+Started by hand, the same workflow is a rehearsal: it goes the same way with a throw-away key and publishes nothing.
 
-A `dyno-v*` tag on `main` runs `.gitea/workflows/dyno-release.yml` (repo root): first the gates (Dyno's legs of `ci.yml`, WebKit e2e included), then the shared `app-release.yml`, whose `bundle` jobs build the installers (Windows NSIS on the
-`windows-latest` host runner, the macOS `.dmg` on the `macos-latest` host runner, and a `.deb` plus AppImage on a Linux
-container), and the `release` job publishes a Gitea release with the installers, release notes (`RELEASE_NOTES.md`, from
-git-cliff, or from the CHANGELOG for the first release) and `latest.json`, the release information Dyno's updater reads. Installers are also built for the nightly run
-of `main` and manual runs (`workflow_dispatch`), and are uploaded as workflow artifacts (the v3 artifact actions, which
-Gitea Actions supports).
+| Job | What it does | What it lacks |
+|---|---|---|
+| `gates` | Dyno's tests on the three systems (`ci.yml`) | any key |
+| `bundle` | builds the packages of one system; on macOS it seals them with our own certificate | the key for updates |
+| `sign` | signs every package with the key for updates, with `minisign` and nothing of ours beside the key | our code |
+| `check` | looks at every signed file with the code that an installed Dyno uses, and writes the notes and `latest.json` | a key, a right to write |
+| `publish` | makes the release's page; `latest.json` comes last | the key |
 
-See *Cutting the release* below for the tag (`dyno-v1.0.0` for the first release).
+Each job names its files by their SHA-256 for the next one, and a file that was changed on the way is refused.
 
-The version in the tag must match `app/src-tauri/tauri.conf.json` and the workspace `Cargo.toml`. Pre-releases are not
-offered to users: updaters read `latest.json` of the *latest* release. The `release` job needs every other job to pass
-(lint, tests on Linux, Windows and macOS, licences, frontend, browser flows, all three bundles).
+## What a release contains
 
-## What a build contains
+- **Windows:** `Paddock Dyno_<version>_x64-setup.exe`, installed for everybody on the computer.
+- **macOS:** `Paddock Dyno_<version>_aarch64.dmg` to install from, and `Paddock Dyno.app.tar.gz` for updates.
+- **Linux:** `Paddock Dyno_<version>_amd64.deb`, `Paddock Dyno_<version>_amd64.AppImage` and the sources of the AppImage's starter, for its licence.
+- A `.sig` file beside each of them.
 
-- **Windows:** `Dyno_<version>_x64-setup.exe` (NSIS, per-machine in Program Files since 1.1.0).
-- **macOS:** `Dyno_<version>_aarch64.dmg`, and with signing secrets also the `.app.tar.gz` the updater installs. The bundle is
-  **ad-hoc signed** (`signingIdentity "-"` in `tauri.macos.conf.json`): `SMAppService` and launch agents refuse a
-  linker-signed bundle. It is not notarised: users open it once through Privacy & Security > Open Anyway (twice, then an administrator password; macOS 26). Developer ID signing and
-  notarisation are future work.
-  While the build is ad hoc the **hardened runtime is off** (`"hardenedRuntime": false`, Paddock rule 23): ad-hoc code
-  under the hardened runtime enforces library validation and cannot load a library signed by its vendor ("different
-  Team IDs"). When the `APPLE_SIGNING_IDENTITY` secret names a real identity, the CI bundle step passes
-  `{"bundle":{"macOS":{"hardenedRuntime":true}}}` (notarization needs it). the shared `macos-verify` action (`conformance/release/macos-verify-bundle.sh`) fails
-  the build when an ad-hoc Mach-O has the hardened runtime on, when bundled Mach-Os disagree on their TeamIdentifier,
-  or when a sidecar does not start from the built app (`--version`), on the `.app` and on the copy inside the DMG.
-- **Linux:** `Dyno_<version>_amd64.deb` and an AppImage.
-- Every bundle carries the `dyno-agent` and `dyno` (command line, docs/cli.md) sidecars (`externalBin`, built by `app/src-tauri/scripts/sidecar.mjs` with the `dist`
-  profile). On macOS the bundle also carries `Contents/Library/LaunchAgents/net.decryptology.dyno.agent.plist`.
+Each package holds the window, the agent, the command `dyno`, the two benchmark programs and the helper. [bundle.toml](../app/src-tauri/bundle.toml) says what goes in. The bundler
+(`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage has no helper: Dyno says so and names the .deb.
 
-`scripts/check-bundle.sh` runs after the Linux and macOS bundles (`bundle-check` in `dyno-release.yml`): every executable's run paths must be relative or system
-folders (never a build directory), the macOS seal must verify, and `dyno-agent` must be present. **Installed-app check on macOS 27.x (Dyno ADR 0026), before the tag:** install the built `.dmg`, let the LaunchAgent start the agent, open the Network page and confirm it lists a socket owned by a program other than Dyno (and no "only its own sockets" message). `check-bundle.sh` proves the sidecars' code-signing identifiers (`net.decryptology.dyno.*`); only this proves the installed agent is shown the whole kernel list, which depends on how it was launched, and a shell run does not count.
+**macOS: the seal.** Dyno is sealed with our own certificate, which lives in the keychain of the Mac that builds ([dev-setup.md](../../../docs/dev-setup.md)). Every version has the same
+seal, so macOS keeps the rights that a person gave Dyno when it updates itself. A release without this seal is refused. Apple doesn't know the certificate, so the first start needs
+the steps under "First launch" below.
 
-Dyno 1.0 ships without its privileged helper: the `dyno-helper` crate stays in the workspace for 1.1 but is not built into or bundled with any installer, and no installer is expected to contain it.
+**macOS: the helper.** The password prompt copies it to `/Library/PrivilegedHelperTools`. The agent knows the helper's SHA-256 from its own build and refuses any other file.
 
 ## How Dyno's updates work
 
-- **Opt-in.** Dyno checks for updates only when the user turns the check on; a manual check always works.
-- **One endpoint.** A check is one HTTPS GET of
-  `https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json` (the moving `dyno-latest` release of the Paddock monorepo) (`plugins.updater.endpoints` in
-  `tauri.conf.json`). It carries no identifier or usage data.
-- **Signatures are mandatory.** Every update is verified with the minisign public key built into the app before it is
-  installed. A build without the public key says "Updates are not available in this build" and never checks.
-- `latest.json` is written by the shared `publish-release` action (`conformance/release/`) from the signed installers (`*.sig` next to each); its tests are in `conformance/`.
+- A check is one HTTPS request for `https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json`. It says nothing about the computer or the person.
+- An update is installed only when its signature fits the public key in the installed Dyno, for exactly this file name and version, and only when it is newer.
+- A version like `1.2.0-rc.1` gets a page to download it from. No installed copy updates to it.
+- To take a bad release back, release the old code under a higher number.
 
-## Signing: the family updater key
+## The key for updates
 
-Dyno signs its updates with the **Paddock family key**, not a key of its own. These secrets live once, in the **paddock**
-repository (`decryp7/paddock`, Settings > Actions > Secrets), and `dyno-release.yml` maps them to the names the shared
-`app-release.yml` reads:
+All apps of the family share one key. It stands in the secrets of the repository `decryp7/paddock`:
 
-| Secret in `decryp7/paddock` | Passed as | Value |
-| --- | --- | --- |
-| `PADDOCK_TAURI_SIGNING_PRIVATE_KEY` | `TAURI_SIGNING_PRIVATE_KEY` | the family private key |
-| `PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
-| `PADDOCK_TAURI_UPDATER_PUBKEY` | `TAURI_UPDATER_PUBKEY` | the matching public key |
-| `RELEASE_TOKEN` | `RELEASE_TOKEN` | a Gitea access token with `write:repository`, used to publish the release. It is a **user-level secret of `decryp7`** (Settings > Actions > Secrets of the user), not a repository secret, so it does not appear in the paddock repository's secret list (`GET /api/v1/repos/decryp7/paddock/actions/secrets`) |
-| `APPLE_SIGNING_IDENTITY` | `APPLE_SIGNING_IDENTITY` | only once there is a Developer ID; empty means ad-hoc |
+| Secret | What it is |
+|---|---|
+| `PADDOCK_TAURI_SIGNING_PRIVATE_KEY` | the private key: minisign's key file in base64 |
+| `PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
+| `PADDOCK_TAURI_UPDATER_PUBKEY` | the public key: minisign's `.pub` file in base64 |
+| `BUILD_INPUTS_TOKEN` | reads our package store (packing tools, `minisign`) |
 
-With the three key secrets set, the bundle jobs build with `createUpdaterArtifacts` and the public key (passed as
-`tauri build --config`). **Without them (forks, pull requests) every build still works**: installers are produced unsigned and
-without update support, and the release job publishes no `latest.json`. The committed `tauri.conf.json` keeps `pubkey` empty,
-so a local `npx tauri build` works without the private key.
+Only the step "Sign the packages" sees the private key, and only in a run for a tag. Before the first package it signs a small sample and checks it with the public key.
 
-The key is generated, backed up (password manager plus an offline copy) and rotated for the whole family, never per app and
-never in this app's folder. It is never committed and never in a test VM
-(testing uses throwaway keys, see [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm)).
+The key is kept in the password manager and in a copy without a network, never in a repository or a test VM. **If it is lost,** nobody can sign an update for the installed copies any more:
+people install the next version by hand. **If somebody else may have it,** make a new pair, set the three secrets, publish a release, tell people to install it from the releases page and
+revoke the old secrets.
 
-**If the private key is lost**, no further update can be signed for the key built into installed copies: users install the
-next version by hand. **If it leaks**, generate a new pair, publish a release signed with the new key, tell users to
-reinstall from the releases page, and revoke the old secrets.
+## Once, before the first release: the page that installed copies read
+
+Only the release bot may make a tag, so the workflow can't make this release itself. Without it, `publish` stops before anything is published. A person makes it once, about 2 minutes:
+
+1. On the server, open the repository's "Releases" and choose "New release". Tag: `paddock-dyno-latest`, target: `main`, title: "Dyno: the newest version", marked as a pre-release.
+   Publish it without a file.
+2. When the server refuses the tag, allow yourself this one name in the repository's settings under "Tags", do step 1 and take the permission back.
 
 ## Before tagging
 
-In this order, on one commit:
+In this order, on one commit. A later commit begins again at step 3.
 
-0. Every 1.0 branch is merged: disk-map-1.0, jobs-1.0 (with its CHANGELOG bullet folded into the `[1.0.0]` section), tables/layout and the startup fix. Nothing may land after step 1 without repeating steps 2 and 3.
-1. Bump the version (and, in the same commit, update the README status line, for example "1.1.0 released") in `app/src-tauri/tauri.conf.json` and the workspace `Cargo.toml` (and the lock files), and date the
-   `CHANGELOG.md` section (`## [1.0.0] - <date>`, never "Unreleased"; the date is set in this bump commit to the tag date): the first release's notes are that section and the
-   release run fails without it. `main` is green.
-2. Run one **manual `dyno-release` with `gates: true`** on that commit (Actions > dyno-release > Run workflow, rule 25). It
-   runs Dyno's legs of `ci.yml` (Chromium; WebKit runs in the nightly and on the tag, user decision 382) and builds the installers on all three systems.
-   Then confirm the run's verdict job says `installers: built` (all three `bundle (...)` jobs passed): a green run that says
-   `installers: not built` proves nothing about the release path (rule 54).
-2c. The benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
-2c. The agent-launch check, by hand in your own login session (it is NOT MEASURED in CI: the CI Mac is a LaunchDaemon with no login session, ADR 0120, ER-60): on the built `.app`, `apps/dyno/scripts/check-bundle.sh --launch-view <the .app>/Contents/MacOS/dyno-agent` must print `bundled agent socket view (as a launchd job): identifier=net.decryptology.dyno.agent ...` and exit 0. A CI run that printed the NOT MEASURED warning is not this check. A failure blocks the tag.
-2d. Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); and do the signing dry runs of `dyno-bench-gpu` on all three systems (macOS signing id and notarization, Windows signing, Linux package contents via `check-bundle.sh`). A failure blocks the tag.
-3. Run the install and update plan, rows 24a to 24i of [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm),
-   on those installers (the VM plan says how the test builds are made).
-3b. Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those installers, in the
-   release VM matrix and on real hardware. These three could not be verified with the test VMs, so they block the tag until done:
-   - **Windows tray menu:** the Keep awake submenu (durations, display, While busy, Until a program quits), its header line, and the
-     countdown entries ("Will sleep in 0:48", Cancel, Snooze 30 minutes) with the notification, in the real tray, with the Keep awake
-     tray item on and off (Cancel must show with it off).
-   - **Real sleep:** Sleep and Hibernate through the countdown on real hardware (the Windows VM has no sleep states, `powercfg /a`
-     shows none): the computer sleeps and wakes, the idle rule re-arms only after new activity, and where a system cannot (hibernation
-     off) the page says why. Windows `SetSuspendState`, macOS `pmset sleepnow`, Linux `systemctl suspend`.
-   - **Real audio detection:** with a sound playing, `dyno idle` says audio is playing and the rule waits (Windows WASAPI sessions on
-     the default playback device, macOS `coreaudiod`'s assertion, Linux "Playing audio" inhibitor); with it stopped the countdown
-     starts. The Windows VM has no audio device, so only silence was seen there.
-   Test VMs: revert the Windows VM to the `gui-session-tools` snapshot (not `clean-baseline`) and delete Tart clones afterwards.
-4. Re-measure the overhead numbers in `docs/architecture.md` on a quiet machine (roadmap G13) and refresh `docs/screenshots`
-   against the built screens (`npm run screenshots` in `app/`).
-5. Check the notes: the `CHANGELOG.md` section reads well (it is the first release's notes). For a later release:
-   `git cliff --latest --config apps/dyno/cliff.toml --include-path 'apps/dyno/**'` (Conventional Commits; no attribution trailers).
-6. Tag **that same commit** (below). Any later commit means steps 2 and 3 are run again.
+1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section and date it to the day of the tag: `## [1.2.0] - <date>`. It becomes the text of the
+   release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code.
+2. Set the version in `apps/dyno/Cargo.toml`, renew the lock files and the status line of the README. `main` is green.
+3. Rehearse: `./dev ci dispatch dyno-release.yml --ref main --input gates=true --max 3h`. Every job but `publish` has to be green.
+4. Go through the checks by hand below, with the packages of that rehearsal.
+5. Ask for the tag on that same commit ("Releasing from a tag" below).
 
-## Cutting the release
+### Checks by hand
 
-1. *Before tagging* is done on the commit to release. **Dyno 1.1.1 does not tag until WP-H of ADR 0033 (Health says what it could not
-   check) has landed**: without it the Health card still reads 100, Good while no Windows fact is read.
-2. Tag it, from `main`, and push the tag:
-
-   ```sh
-   git tag dyno-v1.0.0 && git push origin dyno-v1.0.0
-   ```
-
-   Release **only from a tag, in CI** (ER-15): never build or upload release installers from a workstation. A local build
-   is for trying and is never published. **Never tag a commit whose message has `[skip ci]`** (ER-16): the tag would
-   have no CI run to build from.
-3. Watch the `dyno-release` run: the gates, then the three bundles, then the release job. It publishes the Gitea release
-   (installers, `.sig` files, release notes) and writes `latest.json` to the release and to the moving `dyno-latest`
-   release that installed copies read.
-
-**Release notes.** `app-release.yml` normally asks git-cliff for the commits since the previous `dyno-v*` tag under
-`apps/dyno/**`, `crates/**` and `ui/**`. The first release has no earlier tag, and the shared paths reach back through the
-whole monorepo (hundreds of commits that are not Dyno's), so `dyno-release.yml` sets `first-release-changelog:
-apps/dyno/CHANGELOG.md`: while no other `dyno-v*` tag exists, the notes are that file's `## [<version>]` section, and the run
-fails (in the bundle job, before the three builds) if the section is missing, still says "Unreleased", or has nothing but blank lines and link references (`conformance/ci/first-release-notes.sh`, tested by `conformance/test/first-release-notes.test.mjs`). From `dyno-v1.0.1` on, git-cliff takes over.
+- **Install and update:** rows 24a to 24i of [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm).
+- **macOS, rights after an update** (10 minutes): install one version, give Dyno Full Disk Access, update to the next one, and see that it still has the right.
+- **macOS, the agent's view** (ADR [0026](adr/0026-macos-sockets-from-the-kernel-list.md)): start the installed Dyno, open Network and see a connection of another program there, and no message about "only its own sockets".
+- **Benchmarks on Linux:** the benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
+- **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); A failure blocks the tag.
+- **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those installers, in the
+  release VM matrix and on real hardware. These three could not be verified with the test VMs, so they block the tag until done:
+  - **Windows tray menu:** the Keep awake submenu (durations, display, While busy, Until a program quits), its header line, and the
+    countdown entries ("Will sleep in 0:48", Cancel, Snooze 30 minutes) with the notification, in the real tray, with the Keep awake
+    tray item on and off (Cancel must show with it off).
+  - **Real sleep:** Sleep and Hibernate through the countdown on real hardware (the Windows VM has no sleep states, `powercfg /a`
+    shows none): the computer sleeps and wakes, the idle rule re-arms only after new activity, and where a system cannot (hibernation
+    off) the page says why. Windows `SetSuspendState`, macOS `pmset sleepnow`, Linux `systemctl suspend`.
+  - **Real audio detection:** with a sound playing, `dyno idle` says audio is playing and the rule waits (Windows WASAPI sessions on
+    the default playback device, macOS `coreaudiod`'s assertion, Linux "Playing audio" inhibitor); with it stopped the countdown
+    starts. The Windows VM has no audio device, so only silence was seen there.
+  Test VMs: revert the Windows VM to the `gui-session-tools` snapshot (not `clean-baseline`) and delete Tart clones afterwards.
 
 ## Windows Security false positives (`paddock-setup.exe`)
 
@@ -143,8 +101,8 @@ to keep its bytes:
 - **Its own version.** `paddock-setup` has the version of its crate (`crates/paddock-setup/Cargo.toml`), not the app's. `FileVersion` and the
   installer's `check-version` use it (read from the embedded file at compile time, include v5). Change the crate version only when the program's
   code or constants change; an app release alone leaves the hash as it was.
-- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; the bundle step (`scripts/stage-paddock-setup.mjs`, gone, last at commit `d4a3f7b985`) remaps the home folder,
-  cargo home and checkout with `--remap-path-prefix` for this one build. The gate (`check-per-machine-installer.mjs`) fails a program without the
+- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; the bundler (`crates/paddock-bundle`) remaps the home folder,
+  cargo home and checkout with `--remap-path-prefix` for this one build. The bundler's check of the installer has to fail a program without the
   full version resource (CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, OriginalFilename, ProductName), without the
   `asInvoker` manifest with `supportedOS`, with a different `FileVersion` than the crate's, or with a build path in it.
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
@@ -167,51 +125,21 @@ to keep its bytes:
 5. Record the submission ids, the date and Microsoft's determination in the release log (the release's engineering notes, as `release-1.1.0-engineering-notes.md` was) when
    it arrives (days, not hours). Also read VirusTotal's tags for both files ("obfuscated", "detect-debug-environment") and note them.
 
-## First launch note
-
-The apps are not signed or notarized: updates are protected by the family update key, and paid certificates would be needed to remove the OS warnings (decision 2026-11-05). The release workflow appends a "First launch" section to every release's notes (and so to `latest.json`) explaining **Open Anyway** (macOS) and **More info > Run anyway** (Windows SmartScreen).
-
-## The helper's signature (macOS) and how to test it locally
-
-The scripts went with the web page (30 December 2026); commit `968897dd93` still has them. The bundler will sign the helper (roadmap 1597).
-
-The macOS helper that the one password prompt copies into `/Library/PrivilegedHelperTools` is verified by the elevated install
-against a minisign signature made with the family update key (security review of the helper install; ADR 0027 amendment).
-
-- `app/src-tauri/scripts/sidecar.mjs` signs the final, ad-hoc sealed helper under the file name `dyno-helper-<version>-<target
-  triple>`; the signature's trusted comment carries that name, and the helper accepts only its own version and architecture. The
-  signature is bundled as `Contents/Resources/dyno-helper.minisig`; the hash it covers goes to `binaries/dyno-helper.sha256`.
-- `scripts/check-bundle.sh` fails the build when the helper in the .app is not the file that was signed, and fails a tag build (or
-  a build with `TAURI_UPDATER_PUBKEY` set) whose helper is unsigned. Pull-request and dev builds only warn.
-
-Testing without the family key: make a throwaway pair and build with it.
-
-```sh
-cargo tauri signer generate -w /tmp/throwaway.key -p ""           # prints the public key; keep both out of the repository
-export TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/throwaway.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-export TAURI_UPDATER_PUBKEY="$(cat /tmp/throwaway.key.pub)"        # compiled into the helper by the same build
-node apps/dyno/app/src-tauri/scripts/sidecar.mjs && (cd apps/dyno/app && npx tauri build -- --profile dist)
-```
-
-The key must be the same for the signature and for the build that compiles `TAURI_UPDATER_PUBKEY` in, or the install says the
-helper does not match its signature. Unit tests use the fixtures in `crates/dyno-helper-service/tests/fixtures/` (a throwaway key).
-
-<!-- paddock:block releasing rev=e85faa9d -->
+<!-- paddock:block releasing rev=d67637e1 -->
 ## Releasing from a tag
 
 Releases are made by CI from the tag `dyno-vX.Y.Z`, never from a workstation (rule 9). A local build for you to try is
 fine; it is never published.
 
-1. Make sure `main` is green in CI and the version in `Cargo.toml` is the new one. The release
-   notes are generated from the commits since the previous `dyno-v*` tag (git-cliff); there is no committed changelog
-   file to update.
+1. Make sure `main` is green in CI and the version in `Cargo.toml` is the new one. The release notes are the section
+   `## [X.Y.Z] - <date>` of the app's `CHANGELOG.md`. Write it for the people who use the app. Without it the tag is refused.
 2. Before tagging (rule 25): `cargo deny check advisories`, one CI build with bundles (the workflow's manual run), the
    icon check, signing secrets stripped of whitespace, and the release notes' "First launch" section (until the apps are
    signed).
 3. Request the tag, never push it: run the `tag` workflow (`.gitea/workflows/tag.yml`, `workflow_dispatch` with `tag` =
    `dyno-vX.Y.Z` and `sha` = the full commit id; API: `POST /api/v1/repos/decryp7/paddock/actions/workflows/tag.yml/dispatches`
    with `{"ref":"main","inputs":{"tag":"...","sha":"..."}}`). It checks that the commit is on origin, is not `[skip ci]`, that
-   the tag is new, that the version matches and that the app's workflow is green on exactly that commit, then the release
+   the tag is new, that the version matches, that the changelog has the version's notes and that the app's workflow is green on exactly that commit, then the release
    bot pushes an annotated tag. Tag protection refuses any other pusher. This is a guard rail against mistakes, not a security boundary: any repo writer can
    dispatch from their own ref and repo secrets reach non-fork runs (single-user setup, ER-37). Only a full CI run counts (a
    push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates

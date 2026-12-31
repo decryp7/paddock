@@ -112,6 +112,14 @@ impl RecorderSample {
     }
 }
 
+/// The usual distance between two samples: the recorder slows down on battery and under load.
+pub fn usual_distance_ms<'a>(samples: impl IntoIterator<Item = &'a RecorderSample>) -> i64 {
+    let at: Vec<Timestamp> = samples.into_iter().map(|s| s.at).collect();
+    let mut apart: Vec<i64> = at.windows(2).map(|two| two[1].since(two[0])).collect();
+    apart.sort_unstable();
+    apart.get(apart.len() / 2).copied().unwrap_or(0).max(RESOLUTION_MS)
+}
+
 /// The ring of recent samples. Pushing evicts what is too old, too many or too big, so memory never grows.
 #[derive(Debug, Clone, Default)]
 pub struct Ring {
@@ -125,10 +133,14 @@ impl Ring {
         Ring::default()
     }
 
-    /// Adds a sample. One closer than half a second to the previous one, or older than it, is ignored.
+    /// Adds a sample. One closer than half a second to the previous one is ignored. One that is clearly older means that the clock was set
+    /// back: the samples of the other time go, or none would be added until the clock is there again.
     pub fn push(&mut self, sample: RecorderSample) {
         if let Some(last) = self.samples.back() {
-            if sample.at.since(last.at) < RESOLUTION_MS / 2 {
+            let apart = sample.at.since(last.at);
+            if apart < -RESOLUTION_MS {
+                self.clear();
+            } else if apart < RESOLUTION_MS / 2 {
                 return;
             }
         }
@@ -144,6 +156,17 @@ impl Ring {
                 break;
             }
         }
+    }
+
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        *self = Ring::new();
+    }
+
+    /// How old the newest sample is, when it is too old to stand for this moment: more than five of the usual distances, ten seconds at least.
+    pub fn is_behind(&self, now: Timestamp) -> Option<i64> {
+        let age = now.since(self.samples.back()?.at).abs();
+        (age > (5 * usual_distance_ms(&self.samples)).max(10_000)).then_some(age)
     }
 
     /// How many samples are held.
@@ -284,6 +307,7 @@ mod tests {
             name: name.into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: crate::process::Measured::Value(cpu),
             memory: crate::process::Measured::Value(1 << 20),
             disk_bps: crate::process::Measured::Value(0.0),
@@ -324,6 +348,40 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_was_set_back_begins_a_new_ring() {
+        let mut ring = Ring::new();
+        for s in [100_000, 101_000, 100_800] {
+            ring.push(at(s));
+        }
+        assert_eq!(ring.len(), 2, "a little back is jitter");
+        ring.push(at(50_000));
+        ring.push(at(51_000));
+        let times: Vec<i64> = ring.samples().iter().map(|s| s.at.millis()).collect();
+        assert_eq!(times, [50_000, 51_000]);
+        assert_eq!(ring.bytes(), 2 * at(0).estimated_bytes());
+    }
+
+    #[test]
+    fn the_newest_sample_stands_for_now_as_long_as_the_distance_says() {
+        let ring = |each: i64| {
+            let mut ring = Ring::new();
+            (0..5).for_each(|i| ring.push(at(i * each)));
+            ring
+        };
+        assert_eq!(Ring::new().is_behind(Timestamp(0)), None);
+        for (each, late, behind) in [
+            (1_000, 10_000, false),
+            (1_000, 10_001, true),
+            (1_000, -20_000, true),
+            (20_000, 100_000, false),
+            (20_000, 100_001, true),
+        ] {
+            let now = Timestamp(4 * each + late);
+            assert_eq!(ring(each).is_behind(now).is_some(), behind, "every {each} ms, {late} ms later");
+        }
+    }
+
+    #[test]
     fn the_ring_keeps_ten_minutes_at_one_second_and_never_more() {
         let mut ring = Ring::new();
         assert!(ring.is_empty());
@@ -336,10 +394,9 @@ mod tests {
         assert_eq!(s.last().unwrap().at, Timestamp(1_999_000));
         assert_eq!(s[0].at, Timestamp(1_999_000 - WINDOW_MS));
         assert!(ring.bytes() > 0 && ring.bytes() < MAX_RING_BYTES);
-        // Samples closer than half a second, or going backwards, are ignored.
+        // Samples closer than half a second are ignored.
         let n = ring.len();
         ring.push(at(1_999_200));
-        ring.push(at(5));
         assert_eq!(ring.len(), n);
     }
 

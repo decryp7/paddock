@@ -14,12 +14,10 @@
 pub mod linux;
 pub mod spec;
 
+use dyno_core::names::{self, AGENT_FOLDER, LOGIN};
 use dyno_platform::process::{command, run_with_timeout};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// launchd label, systemd unit and Run value name.
-pub const LABEL: &str = "net.decryptology.dyno.agent";
 
 /// What the OS says about the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +110,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
         .any(|w| w[0].len() > 4 && w[0].ends_with(".app") && w[1] == "Contents" && w[2] == "MacOS" && !w[3].is_empty());
     if in_bundle {
         return Err(
-            "this dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
+            "this paddock-dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
              (System Settings > General > Login Items, or Dyno's Settings > Launch at login); `service` commands would \
              conflict with that registration, so they are not available here"
                 .into(),
@@ -152,7 +150,10 @@ impl Service {
     }
 
     fn plist_path(&self) -> PathBuf {
-        self.home.join("Library").join("LaunchAgents").join(format!("{LABEL}.plist"))
+        self.home
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{}.plist", LOGIN.service))
     }
 
     fn domain(&self) -> String {
@@ -163,13 +164,13 @@ impl Service {
     pub fn install(&mut self) -> Result<(), String> {
         match self.os {
             Os::Mac => {
-                let log = self.home.join("Library").join("Logs").join("Dyno");
+                let log = self.home.join("Library").join("Logs").join(names::NAME).join(AGENT_FOLDER);
                 std::fs::create_dir_all(&log).map_err(|e| format!("Could not create {}: {e}", log.display()))?;
                 write(&self.plist_path(), &spec::launch_agent_plist(&self.exe, &log))?;
                 // Re-register from scratch: after an app update launchd may hold the old definition, or fail to
                 // spawn the new binary until it is bootstrapped again. Bootstrapping over a job launchd still holds
                 // does nothing, so wait (bounded) until it has dropped it (Paddock rule 24).
-                let target = format!("{}/{LABEL}", self.domain());
+                let target = format!("{}/{}", self.domain(), LOGIN.service);
                 self.tolerated("/bin/launchctl", &["bootout", &target]);
                 let mut waited = Duration::ZERO;
                 while self.job_loaded(&target) && waited < GONE_WAIT {
@@ -186,7 +187,7 @@ impl Service {
                     "add",
                     spec::WINDOWS_RUN_KEY,
                     "/v",
-                    spec::WINDOWS_AGENT_VALUE,
+                    LOGIN.agent_value,
                     "/t",
                     "REG_SZ",
                     "/d",
@@ -211,14 +212,14 @@ impl Service {
     pub fn uninstall(&mut self) -> Result<(), String> {
         match self.os {
             Os::Mac => {
-                let target = format!("{}/{LABEL}", self.domain());
+                let target = format!("{}/{}", self.domain(), LOGIN.service);
                 self.tolerated("/bin/launchctl", &["bootout", &target]);
                 remove(&self.plist_path())
             }
             Os::Linux => Err(LINUX_IS_THE_MANAGERS.into()),
             Os::Windows => {
-                self.tolerated("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_AGENT_VALUE, "/f"]);
-                self.clear_stale_run_entry().map(|_| ())
+                self.tolerated("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.agent_value, "/f"]);
+                Ok(())
             }
         }
     }
@@ -231,7 +232,9 @@ impl Service {
                     return Status::NotInstalled;
                 };
                 let current = text.contains(&*self.exe.to_string_lossy());
-                let asked = self.runner.run("/bin/launchctl", &["print", &format!("{}/{LABEL}", self.domain())]);
+                let asked = self
+                    .runner
+                    .run("/bin/launchctl", &["print", &format!("{}/{}", self.domain(), LOGIN.service)]);
                 match asked {
                     Ok((ok, out)) => Status::Installed {
                         running: ok && out.contains("state = running"),
@@ -241,10 +244,7 @@ impl Service {
                 }
             }
             Os::Linux => Status::NotInstalled,
-            Os::Windows => match self
-                .runner
-                .run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_AGENT_VALUE])
-            {
+            Os::Windows => match self.runner.run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", LOGIN.agent_value]) {
                 Ok((true, out)) => Status::Installed {
                     running: true,
                     current: out.contains(&*self.exe.to_string_lossy()),
@@ -252,33 +252,6 @@ impl Service {
                 Ok((false, _)) => Status::NotInstalled,
                 Err(why) => Status::NotKnown(why),
             },
-        }
-    }
-
-    /// Whether the app (not this service) is what starts at logon, and starts the agent itself: on Windows the app's own `Run`
-    /// value does, hidden in the tray; an entry that started only the agent would leave no tray icon and no window.
-    pub fn app_is_logon_entry(&self) -> bool {
-        self.os == Os::Windows
-    }
-
-    /// Windows: removes the 1.0.0 entry (`Dyno` = `dyno-agent.exe run`) that replaced the app's own `Dyno` value, and says
-    /// whether it was there (the caller then registers the app again). Nothing else is touched; other systems return false.
-    pub fn clear_stale_run_entry(&mut self) -> Result<bool, String> {
-        if self.os != Os::Windows {
-            return Ok(false);
-        }
-        match self
-            .runner
-            .run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_APP_VALUE])
-        {
-            Ok((true, out)) if spec::is_agent_run_value(&out) => {
-                self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_APP_VALUE, "/f"])?;
-                Ok(true)
-            }
-            Ok(_) => Ok(false),
-            Err(why) => Err(format!(
-                "Whether an older Dyno left its start entry is not known, so none was removed: {why}. Try again."
-            )),
         }
     }
 
@@ -304,7 +277,7 @@ impl Service {
             }
             Status::NotKnown(why) => Err(format!(
                 "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
-                 `dyno-agent service install` registers it again."
+                 `paddock-dyno-agent service install` registers it again."
             )),
             _ => Ok(false),
         }

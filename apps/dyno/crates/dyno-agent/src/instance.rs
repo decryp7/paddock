@@ -2,7 +2,8 @@
 //! (`File::try_lock`: `flock` on Unix, `LockFileEx` on Windows). The kernel drops the lock when the process ends, however
 //! it ends, so a lock is never stale and nothing has to reclaim it. A second agent on the same folder (started by the app
 //! while the first was still starting from a slow disk, or by the login service beside the app's own) cannot take it,
-//! refuses to start before it opens the history database, and exits with [`crate::cli::EXIT_ALREADY_RUNNING`].
+//! refuses to start before it opens the history database, and exits with [`crate::cli::EXIT_ALREADY_RUNNING`]. The login service's
+//! agent waits instead ([`crate::cli::WAIT`]) and takes over when the first one ends.
 //!
 //! The lock is the agent's identity for "is one running here?" (rule 53: hold the thing itself, never trust a pid read
 //! earlier); the discovery file only says how to reach it.
@@ -65,6 +66,11 @@ impl InstanceLock {
 /// starting at that very instant may be refused (it exits; the caller starts or finds one on its next pass).
 pub fn is_held(dirs: &Dirs) -> bool {
     paddock_proc::is_held_settled(&dirs.instance_lock())
+}
+
+/// [`is_held`] at one look, for a loop that looks again.
+pub fn is_held_now(dirs: &Dirs) -> bool {
+    paddock_proc::is_held_now(&dirs.instance_lock())
 }
 
 /// [`is_held`] that says "unknown" when the lock could not be looked at (an unreadable folder), instead of "free".

@@ -5,7 +5,7 @@
 
 use crate::runner::ToolRunner;
 use dyno_core::helper::HelperHost;
-use dyno_core::helper_counters::{CounterReader, CounterValue, EnergyDomain, FanSpeed, ThermalZone, MAX_ENTRIES};
+use dyno_core::helper_counters::{CounterReader, CounterValue, EnergyDomain, FanSpeed, ThermalZone, MAX_ENTRIES, NO_MAC_TEMPERATURES};
 use dyno_core::helper_requests::CounterId;
 use dyno_core::ports::PlatformError;
 use std::path::Path;
@@ -13,7 +13,6 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const POWERMETRICS: &str = "/usr/bin/powermetrics";
-const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
 const MSACPI: &str = "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Select-Object InstanceName,CurrentTemperature | ConvertTo-Json -Compress";
 /// The largest sensor file or tool output read.
 const MAX_TEXT: u64 = 1 << 20;
@@ -195,6 +194,8 @@ pub struct SystemCounters {
     runner: Box<dyn ToolRunner>,
     /// Set once `powermetrics` refused the `smc` sampler (Apple silicon): later queries ask for `cpu_power` alone at once.
     no_smc: std::sync::atomic::AtomicBool,
+    /// Where Windows' own tools lie, when a test says it. The real one is asked of Windows.
+    system: Option<std::path::PathBuf>,
 }
 
 impl SystemCounters {
@@ -205,12 +206,19 @@ impl SystemCounters {
             sys: "/sys".into(),
             runner,
             no_smc: std::sync::atomic::AtomicBool::new(false),
+            system: None,
         }
     }
 
     /// A reader of a sysfs tree elsewhere (tests).
     pub fn with_sys_root(mut self, sys: impl Into<std::path::PathBuf>) -> SystemCounters {
         self.sys = sys.into();
+        self
+    }
+
+    /// Names the folder of Windows' own tools (tests).
+    pub fn with_system_folder(mut self, folder: impl Into<std::path::PathBuf>) -> SystemCounters {
+        self.system = Some(folder.into());
         self
     }
 
@@ -252,13 +260,12 @@ impl SystemCounters {
                 f if f.is_empty() => Err(nothing("fan speeds (Apple silicon Macs have no smc sampler)")),
                 f => Ok(CounterValue::Fans(f)),
             },
-            (HelperHost::Macos, CounterId::Thermal) => Err(PlatformError::Unsupported(
-                "macOS reports a thermal pressure level, not temperatures, to software.".into(),
-            )),
+            (HelperHost::Macos, CounterId::Thermal) => Err(PlatformError::Unsupported(NO_MAC_TEMPERATURES.into())),
             (HelperHost::Windows, CounterId::Thermal) => {
-                let args = ["-NoProfile", "-NonInteractive", "-Command", MSACPI].map(String::from);
+                let system = self.system.clone().map_or_else(crate::system_powershell::system_folder, Ok)?;
+                let tool = crate::system_powershell::system_powershell(&system, MSACPI);
                 // "Not supported": the machine has no ACPI thermal zone class (a virtual machine), not a failure to explain.
-                let text = match self.runner.run(POWERSHELL, &args, TIMEOUT) {
+                let text = match self.runner.run_text(&tool, TIMEOUT) {
                     Err(e) if e.to_string().contains("Not supported") => return Err(nothing("thermal zones")),
                     other => other?,
                 };
@@ -512,5 +519,14 @@ mod tests {
             paddock_proc::starts::at_most_or_none(0, "macOS answers Thermal without a tool"),
             || answer(&intel, &thermal_only),
         );
+    }
+
+    #[test]
+    fn the_thermal_zones_are_read_with_the_systems_own_powershell() {
+        let ran = crate::system_powershell::tests::Notes::default();
+        let folder = r"D:\Win\System32";
+        let counters = SystemCounters::new(HelperHost::Windows, Box::new(ran.clone())).with_system_folder(folder);
+        assert!(matches!(counters.read(CounterId::Thermal), Err(PlatformError::Unsupported(_))));
+        ran.are_the_systems_own(1, folder);
     }
 }

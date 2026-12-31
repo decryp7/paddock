@@ -2,14 +2,17 @@
 //!
 //! - `serve`: the daemon (launchd and systemd run it; a person can run it in a terminal for debugging).
 //! - `service`: the daemon under the Windows Service Control Manager.
-//! - `install --for <uid:N|sid:S-1-…> --turn-on|--leave`: the elevated installer Dyno starts after the user clicked. `--turn-on` switches the
-//!   helper on; `--leave` (an update, a repair) leaves it as the person set it and installs nothing where none is installed.
+//! - `install --for <uid:N|sid:S-1-…> --turn-on|--leave [--sha256 <n>]`: the elevated installer Dyno starts after the user clicked. `--turn-on`
+//!   switches the helper on; `--leave` (an update, a repair) leaves it as the person set it and installs nothing where none is installed. On macOS
+//!   Dyno names the SHA-256 of the one helper that it was built with.
 //! - `refresh`: the installer's step after an update (family ADR 0053, Dyno ADR 0027 H1): when the helper is installed and older
 //!   than this program, install this program in its place, keeping the recorded owner, the policy, the data and whether it is switched on.
 //! - `uninstall`: removes the helper (elevated, for when the daemon cannot be asked).
 
 use dyno_core::helper_wire::HelperUser;
-use dyno_helper_service::{LEAVE_FLAG, OWNER_FLAG, TURN_ON_FLAG};
+use dyno_core::names::HELPER;
+use dyno_helper_service::{LEAVE_FLAG, OWNER_FLAG, SHA256_FLAG, TURN_ON_FLAG};
+use paddock_service::privileged::ProgramHash;
 use paddock_service::Switch;
 
 /// What the program was asked to do.
@@ -25,6 +28,8 @@ pub enum Command {
         owner: HelperUser,
         /// Whether to switch it on.
         switch: Switch,
+        /// The one program that may be installed. macOS needs it.
+        only: Option<ProgramHash>,
     },
     /// Replace an installed, older helper by this program (after an update); does nothing when none is installed.
     Refresh,
@@ -32,12 +37,15 @@ pub enum Command {
     Uninstall,
     /// Print the version.
     Version,
-    /// Check that this build can run (release gate: started from the extracted artifact).
+    /// Check that this build can run (`paddock-bundle` starts it from the finished package).
     SelfTest,
 }
 
-const USAGE: &str =
-    "usage: dyno-helper serve | service | install --for <uid:N|sid:S-1-…> --turn-on|--leave | refresh | uninstall | --self-test | --version";
+const USAGE: &str = "serve | service | install --for <uid:N|sid:S-1-…> --turn-on|--leave [--sha256 <64 hex digits>] | refresh | uninstall | --self-test | --version";
+
+fn usage() -> String {
+    format!("usage: {} {USAGE}", HELPER.program)
+}
 
 /// Parses the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -49,20 +57,22 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("uninstall") if it.next().is_none() => Ok(Command::Uninstall),
         Some("--version" | "version") if it.next().is_none() => Ok(Command::Version),
         Some("--self-test") if it.next().is_none() => Ok(Command::SelfTest),
-        Some("install") => match (it.next(), it.next(), it.next(), it.next()) {
-            (Some(OWNER_FLAG), Some(owner), Some(TURN_ON_FLAG), None) => Ok(Command::Install {
+        Some("install") => match it.collect::<Vec<_>>().as_slice() {
+            [OWNER_FLAG, owner, how @ (TURN_ON_FLAG | LEAVE_FLAG), rest @ ..] => Ok(Command::Install {
                 owner: HelperUser::parse(owner)?,
-                switch: Switch::TurnOn,
-            }),
-            (Some(OWNER_FLAG), Some(owner), Some(LEAVE_FLAG), None) => Ok(Command::Install {
-                owner: HelperUser::parse(owner)?,
-                switch: Switch::Leave,
+                switch: if *how == TURN_ON_FLAG { Switch::TurnOn } else { Switch::Leave },
+                only: match rest {
+                    [] => None,
+                    [SHA256_FLAG, sha256] => Some(sha256.parse().map_err(|why| format!("What stands behind {SHA256_FLAG} {why}. {}", usage()))?),
+                    _ => return Err(usage()),
+                },
             }),
             _ => Err(format!(
-                "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). Quit Dyno, open it again and try once more. {USAGE}"
+                "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). Quit Dyno, open it again and try once more. {}",
+                usage()
             )),
         },
-        _ => Err(USAGE.to_string()),
+        _ => Err(usage()),
     }
 }
 
@@ -75,16 +85,25 @@ fn report(done: &str, r: &paddock_service::privileged::Report) {
     }
 }
 
-/// The release gate's probe: nothing is installed, started or changed. It checks that the program can hash itself, that its
-/// paths, configuration, policy and log formats work, and says which API it speaks.
+/// The service and the program are gone, so the removal is done. What is left of the data is said here and in the OS log.
+fn removed(done: &crate::setup::Removed, note: &dyn Fn(&str)) {
+    report("uninstall", &done.report);
+    for what in &done.stays {
+        println!("uninstall: {what}");
+        note(what);
+    }
+}
+
+/// What the helper adds to its self-test: nothing is installed, started or changed. It checks that the program can hash itself, and that
+/// its paths, configuration, policy and log formats work.
 ///
 /// # Errors
 /// What does not work, in words.
-pub fn self_test() -> Result<String, String> {
-    use dyno_core::helper_wire::{HelperUser, HELPER_API};
+pub fn self_test() -> Result<(), String> {
+    use dyno_core::helper_wire::HelperUser;
     use paddock_service::privileged::{ProtectedFiles, RealFiles};
     let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
-    let hash = RealFiles.sha256(&exe).map_err(|e| format!("cannot read itself: {e}"))?;
+    RealFiles.sha256(&exe).map_err(|e| format!("cannot read itself: {e}"))?;
     let paths = crate::elevate::helper_paths();
     if paths.endpoint.is_empty() || paths.config.as_os_str().is_empty() {
         return Err("the helper's places are empty".into());
@@ -94,11 +113,7 @@ pub fn self_test() -> Result<String, String> {
         return Err("the configuration does not survive a round trip".into());
     }
     crate::policy::parse("others = \"total\"").map_err(|e| format!("policy: {e}"))?;
-    Ok(format!(
-        "dyno-helper {} ok: api {HELPER_API}, sha256 {}",
-        crate::VERSION,
-        hash.chars().take(12).collect::<String>()
-    ))
+    Ok(())
 }
 
 /// Runs the daemon under `paddock_service::service_main` (the OS log from the first line, the exit code that names a
@@ -118,23 +133,24 @@ fn exit_status_of(result: Result<u32, paddock_service::ServiceMainError>) -> i32
     match result {
         Ok(code) => paddock_service::service_main::exit_status(code),
         Err(e) => {
-            eprintln!("dyno-helper: {e}");
+            eprintln!("{}: {e}", HELPER.program);
             1
         }
     }
 }
 
-/// The exit code of `refresh`: 0 done (or nothing to do), 1 failed, 3 refused (the data folder is not protected). The refusal
-/// has its own non-zero code so the installer's hook notes it in `setup.log` instead of reading it as a clean run.
+/// The exit code of `refresh`: 0 done (or no helper is installed), 1 failed, 3 refused (the data folder is not protected), 4 nobody knows
+/// whose helper it is (its service is there without a configuration). The installer notes any other than 0 in `setup.log`.
 pub fn refresh_exit(result: &Result<paddock_service::privileged::Report, crate::setup::RefreshError>) -> i32 {
     match result {
         Ok(_) => 0,
         Err(crate::setup::RefreshError::Failed(_)) => 1,
         Err(crate::setup::RefreshError::Refused(_)) => 3,
+        Err(crate::setup::RefreshError::NobodyRecorded(_)) => 4,
     }
 }
 
-/// Parses `args`, runs the command and returns the process exit code (0 done, 1 failed, 2 usage, 3 for `refresh`: refused).
+/// Parses `args`, runs the command and returns the process exit code (0 done, 1 failed, 2 usage; `refresh` has more: [`refresh_exit`]).
 pub fn main(args: &[String]) -> i32 {
     match parse(args) {
         Ok(command) => run(command),
@@ -147,7 +163,7 @@ fn ended(result: Result<(), String>, failed: i32, note: &dyn Fn(&str)) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("dyno-helper: {e}");
+            eprintln!("{}: {e}", HELPER.program);
             note(&e);
             failed
         }
@@ -159,7 +175,7 @@ fn refreshed(result: &Result<paddock_service::privileged::Report, crate::setup::
     match result {
         Ok(r) => report("refresh", r),
         Err(e) => {
-            println!("dyno-helper: {e}");
+            println!("{}: {e}", HELPER.program);
             note(&e.to_string());
         }
     }
@@ -170,15 +186,18 @@ fn refreshed(result: &Result<paddock_service::privileged::Report, crate::setup::
 pub fn run(command: Command) -> i32 {
     let result = match command {
         Command::Version => {
-            println!("dyno-helper {}", crate::VERSION);
+            println!("{} {}", HELPER.program, crate::VERSION);
             Ok(())
         }
-        Command::SelfTest => self_test().map(|line| println!("{line}")),
+        Command::SelfTest => {
+            let checks = [paddock_proc::self_test::Check::new("helper", self_test)];
+            return paddock_proc::self_test::run(HELPER.program, crate::VERSION, &checks, &mut std::io::stdout());
+        }
         Command::Serve => return serve(paddock_service::Hosting::Foreground),
         Command::Service => return serve(paddock_service::Hosting::ServiceManager),
-        Command::Install { owner, switch } => crate::setup::install(owner, switch).map(|r| report("install", &r)),
+        Command::Install { owner, switch, only } => crate::setup::install(owner, switch, only).map(|r| report("install", &r)),
         Command::Refresh => return refreshed(&crate::setup::refresh(), &crate::setup::log_failure),
-        Command::Uninstall => crate::setup::uninstall().map(|r| report("uninstall", &r)),
+        Command::Uninstall => crate::setup::uninstall().map(|r| removed(&r, &crate::setup::log_failure)),
     };
     ended(result, 1, &crate::setup::log_failure)
 }
@@ -204,9 +223,16 @@ mod tests {
         assert_eq!(ended(Err("which one?".into()), 2, &note), 2);
         assert_eq!(refreshed(&Err(RefreshError::Failed("no rights".into())), &note), 1);
         assert_eq!(refreshed(&Err(RefreshError::Refused("open".into())), &note), 3);
+        assert_eq!(refreshed(&Err(RefreshError::NobodyRecorded("no file".into())), &note), 4);
+        let done = crate::setup::Removed {
+            report: Default::default(),
+            stays: vec!["the folder stays".into()],
+        };
+        removed(&done, &note);
         let noted = noted.into_inner();
         assert_eq!(noted[..3], ["the disk is full", "which one?", "no rights"]);
-        assert!(noted[3].contains("open") && noted.len() == 4, "{noted:?}");
+        assert!(noted[3].contains("open") && noted[4].contains("no file"), "{noted:?}");
+        assert_eq!(noted[5..], ["the folder stays"]);
     }
 
     #[test]
@@ -222,16 +248,29 @@ mod tests {
             parse(&args(&["install", "--for", "uid:501", "--turn-on"])),
             Ok(Command::Install {
                 owner: HelperUser::Uid(501),
-                switch: Switch::TurnOn
+                switch: Switch::TurnOn,
+                only: None
             })
         );
         assert_eq!(
             parse(&args(&["install", "--for", "sid:S-1-5-21-1", "--leave"])),
             Ok(Command::Install {
                 owner: HelperUser::Sid("S-1-5-21-1".into()),
-                switch: Switch::Leave
+                switch: Switch::Leave,
+                only: None
             })
         );
+        let sha256 = "0123456789abcdef".repeat(4);
+        let with = |more: &[&str]| parse(&args(&[&["install", "--for", "uid:501", "--turn-on"], more].concat()));
+        assert!(matches!(with(&["--sha256", &sha256]), Ok(Command::Install { only: Some(it), .. }) if it.to_string() == sha256));
+        for wrong in [
+            &["--sha256"][..],
+            &["--sha256", "abc"],
+            &["--sha256", &sha256, "x"],
+            &["x", &sha256],
+        ] {
+            assert!(with(wrong).is_err(), "{wrong:?}");
+        }
         assert_eq!(parse(&args(&["refresh"])), Ok(Command::Refresh));
         assert!(
             parse(&args(&["refresh", "--for", "uid:1"])).is_err(),
@@ -257,15 +296,14 @@ mod tests {
 
     #[test]
     fn the_self_test_passes_without_touching_anything() {
-        let line = self_test().unwrap();
-        assert!(line.contains(&format!("ok: api {}", dyno_core::helper_wire::HELPER_API)), "{line}");
+        self_test().unwrap();
         assert_eq!(run(Command::SelfTest), 0);
         assert_eq!(run(Command::Version), 0);
     }
 
     #[test]
     fn anything_else_is_a_usage_error_that_says_how_to_call_it() {
-        assert!(parse(&args(&[])).unwrap_err().contains("usage: dyno-helper"));
+        assert!(parse(&args(&[])).unwrap_err().contains("usage: paddock-dyno-helper"));
         for bad in [
             vec![],
             vec!["serve", "now"],

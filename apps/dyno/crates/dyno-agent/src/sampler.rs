@@ -3,10 +3,10 @@
 
 use crate::agent::{lock, now, Shared, RECENT_SAMPLES};
 use dyno_core::grouping::{group, AppGroup};
-use dyno_core::metrics::{derive_pressure, MemoryPressure, PowerSource, SystemSample};
-use dyno_core::ports::{ProcessSource, SystemSensors};
+use dyno_core::metrics::{derive_pressure, MemoryPressure, SystemSample};
+use dyno_core::ports::{PlatformError, ProcessSource, SystemSensors};
 use dyno_core::process::ProcessSample;
-use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, TimelineEvent, TimelineEventKind};
+use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, OwnCost, TimelineEvent, TimelineEventKind};
 use dyno_core::recorder::system_interval_ms;
 use dyno_core::sampling::{intervals, Intervals, Load};
 use dyno_core::time::Timestamp;
@@ -23,13 +23,36 @@ pub struct Sampler {
     sensors: Box<dyn SystemSensors>,
     processes: Box<dyn ProcessSource>,
     last_processes: Option<Instant>,
-    own_cpu: f32,
-    own_memory: u64,
+    /// `None` until the agent found itself in the list of processes.
+    own: Option<OwnCost>,
     ticks: u64,
+    /// Ticks in a row at which the system could not be measured.
+    missed: u32,
     last_pinned: Option<Instant>,
     /// Where the process table came from (the helper's part of it), kept between the ticks that read it.
     provenance: dyno_core::others::ProcessProvenance,
-    last_watching: Option<LiveDetail>,
+    disks_failed: Failing,
+    prune_failed: Failing,
+}
+
+/// A write that is tried again and again. Its failure is told once, and again when it is another one.
+#[derive(Default)]
+struct Failing(Option<String>);
+
+impl Failing {
+    /// What there is to say after a try.
+    fn news(&mut self, tried: Result<(), crate::store::StoreError>) -> Option<String> {
+        let failed = tried.err().map(|e| e.to_string());
+        let is_news = failed != self.0;
+        self.0 = failed;
+        self.0.clone().filter(|_| is_news)
+    }
+
+    fn after(&mut self, what: &str, tried: Result<(), crate::store::StoreError>) {
+        if let Some(why) = self.news(tried) {
+            log::error!("dyno-agent: {what}, and it is tried again: {why}");
+        }
+    }
 }
 
 impl Sampler {
@@ -39,12 +62,13 @@ impl Sampler {
             sensors,
             processes,
             last_processes: None,
-            own_cpu: 0.0,
-            own_memory: 0,
+            own: None,
             ticks: 0,
+            missed: 0,
             last_pinned: None,
             provenance: Default::default(),
-            last_watching: None,
+            disks_failed: Failing::default(),
+            prune_failed: Failing::default(),
         }
     }
 
@@ -79,32 +103,38 @@ impl Sampler {
             (
                 core.settings.sampling,
                 core.settings.flight_recorder,
-                core.recent
-                    .back()
-                    .and_then(|s| s.battery.value())
-                    .is_some_and(|b| b.source == PowerSource::Battery),
+                core.recent.back().is_some_and(|s| s.on_battery().value() == Some(&true)),
             )
         };
         let watching = shared.watching();
-        // A process page opened (or opened again after "Try again"): the helper is asked at once, not after its quiet window.
-        if watching == Some(LiveDetail::Processes) && self.last_watching != Some(LiveDetail::Processes) {
+        // A process page opened, or its "Try again" was clicked: the helper is asked at once, not after its quiet window.
+        if shared.take_processes_asked() {
             self.processes.retry_helper();
         }
-        self.last_watching = watching;
+        let own_cpu = self.own_cpu();
         let iv = intervals(
             settings,
             Load {
                 watching,
                 on_battery,
-                own_cpu: self.own_cpu,
+                own_cpu,
             },
         );
         // The flight recorder wants a one-second system sample while that is cheap; the process table keeps its pace.
         let iv = Intervals {
-            system_ms: system_interval_ms(iv.system_ms, recorder_on, on_battery, self.own_cpu),
+            system_ms: system_interval_ms(iv.system_ms, recorder_on, on_battery, own_cpu),
             process_ms: iv.process_ms,
         };
-        let mut sample = self.sensors.sample(t);
+        let mut sample = match self.sensors.sample(t) {
+            Ok(sample) => sample,
+            Err(why) => {
+                self.not_measured(shared, &why);
+                return iv;
+            }
+        };
+        if std::mem::take(&mut self.missed) > 0 {
+            log::info!("dyno-agent: the system can be measured again");
+        }
         sample.at = t;
         let process_due = self
             .last_processes
@@ -122,8 +152,7 @@ impl Sampler {
             (procs, groups)
         });
         let overhead = Overhead {
-            agent_cpu: self.own_cpu,
-            agent_memory: self.own_memory,
+            agent: self.own,
             sampling_interval_ms: iv.system_ms,
             process_interval_ms: iv.process_ms,
         };
@@ -138,12 +167,26 @@ impl Sampler {
         iv
     }
 
+    /// A tick without a sample. Nothing is stored, so the charts have a gap there, and no rule counts the time as if it had looked.
+    fn not_measured(&mut self, shared: &Shared, why: &PlatformError) {
+        if self.missed == 0 {
+            log::warn!("dyno-agent: the system could not be measured, no sample is taken until it can: {why}");
+        }
+        self.missed = self.missed.saturating_add(1);
+        let mut core = lock(&shared.core);
+        let core = &mut *core;
+        core.alerts.not_measured();
+        for o in core.custom.not_measured(&core.settings.custom_alerts, &core.alarms.raised_rules()) {
+            push_alarm_changes(shared, core.alarms.observe(&core.store, o, now()));
+        }
+    }
+
     /// Gives the pinned performance counters history in the background (WP-12): a slow, bounded reading that never
     /// waits for the OS and stretches when Dyno's own CPU is over its budget.
     fn read_pinned_counters(&mut self, shared: &Arc<Shared>, t: Timestamp) {
         if self
             .last_pinned
-            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.own_cpu))
+            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.own_cpu()))
         {
             return;
         }
@@ -155,12 +198,17 @@ impl Sampler {
         shared.counters.poll_pinned(&pinned, t);
     }
 
-    /// Own CPU as a share of one core, and resident memory, from the process table.
+    /// What the agent itself needs, from the process table.
     fn measure_self(&mut self, procs: &[ProcessSample], cores: usize) {
-        if let Some(me) = procs.iter().find(|p| p.pid == std::process::id()) {
-            self.own_cpu = me.cpu.copied().unwrap_or(0.0) * cores as f32;
-            self.own_memory = me.memory.copied().unwrap_or(0);
-        }
+        self.own = procs.iter().find(|p| p.pid == std::process::id()).map(|me| OwnCost {
+            cpu: me.cpu.map(|share| share * cores as f32),
+            memory: me.memory,
+        });
+    }
+
+    /// For the pace. Not known is no number, and then nothing goes faster or slower than the settings say.
+    fn own_cpu(&self) -> f32 {
+        self.own.and_then(|own| own.cpu.value().copied()).unwrap_or(f32::NAN)
     }
 
     /// A tick's recording without a fresh process table (the store-writer contract harness).
@@ -201,9 +249,8 @@ impl Sampler {
             core.recent.pop_front();
         }
         let core = &mut *core;
-        if core.settings.flight_recorder {
-            core.recorder.record(sample, &core.latest.groups);
-        }
+        core.recorder.turn(core.settings.flight_recorder);
+        core.recorder.record(sample, &core.latest.groups);
         // The tick's writes (history, disks, prune, alerts, alarms) are one transaction, not one commit per statement under the
         // core lock (rule 85; ADR 0108 DY-7). What they announce waits for the commit: an app is never told of an alert or an
         // alarm change that was not stored, and a tick that was not stored leaves the history writer as it was.
@@ -215,14 +262,18 @@ impl Sampler {
             log::error!("dyno-agent: history write failed: {e}");
         }
         if t.millis() % 900_000 < 5_000 {
-            let _ = core.writer.record_disks(&core.store, sample);
+            self.disks_failed.after(
+                "the free space of the disks could not be stored",
+                core.writer.record_disks(&core.store, sample),
+            );
         }
-        let _ = core.writer.prune(&core.store, core.settings.retention, t);
+        let pruned = core.writer.prune(&core.store, core.settings.retention, t);
+        self.prune_failed.after("old history could not be cleared away", pruned);
         let settings = core.settings.alerts;
         let groups = core.latest.groups.clone();
         let new_alerts = core.alerts.tick(&settings, sample, &groups, &[]);
         let custom_rules = core.settings.custom_alerts.clone();
-        let observations: Vec<_> = core.custom.evaluate(t, &custom_rules, sample).into_iter().collect();
+        let observations: Vec<_> = core.custom.evaluate(t, &custom_rules, sample, &core.alarms.raised_rules());
         if !new_alerts.is_empty() || !observations.is_empty() || core.alarms.tick_due(t) {
             before.touch_alarms();
         }
@@ -374,6 +425,17 @@ fn push_live(shared: &Shared, live: &LiveUpdate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_that_goes_on_failing_is_told_once() {
+        let refused = || Err(rusqlite::Error::InvalidQuery.into());
+        let mut failing = Failing::default();
+        assert!(failing.news(refused()).is_some());
+        assert_eq!(failing.news(refused()), None);
+        assert_eq!(failing.news(Ok(())), None);
+        assert!(failing.news(refused()).is_some(), "it had worked in between");
+    }
+    use dyno_core::process::{Measured, UnavailableReason};
     use dyno_core::time::{HOUR, MINUTE};
     use dyno_platform::fake::{process, quiet_sample, Fake};
 
@@ -428,8 +490,7 @@ mod tests {
         let mut sampler = Sampler::new(sensors, processes);
         let commits = lock(&shared.core).store.count_commits();
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -448,6 +509,51 @@ mod tests {
         });
         let stored = lock(&shared.core).store.alarms(10).unwrap().len();
         (alarms, stored)
+    }
+
+    #[test]
+    fn a_tick_without_a_reading_stores_nothing_and_no_rule_counts_it() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, sensors, processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let minute = dyno_core::alarms::custom::CustomAlertRule {
+            for_secs: 60,
+            ..always_on()
+        };
+        lock(&shared.core).settings.custom_alerts = vec![minute];
+        let mut sampler = Sampler::new(sensors, processes);
+        let measured = |sampler: &mut Sampler, secs: i64| {
+            let t = Timestamp(HOUR + secs * 1_000);
+            sampler.record(&shared, &quiet_sample(t), None, OVERHEAD, t);
+            lock(&shared.core).store.alarms(10).unwrap().len()
+        };
+        assert_eq!(measured(&mut sampler, 0), 0);
+        fake.with(|f| f.no_sample = Some("no processor load".into()));
+        let before = lock(&shared.core).recent.len();
+        sampler.tick(&shared);
+        assert_eq!(lock(&shared.core).recent.len(), before, "a gap, and no calm sample of 0");
+        assert_eq!(
+            lock(&shared.core)
+                .store
+                .points(dyno_core::history::Tier::Raw, Timestamp(2 * HOUR), Timestamp(i64::MAX))
+                .unwrap(),
+            []
+        );
+        assert_eq!(measured(&mut sampler, 61), 0, "nobody saw that it held for the minute");
+        assert_eq!(measured(&mut sampler, 122), 1);
+        let unknown = || lock(&shared.core).alarms.all()[0].not_known_since;
+        assert_eq!(unknown(), None);
+        sampler.tick(&shared);
+        assert!(unknown().is_some(), "nobody can tell whether it still holds");
+        fake.with(|f| f.no_sample = None);
+        sampler.tick(&shared);
+        assert_eq!(lock(&shared.core).recent.len(), before + 3);
     }
 
     /// Review P2-1: a tick announces its alarms after they are stored, and not at all when its commit fails.
@@ -502,8 +608,7 @@ mod tests {
         }
         let mut sampler = Sampler::new(sensors, processes);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -584,6 +689,23 @@ mod tests {
         (shared, Sampler::new(sensors, processes), pending, rx, tmp)
     }
 
+    /// 0 B is no answer: the window would say that Dyno needs nothing.
+    #[test]
+    fn what_the_agent_needs_is_only_what_was_read_of_it() {
+        let (_shared, mut sampler, _pending, _rx, _tmp) = refused_alerts_rig();
+        assert_eq!(sampler.own, None);
+        let me = process(std::process::id(), "dyno-agent", 0.5);
+        sampler.measure_self(&[process(100, "busy", 60.0), me.clone()], 4);
+        let own = sampler.own.unwrap();
+        assert_eq!((own.cpu, own.memory), (Measured::Value(2.0), me.memory));
+        let reason = UnavailableReason::NotPermitted;
+        let (cpu, memory) = (Measured::Unavailable { reason }, Measured::Unavailable { reason });
+        sampler.measure_self(&[ProcessSample { cpu, memory, ..me }], 4);
+        assert_eq!(sampler.own, Some(OwnCost { cpu, memory }));
+        sampler.measure_self(&[process(100, "busy", 60.0)], 4);
+        assert_eq!(sampler.own, None, "the last value isn't one of now");
+    }
+
     fn full_disk(t: Timestamp) -> SystemSample {
         let mut s = quiet_sample(t);
         s.disks.push(dyno_core::metrics::DiskSample {
@@ -593,13 +715,13 @@ mod tests {
             total: 100,
             free: 1,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         });
         s
     }
 
     const OVERHEAD: Overhead = Overhead {
-        agent_cpu: 0.0,
-        agent_memory: 0,
+        agent: None,
         sampling_interval_ms: 2_000,
         process_interval_ms: 10_000,
     };
@@ -688,6 +810,32 @@ mod tests {
         assert!(returns[0] < at && returns[1] > at, "{returns:?}");
     }
 
+    /// 887: a full disk is not silent for the 6 hours of its waiting time because its alarm could not be stored, nor because the commit
+    /// failed that would have stored it later.
+    #[test]
+    fn an_alarm_that_could_not_be_stored_is_raised_as_soon_as_it_can() {
+        let (shared, mut sampler, pending, _rx, _tmp) = refused_alerts_rig();
+        let commits = {
+            let mut core = lock(&shared.core);
+            core.store.exec_for_test(
+                "DROP TRIGGER no_alert; CREATE TRIGGER no_alarm BEFORE INSERT ON alarms BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            );
+            core.store.count_commits()
+        };
+        let mut at = |minutes: i64| {
+            let t = Timestamp(HOUR + 1 + minutes * MINUTE);
+            sampler.record(&shared, &full_disk(t), None, OVERHEAD, t);
+            drained(&pending)
+        };
+        assert_eq!(at(0), (vec![], 1), "the alert's own rows are stored");
+        lock(&shared.core).store.exec_for_test("DROP TRIGGER no_alarm;");
+        commits.fail(true);
+        assert_eq!(at(1), (vec![], 0));
+        commits.fail(false);
+        let (told, alerts) = at(2);
+        assert_eq!((told.first(), alerts), (Some(&dyno_core::alarms::ChangeKind::Raised), 0));
+    }
+
     /// Fourth review P1: a writer that keeps failing (every alert row refused) costs only its own rows: 60 ticks still store
     /// their 60 raw points (the batch was failed by the alert and stored none).
     #[test]
@@ -703,8 +851,7 @@ mod tests {
         .unwrap();
         let mut sampler = Sampler::new(sensors, processes);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -722,6 +869,7 @@ mod tests {
                 total: 100,
                 free: 1,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
             sampler.record(&shared, &s, None, overhead, t);
         }
@@ -758,8 +906,7 @@ mod tests {
         });
         let mut sampler = Sampler::new(sensors, processes);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -772,6 +919,7 @@ mod tests {
                 total: 100,
                 free: 1,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
             s
         };
@@ -830,13 +978,13 @@ mod tests {
                 total: 100,
                 free: 40,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
         }
         let procs = vec![process(100, "busy", 60.0)];
         let groups = group(&procs);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };

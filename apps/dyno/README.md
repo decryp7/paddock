@@ -131,7 +131,7 @@ macOS may ask you to allow it under **System Settings > General > Login Items & 
 ### Linux (systemd, x86-64 or ARM64)
 
 Install the `.deb` (`sudo apt install ./Dyno_<version>_amd64.deb`) or run the AppImage. **Settings > Start Dyno at login**
-installs a systemd **user** unit (`~/.config/systemd/user/dyno-agent.service`); no root needed. The tray needs a
+installs a systemd **user** unit (`~/.config/systemd/user/paddock-dyno-agent.service`); no root needed. The tray needs a
 status-notifier host (GNOME: the AppIndicator extension). Details: [docs/linux.md](docs/linux.md).
 
 ## Status

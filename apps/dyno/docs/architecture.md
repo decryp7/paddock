@@ -19,7 +19,7 @@ code.
 | Core | `crates/dyno-core` | library | Every decision, as pure functions over values (no I/O, no clock) |
 | Adapters | `crates/dyno-platform` | library | The core's ports per OS (Windows, macOS, Linux), plus fakes for tests |
 | IPC | `crates/paddock-ipc` (shared) | library | The one local IPC: length-prefixed postcard frames, token handshake |
-| Agent | `crates/dyno-agent` (`dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
+| Agent | `crates/dyno-agent` (`paddock-dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
 | Plugin API and host | `crates/dyno-plugin-api`, `dyno-plugin-host`, `plugins/` | out-of-process | Vendor sensors; guarded (ADR 0007) |
 | App | `app/src-tauri` (`dyno-app`) | library, until the GPUI version gives it a program | The start, the link to the agent, tray icons and menus as data, start at login, quit, commands, AI access (MCP) |
 
@@ -73,6 +73,7 @@ block with a `// SAFETY:` comment.
 - **`discovery`**, **`paths`**, **`files`**: `agent.json`, the data-folder layout and atomic JSON writes with a backup.
 - **`instance`**: one agent per data folder. The agent holds an OS lock on `agent.lock` (`flock`, `LockFileEx`) while
   it runs; a second agent cannot take it, opens nothing and exits with code 3 (`cli::EXIT_ALREADY_RUNNING`).
+  The one that the login service starts (`run --wait`) waits instead and takes over when the first one ends.
 - **`diskusage`**: the bounded disk-space map.
 - **`cli`**: `run`, `status`, `stop`, `once`, `bench`, `service …`.
 
@@ -157,8 +158,8 @@ service manager brings the new one back.
 
 ## State and files
 
-One folder per user (`DYNO_DATA_DIR` overrides it): `%LOCALAPPDATA%\Dyno`, `~/Library/Application Support/Dyno`,
-`$XDG_DATA_HOME/dyno` (`~/.local/share/dyno`).
+One folder per user (`PADDOCK_DYNO_DATA_DIR` overrides it): `%LOCALAPPDATA%\Paddock Dyno\agent`, `~/Library/Application Support/Paddock Dyno/agent`,
+`$XDG_DATA_HOME/paddock-dyno/agent` (`~/.local/share/paddock-dyno/agent`).
 
 | File | Content | Written by |
 | --- | --- | --- |
@@ -166,7 +167,7 @@ One folder per user (`DYNO_DATA_DIR` overrides it): `%LOCALAPPDATA%\Dyno`, `~/Li
 | `settings.json` | Versioned settings (`SCHEMA_VERSION`), atomic write with backup | agent |
 | `agent.json` | Endpoint, token, pid, start time, version, protocol; owner-only; removed on exit | agent |
 | `agent.lock` | Empty; the running agent holds an OS lock on it (one agent per data folder) | agent |
-| `logs/` | The shell's small rotating log (`app.log`); the agent writes to stderr (the service's log: `~/Library/Logs/Dyno/agent.log` on macOS, the journal on Linux) | shell, service manager |
+| `logs/` | The shell's small rotating log (`app.log`); the agent writes to stderr (the service's log: `~/Library/Logs/Paddock Dyno/agent/agent.log` on macOS, the journal on Linux) | shell, service manager |
 | `plugins/<id>/plugin.toml` | Installed plugins | user |
 
 Every persistent file is versioned and tolerates damage: settings fall back to the backup, then the defaults;
@@ -190,11 +191,11 @@ working in memory.
 
 ## Dyno's own overhead
 
-Dyno measures itself on every tick (`Overhead` in each `LiveUpdate`) and `dyno-agent bench [seconds]
+Dyno measures itself on every tick (`Overhead` in each `LiveUpdate`) and `paddock-dyno-agent bench [seconds]
 [none|tray|summary|processes]` reports it as JSON: `none` is nobody watching, `tray` the app with no window open (the menu
 bar icons: the system sample at the user's pace, the process table at the unwatched pace), `summary` a dashboard
 subscriber, `processes` the task manager open. The 2026-11-03 VM measurements of every process (agent, app, web view,
-window server) are in [performance.md](performance.md). Measured on the 14-core M4 Mac mini with `dyno-agent bench 25 …`:
+window server) are in [performance.md](performance.md). Measured on the 14-core M4 Mac mini with `paddock-dyno-agent bench 25 …`:
 
 | Scenario | CPU (share of **one** core) | Resident memory |
 | --- | --- | --- |

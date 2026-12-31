@@ -163,7 +163,7 @@ fn a_test_agent_reads_no_memory_slots_from_this_machine() {
     };
     running.stop();
     assert!(
-        matches!(&inv.memory, MemoryLayout::TotalOnly { reason, .. } if reason.reason == dyno_platform::fake::FAKE_MEMORY_REASON),
+        matches!(&inv.memory, dyno_core::metrics::Reading::Available(MemoryLayout::TotalOnly { reason, .. }) if reason.reason == dyno_platform::fake::FAKE_MEMORY_REASON),
         "this agent read the machine's memory slots: {:?}",
         inv.memory
     );

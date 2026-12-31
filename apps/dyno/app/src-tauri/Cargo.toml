@@ -1,6 +1,6 @@
 [package]
 name = "dyno-app"
-description = "Dyno: measures and explains your PC (the app without its window, over the Dyno agent)"
+description = "Dyno: measures and explains your PC (the window, over the Dyno agent)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 authors = ["decryp7"]
 publish = false
+autobins = false
+
+# `dyno_core::names::WINDOW`.
+[[bin]]
+name = "paddock-dyno"
+path = "src/main.rs"
 
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
@@ -27,8 +33,6 @@ paddock-widgets = { path = "../../../../crates/paddock-widgets" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The name-based GUID of a tray item (tray_identity).
-sha2 = "0.10"
 # The shared crates (path dependencies inside the monorepo).
 paddock-health = { path = "../../../../crates/paddock-health" }
 paddock-jobs = { path = "../../../../crates/paddock-jobs" }
@@ -44,40 +48,40 @@ paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-mcp = { path = "../../../../crates/paddock-mcp" }
 # The shared launchd readers and the repair decision (a pending or running job is never stale).
 paddock-service = { path = "../../../../crates/paddock-service" }
-paddock-startup = { path = "../../../../crates/paddock-startup" }
 paddock-updater = { path = "../../../../crates/paddock-updater" }
 # The per-machine hand-off's contract (which download `apply-update` accepts, its exit codes' sentences) and the installer lock
 # (ADR 0053 section 4), wired up in `per_machine`.
 paddock-setup = { path = "../../../../crates/paddock-setup" }
 paddock-window = { path = "../../../../crates/paddock-window" }
+# The window: only these two know GPUI, at the versions of the kit's own lock file.
+paddock-kit = { path = "../../../../kit/paddock-kit" }
+paddock-desktop = { path = "../../../../kit/paddock-desktop" }
+futures = "0.3"
 log = { version = "0.4", features = ["kv"] }
 
 [target.'cfg(windows)'.dependencies]
 # The taskbar's light/dark setting (tray icon), read only.
 winreg = "0.56"
-# The taskbar window's DPI (the notification-area icon size).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# The session bus: whether a StatusNotifier host shows the tray icons (tray_host.rs). The blocking API with a call timeout; the
-# same crate paddock-power uses for logind.
-zbus = { version = "5", features = ["blocking-api"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Registering the bundled launch agent with SMAppService (macOS 13+).
-objc2 = "0.6"
-# ControlCenter's and Dyno's process start time from the kernel (tray_platform).
-libc = "0.2"
-# NSStatusItem.autosaveName of the menu-bar items (tray_identity).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSGraphics", "NSFont", "NSFontDescriptor", "NSRunningApplication", "libc", "objc2-core-foundation"] }
 # The CoreText adapter of the tray text port (tray_text.rs): the system font, drawn by the system into an alpha bitmap.
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow"] }
 objc2-core-text = { version = "0.3.2", features = ["CTLine", "CTFont", "CTStringAttributes", "CTFontDescriptor", "CTFontTraits"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSUserDefaults", "NSObject", "NSArray", "NSDictionary", "NSValue"] }
-objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService"] }
+
+[build-dependencies]
+paddock-bundle = { path = "../../../../crates/paddock-bundle" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# AppKit's own font, beside which the tests of tray_text.rs lay theirs.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSFontDescriptor", "objc2-core-foundation"] }
 
 [dev-dependencies]
+paddock-bundle = { path = "../../../../crates/paddock-bundle" }
+paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
+# With leak detection, the tests can count what stays in memory.
+paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support", "leak-detection"] }
 paddock-service = { path = "../../../../crates/paddock-service", features = ["test-support"] }
 paddock-jobs = { path = "../../../../crates/paddock-jobs", features = ["test-support"] }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
@@ -85,6 +89,8 @@ paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Tests start an in-process agent over the fake platform (never the real sensors); the doubles exist only here (ADR 0033).
 dyno-platform = { workspace = true, features = ["test-support"] }
+# Its benchmarks run through a stand-in there.
+dyno-agent = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # Writes the PNGs of the tray style sheet (examples/tray_style_sheet.rs).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }

@@ -73,7 +73,7 @@ Update), the Linux journal and `coredumpctl`. Crashes, hangs, unexpected shutdow
 services, running out of memory, update and driver failures are normalised, stored in SQLite and shown with a daily
 **stability score** (0 to 100, a pure function of how often each kind happened), the apps and kinds with the most trouble, the
 trend against the period before and each event's own text (plain text, never HTML). A log that cannot be read is listed as
-"could not be read: reason", never an error, and no score is claimed when none can be read. **Export for Debrief** saves the
+"could not be read: reason", never an error, and no score is claimed when none can be read, or for a day that nobody read. **Export for Debrief** saves the
 period as JSON lines. Serious issues raise alarms; a crash loop raises the crash-loop alert; the health reason "crashing apps"
 and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-program-baseline.md).
 
@@ -88,7 +88,7 @@ and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-prog
 configurable period (7 days by default) so a fresh install does not flag everything. After that it lists programs it has not
 seen, and says **why** one may be worth a look ("unusual because it runs from a temporary folder, is not signed"): an unusual
 place, a name one letter from a system program, an invalid or missing signature, many child programs or connections, a new
-startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing ends or removes a program.
+startup entry. The page offers no action on a program; nothing ends or removes one.
 
 ## Processes
 
@@ -104,7 +104,7 @@ startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing 
 
 **Built.** A tree grouped by application ([ADR 0003](adr/0003-process-grouping.md)); details per process (command line,
 working directory, modules, connections, signer; on macOS and Linux today, Windows details are not wired yet); "what is locking
-this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Snapshots of the process list can be taken and compared. Protected processes no longer exist as a
+this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Protected processes no longer exist as a
 concept: Dyno has no way to act on any process.
 
 
@@ -161,14 +161,14 @@ saying why, never an empty screen.
 - **Sleep**: what keeps the computer awake (`pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list`) and what woke it
   (`pmset -g log`, `powercfg /lastwake`). Windows lists blockers only to administrators and says so.
 - **Boot**: how long each start-up took until the desktop settled (recorded by the agent from now on), a sentence comparing the last
-  one with the usual, and on Linux and Windows what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
+  recorded one with the usual, and on Linux and Windows which start-up the system measured last, how long it says it took, and what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
   no breakdown and says so.
 - **Apps**: bytes received and sent per app (the OS's counters; macOS) and energy impact per app (macOS `top`); Windows and Linux say
   why there is no energy number.
 - **GPU**: GPU use per process (macOS accelerator client time, Windows GPU Engine counters, NVIDIA `nvidia-smi pmon`); Linux with
   other graphics says it needs the vendor's tool.
 - **Files**: large and duplicate files in a folder you choose. Duplicates are matched by SHA-256 after size and the first 64 KiB.
-  View only: Dyno lists them and opens their location; it removes nothing.
+  View only: Dyno lists them with their folder; it opens, moves and removes nothing.
 - **Inventory**: the installed software next to the hardware; **Export report** saves Markdown or JSON where you choose.
 - **Maintenance**: windows (days and times) when Dyno's heavier background work may run: reading the OS logs and
   change recording. A click always runs.
@@ -181,8 +181,8 @@ saying why, never an empty screen.
 </picture>
 
 **Built** (view only). `Health` returns a score and grade with reasons (no fix buttons). `StartupEntries` lists what starts at
-login (Windows: not wired yet; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
-the operating system's entries and signed apps. Dyno does not enable or disable an entry.
+login (Windows: Run and RunOnce entries and Startup folders, not sign-in tasks and Store apps; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
+the operating system's entries. Dyno does not enable or disable an entry.
 
 ## Throttling, hardware life and what is normal
 
@@ -201,7 +201,7 @@ the operating system's entries and signed apps. Dyno does not enable or disable 
   <img alt="Benchmarks" src="screenshots/benchmarks-light.png">
 </picture>
 
-**Benchmarks** (ADR 0030) run only on a click, as a job with phases, a Cancel that always works, and no timeout. *Quick* and *Full* presets, a *Sustained processor* run (2 to 20 minutes, with clock and temperature beside the throughput, stopped by Dyno if the processor stays close to its critical temperature) and *Custom*. The picker shows about how long the run takes and the most it writes to each drive. The disk test writes one scratch file per chosen drive with the file system's cache bypassed, removes it whatever happens, and never writes more than the amount shown. Results show the median with the spread of the repetitions and mark an unsteady metric in words; no single score.
+**Benchmarks** (ADR 0030) run only on a click, as a job with phases, a Cancel that always works, and no timeout. *Quick* and *Full* presets, a *Sustained processor* run (2 to 20 minutes, with clock and temperature beside the throughput, stopped by Dyno if the processor stays close to its critical temperature) and *Custom*. The picker shows about how long the run takes and the most it writes to each drive. The disk test writes one scratch file per chosen drive and never writes more than the amount shown. It bypasses the file system's cache where the drive allows that, and the result says so where it did not. It removes the file at the end, also after Cancel or an error. Only when its program could not be ended does the folder stay, until the agent's next start. Results show the median with the spread of the repetitions and mark an unsteady metric in words; no single score.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/benchmarks-running-dark.png">
@@ -244,7 +244,7 @@ observe; nothing here changes a setting.
   <img alt="The disk map as a table" src="screenshots/disk-map-table-light.png">
 </picture>
 
-**In progress for 1.0 (the engine is built; the screen is being built).** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
+**Built.** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
 each ring is one folder level. Click a segment to make that folder the centre, use the breadcrumb or the centre to go back,
 hover for name, size and share. The scan is a live job with phases and Cancel, bounded in depth, entries and time. A table view
 lists the same level with the keyboard. It is a map to look at: Dyno deletes, moves and renames nothing; the only actions are
@@ -263,8 +263,9 @@ shown at once as "last known", with their age, while Dyno reads them again. In S
 maps**; each map has **Forget this map**. Sixteen maps at most, one per volume or folder; a map of a different disk
 mounted under the same name is not shown.
 
-**Planned for 1.1.** Tabs for the largest files, the oldest large files and duplicate hints, and the breakdown of hidden space
-(purgeable space, snapshots, other volumes). **Planned for 1.2.** Refreshing a saved map by reading only what changed (macOS
+Hidden space is one number. The largest files and the copies in a folder are on the page Extras.
+
+**Planned.** What the hidden space is made of (purgeable space, snapshots, other volumes). Refreshing a saved map by reading only what changed (macOS
 file-system events; the Windows change journal once the helper exists).
 
 ## Alerts and reports
@@ -293,8 +294,9 @@ file-system events; the Windows change journal once the helper exists).
 ([ADR 0013](adr/0013-alarms-lifecycle.md)); acknowledging, muting and notes are Dyno's own data and change nothing else. `WeeklyReport { weeksAgo }` builds the report for any of the last 52 weeks from stored data, in the engine:
 health score and its trend, CPU and memory, the busiest apps, free space and the disk-full forecast per disk, the week's alerts
 as issues, and what changed (installs, updates and startup entries seen). A week with nothing in it is a valid
-report ("Nothing to report"). The **Reports** page has a week selector and exports the week as Markdown or a web page
-(`SaveReport`, through the OS save dialog; dates in the export are UTC). The health score is recorded hourly while the app asks
+report ("Nothing to report"). What Dyno does not know about a week (a score, its change, the load, crashes) is named with the reason,
+never shown as 0 or "no change". The **Reports** page offers the last 12 weeks and exports the week as Markdown or a web page
+(`SaveReport`, through the OS save dialog; dates in the export are in your time zone, which it names). The health score is recorded hourly while the app asks
 for it (the dashboard and Reports do), so a week with no visit has no trend. A weekly OS notification is not built.
 [WP-08](roadmap.md#wp-08-alerts-and-the-weekly-report).
 
@@ -349,7 +351,9 @@ the running Dyno refuses with a message. [cli.md](cli.md). [WP-27](roadmap.md#wp
 </picture>
 
 **Built.** A tray icon with a live metric (CPU, memory, …, chosen in Settings; a template image on macOS) and a compact dropdown
-window; closing the window destroys it and keeps the tray and the agent; Quit exits the app and leaves the agent measuring. Settings: tray metric and style, sampling intervals, history
+window; closing the window destroys it and keeps the tray and the agent; when Start at login is on, Quit leaves the
+agent measuring on macOS and Linux; otherwise, and always on Windows, Quit ends it too: a planned sleep doesn't come until Dyno is open
+again, and of the planned wakes at most the next one, which the system may have already. Settings: tray metric and style, sampling intervals, history
 retention, launch at login, alert settings; the theme, accent and density are the shell's Appearance page. Light and dark themes with a colour-vision-checked palette
 ([ADR 0011](adr/0011-design-system.md)); a desktop feel ([ADR 0009](adr/0009-native-feel.md)): no text selection on chrome,
 Dyno's own Copy menu, no browser keys.
@@ -360,14 +364,22 @@ Dyno's own Copy menu, no browser keys.
 **Built** (1.1.0, [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). The Power page (tabs Keep awake, Sleep and shut down, Schedule, Wake devices), the tray menu and the commands `dyno awake`, `dyno idle`, `dyno wake`
 and `dyno wake-schedule`.
 
+Everything here works while Dyno runs. With "Start at login" on, planned sleep, wakes and keep awake go on after "Quit" on macOS and Linux.
+Otherwise, and always on Windows, "Quit" stops them until Dyno runs again. Of the scheduled wakes at most the next one still comes on macOS and
+Linux, because the system has it already.
+
 - **Keep awake:** hold the computer awake for 30 minutes, 1, 2 or 4 hours, until a time of day, until you stop it,
   while a program runs, or while the computer is busy (up to 7 days with `dyno awake on --for`). The hold ends if Dyno restarts.
 - **Idle and timed actions:** sleep, hibernate (Windows and Linux) or shut down after the computer has been truly idle for a
   while, or at a time of day, by the OS's normal path and never forced. Off by default; a countdown with Cancel comes first.
+  Shutting down (and hibernating on Linux) needs Dyno to be running, because it opens a window with the countdown first; turn on "Start at login"
+  for that. It then also goes ahead when the screen is off or locked, or another window covers Dyno. What isn't saved in other programs can be
+  lost. An action whose time passed while the computer slept or was off is not made up for: Dyno waits for its next time and says so.
 - **Scheduled wakes:** wake this computer at a time you choose, keep it awake for a while, wake chosen computers and run one
   fixed task. Off until you turn it on in Settings; on macOS and Linux the administrator helper sets the wake.
 - **Wake-on-LAN:** save other computers and wake them, or test whether one wakes; a check of this computer says whether it can
-  be woken. Their passwords are kept by your system's credential store.
+  be woken. Their passwords are kept by the credential store on Windows and Linux,
+  and on macOS in files that only you can read.
 
 ## AI access
 
@@ -407,7 +419,7 @@ a memory cap and quarantine) are built and listed in Settings; they are sensors 
   leaves the computer until Search, which opens your browser.
 - **Search file hash on VirusTotal**: Dyno computes the SHA-256 on your computer, shows it, and on a click opens VirusTotal's page
   for that hash. Nothing is uploaded.
-- **Startup filter** (Health): hide the operating system's entries and signed apps, with counts; remembered.
+- **Startup filter** (Health): hide the operating system's entries, with a count; remembered.
 - **Network changes on the timeline**: Wi-Fi joins and leaves, VPN up and down, IPv4 address changes.
 ## Later
 
@@ -419,6 +431,7 @@ this" via Pitwall (WP-17), suite tie-ins (WP-30), session recording to CSV or Pa
 | | Windows 10 / 11 | macOS 13+ | Linux (systemd) |
 | --- | --- | --- | --- |
 | Sensors | CPU, memory, disk, network through performance counters | sysinfo plus memory pressure, GPU | sysinfo plus PSI, diskstats, hwmon, GPU |
-| Details, locks, startup, facts | not wired yet | built | built |
+| Start-up entries, facts | built | built | built |
+| Details, locks | not wired yet | built | built |
 | Agent at login | per-user Run entry | launch agent (`SMAppService`) | systemd user unit |
 | Installer | NSIS | `.dmg` (ad-hoc signed) | `.deb`, AppImage |

@@ -5,7 +5,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
 `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=05e1435c -->
+<!-- paddock:block rules rev=4ada9288 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -112,7 +112,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     --strict` on the .app and the DMG; release verification runs it on the published DMG. While ad-hoc, the hardened
     runtime is off (ad-hoc code under it cannot load vendor-signed libraries: "different Team IDs"); every bundled
     Mach-O carries the same TeamIdentifier, and CI starts every sidecar from the built app (`--self-test`). The hardened
-    runtime comes back with a real signing identity.
+    runtime comes back with Apple's identity. A release is sealed with our own certificate, which has no team, so it stays off there too;
+    `./dev bundle make --release` refuses one without that seal.
 24. **Services survive updates:** re-register once per version change (unregister → `launchctl bootout` → wait →
     register) and repair a stale registration automatically.
 25. **Before tagging:** `cargo deny check advisories`, one CI build with bundles, the icon check, strip whitespace from

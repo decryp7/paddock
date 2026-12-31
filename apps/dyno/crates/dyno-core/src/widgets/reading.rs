@@ -167,9 +167,9 @@ pub fn read_metric(metric: &Metric, update: &LiveUpdate, thresholds: &Thresholds
             },
             None => unavailable("No fan was reported."),
         },
-        Metric::Battery => match s.battery.value() {
-            Some(b) => percent_reading(f64::from(b.charge), thresholds),
-            None => unavailable("No battery was reported."),
+        Metric::Battery => match s.battery() {
+            Ok(b) => percent_reading(f64::from(b.charge), thresholds),
+            Err(why) => unavailable(why),
         },
         Metric::Process(name) => {
             let cpu = update
@@ -238,6 +238,7 @@ mod tests {
                 name: "Chrome".into(),
                 exe: None,
                 pids: vec![],
+                started: None,
                 cpu: Measured::Value(33.0),
                 memory: Measured::Value(1),
                 disk_bps: Measured::Value(0.0),
@@ -381,7 +382,7 @@ mod tests {
         assert_eq!(read_metric(&Metric::Fan, &u, &none()).unit, "rpm");
         u.system.fans = Reading::Unavailable("none".into());
         assert_eq!(read_metric(&Metric::Fan, &u, &none()).value, None);
-        u.system.battery = Reading::Unavailable("No battery".into());
+        u.system.battery = Reading::Available(None);
         let b = read_metric(&Metric::Battery, &u, &none());
         assert_eq!((b.value, b.text.as_str(), b.tone), (None, "—", ValueTone::Ok));
     }

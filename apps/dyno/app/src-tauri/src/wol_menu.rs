@@ -1,5 +1,5 @@
 //! The tray's Wake submenu (ADR 0032 section 13), as pure functions: what the submenu offers for the agent's saved computers, and
-//! what a chosen entry asks for. The tray draws the entries ([`crate::tray`]); the shell sends the request.
+//! what a chosen entry asks for. The tray draws the entries ([`crate::tray_edge`]); the shell sends the request.
 
 use dyno_core::power::Capability;
 use dyno_core::wol::WolView;

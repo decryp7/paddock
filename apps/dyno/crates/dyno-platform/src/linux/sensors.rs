@@ -294,7 +294,7 @@ mod tests {
             },
             network: vec![],
             gpu: Reading::unavailable("x"),
-            battery: Reading::unavailable("No battery"),
+            battery: Reading::Available(None),
             temperatures: Reading::unavailable("none"),
             fans: Reading::unavailable("none"),
             uptime_secs: 1,
@@ -421,6 +421,7 @@ mod tests {
             total,
             free: 1,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         };
         let mut s = base_sample();
         s.disks = vec![

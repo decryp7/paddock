@@ -3,7 +3,7 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{AppContext, Context, IntoElement, Render, Task, TestAppContext, Window};
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::save::{ask_folder, ask_where, save};
+use paddock_desktop::save::{ask_file, ask_folder, ask_where, save};
 use paddock_desktop::{dialogs, layout, windows};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -231,5 +231,33 @@ fn a_folder_is_asked_for_and_none_is_an_answer(cx: &mut TestAppContext) {
         });
         app.cx.run_until_parked();
         assert_eq!(asked.now_or_never().unwrap().unwrap(), chosen);
+    }
+}
+
+#[gpui::test]
+fn a_file_is_asked_for_and_another_kind_is_refused_in_words(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let ask = |endings, chosen: Option<&str>| {
+        let asked = app.cx.update(|cx| ask_file("Import", endings, cx));
+        app.cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            assert_eq!(options.prompt.as_deref(), Some("Import"));
+            chosen.map(|file| vec![file.into()])
+        });
+        app.cx.run_until_parked();
+        let answer = asked.now_or_never().unwrap();
+        answer.map(|file| file.map(|f| f.display().to_string())).map_err(|e| e.to_string())
+    };
+    let lists: &[&str] = &["txt", "csv"];
+    let refused = Err("Choose a file that ends with .txt or .csv.".to_owned());
+    for (endings, chosen, answer) in [
+        (lists, None, Ok(None)),
+        (lists, Some("list.txt"), Ok(Some("list.txt".to_owned()))),
+        (lists, Some("LIST.CSV"), Ok(Some("LIST.CSV".to_owned()))),
+        (lists, Some("list.txt.exe"), refused.clone()),
+        (lists, Some("txt"), refused),
+        (&[], Some("hosts"), Ok(Some("hosts".to_owned()))),
+    ] {
+        assert_eq!(ask(endings, chosen), answer, "{chosen:?}");
     }
 }

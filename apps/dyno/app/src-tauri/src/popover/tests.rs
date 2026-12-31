@@ -57,6 +57,27 @@ fn slow_answer(name: &str) -> PopoverState {
 
 use paddock_widgets::PlacementState;
 
+fn slow_value(name: &str, as_of: Timestamp) -> PopoverState {
+    PlacementState {
+        id: id(name),
+        state: WidgetState::Ready {
+            value: PopoverValue::TopApps { rows: vec![] },
+            as_of: as_of.0,
+            stale_since: None,
+        },
+    }
+}
+
+/// Which placements have a value, and whether it is shown as old.
+fn old(m: &PopoverModel, now: Timestamp) -> Vec<(String, bool)> {
+    let states = m.values(now, &zone());
+    let known = states.placements.iter().map(|p| match &p.state {
+        WidgetState::Ready { stale_since, .. } => (p.id.to_string(), stale_since.is_some()),
+        other => panic!("{}: {other:?}", p.id),
+    });
+    known.collect()
+}
+
 #[test]
 fn nothing_is_asked_and_nothing_is_sent_while_the_popup_is_hidden() {
     let mut m = model();
@@ -154,14 +175,11 @@ fn losing_the_agent_gives_one_notice_and_stale_values_and_restart_is_offered() {
     m.set_visible(true);
     m.on_slow(
         0,
-        vec![PlacementState {
-            id: id("active-alarms"),
-            state: WidgetState::Ready {
-                value: PopoverValue::TopApps { rows: vec![] },
-                as_of: at.0 - 5 * SECOND,
-                stale_since: None,
-            },
-        }],
+        vec![
+            slow_value("active-alarms", Timestamp(at.0 - 5 * SECOND)),
+            // "All clear" was said about then. Without the agent nobody knows it.
+            slow_answer("disk-space"),
+        ],
     );
     m.agent_lost(at.plus(30 * SECOND));
     m.agent_lost(at.plus(31 * SECOND));
@@ -183,15 +201,38 @@ fn losing_the_agent_gives_one_notice_and_stale_values_and_restart_is_offered() {
     assert_eq!(m.due(at.plus(60 * SECOND)), None);
 }
 
+/// Connected is not measuring. The next reading ends it; that the agent stops as well is said instead.
+#[test]
+fn a_silent_agent_gives_old_values_until_the_next_reading() {
+    let mut m = model();
+    m.on_live(&update(T0, 10.0));
+    m.agent_silent(T0.plus(20 * SECOND));
+    m.agent_silent(T0.plus(21 * SECOND));
+    let v = m.values(T0.plus(21 * SECOND), &zone());
+    assert_eq!(v.notice_kind, Some(PopoverNoticeKind::AgentSilent));
+    assert_eq!(old(&m, T0.plus(21 * SECOND)), [("cpu-memory".into(), true)]);
+    assert!(m.agent_back() && !m.agent_back());
+    m.on_live(&update(T0.plus(22 * SECOND), 20.0));
+    assert_eq!(m.values(T0.plus(22 * SECOND), &zone()).notice, None);
+    m.agent_silent(T0.plus(50 * SECOND));
+    m.agent_lost(T0.plus(51 * SECOND));
+    assert_eq!(m.values(T0, &zone()).notice_kind, Some(PopoverNoticeKind::AgentStopped));
+}
+
 #[test]
 fn when_the_agent_is_back_the_notice_goes_and_everything_is_asked_again() {
     let mut m = model();
     m.on_live(&update(T0, 10.0));
     m.set_visible(true);
-    m.due(T0);
+    let asked = m.due(T0).expect("asked on open");
+    m.on_slow(asked.generation, vec![slow_value("active-alarms", T0)]);
     m.agent_lost(T0.plus(SECOND));
     m.agent_back();
     assert!(m.agent_up());
+    let before = [("active-alarms".into(), true), ("cpu-memory".into(), true)];
+    assert_eq!(old(&m, T0.plus(2 * SECOND)), before, "nothing is of this agent yet");
+    let late = vec![slow_value("active-alarms", T0)];
+    assert!(!m.on_slow(asked.generation, late), "the agent that is gone said this");
     m.on_live(&update(T0.plus(5 * SECOND), 20.0));
     assert_eq!(m.values(T0.plus(5 * SECOND), &zone()).notice, None);
     assert_eq!(ids(m.due(T0.plus(5 * SECOND))), [id("active-alarms"), id("disk-space")]);
@@ -203,11 +244,14 @@ fn hiding_the_popup_stops_the_values_and_showing_it_again_sends_them() {
     m.on_live(&update(T0, 10.0));
     m.set_visible(true);
     assert!(m.emission(T0, &zone()).is_some());
+    m.on_slow(0, vec![slow_answer("active-alarms"), slow_value("disk-space", T0)]);
     m.set_visible(false);
     assert_eq!(m.emission(T0, &zone()), None);
     assert_eq!(m.due(T0.plus(120 * SECOND)), None);
     assert!(m.set_visible(true));
     assert!(m.emission(T0, &zone()).is_some());
+    // Nobody asked meanwhile: the value is old, and "all clear" is not said again.
+    assert_eq!(old(&m, T0), [("disk-space".into(), true), ("cpu-memory".into(), false)]);
 }
 
 #[test]

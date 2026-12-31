@@ -69,15 +69,25 @@ impl GpuReader {
             return;
         }
         self.nvidia = match self.tools.run("nvidia-smi", &NVIDIA_QUERY, NVIDIA_TIMEOUT) {
-            Ok(out) if out.ok => Ok(nvidia_csv(&out.stdout)
-                .into_iter()
-                .map(|g| GpuSample {
-                    name: g.name,
-                    utilization: g.utilization,
-                    memory_used: g.memory_used,
-                    memory_total: g.memory_total,
-                })
-                .collect()),
+            Ok(out) if out.ok => nvidia_csv(&out.stdout).and_then(|cards| {
+                let any = !cards.is_empty();
+                let known: Vec<GpuSample> = cards
+                    .into_iter()
+                    .filter_map(|g| {
+                        Some(GpuSample {
+                            utilization: g.utilization?,
+                            name: g.name,
+                            memory_used: g.memory_used,
+                            memory_total: g.memory_total,
+                        })
+                    })
+                    .collect();
+                // With another card that does tell, that one is shown.
+                if any && known.is_empty() {
+                    return Err("The NVIDIA card does not say how busy it is.".into());
+                }
+                Ok(known)
+            }),
             Ok(out) => Err(format!("nvidia-smi could not read the GPU: {}", out.first_error_line())),
             Err(e) => Err(e.to_string()),
         };
@@ -157,6 +167,21 @@ mod tests {
         let absent = Arc::new(FakeTools::default());
         GpuReader::new(absent.clone(), 1).read(d.path());
         assert!(absent.calls().is_empty());
+    }
+
+    /// 0 % would mean that it does nothing, and an alarm would believe it.
+    #[test]
+    fn a_card_that_does_not_tell_its_load_is_not_idle() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        for (says, wanted) in [
+            ("NVIDIA T400, [N/A], [N/A], 4096\n", None),
+            ("garbage\n", None),
+            ("NVIDIA T400, [N/A], [N/A], 4096\nNVIDIA RTX A2000, 12, 800, 6138\n", Some(12.0)),
+        ] {
+            let read = GpuReader::new(Arc::new(FakeTools::with("nvidia-smi", says)), 1).read(d.path());
+            assert_eq!(read.value().map(|gpu| gpu.utilization), wanted, "{says}");
+            assert_ne!(read, Reading::unavailable(NO_GPU), "there is a card");
+        }
     }
 
     #[test]

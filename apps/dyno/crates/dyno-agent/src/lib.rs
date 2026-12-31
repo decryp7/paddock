@@ -39,9 +39,11 @@ pub mod intel_fetch;
 pub mod inventory;
 pub mod issues;
 pub mod jobs;
+pub mod keeps;
 pub mod logging;
 pub mod netwatch;
 pub mod network;
+pub mod old_history;
 pub mod paths;
 pub mod popover;
 pub mod power;
@@ -370,12 +372,14 @@ impl Running {
                 .map_err(|e| format!("could not start the issue reader: {e}"))?,
         );
         let s = shared.clone();
+        // Taken here, so that a test which brings its own afterwards isn't asked for the last start.
+        let (tools, os) = (s.extras.tools(), s.extras.os());
         threads.push(
             std::thread::Builder::new()
                 .name("dyno-extras".into())
                 .spawn(move || {
                     dyno_platform::priority::lower_current_thread();
-                    extras::run(&s)
+                    extras::run(&s, tools, os)
                 })
                 .map_err(|e| format!("could not start the extras: {e}"))?,
         );
@@ -428,15 +432,14 @@ impl Running {
             );
         }
         // An agent whose program file is replaced exits (code 0) so its supervisor starts the new build.
-        if let Ok(exe) = std::env::current_exe() {
-            let start = build_id::FileStamp::of(&exe);
+        if let Some(own) = build_id::own_file() {
             let s = shared.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name("dyno-binary-watch".into())
                     .spawn(move || {
                         dyno_platform::priority::lower_current_thread();
-                        build_id::run(&s, exe, start)
+                        build_id::run(&s, own.path.clone(), own.start.clone())
                     })
                     .map_err(|e| format!("could not start the program file watcher: {e}"))?,
             );

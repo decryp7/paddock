@@ -1,0 +1,731 @@
+# Dyno's release (roadmap 1695): the packages of three systems, signed for updates, and the page they are downloaded from.
+#
+#   a dyno-v* tag     the gates (ci.yml, Dyno's legs) beside the packages, then the signatures, the last look and the release page. A whole
+#                     version also becomes what installed copies update to; a version like 1.2.0-rc.1 gets its page and nothing more.
+#   by hand           a rehearsal: the same way with a throw-away key, and nothing is published. `gates` runs Dyno's legs of ci.yml too.
+#
+# Each job has one thing the others lack, and no job has two of them (docs/adr/0085):
+#   bundle    builds, so foreign code runs there; on the Mac it seals with our identity. It never sees the key for updates.
+#   sign      has the key for updates and starts one program of others with it. It builds nothing and starts nothing of ours beside the key.
+#   check     looks at the signed files with our own code, as an installed copy will. It has neither a key nor a right to write.
+#   publish   may write releases. It takes only files whose hash the job before it named.
+# What a job hands on is named by its SHA-256 in the job's output, so a file that was changed on the way is refused.
+#
+# Secrets: PADDOCK_TAURI_SIGNING_PRIVATE_KEY and PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the key for updates), PADDOCK_TAURI_UPDATER_PUBKEY
+# (its public half), BUILD_INPUTS_TOKEN (reads our package store), PADDOCK_SCCACHE_S3_* (the shared compile cache, for a rehearsal).
+
+name: dyno-release
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  push:
+    tags: ["dyno-v*"]
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+      gates:
+        description: "Also run Dyno's gates (its legs of ci.yml)"
+        type: boolean
+        default: false
+
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
+env:
+  # The one program that signs (.gitea/actions/minisign). The archive's signature was checked with its maker's key before it went into our store.
+  MINISIGN_VERSION: "0.12"
+  MINISIGN_ARCHIVE_SHA256: 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
+  MINISIGN_PROGRAM_SHA256: 2c74dffcc1c9a5ee55957c60971998ace2b89f22585631594ec2152c588af8db
+
+concurrency:
+  # Not ci.yml's group, which is called below and would cancel its caller. A release that has begun is never cancelled by another run.
+  group: ${{ github.workflow }}-run-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [plan, gates, setup-windows-tests, bundle, sign, check, publish]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  plan:
+    name: plan
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      version: ${{ steps.version.outputs.version }}
+      # Of a rehearsal: the public half of its throw-away key, and the hash of the file with the other half.
+      public: ${{ steps.key.outputs.public }}
+      key: ${{ steps.key.outputs.key }}
+    env:
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: plan
+        uses: ./.gitea/actions/plan
+        with:
+          app: dyno
+          tag-pattern: dyno-v*
+          nightly-marker: "false"
+          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          workflow: dyno-release.yml
+          # Full when the gates run too: the scope of the plan action's verdict line, which `./dev ci verdict` reads before a tag.
+          full: ${{ startsWith(github.ref, 'refs/tags/dyno-v') || github.event.inputs.gates == 'true' }}
+
+      # The packages carry the version of Cargo.toml, so a tag that says another one is refused before anything is built.
+      - name: The version, the same in the tag
+        id: version
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          set -euo pipefail
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([0-9A-Za-z.-]*\)".*/\1/p' apps/dyno/Cargo.toml)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::apps/dyno/Cargo.toml names no version for [workspace.package]. Write it there, then start this again."
+            exit 1
+          fi
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              # A run by hand is a rehearsal. On a tag it would have the real key and publish beside the tag's own run.
+              if [ "$GITHUB_EVENT_NAME" != push ]; then
+                echo "::error::A release starts from its tag alone, never by hand on it. Next: open the run that the tag started and run its failed jobs again; for a rehearsal, start this from a branch."
+                exit 1
+              fi
+              if [ "$GITHUB_REF" != "refs/tags/dyno-v$version" ]; then
+                echo "::error::The tag is ${GITHUB_REF#refs/tags/}, and apps/dyno/Cargo.toml says $version. A tag is never moved: raise the version, land it and ask for a new tag."
+                exit 1
+              fi ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # ADR 0072 D8: a tag that an entry of docs/ipc-endpoint-ratchet.toml blocks is refused before the gates run.
+      - name: Connection endings (ADR 0072, C102)
+        if: ${{ startsWith(github.ref, 'refs/tags/dyno-v') }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev check ipc-endpoints --tag "$GITHUB_REF_NAME"
+
+      # A rehearsal goes the whole way with a key of its own, which is worth nothing after the run.
+      - uses: ./.gitea/actions/minisign
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          PADDOCK_STORE_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          version: ${{ env.MINISIGN_VERSION }}
+          archive-sha256: ${{ env.MINISIGN_ARCHIVE_SHA256 }}
+          program-sha256: ${{ env.MINISIGN_PROGRAM_SHA256 }}
+
+      - name: A throw-away key for the rehearsal
+        id: key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          set -euo pipefail
+          mkdir rehearsal
+          printf '%s\n%s\n' throw-away throw-away | /opt/paddock-minisign/minisign -G -p rehearsal/public -s rehearsal/secret > /dev/null
+          # In the form of the real one, and with the line break that a pasted secret often has at its end.
+          base64 -w 0 < rehearsal/secret > rehearsal/key
+          printf '\n' >> rehearsal/key
+          echo "public=$(base64 -w 0 < rehearsal/public)" >> "$GITHUB_OUTPUT"
+          echo "key=$(cd rehearsal && sha256sum key)" >> "$GITHUB_OUTPUT"
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: dyno-rehearsal-key
+          path: rehearsal/key
+          if-no-files-found: error
+          retention-days: 3
+
+  gates:
+    name: gates
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, 'refs/tags/dyno-v') || github.event.inputs.gates == 'true') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: dyno
+      release: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  # Dyno's installer for Windows brings paddock-setup, which works as an administrator: its refusals are tested on Windows before a release.
+  setup-windows-tests:
+    name: paddock-setup Windows tests
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/dyno-v') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/setup-windows-tests.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+
+  bundle:
+    name: bundle (${{ matrix.os }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    # All runs share the Mac's one keychain, and the first job to end locks it. So one of them seals at a time, and the next one waits. A third
+    # one takes the place of the one that waits, which then ends cancelled: run its failed jobs again.
+    concurrency:
+      group: ${{ matrix.os == 'macos-latest' && 'seal-on-the-mac' || format('dyno-bundle-{0}-{1}', github.run_id, matrix.os) }}
+      cancel-in-progress: false
+    runs-on: ${{ matrix.os }}
+    # Version 4 of the image has the libraries that GPUI needs.
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || '' }}
+    defaults:
+      run:
+        shell: bash
+    # The files of each system, one `<SHA-256>  <name>` a line; empty when its leg failed, which the jobs below refuse.
+    outputs:
+      linux: ${{ matrix.os == 'ubuntu-latest' && steps.sums.outputs.sums || '' }}
+      windows: ${{ matrix.os == 'windows-latest' && steps.sums.outputs.sums || '' }}
+      macos: ${{ matrix.os == 'macos-latest' && steps.sums.outputs.sums || '' }}
+    env:
+      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); a rehearsal may download it.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      CARGO_TERM_COLOR: always
+    steps:
+      # Linux: the whole tree. Hosts: only the bootstrap folders; the kept-clone step below brings the slot's own clone to this commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: runner.os == 'Linux'
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: runner.os != 'Linux'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      # Git's bash from a copy of the installed Git that is this job's alone, so it runs no program that other jobs can write (ADR 0085).
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: job
+
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      - uses: ./.gitea/actions/kept-clone
+        if: runner.os != 'Linux'
+        with:
+          name: paddock-checkout-${{ runner.os }}
+          profile: lean
+          fresh: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/dyno
+          name: dyno-bundle
+
+      # `./dev` leaves the shared compile cache alone in a run for a tag: what a release is made of comes from no other job (ADR 0085).
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - uses: ./.gitea/actions/host-tools
+
+      # Before the first build: the token and foreign build scripts never meet. macOS has every tool that it needs.
+      - name: Fetch the packing tools
+        if: runner.os != 'macOS'
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+
+      # The seal that every update is sealed with too, so an updated Dyno keeps the rights that a person gave it.
+      - name: Allow our seal to this job
+        if: runner.os == 'macOS'
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash tools/mac-ci-signing.sh unlock
+
+      - name: A release without our seal is refused
+        if: ${{ runner.os == 'macOS' && !startsWith(github.ref, 'refs/tags/') }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          PADDOCK_UPDATE_PUBKEY: ${{ needs.plan.outputs.public }}
+          PADDOCK_SEAL_CERTIFICATE: ''
+          PADDOCK_SEAL_KEYCHAIN: ''
+        run: |
+          # A pasted secret often ends with a line break.
+          PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
+          if ./dev bundle make --release apps/dyno/app/src-tauri "$RUNNER_TEMP/unsealed" > "$RUNNER_TEMP/unsealed.log" 2>&1; then
+            echo "::error::A release for macOS was made without our seal."
+            exit 1
+          fi
+          tail -n 5 "$RUNNER_TEMP/unsealed.log"
+          grep -q PADDOCK_SEAL_CERTIFICATE "$RUNNER_TEMP/unsealed.log"
+
+      - name: Build Dyno and make its packages
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          # The public key that Dyno checks its updates with. No secret: every copy of Dyno holds it.
+          PADDOCK_UPDATE_PUBKEY: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.PADDOCK_TAURI_UPDATER_PUBKEY || needs.plan.outputs.public }}
+        run: |
+          # A pasted secret often ends with a line break.
+          PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
+          ./dev bundle make --release apps/dyno/app/src-tauri "$RUNNER_TEMP/packages"
+
+      # Also when a step above failed or the job was cancelled. Both are tried, whatever the other one said. When the runner itself was killed,
+      # no step runs any more. Then a person types on that Mac:
+      #   security lock-keychain ~/Library/Keychains/paddock-ci-signing.keychain-db
+      #   hdiutil info                          names the images that are open; close one with: hdiutil detach -force <its folder>
+      - name: Lock the keychain and close the images again
+        if: ${{ always() && runner.os == 'macOS' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          left=0
+          bash tools/mac-ci-signing.sh lock || left=1
+          # macOS names a volume by its real folder.
+          here=$(cd "$RUNNER_TEMP" && pwd -P)
+          volumes=$(mount | sed -n 's/^.* on \(\/.*\) (.*)$/\1/p')
+          while IFS= read -r at; do
+            case "$at" in
+              "$here"/*) if hdiutil detach -force "$at"; then echo "closed $at"; else left=1; echo "::error::$at is still open. Next, on that Mac: hdiutil detach -force \"$at\""; fi ;;
+            esac
+          done <<< "$volumes"
+          exit "$left"
+
+      - name: Name each package by its hash
+        id: sums
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release"
+          # The packages are files; the app of macOS lies beside them as a folder and is in two of them.
+          for file in "$RUNNER_TEMP"/packages/*; do
+            if [ -f "$file" ]; then cp "$file" "$RUNNER_TEMP/release/"; fi
+          done
+          cd "$RUNNER_TEMP/release"
+          if command -v sha256sum > /dev/null; then sums=$(sha256sum -- *); else sums=$(shasum -a 256 -- *); fi
+          # On Windows sha256sum marks a file read as bytes with a star.
+          sums=${sums//' *'/  }
+          printf '%s\n' "$sums"
+          { echo "sums<<PADDOCK_END"; printf '%s\n' "$sums"; echo PADDOCK_END; } >> "$GITHUB_OUTPUT"
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dyno-${{ matrix.os }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      # The slot goes back last: its folders and its sccache port are this job's until then.
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
+
+  # The one job that sees the key for updates, and only on a tag. Its checkout is two folders: the script that takes the packages without
+  # unpacking anything where it likes, and the fetching of the program that signs. Neither runs in the step with the key.
+  sign:
+    name: sign
+    needs: [plan, gates, setup-windows-tests, bundle]
+    if: ${{ !cancelled() && needs.bundle.result == 'success' && (startsWith(github.ref, 'refs/tags/dyno-v') && needs.gates.result == 'success' && needs.setup-windows-tests.result == 'success' || !startsWith(github.ref, 'refs/tags/') && needs.gates.result != 'failure' && needs.gates.result != 'cancelled') }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    container:
+      # Version 3, by its hash: another image under the same name would be the first code beside the key.
+      image: dev.decryptology.net/decryp7/paddock-ci@sha256:15589006fcccee5b6ceee40eaf9b3006c294346725b39e23637b2db45968de24
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitea/actions/minisign/
+            /conformance/ci/receive-artifacts.mjs
+            /conformance/src/util/is-main.mjs
+
+      # Each file must have the hash that its build job named, or nothing is signed.
+      - name: Receive the packages
+        env:
+          LINUX: ${{ needs.bundle.outputs.linux }}
+          WINDOWS: ${{ needs.bundle.outputs.windows }}
+          MACOS: ${{ needs.bundle.outputs.macos }}
+        run: |
+          node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 \
+            --artifact dyno-ubuntu-latest --sums "$LINUX" --into packages \
+            --artifact dyno-windows-latest --sums "$WINDOWS" --into packages \
+            --artifact dyno-macos-latest --sums "$MACOS" --into packages
+
+      - name: Receive the throw-away key of a rehearsal
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          KEY: ${{ needs.plan.outputs.key }}
+        run: node conformance/ci/receive-artifacts.mjs --max-bytes 10000 --artifact dyno-rehearsal-key --sums "$KEY" --into rehearsal
+
+      - uses: ./.gitea/actions/minisign
+        env:
+          PADDOCK_STORE_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          version: ${{ env.MINISIGN_VERSION }}
+          archive-sha256: ${{ env.MINISIGN_ARCHIVE_SHA256 }}
+          program-sha256: ${{ env.MINISIGN_PROGRAM_SHA256 }}
+
+      # The step with the key: the system's own small programs and minisign, nothing else.
+      - name: Sign the packages
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          VERSION: ${{ needs.plan.outputs.version }}
+          KEY: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY || '' }}
+          PASSWORD: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          PUBLIC: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.PADDOCK_TAURI_UPDATER_PUBKEY || needs.plan.outputs.public }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # In memory, so that it never reaches a disk, and gone however this step ends.
+          private=$(mktemp -d /dev/shm/release-key.XXXXXX)
+          trap 'rm -rf "$private"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          case "$GITHUB_REF" in
+            refs/tags/*) if [ -z "$KEY" ]; then echo "::error::sign: the secret PADDOCK_TAURI_SIGNING_PRIVATE_KEY is empty. Nothing was signed."; exit 1; fi ;;
+            *) KEY=$(cat rehearsal/key); PASSWORD=throw-away ;;
+          esac
+          # The secret is minisign's key file in base64. A pasted one often ends with a line break.
+          if ! printf '%s' "$KEY" | tr -d '[:space:]' | base64 -d > "$private/key"; then
+            echo "::error::sign: the key for updates is no text in base64. Nothing was signed. Next: set the secret again."
+            exit 1
+          fi
+          printf '%s' "$PUBLIC" | tr -d '[:space:]' | base64 -d > "$private/public"
+          password=$(printf '%s' "$PASSWORD" | tr -d '\r\n')
+          # No program that is started below finds them in its environment.
+          unset KEY PASSWORD
+          printf '%s  %s\n' "$MINISIGN_PROGRAM_SHA256" /opt/paddock-minisign/minisign | sha256sum -c --quiet -
+
+          # Signs the file $1 into $2. Its name and the version are signed with it, so no package passes for another one or for a newer one.
+          signed() {
+            local comment
+            comment=$(printf 'timestamp:%s\tfile:%s\tversion:%s' "$(date +%s)" "$(basename "$1")" "$VERSION")
+            if ! printf '%s\n' "$password" | /opt/paddock-minisign/minisign -S -s "$private/key" -m "$1" -x "$2" -t "$comment" > "$private/said" 2>&1; then
+              echo "::error::sign: minisign could not sign $(basename "$1"). Next: see whether the key and its password belong together. Its words:"
+              cat "$private/said"
+              exit 1
+            fi
+          }
+
+          # First a small sample, checked with the public key that is in the packages: a key that doesn't fit it signs nothing.
+          printf 'sample\n' > "$private/sample"
+          signed "$private/sample" "$private/sample.minisig"
+          if ! /opt/paddock-minisign/minisign -V -q -p "$private/public" -m "$private/sample" -x "$private/sample.minisig"; then
+            echo "::error::sign: the key for updates doesn't belong to the public key in the packages. Nothing was signed."
+            exit 1
+          fi
+          for file in packages/*; do
+            signed "$file" "$private/signature"
+            base64 -w 0 < "$private/signature" > "$file.sig"
+            rm "$private/signature"
+            echo "signed $(basename "$file")"
+          done
+
+      - name: Name the signed files by their hashes
+        id: sums
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          set -euo pipefail
+          cd packages
+          { echo "sums<<PADDOCK_END"; sha256sum -- *; echo PADDOCK_END; } >> "$GITHUB_OUTPUT"
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dyno-signed
+          path: packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # The last look, with the code that every installed copy checks an update with. It builds, so it has no key and may write nothing.
+  check:
+    name: check
+    needs: [plan, sign]
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    env:
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      CARGO_TERM_COLOR: always
+      VERSION: ${{ needs.plan.outputs.version }}
+      PADDOCK_UPDATE_PUBKEY: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.PADDOCK_TAURI_UPDATER_PUBKEY || needs.plan.outputs.public }}
+      ADDRESS: ${{ github.server_url }}/${{ github.repository }}/releases/download/dyno-v${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - name: Receive the signed packages
+        env:
+          SUMS: ${{ needs.sign.outputs.sums }}
+        run: node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 --artifact dyno-signed --sums "$SUMS" --into signed
+
+      - name: Every package is there, whole and signed
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          ./dev bundle finish --version "$VERSION" --changelog apps/dyno/CHANGELOG.md --packages signed --address "$ADDRESS" \
+            apps/dyno/app/src-tauri release
+
+      # The same look at copies with one thing wrong each. It must refuse every one and name the file.
+      - name: A damaged release is refused
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          set -euo pipefail
+          # Its version has a `~` in a release candidate.
+          deb=$(basename signed/*_amd64.deb)
+          # $1 what is wrong, $2 the file that has to be named; the damaged release is in `damaged`.
+          refused() {
+            local ended=0
+            ./dev bundle finish --version "$VERSION" --changelog apps/dyno/CHANGELOG.md --packages damaged --address "$ADDRESS" \
+              apps/dyno/app/src-tauri "refused-$1" > "refused-$1.log" 2>&1 || ended=$?
+            if [ "$ended" != 1 ] || ! grep -qF "$2: " "refused-$1.log"; then
+              cat "refused-$1.log"
+              echo "::error::check: a release with the fault '$1' ended with $ended, and it has to be refused with the name $2."
+              exit 1
+            fi
+            echo "refused, $1: $(grep -F "$2: " "refused-$1.log")"
+            rm -rf damaged
+          }
+          again() { rm -rf damaged; cp -R signed damaged; }
+          again; printf x >> "damaged/$deb"; refused changed "$deb"
+          again; rm "damaged/$deb.sig"; refused unsigned "$deb"
+          again; rm "damaged/$deb"; refused missing "$deb"
+          again; cp "damaged/$deb" "damaged/Another $deb"; refused one-too-many "Another $deb"
+          # Any other public key will do: this one is minisign's own.
+          PADDOCK_UPDATE_PUBKEY=$(printf 'untrusted comment: another key\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n' | base64 -w 0)
+          again; refused another-key "$deb"
+
+      - name: Name the two texts by their hashes
+        id: sums
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          set -euo pipefail
+          cd release
+          { echo "sums<<PADDOCK_END"; sha256sum -- *; echo PADDOCK_END; } >> "$GITHUB_OUTPUT"
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dyno-texts
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Only here does anybody outside see something: first a hidden page, then its files, then everybody sees it, and what installed copies read comes last.
+  # It is safe to run again.
+  publish:
+    name: publish
+    needs: [plan, sign, check]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/dyno-v') && needs.check.result == 'success' }}
+    # The releases, and no more: `contents: write` would let the token push code too.
+    permissions:
+      code: read
+      releases: write
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci@sha256:15589006fcccee5b6ceee40eaf9b3006c294346725b39e23637b2db45968de24
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /conformance/ci/receive-artifacts.mjs
+            /conformance/src/util/is-main.mjs
+
+      - name: Receive what was signed and checked
+        env:
+          SIGNED: ${{ needs.sign.outputs.sums }}
+          TEXTS: ${{ needs.check.outputs.sums }}
+        run: |
+          node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 \
+            --artifact dyno-signed --sums "$SIGNED" --into signed \
+            --artifact dyno-texts --sums "$TEXTS" --into texts
+
+      - name: Publish the release
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          GITEA_TOKEN: ${{ github.token }}
+          TAG: dyno-v${{ needs.plan.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          # The release whose latest.json every installed copy reads. It exists once and is never made here: only the release bot may make a tag.
+          MOVING: paddock-dyno-latest
+        run: |
+          set -euo pipefail
+          api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+          # $1 the method, $2 the path, then more for curl. The token goes to curl through a pipe of its own, not on the command line.
+          ask() {
+            local method=$1 path=$2
+            shift 2
+            curl -sS --fail-with-body --max-time 600 -K <(printf 'header = "Authorization: token %s"\n' "$GITEA_TOKEN") -X "$method" "$@" "$api/$path"
+          }
+          # Puts the file $2 on the release $1 under the name $3 and prints the number that the server gives it.
+          put() {
+            local answer name
+            # A package's name has a space, which stands in an address as %20.
+            name=$(jq -rn --arg name "$3" '$name | @uri')
+            answer=$(ask POST "releases/$1/assets?name=$name" -F "attachment=@$2")
+            if [ "$(jq -r .size <<< "$answer")" != "$(wc -c < "$2" | tr -d ' ')" ]; then
+              echo "::error::publish: the server has $3 with another size. Next: run this job again." >&2
+              return 1
+            fi
+            jq -er .id <<< "$answer"
+          }
+
+          # Asked first: without it a published version would never reach anybody who has Dyno.
+          whole=true
+          case "$VERSION" in *-*) whole=false ;; esac
+          if [ "$whole" = true ]; then
+            if ! moving=$(ask GET "releases/tags/$MOVING"); then
+              echo "::error::publish: the release $MOVING could not be read, and installed copies look there. Nothing was published. Next: make it once (apps/dyno/docs/releasing.md), then run this job again."
+              exit 1
+            fi
+            # Every list, also one that a run was cut off with before it got its name.
+            for address in $(jq -r '.assets[] | select(.name | startswith("latest")) | .browser_download_url' <<< "$moving"); do
+              if ! published=$(curl -sS --fail --max-time 60 "$address" | jq -er .version); then
+                echo "::error::publish: the version in $address could not be read, so nobody knows whether $VERSION is newer. Nothing was published. Next: open that address, then run this job again."
+                exit 1
+              fi
+              if [ "$published" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$published" "$VERSION" | sort -V | tail -n 1)" = "$published" ]; then
+                echo "::error::publish: $published is published already, and $VERSION is older. Nothing was published. Next: release the old code under a higher number."
+                exit 1
+              fi
+            done
+          fi
+
+          json=(-H 'Content-Type: application/json' --data-binary @-)
+          releases=$(ask GET 'releases?limit=50')
+          release=$(jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag) | .id][0] // ""' <<< "$releases")
+          if [ -z "$release" ]; then
+            page=$(jq -n --arg tag "$TAG" --rawfile notes texts/notes.md --argjson whole "$whole" '{tag_name: $tag, name: $tag, body: $notes, draft: true, prerelease: ($whole | not)}')
+            release=$(ask POST releases "${json[@]}" <<< "$page" | jq -er .id)
+          fi
+          there=$(ask GET "releases/$release")
+          if [ "$(jq -r .draft <<< "$there")" = true ]; then
+            # Nobody sees it yet. What lies there is from a run of this job that was cut short.
+            for old in $(jq -r '.assets[].id' <<< "$there"); do ask DELETE "releases/$release/assets/$old"; done
+            for file in signed/*; do
+              put "$release" "$file" "$(basename "$file")" > /dev/null
+              echo "sent $(basename "$file")"
+            done
+            # Every file is there, so now everybody may see it.
+            shown=$(ask PATCH "releases/$release" "${json[@]}" <<< '{"draft":false}')
+            if [ "$(jq -r .draft <<< "$shown")" != false ]; then
+              echo "::error::publish: the server still hides $TAG. Next: run this job again."
+              exit 1
+            fi
+          else
+            # A page that people have seen is never changed. Only the files on it may be named to installed copies.
+            for file in signed/*.sig; do
+              address=$(jq -r --arg name "$(basename "$file")" '[.assets[] | select(.name == $name) | .browser_download_url][0] // ""' <<< "$there")
+              if [ -z "$address" ] || ! curl -sS --fail --max-time 60 "$address" | cmp - "$file"; then
+                echo "::error::publish: $TAG is published already, and $(basename "$file") isn't the one on its page. Nothing was changed. Next: run the failed jobs of the first run again, or release a higher number."
+                exit 1
+              fi
+            done
+          fi
+          echo "$TAG has its page."
+
+          if [ "$whole" = false ]; then
+            echo "::notice::$TAG is a version to try: it has its page, and no installed copy updates to it."
+            exit 0
+          fi
+          # The new list is there before the old one goes, so a step that is cut short never leaves installed copies without one for long.
+          home=$(jq -er .id <<< "$moving")
+          list=$(put "$home" texts/latest.json "latest-$VERSION.json")
+          for old in $(ask GET "releases/$home" | jq -r --argjson list "$list" '.assets[] | select(.name | startswith("latest")) | .id | select(. != $list)'); do ask DELETE "releases/$home/assets/$old"; done
+          ask PATCH "releases/$home/assets/$list" "${json[@]}" <<< '{"name":"latest.json"}' > /dev/null
+          if ! curl -sS --fail --max-time 60 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$MOVING/latest.json" | cmp - texts/latest.json; then
+            echo "::error::publish: installed copies don't get the new latest.json. Next: run this job again; it repairs the release $MOVING."
+            exit 1
+          fi
+          echo "$TAG is published, and installed copies update to it."

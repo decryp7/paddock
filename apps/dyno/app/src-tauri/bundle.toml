@@ -1,0 +1,47 @@
+# What is in the packages of Paddock Dyno. The fields: crates/paddock-bundle/src/manifest.rs. Every name is that of dyno_core::names, and
+# tests/bundle.rs compares them.
+name = "Paddock Dyno"
+id = "net.decryptology.paddock.dyno"
+program = "paddock-dyno"
+publisher = "decryptology.net"
+summary = "Measures and explains your PC"
+category = "utilities"
+side_programs = ["paddock-dyno-agent", "dyno", "paddock-dyno-bench", "paddock-dyno-bench-gpu", "paddock-dyno-helper"]
+
+[macos]
+icon = "icons/icon.icns"
+least_system = "13.0"
+launch_agents = ["macos/net.decryptology.paddock.dyno.agent.plist"]
+# The agent starts its install, and installs no other one (dyno-agent/src/helper_os.rs).
+helper = "paddock-dyno-helper"
+
+[windows]
+icon = "icons/icon.ico"
+
+[windows.helper]
+program = "paddock-dyno-helper"
+service = "PaddockDynoHelper"
+
+[linux]
+package = "paddock-dyno"
+section = "utils"
+icons = ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"]
+commands = ["dyno"]
+# The one of Ubuntu 22.04. Debian 12 has a newer one.
+glibc = "2.35"
+depends = ["libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
+# GPUI loads the first three itself. The last two ask for the password when the person turns the helper on.
+recommends = ["libvulkan1", "mesa-vulkan-drivers", "libwayland-client0", "polkitd", "pkexec"]
+# The Dyno before this one has the command `dyno` too, and only one package can bring it.
+conflicts = ["dyno"]
+postinst = "linux/postinst"
+prerm = "linux/prerm"
+postrm = "linux/postrm"
+
+[[linux.system_files]]
+from = "linux/paddock-dyno-helper.service"
+to = "usr/lib/systemd/system/paddock-dyno-helper.service"
+
+[[linux.system_files]]
+from = "linux/50-paddock-dyno-helper.rules"
+to = "usr/share/polkit-1/rules.d/50-paddock-dyno-helper.rules"

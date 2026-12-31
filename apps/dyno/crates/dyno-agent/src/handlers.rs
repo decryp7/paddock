@@ -1,7 +1,8 @@
 //! Answers the app's requests (command–query separation: queries only read; open, save and the like change only
 //! Dyno's own files). Every argument is validated here even though the app validated it too.
 
-use crate::agent::{lock, now, Shared, FACTS_TTL};
+use crate::agent::{lock, now, Shared};
+use dyno_core::activity::ActivityKind;
 use dyno_core::alarms::{Alarm, AlarmEvent, ShelveFor};
 use dyno_core::anomaly;
 use dyno_core::diagnosis;
@@ -9,8 +10,11 @@ use dyno_core::facts::SystemFacts;
 use dyno_core::forecast::{disk_full, DiskTrend};
 use dyno_core::health::{assess, HealthInput};
 use dyno_core::history::{downsample, top_consumers, window, Tier};
-use dyno_core::metrics::SystemSample;
+use dyno_core::intel_lists::{EditError, EditOutcome, IntelEdit, NewSource};
+use dyno_core::jobs::JobSpec;
+use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::protocol::{AgentError, ErrorCode, History, LiveDetail, Message, PluginInfo, PluginState, Reply, Request};
+use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::recorder::CaptureReason;
 use dyno_core::report::{self, ReportDisk, ReportFormat, ReportInput, ReportIssue, SavedReport, ScorePoint, WeeklyReport};
 use dyno_core::snapshot;
@@ -21,8 +25,36 @@ use std::sync::Arc;
 
 type Answer = Result<Reply, AgentError>;
 
-fn bad_edit(e: dyno_core::intel_lists::EditError) -> AgentError {
-    bad(e.to_string())
+fn bad_edit(e: EditError) -> AgentError {
+    match e {
+        EditError::NotSaved(_) | EditError::NotRead(_) => internal(e),
+        e => bad(e.to_string()),
+    }
+}
+
+/// Starts what has to follow a change of the lists.
+fn edited(shared: &Arc<Shared>, edit: &IntelEdit, outcome: EditOutcome) -> Reply {
+    let begins = |spec: JobSpec| {
+        if let Err(e) = shared.jobs.start(shared, spec) {
+            log::warn!(target: "dyno::intel", "the lists were changed, and the work after it did not begin: {}", e.message);
+        }
+    };
+    if crate::intel_centre::needs_rebuild(edit, &outcome) {
+        // A rebuild already running covers a second edit shortly after (the job reads the lists when it starts).
+        begins(JobSpec::RebuildIntel);
+    }
+    let subscribes = matches!(
+        edit,
+        IntelEdit::AddList {
+            source: NewSource::Url { .. },
+            ..
+        }
+    );
+    if let (true, EditOutcome::Added { id }) = (subscribes, &outcome) {
+        // A new subscription fetches at once (the user just asked for it).
+        begins(JobSpec::UpdateList { id: id.clone() });
+    }
+    Reply::IntelEdited(Box::new(outcome))
 }
 
 fn bad(msg: impl Into<String>) -> AgentError {
@@ -40,8 +72,8 @@ pub struct Conn {
 }
 
 /// Handles one request. Never panics: a panic becomes an internal error for that request only.
-pub fn handle(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(shared, conn, request))) {
+pub fn handle(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -> Answer {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(shared, conn, request, wants))) {
         Ok(a) => a,
         Err(_) => Err(internal("Dyno hit an internal error answering that; the agent keeps running.")),
     }
@@ -62,19 +94,22 @@ fn start_benchmark(
             .map(|s| dyno_core::bench::LoadAtRun {
                 cpu_percent: s.cpu.total,
                 memory_percent: s.memory_percent(),
-                on_battery: s.battery.value().map(|b| b.source == dyno_core::metrics::PowerSource::Battery),
+                on_battery: s.on_battery().value().copied(),
             })
             .unwrap_or_default()
     };
-    let inv = crate::inventory::get(shared);
-    let machine = format!("{} · {}", inv.os, inv.cpu.name);
+    let inv = crate::inventory::get(shared, Wants::WhatIsKept);
+    let machine = match &inv.cpu {
+        Reading::Available(cpu) => format!("{} · {}", inv.os, cpu.name),
+        Reading::Unavailable(_) => inv.os,
+    };
     shared
         .bench
         .start(plan, phase, load, machine, allow_battery)
         .map(|o| Reply::Benchmarks(Box::new(o)))
 }
 
-fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
+fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -> Answer {
     match request {
         Request::Subscribe { detail } => subscribe(shared, conn, detail),
         Request::ProcessDetails { target } => {
@@ -120,7 +155,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             Ok(Reply::Diff(Box::new(snapshot::diff(&get(&before)?, &get(&after)?))))
         }
         Request::WhySlow => Ok(Reply::Diagnosis(why_slow(shared))),
-        Request::Anomalies => Ok(Reply::Anomalies(anomalies(shared))),
+        Request::Anomalies => Ok(Reply::Anomalies(anomalies(shared)?)),
         Request::History { range, end } => history(shared, range, end).map(|h| Reply::History(Box::new(h))),
         Request::Activity { limit } => Ok(Reply::Activities(
             lock(&shared.core).store.activity(limit.clamp(1, 500)).map_err(internal)?,
@@ -131,10 +166,15 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         Request::Settings => Ok(Reply::Settings(Box::new(lock(&shared.core).settings.clone()))),
         Request::SaveSettings { settings, base_revision } => save_settings(shared, settings, base_revision, &|| {}),
         Request::UpsertAlertRule { rule } => {
+            // A new rule may get the id of one that was deleted, but never its mute: nobody would hear of it.
+            if lock(&shared.core).settings.custom_alerts.iter().all(|r| r.id != rule.id) {
+                unmute_own(shared, &rule.id)?;
+            }
             let mut core = lock(&shared.core);
-            dyno_core::alarms::custom::upsert_rule(&mut core.settings.custom_alerts, rule).map_err(bad)?;
-            core.settings.revision += 1;
-            core.save_settings(&shared.dirs);
+            core.change_settings(&shared.dirs, |settings| {
+                settings.revision += 1;
+                dyno_core::alarms::custom::upsert_rule(&mut settings.custom_alerts, rule).map_err(bad)
+            })?;
             let s = core.settings.clone();
             drop(core);
             shared.wake_sampler();
@@ -142,36 +182,31 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         }
         Request::DeleteAlertRule { id } => {
             let mut core = lock(&shared.core);
-            dyno_core::alarms::custom::delete_rule(&mut core.settings.custom_alerts, &id).map_err(bad)?;
-            core.settings.revision += 1;
-            core.save_settings(&shared.dirs);
+            core.change_settings(&shared.dirs, |settings| {
+                settings.revision += 1;
+                dyno_core::alarms::custom::delete_rule(&mut settings.custom_alerts, &id).map_err(bad)
+            })?;
             let s = core.settings.clone();
             drop(core);
+            unmute_own(shared, &id).map_err(|e| AgentError {
+                message: format!("The rule is deleted, but it is still in the list of muted rules. {}", e.message),
+                ..e
+            })?;
             shared.wake_sampler();
             Ok(Reply::Settings(Box::new(s)))
         }
         Request::Plugins => Ok(Reply::Plugins(plugins(shared))),
-        Request::Network { query } => shared.network.snapshot(shared, query).map(|s| Reply::Network(Box::new(s))),
+        Request::Network { query } => shared.network.snapshot(shared, query, wants).map(|s| Reply::Network(Box::new(s))),
         Request::ResolveHosts { addresses } => shared.network.resolve(&addresses).map(Reply::HostNames),
-        Request::Firewall => shared.firewall.view().map(|v| Reply::Firewall(Box::new(v))),
+        Request::Firewall => shared.firewall.view(wants).map(|v| Reply::Firewall(Box::new(v))),
         Request::IntelStatus => Ok(Reply::Intel(Box::new(shared.intel.status()))),
         Request::IntelEdit { edit } => {
             let outcome = shared.intel.edit(edit.clone()).map_err(bad_edit)?;
-            if crate::intel_centre::needs_rebuild(&edit, &outcome) {
-                // A rebuild already running covers a second edit shortly after (the job reads the lists when it starts).
-                let _ = shared.jobs.start(shared, dyno_core::jobs::JobSpec::RebuildIntel);
-            }
-            if let dyno_core::intel_lists::IntelEdit::AddList {
-                source: dyno_core::intel_lists::NewSource::Url { .. },
-                ..
-            } = &edit
-            {
-                if let dyno_core::intel_lists::EditOutcome::Added { id } = &outcome {
-                    // A new subscription fetches at once (the user just asked for it).
-                    let _ = shared.jobs.start(shared, dyno_core::jobs::JobSpec::UpdateList { id: id.clone() });
-                }
-            }
-            Ok(Reply::IntelEdited(Box::new(outcome)))
+            Ok(edited(shared, &edit, outcome))
+        }
+        Request::ImportList { name, path } => {
+            let (edit, outcome) = shared.intel.import(name, std::path::Path::new(&path)).map_err(bad_edit)?;
+            Ok(edited(shared, &edit, outcome))
         }
         Request::GeoSummary => {
             if shared.intel.wants_geo() {
@@ -217,9 +252,9 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             };
             settings.url(&ip).map(Reply::Url).map_err(|e| bad(e.to_string()))
         }
-        Request::CounterObjects => shared.counters.objects().map(|o| Reply::CounterObjects(Box::new(o))),
-        Request::CounterObject { name } => shared.counters.object(&name).map(|o| Reply::CounterObject(Box::new(o))),
-        Request::CounterSearch { query, limit } => shared.counters.search(&query, limit).map(Reply::CounterHits),
+        Request::CounterObjects => shared.counters.objects(wants).map(|o| Reply::CounterObjects(Box::new(o))),
+        Request::CounterObject { name } => shared.counters.object(&name, wants).map(|o| Reply::CounterObject(Box::new(o))),
+        Request::CounterSearch { query, limit } => shared.counters.search(&query, limit, wants).map(Reply::CounterHits),
         Request::CounterValues { paths } => shared
             .counters
             .values(&paths, now())
@@ -274,10 +309,10 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
                 &find(&after)?,
             ))))
         }
-        Request::Inventory => Ok(Reply::Inventory(Box::new(crate::inventory::get(shared)))),
+        Request::Inventory => Ok(Reply::Inventory(Box::new(crate::inventory::get(shared, wants)))),
         Request::HelperStatus => Ok(Reply::HelperStatus(Box::new(shared.helper.status()))),
         Request::Issues { query } => crate::issues::overview(shared, query).map(|o| Reply::Issues(Box::new(o))),
-        Request::StartJob { spec } => shared.jobs.start(shared, spec).map(|s| Reply::Job(Box::new(s))),
+        Request::StartJob { spec } => shared.jobs.start_as(shared, spec, wants).map(|s| Reply::Job(Box::new(s))),
         Request::Jobs => Ok(Reply::Jobs(shared.jobs.statuses())),
         Request::CancelJob { id } => Ok(Reply::JobCancelled(shared.jobs.cancel(id))),
         Request::JobResult { id } => shared.jobs.output(id).map(|o| Reply::JobOutput(Box::new(o))),
@@ -286,11 +321,20 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         Request::ForgetBaseline => shared.unusual.forget(shared).map(|o| Reply::Unusual(Box::new(o))),
         Request::Alarms { filter } => {
             let t = now();
-            Ok(Reply::Alarms(lock(&shared.core).alarms.list(&filter, t)))
+            Ok(Reply::AlarmList(lock(&shared.core).alarms.list(&filter, t)))
         }
         Request::AlarmStats => {
-            let t = now();
-            Ok(Reply::AlarmStats(Box::new(lock(&shared.core).alarms.stats(t))))
+            let core = lock(&shared.core);
+            Ok(Reply::AlarmStats(Box::new(core.alarms.stats(&core.settings.custom_alerts))))
+        }
+        Request::OldHistory => Ok(Reply::OldHistory(Box::new(lock(&shared.core).old_history.clone()))),
+        Request::OldHistorySeen => {
+            let core = &mut *lock(&shared.core);
+            match crate::old_history::seen(&core.store, &mut core.old_history) {
+                Ok(true) => Ok(Reply::OldHistory(Box::new(core.old_history.clone()))),
+                Ok(false) => Err(bad("Nothing was copied from an earlier Dyno.")),
+                Err(e) => Err(internal(format!("It could not be noted that this was seen: {e}"))),
+            }
         }
         Request::AcknowledgeAlarms { ids } => {
             if ids.is_empty() || ids.len() > 500 {
@@ -347,7 +391,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         Request::AlarmHistory { alarm_id, limit } => Ok(Reply::AlarmChanges(
             lock(&shared.core).store.alarm_events(alarm_id, limit).map_err(internal)?,
         )),
-        Request::Health => Ok(Reply::Health(Box::new(health(shared)?))),
+        Request::Health => Ok(Reply::Health(Box::new(health(shared, wants)?))),
         Request::StartupEntries => {
             // The explicit request reads the OS again; the filter changes and the health report reuse the cached read.
             let mut startup = lock(&shared.ports.startup);
@@ -369,6 +413,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             .map(|r| Reply::Energy(Box::new(r)))
             .map_err(internal),
         Request::PowerIdleCancel => Ok(Reply::Power(Box::new(shared.power.idle_cancel(shared)))),
+        Request::PowerCountdownShown { deadline } => Ok(Reply::Power(Box::new(shared.power.countdown_shown(shared, deadline)))),
         Request::PowerIdleSnooze { minutes } => Ok(Reply::Power(Box::new(shared.power.idle_snooze(shared, minutes)))),
         Request::PowerStopKeepAwake => Ok(Reply::Power(Box::new(shared.power.stop(shared)))),
         Request::WolDevices => shared.wol.view(shared).map(|v| Reply::Wol(Box::new(v))),
@@ -394,9 +439,14 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         Request::Throttling => Ok(Reply::Throttling(Box::new(throttling(shared)))),
         Request::Lifespan => {
             let core = lock(&shared.core);
-            Ok(Reply::Lifespan(Box::new(shared.hardware.lifespan_overview(&core.store, now()))))
+            let overview = shared.hardware.lifespan_overview(&core.store, now()).map_err(internal)?;
+            Ok(Reply::Lifespan(Box::new(overview)))
         }
-        Request::Baselines => Ok(Reply::Baselines(Box::new(shared.baselines.overview(shared)))),
+        Request::Baselines => shared
+            .baselines
+            .overview(shared)
+            .map(|o| Reply::Baselines(Box::new(o)))
+            .map_err(internal),
         r @ (Request::DiskVolumes
         | Request::StartDiskScan { .. }
         | Request::ForgetSavedDiskMap { .. }
@@ -410,7 +460,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
         | Request::DiskRings { .. }
         | Request::OpenFullDiskAccessSettings) => crate::disk::handle(shared, r),
         r @ (Request::SearchSeed { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. } | Request::StartupOverview { .. }) => {
-            crate::handlers_search::handle(shared, r)
+            crate::handlers_search::handle(shared, r, wants)
         }
         r @ (Request::Changes { .. } | Request::GpuProcesses | Request::SaveInventoryReport { .. } | Request::Maintenance) => {
             crate::extras::handle(shared, r)
@@ -443,11 +493,12 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
 fn edit_widget_layout(shared: &Arc<Shared>, edit: dyno_core::widgets::SurfaceEdit, base_revision: Option<u64>) -> Answer {
     let surface = edit.surface();
     let mut core = lock(&shared.core);
-    let view = dyno_core::widgets::edit_layout(&mut core.settings, edit, base_revision).map_err(|e| match e {
-        paddock_widgets::WidgetError::Stale => AgentError::new(ErrorCode::Stale, e.to_string()),
-        e => bad(e.to_string()),
+    let view = core.change_settings(&shared.dirs, |settings| {
+        dyno_core::widgets::edit_layout(settings, edit, base_revision).map_err(|e| match e {
+            paddock_widgets::WidgetError::Stale => AgentError::new(ErrorCode::Stale, e.to_string()),
+            e => bad(e.to_string()),
+        })
     })?;
-    core.save_settings(&shared.dirs);
     drop(core);
     shared.broadcast_layout(&surface);
     Ok(Reply::WidgetLayout(Box::new(view)))
@@ -494,32 +545,23 @@ fn save_settings(
     // The alert rules change only through `UpsertAlertRule` and `DeleteAlertRule`, whatever a window's copy holds.
     incoming.custom_alerts = core.settings.custom_alerts.clone();
     incoming.revision = core.settings.revision + 1;
-    // What the timed actions did (last day run, done) is the agent's own: a window's copy never rewinds it.
-    for e in &mut incoming.power.timed.entries {
-        if let Some(cur) = core
-            .settings
-            .power
-            .timed
-            .entries
-            .iter()
-            .find(|c| c.id == e.id && c.at_minute == e.at_minute && c.repeat == e.repeat)
-        {
-            (e.last_day, e.done) = (cur.last_day, cur.done);
-        }
-    }
-    core.settings = incoming;
+    // When the timed actions come next and how they went is the agent's own: a window's copy never rewinds it.
+    incoming.power.timed.keep_notes(&core.settings.power.timed);
+    core.change_settings(&shared.dirs, |settings| {
+        *settings = incoming;
+        Ok(())
+    })?;
     let alarm_config = core.settings.alarms;
     core.alarms.set_config(alarm_config);
     shared.disk.set_limits(core.settings.disk.limits());
     shared.disk.set_read_threads(core.settings.disk.read_threads);
     shared.disk.set_space_refresh(core.settings.disk.space_refresh_secs);
-    core.save_settings(&shared.dirs);
     let s = core.settings.clone();
     drop(core);
     during();
     // After the core lock is released: switching saved maps off waits for the cache writer (a save in progress can take
     // seconds), and the sampler takes the core lock every tick.
-    shared.disk.apply_saved_maps(s.disk.saved_maps);
+    follow_saved_maps(shared, s.disk.saved_maps);
     shared.power.configure_idle(shared);
     if !s.power.keep_awake.enabled {
         // Turning the feature off ends a hold already taken (and clears a notice).
@@ -529,6 +571,27 @@ fn save_settings(
     shared.wakes.sync_all(shared);
     shared.wake_sampler();
     Ok(Reply::Settings(Box::new(s)))
+}
+
+/// Has the maps follow their setting: after a save, and at the start of the agent.
+pub(crate) fn follow_saved_maps(shared: &Shared, s: dyno_core::disk::settings::SavedMapsSettings) {
+    if let Err(e) = shared.disk.apply_saved_maps(s) {
+        // The setting holds, so this is no answer to the save; the maps that stayed have to be told all the same.
+        let title = "Saved disk maps are still there".into();
+        let entry = lock(&shared.core).log(now(), ActivityKind::System, title, e.message);
+        shared.broadcast_activity(&entry);
+    }
+}
+
+/// Takes the mute of the person's own rule away, when there is one.
+fn unmute_own(shared: &Shared, id: &str) -> Result<(), AgentError> {
+    use dyno_core::alarms::feed::{from_threshold, Condition};
+    let rule = from_threshold(id, Condition::Over).rule();
+    let is_muted = lock(&shared.core).alarms.stats(&[]).muted.contains(&rule);
+    if is_muted {
+        alarm_event(shared, AlarmEvent::Mute { rule, muted: false })?;
+    }
+    Ok(())
 }
 
 /// Applies an alarm event, pushes its changes and answers the changed alarms.
@@ -543,7 +606,9 @@ fn alarm_event_with(shared: &Shared, event: AlarmEvent, between: &dyn Fn()) -> A
     let changes = {
         let mut core = lock(&shared.core);
         let core = &mut *core;
-        core.alarms.apply(&core.store, event)
+        core.alarms
+            .try_apply(&core.store, event)
+            .map_err(|e| internal(format!("The change of the alarm could not be saved: {e}")))?
     };
     between();
     let alarms: Vec<Alarm> = changes.iter().map(|c| c.alarm.clone()).collect();
@@ -553,7 +618,7 @@ fn alarm_event_with(shared: &Shared, event: AlarmEvent, between: &dyn Fn()) -> A
 
 fn subscribe(shared: &Arc<Shared>, conn: &Conn, detail: LiveDetail) -> Answer {
     conn.detail.store(crate::agent::detail_code(detail), Ordering::Relaxed);
-    shared.wake_sampler();
+    shared.asked_for(detail);
     // Show something at once instead of waiting for the next tick.
     let live = lock(&shared.core).latest.live.clone();
     if let Some(l) = live {
@@ -601,7 +666,12 @@ fn history(shared: &Shared, range: dyno_core::history::HistoryRange, end: Option
         top_consumers: top_consumers(&rows, 8),
         disk_trends,
         boots: s.boots(w.from.minus(30 * DAY), w.to).map_err(internal)?,
-        crashes: dyno_core::issues::crash_days(&s.issues(w.from, w.to, 20_000).map_err(internal)?, w.from, w.to, core.zone.as_ref()),
+        crashes: {
+            let issues = s.issues(w.from, w.to, 20_000).map_err(internal)?;
+            let days = dyno_core::issues::crash_days(&issues, w.from, w.to, core.zone.as_ref());
+            let any = days.iter().any(|d| d.crashes > 0);
+            crashes(shared, s, days, any, w.from, w.to)?
+        },
         core_points: {
             let raw = s.core_points(w.tier, w.from, w.to).map_err(internal)?;
             if w.resolution_ms > w.tier.step_ms() {
@@ -613,7 +683,7 @@ fn history(shared: &Shared, range: dyno_core::history::HistoryRange, end: Option
     })
 }
 
-fn why_slow(shared: &Shared) -> dyno_core::diagnosis::Diagnosis {
+fn why_slow(shared: &Shared) -> dyno_core::metrics::Reading<dyno_core::diagnosis::Diagnosis> {
     let core = lock(&shared.core);
     let samples: Vec<SystemSample> = core.recent.iter().rev().take(60).rev().cloned().collect();
     let disk = samples
@@ -636,39 +706,49 @@ fn throttling(shared: &Shared) -> dyno_core::throttle::ThrottleOverview {
     shared.hardware.throttle_overview(&core.store, core.recent.back(), now())
 }
 
-fn anomalies(shared: &Shared) -> Vec<dyno_core::anomaly::Anomaly> {
+fn anomalies(shared: &Shared) -> Result<Vec<dyno_core::anomaly::Anomaly>, AgentError> {
     let core = lock(&shared.core);
     let t = now();
-    let rows = core.store.app_minutes(t.minus(6 * HOUR), t).unwrap_or_default();
-    let points = core.store.points(Tier::Minute, t.minus(6 * HOUR), t).unwrap_or_default();
+    let rows = core.store.app_minutes(t.minus(6 * HOUR), t).map_err(internal)?;
+    let points = core.store.points(Tier::Minute, t.minus(6 * HOUR), t).map_err(internal)?;
     let mut out = anomaly::memory_growth(&rows);
     out.extend(anomaly::periodic_spikes(&points, &rows));
     out.extend(core.crash_loops.clone());
-    out
+    Ok(out)
 }
 
-pub(crate) fn facts(shared: &Shared) -> SystemFacts {
-    {
-        let core = lock(&shared.core);
-        if let Some((at, f)) = &core.facts {
-            if at.elapsed() < FACTS_TTL {
-                return f.clone();
-            }
-        }
-    }
-    let f = lock(&shared.ports.facts).facts();
-    lock(&shared.core).facts = Some((std::time::Instant::now(), f.clone()));
-    f
+/// The facts about this computer. `wants`: whether the kept ones are good enough.
+pub(crate) fn facts(shared: &Shared, wants: Wants) -> Result<ReadAt<SystemFacts>, AgentError> {
+    shared.facts.get(wants, |_| Ok(lock(&shared.ports.facts).facts()))
 }
 
-fn health(shared: &Shared) -> Result<dyno_core::health::HealthReport, AgentError> {
-    let facts = facts(shared);
-    let startup_read = lock(&shared.ports.startup).list();
-    let (startup, startup_unread) = match startup_read {
-        Ok(list) => (list, None),
-        Err(e) => (Vec::new(), Some(e)),
-    };
-    let anomalies = anomalies(shared);
+/// App crashes that the store has for `[from, to)`, and what of that time was not read.
+fn crashes<T>(
+    shared: &Shared,
+    store: &crate::store::Store,
+    seen: T,
+    any: bool,
+    from: Timestamp,
+    to: Timestamp,
+) -> Result<Reading<dyno_core::issues::Counted<T>>, AgentError> {
+    let read = store.issues_read(now()).map_err(internal)?;
+    let (logs, _) = shared.issues.snapshot();
+    Ok(dyno_core::issues::crashes_counted(seen, any, &logs, &read, from, to))
+}
+
+/// Something of the store that the health score needs, or its gap among `unread`.
+fn or_unread<T: Default>(what: &'static str, read: Result<T, AgentError>, unread: &mut Vec<(&'static str, String)>) -> T {
+    read.unwrap_or_else(|e| {
+        log::error!("dyno-agent: health could not read from the store ({what}): {}", e.message);
+        unread.push((what, crate::store::UNREAD.into()));
+        T::default()
+    })
+}
+
+fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthReport, AgentError> {
+    let facts = facts(shared, wants)?;
+    let mut unread = Vec::new();
+    let anomalies = or_unread("Unusual behaviour of apps", anomalies(shared), &mut unread);
     let core = lock(&shared.core);
     let sample = core.recent.back().cloned().ok_or_else(|| {
         AgentError::new(
@@ -677,15 +757,22 @@ fn health(shared: &Shared) -> Result<dyno_core::health::HealthReport, AgentError
         )
     })?;
     let t = now();
-    let trends: Vec<(String, dyno_core::forecast::Forecast)> = core
-        .store
-        .disk_free(t.minus(14 * DAY), t)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(disk, _, pts)| (disk, disk_full(&pts)))
-        .collect();
+    let free = or_unread(
+        "Free space over the last days",
+        core.store.disk_free(t.minus(14 * DAY), t).map_err(internal),
+        &mut unread,
+    );
+    let trends: Vec<(String, dyno_core::forecast::Forecast)> = free.into_iter().map(|(disk, _, pts)| (disk, disk_full(&pts))).collect();
     let system_disk = sample.disks.first().map(|d| d.id.clone()).unwrap_or_default();
-    let lifespans = shared.hardware.lifespan_overview(&core.store, t).forecasts;
+    let lifespans = or_unread(
+        "How long the drives and the battery will last",
+        shared
+            .hardware
+            .lifespan_overview(&core.store, t)
+            .map(|o| o.forecasts)
+            .map_err(internal),
+        &mut unread,
+    );
     // Shelved alarms are listed too; `assess` leaves them out of the cap.
     let alarms = core.alarms.list(
         &dyno_core::alarms::AlarmFilter {
@@ -696,21 +783,32 @@ fn health(shared: &Shared) -> Result<dyno_core::health::HealthReport, AgentError
         },
         t,
     );
+    if !alarms.not_read.is_empty() {
+        unread.push(("Open alarms", alarms.not_read.join(" ")));
+    }
     let report = assess(&HealthInput {
         now: t,
         sample: &sample,
         facts: &facts,
         system_disk: &system_disk,
         forecasts: &trends,
-        startup: &startup,
         anomalies: &anomalies,
-        crashes_7d: core
-            .store
-            .count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t)
-            .unwrap_or(0),
+        crashes_7d: match core.store.count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t) {
+            Ok(n) => crashes(shared, &core.store, n, n > 0, t.minus(7 * DAY), t).unwrap_or_else(|e| {
+                log::error!(
+                    "dyno-agent: health could not read from the store which logs were read: {}",
+                    e.message
+                );
+                Reading::unavailable(crate::store::UNREAD)
+            }),
+            Err(e) => {
+                log::error!("dyno-agent: health could not read the crashes from the store: {e}");
+                Reading::unavailable(crate::store::UNREAD)
+            }
+        },
         lifespans: &lifespans,
-        alarms: &alarms,
-        startup_unread: startup_unread.as_ref(),
+        alarms: &alarms.alarms,
+        unread,
     });
     // Bookkeeping for the weekly report's trend (one row per hour; a failed write loses one point, nothing else).
     let _ = core.store.put_score(t, report.score);
@@ -735,26 +833,33 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
     if weeks_ago > MAX_WEEKS_AGO {
         return Err(bad(format!("Dyno keeps at most {MAX_WEEKS_AGO} weeks; choose a more recent one.")));
     }
-    let to = now().minus(i64::from(weeks_ago) * 7 * DAY);
+    let now = now();
+    let to = now.minus(i64::from(weeks_ago) * 7 * DAY);
     let from = to.minus(7 * DAY);
     // The score now is measured (and recorded for the trend); earlier weeks use what was recorded.
-    let live_score = if weeks_ago == 0 {
-        health(shared).ok().map(|h| h.score)
-    } else {
-        None
-    };
+    let live_score =
+        (weeks_ago == 0).then(|| Reading::from_result(health(shared, Wants::WhatIsKept).map(|h| h.score).map_err(|e| e.message)));
     let core = lock(&shared.core);
     let s = &core.store;
     let points = s.points(Tier::QuarterHour, from, to).map_err(internal)?;
-    let top_apps = top_consumers(&s.app_minutes(from, to).map_err(internal)?, 5);
-    let score = live_score.or(s.score_at(to).map_err(internal)?);
+    let (apps_since, apps_left_out) = report::apps_kept(from, to, core.settings.retention, now);
+    let top_apps = match apps_since {
+        Some(since) => top_consumers(&s.app_minutes(since, to).map_err(internal)?, 5),
+        None => Vec::new(),
+    };
+    // Only of the week itself: a score from long before says nothing about it.
+    let recorded = |from, to, none: &str| -> Result<Reading<u32>, AgentError> {
+        let last = s.last_score(from, to).map_err(internal)?;
+        Ok(last.map_or_else(|| Reading::unavailable(none), Reading::Available))
+    };
+    let score = match live_score {
+        Some(live) => live,
+        None => recorded(from, to, report::NO_SCORE)?,
+    };
     // (from, to]: an alert raised in the very millisecond the report is built still counts, and adjacent weeks never share one.
-    let in_week = |at: Timestamp| at > from && at <= to;
-    let issues: Vec<ReportIssue> = s
-        .alerts(1_000)
-        .map_err(internal)?
+    let (alerts, issues) = s.alerts_between(from, to, report::MAX_LISTED).map_err(internal)?;
+    let issues: Vec<ReportIssue> = issues
         .into_iter()
-        .filter(|a| in_week(a.at))
         .map(|a| ReportIssue {
             at: a.at,
             severity: a.severity,
@@ -762,13 +867,15 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
             detail: a.detail,
         })
         .collect();
-    let crashes = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
+    let seen = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
+    let crashes = crashes(shared, s, seen, seen > 0, from, to)?;
     let disks = s
         .disk_free(from.minus(14 * DAY), to)
         .map_err(internal)?
         .into_iter()
         .filter_map(|(disk, total, pts)| {
-            let free = pts.iter().max_by_key(|p| p.at)?.free;
+            // One that was not seen in the week is not one of its disks.
+            let free = pts.iter().max_by_key(|p| p.at).filter(|p| p.at >= from)?.free;
             Some(ReportDisk {
                 forecast: disk_full(&pts),
                 disk,
@@ -782,10 +889,11 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         to,
         points: &points,
         top_apps,
+        apps_left_out,
         score,
-        score_before: s.score_at(from).map_err(internal)?,
+        score_before: recorded(from.minus(7 * DAY), from, report::NO_SCORE_BEFORE)?,
         crashes,
-        alerts: issues.len() as u32,
+        alerts,
         score_trend: s
             .scores(from, to)
             .map_err(internal)?
@@ -795,18 +903,14 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         disks,
         issues,
         hardware: dyno_core::report::hardware_lines(
-            &s.throttle_episodes(from, MAX_HARDWARE_EPISODES).map_err(internal)?,
+            &s.throttle_episodes(from).map_err(internal)?,
             from,
             to,
-            &shared.hardware.lifespan_overview(s, to.min(now())).forecasts,
+            &shared.hardware.lifespan_overview(s, to.min(now)).map_err(internal)?.forecasts,
         ),
     }))
 }
 
-/// Most throttling episodes read for one report.
-const MAX_HARDWARE_EPISODES: u32 = 500;
-
-/// Writes the report to the path the user chose in the save dialog (Markdown or HTML).
 /// Writes the chosen benchmark runs as JSON or CSV. The path was chosen in the OS dialog and is checked again here.
 fn save_benchmarks(
     shared: &Shared,
@@ -843,6 +947,7 @@ fn save_benchmarks(
     })
 }
 
+/// Writes the report to the path the user chose in the save dialog (Markdown or HTML).
 fn save_report(shared: &Shared, path: &str, format: ReportFormat, weeks_ago: u32) -> Result<SavedReport, AgentError> {
     let dest = report::validate_destination(path, format).map_err(bad)?;
     if !dest.parent().is_some_and(Path::is_dir) {
@@ -906,7 +1011,7 @@ mod tests {
     use dyno_core::settings::Settings;
     use dyno_core::widgets::dashboard::{Thresholds, ValueTone};
     use dyno_core::widgets::{DashboardKind, DashboardWidget, Metric};
-    use paddock_widgets::Edit;
+    use paddock_widgets::{Edit, Widget};
 
     /// Dyno ADR 0034, P2-3: a request that read an alarm's change before another request changed and pushed it must not push it over
     /// the newer change: what a connected app is told last for the alarm is the state the engine ended in.
@@ -953,9 +1058,78 @@ mod tests {
         assert!(first.is_ok());
         let (told, _) = pending.alarms.take();
         let ended = lock(&shared.core).alarms.list(&AlarmFilter::default(), Timestamp(2_000_000));
-        assert_eq!(ended.len(), 1);
+        assert_eq!(ended.alarms.len(), 1);
         let last = told.last().expect("the app was told");
-        assert_eq!(last.alarm.state, ended[0].state, "the app ends in the state the engine ended in");
+        assert_eq!(
+            last.alarm.state, ended.alarms[0].state,
+            "the app ends in the state the engine ended in"
+        );
+    }
+
+    /// A person's change that was not saved is an error for them, never "done". And while the saved alarms can't be read, nobody says that
+    /// there are none.
+    #[test]
+    fn unsaved_changes_and_unread_alarms_are_said() {
+        use dyno_core::widgets::popover::PopoverKind;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _sensors, _processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let mute = |rule: &str| AlarmEvent::Mute {
+            rule: rule.into(),
+            muted: true,
+        };
+        let commits = lock(&shared.core).store.count_commits();
+        commits.fail(true);
+        let refused = alarm_event(&shared, mute("alert:a")).unwrap_err();
+        assert!(
+            refused.message.starts_with("The change of the alarm could not be saved"),
+            "{refused:?}"
+        );
+        commits.fail(false);
+        alarm_event(&shared, mute("alert:a")).unwrap();
+
+        let popup = || {
+            let placements = lock(&shared.core).settings.popover.layout().placements.clone();
+            let alarms = placements.iter().find(|p| p.widget.kind() == PopoverKind::ActiveAlarms).unwrap();
+            let states = crate::popover::values(&shared, std::slice::from_ref(&alarms.id)).unwrap();
+            format!("{states:?}")
+        };
+        assert!(popup().contains("All clear."), "{}", popup());
+        let has_history = || {
+            let files = crate::diagnostics::collect(&shared);
+            (files.files.iter().any(|f| f.name.contains("alarms/history")), files.notes)
+        };
+        let health_unread = || {
+            lock(&shared.core).recent.push_back(dyno_platform::fake::quiet_sample(now()));
+            let report = health(&shared, Wants::WhatIsKept).unwrap();
+            format!("{report:?}")
+        };
+        assert!(!health_unread().contains("Open alarms"));
+        let about_alarms = |notes: Vec<String>| notes.into_iter().filter(|n| n.contains("alarms")).collect::<Vec<_>>();
+        assert_eq!(about_alarms(has_history().1), Vec::<String>::new());
+        {
+            let mut core = lock(&shared.core);
+            let core = &mut *core;
+            core.store
+                .exec_for_test("ALTER TABLE alarms RENAME TO away; ALTER TABLE alarm_events RENAME TO away_too");
+            core.alarms.reload(&core.store);
+        }
+        assert!(!popup().contains("All clear.") && popup().contains("read alarms"), "{}", popup());
+        assert!(
+            health_unread().contains("Open alarms"),
+            "health says that alarms are missing from its judgement"
+        );
+        let (there, notes) = has_history();
+        assert!(
+            !there && notes.iter().any(|n| n.contains("changes of the alarms could not be read")),
+            "the problem report says it: {notes:?}"
+        );
     }
 
     /// Whether `m` is locked by someone (a `try_lock` that would block).

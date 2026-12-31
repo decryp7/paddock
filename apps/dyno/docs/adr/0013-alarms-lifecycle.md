@@ -35,3 +35,8 @@ the parts that make sense for one PC.
 
 - The lifecycle is exhaustively unit-tested as a table of (state, event) pairs.
 - `dyno_core::alerts` (the flat list) is superseded by alarms once this lands; no compatibility is kept (unreleased).
+
+## Amendment, 31 December 2026 (roadmap 1968)
+
+The critical bypass of point 6 is no setting any more: quiet hours never hold back a critical alarm. Muted and shelved rules stay silent, and so does one that comes and goes all the time. `dyno_core::alarms` keeps that rule;
+its test `quiet_hours_are_kept` also reads a settings file of an earlier Dyno that says otherwise.
