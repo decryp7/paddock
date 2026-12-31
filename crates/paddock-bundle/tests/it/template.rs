@@ -96,6 +96,66 @@ fn what_the_installer_knows_about_the_app() {
     }
 }
 
+/// Its own service ends it and starts it, so nobody else ends the helper: it may be about to install or to remove itself.
+#[test]
+fn an_app_with_a_helper_names_it_and_does_not_end_it() {
+    let app = app();
+    let helper = "[windows.helper]\nprogram = \"try-agent\"\nservice = \"TryHelper\"\n";
+    app.put("bundle.toml", format!("{MANIFEST}{PART}{helper}"));
+    let work = app.out().with_file_name("work");
+    prepare(&app.source(), &app.programs(), &work, None).unwrap();
+    let text = std::fs::read_to_string(work.join("app.nsh")).unwrap();
+    for line in [
+        r#"!define PADDOCK_STOP_IMAGES "try.exe""#,
+        r#"!define HELPER "try-agent.exe""#,
+        r#"!define HELPER_SERVICE "TryHelper""#,
+    ] {
+        assert!(text.lines().any(|there| there == line), "{line}: {text}");
+    }
+}
+
+/// The helper is updated when the new files lie there, and removed while the app's files are still there and nobody holds them.
+#[test]
+fn the_helper_has_its_place_in_the_installer() {
+    let lines = lines(include_str!("../../nsis/installer.nsi"));
+    let order = |section: &str, steps: &[&str]| {
+        let at = |step: &&str| {
+            let mut found = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, (place, line))| place == section && line == step);
+            let (at, _) = found.next().unwrap_or_else(|| panic!("{section}: {step}"));
+            assert!(
+                found.next().is_none(),
+                "{section}: {step} stands there twice"
+            );
+            at
+        };
+        let places: Vec<usize> = steps.iter().map(at).collect();
+        assert!(places.is_sorted(), "{section}: {steps:?} at {places:?}");
+    };
+    order(
+        "Install",
+        &[
+            "!insertmacro PADDOCK_CHECK_DIR",
+            "!insertmacro PADDOCK_NOT_OLDER \"${VERSION}\"",
+            "!insertmacro PADDOCK_STOP_ALL",
+            "!insertmacro APP_FILES",
+            "!insertmacro HELPER_REFRESHED",
+            "!insertmacro PADDOCK_FINISH_INSTALL",
+        ],
+    );
+    order(
+        "Uninstall",
+        &[
+            "!insertmacro PADDOCK_DIR_ACCEPTED",
+            "!insertmacro PADDOCK_STOP_ALL",
+            "!insertmacro HELPER_GONE",
+            "!insertmacro APP_FILES_GONE",
+        ],
+    );
+}
+
 /// Only an installer for a test says so, and that is what refuses it as a finished one.
 #[test]
 fn only_a_test_gets_a_harness() {
@@ -148,13 +208,14 @@ fn lines(text: &str) -> Vec<(String, String)> {
 }
 
 /// The places that may start a program, or change a file in the app's folder, by themselves. Each reads what came of it.
-const MAY: [(&str, &str); 12] = [
+const MAY: [(&str, &str); 13] = [
     ("_PADDOCK_CALL", "nsExec::${_HOW} "),
     (
         "PADDOCK_INSTALLING",
         "Exec '\"${PADDOCK_SETUP}\" hold-installing'",
     ),
     ("PADDOCK_INSTALLING", "CopyFiles "),
+    ("HELPER_CALL", "nsExec::ExecToLog /TIMEOUT=120000 "),
     ("TAKE", "!insertmacro UNTIL_DONE `Delete "),
     ("PUT", "!insertmacro UNTIL_DONE `File "),
     // `check-version` stands behind it.
@@ -213,6 +274,14 @@ fn silent(text: &str) -> Vec<String> {
             let next = lines.get(at + 1).filter(|(other, _)| other == place);
             next.is_some_and(|(_, line)| line.starts_with(&format!("${{If}} {register} ")))
         };
+        // The next line keeps the answer in another register, and that one is read.
+        let at_once = |at: usize, kept: &str, register: &str| {
+            let rest = lines[at + 1..]
+                .iter()
+                .take_while(|(other, _)| other == place);
+            let mut rest = rest.map(|(_, line)| line.as_str());
+            rest.next() == Some(kept) && rest.any(|line| line == format!("${{If}} {register} != 0"))
+        };
         let every_code = || {
             let rest = lines[at + 1..].iter();
             rest.take_while(|(other, line)| {
@@ -226,6 +295,9 @@ fn silent(text: &str) -> Vec<String> {
             } else {
                 !plain.ends_with("\"\"")
             }
+        } else if plain.starts_with("!insertmacro helper_call ") {
+            // Whether a service stopped says nothing that the delete behind it doesn't.
+            plain.contains("\"stop ") || read("$0") || at_once(at, "StrCpy $1 $0", "$1")
         } else if plain.starts_with("!insertmacro _paddock_call ") {
             read(line.rsplit(' ').next().unwrap_or_default())
         } else {
@@ -285,6 +357,8 @@ fn a_silent_line_is_found() {
         "!insertmacro UNTIL_DONE \"Delete x\" x y",
         "CopyFiles a b",
         "File \"/oname=$INSTDIR\\x\" x",
+        "!insertmacro HELPER_CALL \"$INSTDIR\\x\" uninstall",
+        "!insertmacro HELPER_CALL \"$INSTDIR\\x\" uninstall\nStrCpy $1 $0\nDetailPrint $1",
     ] {
         let text = format!("Section Uninstall\n{bad}\nSectionEnd\n!macro OTHER\n${{If}} $0 != 0\n");
         assert_eq!(silent(&text).len(), 1, "{bad}");

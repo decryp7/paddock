@@ -3,7 +3,7 @@
 use crate::check::{Fault, Finding, start_all, tree};
 use crate::exe;
 use crate::icon::{IcoPicture, Picture, ico, problems};
-use crate::manifest::{SETUP, inside, wrong};
+use crate::manifest::{SETUP, inside, is_plain, wrong};
 use crate::stage::{BundleError, Content, Item, Source, files, unread, unwritten};
 use paddock_setup::versioncheck::{VersionCheck, compare};
 use paddock_setup::versionres::{VersionInfo, resource, version_res};
@@ -22,6 +22,23 @@ const LICENCES_NAME: &str = "nsis.txt";
 pub struct Windows {
     /// The `.ico` file of the installer.
     pub icon: String,
+    /// The program that does what needs an administrator, for an app that has one.
+    pub helper: Option<Helper>,
+}
+
+/// A side program that does what needs an administrator. It runs as a service, from a protected copy that it makes of itself in a folder of
+/// its own, so an update of the app's folder doesn't touch it. The app switches it on when the user asks for it, never the installer.
+///
+/// While its service is there, the installer starts the copy in the app's folder: with `refresh` after an install, which puts this version in
+/// the place of an older one and starts it again, and with `uninstall` before the app goes, which removes the service, the protected copy and
+/// the helper's data. Either ends with 0 when it is done.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Helper {
+    /// The program, one of `side_programs`.
+    pub program: String,
+    /// The name of its service.
+    pub service: String,
 }
 
 impl Windows {
@@ -32,6 +49,17 @@ impl Windows {
         if programs.iter().any(|name| name.eq_ignore_ascii_case(taken)) {
             let how = "the installer has a program of this name";
             return Err(wrong("program", taken, how));
+        }
+        if let Some(Helper { program, service }) = &self.helper {
+            // The first one is the app itself.
+            if !programs.iter().skip(1).any(|side| side == program) {
+                let how = "name one of side_programs";
+                return Err(wrong("windows.helper.program", program, how));
+            }
+            if !is_plain(service) {
+                let how = "use letters, digits, - and _";
+                return Err(wrong("windows.helper.service", service, how));
+            }
         }
         Ok(())
     }

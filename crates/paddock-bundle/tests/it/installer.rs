@@ -800,6 +800,100 @@ fn an_older_copy_of_one_user_stops_it_and_runs_on() {
     }
 }
 
+/// A user who has the helper switched on: its service is there. The program in the app's folder stands in for the helper, and the app's own
+/// program for Windows' `sc`. No service of this computer is asked for anything.
+fn with_helper() -> Option<Pc> {
+    let mut pc = pc()?;
+    let helper = "[windows.helper]\nprogram = \"try-agent\"\nservice = \"TryHelper\"\n";
+    pc.app
+        .put("bundle.toml", format!("{MANIFEST}{PART}{helper}"));
+    pc.installer = pc.packed("work with a helper");
+    Some(pc)
+}
+
+const SERVICE: &str = r"Services\TryHelper";
+
+fn switched_on(pc: &Pc) {
+    pc.reg("add", SERVICE, &["/v", "ImagePath", "/d", "x", "/f"])
+        .unwrap();
+}
+
+/// The installer never switches a helper on, and updates one that is on when the new files are there.
+#[test]
+fn an_update_takes_the_helper_with_it() {
+    let Some(mut pc) = with_helper() else { return };
+    assert_eq!(pc.install(""), 0);
+    assert!(pc.said("--images try.exe"), "{:?}", pc.log());
+    assert!(!pc.said("--images try.exe,"), "{:?}", pc.log());
+    assert!(!pc.said("refresh"), "{:?}", pc.log());
+
+    switched_on(&pc);
+    assert_eq!(pc.install("/UPDATE /R"), 0);
+    let calls = pc.calls();
+    let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+    assert!(at("stop-all") < at("refresh") && at("clean-files") < at("refresh"));
+    assert!(at("refresh") < at("start-as-user"), "{calls:?}");
+    assert!(!pc.said("was not updated"));
+
+    // The app runs with the older helper too, and offers the update again. The reason is kept.
+    pc.ends("refresh", 3);
+    assert_eq!(pc.install("/UPDATE"), 0);
+    assert!(pc.said("was not updated (code 3)"), "{:?}", pc.log());
+    pc.is_installed();
+}
+
+#[test]
+fn an_uninstall_removes_the_helper_first() {
+    let Some(mut pc) = with_helper() else { return };
+    assert_eq!(pc.install(""), 0);
+    pc.uninstall();
+    assert!(!pc.calls().contains(&"uninstall".into()), "nobody has it");
+    pc.is_gone();
+
+    assert_eq!(pc.install(""), 0);
+    switched_on(&pc);
+    // As long as it can't be removed, the app that can remove it stays.
+    pc.ends("uninstall", 1);
+    pc.uninstall();
+    assert!(pc.said("ABORT level 43: Try App is not uninstalled: its helper"));
+    pc.is_installed();
+
+    pc.chosen = not_the_same();
+    pc.uninstall();
+    let calls = pc.calls();
+    let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+    assert!(at("stop-all") < at("uninstall") && at("uninstall") < at("clean-files"));
+    pc.is_gone();
+}
+
+/// In a folder that others can change, or without the program, Windows' own tool removes the service.
+#[test]
+fn a_helper_that_can_not_be_started_loses_its_service() {
+    let Some(mut pc) = with_helper() else { return };
+    for safe in [false, true] {
+        pc.chosen = not_the_same();
+        assert_eq!(pc.install(""), 0);
+        switched_on(&pc);
+        if safe {
+            std::fs::remove_file(pc.folder().join("try-agent.exe")).unwrap();
+        } else {
+            pc.ends("check-dir", 3);
+        }
+        pc.ends("delete", 5);
+        pc.uninstall();
+        assert!(pc.said("could not be removed (code 5)"), "{:?}", pc.log());
+        assert!(pc.folder().join("try.exe").exists());
+
+        pc.ends("delete", 0);
+        pc.uninstall();
+        let calls = pc.calls();
+        assert!(!calls.contains(&"uninstall".into()), "{calls:?}");
+        assert!(pc.said("stop TryHelper") && pc.said("delete TryHelper"));
+        assert!(pc.said("NOTE only the helper's service was removed"));
+        pc.is_gone();
+    }
+}
+
 /// H, K3, L2, M4 and Q: an uninstall goes on whatever `paddock-setup` answers, and even without it.
 #[test]
 fn an_uninstall_ends_well_without_an_answer() {
