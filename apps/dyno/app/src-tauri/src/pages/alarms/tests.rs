@@ -1,6 +1,6 @@
 //! The words and the form without a window, and the page in a window in memory with a real agent on a made-up computer.
 
-use super::model::{also, change, sentence, value, wrong_note, At, Clock, Draft};
+use super::model::{also, change, sentence, value, waits, wrong_note, At, Clock, Draft};
 use super::{asks, details, history, list, rule_window};
 use crate::app::tests::Stage;
 use crate::data::Asked;
@@ -498,7 +498,10 @@ fn a_double_click_on_an_alarm_only_shows_it(cx: &mut TestAppContext) {
         let at = both.center();
         main.click_at(at).click_again_at(at);
         assert!(main.shows("details-acknowledge"), "the first click shows the alarm of {row}");
-        // A click of its own presses it. If the second one had done so, more of them were acknowledged now.
+        stage.until("nothing is on its way", || stage.cx.read(crate::pages::told::at_rest));
+        let waiting = alarms(&stage).iter().filter(|a| waits(a)).count();
+        assert_eq!(waiting, after + 1, "the second click presses {button}");
+        // A click of its own does.
         main.click_at(at);
         stage.until("this one is acknowledged", || main.shows(&left(after)));
         main.click("close-details");

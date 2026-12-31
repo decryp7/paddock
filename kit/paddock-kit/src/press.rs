@@ -12,8 +12,9 @@
 //!
 //! - [`Clicks`]: a click belongs to the thing that was pressed, also when that moved away meanwhile. It needs no more than itself.
 //!
-//! Between the two clicks of a double click something may well move: the first one opens details, a dialog or another page. The second
-//! click counts only for a thing that the first one hit, so that it never presses what has come under the pointer since.
+//! Between the two clicks of a double click something may well move: the first one opens details or another page. The second click counts only
+//! for a thing that the first one hit, so that it never presses what has come under the pointer since. This holds within one window. Of a window
+//! that opened under the pointer, such as a dialog, it can press something: on Windows GPUI counts the clicks of each window on their own.
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ContentMask, Context, DispatchPhase, Div, Element, ElementId, Entity, Global, GlobalElementId,

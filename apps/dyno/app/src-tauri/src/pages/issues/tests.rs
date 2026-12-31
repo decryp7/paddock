@@ -848,7 +848,8 @@ mod in_a_window {
         main.scroll_here(0.0, -2_000.0, gpui::Modifiers::default());
         main.scroll_here(0.0, row.size.height.into(), gpui::Modifiers::default());
         assert!(in_sight(&main, "row-1"));
-        let at = main.bounds("row-1").unwrap().center();
+        // Its left part: over the right one a message can stand.
+        let at = main.bounds("row-1").unwrap().origin + point(px(100.0), row.size.height / 2.0);
         main.click_at(at);
         assert!(main.bounds("row-2").unwrap().contains(&at), "the second issue stands there now");
         main.click_again_at(at);
