@@ -123,7 +123,7 @@ impl Benchmarks {
             let id = format!("preset {}", p.title());
             self.one_of(id, p.title().into(), preset == p, move |x| x.preset = p, cx)
         });
-        let estimate = self.picked.estimate(&o.estimates, self.volumes());
+        let estimate = self.picked.estimate(&o.estimates, self.volumes(cx));
         card(cx)
             .child(title("Run", cx))
             .child(row(t.space.s1).flex_wrap().children(presets))
@@ -134,7 +134,7 @@ impl Benchmarks {
             .children((preset == Preset::Sustained).then(|| self.length(o, cx)))
             .children(estimate.map(|e| said(t.text.body, e)))
             .children(self.consent(cx))
-            .child(self.name_and_run(cx))
+            .child(self.name_and_run(o, cx))
             .child(self.around_a_change(o, cx))
     }
 
@@ -154,12 +154,8 @@ impl Benchmarks {
     fn drives(&self, o: &BenchOverview, cx: &Context<Self>) -> Div {
         let t = *Theme::get(cx);
         let network = || {
-            let turn = |page: &mut Self| {
-                let volumes = page.volumes().to_vec();
-                page.picked.turn_network(&volumes);
-            };
             let label = "Include network drives (the results are marked network)";
-            self.tick_box("network-drives".into(), label.into(), self.picked.network, turn, cx)
+            self.tick_box("network-drives".into(), label.into(), self.picked.network, Self::turn_network, cx)
         };
         let sizes = (self.picked.preset == Preset::Custom).then(|| {
             let sizes = o.estimates.disk.iter().map(|d| {
@@ -180,22 +176,19 @@ impl Benchmarks {
                 .children(volumes.iter().map(|v| self.drive(v, cx)))
                 .children((!volumes.is_empty()).then(network))
         };
-        let unknown = "As long as the drives are not known, Dyno tests the system drive.";
-        let unknown = self.drives_unknown(cx).then(|| small(unknown, cx));
         column(t.space.s2)
             .child(said(t.text.body, "Drives to test").font_weight(FontWeight::MEDIUM))
             .child(self.drives_drawn(px(150.0), all, cx))
-            .children(unknown)
             .children(sizes)
             .children(amounts(&o.estimates).next().map(|first| self.long_write(o, first, cx)))
     }
 
     fn drive(&self, v: &Volume, cx: &Context<Self>) -> Div {
         let why_not = refusal(v, self.picked.network);
-        let (id, on) = (v.id.clone(), self.picked.drives.contains(&v.id));
+        let (volume, on) = (v.clone(), self.picked.has_drive(v));
         let facts = drive_facts(v, Region::get(cx));
         let facts = why_not.as_ref().map_or(facts.clone(), |why| format!("{facts} · {why}"));
-        let turn = move |page: &mut Self| page.picked.turn_drive(&id);
+        let turn = move |page: &mut Self| page.picked.turn_drive(&volume);
         let tick = self.tick_box(format!("drive {}", v.id), v.name.clone(), on, turn, cx);
         column(px(0.0))
             .child(tick.disabled(why_not.is_some()))
@@ -207,35 +200,29 @@ impl Benchmarks {
         let turn = move |page: &mut Self| {
             page.picked.long_write = match page.picked.long_write {
                 Some(_) => None,
-                None => Some(LongWrite { gib: first, sure: false }),
+                None => Some(LongWrite::new(first)),
             }
         };
         let label = "Also test sustained write (past the drive's fast cache)";
         let ask = self.tick_box("long-write".into(), label.into(), self.picked.long_write.is_some(), turn, cx);
-        let Some(write) = self.picked.long_write else {
+        let Some(write) = &self.picked.long_write else {
             return div().child(ask);
         };
         let amounts = amounts(&o.estimates).map(|gib| {
             // The yes was for the other amount.
-            let pick = move |x: &mut Picked| x.long_write = Some(LongWrite { gib, sure: false });
+            let pick = move |x: &mut Picked| x.long_write = Some(LongWrite::new(gib));
             self.one_of(format!("write {gib}"), format!("{gib} GB"), write.gib == gib, pick, cx)
         });
-        let to = if self.picked.drives.len() > 1 {
-            "each chosen drive"
-        } else {
-            "the chosen drive"
-        };
-        let turn = move |page: &mut Self| {
-            page.picked.long_write = Some(LongWrite {
-                sure: !write.sure,
-                ..write
-            })
+        let to = match self.picked.chosen() {
+            [] => "the system drive",
+            [_] => "the chosen drive",
+            _ => "each chosen drive",
         };
         let sure = self.tick_box(
             "write-sure".into(),
             format!("Yes, write {} GB to {to}", write.gib),
-            write.sure,
-            turn,
+            self.picked.is_sure(),
+            |page| page.picked.turn_yes(),
             cx,
         );
         let says = self.picked.long_write_says(&o.estimates);
@@ -251,7 +238,12 @@ impl Benchmarks {
         let adapters = match self.adapters(cx) {
             Ok(adapters) => adapters,
             Err(why) => {
-                let words = format!("The graphics adapters could not be listed, so the default one is tested. {why}");
+                let tests = if self.picked.adapter.is_none() {
+                    ", so the default one is tested"
+                } else {
+                    ""
+                };
+                let words = format!("The graphics adapters could not be listed{tests}. {why}");
                 let again = Button::new("adapters-again", Kind::Quiet, "Try again");
                 let again = again.on_click(cx.listener(|page, _, _, cx| page.picked_anew(cx)));
                 return Some(row(t.space.s2).child(small(words, cx).flex_1().min_w(px(0.0))).child(again));
@@ -311,13 +303,13 @@ impl Benchmarks {
     }
 
     /// Why nothing can start like this, in words.
-    pub(super) fn blocked(&self) -> Option<String> {
-        self.picked.blocked(!self.volumes().is_empty())
+    fn blocked(&self, o: &BenchOverview, cx: &App) -> Option<String> {
+        self.request(&self.picked_start(Name::default(), o, cx), cx).err()
     }
 
-    fn name_and_run(&self, cx: &Context<Self>) -> Div {
+    fn name_and_run(&self, o: &BenchOverview, cx: &Context<Self>) -> Div {
         let t = *Theme::get(cx);
-        let (long, why_not) = (too_long(&self.label, cx), self.blocked());
+        let (long, why_not) = (too_long(&self.label, cx), self.blocked(o, cx));
         let kind = if self.asks_first.is_some() { Kind::Ordinary } else { Kind::Main };
         let run = Button::new("run-benchmarks", kind, "Run benchmarks")
             .off(long.is_some() || why_not.is_some() || !self.can_start(cx))
@@ -336,7 +328,7 @@ impl Benchmarks {
         let t = *Theme::get(cx);
         let change = self.change.read(cx).value();
         let (long, before) = (too_long(&self.change, cx), has_before(&o.runs, &change));
-        let ready = self.can_start(cx) && self.blocked().is_none() && !change.trim().is_empty() && long.is_none();
+        let ready = self.can_start(cx) && self.blocked(o, cx).is_none() && !change.trim().is_empty() && long.is_none();
         let one = |id: &'static str, label: &'static str, phase: BenchPhase, off: bool| {
             Button::new(id, Kind::Ordinary, label)
                 .off(off)

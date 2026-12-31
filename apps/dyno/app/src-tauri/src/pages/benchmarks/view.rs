@@ -1,5 +1,5 @@
 use super::card::small;
-use super::choice::{self, Name, Picked, Start};
+use super::choice::{Name, Picked, Start};
 use super::form::change_hint;
 use super::results::featured;
 use super::tables::{delta_columns, run_columns, Deltas, Runs};
@@ -37,8 +37,11 @@ pub(super) fn now() -> Timestamp {
     Timestamp(jiff::Timestamp::now().as_millisecond())
 }
 
-/// The run that was asked for last, for as long as the program runs: "Retry" starts it again.
-struct Last(Start);
+/// The run that this program began last, by its id and with all that was chosen for it: "Retry" starts it again.
+struct Last {
+    run: String,
+    start: Start,
+}
 
 impl Global for Last {}
 
@@ -205,6 +208,12 @@ impl Benchmarks {
         (!run.old_way && !before.old_way).then_some(&c.deltas)
     }
 
+    pub(super) fn compares_again(&mut self, cx: &mut Context<Self>) {
+        self.compared = None;
+        self.looked(cx);
+        cx.notify();
+    }
+
     /// Why nobody knows what changed since the run before.
     pub(super) fn against_unknown(&self, cx: &App) -> Option<String> {
         let why = self.last_two.why_not(cx)?;
@@ -215,18 +224,22 @@ impl Benchmarks {
         self.overview.last()?.running.as_ref()
     }
 
-    pub(super) fn volumes(&self) -> &[Volume] {
-        self.drives.last().map(Vec::as_slice).unwrap_or_default()
+    /// The drives that are there now, when the agent told them.
+    pub(super) fn volumes(&self, cx: &App) -> Option<&[Volume]> {
+        self.drives.now(cx).map(Vec::as_slice)
+    }
+
+    pub(super) fn turn_network(&mut self) {
+        // The box stands below this list.
+        if let Some(volumes) = self.drives.last() {
+            self.picked.turn_network(volumes);
+        }
     }
 
     /// The drives as `draw` draws them, or why they are not known.
     pub(super) fn drives_drawn(&self, high: Pixels, draw: impl FnOnce(&Vec<Volume>) -> Div, cx: &Context<Self>) -> AnyElement {
         let again = cx.listener(|page, _, _, cx| page.look_for_drives(cx));
         self.drives.draw("bench-drives", high, again, draw, cx)
-    }
-
-    pub(super) fn drives_unknown(&self, cx: &App) -> bool {
-        self.drives.why_not(cx).is_some()
     }
 
     /// The graphics adapters as far as they are known, or why they are not.
@@ -245,7 +258,14 @@ impl Benchmarks {
 
     /// Something else is chosen. The adapters are asked for when they are needed, because the agent starts a program for it.
     pub(super) fn picked_anew(&mut self, cx: &mut Context<Self>) {
-        if self.picked.picks_adapter() && self.graphics.last().is_none() && !self.graphics.waiting() {
+        if self.picked.picks_adapter() {
+            self.look_for_adapters(cx);
+        }
+        cx.notify();
+    }
+
+    fn look_for_adapters(&mut self, cx: &mut Context<Self>) {
+        if self.graphics.last().is_none() && !self.graphics.waiting() {
             let read = |reply| match reply {
                 Reply::GpuAdapters(x) => Some(x),
                 _ => None,
@@ -263,14 +283,32 @@ impl Benchmarks {
                 cx,
             );
         }
-        cx.notify();
+    }
+
+    pub(super) fn picked_start(&self, name: Name, o: &BenchOverview, cx: &App) -> Start {
+        self.picked.start(name, &o.estimates, self.volumes(cx))
     }
 
     pub(super) fn start_picked(&mut self, name: Name, cx: &mut Context<Self>) {
-        if let Some(o) = self.overview.last().filter(|_| self.blocked().is_none()) {
-            let start = self.picked.start(name, &o.estimates);
+        if let Some(o) = self.overview.last() {
+            let start = self.picked_start(name, o, cx);
             self.start(start, cx);
         }
+    }
+
+    /// What the agent is asked for, or why nothing may start.
+    pub(super) fn request(&self, start: &Start, cx: &App) -> Result<Request, String> {
+        let adapters = self.graphics.now(cx).map(Vec::as_slice);
+        let unknown = "Which graphics adapters are there is not known. Dyno looks again; try it once more in a moment.";
+        start.request(self.volumes(cx), adapters.ok_or_else(|| unknown.into()))
+    }
+
+    /// Nothing starts, and the page says why. What is not known is asked for again.
+    fn cannot_start(&mut self, why: String, cx: &mut Context<Self>) {
+        self.tell(Tone::Warning, why);
+        self.look_for_drives(cx);
+        self.look_for_adapters(cx);
+        cx.notify();
     }
 
     /// Does something beside the window and hears how it went.
@@ -304,17 +342,33 @@ impl Benchmarks {
         if !self.can_start(cx) {
             return;
         }
+        let request = match self.request(&start, cx) {
+            Ok(request) => request,
+            Err(why) => return self.cannot_start(why, cx),
+        };
         self.starting = true;
         self.told = None;
         self.comparison.forget();
-        cx.set_global(Last(start.clone()));
-        let request = start.request();
         // Every end comes back as an answer here, because each of them ends the starting.
-        let work = data::command(cx, move |commands| Ok(commands.ask(request).map(drop)));
-        let answered = |page: &mut Self, answer: Result<(), CommandError>, cx: &mut Context<Self>| {
+        let work = data::command(cx, move |commands| Ok(commands.ask(request)));
+        let answered = |page: &mut Self, answer: Result<Reply, CommandError>, cx: &mut Context<Self>| {
             page.starting = false;
             match answer {
-                Ok(()) => page.look(cx),
+                Ok(reply) => {
+                    // The yes was for this run.
+                    if let Some(write) = &mut page.picked.long_write {
+                        write.yes = None;
+                    }
+                    let run = match reply {
+                        Reply::Benchmarks(o) => o.running.map(|r| r.run_id),
+                        _ => None,
+                    };
+                    // Without its id "Retry" goes by what the result says.
+                    if let Some(run) = run {
+                        cx.set_global(Last { run, start });
+                    }
+                    page.look(cx);
+                }
                 Err(e) if e.code == ErrorCode::NeedsConsent => page.asks_first = Some((start, e.message.into())),
                 Err(e) => page.tell(Tone::Danger, trouble::said(&e)),
             }
@@ -330,39 +384,30 @@ impl Benchmarks {
         }
     }
 
-    /// The run that is started again for this result: the one that was asked for last, or one like it.
-    fn like(&self, run: &BenchRun, result: &KindResult, cx: &App) -> Start {
-        let last = cx.try_global::<Last>().map(|last| last.0.clone());
-        let mut start = last
-            .filter(|s| s.name.label == run.label && s.kinds.contains(&result.kind))
-            .unwrap_or_else(|| Start::like(run, result, self.volumes()));
-        // The yes was for that run.
-        start.on_battery = false;
-        start
+    /// The run that is started again for this result.
+    fn again(&self, run: &BenchRun, result: &KindResult, cx: &App) -> Result<Start, String> {
+        let last = cx.try_global::<Last>().filter(|last| last.run == run.id);
+        Start::again(last.map(|last| &last.start), run, result, self.volumes(cx))
     }
 
     pub(super) fn retry(&mut self, run: &BenchRun, result: &KindResult, cx: &mut Context<Self>) {
-        let start = self.like(run, result, cx).retry(result.kind);
-        self.start(start, cx);
+        match self.again(run, result, cx) {
+            Ok(start) => self.start(start.retried(), cx),
+            Err(why) => self.cannot_start(why, cx),
+        }
     }
 
     /// The person chooses a folder on a drive whose top nobody may write to.
     pub(super) fn run_in_a_folder(&mut self, run: &BenchRun, result: &KindResult, cx: &mut Context<Self>) {
-        let device = result.device.as_deref().unwrap_or("The drive");
-        let volume = match choice::drive_named(self.drives.now(cx).map(Vec::as_slice), device) {
-            Ok(volume) => volume.id.clone(),
-            Err(why) => {
-                self.tell(Tone::Warning, why);
-                self.look_for_drives(cx);
-                return;
-            }
+        let start = match self.again(run, result, cx) {
+            Ok(start) => start,
+            Err(why) => return self.cannot_start(why, cx),
         };
-        let start = self.like(run, result, cx);
         let picks = data::command(cx, |commands| commands.pick_folder());
         let picked = move |page: &mut Self, folder: Option<String>, cx: &mut Context<Self>| {
             // None: the person closed the dialog.
             if let Some(folder) = folder {
-                page.start(start.in_folder(&volume, folder), cx);
+                page.start(start.in_folder(folder), cx);
             }
         };
         self.does(picks, picked, cx);

@@ -174,7 +174,11 @@ impl Benchmarks {
             .child(row(t.space.s2).flex_wrap().child(small(load(run, region), cx)).children(busy))
             .children(run.limited.clone().map(|why| note("run-limited", Tone::Warning, why, cx)))
             .children(compared)
-            .children(self.against_unknown(cx).map(|why| small(why, cx)))
+            .children(self.against_unknown(cx).map(|why| {
+                let again = Button::new("compare-again", Kind::Quiet, "Try again");
+                let again = again.on_click(cx.listener(|page, _, _, cx| page.compares_again(cx)));
+                row(t.space.s2).child(small(why, cx).flex_1().min_w(px(0.0))).child(again)
+            }))
             .children(results.map(|(n, r)| self.result(n, run, r, older, against, cx)))
             .child(small(legend, cx))
     }

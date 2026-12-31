@@ -1,4 +1,4 @@
-use super::choice::{about, drive_facts, drive_named, has_before, LongWrite, Name, Picked, Preset, Start};
+use super::choice::{about, drive_facts, drive_named, has_before, Drive, LongWrite, Name, On, Picked, Preset, Start};
 use super::results::*;
 use super::view::now;
 use crate::app::tests::Stage;
@@ -11,7 +11,8 @@ use dyno_core::bench::estimate::standard;
 use dyno_core::bench::gpu::{AdapterKind, GpuAdapter};
 use dyno_core::bench::wire::{Liveness, PhaseProgress};
 use dyno_core::bench::{
-    BenchKind, BenchMetric, BenchPhase, BenchProgress, BenchRun, BenchStatus, KindResult, LoadAtRun, MetricDelta, Verdict,
+    BenchHistory, BenchKind, BenchMetric, BenchPhase, BenchProgress, BenchRun, BenchStatus, KindResult, LoadAtRun, MetricDelta, Verdict,
+    HISTORY_VERSION,
 };
 use dyno_core::disk::volume::{NetworkProtocol, Volume, VolumeLocation};
 use dyno_core::metrics::{BatterySample, PowerSource, Reading};
@@ -21,6 +22,7 @@ use dyno_platform::fake::quiet_sample;
 use gpui::number::Region;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use BenchKind::{Cpu, Disk, Gpu, Memory};
@@ -64,6 +66,17 @@ fn volumes() -> Vec<Volume> {
     let system = volume("/", "Macintosh HD", VolumeLocation::Internal);
     let work = volume("/Volumes/Work", "Work", VolumeLocation::Internal);
     vec![work, system, share("Backup")]
+}
+
+fn work() -> Drive {
+    (&volumes()[0]).into()
+}
+
+/// What this choice asks the agent for, or why it can't.
+fn asks(picked: &Picked, volumes: Option<&[Volume]>) -> Result<Request, String> {
+    picked
+        .start(Name::default(), &standard(), volumes)
+        .request(volumes, Ok(&[adapter(1, "Made-up X")]))
 }
 
 fn adapter(index: u32, name: &str) -> GpuAdapter {
@@ -127,15 +140,15 @@ fn a_preset_says_what_is_measured_where() {
             ..Picked::default()
         };
         picked.volumes_came(&volumes());
-        let start = picked.start(Name::of(" "), &standard());
+        let start = picked.start(Name::of(" "), &standard(), Some(&volumes()));
         assert_eq!(start.name.label, "Benchmark");
-        (start.kinds, start.mib, start.drives, start.adapter, start.minutes)
+        (start.kinds, start.mib, start.on, start.adapter.map(|a| a.index), start.minutes)
     };
-    let system = || vec!["/".to_string()];
+    let system = || On::Drives(vec![(&volumes()[1]).into()]);
     for (preset, is) in [
-        (Preset::Quick, (vec![Cpu, Memory, Disk], Some(256), vec![], None, None)),
+        (Preset::Quick, (vec![Cpu, Memory, Disk], Some(256), On::System, None, None)),
         (Preset::Full, (vec![Cpu, Memory, Disk, Gpu], Some(1024), system(), Some(1), None)),
-        (Preset::Sustained, (vec![Cpu], None, vec![], None, Some(5))),
+        (Preset::Sustained, (vec![Cpu], None, On::System, None, Some(5))),
         (Preset::Custom, (vec![Disk, Gpu], Some(4096), system(), Some(1), None)),
     ] {
         assert_eq!(started(preset), is, "{preset:?}");
@@ -149,21 +162,107 @@ fn nothing_starts_before_all_is_chosen() {
         own: own.to_vec(),
         ..Picked::default()
     };
-    assert_eq!(custom(&[]).blocked(true).unwrap(), "Choose what to measure.");
+    let there = volumes();
+    let there = Some(there.as_slice());
+    let why = |picked: &Picked| asks(picked, there).unwrap_err();
+    let drives = |picked: &Picked, volumes| match asks(picked, volumes) {
+        Ok(Request::StartBenchmark {
+            disk_volumes,
+            sustained_write_gib,
+            ..
+        }) => (disk_volumes, sustained_write_gib),
+        other => panic!("it starts a run: {other:?}"),
+    };
+    assert_eq!(why(&custom(&[])), "Choose what to measure.");
     let mut disk = custom(&[Disk]);
-    assert_eq!(disk.blocked(true).unwrap(), "Choose at least one drive to test.");
-    assert_eq!(disk.blocked(false), None, "the agent takes the system's drive");
-    disk.turn_drive("/");
-    assert_eq!(disk.blocked(true), None);
-    let write = |sure| Some(LongWrite { gib: 16, sure });
-    disk.long_write = write(false);
-    assert_eq!(disk.blocked(true).unwrap(), "Tick Yes to confirm the 16 GB write.");
-    disk.long_write = write(true);
-    assert_eq!(disk.blocked(true), None);
-    assert_eq!(disk.start(Name::default(), &standard()).long_write, Some(16));
+    assert_eq!(why(&disk), "Choose at least one drive to test.");
+    assert!(asks(&disk, None).unwrap_err().contains("is not known"));
+    assert_eq!(
+        drives(&disk, Some(&[])),
+        (vec![], None),
+        "the system names no drive, and the page says so"
+    );
+    disk.turn_drive(&volumes()[0]);
+    assert_eq!(drives(&disk, there).0, ["/Volumes/Work"]);
+    assert!(asks(&disk, None).unwrap_err().contains("is not known"));
+    disk.long_write = Some(LongWrite::new(16));
+    assert_eq!(why(&disk), "Tick Yes to confirm the 16 GB write.");
+    disk.turn_yes();
+    assert_eq!(drives(&disk, there), (vec!["/Volumes/Work".to_string()], Some(16)));
     // Where no drive is chosen by hand, nothing writes that much.
     disk.preset = Preset::Quick;
-    assert_eq!(disk.start(Name::default(), &standard()).long_write, None);
+    assert_eq!(drives(&disk, there), (vec![], None));
+}
+
+/// The yes is for these drives and this amount.
+#[test]
+fn a_yes_to_a_long_write_is_for_nothing_else() {
+    let mut picked = Picked {
+        preset: Preset::Full,
+        drives: Some(vec![work()]),
+        long_write: Some(LongWrite::new(16)),
+        ..Picked::default()
+    };
+    picked.turn_yes();
+    assert!(picked.is_sure());
+    let is_sure_with = |change: fn(&mut Picked)| {
+        let mut other = picked.clone();
+        change(&mut other);
+        assert_eq!(other.is_sure(), asks(&other, Some(&volumes())).is_ok());
+        other.is_sure()
+    };
+    assert!(is_sure_with(|_| ()));
+    assert!(!is_sure_with(|p| p.turn_drive(&volumes()[1])), "one more");
+    assert!(!is_sure_with(|p| p.volumes_came(&volumes()[1..])), "it is gone");
+    assert!(!is_sure_with(|p| p.drives = Some(vec![(&volumes()[1]).into()])), "another");
+    assert!(!is_sure_with(|p| p.long_write = Some(LongWrite::new(32))));
+    assert!(!is_sure_with(Picked::turn_yes));
+}
+
+/// Its place alone doesn't make a drive the one that was chosen.
+#[test]
+fn a_run_starts_only_on_the_drives_that_were_chosen() {
+    let start = Start {
+        kinds: vec![Disk],
+        on: On::Drives(vec![work()]),
+        ..Start::default()
+    };
+    let ask = |volumes: &[Volume]| start.request(Some(volumes), Ok(&[]));
+    assert!(ask(&volumes()).is_ok());
+    let other = volume("/Volumes/Work", "Holiday", VolumeLocation::Internal);
+    let locked = Volume {
+        read_only: true,
+        ..volumes().remove(0)
+    };
+    for (there, says) in [
+        (vec![other], "Where Work was, there is another drive now: Holiday."),
+        (volumes().split_off(1), "Work is not there any more."),
+        (vec![], "Work is not there any more."),
+        (vec![locked], "Work is read-only"),
+    ] {
+        let why = ask(&there).unwrap_err();
+        assert!(why.starts_with(says), "{why}");
+    }
+    let on_a_share = Start {
+        on: On::Drives(vec![(&share("Backup")).into()]),
+        ..start.clone()
+    };
+    let why = on_a_share.request(Some(&volumes()), Ok(&[])).unwrap_err();
+    assert!(why.contains("is a network drive"), "{why}");
+}
+
+/// The number of an adapter may be another one's by now.
+#[test]
+fn a_run_starts_only_on_the_adapter_that_was_chosen() {
+    let start = Start {
+        kinds: vec![Gpu],
+        adapter: Some((&adapter(1, "Made-up X")).into()),
+        ..Start::default()
+    };
+    assert!(start.request(None, Ok(&[adapter(1, "Made-up X")])).is_ok());
+    let why = start.request(None, Ok(&[adapter(1, "Made-up Y")])).unwrap_err();
+    assert!(why.starts_with("The graphics adapter Made-up X is not in the list."), "{why}");
+    assert_eq!(start.request(None, Err("Not known.".into())), Err("Not known.".into()));
 }
 
 #[test]
@@ -185,11 +284,19 @@ fn the_drive_of_a_result_is_one_drive_that_is_known() {
 fn what_is_gone_is_not_chosen_any_more() {
     let mut picked = Picked {
         adapter: Some((&adapter(1, "Made-up X")).into()),
-        drives: vec!["/Volumes/Work".into(), "/Volumes/Gone".into()],
+        drives: Some(vec![
+            work(),
+            Drive {
+                id: "/Volumes/Gone".into(),
+                name: "Gone".into(),
+            },
+        ]),
         ..Picked::default()
     };
     picked.volumes_came(&volumes());
-    assert_eq!(picked.drives, ["/Volumes/Work"]);
+    assert_eq!(picked.chosen(), [work()]);
+    picked.volumes_came(&volumes()[1..]);
+    assert_eq!(picked.chosen(), [], "the system's drive doesn't take its place");
     picked.adapters_came(&[adapter(0, "Made-up Y"), adapter(1, "Made-up X")]);
     assert_eq!(picked.adapter.as_ref().map(|a| a.index), Some(1));
     picked.adapters_came(&[adapter(1, "Made-up Y")]);
@@ -205,25 +312,31 @@ fn network_drives_go_with_their_switch() {
     };
     let all = volumes();
     picked.turn_network(&all);
-    picked.turn_drive("/");
-    picked.turn_drive("/Volumes/Backup");
+    picked.turn_drive(&all[1]);
+    picked.turn_drive(&all[2]);
     picked.turn_network(&all);
-    assert_eq!((picked.network, picked.drives), (false, vec!["/".to_string()]));
+    assert_eq!((picked.network, picked.chosen()), (false, &[(&all[1]).into()][..]));
 }
 
 #[test]
 fn the_estimate_names_the_time_and_the_drives() {
     let says = |preset, drives: &[&str]| {
+        let drives = drives.iter().map(|d| volumes().iter().find(|v| v.id == *d).unwrap().into());
         let picked = Picked {
             preset,
-            drives: drives.iter().map(|d| (*d).into()).collect(),
+            drives: Some(drives.collect()),
             ..Picked::default()
         };
-        picked.estimate(&standard(), &volumes())
+        picked.estimate(&standard(), Some(&volumes()))
     };
     let sustained = Some("Takes about 5 minutes.".to_string());
     assert_eq!(says(Preset::Sustained, &[]), sustained);
     assert_eq!(says(Preset::Full, &[]), None, "a drive has to be chosen first");
+    let full = Picked {
+        preset: Preset::Full,
+        ..Picked::default()
+    };
+    assert_eq!(full.estimate(&standard(), None), None, "the drives are not known yet");
     let ends = |preset, drives: &[&str]| says(preset, drives).unwrap().split_once(". ").unwrap().1.to_owned();
     assert_eq!(ends(Preset::Quick, &[]), "This writes up to 4 GB to Macintosh HD.");
     assert_eq!(ends(Preset::Full, &["/Volumes/Work"]), "This writes up to 16 GB to Work.");
@@ -237,15 +350,15 @@ fn the_estimate_names_the_time_and_the_drives() {
 fn a_long_write_says_what_it_costs() {
     let mut picked = Picked {
         preset: Preset::Full,
-        drives: vec!["/".into()],
+        drives: Some(vec![(&volumes()[1]).into()]),
         ..Picked::default()
     };
     assert_eq!(picked.long_write_says(&standard()), None);
-    picked.long_write = Some(LongWrite { gib: 32, sure: false });
+    picked.long_write = Some(LongWrite::new(32));
     let one = picked.long_write_says(&standard()).unwrap();
     assert!(one.starts_with("This writes 32 GB more to the chosen drive to measure"), "{one}");
     assert!(one.contains("adds wear to the drive. At most 64 GB"), "{one}");
-    picked.turn_drive("/Volumes/Work");
+    picked.turn_drive(&volumes()[0]);
     let two = picked.long_write_says(&standard()).unwrap();
     assert!(two.contains("to each of the 2 chosen drives (64 GB in all)"), "{two}");
 }
@@ -276,8 +389,8 @@ fn a_drive_says_what_it_is() {
 fn before_and_after_belong_to_one_change() {
     let name = Name::around(" New cooler ", BenchPhase::After);
     assert_eq!(name.label, "New cooler (after)");
-    let start = Picked::default().start(name, &standard());
-    let Request::StartBenchmark { group, phase, .. } = start.request() else {
+    let start = Picked::default().start(name, &standard(), None);
+    let Request::StartBenchmark { group, phase, .. } = start.request(None, Ok(&[])).unwrap() else {
         panic!("it starts a run");
     };
     assert_eq!((group.as_deref(), phase), (Some("New cooler"), Some(BenchPhase::After)));
@@ -291,17 +404,51 @@ fn before_and_after_belong_to_one_change() {
     assert!(!has_before(&[run("2", Vec::new())], " "));
 }
 
+/// Whatever was started last: the disk test writes to the drive of the result, or nowhere, and no yes is taken along.
 #[test]
 fn a_run_starts_again_on_the_drive_it_was_on() {
-    let mut on_backup = result(Disk, BenchStatus::Failed { reason: "No.".into() });
-    on_backup.device = Some("Backup".into());
-    let like = Start::like(&run("1", Vec::new()), &on_backup, &volumes());
-    assert_eq!((like.drives.clone(), like.network), (vec!["/Volumes/Backup".to_string()], true));
-    assert_eq!(like.clone().retry(Disk).name.label, "Run 1 (retry)");
+    let failed = |device: &str| KindResult {
+        device: Some(device.into()),
+        ..result(Disk, BenchStatus::Failed { reason: "No.".into() })
+    };
+    let one = run("1", Vec::new());
+    let there = volumes();
+    let again = |last: Option<&Start>, device| Start::again(last, &one, &failed(device), Some(&there));
+    let last = Start {
+        kinds: vec![Cpu, Disk],
+        name: Name::of("Mine"),
+        mib: Some(4096),
+        on: On::Drives(vec![work(), (&there[1]).into()]),
+        long_write: Some(LongWrite::new(32)),
+        on_battery: true,
+        ..Start::default()
+    };
+    let mine = again(Some(&last), "Work").unwrap();
+    assert_eq!(
+        (mine.kinds.clone(), &mine.on, mine.mib),
+        (vec![Disk], &On::Drives(vec![work()]), Some(4096))
+    );
+    assert_eq!((mine.long_write.clone(), mine.on_battery), (None, false));
+    assert_eq!(mine.retried().name.label, "Mine (retry)");
+    let like = again(None, "Backup").unwrap();
+    assert_eq!((&like.on, like.network), (&On::Drives(vec![(&there[2]).into()]), true));
+    assert_eq!(like.clone().retried().name.label, "Run 1 (retry)");
     for (folder, last) in [("/Volumes/Backup/Dyno test/", "Dyno test"), (r"D:\Tests", "Tests"), ("/", "folder")] {
-        let there = like.clone().in_folder("/Volumes/Backup", folder.into());
+        let there = like.clone().in_folder(folder.into());
         assert_eq!(there.name.label, format!("Run 1 ({last})"));
-        assert_eq!((there.kinds, there.folders[0].folder.as_str()), (vec![Disk], folder));
+        assert_eq!(
+            (there.folders[0].volume.as_str(), there.folders[0].folder.as_str()),
+            ("/Volumes/Backup", folder)
+        );
+    }
+    for last in [None, Some(&last)] {
+        assert!(again(last, "Gone").unwrap_err().contains("is not there any more"));
+        assert!(Start::again(last, &one, &failed("Work"), None)
+            .unwrap_err()
+            .contains("is not known"));
+        let nameless = result(Disk, BenchStatus::Failed { reason: "No.".into() });
+        let why = Start::again(last, &one, &nameless, Some(&there)).unwrap_err();
+        assert!(why.contains("doesn't say which drive"), "{why}");
     }
 }
 
@@ -716,4 +863,196 @@ fn a_run_of_an_agent_that_is_gone_is_over(cx: &mut TestAppContext) {
     stage.until("another agent answers", || {
         main.shows("run-benchmarks") && !main.shows("cancel-benchmark")
     });
+}
+
+/// A failed disk test of "Work", which stands in a folder of its own so that nothing else is written to.
+struct OnWork {
+    drive: Volume,
+    _tmp: paddock_testkit::PrivateTemp,
+}
+
+impl OnWork {
+    fn new() -> Self {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let mount = tmp.path().to_string_lossy().into_owned();
+        Self {
+            drive: volume(&mount, "Work", VolumeLocation::Internal),
+            _tmp: tmp,
+        }
+    }
+
+    fn system() -> Volume {
+        volume("/", "Macintosh HD", VolumeLocation::Internal)
+    }
+
+    /// The page of an agent that kept this run. All drives can be chosen there.
+    fn page(stage: &Stage, needs_folder: bool, drives: Vec<Volume>) -> Page {
+        let main = stage.main();
+        let failed = KindResult {
+            device: Some("Work".into()),
+            needs_folder,
+            ..result(Disk, BenchStatus::Failed { reason: "No.".into() })
+        };
+        let kept = BenchHistory {
+            version: HISTORY_VERSION,
+            runs: vec![run("1", vec![failed])],
+        };
+        let file = stage.settings_file().with_file_name("benchmarks.json");
+        std::fs::write(file, serde_json::to_string(&kept).unwrap()).unwrap();
+        another_agent(stage);
+        stage.agent.bench_with(Measures::at_once(100.0));
+        stage.agent.drives_with(drives);
+        main.resize(1280.0, 3000.0);
+        main.click("benchmarks");
+        stage.until("the result is there", || main.shows("retry 0"));
+        main.click("preset Full");
+        main
+    }
+}
+
+fn another_agent(stage: &Stage) {
+    let before = stage.link().connection().unwrap().number;
+    stage.agent.finish(Duration::ZERO);
+    stage.until("another agent answers", || {
+        stage.link().connection().is_some_and(|now| now.number > before)
+    });
+}
+
+fn runs_of(stage: &Stage) -> Vec<BenchRun> {
+    let overview = stage.agent.shared().bench.overview();
+    assert!(overview.running.is_none(), "nothing began");
+    overview.runs
+}
+
+/// The drive that failed is not connected, so nothing is written, also not to the system's drive.
+#[gpui::test]
+fn a_retry_writes_only_to_the_drive_that_failed(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let work = OnWork::new();
+    let main = OnWork::page(&stage, false, vec![OnWork::system()]);
+    stage.until("the drives are there", || main.shows("drive /"));
+    main.click("retry 0");
+    assert!(main.shows("Work is not there any more. Connect it and try again."));
+    assert_eq!(runs_of(&stage).len(), 1);
+    // It comes back, and the way out that the page named works.
+    stage.agent.drives_with(vec![OnWork::system(), work.drive.clone()]);
+    main.click("retry 0");
+    stage.until("the drive is there again", || main.shows(&format!("drive {}", work.drive.id)));
+    main.click("retry 0");
+    while_it_runs(&stage, "it was tested", || main.shows("Run 1 (retry)"));
+    let runs = runs_of(&stage);
+    let devices: Vec<_> = runs[0].results.iter().map(|r| r.device.as_deref()).collect();
+    assert_eq!((runs.len(), devices), (2, vec![Some("Work")]));
+}
+
+/// The person chooses a folder on the drive that Dyno may not write to. Closing the dialog starts nothing.
+#[gpui::test]
+fn a_folder_is_on_the_drive_that_failed(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let work = OnWork::new();
+    let folder = Path::new(&work.drive.mount).join("Tests");
+    std::fs::create_dir(&folder).unwrap();
+    let twin = volume("/Volumes/Work 1", "Work", VolumeLocation::Internal);
+    let main = OnWork::page(&stage, true, vec![work.drive.clone(), twin]);
+    stage.until("the drives are there", || main.shows("drive /Volumes/Work 1"));
+    main.click("folder 0");
+    assert!(main.shows("More than one drive is called Work. Choose the drive above and run the test again."));
+    assert!(
+        !stage.cx.did_prompt_for_paths(),
+        "nobody is asked for a folder on a drive that isn't known"
+    );
+    stage.agent.drives_with(vec![work.drive.clone()]);
+    main.click("folder 0");
+    stage.until("there is one", || !main.shows("drive /Volumes/Work 1"));
+    main.click("folder 0");
+    stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
+    stage.cx.simulate_path_prompt_response(|_| None);
+    stage.until("another can be opened", || {
+        main.click("folder 0");
+        stage.cx.did_prompt_for_paths()
+    });
+    assert_eq!(runs_of(&stage).len(), 1);
+    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+    while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
+    assert_eq!(runs_of(&stage)[0].results[0].device.as_deref(), Some("Work"));
+}
+
+/// Every change of the drives takes the yes back, and so does the run that it was for.
+#[gpui::test]
+fn the_yes_to_a_long_write_is_for_these_drives(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let work = OnWork::new();
+    let main = page_with(&stage, Measures::at_once(100.0));
+    main.resize(1280.0, 3000.0);
+    stage.agent.drives_with(vec![OnWork::system(), work.drive.clone()]);
+    main.click("lifespan").click("benchmarks");
+    stage.until("the form is there", || main.shows("preset Custom"));
+    main.click("preset Custom")
+        .click("kind cpu")
+        .click("kind memory")
+        .click("kind disk");
+    let on_work = format!("drive {}", work.drive.id);
+    stage.until("the drives are there", || main.shows(&on_work));
+    let asks = || main.shows("Tick Yes to confirm the 8 GB write.");
+    main.click("drive /").click(&on_work).click("long-write");
+    assert!(asks());
+    main.click("write-sure");
+    assert!(!asks());
+    main.click("drive /");
+    assert!(asks(), "it was not for this drive too");
+    main.click("drive /").click("run-benchmarks");
+    while_it_runs(&stage, "it was tested", || main.shows("row-0") && main.shows("run-benchmarks"));
+    assert!(asks(), "it was for that run");
+    main.click("write-sure");
+    stage.agent.drives_with(vec![OnWork::system()]);
+    stage.link().reconnect();
+    stage.until("the drive is gone", || !main.shows(&on_work) && main.shows("drive /"));
+    assert!(
+        main.shows("Choose at least one drive to test."),
+        "the system's drive doesn't take its place"
+    );
+    main.click("run-benchmarks");
+    assert_eq!(runs_of(&stage).len(), 1);
+}
+
+/// The adapters are another agent's by now, and what was chosen among the old ones is not measured by its number.
+#[gpui::test]
+fn another_agent_is_asked_for_the_adapters_too(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let launcher = Measures::at_once(100.0);
+    let lists = |adapters| *launcher.adapters.lock().unwrap() = adapters;
+    lists(Ok(vec![adapter(0, "Made-up X"), adapter(1, "Made-up Y")]));
+    let main = page_with(&stage, launcher.clone());
+    let unknown = "Which graphics adapters are there is not known. Dyno looks again; try it once more in a moment.";
+    main.click("kind gpu");
+    stage.until("the adapters are there", || main.shows("Made-up Y (discrete)"));
+    main.click("adapter 1");
+    lists(Err("The made-up program ended.".into()));
+    another_agent(&stage);
+    stage.until("the page says why it can't list them", || main.shows("adapters-again"));
+    assert!(main.shows(unknown));
+    lists(Ok(vec![adapter(0, "Made-up Y"), adapter(1, "Made-up Z")]));
+    main.click("adapters-again");
+    stage.until("the new ones are there", || main.shows("Made-up Z (discrete)"));
+    assert!(!main.shows(unknown), "the default one is chosen again");
+}
+
+#[gpui::test]
+fn the_runs_are_saved_where_the_person_says(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = OnWork::page(&stage, false, vec![OnWork::system()]);
+    main.click("export-csv");
+    stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
+    stage.cx.simulate_new_path_selection(|_| None);
+    stage.until("another can be opened", || {
+        main.click("export-csv");
+        stage.cx.did_prompt_for_new_path()
+    });
+    assert!(!main.shows("benchmarks-say"), "a closed dialog needs no words");
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("runs.csv");
+    let to = file.clone();
+    stage.cx.simulate_new_path_selection(move |_| Some(to));
+    stage.until("the page says where", || main.shows("benchmarks-say"));
+    assert!(std::fs::read_to_string(file).unwrap().contains("Run 1"));
 }

@@ -189,8 +189,8 @@ pub(crate) struct Measures {
     until_stopped: bool,
     /// None: it fails.
     value: Mutex<Option<f64>>,
-    /// The graphics adapters that it lists.
-    pub adapters: Mutex<Vec<GpuAdapter>>,
+    /// The graphics adapters that it lists, or why it can't.
+    pub adapters: Mutex<Result<Vec<GpuAdapter>, String>>,
 }
 
 impl Measures {
@@ -198,7 +198,7 @@ impl Measures {
         Arc::new(Self {
             until_stopped: false,
             value: Mutex::new(Some(value)),
-            adapters: Mutex::default(),
+            adapters: Mutex::new(Ok(Vec::new())),
         })
     }
 
@@ -206,7 +206,7 @@ impl Measures {
         Arc::new(Self {
             until_stopped: true,
             value: Mutex::default(),
-            adapters: Mutex::default(),
+            adapters: Mutex::new(Ok(Vec::new())),
         })
     }
 
@@ -223,7 +223,7 @@ impl Measures {
 
 impl BenchLauncher for Measures {
     fn gpu_adapters(&self) -> Result<Vec<GpuAdapter>, String> {
-        Ok(self.adapters.lock().unwrap().clone())
+        self.adapters.lock().unwrap().clone()
     }
 
     fn run(&self, _: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {

@@ -49,12 +49,41 @@ pub(super) fn measures(kind: BenchKind) -> &'static str {
     }
 }
 
-/// The write past the fast cache of a drive. It wears the drive, so the person says yes to the amount.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A drive that somebody chose. Its id is only the place where it is mounted, and another drive may be there by now, so its name goes along.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Drive {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&Volume> for Drive {
+    fn from(v: &Volume) -> Self {
+        Self {
+            id: v.id.clone(),
+            name: v.name.clone(),
+        }
+    }
+}
+
+/// The write past the fast cache of a drive. It wears the drive, so the person says yes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LongWrite {
     pub gib: u32,
-    pub sure: bool,
+    /// The drives for which the person said yes to this amount. Any others need a yes of their own.
+    pub yes: Option<Vec<Drive>>,
 }
+
+impl LongWrite {
+    pub fn new(gib: u32) -> Self {
+        Self { gib, yes: None }
+    }
+
+    pub fn is_sure(&self, drives: &[Drive]) -> bool {
+        self.yes.as_deref() == Some(drives)
+    }
+}
+
+const UNKNOWN: &str = "Which drives are there is not known. Dyno looks again; try it once more in a moment.";
 
 /// The drive that a result names. `volumes`: the drives that are there now, when they are known.
 ///
@@ -62,7 +91,7 @@ pub(super) struct LongWrite {
 /// No drive can be chosen, in words.
 pub(super) fn drive_named<'a>(volumes: Option<&'a [Volume]>, name: &str) -> Result<&'a Volume, String> {
     let Some(volumes) = volumes else {
-        return Err("Which drives are there is not known. Dyno looks again; try it once more in a moment.".into());
+        return Err(UNKNOWN.into());
     };
     let mut named = volumes.iter().filter(|v| v.name == name);
     match (named.next(), named.next()) {
@@ -72,6 +101,26 @@ pub(super) fn drive_named<'a>(volumes: Option<&'a [Volume]>, name: &str) -> Resu
         )),
         (None, _) => Err(format!("{name} is not there any more. Connect it and try again.")),
     }
+}
+
+/// The drive that somebody chose, as it is now.
+///
+/// # Errors
+/// It isn't there, or nothing may be written to it, in words.
+fn still_there<'a>(volumes: Option<&'a [Volume]>, drive: &Drive, network: bool) -> Result<&'a Volume, String> {
+    let volumes = volumes.ok_or(UNKNOWN)?;
+    let Drive { id, name } = drive;
+    let volume = volumes
+        .iter()
+        .find(|v| v.id == *id)
+        .ok_or_else(|| format!("{name} is not there any more. Connect it and try again."))?;
+    if volume.name != *name {
+        return Err(format!(
+            "Where {name} was, there is another drive now: {}. Choose the drive above and run the test again.",
+            volume.name
+        ));
+    }
+    refusal(volume, network).map_or(Ok(volume), Err)
 }
 
 /// A graphics adapter with its name, because the number alone may be another one's in the next list.
@@ -95,8 +144,8 @@ pub(super) struct Picked {
     pub preset: Preset,
     /// The kinds of [`Preset::Custom`].
     pub own: Vec<BenchKind>,
-    /// The ids of the drives.
-    pub drives: Vec<String>,
+    /// None until the drives are known for the first time.
+    pub drives: Option<Vec<Drive>>,
     pub network: bool,
     /// None is the one that the agent prefers.
     pub adapter: Option<Adapter>,
@@ -110,7 +159,7 @@ impl Default for Picked {
         Self {
             preset: Preset::Quick,
             own: vec![BenchKind::Cpu, BenchKind::Memory],
-            drives: Vec::new(),
+            drives: None,
             network: false,
             adapter: None,
             mib: DISK_DEFAULT_MIB,
@@ -161,25 +210,50 @@ impl Picked {
         turn(&mut self.own, kind);
     }
 
-    pub fn turn_drive(&mut self, id: &str) {
-        turn(&mut self.drives, id.to_owned());
+    pub fn chosen(&self) -> &[Drive] {
+        self.drives.as_deref().unwrap_or_default()
+    }
+
+    pub fn has_drive(&self, volume: &Volume) -> bool {
+        self.chosen().contains(&volume.into())
+    }
+
+    pub fn turn_drive(&mut self, volume: &Volume) {
+        turn(self.drives.get_or_insert_default(), volume.into());
     }
 
     /// Without network drives none of them stays chosen.
     pub fn turn_network(&mut self, volumes: &[Volume]) {
         self.network = !self.network;
         let network = self.network;
-        self.drives
-            .retain(|id| volumes.iter().any(|v| v.id == *id && refusal(v, network).is_none()));
+        self.keep(volumes, |v| refusal(v, network).is_none());
     }
 
-    /// The system's drive is chosen from the start, so that nobody has to guess which one is meant. A drive that is gone is not chosen in
-    /// secret.
-    pub fn volumes_came(&mut self, volumes: &[Volume]) {
-        self.drives.retain(|id| volumes.iter().any(|v| v.id == *id));
-        if self.drives.is_empty() {
-            self.drives.extend(system_volume(volumes).map(|v| v.id.clone()));
+    fn keep(&mut self, volumes: &[Volume], stays: impl Fn(&Volume) -> bool) {
+        if let Some(drives) = &mut self.drives {
+            drives.retain(|drive| volumes.iter().any(|v| *drive == v.into() && stays(v)));
         }
+    }
+
+    /// The system's drive is chosen from the start, so that nobody has to guess which one is meant. A drive that is gone is not chosen any
+    /// more, and no other takes its place.
+    pub fn volumes_came(&mut self, volumes: &[Volume]) {
+        if self.drives.is_none() && !volumes.is_empty() {
+            self.drives = Some(system_volume(volumes).map(Drive::from).into_iter().collect());
+        }
+        self.keep(volumes, |_| true);
+    }
+
+    /// Yes or no to the long write on the drives that are chosen now.
+    pub fn turn_yes(&mut self) {
+        let drives = self.chosen().to_vec();
+        if let Some(write) = &mut self.long_write {
+            write.yes = if write.is_sure(&drives) { None } else { Some(drives) };
+        }
+    }
+
+    pub fn is_sure(&self) -> bool {
+        self.long_write.as_ref().is_some_and(|w| w.is_sure(self.chosen()))
     }
 
     /// An adapter that is not in the list any more is not chosen in secret.
@@ -188,8 +262,8 @@ impl Picked {
     }
 
     /// None where the drives are not the person's choice.
-    fn long_write(&self) -> Option<LongWrite> {
-        self.long_write.filter(|_| self.picks_drives())
+    fn long_write(&self) -> Option<&LongWrite> {
+        self.long_write.as_ref().filter(|_| self.picks_drives())
     }
 
     fn mib(&self, estimates: &Estimates) -> Option<u32> {
@@ -205,25 +279,18 @@ impl Picked {
         (self.preset == Preset::Sustained).then_some(self.minutes)
     }
 
-    /// Why nothing can start like this. `volumes`: whether the agent could name any drive.
-    pub fn blocked(&self, volumes: bool) -> Option<String> {
-        if self.kinds().is_empty() {
-            return Some("Choose what to measure.".into());
-        }
-        if self.picks_drives() && volumes && self.drives.is_empty() {
-            return Some("Choose at least one drive to test.".into());
-        }
-        let write = self.long_write().filter(|w| !w.sure)?;
-        Some(format!("Tick Yes to confirm the {} GB write.", write.gib))
-    }
-
     /// "Takes about 4 minutes. This writes up to 16 GB to Macintosh HD." None while a drive has to be chosen.
-    pub fn estimate(&self, estimates: &Estimates, volumes: &[Volume]) -> Option<String> {
+    pub fn estimate(&self, estimates: &Estimates, volumes: Option<&[Volume]>) -> Option<String> {
+        if self.picks_drives() && volumes.is_none() {
+            return None;
+        }
+        let volumes = volumes.unwrap_or_default();
+        let drives = self.chosen();
         let own_drives = self.picks_drives() && !volumes.is_empty();
         let request = EstimateRequest {
             kinds: self.kinds(),
             disk_mib: self.mib(estimates),
-            drives: if own_drives { self.drives.len() as u32 } else { 1 },
+            drives: if own_drives { drives.len() as u32 } else { 1 },
             sustained_minutes: self.minutes(),
             sustained_write_gib: self.long_write().map(|w| w.gib),
         };
@@ -232,12 +299,10 @@ impl Picked {
         if run.bytes_per_drive == 0 {
             return Some(takes);
         }
-        let first = volumes.iter().find(|v| own_drives && self.drives.first() == Some(&v.id));
-        let to = if own_drives && self.drives.len() > 1 {
-            format!("each of the {} drives", self.drives.len())
-        } else {
-            let one = first.or_else(|| system_volume(volumes));
-            one.map_or_else(|| "the system drive".into(), |v| v.name.clone())
+        let to = match drives {
+            [one] if own_drives => one.name.clone(),
+            [_, _, ..] if own_drives => format!("each of the {} drives", drives.len()),
+            _ => system_volume(volumes).map_or_else(|| "the system drive".into(), |v| v.name.clone()),
         };
         Some(format!(
             "{takes} This writes up to {} GB to {to}.",
@@ -248,9 +313,11 @@ impl Picked {
     /// What a long write does, before the person says yes.
     pub fn long_write_says(&self, estimates: &Estimates) -> Option<String> {
         let gib = self.long_write()?.gib;
-        let drives = self.drives.len().max(1);
+        let drives = self.chosen().len().max(1);
         let one = estimates.sustained_write.iter().find(|w| w.gib == gib).map_or(0, |w| w.seconds);
-        let (to, wears) = if drives == 1 {
+        let (to, wears) = if self.chosen().is_empty() {
+            ("the system drive".into(), "the drive")
+        } else if drives == 1 {
             ("the chosen drive".into(), "the drive")
         } else {
             let all = gib as usize * drives;
@@ -264,18 +331,23 @@ impl Picked {
         ))
     }
 
-    /// What starts.
-    pub fn start(&self, name: Name, estimates: &Estimates) -> Start {
+    /// What starts. `volumes`: the drives that are there now, when they are known.
+    pub fn start(&self, name: Name, estimates: &Estimates, volumes: Option<&[Volume]>) -> Start {
+        let none_is_named = volumes.is_some_and(<[Volume]>::is_empty);
         Start {
             kinds: self.kinds(),
             name,
             mib: self.mib(estimates),
-            drives: if self.picks_drives() { self.drives.clone() } else { Vec::new() },
+            on: if self.picks_drives() && !none_is_named {
+                On::Drives(self.chosen().to_vec())
+            } else {
+                On::System
+            },
             network: self.network,
             folders: Vec::new(),
-            adapter: self.adapter.as_ref().filter(|_| self.picks_adapter()).map(|a| a.index),
+            adapter: self.adapter.clone().filter(|_| self.picks_adapter()),
             minutes: self.minutes(),
-            long_write: self.long_write().map(|w| w.gib),
+            long_write: self.long_write().cloned(),
             on_battery: false,
         }
     }
@@ -321,6 +393,15 @@ pub(super) fn has_before(runs: &[BenchRun], change: &str) -> bool {
     !change.is_empty() && runs.iter().any(is)
 }
 
+/// Where a disk test writes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) enum On {
+    /// The drive with the system on it, because the run says so or the system names no drive at all. The agent finds it.
+    #[default]
+    System,
+    Drives(Vec<Drive>),
+}
+
 /// A run that is asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Start {
@@ -328,65 +409,119 @@ pub(super) struct Start {
     pub name: Name,
     /// None is the agent's own size.
     pub mib: Option<u32>,
-    /// None of them is the system's drive.
-    pub drives: Vec<String>,
+    pub on: On,
     pub network: bool,
     pub folders: Vec<DiskFolder>,
-    pub adapter: Option<u32>,
+    pub adapter: Option<Adapter>,
     pub minutes: Option<u32>,
-    pub long_write: Option<u32>,
+    pub long_write: Option<LongWrite>,
     pub on_battery: bool,
 }
 
 impl Start {
-    /// The run that this result comes from, as far as the result tells it.
-    pub fn like(run: &BenchRun, result: &KindResult, volumes: &[Volume]) -> Self {
-        let on = result.device.as_deref().and_then(|name| volumes.iter().find(|v| v.name == name));
-        Self {
-            kinds: vec![result.kind],
+    /// One kind of a run once more. `last`: how that run was started, when this program did it. A disk test writes to the drive that its
+    /// result names, or nowhere.
+    ///
+    /// # Errors
+    /// That drive can't be found, in words.
+    pub fn again(last: Option<&Self>, run: &BenchRun, result: &KindResult, volumes: Option<&[Volume]>) -> Result<Self, String> {
+        let mut start = last.cloned().unwrap_or_else(|| Self {
             name: Name::of(&run.label),
-            drives: on.map(|v| v.id.clone()).into_iter().collect(),
-            network: on.is_some_and(|v| matches!(v.location, VolumeLocation::Network { .. })),
             ..Self::default()
+        });
+        start.kinds = vec![result.kind];
+        // Each yes was for that run.
+        (start.on_battery, start.long_write) = (false, None);
+        if result.kind == BenchKind::Disk {
+            let name = result
+                .device
+                .as_deref()
+                .ok_or("The result doesn't say which drive it was. Choose the drive above and run the test again.")?;
+            let volume = drive_named(volumes, name)?;
+            start.folders.retain(|f| f.volume == volume.id);
+            start.network = matches!(volume.location, VolumeLocation::Network { .. });
+            start.on = On::Drives(vec![volume.into()]);
         }
+        Ok(start)
     }
 
-    /// One kind once more.
-    pub fn retry(mut self, kind: BenchKind) -> Self {
-        self.kinds = vec![kind];
+    /// Under a name that says it is the second time.
+    pub fn retried(mut self) -> Self {
         self.name = Name::of(&format!("{} (retry)", self.name.label));
         self
     }
 
-    /// The disk test once more, in a folder that the person chose on this drive.
-    pub fn in_folder(mut self, volume: &str, folder: String) -> Self {
+    /// In a folder that the person chose on its drive.
+    pub fn in_folder(mut self, folder: String) -> Self {
         let last = folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("folder");
         self.name = Name::of(&format!("{} ({last})", self.name.label));
-        self.kinds = vec![BenchKind::Disk];
-        self.drives = vec![volume.to_owned()];
-        self.folders = vec![DiskFolder {
-            volume: volume.to_owned(),
-            folder,
-        }];
+        if let On::Drives(drives) = &self.on {
+            let on = |drive: &Drive| DiskFolder {
+                volume: drive.id.clone(),
+                folder: folder.clone(),
+            };
+            self.folders = drives.iter().map(on).collect();
+        }
         self
     }
 
-    pub fn request(&self) -> Request {
+    /// The drives that the disk test writes to, each of them there now under its name. None of them is the system's drive.
+    fn drives(&self, volumes: Option<&[Volume]>) -> Result<Vec<String>, String> {
+        if !self.kinds.contains(&BenchKind::Disk) {
+            return Ok(Vec::new());
+        }
+        let drives = match &self.on {
+            On::System => &[][..],
+            On::Drives(drives) => {
+                // Why they can't be chosen comes before that they aren't.
+                volumes.ok_or(UNKNOWN)?;
+                if drives.is_empty() {
+                    return Err("Choose at least one drive to test.".into());
+                }
+                drives
+            }
+        };
+        if let Some(write) = self.long_write.as_ref().filter(|w| !w.is_sure(drives)) {
+            return Err(format!("Tick Yes to confirm the {} GB write.", write.gib));
+        }
+        let there = drives.iter().map(|d| still_there(volumes, d, self.network).map(|v| v.id.clone()));
+        there.collect()
+    }
+
+    /// The only way to ask the agent for a run, for every button that starts one. A benchmark writes gigabytes, so it names each drive that
+    /// was chosen, and a long write needs the yes for exactly these drives and this amount.
+    ///
+    /// # Errors
+    /// Why nothing may start, in words. Another drive never takes the place of the chosen one.
+    pub fn request(&self, volumes: Option<&[Volume]>, adapters: Result<&[GpuAdapter], String>) -> Result<Request, String> {
+        if self.kinds.is_empty() {
+            return Err("Choose what to measure.".into());
+        }
+        let disk_volumes = self.drives(volumes)?;
+        let adapter = self.adapter.as_ref().filter(|_| self.kinds.contains(&BenchKind::Gpu));
+        if let Some(adapter) = adapter {
+            if !adapters?.iter().any(|a| *adapter == a.into()) {
+                let name = &adapter.name;
+                return Err(format!(
+                    "The graphics adapter {name} is not in the list. Choose one above and run the test again."
+                ));
+            }
+        }
         let (group, phase) = self.name.change.clone().unzip();
-        Request::StartBenchmark {
+        Ok(Request::StartBenchmark {
             kinds: self.kinds.clone(),
             label: self.name.label.clone(),
             group,
             phase,
             disk_mib: self.mib,
             allow_battery: self.on_battery,
-            disk_volumes: self.drives.clone(),
+            disk_volumes,
             allow_network_drives: self.network,
             disk_folders: self.folders.clone(),
-            gpu_adapter: self.adapter,
+            gpu_adapter: adapter.map(|a| a.index),
             sustained_minutes: self.minutes,
-            sustained_write_gib: self.long_write,
-        }
+            sustained_write_gib: self.long_write.as_ref().map(|w| w.gib),
+        })
     }
 }
 
