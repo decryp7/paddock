@@ -15,6 +15,7 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
+use gpui::press::Still;
 use gpui::theme::Theme;
 use gpui::{
     div, px, relative, uniform_list, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -68,10 +69,13 @@ pub(crate) fn widgets(placements: &[Placement<PopoverWidget>], of: &Drawing, cx:
             .child(of.button("choose-widgets", &choose))
     });
     let known = |id: &PlacementId| of.values.placements.iter().find(|p| p.id == *id).map(|p| &p.state);
-    column(t.space.s2)
-        .children(notice)
+    // What comes by itself moves no button away between press and release.
+    let still = |id: &str, inside: Div| Still::new(format!("popup-still-{id}"), inside);
+    let list = column(t.space.s2)
         .children(empty)
-        .children(placements.iter().map(|p| of.widget(p, known(&p.id), cx)))
+        .children(placements.iter().map(|p| still(p.id.as_str(), of.widget(p, known(&p.id), cx))));
+    let notice = div().children(notice.map(|notice| notice.mb(t.space.s2)));
+    column(px(0.0)).child(still("notice", notice)).child(list)
 }
 
 fn muted(words: impl Into<SharedString>, cx: &App) -> Div {

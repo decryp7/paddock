@@ -263,6 +263,10 @@ impl crate::actions::ActionPorts for Commands {
     fn restart_agent(&self) {
         self.link.retry();
     }
+    fn reconnect(&self) {
+        self.shell.tries_again();
+        self.link.reconnect();
+    }
 }
 
 /// What an Export button writes.

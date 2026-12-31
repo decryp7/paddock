@@ -645,6 +645,7 @@ fn every_action_has_one_effect() {
     );
     assert_eq!(WidgetActionId::Retry(id("x")).effect(), Refresh);
     assert_eq!(WidgetActionId::RestartAgent.effect(), RestartAgent);
+    assert_eq!(WidgetActionId::Reconnect.effect(), Reconnect);
 }
 
 #[test]

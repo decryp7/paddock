@@ -18,12 +18,13 @@ use dyno_core::power::PowerView;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, LostEvents, Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, Page};
+use dyno_core::widgets::popover_values::{Navigate, Page, PopoverNoticeKind};
 use dyno_core::widgets::{DynoSurface, JsonOnLink, Metric, ReadingQuery, Thresholds};
 use dyno_core::wol::WolView;
 use paddock_health::notify::os::OsLevel;
 use paddock_jobs::FakeClock;
 use paddock_testkit::wait::wait_until;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -136,7 +137,9 @@ impl Stage {
 }
 
 fn update(cpu: f32) -> LiveUpdate {
-    let mut system = dyno_platform::fake::quiet_sample(Timestamp(1_000));
+    // Each is of a moment of its own, as real ones are.
+    static AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1_000);
+    let mut system = dyno_platform::fake::quiet_sample(Timestamp(AT.fetch_add(1, Ordering::Relaxed)));
     system.cpu.total = cpu;
     LiveUpdate {
         system,
@@ -332,12 +335,11 @@ fn a_slow_widget_that_was_not_answered_says_why() {
 #[test]
 fn readings_that_stop_are_said_once_by_the_icons_and_the_popup() {
     let s = stage();
-    let silent = || s.shell.popover_snapshot().notice.is_some();
+    let silent = || s.shell.popover_snapshot().notice_kind == Some(PopoverNoticeKind::AgentSilent);
     let away = || s.drew().iter().filter(|d| d.starts_with("away")).count();
-    s.clock.advance(Duration::from_secs(100));
-    s.shell.looks();
-    assert!(!silent(), "no agent is there yet: that is said by its state");
-    s.shell.live(update(5.0));
+    s.shell.agent(AgentStatus::new(AgentState::Running, None));
+    let last = update(5.0);
+    s.shell.live(last.clone());
     away();
     s.clock.advance(Duration::from_secs(10));
     s.shell.looks();
@@ -347,8 +349,13 @@ fn readings_that_stop_are_said_once_by_the_icons_and_the_popup() {
     s.shell.looks();
     assert!(silent());
     assert_eq!(away(), 1);
+    // The person opens the popup, and the agent sends its newest reading once more: that is nothing new.
+    s.shell.popover_shown(true);
+    s.shell.live(last);
+    assert!(silent());
+    assert_eq!(s.drew(), Vec::<String>::new(), "the icons stay as they are");
     s.shell.live(update(6.0));
-    assert!(!silent());
+    assert!(s.shell.popover_snapshot().notice.is_none());
 }
 
 /// An open popup counts as visible at once and gets what is known; it does not wait for the next tick.
@@ -403,6 +410,8 @@ fn the_popup_says_that_the_agent_is_away_until_it_is_back() {
     s.shell.agent(is(AgentState::Restarting));
     assert!(s.shell.popover_snapshot().notice.is_some());
     s.shell.agent(is(AgentState::Running));
+    assert!(s.shell.popover_snapshot().notice.is_some(), "what it holds is from before");
+    s.shell.live(update(6.0));
     assert!(s.shell.popover_snapshot().notice.is_none());
     assert!(s.shell.popover_refresh_wanted());
 }

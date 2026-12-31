@@ -212,24 +212,9 @@ impl PopoverModel {
         self.goes_down(PopoverNoticeKind::AgentStopped, now);
     }
 
-    /// The agent is connected, but its readings are too old to be shown as current. The same as when it is gone, until a reading comes.
-    /// `false`: that was known.
-    pub fn agent_silent(&mut self, now: Timestamp) -> bool {
-        let up = self.agent_up();
-        if up {
-            self.goes_down(PopoverNoticeKind::AgentSilent, now);
-        }
-        up
-    }
-
-    /// A reading came. `true`: the agent was silent until now.
-    pub fn agent_speaks(&mut self) -> bool {
-        let silent = PopoverNoticeKind::AgentSilent;
-        let was = matches!(&self.link, Link::Down { kind, .. } if *kind == silent);
-        if was {
-            self.agent_back();
-        }
-        was
+    /// The agent is connected, but its readings are too old to be shown as current. The same as when it is gone.
+    pub fn agent_silent(&mut self, now: Timestamp) {
+        self.goes_down(PopoverNoticeKind::AgentSilent, now);
     }
 
     fn goes_down(&mut self, why: PopoverNoticeKind, now: Timestamp) {
@@ -251,12 +236,14 @@ impl PopoverModel {
         self.generation += 1;
     }
 
-    /// The agent is back: live values resume and everything is asked again.
-    pub fn agent_back(&mut self) {
-        if !matches!(self.link, Link::Up) {
+    /// A new reading came. After a trouble live values resume and everything is asked again; `true`: there was one.
+    pub fn agent_back(&mut self) -> bool {
+        let was_down = !self.agent_up();
+        if was_down {
             self.link = Link::Up;
             self.slow_is_old();
         }
+        was_down
     }
 
     /// Whether the agent is up.

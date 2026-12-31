@@ -88,6 +88,8 @@ pub enum WidgetActionId {
     PinCounters,
     /// Restart the agent (the app's supervisor, never through the agent).
     RestartAgent,
+    /// Make a new connection to an agent that is connected and silent.
+    Reconnect,
     /// Open Settings at Menu bar > Popup widgets.
     CustomizeWidgets,
     /// Open Settings.
@@ -123,6 +125,8 @@ pub enum Effect {
     Refresh,
     /// Restart the agent through the app's supervisor.
     RestartAgent,
+    /// A new connection to the agent.
+    Reconnect,
 }
 
 impl WidgetActionId {
@@ -137,6 +141,7 @@ impl WidgetActionId {
             WidgetActionId::PinCounters => Effect::Navigate(Navigate::Page(Page::Counters)),
             WidgetActionId::Retry(_) => Effect::Refresh,
             WidgetActionId::RestartAgent => Effect::RestartAgent,
+            WidgetActionId::Reconnect => Effect::Reconnect,
         }
     }
 }
@@ -821,15 +826,22 @@ pub fn mark_stale(values: &mut [PopoverState]) {
 /// The notice for the whole surface when the app lost the agent: "Agent stopped", with Restart agent. `paused_at` is
 /// the time of the last reading, `zone` the person's.
 pub fn agent_stopped(paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
-    paused("Agent stopped", paused_at, zone)
+    let next = action(WidgetActionId::RestartAgent, "Restart agent");
+    paused("Agent stopped", next, paused_at, zone)
 }
 
 /// The notice for the whole surface when the agent is connected and sends nothing new.
 pub fn agent_silent(paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
-    paused("The agent sends nothing new", paused_at, zone)
+    let next = action(WidgetActionId::Reconnect, "Try again");
+    paused("The agent sends nothing new", next, paused_at, zone)
 }
 
-fn paused(title: &str, paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
+fn paused(
+    title: &str,
+    action: Option<WidgetAction<WidgetActionId>>,
+    paused_at: Option<Timestamp>,
+    zone: &dyn crate::time::LocalZone,
+) -> SurfaceNotice<WidgetActionId> {
     let detail = match paused_at {
         Some(t) => {
             let m = crate::time::local_minute(t, zone);
@@ -841,7 +853,7 @@ fn paused(title: &str, paused_at: Option<Timestamp>, zone: &dyn crate::time::Loc
         tone: Tone::Danger,
         title: title.into(),
         detail,
-        action: action(WidgetActionId::RestartAgent, "Restart agent"),
+        action,
     }
 }
 

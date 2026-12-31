@@ -18,10 +18,9 @@ use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-/// The front of the windows, with a door for the agent's readings.
+/// The front of the windows. It notes the moment of the newest reading.
 struct Door {
     front: Arc<dyn Front>,
-    open: Arc<Mutex<bool>>,
     newest: Arc<Mutex<Option<Timestamp>>>,
 }
 
@@ -30,15 +29,11 @@ impl Front for Door {
         self.front.window_open()
     }
     fn tell(&self, push: Push) {
-        // Held while it goes through, so nothing comes after the door is shut.
-        let open = self.open.lock().unwrap();
         let at = match &push {
             Push::Live(update) => Some(update.system.at),
             _ => None,
         };
-        if *open || at.is_none() {
-            self.front.tell(push);
-        }
+        self.front.tell(push);
         if at.is_some() {
             *self.newest.lock().unwrap() = at;
         }
@@ -75,13 +70,12 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
-/// The clock of the computer, and so much ahead of it as a test wants.
-#[derive(Default)]
-struct Ahead(Mutex<Duration>);
+/// The clock of the windows, which stands still until the test moves it: the shell and the pages see the same time.
+struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
 
-impl paddock_jobs::Clock for Ahead {
+impl paddock_jobs::Clock for StageClock {
     fn monotonic(&self) -> Duration {
-        paddock_jobs::SystemClock.monotonic() + *self.0.lock().unwrap()
+        self.0.now().saturating_duration_since(self.1)
     }
     fn wall(&self) -> std::time::SystemTime {
         paddock_jobs::SystemClock.wall()
@@ -100,11 +94,8 @@ pub(crate) struct Stage {
     pub icon: Rc<Memory>,
     /// So many messages the system showed before the test began: a slow start says that it is slow.
     earlier: usize,
-    /// Whether the agent's own readings reach the windows.
-    pub readings: Arc<Mutex<bool>>,
     /// The moment of the last one that came as far as the windows.
     pub newest: Arc<Mutex<Option<Timestamp>>>,
-    ahead: Arc<Ahead>,
     pub login: FakeLogin,
     tmp: paddock_testkit::PrivateTemp,
 }
@@ -142,21 +133,20 @@ impl Stage {
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         // The agent, the link and the questions run on threads of their own.
         cx.executor().allow_parking();
-        let readings = Arc::new(Mutex::new(true));
-        let open = readings.clone();
         let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
         let sees = newest.clone();
-        let ahead: Arc<Ahead> = Arc::default();
+        let time = cx.executor();
+        let clock = Arc::new(StageClock(time.clone(), time.now()));
         let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
-            front: Arc::new(Door { front, open, newest: sees }),
+            front: Arc::new(Door { front, newest: sees }),
             pixels,
             hub,
             jobs,
-            clock: ahead.clone(),
+            clock,
             paces: agent_start::Paces::default(),
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
@@ -175,9 +165,7 @@ impl Stage {
             toaster,
             icon,
             earlier: 0,
-            readings,
             newest,
-            ahead: ahead.clone(),
             login,
             tmp,
         };
@@ -241,7 +229,6 @@ impl Stage {
 
     /// Lets time pass for the windows and the shell.
     pub fn later(&self, time: Duration) {
-        *self.ahead.0.lock().unwrap() += time;
         self.cx.executor().advance_clock(time);
     }
 

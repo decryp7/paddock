@@ -32,7 +32,7 @@
 - The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.
 - Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.
 - An administrator helper that you switched off in the system's settings stays off when Dyno updates or repairs it. Only "Turn on" switches it on again. A helper that is switched off, or whose service is gone, now shows as "Off" with "Turn on" on every system; before, Windows and macOS said "Not running".
-- When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source DynoHelper. The helper writes it there, without the names of accounts.
+- When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source PaddockDynoHelper. The helper writes it there, without the names of accounts.
 - An IP list that can't be saved is refused with the reason; before, it looked saved and was gone after a restart. A damaged file with the lists is kept beside the new one and named on the page; before, the next change wrote over it.
 - "Remove duplicates" of an IP list no longer drops your comments and the lines that Dyno doesn't understand.
 - "Try again" beside the traffic of the programs asks the administrator helper at once. Before, the click did nothing for up to a minute.

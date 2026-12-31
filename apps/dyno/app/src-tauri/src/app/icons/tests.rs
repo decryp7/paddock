@@ -159,11 +159,12 @@ fn the_menu_of_the_popup_customizes_and_quits(cx: &mut TestAppContext) {
     stage.shell().set_keeps_measuring(true);
     let page = settled(&stage);
     page.click("popup-more");
-    assert!(page.shows("Quit Dyno (keeps measuring)") && !page.shows("Quit Dyno"));
+    assert!(page.shows("Quit Dyno (keeps measuring)"));
     drop(stage);
-    for (entry, is_noted) in [("Quit Dyno", false), ("Quit and stop measuring", true)] {
+    for (entry, is_noted) in [("Quit Dyno (stops measuring)", false), ("Quit and stop measuring", true)] {
         let stage = Stage::new(cx);
         let (root, ends) = (stage.link().dirs.root().to_path_buf(), ends(&stage));
+        stage.shell().set_keeps_measuring(false);
         settled(&stage).click("popup-more").click(entry);
         stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
         stage.until("the agent has ended", || !stage.agent.runs());
@@ -182,22 +183,53 @@ fn the_popup_restarts_an_agent_that_stopped(cx: &mut TestAppContext) {
     stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
 }
 
+/// Between press and release the message above takes no room, so the click reaches what the person pressed.
+#[gpui::test]
+fn a_message_moves_nothing_away_under_a_press(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    let top = || page.bounds("popup-disk-space").unwrap().top();
+    let before = top();
+    page.hold("popup-disk-space", 0.0, 0.0);
+    stage.agent_goes();
+    stage.until("the popup knows it", || page.shows("Agent stopped"));
+    assert_eq!(top(), before);
+    page.release();
+    stage.until("the message has its room", || top() > before);
+}
+
 /// It stays connected and says nothing: no window is open, and the icons and the popup don't take the last reading for the present.
 #[gpui::test]
 fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
     let held = stage.agent.fake.hold_samples();
-    let page = opens(&stage);
-    stage.until("the popup says it", || {
+    stage.until("the icons say it", || {
         stage.later(Duration::from_secs(1));
-        page.shows("Nothing new") && page.shows("popup-notice")
+        stage
+            .icon
+            .items
+            .borrow()
+            .iter()
+            .all(|i| i.tooltip.ends_with("the agent sends nothing new"))
     });
+    // It opens after that.
+    let page = opens(&stage);
+    stage.cx.run_until_parked();
+    assert!(page.shows("Nothing new") && page.shows("popup-notice"));
     assert!(stage.link().connected() && !page.shows("Monitoring"));
     let tips = || stage.icon.items.borrow().iter().map(|i| i.tooltip.clone()).collect::<Vec<_>>();
     stage.until("the icons say it", || {
         tips().iter().all(|t| t.ends_with("the agent sends nothing new"))
     });
+    // The way out makes a new connection. On it the agent sends its newest reading once more, and that is still nothing new.
+    let before = stage.link().connection();
+    page.click("Try again");
+    stage.until("a new connection is there", || {
+        stage.link().connection().is_some_and(|now| before.as_ref() != Some(&now))
+    });
+    stage.cx.run_until_parked();
+    assert!(page.shows("popup-notice") && !page.shows("Monitoring"));
     drop(held);
     stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
     stage.until("the icons show readings", || tips().iter().all(|t| !t.contains("nothing new")));
