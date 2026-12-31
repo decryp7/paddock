@@ -70,6 +70,10 @@ static TABS: [Tab; 8] = [
     },
 ];
 
+/// The tab that was open when the person left the page.
+#[derive(Default)]
+struct Left(usize);
+
 /// The page.
 pub struct Extras {
     tab: usize,
@@ -78,18 +82,20 @@ pub struct Extras {
 }
 
 impl Extras {
-    /// The page with the first tab open.
+    /// The page as it was left.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
             tab: 0,
             open: Default::default(),
         };
-        page.opens(0, window, cx);
+        let left = read::kept::<Left>(cx).read(cx).0;
+        page.opens(left, window, cx);
         page
     }
 
     fn opens(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        read::kept::<Left>(cx).update(cx, |left, _| left.0 = tab);
         if self.open[tab].is_none() {
             self.open[tab] = Some((TABS[tab].opens)(window, cx));
         }

@@ -3,7 +3,7 @@
 use super::now;
 use crate::commands::Commands;
 use crate::data::{self, Live};
-use crate::dto::CommandError;
+use crate::dto::{CommandError, ErrorCode};
 use crate::pages::parts::{card, column, last, note, row, said, text, Tone};
 use crate::pages::trouble;
 use crate::pages::words::moment;
@@ -80,6 +80,13 @@ impl Draft {
                 from: clock(22 * 60),
                 to: clock(2 * 60),
             });
+        }
+    }
+
+    /// Without this window. A second click can come before the first one is drawn.
+    fn remove(&mut self, window: usize) {
+        if window < self.windows.len() {
+            self.windows.remove(window);
         }
     }
 
@@ -200,6 +207,8 @@ pub(super) struct Maintenance {
     fields: Vec<Fields>,
     saving: bool,
     refused: Option<String>,
+    /// Somebody else changed the windows while the person was editing them.
+    elsewhere: bool,
     _hears: Subscription,
 }
 
@@ -214,9 +223,16 @@ fn other_kind() -> CommandError {
     CommandError::internal("The agent gave an answer of another kind. Restart Dyno, and if it stays, reinstall it.")
 }
 
-/// Saves the windows into the settings as they are now, so that nothing else in them changes.
-fn save(commands: &Commands, windows: MaintenanceSettings) -> Result<(), CommandError> {
+/// Saves the windows into the settings as they are now, so that nothing else in them changes. Windows that are not those that the
+/// person has seen stay as they are (ADR 0034, decision 5).
+fn save(commands: &Commands, seen: &MaintenanceSettings, windows: MaintenanceSettings) -> Result<(), CommandError> {
     let mut settings = settings(commands)?;
+    if settings.maintenance != *seen {
+        return Err(CommandError::new(
+            ErrorCode::Stale,
+            "The windows were not saved, because they were changed elsewhere.",
+        ));
+    }
     let base_revision = Some(settings.revision);
     settings.maintenance = windows;
     commands.ask(Request::SaveSettings { settings, base_revision }).map(drop)
@@ -242,10 +258,11 @@ impl Maintenance {
             fields: Vec::new(),
             saving: false,
             refused: None,
+            elsewhere: false,
         }
     }
 
-    /// Other windows came. What the person is editing stays.
+    /// Other windows came. What the person is editing stays, and the page says so.
     fn sees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let known = last(&self.settings);
         if known == self.began_with.as_ref() {
@@ -253,14 +270,19 @@ impl Maintenance {
         }
         let known = known.cloned();
         let edits = self.began_with.as_ref().is_some_and(|b| self.draft != Draft::of(b));
+        let saved = self.draft.settings().ok() == known;
         self.began_with = known;
-        if !edits {
+        if edits && !saved {
+            self.elsewhere = true;
+            cx.notify();
+        } else {
             self.discards(window, cx);
         }
     }
 
     /// Back to the windows that the agent has.
     fn discards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.elsewhere = false;
         let draft = self.began_with.as_ref().map(Draft::of).unwrap_or_default();
         self.edits(|now| *now = draft, window, cx);
     }
@@ -311,9 +333,11 @@ impl Maintenance {
     }
 
     fn saves(&mut self, cx: &mut Context<Self>) {
-        let Ok(windows) = self.draft.settings() else { return };
-        let saves = data::command(cx, move |commands| save(commands, windows));
-        (self.saving, self.refused) = (true, None);
+        let (Ok(windows), Some(seen)) = (self.draft.settings(), self.began_with.clone()) else {
+            return;
+        };
+        let saves = data::command(cx, move |commands| save(commands, &seen, windows));
+        (self.saving, self.refused, self.elsewhere) = (true, None, false);
         cx.spawn(async move |tab, cx| {
             let answer = saves.await;
             // conformance: dropped-error — the person left the page; the agent has the windows or has refused them
@@ -351,10 +375,7 @@ impl Maintenance {
             _ => String::new(),
         };
         let remove = Button::new(("remove-window", i), Kind::Quiet, "Remove window").on_click(cx.listener(move |tab, _, window, cx| {
-            let change = |draft: &mut Draft| {
-                draft.windows.remove(i);
-            };
-            tab.edits(change, window, cx);
+            tab.edits(|draft| draft.remove(i), window, cx);
         }));
         card(cx)
             .opacity(if self.draft.enabled { 1.0 } else { 0.6 })
@@ -421,6 +442,18 @@ impl Maintenance {
             )
             .children(windows)
             .children(add)
+            .children(self.elsewhere.then(|| {
+                let theirs = settings.windows.iter().map(summary).collect::<Vec<_>>().join("; ");
+                let theirs = match (settings.enabled, theirs.as_str()) {
+                    (false, _) => "There heavier work is not limited any more.".into(),
+                    (true, windows) => format!("There they became: {windows}."),
+                };
+                let words = format!(
+                    "The windows were changed elsewhere while you edited them. {theirs} \"Discard changes\" takes these, \"Save windows\" \
+                     puts yours in their place."
+                );
+                note("changed-elsewhere", Tone::Warning, words, cx)
+            }))
             .children(wrong.map(|why| note("windows-wrong", Tone::Danger, why.clone(), cx)))
             .child(row(t.space.s2).child(discard).child(save));
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
@@ -537,5 +570,15 @@ mod tests {
             "Closed now. The next window opens 12 Jan 1970, 12:00."
         );
         assert_eq!(says(true, false, None, None), "Closed. No window opens in the coming week.");
+    }
+
+    #[test]
+    fn a_window_is_removed_once_however_often_the_person_clicks() {
+        let mut draft = Draft::default();
+        draft.add();
+        draft.remove(0);
+        draft.remove(0);
+        draft.turn_day(7, Weekday::Sun);
+        assert!(draft.windows.is_empty());
     }
 }

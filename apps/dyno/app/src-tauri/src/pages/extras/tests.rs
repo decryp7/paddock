@@ -127,6 +127,16 @@ fn what_was_read_is_there_when_the_person_comes_back(cx: &mut TestAppContext) {
     assert!(main.shows("3\u{a0}programs"));
 }
 
+/// Whoever leaves the page finds the tab again that was open.
+#[gpui::test]
+fn the_open_tab_is_remembered(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-maintenance").click("dashboard");
+    assert!(!main.shows("tab-maintenance"));
+    main.click("extras");
+    stage.until("the tab is open", || main.shows("only-in-windows"));
+}
+
 #[gpui::test]
 fn the_software_is_searched_and_its_report_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
@@ -240,15 +250,17 @@ fn maintenance_windows_are_saved_into_the_settings_of_now(cx: &mut TestAppContex
         base_revision,
     };
     stage.link().call(request).unwrap();
-    // Another connection asks for everything again, and what the person is editing stays.
-    let before = stage.link().connection();
-    stage.cx.update(crate::data::again);
-    let ask = || stage.link().call(dyno_core::protocol::Request::Settings);
-    stage.until("the agent is there again", || stage.link().connection() != before && ask().is_ok());
-    stage.cx.run_until_parked();
-    assert!(main.shows("from-0"));
+    // Nobody has seen those windows yet, so they aren't overwritten, and what the person is editing stays.
+    main.click("save-windows");
+    stage.until("the page says so", || main.shows("changed-elsewhere"));
+    assert_eq!(saved().maintenance.windows[0].start_minute, 60, "theirs are still there");
+    assert!(!saved().maintenance.enabled && main.shows("from-0"));
+    // Now the person knows, and wants their own.
     main.click("save-windows");
     stage.until("they are saved", || saved().maintenance.enabled);
+    stage.until("the page has them", || {
+        main.shows("Save windows") && !main.shows("changed-elsewhere")
+    });
     let windows = saved().maintenance.windows;
     assert_eq!((windows.len(), windows[0].start_minute), (1, 21 * 60 + 30), "what the person made");
     assert_eq!(
@@ -256,6 +268,125 @@ fn maintenance_windows_are_saved_into_the_settings_of_now(cx: &mut TestAppContex
         RefreshOnOpen::OlderThanDay,
         "the other change stays"
     );
+}
+
+/// The person takes the windows that somebody else made meanwhile.
+#[gpui::test]
+fn windows_that_were_changed_elsewhere_can_be_taken(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-maintenance");
+    stage.until("the windows are read", || main.shows("only-in-windows"));
+    main.click("only-in-windows").click("add-window");
+    assert!(main.shows("from-1"));
+    let saved = || dyno_core::settings::Settings::clone(&stage.agent.shared().core.lock().unwrap().settings);
+    let mut other = saved();
+    let hours = |start_minute, end_minute| Hours {
+        days: vec![Weekday::Sun],
+        start_minute,
+        end_minute,
+    };
+    (other.maintenance.enabled, other.maintenance.windows) = (true, vec![hours(60, 120)]);
+    let request = dyno_core::protocol::Request::SaveSettings {
+        base_revision: Some(other.revision),
+        settings: Box::new(other),
+    };
+    stage.link().call(request).unwrap();
+    stage.cx.update(crate::data::again);
+    stage.until("the page says so", || main.shows("changed-elsewhere"));
+    assert!(main.shows("from-1"), "what the person made stays");
+    main.click("discard");
+    assert!(main.shows("from-0") && !main.shows("from-1") && !main.shows("changed-elsewhere"));
+    assert_eq!(saved().maintenance.windows, [hours(60, 120)]);
+}
+
+/// The agent refuses the settings.
+#[gpui::test]
+fn a_save_that_did_not_work_says_why(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::{IdleAction, Repeat, TimedAction};
+    let (stage, main) = extras(cx);
+    main.click("tab-maintenance");
+    stage.until("the windows are read", || main.shows("only-in-windows"));
+    let no_such_time = TimedAction {
+        id: 1,
+        action: IdleAction::Sleep,
+        at_minute: 1500,
+        repeat: Repeat::Daily,
+        last_day: None,
+        done: false,
+    };
+    let shared = stage.agent.shared();
+    shared.core.lock().unwrap().settings.power.timed.entries.push(no_such_time);
+    main.click("only-in-windows").click("save-windows");
+    stage.until("it is said", || main.shows("windows-wrong"));
+    assert!(main.shows("Pick a time of day between 00:00 and 23:59."));
+    assert!(main.shows("from-0") && main.shows("Save windows"), "what the person made stays");
+    assert!(!shared.core.lock().unwrap().settings.maintenance.enabled);
+}
+
+/// A folder whose name Dyno can't use.
+#[cfg(unix)]
+#[gpui::test]
+fn a_folder_that_dyno_can_not_use_says_why(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStringExt;
+    let (stage, main) = extras(cx);
+    main.click("tab-files").click("choose-folder");
+    stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
+    let folder = std::ffi::OsString::from_vec(b"/made/\xff".to_vec());
+    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.into()]));
+    stage.until("it is said", || main.shows("folder-refused"));
+    assert!(main.shows("no-folder"));
+}
+
+/// The agent does one search at a time, so the second one begins when the first has heard its cancel.
+#[gpui::test]
+fn another_search_takes_the_place_of_the_one_that_waits(cx: &mut TestAppContext) {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    for (name, bytes) in [("clip.bin", 200_000_000), ("film.bin", 1_500_000_000)] {
+        std::fs::File::create(tmp.path().join(name)).unwrap().set_len(bytes).unwrap();
+    }
+    // The agent does one job after the other, and the first one takes until the tool answers.
+    let stage = Stage::with_settings(cx, &serde_json::json!({ "jobs": { "workers": { "fixed": 1 } } }));
+    let (held, goes_on) = Tools::held(SAYS);
+    stage.agent.tools("linux", held);
+    let shared = stage.agent.shared();
+    shared.jobs.start(&shared, dyno_core::jobs::JobSpec::SleepBlockers).unwrap();
+    let main = stage.main();
+    main.resize(1200.0, 1000.0);
+    main.click("extras").click("tab-files").click("Large files").click("choose-folder");
+    stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
+    stage.cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_path_buf()]));
+    let searches = || {
+        let all = shared.jobs.statuses();
+        let ours = dyno_core::jobs::JobKind::FindFiles.slug();
+        all.into_iter().filter(|j| j.kind == ours).collect::<Vec<_>>()
+    };
+    stage.until("the first search waits", || main.shows("Cancel") && searches().len() == 1);
+    main.click("1 GB");
+    stage.cx.run_until_parked();
+    drop(goes_on);
+    stage.until("the second one has ended", || {
+        main.shows("row-1") && !main.shows("Cancel") && searches().len() == 2
+    });
+    assert!(!main.shows("row-2"), "the smaller file belongs to the first search");
+    let first = format!("{:?}", searches()[0].state);
+    assert!(first.contains("Cancelled"), "{first}");
+}
+
+/// What the agent answers at once is asked again when a new connection is there.
+#[gpui::test]
+fn another_connection_asks_a_question_again(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    stage.until("the changes are read", || main.shows("no-changes"));
+    let now = super::now();
+    let change = dyno_core::extras::changes::Change {
+        at: now,
+        kind: dyno_core::extras::changes::ChangeKind::Installed,
+        title: "Installed Plotter".into(),
+        detail: "Version 2.4".into(),
+    };
+    stage.agent.shared().core.lock().unwrap().store.put_changes(&[change], now).unwrap();
+    stage.cx.update(crate::data::again);
+    stage.until("the change is there", || main.shows("row-0") && !main.shows("no-changes"));
 }
 
 /// Only a folder that the person chose is searched. When that was before Dyno was started again, the page says so.

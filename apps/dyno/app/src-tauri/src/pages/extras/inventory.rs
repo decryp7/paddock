@@ -16,7 +16,8 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::field::Field;
 use gpui::menu::{self, At, Entry};
-use gpui::number::Region;
+use gpui::number::{Region, Thousand};
+use gpui::select::selectable;
 use gpui::table::{Order, Sort};
 use gpui::theme::Theme;
 use gpui::{
@@ -28,7 +29,8 @@ use paddock_desktop::state::Instead;
 #[derive(Default)]
 struct Report {
     saving: bool,
-    said: Option<Result<String, String>>,
+    /// What was saved and where, or why not.
+    said: Option<Result<(String, String), String>>,
 }
 
 /// The tab.
@@ -52,7 +54,7 @@ impl Inventory {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let columns = vec![
             wide("name", "Name", 2.0).always().sorts(Order::Up),
-            fixed("version", "Version", 190.0).from_width(520.0),
+            fixed("version", "Version", 190.0).from_width(520.0).sorts(Order::Up),
             wide("publisher", "Publisher", 1.5).from_width(640.0).sorts(Order::Up),
         ];
         let by_name = Sort {
@@ -123,7 +125,7 @@ impl Inventory {
                 let answer = saves.await;
                 // conformance: dropped-error — the program ends, and nobody reads the line
                 let _ = report.update(cx, |report, cx| {
-                    (report.saving, report.said) = (false, saved(answer.into_result()));
+                    (report.saving, report.said) = (false, saved(answer.into_result(), Region::get(cx)));
                     cx.notify();
                 });
             })
@@ -170,8 +172,11 @@ impl Render for Inventory {
             .off(report.saving)
             .on_click(cx.listener(Self::opens_menu));
         let became = report.said.clone().map(|became| match became {
-            Ok(words) => note("report-saved", Tone::Good, words, cx),
-            Err(why) => note("report-refused", Tone::Danger, why, cx),
+            Ok((words, path)) => column(t.space.s1)
+                .child(note("report-saved", Tone::Good, words, cx))
+                .child(selectable("report-path", path))
+                .into_any_element(),
+            Err(why) => note("report-refused", Tone::Danger, why, cx).into_any_element(),
         });
         let many = self.read.read(cx).last().map(|software| {
             let words = programs(self.list.shows(cx), software.items.len() as u64, Region::get(cx));
@@ -209,9 +214,12 @@ fn programs(shown: u64, all: u64, region: &Region) -> String {
 }
 
 /// What is said about the report. `None`: the person did not choose a place.
-fn saved(answer: Result<Option<Reply>, CommandError>) -> Option<Result<String, String>> {
+fn saved(answer: Result<Option<Reply>, CommandError>, region: &Region) -> Option<Result<(String, String), String>> {
     match answer {
-        Ok(Some(Reply::InventorySaved(saved))) => Some(Ok(format!("Saved {} to {}", name_of(&saved.path), saved.path))),
+        Ok(Some(Reply::InventorySaved(saved))) => {
+            let size = region.size(saved.bytes, Thousand::Storage);
+            Some(Ok((format!("Saved {} ({size}) to:", name_of(&saved.path)), saved.path)))
+        }
         Ok(Some(_)) => Some(Err(
             "It is not known whether the report was saved: the agent gave an answer of another kind.".into(),
         )),
@@ -249,7 +257,12 @@ mod tests {
             path: path.into(),
             bytes: 9,
         });
-        assert_eq!(saved(Ok(Some(reply))), Some(Ok(format!("Saved dyno-inventory.md to {path}"))));
+        let saved = |answer| super::saved(answer, &british());
+        let (words, place) = saved(Ok(Some(reply))).unwrap().unwrap();
+        assert_eq!(
+            (plain(&words).as_str(), place.as_str()),
+            ("Saved dyno-inventory.md (9 B) to:", path)
+        );
         assert_eq!(saved(Ok(None)), None);
         assert_eq!(saved(Err(CommandError::bad("No room."))), Some(Err("No room.".into())));
         assert!(saved(Ok(Some(Reply::Ok))).unwrap().unwrap_err().contains("not known"));

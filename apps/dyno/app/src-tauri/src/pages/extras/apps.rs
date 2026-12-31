@@ -1,6 +1,6 @@
 //! What each app sent, received and cost in energy.
 
-use super::lines::{fixed, list, number, wide, words, Holds, Line, List};
+use super::lines::{fixed, left_out, list, number, wide, words, Holds, Line, List};
 use super::read::{drawn, kept, refresh, How, Read};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::memory;
@@ -58,8 +58,12 @@ impl Measured {
         Sort { column, order }
     }
 
-    fn any(self) -> bool {
-        self.network || self.energy
+    /// What the numbers mean.
+    fn about(self) -> String {
+        let traffic = self.network.then_some("Traffic is counted since each app started.");
+        let energy = "Energy impact is the system's own score at the time of the reading. A higher one uses the battery up sooner.";
+        let energy = self.energy.then_some(energy);
+        traffic.into_iter().chain(energy).collect::<Vec<_>>().join(" ")
     }
 
     fn line(self, app: &AppUsageRow, region: &Region) -> Line {
@@ -135,9 +139,7 @@ impl Apps {
             let words = format!("{what} is not available: {}", why.as_ref()?);
             Some(note(id, Tone::Info, words, cx))
         });
-        let about = "Traffic is counted since each app started. Energy impact is the system's own score right now. A higher one uses the \
-                     battery up sooner.";
-        let about = if self.measured.any() { about } else { "" };
+        let cut = cut(report, self.measured.network, Region::get(cx)).map(|words| note("cut-apps", Tone::Info, words, cx));
         let body = match no_apps(report) {
             Some(more) => Some(Instead::nothing("no-apps", "No app activity to show", more).into_any_element()),
             None if report.apps.is_empty() => None,
@@ -146,9 +148,15 @@ impl Apps {
         column(t.space.s3)
             .size_full()
             .children(notes)
+            .children(cut)
             .child(
                 row(t.space.s3)
-                    .child(said(t.text.body, about).flex_1().min_w(px(0.0)).text_color(t.colors.text_muted))
+                    .child(
+                        said(t.text.body, self.measured.about())
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_color(t.colors.text_muted),
+                    )
                     .child(refresh("read-apps", &self.read, cx)),
             )
             .children(body)
@@ -164,6 +172,17 @@ impl Render for Apps {
             .flex_col()
             .child(drawn("apps", &self.read, |report| self.report(report, cx), cx))
     }
+}
+
+/// The agent lists only the first apps.
+fn cut(report: &UsageReport, by_traffic: bool, region: &Region) -> Option<String> {
+    let most = if by_traffic {
+        "the most traffic"
+    } else {
+        "the highest energy impact"
+    };
+    let listed = region.number(report.apps.len() as f64, 0);
+    (report.left_out > 0).then(|| format!("Only the {listed} apps with {most} are listed{}", left_out(report.left_out, region)))
 }
 
 #[cfg(test)]
@@ -219,6 +238,7 @@ mod tests {
                     };
                     apps
                 ],
+                left_out: 0,
             })
         };
         assert_eq!(says(true, true, 0), Some("Dyno has no network or energy numbers for any app yet."));
@@ -226,5 +246,41 @@ mod tests {
         assert_eq!(says(false, true, 0), Some("Dyno has no energy numbers for any app yet."));
         assert_eq!(says(false, false, 0), None, "the two notes say it");
         assert_eq!(says(true, true, 1), None);
+    }
+
+    #[test]
+    fn a_list_that_was_cut_says_how_many_are_left_out() {
+        let app = AppUsageRow {
+            app: "Player".into(),
+            bytes_in: None,
+            bytes_out: None,
+            energy_impact: None,
+        };
+        let says = |left_out, by_traffic| {
+            let report = UsageReport {
+                apps: vec![app.clone(); 30],
+                left_out,
+                ..UsageReport::default()
+            };
+            cut(&report, by_traffic, &super::super::tests::british())
+        };
+        assert_eq!(says(0, true), None);
+        assert_eq!(
+            says(12, true).unwrap(),
+            "Only the 30 apps with the most traffic are listed, 12 more are not."
+        );
+        assert_eq!(
+            says(1, false).unwrap(),
+            "Only the 30 apps with the highest energy impact are listed, 1 more is not."
+        );
+    }
+
+    #[test]
+    fn only_what_was_measured_is_explained() {
+        let says = |network, energy| Measured { network, energy }.about();
+        assert_eq!(says(true, false), "Traffic is counted since each app started.");
+        assert!(says(false, true).starts_with("Energy impact is"));
+        assert!(says(true, true).starts_with("Traffic is counted since each app started. Energy impact is"));
+        assert_eq!(says(false, false), "");
     }
 }

@@ -1,8 +1,8 @@
 //! Large files and files with the same content, in a folder that the person chooses. It only looks.
 
 use super::lines::{file, fixed, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
-use super::now;
 use super::read::{drawn, kept, How, Read};
+use super::{lines, now};
 use crate::data;
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
@@ -185,7 +185,7 @@ impl Files {
         let t = Theme::get(cx);
         let mut looked = looked(found, Region::get(cx));
         if found.large.is_empty() && found.duplicates.is_empty() {
-            let more = format!("Choose a smaller size or another folder. {looked}");
+            let more = format!("{} {looked}", nothing(found, Region::get(cx)));
             return Instead::nothing("no-files", "Nothing found in this folder", more).into_any_element();
         }
         if !found.duplicates.is_empty() {
@@ -257,6 +257,22 @@ fn groups(found: &FinderResult, now: Timestamp, zone: &TimeZone, region: &Region
     large.into_iter().chain(copies).collect()
 }
 
+/// What was not found, and what the person can do.
+fn nothing(found: &FinderResult, region: &Region) -> String {
+    let least = size(found.min_bytes, region);
+    let what = match found.mode {
+        FinderMode::Large => format!("No file of at least {least} was found."),
+        FinderMode::Duplicates => format!("No files of at least {least} with the same content were found."),
+        FinderMode::Both => format!("No file of at least {least} and no copies of that size were found."),
+    };
+    let next = if found.min_bytes > SIZES[0].0 {
+        "Choose a smaller size or another folder."
+    } else {
+        "Choose another folder."
+    };
+    format!("{what} {next}")
+}
+
 /// How far the search came.
 fn looked(found: &FinderResult, region: &Region) -> String {
     let mut words = format!("Looked at {}", count(found.scanned.into(), "file", "files", region));
@@ -268,6 +284,19 @@ fn looked(found: &FinderResult, region: &Region) -> String {
         let were = if found.unreadable == 1 { "was" } else { "were" };
         let folders = count(found.unreadable.into(), "folder", "folders", region);
         words += &format!(" {folders} could not be read and {were} left out.");
+    }
+    for (listed, left_out, what) in [
+        (found.large.len(), found.large_left_out, "largest files"),
+        (
+            found.duplicates.len(),
+            found.duplicates_left_out,
+            "sets of copies that waste the most",
+        ),
+    ] {
+        if left_out > 0 {
+            let listed = region.number(listed as f64, 0);
+            words += &format!(" Only the {listed} {what} are listed{}", lines::left_out(left_out, region));
+        }
     }
     words
 }
@@ -311,6 +340,59 @@ mod tests {
             ]
         );
         assert!(super::groups(&FinderResult::default(), Timestamp(0), &TimeZone::UTC, &british()).is_empty());
+    }
+
+    #[test]
+    fn it_says_what_was_not_found() {
+        let says = |mode, min_bytes| {
+            let result = FinderResult {
+                mode,
+                min_bytes,
+                ..FinderResult::default()
+            };
+            plain(&nothing(&result, &british()))
+        };
+        assert_eq!(
+            says(FinderMode::Large, 1_000_000_000),
+            "No file of at least 1 GB was found. Choose a smaller size or another folder."
+        );
+        assert_eq!(
+            says(FinderMode::Duplicates, 100_000_000),
+            "No files of at least 100 MB with the same content were found. Choose a smaller size or another folder."
+        );
+        assert_eq!(
+            says(FinderMode::Both, 50_000_000),
+            "No file of at least 50 MB and no copies of that size were found. Choose another folder."
+        );
+    }
+
+    #[test]
+    fn a_list_that_was_cut_says_how_many_are_left_out() {
+        let result = FinderResult {
+            scanned: 9000,
+            large: vec![found("/a", 1); 200],
+            large_left_out: 1300,
+            duplicates_left_out: 0,
+            ..FinderResult::default()
+        };
+        assert_eq!(
+            plain(&looked(&result, &british())),
+            "Looked at 9,000 files. Only the 200 largest files are listed, 1,300 more are not."
+        );
+        let both = FinderResult {
+            large_left_out: 0,
+            duplicates: vec![
+                DuplicateGroup {
+                    bytes_each: 1,
+                    wasted_bytes: 1,
+                    files: Vec::new()
+                };
+                100
+            ],
+            duplicates_left_out: 1,
+            ..result
+        };
+        assert!(plain(&looked(&both, &british())).ends_with("Only the 100 sets of copies that waste the most are listed, 1 more is not."));
     }
 
     #[test]

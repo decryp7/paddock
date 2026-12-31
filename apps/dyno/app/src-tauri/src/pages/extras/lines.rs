@@ -1,6 +1,7 @@
 //! The rows of every table on the page: words in cells, in one list or in groups that fold.
 
 use crate::pages::parts::{badge, Tone};
+use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
 use gpui::table::{Branch, Column, Order, Rows, Sort, Table, Width};
 use gpui::theme::Theme;
@@ -151,11 +152,39 @@ impl Lines {
     }
 }
 
+/// ", 12 more are not.": how many a cut list leaves out.
+pub(super) fn left_out(more: u32, region: &Region) -> String {
+    let are = if more == 1 { "is" } else { "are" };
+    format!(", {} more {are} not.", region.number(more.into(), 0))
+}
+
+/// The numbers in a text and what stands between them, so that 3.9 comes before 3.10.
+fn parts(text: &str) -> Vec<(String, u128)> {
+    let mut parts = vec![(String::new(), 0_u128)];
+    let mut digits = false;
+    for c in text.chars() {
+        if let Some(digit) = c.to_digit(10) {
+            if let Some((_, number)) = parts.last_mut() {
+                *number = number.saturating_mul(10).saturating_add(digit.into());
+            }
+        } else {
+            if digits {
+                parts.push((String::new(), 0));
+            }
+            if let Some((words, _)) = parts.last_mut() {
+                words.push(c);
+            }
+        }
+        digits = c.is_ascii_digit();
+    }
+    parts
+}
+
 /// By a column; those that are alike by the first one.
 fn compare(a: &Line, b: &Line, column: usize, order: Order) -> Ordering {
     let turned = |o: Ordering| if order == Order::Down { o.reverse() } else { o };
     let alphabet = |column: usize| {
-        let of = |line: &Line| line.get(column).map(|c| c.words.to_lowercase());
+        let of = |line: &Line| line.get(column).map(|c| parts(&c.words.to_lowercase()));
         of(a).cmp(&of(b))
     };
     let number = |line: &Line| line.get(column).and_then(|c| c.number);
@@ -329,4 +358,18 @@ pub(super) fn fixed(id: &'static str, title: &'static str, pixels: f32) -> Colum
 /// A column that shares what the others leave.
 pub(super) fn wide(id: &'static str, title: &'static str, share: f32) -> Column {
     Column::new(id, title).width(Width::Share { share, least: 140.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_in_a_text_are_sorted_as_numbers() {
+        let mut versions = ["3.10", "3.9.2", "beta", "3.9", "12", "3.09", "3.10-rc1"].map(|v| vec![words(v)]);
+        versions.sort_by(|a, b| compare(a, b, 0, Order::Up));
+        let sorted: Vec<_> = versions.iter().map(|v| v[0].words.to_string()).collect();
+        assert_eq!(sorted, ["3.9", "3.09", "3.9.2", "3.10", "3.10-rc1", "12", "beta"]);
+        assert_eq!(parts(&"9".repeat(60))[0].1, u128::MAX, "a long row of digits is only large");
+    }
 }
