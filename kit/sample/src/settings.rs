@@ -3,7 +3,7 @@
 use gpui::{App, Result};
 use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SettingField, SettingsSection};
 use paddock_desktop::settings::{self, appearance};
-use paddock_desktop::{login, removal, updates};
+use paddock_desktop::{logging, login, removal, updates};
 use std::sync::Arc;
 
 /// Registers the sections and follows them.
@@ -22,6 +22,7 @@ pub fn start(cx: &mut App) -> Result<()> {
     {
         settings.register(Arc::new(section))?;
     }
+    settings.register(logging::section(cx))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }

@@ -13,6 +13,7 @@ mod frame;
 mod health;
 mod jobs;
 mod layout;
+mod logging;
 mod login;
 mod menus;
 mod notices;

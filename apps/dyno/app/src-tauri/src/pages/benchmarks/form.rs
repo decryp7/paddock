@@ -11,12 +11,12 @@ use dyno_core::bench::wire::Liveness;
 use dyno_core::bench::{BenchKind, BenchOverview, BenchPhase, BenchProgress, MAX_LABEL};
 use dyno_core::disk::volume::Volume;
 use gpui::button::{Button, Kind};
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::component::Disableable;
 use gpui::field::Field;
 use gpui::number::Region;
 use gpui::theme::Theme;
+use gpui::toggle::Checkbox;
 use gpui::{div, px, relative, App, Context, Div, Entity, FontWeight, ParentElement, SharedString, Styled};
 
 /// What the person might change between the two runs.

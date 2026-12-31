@@ -14,6 +14,7 @@ use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::windows;
 use paddock_health::RaiseCap;
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -82,7 +83,7 @@ impl Seen {
         let agent = Agent::default();
         let shown = Rc::<RefCell<Vec<String>>>::default();
         let (owner, sections, caps) = (agent.clone(), shown.clone(), shown.clone());
-        let mut seen = Self::of(cx, move |cx| {
+        let mut seen = Self::of(cx, None, move |cx| {
             let program = health::Program {
                 settings: settings.then_some(Rc::new(move |section: &str, _: &mut App| sections.borrow_mut().push(section.into())) as _),
                 raise: settings.then_some(Rc::new(move |cap: &RaiseCap, _: &mut App| caps.borrow_mut().push(cap.target.clone())) as _),
@@ -96,7 +97,7 @@ impl Seen {
         seen
     }
 
-    fn of(cx: &TestAppContext, health: impl FnOnce(&mut Context<Health>) -> Health + 'static) -> Self {
+    fn of(cx: &TestAppContext, file: Option<PathBuf>, health: impl FnOnce(&mut Context<Health>) -> Health + 'static) -> Self {
         let made = Rc::new(std::cell::Cell::new(None));
         let main = made.clone();
         let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
@@ -106,7 +107,7 @@ impl Seen {
                 actions: health::actions(&health).into(),
                 settings: SharedOsSettings::default(),
                 list: None,
-                file: None,
+                file,
                 clock: Arc::new(FakeClock::at_wall_ms(1_798_444_800_000)),
             };
             notices::start(program, Arc::<FakeToaster>::default(), cx);
@@ -325,7 +326,9 @@ fn an_agent_that_began_anew_counts_from_the_start(cx: &mut TestAppContext) {
 fn the_parts_of_this_program_tell_their_news_themselves(cx: &mut TestAppContext) {
     let (parts, news) = health::watched(vec![ServiceSpec::new("store", "the log store")]).unwrap();
     let owner = parts.clone();
-    let seen = Seen::of(cx, move |cx| Health::new(owner, health::Program::default(), cx).hears(news, cx));
+    let seen = Seen::of(cx, None, move |cx| {
+        Health::new(owner, health::Program::default(), cx).hears(news, cx)
+    });
     assert!(seen.page.shows("health-row-store") && !seen.page.shows("health-status"));
     parts.down("store", Cause::new("It stopped."), Some(RepairAction::Restart));
     seen.cx.run_until_parked();
@@ -392,4 +395,28 @@ fn a_late_answer_of_the_old_agent_counts_for_nothing(cx: &mut TestAppContext) {
         seen.page.shows("Everything works. As of 28 Dec 2026, 08:00"),
         "the new agent is not heard"
     );
+}
+
+/// The list keeps the messages of an earlier run. That a part was broken then is over when it works. What this run has no such part for stays.
+#[gpui::test]
+fn a_part_that_works_takes_the_message_of_an_earlier_run_away(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let seen = |cx: &TestAppContext| {
+        let agent = Agent::default();
+        let owner = agent.clone();
+        let file = Some(folder.path().join("messages.json"));
+        let seen = Seen::of(cx, file, move |cx| Health::new(owner, health::Program::default(), cx));
+        Seen { agent, ..seen }
+    };
+    let broken = |name: &str| part(name, name, ServiceState::Down);
+    let first = seen(cx);
+    first.answers(Ok(answer_of(1, vec![broken("agent"), broken("scan"), broken("plugin")])));
+    assert_eq!(first.messages(), 3);
+    first.cx.quit();
+    first.cx.run_until_parked();
+    let next = seen(cx);
+    assert_eq!(next.messages(), 3);
+    next.answers(Ok(answer_of(1, vec![part("agent", "agent", ServiceState::Ok), broken("scan")])));
+    assert_eq!(next.messages(), 2, "the plugin's and that of the search");
+    assert!(next.page.shows("plugin stopped unexpectedly.") && next.page.shows("scan stopped unexpectedly."));
 }

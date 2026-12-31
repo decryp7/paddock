@@ -8,9 +8,9 @@ use dyno_core::power::PowerView;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::wol::WolView;
-use gpui::component::switch::Switch;
 use gpui::component::Disableable;
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{
     px, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Global, ParentElement, SharedString, Styled,
     Subscription, Task, Window,
@@ -70,6 +70,12 @@ impl<T: 'static> Global for Kept<T> {}
 struct OnTheirWay(std::rc::Rc<()>);
 #[cfg(test)]
 impl gpui::Global for OnTheirWay {}
+
+/// Held by a change until its outcome is shown, for [`at_rest`].
+#[cfg(test)]
+pub(crate) fn on_its_way(cx: &mut App) -> std::rc::Rc<()> {
+    cx.default_global::<OnTheirWay>().0.clone()
+}
 
 /// Whether no question and no change is on its way, so that a button that waits for one is on again. What a test makes up counts only then: news that crosses a question is asked for once more, and the
 /// real agent answers that.
@@ -185,7 +191,7 @@ impl Does {
         cx: &mut Context<V>,
     ) {
         #[cfg(test)]
-        let on_its_way = cx.default_global::<OnTheirWay>().0.clone();
+        let on_its_way = on_its_way(cx);
         cx.spawn(async move |tab, cx| {
             let outcome = begun.await;
             // conformance: dropped-error — the person left the page; the agent has done it or has refused it

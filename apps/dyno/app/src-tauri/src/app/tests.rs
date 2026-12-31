@@ -232,7 +232,10 @@ impl Stage {
     pub fn window(&self, name: &'static str) -> Page {
         self.cx.run_until_parked();
         let window = self.cx.read(|cx| windows::get(name, cx));
-        Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx)
+        let page = Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx);
+        // Every window that a test looks at, so every dialog too, at the size that it has there.
+        assert_eq!(page.cut_off(), Vec::<String>::new(), "of the window {name:?}");
+        page
     }
 
     /// A part of a page in a window of its own, so that a test can reach into it.
@@ -243,6 +246,8 @@ impl Stage {
     ) -> (Page, Entity<V>) {
         let made = Rc::new(std::cell::RefCell::new(None));
         let keeps = made.clone();
+        // One of this name that a test made before goes.
+        self.cx.update(|cx| windows::close(name, cx));
         drop(self.cx.update(|cx| {
             windows::show(name, WindowOptions::default(), cx, move |window, cx| {
                 let view = cx.new(|cx| make(window, cx));
@@ -317,6 +322,11 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         self.link().quit();
+        // Of two things with one id a click could go to the wrong one when a list moves. This looks at all that the test has drawn.
+        if !std::thread::panicking() {
+            let same = self.cx.update(gpui::press::twins);
+            assert_eq!(same, Vec::<String>::new(), "things to click with one id");
+        }
     }
 }
 

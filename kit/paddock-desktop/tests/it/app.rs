@@ -671,6 +671,8 @@ fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut Test
         });
         let look = cx.read(|cx| Theme::get(cx).look);
         assert_eq!((look.scheme, look.contrast), (DARK.scheme, DARK.contrast), "as the system says");
+        let messages = cx.read(notices::file);
+        assert_eq!(messages, keeps.then(|| config.join("messages.json")), "{args:?}");
         let main = cx.read(|cx| windows::get("main", cx)).unwrap();
         Page::new("main", main, &cx).resize(700.0, 500.0);
         cx.update(|cx| {

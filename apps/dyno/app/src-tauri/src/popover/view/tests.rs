@@ -5,9 +5,8 @@ use crate::app::tests::Stage;
 use dyno_core::disk::volume::Freshness;
 use dyno_core::widgets::dashboard::ValueTone;
 use dyno_core::widgets::popover_values::{AlarmRow, Level, PopoverValue, VolumeRow};
-use futures::FutureExt;
 use gpui::test_support::Page;
-use gpui::{size, TestAppContext, WindowOptions};
+use gpui::{size, TestAppContext};
 use paddock_widgets::{WidgetAction, WidgetState};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -26,12 +25,7 @@ impl<'a> Shown<'a> {
         let shell = stage.shell();
         // The shell asks at a reading of the agent, so without them an answer may never come.
         *shell.shut.lock().unwrap() = false;
-        let window = stage
-            .cx
-            .update(|cx| gpui::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|cx| Popup::new(shell, cx))));
-        stage.cx.run_until_parked();
-        let (window, popup) = window.now_or_never().expect("it is open").unwrap();
-        let page = Page::new("popup", window, &stage.cx);
+        let (page, popup) = stage.alone("popup", |_, cx| Popup::new(shell, cx));
         // The layout comes from the agent too, and before it is there nothing waits.
         let is_there = |id: &str| page.shows(&format!("popup-{id}")) && !page.shows(&format!("{id}-waits"));
         stage.until("its values are there", || {

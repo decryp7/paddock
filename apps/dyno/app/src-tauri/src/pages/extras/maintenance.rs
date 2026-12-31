@@ -15,10 +15,10 @@ use dyno_core::time::Timestamp;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::switch::Switch;
 use gpui::field::Field;
 use gpui::number::Region;
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{
     div, px, AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
 };
@@ -196,6 +196,8 @@ impl Question for IsOpen {
 
 /// The two fields of a window.
 struct Fields {
+    /// The window's own number: what is pressed belongs to this window, wherever it stands by then, and no window ever gets it again.
+    number: usize,
     from: Entity<InputState>,
     to: Entity<InputState>,
     _hears: [Subscription; 2],
@@ -209,6 +211,8 @@ pub(super) struct Maintenance {
     began_with: Option<MaintenanceSettings>,
     draft: Draft,
     fields: Vec<Fields>,
+    /// So many windows have had a number.
+    made: usize,
     saving: bool,
     refused: Option<String>,
     /// Somebody else changed the windows while the person was editing them.
@@ -262,6 +266,7 @@ impl Maintenance {
             began_with: None,
             draft: Draft::default(),
             fields: Vec::new(),
+            made: 0,
             saving: false,
             refused: None,
             elsewhere: false,
@@ -295,7 +300,19 @@ impl Maintenance {
     fn discards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.elsewhere = false;
         let draft = self.began_with.as_ref().map(Draft::of).unwrap_or_default();
+        if draft != self.draft {
+            // They are other windows, also where they stand in the same place.
+            self.fields.clear();
+        }
         self.edits(|now| *now = draft, window, cx);
+    }
+
+    fn removes(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.fields.iter().position(|f| f.number == number) else {
+            return;
+        };
+        self.fields.remove(i);
+        self.edits(|draft| draft.remove(i), window, cx);
     }
 
     /// Changes the windows, and makes the fields for them.
@@ -313,6 +330,8 @@ impl Maintenance {
                     }
                 }
                 None => {
+                    let number = self.made;
+                    self.made += 1;
                     let mut field = |text: &String, to: fn(&mut Edited) -> &mut String| {
                         let field = cx.new(|cx| {
                             let mut field = InputState::new(window, cx);
@@ -321,7 +340,8 @@ impl Maintenance {
                         });
                         let hears = cx.subscribe(&field, move |tab: &mut Self, field, event: &InputEvent, cx| {
                             if matches!(event, InputEvent::Change) {
-                                if let Some(edited) = tab.draft.windows.get_mut(i) {
+                                let i = tab.fields.iter().position(|f| f.number == number);
+                                if let Some(edited) = i.and_then(|i| tab.draft.windows.get_mut(i)) {
                                     *to(edited) = field.read(cx).value().to_string();
                                     tab.refused = None;
                                     cx.notify();
@@ -333,6 +353,7 @@ impl Maintenance {
                     let (from, hears_from) = field(&edited.from, |e| &mut e.from);
                     let (to, hears_to) = field(&edited.to, |e| &mut e.to);
                     self.fields.push(Fields {
+                        number,
                         from,
                         to,
                         _hears: [hears_from, hears_to],
@@ -365,8 +386,9 @@ impl Maintenance {
 
     fn window(&self, i: usize, edited: &Edited, fields: &Fields, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
+        let number = fields.number;
         let days = DAYS.map(|(day, name)| {
-            Button::new((name, i), Kind::Ordinary, name)
+            Button::new((name, number), Kind::Ordinary, name)
                 .chosen(edited.days.contains(&day))
                 .on_click(cx.listener(move |tab, _, window, cx| tab.edits(|draft| draft.turn_day(i, day), window, cx)))
         });
@@ -374,7 +396,7 @@ impl Maintenance {
             let wrong = minute(text).is_none().then_some("Such as 22:00");
             div()
                 .w(px(130.0))
-                .child(Field::text(format!("{id}-{i}"), label, field, cx).wrong(wrong))
+                .child(Field::text(format!("{id}-{number}"), label, field, cx).wrong(wrong))
         };
         let words = match (minute(&edited.from), minute(&edited.to)) {
             (Some(start_minute), Some(end_minute)) if !edited.days.is_empty() => summary(&Hours {
@@ -384,9 +406,10 @@ impl Maintenance {
             }),
             _ => String::new(),
         };
-        let remove = Button::new(("remove-window", i), Kind::Quiet, "Remove window").on_click(cx.listener(move |tab, _, window, cx| {
-            tab.edits(|draft| draft.remove(i), window, cx);
-        }));
+        let remove =
+            Button::new(("remove-window", number), Kind::Quiet, "Remove window").on_click(cx.listener(move |tab, _, window, cx| {
+                tab.removes(number, window, cx);
+            }));
         card(cx)
             .opacity(if self.draft.enabled { 1.0 } else { 0.6 })
             .child(row(t.space.s1).flex_wrap().children(days))
