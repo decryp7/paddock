@@ -72,10 +72,9 @@ impl Shown {
     fn has_one_chart(&self, stage: &Stage) {
         self.removes(stage, "disk-trend");
         stage.until("the agent's own answer is there", || {
-            let asks = self.known(stage, |known, _| {
-                matches!(known.history().shows(&Default::default()), data::Shows::Unasked) || known.is_asking(Topic::History)
-            });
-            !self.has("disk-trend") && !asks
+            let asks = self.known(stage, |known, _| known.is_asking(Topic::History));
+            let is_there = self.known(stage, |known, s| data::all(known.history()).shows(s).however_old().is_some());
+            !self.has("disk-trend") && !asks && is_there
         });
     }
 
@@ -258,7 +257,7 @@ fn a_check_begins_when_the_person_wants_it(cx: &mut TestAppContext) {
 
 /// The ids of the alerts, when they are what the agent knows now.
 fn alerts(known: &Known, standing: &data::Standing) -> Vec<String> {
-    match known.alerts.shows(standing) {
+    match data::all(&known.alerts).shows(standing) {
         data::Shows::Now(all) => all.iter().map(|a| a.id.clone()).collect(),
         _ => Vec::new(),
     }
@@ -270,7 +269,7 @@ fn after_another_agent_the_page_asks_for_everything_again(cx: &mut TestAppContex
     use crate::link::ports::Launcher;
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
-    let is_current = |known: &Known, standing: &data::Standing| matches!(known.alerts.shows(standing), data::Shows::Now(_));
+    let is_current = |known: &Known, standing: &data::Standing| matches!(data::all(&known.alerts).shows(standing), data::Shows::Now(_));
     stage.until("the alerts are there", || dash.known(&stage, is_current));
     // An old one would be tidied away when the agent starts.
     let mut new = crate::testrig::alert("meanwhile");
@@ -355,7 +354,7 @@ fn what_can_be_chosen_stays_while_the_history_is_missing(cx: &mut TestAppContext
     dash.page.click("history-range-24 h");
     stage.until("it is asked for again", || {
         dash.known(&stage, |known, standing| {
-            matches!(known.history().shows(standing), data::Shows::Now(_))
+            matches!(data::all(known.history()).shows(standing), data::Shows::Now(_))
         })
     });
 }
@@ -379,7 +378,10 @@ fn an_answer_belongs_to_the_range_that_was_asked_for(cx: &mut TestAppContext) {
     });
     for range in [HistoryRange::Week, HistoryRange::Month] {
         stage.cx.update(|cx| source.update(cx, |s, _| s.known.chosen.range = range));
-        let of = dash.known(&stage, |known, standing| known.history().current(standing).map(|h| h.range));
+        let of = dash.known(&stage, |known, standing| {
+            let past = known.history();
+            past.current(standing).map(|()| past.last_known().unwrap().range)
+        });
         assert_eq!(of, Ok(range));
     }
 }

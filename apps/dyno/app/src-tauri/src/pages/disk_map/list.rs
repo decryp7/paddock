@@ -6,6 +6,7 @@ use super::rings::{Beside, Rings, What};
 use super::view::DiskMap;
 use super::words;
 use crate::data::Of;
+use crate::pages::words::Short;
 use dyno_core::disk::index::NodeKind;
 use dyno_core::time::Timestamp;
 use gpui::component::{Icon, IconName};
@@ -30,13 +31,40 @@ pub(super) struct Thing {
     /// A word beside the name, and what it means.
     pub tag: Option<(&'static str, &'static str)>,
     folder: bool,
-    /// `None`: nobody knows it here.
+    /// `None`: nobody knows it here. The words of [`Thing::why`] say why.
     pub bytes: Option<u64>,
     pub items: Option<u64>,
     changed: Option<Timestamp>,
     /// The part of the rings that it is; `None` where they don't show it by itself.
     colored: Option<Option<usize>>,
     pub opens: bool,
+}
+
+impl Thing {
+    /// Why a number of this row isn't known.
+    fn why(&self) -> &'static str {
+        match self.what {
+            What::Node(_) => self.tag.map_or("The map has no date for it.", |(_, why)| why),
+            _ => "It was not read, so nobody has counted what is in it.",
+        }
+    }
+
+    /// What stands in a column; `of` is what the shares are parts of.
+    fn short(&self, column: &str, of: u64, region: &Region) -> Short {
+        let known = |words: Option<String>| Short::or(words, self.why());
+        match column {
+            "name" => Short::Says(match self.tag {
+                Some((tag, _)) => format!("{} ({tag})", self.name).into(),
+                None => self.name.clone().into(),
+            }),
+            "size" => known(self.bytes.map(|b| words::size(b, region))),
+            "share" => known(self.bytes.map(|b| words::share(b, of, region))),
+            "items" => known(self.items.map(|n| region.number(n as f64, 0))),
+            // Things that were put together have no date of their own.
+            _ if !matches!(self.what, What::Node(_)) => Short::Nothing,
+            _ => known(self.changed.map(|at| words::day(at, &TimeZone::system(), region))),
+        }
+    }
 }
 
 /// The rows of a folder, the largest first; then what has no name of its own.
@@ -98,6 +126,16 @@ pub(super) fn arranged(things: &[Thing], by: Sort, search: &str) -> Vec<usize> {
         let named = |t: &Thing| matches!(t.what, What::Node(_));
         if !named(a) || !named(b) {
             return named(b).cmp(&named(a));
+        }
+        // What isn't known stands behind what is, whichever way the table is sorted.
+        let unknown = |t: &Thing| match by.column {
+            "name" => false,
+            "items" => t.items.is_none(),
+            "changed" => t.changed.is_none(),
+            _ => t.bytes.is_none(),
+        };
+        if unknown(a) || unknown(b) {
+            return unknown(a).cmp(&unknown(b));
         }
         let order = match by.column {
             "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
@@ -290,30 +328,21 @@ impl Rows for Things {
     }
 
     fn text(&self, place: u64, column: &'static str, cx: &App) -> SharedString {
-        let Some(thing) = self.thing(place) else {
-            return SharedString::default();
-        };
-        let region = Region::get(cx);
-        let unknown = || crate::pages::words::NOTHING.into();
-        let text = match column {
-            "name" => match thing.tag {
-                Some((tag, _)) => format!("{} ({tag})", thing.name),
-                None => thing.name.clone(),
-            },
-            "size" => thing.bytes.map_or_else(unknown, |b| words::size(b, region)),
-            "share" => thing.bytes.map_or_else(unknown, |b| words::share(b, self.of, region)),
-            "items" => thing.items.map_or_else(unknown, |n| region.number(n as f64, 0)),
-            _ => thing.changed.map_or_else(unknown, |at| words::day(at, &TimeZone::system(), region)),
-        };
-        text.into()
+        let short = self.thing(place).map(|thing| thing.short(column, self.of, Region::get(cx)));
+        short.map(|short| short.text()).unwrap_or_default()
     }
 
     fn cell(&self, place: u64, column: &'static str, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let thing = self.thing(place)?;
         match column {
             "name" => Some(self.name(thing, cx)),
-            "share" if self.bars => Some(self.share_bar(thing.what, thing.bytes?, self.text(place, column, cx), cx)),
-            _ => None,
+            "share" if self.bars && thing.bytes.is_some() => {
+                Some(self.share_bar(thing.what, thing.bytes?, self.text(place, column, cx), cx))
+            }
+            _ => match thing.short(column, self.of, Region::get(cx)) {
+                Short::Says(_) => None,
+                short => Some(short.draw(cx)),
+            },
         }
     }
 
@@ -424,6 +453,34 @@ mod tests {
             .map(|t| (t.bytes.is_some(), t.items.is_some(), t.changed.is_some()))
             .collect();
         assert_eq!(known, [(false, false, false), (false, false, false), (true, true, true)]);
+    }
+
+    /// A folder that could not be read is neither empty nor the smallest one.
+    #[test]
+    fn what_is_not_known_says_why_and_stands_last_in_either_order() {
+        let mut seen = page(vec![done(1)]).seen.unwrap();
+        seen.level.children[0].kind = NodeKind::Unreadable;
+        seen.level.children[1].newest_change = Timestamp(0);
+        let beside = Beside { hidden: 5000, pending: 0 };
+        let rows = things(&seen, beside, None, &HashSet::new(), &british());
+        let unread = rows[0].name.clone();
+        for order in [Order::Up, Order::Down] {
+            assert_eq!(
+                names(&rows, "size", order, "")[2],
+                unread,
+                "behind the known ones, before what has no name"
+            );
+        }
+        let short = |row: &Thing, column| row.short(column, 100, &british());
+        let why = |row: &Thing| Short::NotKnown(row.tag.unwrap().1.into());
+        assert_eq!(
+            ["size", "share", "items", "changed"].map(|c| short(&rows[0], c)),
+            [(); 4].map(|()| why(&rows[0]))
+        );
+        assert_eq!(short(&rows[1], "changed"), Short::NotKnown("The map has no date for it.".into()));
+        let hidden = rows.last().unwrap();
+        assert_eq!(short(hidden, "changed"), Short::Nothing);
+        assert!(matches!(short(hidden, "items"), Short::NotKnown(_)) && matches!(short(hidden, "size"), Short::Says(_)));
     }
 
     #[test]

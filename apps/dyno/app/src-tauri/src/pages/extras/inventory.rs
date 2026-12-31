@@ -1,14 +1,13 @@
 //! The software of this computer, and the report about it and the hardware.
 
-use super::now;
-use super::read::{drawn, kept, refresh, How, Read};
+use super::kept;
 use crate::commands::Export;
-use crate::data;
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
-use crate::pages::lines::{fixed, list, name_of, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, list, name_of, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
-use crate::pages::words::{ago, count, NOTHING};
+use crate::pages::words::{count, moment, Short};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::Reply;
@@ -23,6 +22,7 @@ use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
 };
+use jiff::tz::TimeZone;
 use paddock_desktop::state::Instead;
 
 /// What became of the report.
@@ -35,19 +35,42 @@ struct Report {
 
 /// The tab.
 pub(super) struct Inventory {
-    read: Entity<Read<SoftwareInventory>>,
+    read: Entity<Asked<Installed>>,
     report: Entity<Report>,
     list: List,
     search: Entity<InputState>,
     menu: menu::Open,
-    _hears: [Subscription; 3],
+    _hears: [Subscription; 4],
 }
 
-fn how() -> How<SoftwareInventory> {
-    How::Job(JobSpec::SoftwareInventory, |output| match output {
-        JobOutput::Software(software) => Some(*software),
-        _ => None,
-    })
+/// What is installed.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Installed;
+
+impl Question for Installed {
+    type Answer = SoftwareInventory;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<SoftwareInventory> {
+        How::Job(JobSpec::SoftwareInventory, |output| match output {
+            JobOutput::Software(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the software".into()
+    }
+
+    fn from(software: &SoftwareInventory) -> From {
+        match (software.saved_at, software.read_at) {
+            // The agent gives the list it has kept, and could not read the system again, or is reading it.
+            (Some(at), _) if software.unavailable.is_some() => From::Then(at),
+            (Some(at), _) => From::ReadsAnother(at),
+            (None, Some(at)) => From::Then(at),
+            (None, None) => From::Asked,
+        }
+    }
 }
 
 impl Inventory {
@@ -61,13 +84,15 @@ impl Inventory {
             column: "name",
             order: Order::Up,
         };
-        let (read, report) = (kept::<Read<SoftwareInventory>>(cx), kept::<Report>(cx));
-        read.update(cx, |read, cx| read.first(how(), cx));
+        let (read, report) = (Asked::<Installed>::kept(cx), kept::<Report>(cx));
+        read.update(cx, |read, cx| read.first(Installed, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search installed software"));
+        let [came, draws] = super::hears(&read, Self::sees, cx);
         let mut tab = Self {
             list: list(columns, Some(by_name), "Nothing matches. Try a shorter name or the publisher.", cx),
             _hears: [
-                cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+                came,
+                draws,
                 cx.observe(&report, |_, _, cx| cx.notify()),
                 cx.subscribe(&search, |tab: &mut Self, search, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -87,7 +112,7 @@ impl Inventory {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let lines = self.read.read(cx).last().map(|s| s.items.iter().map(line).collect());
+        let lines = answered(&self.read, cx).map(|s| s.items.iter().map(line).collect());
         self.list.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
     }
@@ -125,6 +150,7 @@ impl Inventory {
                 let answer = saves.await;
                 // conformance: dropped-error — the program ends, and nobody reads the line
                 let _ = report.update(cx, |report, cx| {
+                    // at once: where the report was saved, which does not change.
                     (report.saving, report.said) = (false, saved(answer.into_result(), Region::get(cx)));
                     cx.notify();
                 });
@@ -135,19 +161,24 @@ impl Inventory {
 
     fn software(&self, software: &SoftwareInventory, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
-        if let Some(why) = &software.unavailable {
+        let kept = !software.items.is_empty();
+        if let Some(why) = software.unavailable.as_ref().filter(|_| !kept) {
             return Instead::away("no-software", "The software list is not available", why.clone()).into_any_element();
         }
-        if software.items.is_empty() {
+        if !kept {
             let more = "The system lists no installed programs that Dyno can read.";
             return Instead::nothing("no-software", "No software found", more).into_any_element();
         }
-        let old = software.saved_at.map(|at| {
-            let words = format!(
-                "This is the last known list, read {}. Dyno is reading the system again.",
-                ago(at, now())
-            );
-            note("old-software", Tone::Info, words, cx)
+        let refused = software.unavailable.as_ref().map(|why| {
+            let words = match software.saved_at {
+                Some(at) => {
+                    let (now, zone) = (data::standing(cx).time(), TimeZone::system());
+                    let from = moment(at, now, &zone, Region::get(cx));
+                    format!("The list is from {from}. Reading it again failed: {why}")
+                }
+                None => format!("Reading the list again failed: {why}"),
+            };
+            note("not-read-again", Tone::Warning, words, cx)
         });
         let cut = software.truncated.then(|| {
             let n = Region::get(cx).number(software.items.len() as f64, 0);
@@ -156,7 +187,7 @@ impl Inventory {
         });
         column(t.space.s3)
             .size_full()
-            .children(old)
+            .children(refused)
             .child(div().flex_1().min_h(px(0.0)).child(self.list.clone()))
             .children(cut)
             .into_any_element()
@@ -178,10 +209,11 @@ impl Render for Inventory {
                 .into_any_element(),
             Err(why) => note("report-refused", Tone::Danger, why, cx).into_any_element(),
         });
-        let many = self.read.read(cx).last().map(|software| {
+        let many = answered(&self.read, cx).map(|software| {
             let words = programs(self.list.shows(cx), software.items.len() as u64, Region::get(cx));
             said(t.text.body, words).text_color(t.colors.text_muted)
         });
+        let list = self.read.read(cx).draw("software", |software| self.software(software, cx), cx);
         let search = Field::text("search-software", "", &self.search, cx).on(t.colors.bg);
         column(t.space.s3)
             .size_full()
@@ -190,18 +222,18 @@ impl Render for Inventory {
                     .child(div().w(px(280.0)).child(search))
                     .children(many)
                     .child(div().flex_1())
-                    .child(refresh("read-software", &self.read, cx))
+                    .child(self.read.read(cx).refresh("read-software"))
                     .child(export),
             )
             .children(became)
-            .child(drawn("software", &self.read, |software| self.software(software, cx), cx))
+            .child(div().flex_1().min_h(px(0.0)).child(list))
             .children(menu::shown(&self.menu))
     }
 }
 
 fn line(item: &SoftwareItem) -> Line {
-    let or_nothing = |text: &Option<String>| words(text.clone().unwrap_or_else(|| NOTHING.into()));
-    vec![words(item.name.clone()), or_nothing(&item.version), or_nothing(&item.publisher)]
+    let named = |text: &Option<String>| short(Short::or(text.clone(), "The system's list does not name it."));
+    vec![words(item.name.clone()), named(&item.version), named(&item.publisher)]
 }
 
 /// "120 programs", "3 of 120 programs", or nothing when there is no list.
@@ -233,15 +265,39 @@ mod tests {
     use super::super::tests::{british, plain};
     use super::*;
     use dyno_core::protocol::SavedInventory;
+    use dyno_core::time::Timestamp;
 
     #[test]
-    fn what_is_not_known_of_a_program_has_a_dash() {
+    fn what_is_not_known_of_a_program_is_said() {
         let item = SoftwareItem {
             name: "Player".into(),
             version: None,
             publisher: Some("Studio".into()),
         };
-        assert_eq!(super::super::tests::line(&line(&item)), "Player | – | Studio");
+        assert_eq!(super::super::tests::line(&line(&item)), "Player | not known | Studio");
+    }
+
+    /// A list that the agent has kept never looks as if it was read for this question (381).
+    #[test]
+    fn a_kept_list_has_the_time_of_its_reading() {
+        let says = |saved_at, read_at, why: Option<&str>| {
+            let list = SoftwareInventory {
+                saved_at,
+                read_at,
+                unavailable: why.map(Into::into),
+                ..SoftwareInventory::default()
+            };
+            match <Installed as Question>::from(&list) {
+                From::Asked => "asked".into(),
+                From::Then(at) => format!("then {}", at.millis()),
+                From::ReadsAnother(at) => format!("reads another, then {}", at.millis()),
+            }
+        };
+        let (saved, read) = (Some(Timestamp(5)), Some(Timestamp(7)));
+        assert_eq!(says(None, None, None), "asked");
+        assert_eq!(says(None, read, None), "then 7");
+        assert_eq!(says(saved, None, None), "reads another, then 5");
+        assert_eq!(says(saved, None, Some("No list.")), "then 5", "it could not be read again");
     }
 
     #[test]

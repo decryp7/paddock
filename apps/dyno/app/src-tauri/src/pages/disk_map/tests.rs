@@ -121,7 +121,7 @@ pub(super) fn does<T>(done: Result<T, &str>) -> Outcome<T> {
 
 /// A map of the agent with this number.
 pub(super) fn of(agent: u32, scan: u64) -> Of<u64> {
-    let mut live = Live::default();
+    let mut live = Live::told();
     live.came(answer(agent, Ok(scan)));
     live.of(|scan| Some(*scan)).unwrap()
 }
@@ -386,6 +386,17 @@ fn a_map_of_an_agent_that_went_is_old() {
     assert!(why.is_some() && !current);
     // One that came back and cannot give its list of maps.
     let mut model = page(vec![done(1)]);
+    // The space of the volume is of now only when the newest question has its answer (366).
+    let is_now = |model: &Model| model.volumes_when(&standing(1), &jiff::tz::TimeZone::UTC, &british()) == "Now";
+    assert!(is_now(&model));
+    model.begins();
+    assert!(!is_now(&model), "a newer one is on its way");
+    model.volumes_came(super::tests::says(Ok(vec![inside()])));
+    assert!(is_now(&model));
+    model.begins();
+    model.volumes_came(super::tests::says(Err("No volumes.")));
+    assert!(!is_now(&model));
+    model.volumes_came(super::tests::says(Ok(vec![inside()])));
     model.begins();
     assert_eq!(model.stale(&standing(1)), None, "it is asked");
     model.volumes_came(super::tests::says(Ok(vec![inside()])));
@@ -618,6 +629,33 @@ fn more_rows_stay_when_the_map_grows() {
     let asks = model.hears(says(Ok(grew)));
     assert_eq!(two_pages(&mut model, asks), []);
     assert_eq!(count(&model), 512);
+}
+
+/// The agent went between two pages of one folder.
+#[test]
+fn pages_of_two_agents_are_never_joined() {
+    let mut model = page(vec![done(1)]);
+    let asks = model.set_view(View::Table);
+    let [Ask::Level { read, offset: 0 }] = &asks[..] else {
+        panic!("{asks:?}")
+    };
+    model.level_came(read.clone(), says(Ok(level(1..257, Some(256)))));
+    let asks = model.more();
+    let [Ask::Level { read, offset: 0 }] = &asks[..] else {
+        panic!("{asks:?}")
+    };
+    model.level_came(read.clone(), says(Ok(level(1..257, Some(256)))));
+    let asks = model.level_came(read.clone(), answer(2, Ok(level(256..513, None))));
+    let [Ask::Level { read: again, offset: 0 }] = &asks[..] else {
+        panic!("{asks:?}")
+    };
+    assert_ne!(again, read);
+    assert_eq!(
+        model.level_came(read.clone(), says(Ok(level(256..513, None)))),
+        [],
+        "the earlier reading is over"
+    );
+    assert_eq!(model.seen.as_ref().unwrap().level.children.len(), 256);
 }
 
 #[test]

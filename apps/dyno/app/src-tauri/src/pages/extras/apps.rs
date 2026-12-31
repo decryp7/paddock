@@ -1,7 +1,7 @@
 //! What each app sent, received and cost in energy.
 
-use super::read::{drawn, kept, refresh, How, Read};
-use crate::pages::lines::{fixed, left_out, list, number, wide, words, Holds, Line, List};
+use crate::data::{Asked, Counts, From, How, Question};
+use crate::pages::lines::{answered, fixed, left_out, list, number_or, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::memory;
 use dyno_core::extras::usage::{AppUsageRow, UsageReport};
@@ -14,11 +14,11 @@ use paddock_desktop::state::Instead;
 
 /// The tab.
 pub(super) struct Apps {
-    read: Entity<Read<UsageReport>>,
+    read: Entity<Asked<Usage>>,
     list: List,
     /// What the columns of the list were made for.
     measured: Measured,
-    _hears: Subscription,
+    _hears: [Subscription; 2],
 }
 
 /// What this computer can measure.
@@ -67,13 +67,13 @@ impl Measured {
     }
 
     fn line(self, app: &AppUsageRow, region: &Region) -> Line {
-        let bytes = |n: Option<u64>| number(n.map(|n| n as f64), |_| memory(n.unwrap_or_default(), region));
+        let bytes = |n: Option<u64>| number_or(n.map(|n| n as f64), NOT_MEASURED, |_| memory(n.unwrap_or_default(), region));
         let mut line = vec![words(app.app.clone())];
         if self.network {
             line.extend([bytes(app.bytes_in), bytes(app.bytes_out)]);
         }
         if self.energy {
-            line.push(number(app.energy_impact.map(f64::from), |n| region.number(n, 1)));
+            line.push(number_or(app.energy_impact.map(f64::from), NOT_MEASURED, |n| region.number(n, 1)));
         }
         line
     }
@@ -96,22 +96,42 @@ fn no_apps(report: &UsageReport) -> Option<&'static str> {
     }
 }
 
-fn how() -> How<UsageReport> {
-    How::Job(JobSpec::AppUsage, |output| match output {
-        JobOutput::AppUsage(report) => Some(*report),
-        _ => None,
-    })
+/// What the apps used.
+#[derive(Debug, Clone, PartialEq)]
+struct Usage;
+
+/// Of an app that the system names in one of its two lists only.
+const NOT_MEASURED: &str = "The system gave no number for this app.";
+
+impl Question for Usage {
+    type Answer = UsageReport;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<UsageReport> {
+        How::Job(JobSpec::AppUsage, |output| match output {
+            JobOutput::AppUsage(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the apps".into()
+    }
+
+    fn from(_: &UsageReport) -> From {
+        From::Asked
+    }
 }
 
 impl Apps {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let read = kept::<Read<UsageReport>>(cx);
-        read.update(cx, |read, cx| read.first(how(), cx));
-        let measured = Measured::of(read.read(cx).last());
+        let read = Asked::<Usage>::kept(cx);
+        read.update(cx, |read, cx| read.first(Usage, cx));
+        let measured = Measured::of(answered(&read, cx));
         let mut tab = Self {
             list: measured.list(cx),
             measured,
-            _hears: cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+            _hears: super::hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);
@@ -119,7 +139,7 @@ impl Apps {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let report = self.read.read(cx).last();
+        let report = answered(&self.read, cx);
         let measured = Measured::of(report);
         let lines = report.map(|r| r.apps.iter().map(|app| measured.line(app, Region::get(cx))).collect());
         if measured != self.measured {
@@ -157,7 +177,7 @@ impl Apps {
                             .min_w(px(0.0))
                             .text_color(t.colors.text_muted),
                     )
-                    .child(refresh("read-apps", &self.read, cx)),
+                    .child(self.read.read(cx).refresh("read-apps")),
             )
             .children(body)
             .into_any_element()
@@ -170,7 +190,7 @@ impl Render for Apps {
             .size_full()
             .flex()
             .flex_col()
-            .child(drawn("apps", &self.read, |report| self.report(report, cx), cx))
+            .child(self.read.read(cx).draw("apps", |report| self.report(report, cx), cx))
     }
 }
 
@@ -212,11 +232,15 @@ mod tests {
         };
         assert_eq!(
             of(true, true),
-            ("app received sent energy".into(), "Player | 2 MB | – | 3.3".into(), "received")
+            (
+                "app received sent energy".into(),
+                "Player | 2 MB | not known | 3.3".into(),
+                "received"
+            )
         );
         assert_eq!(
             of(true, false),
-            ("app received sent".into(), "Player | 2 MB | –".into(), "received")
+            ("app received sent".into(), "Player | 2 MB | not known".into(), "received")
         );
         assert_eq!(of(false, true), ("app energy".into(), "Player | 3.3".into(), "energy"));
         assert_eq!(of(false, false), ("app".into(), "Player".into(), "app"));

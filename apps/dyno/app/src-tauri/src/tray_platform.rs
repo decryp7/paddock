@@ -61,6 +61,7 @@ mod mac {
             _ => String::new(),
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        // now: a line of the log, with its time.
         format!("{bar}; {cc_text}{after}; now {now} (epoch s)")
     }
 

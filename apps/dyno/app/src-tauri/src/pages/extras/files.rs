@@ -1,10 +1,9 @@
 //! Large files and files with the same content, in a folder that the person chooses. It only looks.
 
-use super::now;
-use super::read::{drawn, kept, How, Read};
-use crate::data;
+use super::{kept, today};
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::lines;
-use crate::pages::lines::{file, fixed, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
+use crate::pages::lines::{answered, file, fixed, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
 use crate::pages::words::{count, moment};
@@ -19,6 +18,7 @@ use gpui::{
     div, px, AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     Subscription, Window,
 };
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use paddock_desktop::state::Instead;
 
@@ -57,12 +57,48 @@ impl Default for Wanted {
     }
 }
 
+/// A search in a folder.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Find(FinderQuery);
+
+impl Question for Find {
+    type Answer = FinderResult;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<FinderResult> {
+        How::Job(JobSpec::FindFiles { query: self.0.clone() }, |output| match output {
+            JobOutput::Finder(found) => Some(*found),
+            _ => None,
+        })
+    }
+
+    /// "made-up, large files, at least 1 GB".
+    fn words(&self, region: &Region) -> String {
+        let looks_for = match self.0.mode {
+            FinderMode::Both => "large files and copies",
+            FinderMode::Large => "large files",
+            FinderMode::Duplicates => "copies",
+        };
+        format!(
+            "{}, {looks_for}, at least {}",
+            middle(&self.0.folder, 48),
+            size(self.0.min_bytes, region)
+        )
+    }
+
+    fn from(_: &FinderResult) -> From {
+        From::Asked
+    }
+}
+
 /// The tab.
 pub(super) struct Files {
-    read: Entity<Read<FinderResult>>,
+    read: Entity<Asked<Find>>,
     wanted: Entity<Wanted>,
     list: List,
-    _hears: [Subscription; 2],
+    /// The day that the times were written on.
+    pub(super) today: Option<Date>,
+    _hears: [Subscription; 3],
 }
 
 impl Files {
@@ -72,13 +108,12 @@ impl Files {
             fixed("size", "Size", 120.0).number(),
             fixed("changed", "Changed", 170.0).number().from_width(560.0),
         ];
-        let (read, wanted) = (kept::<Read<FinderResult>>(cx), kept::<Wanted>(cx));
+        let (read, wanted) = (Asked::<Find>::kept(cx), kept::<Wanted>(cx));
+        let [came, draws] = super::hears(&read, Self::sees, cx);
         let mut tab = Self {
             list: list(columns, None, "", cx),
-            _hears: [
-                cx.observe(&read, |tab, _, cx| tab.sees(cx)),
-                cx.observe(&wanted, |_, _, cx| cx.notify()),
-            ],
+            today: None,
+            _hears: [came, draws, cx.observe(&wanted, |_, _, cx| cx.notify())],
             read,
             wanted,
         };
@@ -87,8 +122,9 @@ impl Files {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let found = self.read.read(cx).last();
-        let groups = found.map(|found| groups(found, now(), &TimeZone::system(), Region::get(cx)));
+        self.today = today(cx);
+        let now = data::standing(cx).time();
+        let groups = answered(&self.read, cx).map(|found| groups(found, now, &TimeZone::system(), Region::get(cx)));
         self.list.holds(groups.unwrap_or_default(), cx);
         cx.notify();
     }
@@ -105,11 +141,7 @@ impl Files {
             })
         });
         if let Some(query) = query {
-            let how = How::Job(JobSpec::FindFiles { query }, |output| match output {
-                JobOutput::Finder(found) => Some(*found),
-                _ => None,
-            });
-            self.read.update(cx, |read, cx| read.read(how, cx));
+            self.read.update(cx, |read, cx| read.ask(Find(query), cx));
         }
     }
 
@@ -118,19 +150,22 @@ impl Files {
         cx.spawn(async move |tab, cx| {
             let picked = picks.await;
             // conformance: dropped-error — the person left the page, and nothing is looked for
-            let _ = tab.update(cx, |tab, cx| match picked.into_result() {
-                Ok(Some(folder)) => tab.wants(
-                    |wanted| {
-                        wanted.folder = Some(folder);
-                        wanted.refused = None;
-                    },
-                    cx,
-                ),
-                Ok(None) => {}
-                Err(e) => tab.wanted.update(cx, |wanted, cx| {
-                    wanted.refused = Some(trouble::said(&e));
-                    cx.notify();
-                }),
+            let _ = tab.update(cx, |tab, cx| {
+                // at once: the folder that the person chose.
+                match picked.into_result() {
+                    Ok(Some(folder)) => tab.wants(
+                        |wanted| {
+                            wanted.folder = Some(folder);
+                            wanted.refused = None;
+                        },
+                        cx,
+                    ),
+                    Ok(None) => {}
+                    Err(e) => tab.wanted.update(cx, |wanted, cx| {
+                        wanted.refused = Some(trouble::said(&e));
+                        cx.notify();
+                    }),
+                }
             });
         })
         .detach();
@@ -206,6 +241,9 @@ impl Files {
 
 impl Render for Files {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.today != today(cx) {
+            self.sees(cx);
+        }
         let t = Theme::get(cx);
         let wanted = self.wanted.read(cx);
         let refused = wanted
@@ -213,7 +251,8 @@ impl Render for Files {
             .clone()
             .map(|why| note("folder-refused", Tone::Danger, why, cx).into_any_element());
         let body = if wanted.folder.is_some() {
-            drawn("files", &self.read, |found| self.found(found, cx), cx).into_any_element()
+            let found = self.read.read(cx).draw("files", |found| self.found(found, cx), cx);
+            div().flex_1().min_h(px(0.0)).child(found).into_any_element()
         } else {
             let more =
                 "Choose a folder and Dyno lists its biggest files and files with identical content. It only reads and never moves or \
@@ -234,7 +273,7 @@ fn groups(found: &FinderResult, now: Timestamp, zone: &TimeZone, region: &Region
     let line = |f: &FoundFile| -> Line {
         vec![
             file(&f.path),
-            number(Some(f.bytes as f64), |_| size(f.bytes, region)),
+            number(f.bytes as f64, |_| size(f.bytes, region)),
             words(moment(f.modified, now, zone, region)),
         ]
     };
@@ -315,6 +354,21 @@ mod tests {
             bytes,
             modified: Timestamp(0),
         }
+    }
+
+    /// Who looks for copies often has two folders of one name (383).
+    #[test]
+    fn an_earlier_search_names_the_whole_folder() {
+        let words = |folder: &str| {
+            let query = FinderQuery {
+                folder: folder.into(),
+                mode: FinderMode::Both,
+                min_bytes: SIZES[0].0,
+            };
+            plain(&Find(query).words(&british()))
+        };
+        assert!(words("/old/Photos").starts_with("/old/Photos, large files and copies, at least "));
+        assert_ne!(words("/old/Photos"), words("/backup/Photos"));
     }
 
     #[test]

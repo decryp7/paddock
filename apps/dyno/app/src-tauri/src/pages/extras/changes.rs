@@ -1,10 +1,10 @@
 //! What was installed, updated and removed, day by day.
 
-use super::now;
-use super::read::{drawn, kept, refresh, How, Read};
-use crate::pages::lines::{fixed, list, marked, wide, words, Group, Holds, List};
+use super::today;
+use crate::data::{self, Asked, Counts, From, How, Question};
+use crate::pages::lines::{answered, fixed, list, marked, short, wide, words, Group, Holds, List};
 use crate::pages::parts::{column, row, said, Tone};
-use crate::pages::words::count;
+use crate::pages::words::{count, Short};
 use dyno_core::extras::changes::{Change, ChangeKind, ChangeTimeline, ChangesQuery};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
@@ -12,6 +12,7 @@ use gpui::button::{Button, Kind};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{div, px, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::Zoned;
 use paddock_desktop::state::Instead;
@@ -19,31 +20,45 @@ use paddock_desktop::state::Instead;
 /// How far back a person can look, in hours.
 const PERIODS: [(u32, &str); 3] = [(24, "24 hours"), (72, "3 days"), (168, "7 days")];
 
-type Timeline = Read<ChangeTimeline>;
-
 /// The tab.
 pub(super) struct Changes {
-    read: Entity<Timeline>,
-    period: Entity<Period>,
+    read: Entity<Asked<Past>>,
     list: List,
-    _hears: Subscription,
+    /// The day that the headings were made on.
+    pub(super) today: Option<Date>,
+    _hears: [Subscription; 2],
 }
 
-/// The hours that the person chose.
-struct Period(u32);
+/// The changes of so many hours.
+#[derive(Debug, Clone, PartialEq)]
+struct Past(u32);
 
-impl Default for Period {
-    fn default() -> Self {
-        Self(72)
+impl Question for Past {
+    type Answer = ChangeTimeline;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<ChangeTimeline> {
+        let query = ChangesQuery {
+            around: None,
+            hours: self.0,
+        };
+        How::Ask(Request::Changes { query }, |reply| match reply {
+            Reply::Changes(timeline) => Some(*timeline),
+            _ => None,
+        })
     }
-}
 
-fn how(hours: u32) -> How<ChangeTimeline> {
-    let query = ChangesQuery { around: None, hours };
-    How::Question(Request::Changes { query }, |reply| match reply {
-        Reply::Changes(timeline) => Some(*timeline),
-        _ => None,
-    })
+    fn words(&self, _: &Region) -> String {
+        PERIODS
+            .iter()
+            .find(|(hours, _)| *hours == self.0)
+            .map_or("another period", |(_, name)| name)
+            .into()
+    }
+
+    fn from(_: &ChangeTimeline) -> From {
+        From::Asked
+    }
 }
 
 impl Changes {
@@ -54,48 +69,47 @@ impl Changes {
             wide("change", "Change", 1.4).always(),
             wide("details", "Details", 2.0).from_width(640.0),
         ];
-        let (read, period) = (kept::<Timeline>(cx), kept::<Period>(cx));
-        let hours = period.read(cx).0;
-        read.update(cx, |read, cx| read.first(how(hours), cx));
+        let read = Asked::<Past>::kept(cx);
+        read.update(cx, |read, cx| read.first(Past(72), cx));
         let mut tab = Self {
             list: list(columns, None, "", cx),
-            _hears: cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+            _hears: super::hears(&read, Self::sees, cx),
             read,
-            period,
+            today: None,
         };
         tab.sees(cx);
         tab
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let days = self
-            .read
-            .read(cx)
-            .last()
-            .map(|timeline| days(&timeline.changes, now(), &TimeZone::system(), Region::get(cx)));
+        self.today = today(cx);
+        let now = data::standing(cx).time();
+        let days = answered(&self.read, cx).map(|timeline| days(&timeline.changes, now, &TimeZone::system(), Region::get(cx)));
         self.list.holds(days.unwrap_or_default(), cx);
         cx.notify();
     }
 
     fn looks_back(&mut self, hours: u32, cx: &mut Context<Self>) {
-        if self.period.read(cx).0 != hours {
-            self.period.update(cx, |period, _| period.0 = hours);
-            self.read.update(cx, |read, cx| read.read(how(hours), cx));
+        if self.read.read(cx).chosen() != Some(&Past(hours)) {
+            self.read.update(cx, |read, cx| read.ask(Past(hours), cx));
         }
     }
 }
 
 impl Render for Changes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.today != today(cx) {
+            self.sees(cx);
+        }
         let t = Theme::get(cx);
-        let hours = self.period.read(cx).0;
+        let chosen = self.read.read(cx).chosen().cloned();
         let periods = PERIODS.map(|(h, label)| {
             Button::new(label, Kind::Ordinary, label)
-                .chosen(h == hours)
+                .chosen(chosen == Some(Past(h)))
                 .on_click(cx.listener(move |tab, _, _, cx| tab.looks_back(h, cx)))
         });
-        let since = self.read.read(cx).last().map(|timeline| {
-            let words = watching(timeline, now(), &TimeZone::system(), Region::get(cx));
+        let since = answered(&self.read, cx).map(|timeline| {
+            let words = watching(timeline, data::standing(cx).time(), &TimeZone::system(), Region::get(cx));
             said(t.text.body, words).min_w(px(0.0)).text_color(t.colors.text_muted)
         });
         let none = self.list.shows(cx) == 0;
@@ -103,12 +117,11 @@ impl Render for Changes {
             .flex_wrap()
             .children(periods)
             .children(super::folds(&self.list, none, cx))
-            .child(refresh("read-changes", &self.read, cx))
+            .child(self.read.read(cx).refresh("read-changes"))
             .children(since);
         let list = self.list.clone();
-        let body = drawn(
+        let body = self.read.read(cx).draw(
             "changes",
-            &self.read,
             |_| match none {
                 true => Instead::nothing(
                     "no-changes",
@@ -120,7 +133,10 @@ impl Render for Changes {
             },
             cx,
         );
-        column(t.space.s3).size_full().child(bar).child(body)
+        column(t.space.s3)
+            .size_full()
+            .child(bar)
+            .child(div().flex_1().min_h(px(0.0)).child(body))
     }
 }
 
@@ -148,7 +164,10 @@ fn days(changes: &[Change], now: Timestamp, zone: &TimeZone, region: &Region) ->
             let line = |change: &&Change| {
                 let (kind, tone) = kind(change.kind);
                 vec![
-                    words(zoned(change.at, zone).map_or_else(|| crate::pages::words::NOTHING.into(), |z| region.time(z.time()))),
+                    short(Short::or(
+                        zoned(change.at, zone).map(|z| region.time(z.time())),
+                        "No calendar has this time.",
+                    )),
                     tone.map_or_else(|| words(kind), |tone| marked(kind, tone)),
                     words(change.title.clone()),
                     words(change.detail.clone()),
@@ -182,7 +201,7 @@ fn kind(kind: ChangeKind) -> (&'static str, Option<Tone>) {
 /// Since when Dyno knows anything.
 fn watching(timeline: &ChangeTimeline, now: Timestamp, zone: &TimeZone, region: &Region) -> String {
     let Some(since) = timeline.watching_since else {
-        return "Dyno has not recorded anything yet. Installs and updates appear here from now on.".into();
+        return "Dyno has not recorded anything yet. New installs and updates will appear here.".into();
     };
     let line = format!(
         "Dyno has been watching since {}.",
@@ -251,7 +270,7 @@ mod tests {
         let says = |since| plain(&watching(&timeline(since), NOON, &TimeZone::UTC, &british()));
         assert_eq!(
             says(None),
-            "Dyno has not recorded anything yet. Installs and updates appear here from now on."
+            "Dyno has not recorded anything yet. New installs and updates will appear here."
         );
         assert_eq!(says(Some(4)), "Dyno has been watching since 27 Dec 2026, 12:00.");
         assert_eq!(

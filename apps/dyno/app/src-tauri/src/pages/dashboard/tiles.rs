@@ -487,6 +487,7 @@ impl Place<'_> {
         let t = Theme::get(cx);
         let source = self.source.clone();
         let asking = source.read(cx).known.is_asking(Topic::Diagnosis);
+        // now: what the button does.
         let label = if verdict.is_some() { "Check again" } else { "Check now" };
         let check = self
             .button("check", Kind::Ordinary, label)
@@ -606,7 +607,7 @@ impl Place<'_> {
     fn past<E: IntoElement>(&self, draw: impl FnOnce(&Rc<History>) -> E, cx: &App) -> AnyElement {
         let source = self.source.clone();
         let click = move |_: &_, _: &mut Window, cx: &mut App| again(&source, &[Topic::History], cx);
-        self.source.read(cx).known.history().draw_or("past", click, draw, cx)
+        data::all(self.source.read(cx).known.history()).draw_or("past", click, draw, cx)
     }
 
     fn history(&self, chart: Entity<Past>, cx: &App) -> AnyElement {
@@ -638,6 +639,7 @@ impl Place<'_> {
     fn consumers(&self, now: Option<&[Row]>, range: &'static str, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         let choice = row(t.space.s1)
+            // now: the name of a choice. The widget around it says when it is old.
             .child(self.chooses("now", "Now", now.is_some(), |known| known.chosen.busiest_now = true))
             .child(self.chooses("then", range, now.is_none(), |known| known.chosen.busiest_now = false));
         let apps = match now {

@@ -106,17 +106,31 @@ impl Launcher for InProcess {
 
 /// Programs of a system that aren't there. One that nobody named is not available.
 pub(crate) struct Tools {
-    says: Vec<(&'static str, String)>,
+    says: Mutex<Vec<(&'static str, String)>>,
     /// They answer when the other end is dropped.
     waits: Mutex<Option<Receiver<()>>>,
+    begun: AtomicBool,
 }
 
 impl Tools {
     pub(crate) fn new<const N: usize>(says: [(&'static str, &str); N]) -> Arc<Tools> {
         Arc::new(Tools {
-            says: says.map(|(program, words)| (program, words.to_string())).into(),
+            says: Mutex::new(says.map(|(program, words)| (program, words.to_string())).into()),
             waits: Mutex::new(None),
+            begun: AtomicBool::new(false),
         })
+    }
+
+    /// From now on this one says something else.
+    pub(crate) fn says_now(&self, program: &'static str, words: &str) {
+        let mut says = self.says.lock().unwrap();
+        says.retain(|(name, _)| *name != program);
+        says.push((program, words.to_owned()));
+    }
+
+    /// Somebody runs one of them, or has.
+    pub(crate) fn have_begun(&self) -> bool {
+        self.begun.load(Ordering::SeqCst)
     }
 
     /// These answer only once the sender is dropped.
@@ -130,16 +144,17 @@ impl Tools {
 
 impl ToolRunner for Tools {
     fn run_tool(&self, tool: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+        self.begun.store(true, Ordering::SeqCst);
         if let Some(waits) = &*self.waits.lock().unwrap() {
             // An error is that the other end went, and that is what it waits for.
             let _ = waits.recv();
         }
         let program = tool.program.rsplit(['/', '\\']).next().unwrap_or_default();
-        let known = self.says.iter().find(|(name, _)| *name == program);
+        let known = self.says.lock().unwrap().iter().find(|(name, _)| *name == program).cloned();
         let (_, words) = known.ok_or_else(|| PlatformError::Unsupported(format!("{program} is not available on this computer.")))?;
         Ok(ToolOutput {
             ok: true,
-            stdout: words.clone(),
+            stdout: words,
             error: String::new(),
         })
     }

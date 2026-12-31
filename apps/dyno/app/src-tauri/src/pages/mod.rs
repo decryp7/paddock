@@ -69,6 +69,7 @@ pub const PLACES: [Place; 21] = [
         "why-slow",
         "Why slow",
         IconName::Search,
+        // now: what the page is for.
         "Why the computer is slow right now, and what helps.",
     ),
     later(

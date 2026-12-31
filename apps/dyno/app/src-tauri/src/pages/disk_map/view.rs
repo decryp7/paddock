@@ -10,7 +10,6 @@ use crate::pages::trouble;
 use dyno_core::disk::scan::DiskScanStatus;
 use dyno_core::disk::volume::{Volume, VolumeLocation};
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::time::Timestamp;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::menu::{self, At, Entry};
 use gpui::number::Region;
@@ -145,7 +144,7 @@ impl DiskMap {
             copied: None,
             asker: None,
             #[cfg(test)]
-            alone: Standing::default(),
+            alone: data::made::standing(1),
             _hears: vec![hears_list, hears_table, searches, hears_keys],
         };
         page.sees(cx);
@@ -179,11 +178,12 @@ impl DiskMap {
                     Reply::Settings(settings) => Some(settings.disk.saved_maps.refresh_on_open),
                     _ => None,
                 };
-                let then = |model: &mut Model, answer: Answer<_>| {
+                let now = self.standing(cx).time();
+                let then = move |model: &mut Model, answer: Answer<_>| {
                     if let Some(why) = answer.problem() {
                         log::warn!("the disk map isn't scanned again by itself: {}", why.message);
                     }
-                    model.refresh_came(answer, now())
+                    model.refresh_came(answer, now)
                 };
                 self.put(Request::Settings, read, then, cx);
             }
@@ -416,6 +416,7 @@ impl DiskMap {
         };
         let answer = data::act_on(map, |scan| Request::DiskPath { scan, node }, path, cx);
         cx.spawn(async move |page, cx| {
+            // at once: it goes to the clipboard.
             let answer = answer.await.into_result();
             // conformance: dropped-error — the person left the page, and nobody waits for the path
             let _ = page.update(cx, |page, cx| {
@@ -601,10 +602,6 @@ impl DiskMap {
         let at = At::Under(self.picker.get());
         menu::open(entries, at, None, |page: &mut Self| &mut page.menu, self, window, cx);
     }
-}
-
-fn now() -> Timestamp {
-    Timestamp(jiff::Timestamp::now().as_millisecond())
 }
 
 fn volumes(reply: Reply) -> Option<Vec<Volume>> {

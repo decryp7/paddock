@@ -1,6 +1,8 @@
 //! The rows of a table that is read as a whole: words in cells, in one list or in groups that fold.
 
 use super::parts::{badge, Tone};
+use super::words::Short;
+use crate::data::{self, Asked, Question};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
 use gpui::table::{Branch, Column, Order, Rows, Sort, Table, Width};
@@ -20,13 +22,15 @@ enum Look {
     Badge(Tone),
     /// The name of a file, and its folder behind it.
     File(usize),
+    /// A value that need not be there or be known.
+    Short(Short),
 }
 
 /// What stands in a cell, and what it is sorted by.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Cell {
     words: SharedString,
-    /// `None`: words, or a number that isn't known.
+    /// `None`: words, or no number.
     number: Option<f64>,
     look: Look,
 }
@@ -47,11 +51,27 @@ pub(super) fn words(words: impl Into<SharedString>) -> Cell {
     }
 }
 
-/// A number, as a person reads it. One that isn't known is the last in either order.
-pub(super) fn number(value: Option<f64>, says: impl FnOnce(f64) -> String) -> Cell {
+/// A number, as a person reads it.
+pub(super) fn number(value: f64, says: impl FnOnce(f64) -> String) -> Cell {
+    Cell {
+        number: Some(value),
+        ..words(says(value))
+    }
+}
+
+/// Words that need not be there or be known.
+pub(super) fn short(short: Short) -> Cell {
+    Cell {
+        look: Look::Short(short.clone()),
+        ..words(short.text())
+    }
+}
+
+/// A number, or why nobody knows it.
+pub(super) fn number_or(value: Option<f64>, why: &'static str, says: impl FnOnce(f64) -> String) -> Cell {
     Cell {
         number: value,
-        ..words(value.map_or_else(|| crate::pages::words::NOTHING.into(), says))
+        ..short(Short::or(value.map(says), why))
     }
 }
 
@@ -188,6 +208,11 @@ fn compare(a: &Line, b: &Line, column: usize, order: Order) -> Ordering {
         of(a).cmp(&of(b))
     };
     let number = |line: &Line| line.get(column).and_then(|c| c.number);
+    // What there is none of and what isn't known stand last, whichever way the table is sorted.
+    let rank = |line: &Line| match line.get(column).map(|c| &c.look) {
+        Some(Look::Short(short)) => short.rank(),
+        _ => 0,
+    };
     let first = match (number(a), number(b)) {
         (Some(a), Some(b)) => turned(a.total_cmp(&b)),
         (Some(_), None) => Ordering::Less,
@@ -195,7 +220,7 @@ fn compare(a: &Line, b: &Line, column: usize, order: Order) -> Ordering {
         (None, None) if column == 0 => turned(alphabet(0)),
         (None, None) => turned(alphabet(column)),
     };
-    first.then_with(|| alphabet(0))
+    rank(a).cmp(&rank(b)).then(first).then_with(|| alphabet(0))
 }
 
 impl Rows for Lines {
@@ -222,11 +247,12 @@ impl Rows for Lines {
 
     fn cell(&self, place: u64, column: &'static str, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let cell = self.cell_at(place, column)?;
-        match cell.look {
+        match &cell.look {
             Look::Words => None,
-            Look::Badge(tone) => Some(badge(cell.words.clone(), tone, cx).into_any_element()),
+            Look::Short(short) => Some(short.draw(cx)),
+            Look::Badge(tone) => Some(badge(cell.words.clone(), *tone, cx).into_any_element()),
             Look::File(name) => {
-                let (folder, name) = cell.words.split_at(name);
+                let (folder, name) = cell.words.split_at(*name);
                 let folder = middle(folder.trim_end_matches(['/', '\\']), 56);
                 let t = Theme::get(cx);
                 let row = div()
@@ -299,6 +325,11 @@ pub(super) fn list(columns: Vec<Column>, sort: Option<Sort>, empty: &'static str
     })
 }
 
+/// The last answer, to make the rows of a table from it. How old it is is said by [`Asked::draw`], and the table stands only in that.
+pub(super) fn answered<'a, Q: Question>(asked: &'a Entity<Asked<Q>>, cx: &'a App) -> Option<&'a Q::Answer> {
+    data::all(asked.read(cx)).shows(&data::standing(cx)).however_old()
+}
+
 /// What a table does with its rows.
 pub(super) trait Holds {
     /// Other rows. Every group is open, and nothing is selected: a place in the old rows says nothing about the new ones.
@@ -363,6 +394,25 @@ pub(super) fn wide(id: &'static str, title: &'static str, share: f32) -> Column 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_not_known_stands_last_in_either_order() {
+        let cells = || {
+            [
+                number_or(None, "No tool.", |n| n.to_string()),
+                number_or(Some(2.0), "No tool.", |n| n.to_string()),
+                short(Short::Nothing),
+                number_or(Some(10.0), "No tool.", |n| n.to_string()),
+            ]
+        };
+        let sorted = |order| {
+            let mut lines = cells().map(|cell| vec![cell]);
+            lines.sort_by(|a, b| compare(a, b, 0, order));
+            lines.map(|line| line[0].says().to_owned())
+        };
+        assert_eq!(sorted(Order::Up), ["2", "10", "–", "not known"]);
+        assert_eq!(sorted(Order::Down), ["10", "2", "–", "not known"]);
+    }
 
     #[test]
     fn numbers_in_a_text_are_sorted_as_numbers() {

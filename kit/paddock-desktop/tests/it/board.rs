@@ -848,39 +848,42 @@ fn an_edit_on_an_old_arrangement_is_tried_once_more_on_the_new_one(cx: &mut Test
 fn whoever_changes_a_widget_hears_what_became_of_it(cx: &mut TestAppContext) {
     let keeper = Away::default();
     let app = keeper.show(cx);
-    let told: Rc<RefCell<Vec<Result<(), SharedString>>>> = Rc::default();
+    let told: Rc<RefCell<Vec<(String, Result<(), SharedString>)>>> = Rc::default();
     let tries = |name: &str| {
-        let (told, widget) = (told.clone(), note(name));
+        let (told, widget, name) = (told.clone(), note(name), name.to_owned());
         let edit = Edit::Replace { id: id("note"), widget };
         app.with(move |board, cx| {
             let told_later = board.edit_or_why(edit, cx);
             cx.spawn(async move |_, _| {
                 let how = told_later.await;
-                told.borrow_mut().push(how);
+                told.borrow_mut().push((name, how));
             })
             .detach();
         });
     };
-    let why = |n: usize| told.borrow()[n].clone().unwrap_err().to_string();
+    let why = |n: usize| {
+        let (name, how) = told.borrow()[n].clone();
+        format!("{name}: {}", how.unwrap_err())
+    };
     tries("too early");
-    assert_eq!(why(0), "Another change is still being stored. Try again.");
+    assert_eq!(why(0), "too early: Another change is still being stored. Try again.");
     app.later();
     // Somebody else was first, so it is tried once more on the new arrangement.
     keeper.meanwhile.set(1);
     tries("B");
     assert_eq!(told.borrow().len(), 1, "nothing is said before it is stored");
     tries("C");
-    assert_eq!(why(1), "Another change is still being stored. Try again.");
+    assert_eq!(why(1), "C: Another change is still being stored. Try again.");
     app.later();
-    assert_eq!(told.borrow()[2], Ok(()));
+    assert_eq!(told.borrow()[2], ("B".into(), Ok(())));
     keeper.down.set(true);
     tries("D");
     app.later();
-    assert_eq!(why(3), "The agent is not running.");
+    assert_eq!(why(3), "D: The agent is not running.");
     keeper.down.set(false);
     tries("E");
     app.later();
-    assert_eq!(told.borrow()[4], Ok(()));
+    assert_eq!(told.borrow()[4], ("E".into(), Ok(())));
 }
 
 /// A page with the button beside its title.
