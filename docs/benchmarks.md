@@ -5813,3 +5813,25 @@ other job ran on Windows; each run started after the one before it had ended.
 - **All 23 at the same time,** measured in turn with 8 while others built: 0.08 to 0.13 s against 0.11 to 0.14 s.
 - **Chosen:** all at the same time. It is no slower and needs no limit.
 - **Not measured:** Linux and Windows.
+
+### 2026-12-31: the CI job `kit` on Windows, first run and later ones (roadmap 1928)
+
+- **Question:** how long does the kit's own job take on the CI runner's Windows PC, and what in it?
+- **Where:** the job `kit (windows-latest)` of `ci.yml`, minutes and seconds from its log, one job per column. At most three jobs run on that PC at once, and the
+  times change with what the others do. So compare the first run with the others, not the later ones with each other.
+
+| Step | 14602, first run | 14624 | 14629 | 14642, the landing |
+| --- | --- | --- | --- | --- |
+| Clippy, every feature | 6:12 | 0:20 | 1:29 | 1:11 |
+| Clippy, the default features | 2:50 | 0:09 | 0:35 | 0:41 |
+| Dropped errors, by type | 6:03 | 1:40 | 4:13 | 1:07 |
+| Tests (587) | 5:11 | 1:45 | 7:16 | 1:04 |
+| Tests of the bundler (26) | 2:12 | 0:39 | 1:24 | 0:54 |
+| Packages of the sample | 10:51 | not in it | not in it | not in it |
+| Whole job, without the wait for a place | 35:52 | 7:53 | 18:41 | 11:53 |
+
+- **The first run** began with an empty build folder; 53 % of its Rust compilations came from the compile cache.
+- **Since then** the packages of the sample are made only in the nightly, for a release and for a tag.
+- **Linux and macOS in the landing 14642:** 7:44 and 2:03 for the whole job.
+- **Two more, whole job only:** 5:39 (14632) and 3:48 (14630).
+- **Not measured:** the load of the PC during these jobs.
