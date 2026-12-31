@@ -1408,8 +1408,8 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     assert_eq!(of("baseline:appcpu"), (AlarmState::ClearedUnacknowledged, false));
     assert_eq!(of("baseline:gpu"), (AlarmState::Active, true), "nobody could tell that it is over");
     assert_eq!(of("baseline:cpu"), (AlarmState::Active, false));
-    // For a while nobody could tell how the CPU stands. It is still far above its usual, so one look settles it: the streak is only for a
-    // new alarm, and this one had its streak long ago.
+    // For a while nobody could tell how the CPU stands, and then Dyno starts anew, with no streak yet. The CPU is still far above its usual,
+    // so one look settles it: the streak is only for a new alarm.
     let unknown = dyno_core::alarms::feed::Observation {
         condition: dyno_core::alarms::feed::Condition::NotKnown,
         ..dyno_core::alarms::feed::from_baseline("System", BaselineMetric::Cpu, 0.0, &j, false)
@@ -1420,7 +1420,7 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
         core.alarms.observe(&core.store, unknown, dyno_agent::agent::now());
     }
     assert_eq!(of("baseline:cpu"), (AlarmState::Active, true));
-    dyno_agent::baselines::evaluate_alarms(&s);
+    dyno_agent::baselines::BaselineCentre::default().evaluate_alarms(&s);
     assert_eq!(
         of("baseline:cpu"),
         (AlarmState::Active, false),
