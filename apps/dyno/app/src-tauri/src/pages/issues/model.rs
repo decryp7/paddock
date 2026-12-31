@@ -281,11 +281,17 @@ pub(super) fn was_saved(file: &SavedIssues, region: &Region) -> String {
     format!("Saved {many} to {}", file.path)
 }
 
+/// The score of each day; a day that nobody read has none.
+pub(super) fn readings(read: &IssuesOverview) -> Vec<Reading> {
+    let of = |d: &DayScore| Reading::new(d.day.millis(), d.score.map(f64::from));
+    read.daily.iter().map(of).collect()
+}
+
 /// A column for each day.
 pub(super) fn columns(read: &IssuesOverview) -> Vec<Line> {
     let days = read.daily.clone();
     let logs = has_all_logs(read);
-    let readings = days.iter().map(|d| Reading::new(d.day.millis(), d.score.map(f64::from))).collect();
+    let readings = readings(read);
     let says = move |reading: &Reading, region: &Region| {
         let of = days.iter().find(|d| d.day.millis() == reading.at);
         of.map(|d| said_of_a_day(d, logs, region)).unwrap_or_default().into()
@@ -296,7 +302,7 @@ pub(super) fn columns(read: &IssuesOverview) -> Vec<Line> {
         .says(says)]
 }
 
-fn said_of_a_day(day: &DayScore, logs: bool, region: &Region) -> String {
+pub(super) fn said_of_a_day(day: &DayScore, logs: bool, region: &Region) -> String {
     let Some(score) = day.score else {
         return "Not known: the logs of this day were not read".into();
     };

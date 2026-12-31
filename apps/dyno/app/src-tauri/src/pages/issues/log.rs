@@ -244,9 +244,10 @@ impl Log {
 
     fn most(&self, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
-        let part = |name: &'static str, list: &List| {
+        let part = |id: &'static str, name: &'static str, list: &List| {
             let high = list.read(cx).whole_height(cx);
             column(t.space.s1)
+                .debug_selector(move || id.into())
                 .flex_1()
                 .min_w(px(260.0))
                 .child(title(name, cx))
@@ -256,8 +257,8 @@ impl Log {
             .flex_none()
             .items_start()
             .flex_wrap()
-            .child(part("Programs with the most issues", &self.apps))
-            .child(part("What happened", &self.kinds))
+            .child(part("most-apps", "Programs with the most issues", &self.apps))
+            .child(part("most-kinds", "What happened", &self.kinds))
     }
 
     fn all(&self, read: &IssuesOverview, wide: bool, cx: &Context<Self>) -> Div {
