@@ -456,6 +456,7 @@ mod in_a_window {
     use super::{programs, refused, LOGS};
     use crate::app::tests::Stage;
     use crate::data::Asked;
+    use crate::dto::CommandError;
     use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, ReadControl};
     use dyno_core::ports::PlatformError;
     use dyno_core::time::{Timestamp, DAY, MINUTE};
@@ -837,11 +838,69 @@ mod in_a_window {
         assert!(main.shows("programs-learning") && !main.shows("row-0"));
         main.click("dismiss-programs");
         assert!(!main.shows("programs-say"));
+        // The agent goes while the question is open.
+        main.click("forget-programs");
+        let question = opened(&stage);
         stage.agent_goes();
-        stage.until("nobody could forget them", || {
-            main.click("forget-programs");
-            dialog(&stage).is_none()
-        });
+        question.click("forget");
+        stage.until("the reason is there", || main.shows("programs-say"));
+        assert!(!main.shows("Dyno forgot the programs it knew and starts learning again."));
+        // Nobody could forget them.
+        main.click("forget-programs");
+        stage.later(Duration::from_millis(100));
+        assert!(dialog(&stage).is_none());
+    }
+
+    #[gpui::test]
+    fn a_day_folds_and_opens_again(cx: &mut TestAppContext) {
+        let old = logged(3 * DAY, IssueKind::DiskError, "", "A disk error");
+        let (stage, main) = page(
+            cx,
+            vec![Made::new(LOGS[0], vec![logged(0, IssueKind::AppCrash, "Mail", "Mail quit"), old])],
+        );
+        reads(&stage, &main);
+        stage.until("both days are there", || listed(&main) == 4);
+        main.click("row-0").press("left");
+        assert_eq!(listed(&main), 3, "its issue is hidden, the other day stays");
+        assert!(!main.shows("close-details"));
+        main.press("right");
+        assert_eq!(listed(&main), 4);
+    }
+
+    #[gpui::test]
+    fn a_page_without_an_answer_says_why_and_asks_again(cx: &mut TestAppContext) {
+        let (stage, main, _) = page_with_three(cx);
+        let fails = |stage: &Stage| {
+            stage.cx.update(|cx| {
+                Asked::<Days>::kept(cx).update(cx, |read, cx| read.answer(Err(CommandError::internal("No list came.")), cx));
+                Asked::<Programs>::kept(cx).update(cx, |read, cx| read.answer(Err(CommandError::internal("No programs came.")), cx));
+            });
+        };
+        fails(&stage);
+        assert!(main.shows("Try again") && main.shows("row-3"), "what was there stays");
+        main.click("Try again");
+        stage.until("the reason went", || !main.shows("Try again"));
+        fails(&stage);
+        main.click("tab-programs");
+        assert!(main.shows("Try again"));
+        main.click("Try again");
+        stage.until("the reason went", || !main.shows("Try again") && main.shows("forget-programs"));
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_saved_is_said(cx: &mut TestAppContext) {
+        let (stage, main, _) = page_with_three(cx);
+        main.click("dismiss").click("export-issues");
+        stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let file = tmp.path().join("missing").join("issues.jsonl");
+        stage.cx.simulate_new_path_selection(move |_| Some(file));
+        stage.until("the reason is there", || main.shows("issues-say"));
+        assert!(!main.shows("Saved 3\u{a0}issues"), "nothing was saved");
+        // It can be tried again.
+        main.click("export-issues");
+        stage.until("the dialog is open again", || stage.cx.did_prompt_for_new_path());
+        stage.cx.simulate_new_path_selection(|_| None);
     }
 
     #[gpui::test]
