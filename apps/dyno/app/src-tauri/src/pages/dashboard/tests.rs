@@ -16,6 +16,7 @@ use dyno_core::metrics::Reading;
 use dyno_core::protocol::{History, Reply};
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
+use dyno_core::widgets::wire::DashboardView;
 use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit, SurfaceView};
 use gpui::test_support::Page;
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, WindowOptions};
@@ -97,16 +98,22 @@ impl Shown {
     }
 }
 
-/// The names of the widgets that the agent has.
-fn at_the_agent(stage: &Stage) -> Vec<String> {
+/// The arrangement that the agent has.
+fn layout_at_the_agent(stage: &Stage) -> DashboardView {
     let commands = stage.cx.read(|cx| crate::data::link(cx).read(cx).commands().clone());
     match commands.layout(DynoSurface::Dashboard) {
         Ok(Reply::WidgetLayout(view)) => match *view {
-            SurfaceView::Dashboard(view) => view.layout.placements.iter().map(|p| p.id.to_string()).collect(),
+            SurfaceView::Dashboard(view) => view,
             _ => panic!("the dashboard"),
         },
         other => panic!("{other:?}"),
     }
+}
+
+/// The names of the widgets that the agent has.
+fn at_the_agent(stage: &Stage) -> Vec<String> {
+    let view = layout_at_the_agent(stage);
+    view.layout.placements.iter().map(|p| p.id.to_string()).collect()
 }
 
 #[gpui::test]
@@ -490,4 +497,121 @@ fn the_button_to_arrange_stands_beside_the_one_to_the_processes(cx: &mut TestApp
     assert_eq!(middle("board-edit"), middle("open-processes"));
     dash.page.click("board-edit");
     assert!(dash.page.shows("board-done") && !dash.page.shows("board-edit"));
+}
+
+/// Each kind that can be put on the dashboard, also those that it doesn't begin with.
+#[gpui::test]
+fn every_kind_has_something_to_show(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    dash.page.resize(1300.0, 6000.0);
+    let there = |stage: &Stage| -> Vec<_> {
+        let view = layout_at_the_agent(stage);
+        view.layout.placements.iter().map(|p| p.widget.kind).collect()
+    };
+    let all: Vec<_> = layout_at_the_agent(&stage).catalogue.kinds.iter().map(|k| k.kind).collect();
+    assert!(all.len() > 10, "{all:?}");
+    for kind in all {
+        if !there(&stage).contains(&kind) {
+            let metric = Metric::CHOICES.into_iter().find(|m| kind.accepts(m)).unwrap();
+            let widget = DashboardWidget::new(kind, metric);
+            let (span, at) = (None, None);
+            dash.edit(&stage, Edit::Add { widget, span, at });
+            // The board takes no second change while one is on its way.
+            stage.until("it is there", || {
+                there(&stage).contains(&kind) && at_the_agent(&stage).iter().all(|id| dash.has(id))
+            });
+        }
+    }
+    let ids = at_the_agent(&stage);
+    stage.until("all are drawn, and none waits", || {
+        ids.iter().all(|id| dash.has(id)) && !dash.page.shows("board-waiting")
+    });
+}
+
+/// The list moves first. At its end the board goes on.
+#[gpui::test]
+fn the_wheel_moves_the_events_before_the_board(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    shut(&stage);
+    let one = |n: i64| {
+        let mut alert = crate::testrig::alert(&n.to_string());
+        (alert.at, alert.title) = (Timestamp(n), format!("Alert {n}"));
+        alert
+    };
+    let source = dash.source(&stage);
+    stage.until("no answer of the agent is on its way", || {
+        dash.known(&stage, |known, _| {
+            !known.is_asking(Topic::Alerts) && !known.is_asking(Topic::Activities)
+        })
+    });
+    for (topic, found) in [
+        (Topic::Alerts, Found::Alerts((1..=60).map(one).collect())),
+        (Topic::Activities, Found::Activities(Vec::new())),
+    ] {
+        stage.cx.update(|cx| source.update(cx, |s, cx| s.answer(topic, Ok(found), cx)));
+    }
+    stage.cx.run_until_parked();
+    let top = || dash.page.bounds("board-widget-events").unwrap().top();
+    let down = f32::from(top()) - 250.0;
+    dash.page.resize(1300.0, 700.0);
+    dash.page.scroll("board-scroll", 0.0, -down);
+    assert!(dash.page.shows("Alert 60") && !dash.page.shows("Alert 1"));
+    let before = top();
+    dash.page.scroll("board-inside-events", 0.0, -100.0);
+    assert_eq!(top(), before, "the list moved, not the board");
+    // As a wheel does it: one step after the other.
+    let mut steps = 0;
+    while !dash.page.shows("Alert 1") {
+        dash.page.scroll("board-inside-events", 0.0, -100.0);
+        steps += 1;
+        assert!(steps < 100, "the oldest one is never reached");
+    }
+    assert!(!dash.page.shows("Alert 60"));
+    dash.page.scroll("board-inside-events", 0.0, -100.0);
+    let before = top();
+    dash.page.scroll_here(0.0, -40.0, Modifiers::default());
+    assert!(top() < before, "at its end the board goes on");
+}
+
+/// The likeliest cause stands there with its ways on, the others only when the person wants them.
+#[gpui::test]
+fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
+    use dyno_core::diagnosis::{Cause, CauseKind, Hint, HintLink};
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    stage.until("it can be asked", || dash.page.shows("Check now"));
+    assert!(!dash.page.shows("See the evidence"));
+    shut(&stage);
+    let cause = |title: &str, hints| Cause {
+        kind: CauseKind::CpuHog,
+        title: title.into(),
+        explanation: String::new(),
+        confidence: 0.8,
+        evidence: Vec::new(),
+        hints,
+        involved: Vec::new(),
+    };
+    let hint = |text: &str, link| Hint { text: text.into(), link };
+    let hints = vec![hint("Open tasks", Some(HintLink::TaskManager)), hint("Let it finish", None)];
+    let verdict = Diagnosis {
+        at: Timestamp(1),
+        window_secs: 60,
+        headline: "A build is busy".into(),
+        causes: vec![cause("Compiler", hints), cause("Low memory", Vec::new())],
+    };
+    let source = dash.source(&stage);
+    let answer = Ok(Found::Diagnosis(verdict));
+    stage
+        .cx
+        .update(|cx| source.update(cx, |s, cx| s.answer(Topic::Diagnosis, answer, cx)));
+    stage.cx.run_until_parked();
+    let buttons = ["See the evidence", "Open tasks", "Let it finish"].map(|name| dash.page.shows(name));
+    assert_eq!(buttons, [true, true, false], "a hint without a page is only words");
+    assert!(!dash.page.shows("cause-Low memory"));
+    dash.page.click("Show 1 other possible cause");
+    assert!(dash.page.shows("cause-Low memory"));
+    dash.page.click("Hide 1 other possible cause");
+    assert!(!dash.page.shows("cause-Low memory"));
 }

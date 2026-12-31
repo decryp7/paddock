@@ -193,4 +193,51 @@ mod tests {
         };
         assert_eq!(free(&calm).len(), 1);
     }
+
+    #[test]
+    fn the_history_has_its_two_lines_and_a_mark_for_each_event() {
+        use dyno_core::protocol::{BootRecord, TimelineEvent};
+        let event = |at, kind| TimelineEvent {
+            at: Timestamp(at),
+            kind,
+            label: format!("at {at}"),
+        };
+        let start = |at| BootRecord {
+            at: Timestamp(at),
+            boot_secs: None,
+            ready_secs: None,
+        };
+        let mut sample = dyno_platform::fake::quiet_sample(Timestamp(300));
+        sample.cpu.total = 20.0;
+        let mut history = History {
+            range: HistoryRange::Day,
+            from: Timestamp(100),
+            to: Timestamp(300),
+            resolution_ms: 100,
+            points: vec![dyno_core::history::point_from(&sample)],
+            events: vec![event(290, TimelineEventKind::Alert), event(150, TimelineEventKind::Network)],
+            top_consumers: Vec::new(),
+            disk_trends: Vec::new(),
+            // One before the range.
+            boots: [190, 50].map(start).into(),
+            crashes: Vec::new(),
+            core_points: Vec::new(),
+        };
+        let lines = load(&history);
+        assert_eq!(lines.iter().map(|l| l.name.as_ref()).collect::<Vec<_>>(), ["CPU", "Memory"]);
+        assert_eq!(lines[0].last(), Some(Reading::new(300, 20.0)));
+        let names = kinds();
+        let stand: Vec<_> = marks(&history)
+            .into_iter()
+            .map(|m| (m.at, names[m.kind].name.to_string(), m.name.to_string()))
+            .collect();
+        let want = [
+            (290, "Alert", "at 290"),
+            (150, "Network change", "at 150"),
+            (190, "Restart", "The computer was started"),
+        ];
+        assert_eq!(stand, want.map(|(at, kind, name)| (at, kind.to_owned(), name.to_owned())));
+        history.points.clear();
+        assert!(load(&history).is_empty(), "the chart says that nothing was measured");
+    }
 }
