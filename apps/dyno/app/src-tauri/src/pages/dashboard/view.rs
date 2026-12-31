@@ -1,66 +1,163 @@
-use super::model::{figures, Figure};
-use crate::data::Live;
-use dyno_core::metrics::SystemSample;
+//! The page: its title, the card with what is unusual, and the board.
+
+use super::keeper::AtTheAgent;
+use super::model::{self, Tone, Usual};
+use super::options;
+use super::source::Source;
+use super::tiles::{column, ink, row, sign, text, Charts, DynoTiles, CPU_VIEW};
+use crate::data::{self, Live};
+use crate::pages::{self, words};
 use dyno_core::protocol::LiveDetail;
+use dyno_core::widgets::DynoSurface;
+use gpui::button::{Button, Kind};
+use gpui::component::Icon;
 use gpui::number::Region;
 use gpui::theme::Theme;
-use gpui::{div, px, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window};
+use gpui::tip::tip;
+use gpui::{
+    div, px, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window,
+};
+use jiff::tz::TimeZone;
+use paddock_desktop::board::{Board, InView, Options};
+use paddock_desktop::layout;
 
 /// The dashboard.
 pub struct Dashboard {
-    now: Live<SystemSample>,
+    /// How long the computer is on.
+    now: Live<u64>,
+    source: Entity<Source>,
+    board: Entity<Board<DynoTiles>>,
+    zone: TimeZone,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the tests look into the charts; the widgets hold them")
+    )]
+    pub(super) charts: Charts,
+    _hears: [Subscription; 5],
 }
 
 impl Dashboard {
     /// It watches the readings as long as it is there.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::in_zone(TimeZone::system(), window, cx)
+    }
+
+    /// The same with the times of this zone.
+    pub fn in_zone(zone: TimeZone, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let charts = Charts::default();
+        let source = cx.new(Source::new);
+        let each = layout::remembered(CPU_VIEW, cx).and_then(|v| v.get("each")?.as_bool());
+        source.update(cx, |source, _| source.known.chosen.each_core = each.unwrap_or(false));
+        let tiles = DynoTiles::new(source.clone(), zone.clone(), charts.clone());
+        let board = cx.new(|cx| Board::new(AtTheAgent, tiles, cx).in_zone(zone.clone()));
+        let link = data::link(cx).clone();
+        let hears = [
+            cx.subscribe(&board, |page, board, InView(ids): &InView, cx| {
+                let widgets: Vec<_> = ids.iter().filter_map(|id| board.read(cx).widget(id).cloned()).collect();
+                page.source.update(cx, |source, cx| source.sees(widgets.iter(), cx));
+            }),
+            cx.subscribe_in(&board, window, |_, board, Options(id): &Options, window, cx| {
+                options::show(board.clone(), id.clone(), window, cx);
+            }),
+            // A widget can't ask the board while it is drawn.
+            cx.observe(&board, |page, board, cx| {
+                let arranging = board.read(cx).is_editing();
+                page.source.update(cx, |source, _| source.known.arranging = arranging);
+            }),
+            cx.subscribe(&link, |page, _, surface: &DynoSurface, cx| {
+                if *surface == DynoSurface::Dashboard {
+                    page.board.update(cx, |board, cx| board.reload(cx));
+                }
+            }),
+            cx.observe(&source, |page, _, cx| {
+                page.board.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }),
+        ];
         Self {
             now: Live::new(
                 LiveDetail::Summary,
                 cx,
                 |page: &mut Self| &mut page.now,
-                |update| Some(update.system.clone()),
+                |update| Some(update.system.uptime_secs),
             ),
+            source,
+            board,
+            zone,
+            charts,
+            _hears: hears,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn board(&self) -> &Entity<Board<DynoTiles>> {
+        &self.board
+    }
+
+    #[cfg(test)]
+    pub(super) fn source(&self) -> &Entity<Source> {
+        &self.source
+    }
+
+    /// Whether what is measured now is usual at this time of the week.
+    fn usual(&self, cx: &App) -> Option<Div> {
+        let overview = self.source.read(cx).known.usual.last()?;
+        let t = Theme::get(cx);
+        let quiet = || text(t.text.label).text_color(t.colors.text_muted);
+        let items = match model::usual(overview, &self.zone, Region::get(cx))? {
+            Usual::Line(line) => return Some(quiet().child(line)),
+            Usual::Unusual(items) => items,
+        };
+        let one = |(n, item): (usize, model::Unusual)| {
+            let tone = if item.strong { Tone::Warning } else { Tone::Info };
+            let words = div().min_w(px(0.0)).child(item.title).child(quiet().child(item.more));
+            row(t.space.s2)
+                .id(("unusual", n))
+                .flex_1()
+                .min_w(px(240.0))
+                .items_start()
+                .child(Icon::new(sign(tone)).size(px(16.0)).flex_none().text_color(ink(tone, t)))
+                .child(words)
+                .tooltip(tip(item.why))
+        };
+        let items = div()
+            .flex()
+            .flex_wrap()
+            .gap(t.space.s4)
+            .children(items.into_iter().enumerate().map(one));
+        Some(
+            column(t.space.s2)
+                .p(t.density.card_padding)
+                .rounded(t.radius.card)
+                .border_1()
+                .border_color(t.colors.hairline)
+                .bg(t.colors.surface_1)
+                .child(quiet().font_weight(FontWeight::MEDIUM).child("Is this normal?"))
+                .child(items),
+        )
     }
 }
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
-        let draw = |sample: &SystemSample| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(t.density.card_gap)
-                .children(figures(sample, Region::get(cx)).map(|f| card(f, cx)))
+        let up = self.now.reading().last().map(|up| format!("On for {}", words::duration(*up)));
+        let title = div()
+            .flex_1()
+            .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child("Dashboard"))
+            .children(up.map(|up| text(t.text.label).text_color(t.colors.text_muted).child(up)));
+        let processes = Button::new("open-processes", Kind::Ordinary, "Open Processes").on_click(|_, _, cx| pages::go("processes", cx));
+        let board = |_: &u64| {
+            column(t.space.s4)
+                .size_full()
+                .children(self.usual(cx))
+                .child(div().flex_1().min_h(px(0.0)).child(self.board.clone()))
         };
-        div().size_full().p(t.space.s6).child(self.now.draw("now", draw, cx))
+        column(t.space.s4)
+            .size_full()
+            .p(t.space.s6)
+            .child(row(t.space.s4).child(title).child(processes))
+            .child(div().flex_1().min_h(px(0.0)).child(self.now.draw("now", board, cx)))
     }
-}
-
-fn card(figure: Figure, cx: &App) -> impl IntoElement + use<> {
-    let t = Theme::get(cx);
-    let (value, muted) = (SharedString::from(figure.value), t.colors.text_muted);
-    let found = SharedString::from(format!("{}: {value}", figure.title));
-    div()
-        .debug_selector(move || found.to_string())
-        .w(px(220.0))
-        .flex()
-        .flex_col()
-        .gap(t.space.s2)
-        .p(t.density.card_padding)
-        .rounded(t.radius.card)
-        .border_1()
-        .border_color(t.colors.hairline)
-        .bg(t.colors.surface_1)
-        .child(div().text_size(t.text.label.size).text_color(muted).child(figure.title))
-        .child(
-            div()
-                .text_size(t.text.display.size)
-                .line_height(t.text.display.line)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(value),
-        )
-        .child(div().text_size(t.text.body.size).text_color(muted).child(figure.note))
 }

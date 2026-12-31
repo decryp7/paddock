@@ -43,11 +43,14 @@ pub(crate) fn ago(at: Timestamp, now: Timestamp) -> String {
         let n = past / each;
         format!("{n} {one}{} ago", if n == 1 { "" } else { "s" })
     };
-    match past {
-        ..MINUTE => "just now".into(),
-        ..HOUR => some(MINUTE, "minute"),
-        ..DAY => some(HOUR, "hour"),
-        _ => some(DAY, "day"),
+    if past < MINUTE {
+        "just now".into()
+    } else if past < HOUR {
+        some(MINUTE, "minute")
+    } else if past < DAY {
+        some(HOUR, "hour")
+    } else {
+        some(DAY, "day")
     }
 }
 

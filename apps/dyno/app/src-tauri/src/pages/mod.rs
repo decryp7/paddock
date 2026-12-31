@@ -47,7 +47,7 @@ pub const PLACES: [Place; 21] = [
         name: "Dashboard",
         icon: IconName::LayoutDashboard,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(dashboard::Dashboard::new).into()),
+        shows: Shows::Page(|window, cx| cx.new(|cx| dashboard::Dashboard::new(window, cx)).into()),
     },
     Place {
         inside: Some("dashboard"),

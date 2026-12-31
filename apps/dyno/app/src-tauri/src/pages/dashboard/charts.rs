@@ -1,0 +1,184 @@
+//! The two charts with a time axis: the history, and the free space of a drive. Each keeps its zoom while the readings are renewed.
+
+use super::source::Source;
+use dyno_core::forecast::{DiskTrend, Forecast};
+use dyno_core::history::HistoryRange;
+use dyno_core::protocol::{History, TimelineEventKind};
+use gpui::chart::{Axis, Chart, Data, Line, Mark, MarkKind, Measure, Reading, Scale, Style};
+use gpui::number::Thousand;
+use gpui::{AppContext, Context, Entity, IntoElement, Render, Window};
+use jiff::tz::TimeZone;
+use std::rc::Rc;
+
+const DAY: f64 = 86_400_000.0;
+/// The line has a gap when so many readings in a row are missing: the computer was off or slept.
+const MISSING: i64 = 3;
+/// The kinds of marks, in the order of the chart's.
+const KINDS: [TimelineEventKind; 3] = [TimelineEventKind::Alert, TimelineEventKind::Boot, TimelineEventKind::Network];
+
+/// What a chart shows of the history.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shows {
+    /// The load and the memory, with what has happened.
+    Load,
+    /// The free space of the chosen drive.
+    Free,
+}
+
+/// A chart that takes the history of the range that the person chose.
+pub(super) struct Past {
+    shows: Shows,
+    chart: Entity<Chart>,
+    /// What stands in the chart now: the history with its range, and the drive.
+    now: Option<(Rc<History>, HistoryRange, usize)>,
+}
+
+impl Past {
+    pub fn new(shows: Shows, zone: &TimeZone, source: &Entity<Source>, cx: &mut Context<Self>) -> Self {
+        let axis = cx.new(|_| Axis::new(0, 1).in_zone(zone.clone()));
+        let chart = cx.new(|cx| match shows {
+            Shows::Load => Chart::new("Processor and memory", axis, cx)
+                .scale(Scale::Zero(Some(100.0)))
+                .measure(Measure::percent())
+                .kinds(kinds()),
+            Shows::Free => Chart::new("Free space", axis, cx).measure(Measure::bytes(Thousand::Storage, "")),
+        });
+        let mut this = Self { shows, chart, now: None };
+        this.take(source, cx);
+        cx.observe(source, |this, source, cx| this.take(&source, cx)).detach();
+        this
+    }
+
+    /// The history as it is now. The part that the person zoomed to stays, unless they chose another range or drive.
+    fn take(&mut self, source: &Entity<Source>, cx: &mut Context<Self>) {
+        let known = &source.read(cx).known;
+        let (range, drive) = (known.chosen.range, known.chosen.drive);
+        let Some(history) = known.history().and_then(|h| h.last()).cloned() else {
+            return;
+        };
+        let same = |(h, r, d): &(Rc<History>, HistoryRange, usize)| Rc::ptr_eq(h, &history) && (*r, *d) == (range, drive);
+        if self.now.as_ref().is_some_and(same) {
+            return;
+        }
+        let another = self.now.as_ref().is_none_or(|(_, r, d)| (*r, *d) != (range, drive));
+        let (lines, marks, to) = match self.shows {
+            Shows::Load => (load(&history), marks(&history), history.to.millis()),
+            Shows::Free => {
+                let trends = &history.disk_trends;
+                let lines = trends.get(drive).or(trends.first()).map(free).unwrap_or_default();
+                let to = lines.iter().filter_map(|l| Some(l.last()?.at)).fold(history.to.millis(), i64::max);
+                (lines, Vec::new(), to)
+            }
+        };
+        self.chart.update(cx, |chart, cx| {
+            chart.axis().clone().update(cx, |axis, cx| {
+                axis.set_whole(history.from.millis(), to);
+                if another {
+                    axis.show_whole();
+                }
+                cx.notify();
+            });
+            chart.set(Data::Lines(lines), cx);
+            chart.set_marks(marks, cx);
+        });
+        self.now = Some((history, range, drive));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn chart(&self) -> &Entity<Chart> {
+        &self.chart
+    }
+}
+
+impl Render for Past {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.chart.clone()
+    }
+}
+
+fn kinds() -> Vec<MarkKind> {
+    let kind = |kind: &TimelineEventKind| match kind {
+        TimelineEventKind::Alert => MarkKind {
+            name: "Alert".into(),
+            color: |c| c.danger,
+        },
+        TimelineEventKind::Boot => MarkKind {
+            name: "Restart".into(),
+            color: |c| c.chart_4,
+        },
+        TimelineEventKind::Network => MarkKind {
+            name: "Network change".into(),
+            color: |c| c.chart_7,
+        },
+    };
+    KINDS.iter().map(kind).collect()
+}
+
+fn load(history: &History) -> Vec<Line> {
+    // The history without a point is an empty chart, which says so.
+    if history.points.is_empty() {
+        return Vec::new();
+    }
+    let line = |name, value: fn(&dyno_core::history::HistoryPoint) -> f32| {
+        let readings = history.points.iter().map(|p| Reading::new(p.at.millis(), f64::from(value(p))));
+        Line::new(name, readings.collect()).gap_after(history.resolution_ms * MISSING)
+    };
+    vec![line("CPU", |p| p.cpu).style(Style::Area), line("Memory", |p| p.memory)]
+}
+
+fn marks(history: &History) -> Vec<Mark> {
+    let mark = |e: &dyno_core::protocol::TimelineEvent| {
+        Some(Mark {
+            at: e.at.millis(),
+            kind: KINDS.iter().position(|k| *k == e.kind)?,
+            name: e.label.clone().into(),
+        })
+    };
+    history.events.iter().filter_map(mark).collect()
+}
+
+/// What was free, and where that leads to. The way to a day far away is shown only so far that the past can still be seen.
+fn free(trend: &DiskTrend) -> Vec<Line> {
+    let readings: Vec<_> = trend.points.iter().map(|p| Reading::new(p.at.millis(), p.free as f64)).collect();
+    let (first, last) = (readings.first().copied(), readings.last().copied());
+    let mut lines = vec![Line::new("Free", readings).style(Style::Area)];
+    if let (Forecast::FullInDays(days), Some(first), Some(last)) = (trend.forecast, first, last) {
+        let left = (f64::from(days) * DAY).max(1.0);
+        let shown = left.min((last.at - first.at).max(1) as f64 * 3.0);
+        let then = last.value.map(|v| v * (1.0 - shown / left));
+        lines.push(Line::new("At this pace", vec![last, Reading::new(last.at + shown as i64, then)]).style(Style::Dashed));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dyno_core::forecast::DiskTrendPoint;
+    use dyno_core::time::Timestamp;
+
+    #[test]
+    fn the_way_to_a_full_drive_leaves_room_for_the_past() {
+        let trend = |days| DiskTrend {
+            disk: "Main".into(),
+            total: 1000,
+            points: [(0, 900), (DAY as i64, 800)]
+                .map(|(at, free)| DiskTrendPoint { at: Timestamp(at), free })
+                .into(),
+            forecast: Forecast::FullInDays(days),
+        };
+        let end = |days| free(&trend(days))[1].last().unwrap();
+        assert_eq!(end(2.0), Reading::new(3 * DAY as i64, 0.0), "the day itself");
+        assert_eq!(
+            end(300.0),
+            Reading::new(4 * DAY as i64, 800.0 * (1.0 - 3.0 / 300.0)),
+            "only the way there"
+        );
+        let calm = DiskTrend {
+            forecast: Forecast::NotFilling,
+            ..trend(1.0)
+        };
+        assert_eq!(free(&calm).len(), 1);
+    }
+}

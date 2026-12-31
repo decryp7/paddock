@@ -46,12 +46,20 @@ pub(crate) struct Stage {
     pub toaster: Arc<FakeToaster>,
     /// Whether the agent's own readings reach the windows.
     pub readings: Arc<Mutex<bool>>,
-    _tmp: paddock_testkit::PrivateTemp,
+    tmp: paddock_testkit::PrivateTemp,
 }
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
+        Self::with_settings(cx, &serde_json::json!({}))
+    }
+
+    /// These settings are there from an earlier run.
+    pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
+        let earlier = Dirs::at(tmp.path().join("data"));
+        paddock_env::create_private_dir_all(earlier.root()).unwrap();
+        std::fs::write(earlier.settings(), settings.to_string()).unwrap();
         let login = FakeLogin::new(tmp.path());
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
@@ -82,10 +90,14 @@ impl Stage {
             agent,
             toaster,
             readings,
-            _tmp: tmp,
+            tmp,
         };
         stage.until("the agent answers", || stage.link().connected());
         stage
+    }
+
+    pub fn settings_file(&self) -> std::path::PathBuf {
+        Dirs::at(self.tmp.path().join("data")).settings()
     }
 
     pub fn window(&self, name: &'static str) -> Page {
@@ -157,7 +169,7 @@ fn the_folder_is_checked_before_anything_is_read() {
 #[gpui::test]
 fn the_first_page_shows_what_the_agent_measures(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.until("the readings are there", || stage.main().shows("Processor: 5 %"));
+    stage.until("the readings are there", || stage.main().shows("CPU: 5 %"));
     assert!(stage.main().shows("Memory: 50 %"));
 }
 
