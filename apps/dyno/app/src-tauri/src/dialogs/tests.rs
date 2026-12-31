@@ -3,16 +3,15 @@
 use crate::app::tests::{path, Stage};
 use crate::data;
 use crate::front::fake::FakeDesk;
-#[cfg(unix)]
-use dyno_core::jobs::JobKind;
+use dyno_core::jobs::{JobKind, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::process::{Locker, ProcessRef};
 use dyno_core::read_via::ReadVia;
+use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, FakeOp};
 use gpui::test_support::Page;
 use gpui::{SharedString, TestAppContext};
 use paddock_desktop::dialogs;
-#[cfg(unix)]
 use paddock_jobs::wire::WireState;
 use std::sync::Arc;
 
@@ -277,31 +276,45 @@ fn runs(stage: &Stage, file: &std::path::Path) {
     stage.until("the agent knows it", || stage.main().shows("cpu Editor: 1\u{a0}%"));
 }
 
-/// The file has no contents on the disk, and reading its zeros takes seconds; the cancel needs a moment. On Windows such a file would
-/// take its whole size.
-#[cfg(unix)]
+/// No file is read before the test says so. So the reading can't be over before the dialog closes, however fast the computer is.
 #[gpui::test]
 fn who_closes_the_dialog_or_quits_ends_the_reading(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("editor");
-    std::fs::File::create(&file).unwrap().set_len(2 << 30).unwrap();
+    std::fs::write(&file, "abc").unwrap();
     runs(&stage, &file);
-    let state = || {
-        let all = stage.agent.shared().jobs.statuses();
-        all.into_iter().rfind(|j| j.kind == JobKind::FileHash.slug()).map(|j| j.state)
+    let shared = stage.agent.shared();
+    let goes = || {
+        let all = shared.jobs.statuses();
+        let mut goes = all
+            .into_iter()
+            .filter(|j| j.kind == JobKind::FileHash.slug() && matches!(j.state, WireState::Queued | WireState::Running(_)));
+        goes.next().map(|j| j.id)
     };
-    let page = open(&stage, |name, process, window, cx| {
-        super::search_the_hash(name, process, window, cx)
-    });
-    stage.until("the agent reads", || matches!(state(), Some(WireState::Running { .. })));
+    let opens = || {
+        open(&stage, |name, process, window, cx| {
+            super::search_the_hash(name, process, window, cx)
+        })
+    };
+    let held = shared.hasher.holds();
+    let page = opens();
+    stage.until("the agent reads", || goes().is_some());
+    let first = goes().unwrap();
     page.click("hash-close");
-    stage.until("the reading was cancelled", || matches!(state(), Some(WireState::Cancelled(_))));
+    // The agent begins another one for the same file only when the first is cancelled.
+    let source = HashSource::Process(editor());
+    let begins = || shared.jobs.start(&shared, JobSpec::FileHash { source: source.clone() }).unwrap().id;
+    stage.until("the first one is cancelled", || begins() != first);
+    drop(held);
+    stage.until("both ended", || goes().is_none());
 
-    let page = open(&stage, |name, process, window, cx| {
-        super::search_the_hash(name, process, window, cx)
-    });
-    stage.until("the agent reads again", || matches!(state(), Some(WireState::Running { .. })));
+    // The dialog is still open when Dyno quits.
+    std::fs::write(&file, "abcd").unwrap();
+    let held = shared.hasher.holds();
+    let page = opens();
+    stage.until("the agent reads again", || goes().is_some());
+    drop(held);
     stage.link().quit();
     assert!(!stage.agent.runs());
     page.click("hash-close");

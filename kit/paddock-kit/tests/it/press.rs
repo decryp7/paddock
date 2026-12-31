@@ -227,3 +227,56 @@ impl Render for Over {
             .child(div().absolute().top_0().child(Still::new("block", block)))
     }
 }
+
+/// The two buttons of a dialog. The right one says how far it is.
+struct Row {
+    says: &'static str,
+    did: usize,
+}
+
+impl Render for Row {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let click = cx.listener(|row: &mut Self, _, _, _| row.did += 1);
+        div()
+            .size_full()
+            .flex()
+            .justify_end()
+            .child(gpui::focus::base(window, cx))
+            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(click))
+            .child(Button::new("save", Kind::Main, self.says))
+    }
+}
+
+/// The person presses near the edge of "Cancel", and the button beside it gets other words before the release.
+#[gpui::test]
+fn a_button_that_gets_other_words_moves_nothing_under_a_press(cx: &mut TestAppContext) {
+    const WORDS: [&str; 2] = ["Saving...", "Save all the changes"];
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let window = super::open(&cx, |_| Row { says: WORDS[0], did: 0 });
+    cx.update(|cx| window.update(cx, |_, window, _| window.activate_window())).unwrap();
+    let page = Page::new("row", window.into(), &cx);
+    let says = |words: &'static str| {
+        let set = |row: &mut Row, _: &mut Window, cx: &mut Context<Row>| {
+            row.says = words;
+            cx.notify();
+        };
+        cx.update(|cx| window.update(cx, set)).unwrap();
+        cx.run_until_parked();
+    };
+    for (n, [before, after]) in [WORDS, [WORDS[1], WORDS[0]]].into_iter().enumerate() {
+        says(before);
+        let place = page.bounds("cancel").unwrap();
+        // It would move to the left when the other one grows, else to the right.
+        let edge = place.size.width.as_f32() / 2.0 - 3.0;
+        page.hold("cancel", if n == 0 { edge } else { -edge }, 0.0);
+        says(after);
+        assert_eq!(page.bounds("cancel").unwrap(), place, "{after}");
+        page.release();
+        assert_eq!(window.read_with(&cx, |row, _| row.did).unwrap(), n + 1, "{after}");
+        assert_ne!(
+            page.bounds("cancel").unwrap(),
+            place,
+            "{after}: the words have their own room again"
+        );
+    }
+}

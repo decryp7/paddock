@@ -854,7 +854,7 @@ mod tests {
         assert!(matches!(t.read(), Err(NoLimit::NotReported(m)) if m.contains("virtual machines")));
         write(&root.join("devices/system/cpu/cpu0/other"), "1");
         assert!(t.read().is_err());
-        assert!(LinuxThrottle::new(root.join("gone")).read().is_err());
+        assert!(LinuxThrottle::new(root.join("missing")).read().is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 

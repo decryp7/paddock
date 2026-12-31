@@ -222,12 +222,8 @@ impl Axis {
         self.cursor
     }
 
-    /// Where the cursor stands in a chart of this width, when its time is seen. At an edge half a pixel more is the edge too.
-    pub(super) fn cursor_x(&self, width: f32) -> Option<f32> {
-        self.place(self.cursor?, width)
-    }
-
-    fn place(&self, at: i64, width: f32) -> Option<f32> {
+    /// Where a time stands in a chart of this width, when it is seen. At an edge half a pixel more is the edge too.
+    pub(super) fn place(&self, at: i64, width: f32) -> Option<f32> {
         let x = self.x(at as f64, width);
         (-0.5..=width + 0.5).contains(&x).then(|| x.clamp(0.0, width))
     }
@@ -247,11 +243,6 @@ impl Axis {
         if self.chooses && at.is_some() {
             self.chosen = at;
         }
-    }
-
-    /// Where the chosen time stands, when it is seen.
-    pub(super) fn chosen_x(&self, width: f32) -> Option<f32> {
-        self.place(self.chosen?, width)
     }
 
     /// Points to a time, or to none.
