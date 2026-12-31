@@ -13,7 +13,7 @@ use crate::number::Region;
 use crate::press::Clicks;
 use crate::text::t;
 use crate::theme::{Contrast, TextSize, Theme};
-use crate::tip::{named, tip};
+use crate::tip::{tip, whole};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -957,7 +957,7 @@ fn words(id: impl Into<gpui::ElementId>, text: SharedString, weight: FontWeight,
         .min_w(px(0.0))
         .truncate()
         .child(text.clone())
-        .when(cut, |d| d.tooltip(named("whole-text", text)))
+        .when(cut, |d| d.tooltip(whole(text)))
         .into_any_element()
 }
 

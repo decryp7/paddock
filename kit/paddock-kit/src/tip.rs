@@ -14,7 +14,12 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     named("tip", text)
 }
 
-/// The same, with a name for tests.
+/// The whole of a text that is cut off, or may be.
+pub fn whole(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    named("whole-text", text)
+}
+
+/// A hint with a name for tests.
 pub(crate) fn named(name: &'static str, text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |window, cx| {

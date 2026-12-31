@@ -17,7 +17,7 @@ use crate::number::{Region, Thousand};
 use crate::press::Clicks;
 use crate::text::t;
 use crate::theme::{Colors, Contrast, Theme};
-use crate::tip::named;
+use crate::tip::whole;
 use gpui::accesskit::{Role, Toggled};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -963,7 +963,7 @@ fn words(id: impl Into<ElementId>, name: SharedString, room: Pixels, theme: &The
         .max_w(room)
         .truncate()
         .child(name.clone())
-        .when(cut, |d| d.tooltip(named("whole-text", name)))
+        .when(cut, |d| d.tooltip(whole(name)))
 }
 
 impl Render for Chart {
