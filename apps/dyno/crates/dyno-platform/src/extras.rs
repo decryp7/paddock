@@ -308,9 +308,14 @@ pub fn software_list(r: &dyn ToolRunner, os: &str) -> SoftwareInventory {
             }
         }
         _ => {
+            // Who made a package comes with the same call. `Maintainer`: manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html. `VENDOR`,
+            // and nothing instead of "(none)" for a package without one: rpm.org/docs/6.0.x/man/rpm-queryformat.7.
             let attempts: [(&str, &[&str]); 3] = [
-                ("dpkg-query", &["-W", "-f=${Package}\t${Version}\n"]),
-                ("rpm", &["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\n"]),
+                ("dpkg-query", &["-W", "-f=${Package}\t${Version}\t${Maintainer}\n"]),
+                (
+                    "rpm",
+                    &["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%|VENDOR?{%{VENDOR}}:{}|\n"],
+                ),
                 ("pacman", &["-Q"]),
             ];
             for (program, args) in attempts {

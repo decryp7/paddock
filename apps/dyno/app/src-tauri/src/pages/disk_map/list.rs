@@ -339,10 +339,7 @@ impl Rows for Things {
             "share" if self.bars && thing.bytes.is_some() => {
                 Some(self.share_bar(thing.what, thing.bytes?, self.text(place, column, cx), cx))
             }
-            _ => match thing.short(column, self.of, Region::get(cx)) {
-                Short::Says(_) => None,
-                short => Some(short.draw(cx)),
-            },
+            _ => thing.short(column, self.of, Region::get(cx)).cell(cx),
         }
     }
 
