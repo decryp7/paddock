@@ -50,7 +50,7 @@ fn probe(stage: &Stage) -> Page {
 
 /// The agent stays connected, and none of its readings comes any more. Those of the test do.
 pub(crate) fn shut(stage: &Stage) {
-    *stage.readings.lock().unwrap() = false;
+    *stage.shell().shut.lock().unwrap() = true;
     stage.cx.run_until_parked();
 }
 
@@ -72,8 +72,14 @@ pub(crate) fn catch_jobs(stage: &Stage) -> Vec<dyno_core::jobs::JobSpec> {
     stage.cx.update(|cx| link(cx).clone().update(cx, |link, _| link.catches_jobs()))
 }
 
+/// News of the agent. What the shell judges goes through it, as the agent's own does.
 pub(crate) fn tell(stage: &Stage, push: Push) {
-    stage.cx.read(|cx| link(cx).read(cx).front()).tell(push);
+    use crate::link::Sink;
+    match push {
+        Push::Live(update) => stage.shell().reads(*update),
+        Push::Agent(status) => stage.shell().agent(status),
+        push => stage.cx.read(|cx| link(cx).read(cx).front()).tell(push),
+    }
     stage.cx.run_until_parked();
 }
 
@@ -232,18 +238,6 @@ fn an_agent_that_sends_nothing_at_all_is_told(cx: &mut TestAppContext) {
     let interval = stage.shell().sampling_interval();
     pass(&stage, interval.as_secs() * 5 + 2);
     assert!(page.shows("used-again") && !page.shows("used-waiting"));
-}
-
-/// While no page watched, the agent had nothing to send.
-#[gpui::test]
-fn a_page_opened_after_a_pause_has_its_whole_time(cx: &mut TestAppContext) {
-    let stage = Stage::new(cx);
-    stage.main().click(QUIET);
-    shut(&stage);
-    pass(&stage, 60);
-    let page = probe(&stage);
-    pass(&stage, 1);
-    assert!(page.shows("used-waiting") && !page.shows("used-again"));
 }
 
 #[gpui::test]

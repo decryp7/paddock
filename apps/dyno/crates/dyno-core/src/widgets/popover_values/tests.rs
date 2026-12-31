@@ -160,11 +160,11 @@ fn a_shelved_alarm_is_not_active_and_no_alarms_is_a_calm_empty_that_opens_alarms
 fn an_alarm_store_that_fails_is_an_error_with_retry_for_this_placement() {
     let minute = Minute::default();
     let mut inputs = Inputs::empty(NOW, &minute);
-    inputs.alarms = Source::Failed("locked".into());
+    inputs.alarms = Source::Failed("The alarms could not be opened.".into());
     let s = state(&PopoverWidget::ActiveAlarms, &id("active-alarms"), &inputs).unwrap();
     let S::Error { title, cause, next } = s else { panic!("{s:?}") };
     assert_eq!(title, "Couldn't read alarms");
-    assert_eq!(cause.as_deref(), Some("The alarm store didn't answer."));
+    assert_eq!(cause.as_deref(), Some("The alarms could not be opened."));
     assert_eq!(next.unwrap().action, WidgetActionId::Retry(id("active-alarms")));
 }
 
@@ -309,7 +309,7 @@ fn a_disconnected_volume_is_an_empty_that_says_what_the_person_gains_and_offers_
 #[test]
 fn a_failing_volume_list_is_an_error() {
     let s = run(&PopoverWidget::disk(VolumeChoice::All), |i| i.volumes = Source::Failed("x".into())).unwrap();
-    assert!(matches!(&s, S::Error { title, .. } if title == "Couldn't read volumes"));
+    assert!(matches!(&s, S::Error { title, cause, .. } if title == "Couldn't read volumes" && cause.as_deref() == Some("x")));
 }
 
 // ---- live kinds ----
@@ -469,7 +469,7 @@ fn reading_the_logs_is_working_with_a_count_of_events_so_far() {
     );
     assert!(last.is_some());
     let s = run(&PopoverWidget::LastIssue, |i| i.issues = Source::Failed("x".into())).unwrap();
-    assert!(matches!(&s, S::Error { title, .. } if title == "Couldn't read issues"));
+    assert!(matches!(&s, S::Error { title, cause, .. } if title == "Couldn't read issues" && cause.as_deref() == Some("x")));
 }
 
 // ---- pinned counters ----
@@ -602,6 +602,11 @@ fn the_agent_stopped_notice_names_the_time_of_the_last_reading_and_offers_a_rest
     assert_eq!(n.detail, "Readings paused at 14:28");
     assert_eq!(n.action.unwrap().action, WidgetActionId::RestartAgent);
     assert_eq!(agent_stopped(None, &zone).detail, "No readings yet");
+    let n = agent_silent(Some(at), &zone);
+    assert_eq!(
+        (n.title.as_str(), n.detail.as_str()),
+        ("The agent sends nothing new", "Readings paused at 14:28")
+    );
 }
 
 #[test]
@@ -640,6 +645,7 @@ fn every_action_has_one_effect() {
     );
     assert_eq!(WidgetActionId::Retry(id("x")).effect(), Refresh);
     assert_eq!(WidgetActionId::RestartAgent.effect(), RestartAgent);
+    assert_eq!(WidgetActionId::Reconnect.effect(), Reconnect);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use dyno_core::extras::software::InventoryFormat;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::read_at::Wants;
 use dyno_core::report::ReportFormat;
-use dyno_core::widgets::popover_values::{Navigate, WidgetActionId};
+use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues, WidgetActionId};
 use dyno_core::widgets::{DynoSurface, SurfaceEdit};
 use paddock_widgets::{PreviewReply, PreviewRequest, Previews};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -94,7 +94,10 @@ impl Commands {
             request,
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
-        let saves = matches!(request, Request::SaveSettings { .. });
+        let saves = matches!(
+            request,
+            Request::SaveSettings { .. } | Request::UpsertAlertRule { .. } | Request::DeleteAlertRule { .. }
+        );
         let reply = self.logged(request, wants, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {
@@ -216,6 +219,11 @@ impl Commands {
         self.agent.call(what.request(utf8_path(&path)?)).map(Some)
     }
 
+    /// What the popup would show now, for its preview in the settings. The popup doesn't open for it. It waits for the agent.
+    pub fn popover_preview(&self) -> PopoverSurfaceValues {
+        self.shell.popover_preview()
+    }
+
     /// Whether the agent keeps measuring after a plain Quit, asked of the system now (it can take a moment). The menus then show
     /// "Quit Dyno (keeps measuring)".
     ///
@@ -257,6 +265,10 @@ impl crate::actions::ActionPorts for Commands {
     }
     fn restart_agent(&self) {
         self.link.retry();
+    }
+    fn reconnect(&self) {
+        self.shell.tries_again();
+        self.link.reconnect();
     }
 }
 

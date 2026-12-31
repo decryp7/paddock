@@ -579,6 +579,8 @@ mod tests {
         std::fs::create_dir(&by_uuid).unwrap();
         std::os::unix::fs::symlink(&dev, by_uuid.join("1111-AAAA")).unwrap();
         std::os::unix::fs::symlink(&other, by_uuid.join("2222-BBBB")).unwrap();
+        // A drive that was pulled out can leave its link for a moment.
+        std::os::unix::fs::symlink(t.path().join("sdz1"), by_uuid.join("0000-GONE")).unwrap();
         assert_eq!(linux_identity(&by_uuid, &on(&dev.to_string_lossy())).as_deref(), Some("1111-AAAA"));
         assert_eq!(
             linux_identity(&by_uuid, &on(&other.to_string_lossy())).as_deref(),

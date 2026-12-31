@@ -404,7 +404,7 @@ fn save_inventory(shared: &Shared, path: &str, format: InventoryFormat) -> Resul
 }
 
 /// When the computer started, when the system says it.
-fn computer_started() -> Option<Timestamp> {
+pub(crate) fn computer_started() -> Option<Timestamp> {
     let secs = sysinfo::System::boot_time()
         .inspect_err(|why| log::warn!("the time when the computer started is unavailable (sysinfo): {why}"))
         .ok()?;

@@ -1,6 +1,6 @@
 //! A page that is opened again, and one that stays open. This holds for all of them.
 
-use super::{extras, go, power, Shows, PLACES};
+use super::{extras, go, power, PLACES};
 use crate::app::tests::Stage;
 use crate::data::asked::Heard;
 use crate::data::Counts;
@@ -61,7 +61,7 @@ fn page_of(id: &'static str) -> &'static str {
 
 /// Opens each page and each tab, and hands over its id with what it asked.
 pub(super) fn each_page(stage: &Stage, main: &Page, mut looks: impl FnMut(&'static str, Vec<&'static str>)) {
-    for place in PLACES.iter().filter(|place| matches!(place.shows, Shows::Page(_))) {
+    for place in &PLACES {
         let ids: Vec<_> = match place.id {
             "extras" => extras::TABS.iter().map(|tab| tab.id).collect(),
             "power" => power::TABS.iter().map(|tab| tab.id).collect(),

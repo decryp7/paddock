@@ -201,6 +201,24 @@ fn losing_the_agent_gives_one_notice_and_stale_values_and_restart_is_offered() {
     assert_eq!(m.due(at.plus(60 * SECOND)), None);
 }
 
+/// Connected is not measuring. The next reading ends it; that the agent stops as well is said instead.
+#[test]
+fn a_silent_agent_gives_old_values_until_the_next_reading() {
+    let mut m = model();
+    m.on_live(&update(T0, 10.0));
+    m.agent_silent(T0.plus(20 * SECOND));
+    m.agent_silent(T0.plus(21 * SECOND));
+    let v = m.values(T0.plus(21 * SECOND), &zone());
+    assert_eq!(v.notice_kind, Some(PopoverNoticeKind::AgentSilent));
+    assert_eq!(old(&m, T0.plus(21 * SECOND)), [("cpu-memory".into(), true)]);
+    assert!(m.agent_back() && !m.agent_back());
+    m.on_live(&update(T0.plus(22 * SECOND), 20.0));
+    assert_eq!(m.values(T0.plus(22 * SECOND), &zone()).notice, None);
+    m.agent_silent(T0.plus(50 * SECOND));
+    m.agent_lost(T0.plus(51 * SECOND));
+    assert_eq!(m.values(T0, &zone()).notice_kind, Some(PopoverNoticeKind::AgentStopped));
+}
+
 #[test]
 fn when_the_agent_is_back_the_notice_goes_and_everything_is_asked_again() {
     let mut m = model();

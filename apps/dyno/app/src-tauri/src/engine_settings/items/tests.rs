@@ -17,6 +17,7 @@ use paddock_desktop::windows;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn commands(stage: &Stage) -> Arc<Commands> {
     stage.cx.read(|cx| data::link(cx).read(cx).commands().clone())
@@ -399,6 +400,91 @@ fn closing_the_window_saves_what_was_typed(cx: &mut TestAppContext) {
     page.click_close();
     stage.until("it is closed", || stage.cx.read(|cx| windows::get("settings", cx)).is_none());
     assert_eq!(label(&stage, 0), "Chip");
+}
+
+#[gpui::test]
+fn the_order_is_kept_when_the_agent_starts_anew(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<Popup>(&stage);
+    page.click("up-cpu-memory");
+    let moved = ["active-alarms", "cpu-memory", "disk-space"];
+    stage.until("it moved", || names::<Popup>(&stage) == moved);
+    stage.agent_goes();
+    stage.next_agent();
+    assert_eq!(names::<Popup>(&stage), moved);
+}
+
+/// In a narrow window the fields go to the next line. None lies over another or reaches out of its row.
+#[gpui::test]
+fn the_fields_of_a_row_have_room_in_a_narrow_window(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let editor = editor(&stage);
+    let page = stage.window("list");
+    page.resize(980.0, 3000.0);
+    let last = format!("item-{}", names::<MenuBar>(&stage).pop().unwrap());
+    stage.until("the list is there", || page.shows(&last));
+    for kind in ["add-ring", "add-lineGraph", "add-horizontalMeter"] {
+        let before = names::<MenuBar>(&stage).len();
+        page.click(kind);
+        stage.until("it is there", || {
+            let now = names::<MenuBar>(&stage);
+            now.len() > before && page.shows(&format!("item-{}", now.last().unwrap()))
+        });
+    }
+    let mut fields: Vec<_> = stage.cx.read(|cx| {
+        let fields = editor.read(cx).controls.keys();
+        fields.map(|(id, field)| (id.to_string(), (*field).to_owned())).collect()
+    });
+    assert!(fields.len() >= 14, "{fields:?}");
+    for id in names::<MenuBar>(&stage) {
+        fields.extend(["up", "down", "remove"].map(|does| (id.clone(), does.to_owned())));
+    }
+    let mut lines = Vec::new();
+    for width in [980.0, 640.0, 420.0] {
+        page.resize(width, 3000.0);
+        stage.cx.run_until_parked();
+        let place = |name: &str| page.bounds(name).unwrap_or_else(|| panic!("{name} at {width}"));
+        let all: Vec<_> = fields.iter().map(|(id, f)| (id, f, place(&format!("{f}-{id}")))).collect();
+        for (n, (id, field, at)) in all.iter().enumerate() {
+            let row = place(&format!("item-{id}"));
+            let inside = at.left() >= row.left() && at.right() <= row.right() && at.bottom() <= row.bottom();
+            assert!(inside, "{field} of {id} at {width}: {at:?} in {row:?}");
+            for (other_id, other, over) in &all[n + 1..] {
+                assert!(!at.intersects(over), "{field} of {id} and {other} of {other_id} at {width}");
+            }
+        }
+        let rows = names::<MenuBar>(&stage);
+        lines.push(
+            rows.iter()
+                .map(|id| f32::from(place(&format!("item-{id}")).size.height))
+                .sum::<f32>(),
+        );
+    }
+    assert!(lines[2] > lines[0], "the fields go on in another line: {lines:?}");
+}
+
+/// Below the list stands the popup with the values of now. Its buttons do nothing, and the popup doesn't open for it.
+#[gpui::test]
+fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<Popup>(&stage);
+    stage.until("its values are there", || {
+        stage.later(Duration::from_secs(1));
+        page.shows("half-CPU") && !page.shows("disk-space-waits") && !page.shows("active-alarms-waits")
+    });
+    let place = |name: &str| page.bounds(name).unwrap();
+    assert!(place("popup-preview").top() >= place("item-cpu-memory").bottom());
+    let tops = || ["active-alarms", "disk-space", "cpu-memory"].map(|id| f32::from(place(&format!("popup-{id}")).top()));
+    let before = tops();
+    assert!(before[0] < before[1] && before[1] < before[2], "{before:?}");
+    page.click("up-cpu-memory");
+    stage.until("it follows the list", || tops()[2] < tops()[1]);
+    page.click("add-network");
+    stage.until("the new one has values", || {
+        stage.later(Duration::from_secs(1));
+        page.shows("popup-network") && !page.shows("network-waits")
+    });
+    assert!(!stage.shell().popover_wants_values());
 }
 
 #[gpui::test]

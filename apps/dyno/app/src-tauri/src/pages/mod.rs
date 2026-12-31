@@ -1,5 +1,6 @@
 //! Dyno's pages, in the order of the sidebar.
 
+mod alarms;
 pub mod benchmarks;
 pub(crate) mod causes;
 pub(crate) mod clock;
@@ -14,6 +15,7 @@ pub mod extras;
 pub mod firewall;
 pub mod health;
 pub mod inventory;
+pub mod issues;
 pub mod lifespan;
 pub(crate) mod lines;
 mod lists;
@@ -42,9 +44,8 @@ pub(crate) mod words;
 use crate::data;
 use dyno_core::widgets::popover_values::Page;
 use gpui::component::IconName;
-use gpui::{AnyView, App, AppContext, Context, EventEmitter, IntoElement, Render, Window};
+use gpui::{AnyView, App, AppContext, EventEmitter, Window};
 use paddock_desktop::sidebar::Entry;
-use paddock_desktop::state::Instead;
 
 /// One page.
 pub struct Place {
@@ -55,23 +56,8 @@ pub struct Place {
     icon: IconName,
     /// It is opened from this page and has no line of its own in the sidebar.
     pub inside: Option<&'static str>,
-    shows: Shows,
-}
-
-enum Shows {
-    Page(fn(&mut Window, &mut App) -> AnyView),
-    /// It isn't built yet, and what it will show.
-    Later(&'static str),
-}
-
-const fn later(id: &'static str, name: &'static str, icon: IconName, what: &'static str) -> Place {
-    Place {
-        id,
-        name,
-        icon,
-        inside: None,
-        shows: Shows::Later(what),
-    }
+    /// Makes the page, new.
+    makes: fn(&mut Window, &mut App) -> AnyView,
 }
 
 /// Every page.
@@ -81,140 +67,147 @@ pub const PLACES: [Place; 21] = [
         name: "Dashboard",
         icon: IconName::LayoutDashboard,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| dashboard::Dashboard::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| dashboard::Dashboard::new(window, cx)).into(),
     },
     Place {
         id: "cpu",
         name: "Processor",
         icon: IconName::Cpu,
         inside: Some("dashboard"),
-        shows: Shows::Page(|_, cx| cx.new(cpu::Processor::new).into()),
+        makes: |_, cx| cx.new(cpu::Processor::new).into(),
     },
     Place {
         id: "processes",
         name: "Processes",
         icon: IconName::SquareTerminal,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| processes::Processes::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| processes::Processes::new(window, cx)).into(),
     },
     Place {
         id: "why-slow",
         name: "Why slow",
         icon: IconName::Search,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(why_slow::WhySlow::new).into()),
+        makes: |_, cx| cx.new(why_slow::WhySlow::new).into(),
     },
     Place {
         id: "throttling",
         name: "Throttling",
         icon: IconName::Sun,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(throttling::Throttling::new).into()),
+        makes: |_, cx| cx.new(throttling::Throttling::new).into(),
     },
-    later(
-        "issues",
-        "Issues",
-        IconName::TriangleAlert,
-        "Crashes, hangs and new programs, day by day.",
-    ),
+    Place {
+        id: "issues",
+        name: "Issues",
+        icon: IconName::TriangleAlert,
+        inside: None,
+        makes: |window, cx| cx.new(|cx| issues::Issues::new(window, cx)).into(),
+    },
     Place {
         id: "inventory",
         name: "Inventory",
         icon: IconName::MemoryStick,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(inventory::Inventory::new).into()),
+        makes: |_, cx| cx.new(inventory::Inventory::new).into(),
     },
     Place {
         id: "disk-map",
         name: "Disk map",
         icon: IconName::HardDrive,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| disk_map::DiskMap::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| disk_map::DiskMap::new(window, cx)).into(),
     },
     Place {
         id: "network",
         name: "Network",
         icon: IconName::Network,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| network::Network::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| network::Network::new(window, cx)).into(),
     },
     Place {
         id: "map",
         name: "Connections map",
         icon: IconName::Globe,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(map::Map::new).into()),
+        makes: |_, cx| cx.new(map::Map::new).into(),
     },
     Place {
         id: "lists",
         name: "IP lists",
         icon: IconName::Ban,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(lists::Lists::new).into()),
+        makes: |_, cx| cx.new(lists::Lists::new).into(),
     },
     Place {
         id: "firewall",
         name: "Firewall",
         icon: IconName::Frame,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(firewall::Firewall::new).into()),
+        makes: |_, cx| cx.new(firewall::Firewall::new).into(),
     },
     Place {
         id: "counters",
         name: "Counters",
         icon: IconName::SortAscending,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| counters::Counters::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| counters::Counters::new(window, cx)).into(),
     },
     Place {
         id: "benchmarks",
         name: "Benchmarks",
         icon: IconName::Play,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| benchmarks::Benchmarks::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| benchmarks::Benchmarks::new(window, cx)).into(),
     },
-    later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
+    Place {
+        id: "alarms",
+        name: "Alarms",
+        icon: IconName::Bell,
+        inside: None,
+        makes: |window, cx| cx.new(|cx| alarms::Alarms::new(window, cx)).into(),
+    },
     Place {
         id: "reports",
         name: "Reports",
         icon: IconName::FileText,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(reports::Reports::new).into()),
+        makes: |_, cx| cx.new(reports::Reports::new).into(),
     },
     Place {
         id: "recorder",
         name: "Flight recorder",
         icon: IconName::GalleryVerticalEnd,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(recorder::Recorder::new).into()),
+        makes: |_, cx| cx.new(recorder::Recorder::new).into(),
     },
     Place {
         id: "health",
         name: "Health",
         icon: IconName::Heart,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(health::Health::new).into()),
+        makes: |_, cx| cx.new(health::Health::new).into(),
     },
     Place {
         id: "power",
         name: "Power",
         icon: IconName::Moon,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| power::Power::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| power::Power::new(window, cx)).into(),
     },
     Place {
         id: "extras",
         name: "Extras",
         icon: IconName::Inbox,
         inside: None,
-        shows: Shows::Page(|window, cx| cx.new(|cx| extras::Extras::new(window, cx)).into()),
+        makes: |window, cx| cx.new(|cx| extras::Extras::new(window, cx)).into(),
     },
     Place {
         id: "lifespan",
         name: "Lifespan",
         icon: IconName::Battery,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(lifespan::Lifespan::new).into()),
+        makes: |_, cx| cx.new(lifespan::Lifespan::new).into(),
     },
 ];
 
@@ -265,22 +258,7 @@ pub fn entries() -> impl Iterator<Item = Entry> {
 impl Place {
     /// The page, new.
     pub fn open(&'static self, window: &mut Window, cx: &mut App) -> AnyView {
-        match self.shows {
-            Shows::Page(make) => make(window, cx),
-            Shows::Later(what) => cx.new(|_| Later { id: self.id, what }).into(),
-        }
-    }
-}
-
-/// A page that isn't built yet.
-struct Later {
-    id: &'static str,
-    what: &'static str,
-}
-
-impl Render for Later {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Instead::away(self.id, "Comes later", self.what)
+        (self.makes)(window, cx)
     }
 }
 
