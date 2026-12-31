@@ -208,17 +208,26 @@ impl View {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } if lines => {}
-            InputEvent::PressEnter { .. } | InputEvent::Blur => self.store_typed(name, window, cx).detach(),
+            InputEvent::PressEnter { .. } => {
+                // The person has read what was wrong, and wants it all the same.
+                if let Some(row) = self.rows.get_mut(name) {
+                    row.wrong = None;
+                }
+                self.store_typed(name, window, cx).detach();
+            }
+            InputEvent::Blur => self.store_typed(name, window, cx).detach(),
             InputEvent::Focus => {}
         }
     }
 
-    /// Stores what stands in the field, if it is another value.
+    /// Stores what stands in the field, if it is another value. One that was refused waits for the person: somebody else may have changed the
+    /// setting, and whoever only goes on hasn't agreed to overwrite that.
     fn store_typed(&mut self, name: &Name, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let Some((field, now)) = self.find(name) else {
             return Task::ready(());
         };
-        let Some((row, text)) = self.rows.get(name).and_then(|r| Some((r, r.text(cx)?))) else {
+        let waits = self.rows.get(name).filter(|r| r.wrong.is_none());
+        let Some((row, text)) = waits.and_then(|r| Some((r, r.text(cx)?))) else {
             return Task::ready(());
         };
         let value = values::read(&field.kind, &text);
@@ -334,7 +343,10 @@ impl View {
                 let text = row.text(cx);
                 if text.as_ref().is_none_or(|text| *text == values::typed(&field.kind, &old)) {
                     row.set(&field.kind, value, window, cx);
-                } else if text.is_some_and(|text| text != values::typed(&field.kind, value)) && !row.sent.iter().any(is_it) {
+                } else if let Some(text) = text.filter(|text| *text != values::typed(&field.kind, value))
+                    && !row.sent.iter().any(is_it)
+                {
+                    row.again = Some(values::read(&field.kind, &text));
                     let now = values::words(&field.kind, value);
                     row.wrong = Some(t("settings-changed-meanwhile").replace("{value}", &now).into());
                 }
