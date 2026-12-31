@@ -80,7 +80,8 @@ pub struct SystemdWakes(pub Box<dyn ToolRunner>);
 
 impl WakeScheduler for SystemdWakes {
     fn schedule(&self, tag: &WakeTag, at_utc: i64) -> Result<(), PlatformError> {
-        // The same tag replaces: stop a timer of that name first (a missing one is fine).
+        // The same tag replaces: stop a timer of that name first. A missing one is fine, and one that stays makes the next call fail,
+        // because systemd starts no second unit of a name.
         if let Err(e) = self.0.run_tool(&systemd_cancel(tag), TIMEOUT) {
             log::debug!(Tag = tag.as_str(), error:% = e; "wake: the old timer could not be stopped first");
         }
@@ -277,10 +278,9 @@ impl PmsetWakes {
 impl WakeScheduler for PmsetWakes {
     fn schedule(&self, tag: &WakeTag, at_utc: i64) -> Result<(), PlatformError> {
         let offset = (self.offset_at)(at_utc).map_err(PlatformError::Failed)?;
-        // The same tag replaces: cancel the event of that tag first.
-        if let Err(e) = self.cancel(tag) {
-            log::debug!(Tag = tag.as_str(), error:% = e; "wake: the old event could not be cancelled first");
-        }
+        // The same tag replaces: cancel the event of that tag first. When that fails nothing new is planned, because the Mac would wake at
+        // both times.
+        self.cancel(tag)?;
         let out = self.runner.run_tool(&pmset_schedule(tag, at_utc, offset), TIMEOUT)?;
         if out.ok {
             log::info!(Tag = tag.as_str(); "wake scheduled (pmset)");
@@ -485,6 +485,27 @@ mod tests {
             "{log:?}"
         );
         assert_eq!(log.len(), 2);
+    }
+
+    /// Otherwise the Mac would wake at the old time too.
+    #[test]
+    fn a_wake_on_a_mac_is_moved_only_when_the_old_one_is_gone() {
+        let sched = " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.a'\n";
+        for answers in [vec![say(false, "")], vec![say(true, sched), say(false, "")]] {
+            let (runner, log) = fake(answers);
+            let w = PmsetWakes::new(runner, Box::new(|_| Ok(8 * 3_600)));
+            assert!(matches!(w.schedule(&tag("a"), AT), Err(PlatformError::Failed(m)) if m.contains("denied")));
+            assert!(!log.lock().unwrap().iter().any(|l| l.contains("schedule wake")), "nothing new");
+        }
+        let (runner, log) = fake(vec![say(true, sched)]);
+        PmsetWakes::new(runner, Box::new(|_| Ok(8 * 3_600)))
+            .schedule(&tag("a"), AT)
+            .unwrap();
+        let log = log.lock().unwrap();
+        assert!(
+            log[1].contains("schedule cancel wake") && log[2].contains("schedule wake"),
+            "{log:?}"
+        );
     }
 
     /// In another zone it would come hours too early or too late.

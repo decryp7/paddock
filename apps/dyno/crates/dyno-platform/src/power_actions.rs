@@ -166,12 +166,13 @@ pub fn parse_mac_full_screen(out: &str) -> Option<bool> {
     }
 }
 
-/// The window id `xprop -root _NET_ACTIVE_WINDOW` prints (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`); `0x0` is no window.
+/// The window id `xprop -root _NET_ACTIVE_WINDOW` prints (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`); `0x0` is no window. Xfce's
+/// window manager sets two values (xfwm4, src/netwm.c), which xprop prints as `# 0x4a00007, 0x0`: the first one is the window.
 ///
 /// # Errors
 /// It says neither, for example under a window manager that doesn't tell ("not found.").
 pub fn parse_active_window(out: &str) -> Result<Option<String>, String> {
-    let id = out.split('#').nth(1).map(str::trim);
+    let id = out.split('#').nth(1).and_then(|ids| ids.split(',').next()).map(str::trim);
     let id = id.filter(|id| {
         id.strip_prefix("0x")
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -394,7 +395,13 @@ mod tests {
             Ok(Some("0x4a00007".into()))
         );
         assert_eq!(parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0"), Ok(None));
-        for unknown in ["_NET_ACTIVE_WINDOW:  not found.", "", "# 0xzz", "# 0x"] {
+        // Xfce.
+        assert_eq!(
+            parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007, 0x0\n"),
+            Ok(Some("0x4a00007".into()))
+        );
+        assert_eq!(parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0, 0x0\n"), Ok(None));
+        for unknown in ["_NET_ACTIVE_WINDOW:  not found.", "", "# 0xzz", "# 0x", "# , 0x1"] {
             assert!(parse_active_window(unknown).is_err(), "{unknown}");
         }
         assert_eq!(parse_wm_state_full_screen("_NET_WM_STATE:  not found.\n"), Ok(false));
@@ -405,11 +412,13 @@ mod tests {
         );
         assert_eq!(parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED"), Ok(false));
         let x11 = |k: &str| (k == "DISPLAY").then(|| ":0".to_string());
-        let on = Scripted::new(vec![
-            ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"),
-            ok("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FULLSCREEN\n"),
-        ]);
-        assert_eq!(full_screen_of(&on, "linux", &x11), Reading::Available(true));
+        for active in ["0x1", "0x1, 0x0"] {
+            let on = Scripted::new(vec![
+                ok(&format!("_NET_ACTIVE_WINDOW(WINDOW): window id # {active}\n")),
+                ok("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FULLSCREEN\n"),
+            ]);
+            assert_eq!(full_screen_of(&on, "linux", &x11), Reading::Available(true), "{active}");
+        }
         let off = Scripted::new(vec![
             ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"),
             ok("_NET_WM_STATE(ATOM) = \n"),
