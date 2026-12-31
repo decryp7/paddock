@@ -157,7 +157,7 @@ fn no_log(read: &IssuesOverview) -> Option<&'static str> {
 
 pub(super) fn score(read: &IssuesOverview) -> Score {
     let Some((score, rating)) = read.score.zip(read.rating) else {
-        return Score::NotKnown(nothing_read(read).unwrap_or("Today's logs have not been read yet."));
+        return Score::NotKnown(no_log(read).unwrap_or("Today's logs have not been read yet."));
     };
     // What nobody read can only make it worse.
     let whole = has_all_logs(read) && read.daily.last().is_some_and(|today| today.known == Known::Whole);

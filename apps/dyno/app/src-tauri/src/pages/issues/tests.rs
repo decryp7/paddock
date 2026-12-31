@@ -117,6 +117,12 @@ fn a_refusal_takes_nothing_away_that_was_read() {
     );
     assert_eq!(empty(&read, &Look::default(), &british()).0, "no-readable-issues");
     assert_eq!(was_read(&read, &british()), (Tone::Warning, "No system log could be read.".into()));
+    // Refused since yesterday: today is not known, and it is not only a matter of time.
+    if let Some(today) = read.daily.last_mut() {
+        (today.known, today.score) = (Known::Nothing, None);
+    }
+    (read.score, read.rating) = (None, None);
+    assert_eq!(score(&read), Score::NotKnown("No system log could be read."));
 }
 
 #[test]
