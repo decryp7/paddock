@@ -100,7 +100,7 @@ impl Boot {
                     .child(
                         text(t.text.display)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(took(boot, region).draw(cx)),
+                            .child(took(boot, region).draw("boot-took", cx)),
                     )
                     .child(column(t.space.s0).child(title("Last recorded start-up", cx)).child(
                         said(t.text.body, format!("Started {}", moment(boot.at, now, &zone, region))).text_color(t.colors.text_muted),

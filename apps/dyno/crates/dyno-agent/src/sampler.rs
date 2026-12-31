@@ -111,7 +111,7 @@ impl Sampler {
         if shared.take_processes_asked() {
             self.processes.retry_helper();
         }
-        let own_cpu = self.own_cpu();
+        let own_cpu = self.cpu_for_pace();
         let iv = intervals(
             settings,
             Load {
@@ -186,7 +186,7 @@ impl Sampler {
     fn read_pinned_counters(&mut self, shared: &Arc<Shared>, t: Timestamp) {
         if self
             .last_pinned
-            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.own_cpu()))
+            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.cpu_for_pace()))
         {
             return;
         }
@@ -206,9 +206,9 @@ impl Sampler {
         });
     }
 
-    /// For the pace. Not known is no number, and then nothing goes faster or slower than the settings say.
-    fn own_cpu(&self) -> f32 {
-        self.own.and_then(|own| own.cpu.value().copied()).unwrap_or(f32::NAN)
+    /// For the pace alone: only a load that was measured slows the measuring down.
+    fn cpu_for_pace(&self) -> f32 {
+        self.own.and_then(|own| own.cpu.value().copied()).unwrap_or(0.0)
     }
 
     /// A tick's recording without a fresh process table (the store-writer contract harness).

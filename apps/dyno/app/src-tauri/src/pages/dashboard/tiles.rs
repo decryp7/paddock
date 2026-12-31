@@ -493,7 +493,7 @@ impl Place<'_> {
                 .children(cpu.heat.as_ref().map(|heat| self.cells(heat, px(12.0), cx)))
                 .child(
                     column(t.space.s1)
-                        .child(fact("Frequency", cpu.speed.draw(cx)))
+                        .child(fact("Frequency", cpu.speed.draw("cpu-speed", cx)))
                         .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone().into_any_element()))),
                 )
         };
