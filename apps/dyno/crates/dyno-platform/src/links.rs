@@ -79,15 +79,20 @@ impl WifiProbe for OsWifi {
             if devices.is_empty() {
                 return Ok(WifiInfo::default());
             }
-            let mut ssid = said(run("iwgetid", &["-r"]))?.and_then(|t| wifi::iwgetid_ssid(&t));
-            if ssid.is_none() {
-                // Without "no" it may search for networks first, for up to 15 seconds.
-                let list = ["-t", "-f", "active,ssid", "dev", "wifi", "list", "--rescan", "no"];
-                ssid = said(run("nmcli", &list))?.and_then(|t| wifi::nmcli_ssid(&t));
-            }
+            let ssid = linux_ssid(run)?;
             Ok(WifiInfo { devices, ssid })
         }
     }
+}
+
+fn linux_ssid(ask: impl Fn(&str, &[&str]) -> Result<String, PlatformError>) -> Result<Option<String>, String> {
+    let ssid = said(ask("iwgetid", &["-r"]))?.and_then(|t| wifi::iwgetid_ssid(&t));
+    if ssid.is_some() {
+        return Ok(ssid);
+    }
+    // Without "no" it may search for networks first, for up to 15 seconds.
+    let list = ["-t", "-f", "active,ssid", "dev", "wifi", "list", "--rescan", "no"];
+    Ok(said(ask("nmcli", &list))?.and_then(|t| wifi::nmcli_ssid(&t)))
 }
 
 /// Interfaces under `root` (`/sys/class/net`) that have a `wireless` folder.
@@ -238,6 +243,33 @@ mod tests {
     }
 
     /// With an empty answer instead the timeline would tell of a network that was left (R20).
+    /// Asking for the name starts no search for networks (roadmap 1168).
+    #[test]
+    fn linux_is_asked_for_the_name_of_the_network_without_a_search() {
+        let ask = |of_iwgetid: Result<String, PlatformError>| {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let of_iwgetid = std::cell::RefCell::new(Some(of_iwgetid));
+            let ssid = linux_ssid(|program, args| {
+                calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
+                match program {
+                    "iwgetid" => of_iwgetid.take().unwrap(),
+                    _ => Ok("no:Other\nyes:Home\n".into()),
+                }
+            });
+            (ssid, calls.into_inner())
+        };
+        let nmcli = "nmcli -t -f active,ssid dev wifi list --rescan no";
+        let not_there = Err(PlatformError::Unsupported("iwgetid is not there".into()));
+        assert_eq!(ask(not_there), (Ok(Some("Home".into())), vec!["iwgetid -r".into(), nmcli.into()]));
+        assert_eq!(ask(Ok("Cafe\n".into())), (Ok(Some("Cafe".into())), vec!["iwgetid -r".into()]));
+        let late = Err(PlatformError::Timeout("iwgetid took too long".into()));
+        assert_eq!(
+            ask(late),
+            (Err("iwgetid took too long".into()), vec!["iwgetid -r".into()]),
+            "nobody knows"
+        );
+    }
+
     #[test]
     fn a_look_that_failed_is_no_look() {
         let links = OsLinks::with(Box::new(Fixed(vec![])), Box::new(Then(Mutex::new(vec![WifiInfo::default()]))));
