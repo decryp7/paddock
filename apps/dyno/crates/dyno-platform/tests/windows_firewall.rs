@@ -32,11 +32,25 @@ fn a_standard_user_reads_profiles_and_rules() {
     let raw: Vec<_> = source
         .rules
         .iter()
-        .flat_map(|r| [Some(r.name.as_str()), r.group.as_deref()])
+        .flat_map(|r| [Some(r.name.as_str()), r.group.value().and_then(Option::as_deref)])
         .flatten()
         .filter(|t| t.starts_with('@'))
         .collect();
     assert!(raw.is_empty(), "names or groups still raw: {raw:?}");
+    // On an ordinary computer Windows answers every question, so "not known" is for a real fault and never everyday noise.
+    let text = format!(
+        "{:?} {:?} {:?} {:?}",
+        source.states, source.switches, source.default_in, source.default_out
+    );
+    assert!(!text.contains("Unavailable") && source.note.is_none(), "{text} {:?}", source.note);
+    let refused: Vec<String> = source
+        .rules
+        .iter()
+        .map(|r| format!("{r:?}"))
+        .filter(|r| r.contains("Unavailable"))
+        .collect();
+    println!("rules_with_something_not_known={}", refused.len());
+    assert!(refused.is_empty(), "{} rules, the first: {}", refused.len(), refused[0]);
 }
 
 /// Proves the lookup, not just the fallback: of the raw strings the real firewall holds, how many `@file.dll,-id` and `@{package}`
@@ -54,8 +68,9 @@ fn the_os_resolves_the_firewalls_own_indirect_names() {
     for s in rules
         .rules
         .iter()
-        .flat_map(|r| [Some(r.name.as_str()), r.group.as_deref()])
+        .flat_map(|r| [r.name.value(), r.group.value()])
         .flatten()
+        .map(String::as_str)
         .filter(|s| is_indirect(s))
     {
         let out = names.name(s, Field::Name, &mut budget);

@@ -789,20 +789,13 @@ mod tests {
     }
 
     fn firewall_view() -> dyno_core::firewall::FirewallSource {
-        use dyno_core::firewall::{FirewallProfile, FirewallRule, RuleAction, RuleDirection, RuleSource};
+        use dyno_core::firewall::{FirewallRule, RuleAction, RuleDirection, RuleSource};
+        use dyno_core::metrics::Reading;
         let rule = FirewallRule {
-            name: "pf rule 1".into(),
-            direction: RuleDirection::In,
-            action: RuleAction::Block,
-            enabled: true,
-            program: None,
-            ports: Some("= 22".into()),
-            addresses: Some("from 192.0.2.0/24 to any".into()),
-            profile: FirewallProfile::All,
-            source: RuleSource::Pf,
-            group: None,
-            service: None,
-            protocol: Some("tcp".into()),
+            ports: Reading::Available(Some("= 22".into())),
+            addresses: Reading::Available(Some("from 192.0.2.0/24 to any".into())),
+            protocol: Reading::Available(Some("tcp".into())),
+            ..FirewallRule::new(RuleSource::Pf, "pf rule 1", RuleDirection::In, RuleAction::Block)
         };
         dyno_core::firewall::FirewallSource::new(RuleSource::Pf).with_rules(vec![rule])
     }

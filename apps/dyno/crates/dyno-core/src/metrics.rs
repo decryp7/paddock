@@ -7,7 +7,7 @@ use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A measurement that a platform may not provide.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reading<T> {
     /// The value.
@@ -36,6 +36,14 @@ impl<T> Reading<T> {
     /// An unavailable reading with this reason.
     pub fn unavailable(reason: impl Into<String>) -> Self {
         Reading::Unavailable(reason.into())
+    }
+
+    /// The value, or `Unavailable` with the error in words: for a reader whose failure must not become a default.
+    pub fn from_result<E: std::fmt::Display>(read: Result<T, E>) -> Self {
+        match read {
+            Ok(v) => Reading::Available(v),
+            Err(e) => Reading::Unavailable(e.to_string()),
+        }
     }
 
     /// Maps the value.
