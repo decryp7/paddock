@@ -324,6 +324,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           PADDOCK_UPDATE_PUBKEY: ${{ needs.plan.outputs.public }}
+          PADDOCK_BUILD_COMMIT: ${{ github.sha }}
           PADDOCK_SEAL_CERTIFICATE: ''
           PADDOCK_SEAL_KEYCHAIN: ''
         run: |
@@ -340,13 +341,13 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
+          # Dyno names it in a problem report, and `dyno agent --version` prints it.
+          PADDOCK_BUILD_COMMIT: ${{ github.sha }}
           # The public key that Dyno checks its updates with. No secret: every copy of Dyno holds it.
           PADDOCK_UPDATE_PUBKEY: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.PADDOCK_TAURI_UPDATER_PUBKEY || needs.plan.outputs.public }}
         run: |
           # A pasted secret often ends with a line break.
           PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
-          # Dyno names it in a problem report, and `paddock-dyno-agent --version` prints it.
-          export PADDOCK_BUILD_COMMIT="${GITHUB_SHA:0:12}"
           ./dev bundle make --release apps/dyno/app/src-tauri "$RUNNER_TEMP/packages"
 
       # Also when a step above failed or the job was cancelled. Both are tried, whatever the other one said. When the runner itself was killed,
