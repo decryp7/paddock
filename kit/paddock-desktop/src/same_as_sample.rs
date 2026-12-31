@@ -167,6 +167,7 @@ fn paths_of<'a>(text: &'a str, before: &str, paths: &mut Vec<String>) -> &'a str
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
 
