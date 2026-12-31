@@ -58,7 +58,9 @@ impl paddock_diag::Section for AgentSays {
 pub(crate) struct Stage {
     pub cx: TestAppContext,
     pub agent: InProcess,
-    pub toaster: Arc<FakeToaster>,
+    toaster: Arc<FakeToaster>,
+    /// So many messages the system showed before the test began: a slow start says that it is slow.
+    earlier: usize,
     /// Whether the agent's own readings reach the windows.
     pub readings: Arc<Mutex<bool>>,
     pub login: FakeLogin,
@@ -100,10 +102,11 @@ impl Stage {
         };
         let shows = toaster.clone();
         drop(cx.update(|cx| start(parts, shows, cx)).unwrap());
-        let stage = Self {
+        let mut stage = Self {
             cx,
             agent,
             toaster,
+            earlier: 0,
             readings,
             login,
             _tmp: tmp,
@@ -111,7 +114,16 @@ impl Stage {
         // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
         let shell = stage.shell();
         stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
+        // It answers as soon as it is found, and its launcher has it only when its start has returned.
+        stage.until("the launcher has the agent", || stage.agent.runs());
+        stage.earlier = stage.toaster.shown().len();
         stage
+    }
+
+    /// The titles of what the system has shown since the test began.
+    pub fn toasts(&self) -> Vec<String> {
+        let shown = self.toaster.shown();
+        shown.iter().skip(self.earlier).map(|t| t.title.shown().to_string()).collect()
     }
 
     pub fn window(&self, name: &'static str) -> Page {
@@ -477,7 +489,7 @@ fn a_countdown_stands_in_the_window_until_it_is_over(cx: &mut TestAppContext) {
     let title = "Dyno is about to sleep";
     stage.shell().power_changed(counts());
     stage.until("it is said", || stage.main().shows(title));
-    let shown: Vec<_> = stage.toaster.shown().iter().map(|t| t.title.shown().to_string()).collect();
+    let shown = stage.toasts();
     assert_eq!(shown, [title]);
     stage.shell().power_changed(Default::default());
     stage.until("it is over", || !stage.main().shows(title));
@@ -496,8 +508,8 @@ fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
             .iter()
             .any(|t| stage.main().shows(t))
     });
-    let shown = stage.toaster.shown();
-    let last = shown.last().unwrap().title.shown();
+    let shown = stage.toasts();
+    let last = shown.last().unwrap();
     assert_eq!(last, "The countdown may go on", "the click may have come from the system's message");
 }
 
@@ -507,9 +519,9 @@ fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
 fn the_system_shows_every_countdown(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     for ends in [1_000_000, 2_000_000] {
-        let shown = stage.toaster.shown().len();
+        let shown = stage.toasts().len();
         stage.shell().power_changed(counts_until(ends));
-        stage.until("the system shows it", || stage.toaster.shown().len() > shown);
+        stage.until("the system shows it", || stage.toasts().len() > shown);
         stage.shell().power_changed(Default::default());
     }
 }
@@ -538,7 +550,7 @@ fn the_system_shows_what_the_person_does_not_see(cx: &mut TestAppContext) {
     post("a job is done", Info, None);
     post("an alarm", Info, Some(All));
     post("an alarm, switched off", Warning, Some(Off));
-    let shown: Vec<_> = stage.toaster.shown().iter().map(|t| t.title.shown().to_string()).collect();
+    let shown = stage.toasts();
     assert_eq!(shown, ["critical", "an alarm"]);
 }
 
