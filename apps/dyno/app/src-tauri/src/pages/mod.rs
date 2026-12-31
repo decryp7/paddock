@@ -9,6 +9,7 @@ pub mod extras;
 pub(crate) mod lines;
 pub(crate) mod parts;
 pub(crate) mod source;
+pub(crate) mod tabs;
 pub(crate) mod trouble;
 pub(crate) mod words;
 
