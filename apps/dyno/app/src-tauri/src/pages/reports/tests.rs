@@ -125,16 +125,15 @@ fn an_empty_week_is_a_report_and_can_be_exported(cx: &mut TestAppContext) {
 #[gpui::test]
 fn another_week_is_chosen_and_stays_chosen(cx: &mut TestAppContext) {
     let (stage, main) = page(cx);
+    assert!(main.shows("chosen-0"));
     main.click("week").click("entry-2");
     assert_eq!(chosen(&stage), Some(Week(2)));
     stage.until("it is read", || !asks(&stage));
     // The agent of this test has nothing from then.
     assert!(main.shows("nothing-to-report"));
-    let newest = || main.shows("Last 7 days");
-    assert!(!newest());
     main.click("dashboard").click("reports");
     assert_eq!(chosen(&stage), Some(Week(2)));
-    assert!(!newest(), "the choice names the same week");
+    assert!(main.shows("chosen-2"), "the choice names the same week");
     assert!(main.shows("nothing-to-report"), "it stands there until the new answer comes");
     stage.until("it is read again", || !asks(&stage));
     main.click("week").click("entry-2");
