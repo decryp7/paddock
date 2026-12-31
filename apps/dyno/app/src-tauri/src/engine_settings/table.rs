@@ -495,7 +495,7 @@ const SECTIONS: &[Section] = &[
                 "power.wake.enabled",
                 "Allow scheduled wake",
                 Switch,
-                "Lets Dyno wake this computer at the times you choose on the Power page's Schedule tab, and act then. It can't wake a computer that is shut down. On macOS and Linux it needs the administrator helper.",
+                "Lets Dyno wake this computer at the times you choose on the Power page's Schedule tab, and act then. It can't wake a computer that is shut down. On macOS and Linux it needs the administrator helper, which the AppImage for Linux doesn't have.",
             ),
         ],
     },

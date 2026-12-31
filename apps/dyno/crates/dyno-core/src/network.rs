@@ -209,7 +209,7 @@ impl<'de> Deserialize<'de> for Owner {
     }
 }
 
-const UNKNOWN_REASON: &str = "The OS did not say which program owns this. It may belong to another account or the system. On Linux, turn on administrator readings in Settings and Dyno's helper names it.";
+const UNKNOWN_REASON: &str = "The OS did not say which program owns this. It may belong to another account or the system. On Linux, turn on administrator readings in Settings and Dyno's helper names it (the .deb package has the helper, an AppImage doesn't).";
 
 fn owner_of(pid: Option<u32>, names: &HashMap<u32, (&str, Option<&str>)>) -> Owner {
     match pid {

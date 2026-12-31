@@ -167,7 +167,7 @@ impl Awake {
         };
         card(cx)
             .child(note("awake-state", tone, words, cx))
-            .child(said(t.text.body, about(view)).text_color(t.colors.text_muted))
+            .child(said(t.text.body, about(view, crate::app::goes_on_after_quit(cx))).text_color(t.colors.text_muted))
             .children((!known.is_empty()).then(|| super::facts(known, cx)))
             .children((button.is_some() || details.is_some()).then(|| row(t.space.s2).children(button).children(details)))
     }

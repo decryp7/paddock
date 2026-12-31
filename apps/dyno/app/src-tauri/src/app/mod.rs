@@ -135,6 +135,11 @@ impl Global for Dyno {}
 /// The stop of everything that measures, for all who wait for it.
 type Stop = futures::future::Shared<futures::future::BoxFuture<'static, Result<Left, String>>>;
 
+/// Whether the agent goes on after a plain Quit: a service runs it. `None`: not known yet.
+pub fn goes_on_after_quit(cx: &App) -> Option<bool> {
+    cx.global::<Dyno>().started.shell.keeps_measuring()
+}
+
 /// The agent's jobs, for a page or a dialog that begins one.
 pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
     cx.global::<Dyno>().jobs.clone()
