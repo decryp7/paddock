@@ -1,7 +1,7 @@
 //! Keeping the computer awake: the state, and the ways to begin it.
 
 use super::awake_model::{about, again, begin, facts, headline, limits, programs, spec, Busy, LENGTHS, USUAL};
-use super::{off_in_settings, switch, ticks, Does, Newer, Told};
+use super::{last_sent, off_in_settings, switch, ticks, Does, Newer, Told};
 use crate::data::{self, Live};
 use crate::pages::clock::{clock, minute};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
@@ -94,7 +94,8 @@ impl Awake {
 
     /// Another state came. The form shows the conditions of a hold that has begun.
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let holds = match self.view.read(cx).live.last_known().map(|v| &v.awake) {
+        // at once: the fields of the form
+        let holds = match last_sent(&self.view.read(cx).live).map(|v| &v.awake) {
             Some(AwakeView::Holding { spec, .. } | AwakeView::Waiting { spec, .. }) => Some(spec.clone()),
             _ => None,
         };
@@ -109,7 +110,8 @@ impl Awake {
     }
 
     fn sees_programs(&mut self, cx: &mut Context<Self>) {
-        let (all, left_out) = programs(self.programs.last_known().map_or(&[], Vec::as_slice));
+        // at once: what can be chosen, which stands only where the programs are drawn
+        let (all, left_out) = programs(last_sent(&self.programs).map_or(&[], Vec::as_slice));
         self.left_out = left_out;
         let entries = all.into_iter().map(|(entry, _)| entry).collect();
         self.program.update(cx, |program, cx| program.offer(entries, cx));
@@ -202,6 +204,7 @@ impl Awake {
         };
         let runs = matches!(view, AwakeView::Holding { .. } | AwakeView::Waiting { .. });
         let (name, replaces) = if runs {
+            // now: it stands only where the state is drawn that says what Dyno does
             let words = "What you begin here takes the place of what Dyno does now.";
             (
                 "Keep awake in another way",

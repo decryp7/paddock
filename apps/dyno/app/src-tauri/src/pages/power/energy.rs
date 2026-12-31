@@ -1,7 +1,7 @@
 //! How long this computer was on and asleep, and an estimate of the energy.
 
 use super::energy_model::{columns, from, has_some, lines, own_numbers, processor, totals, RANGES};
-use super::{facts, off_in_settings, Newer, Told};
+use super::{facts, last_sent, off_in_settings, Newer, Told};
 use crate::data::{Asked, Came, Counts, From, How, Question};
 use crate::pages::lines::{answered, fixed, list, wide, Holds, List};
 use crate::pages::parts::{card, column, row, said, title};
@@ -106,7 +106,8 @@ impl Energy {
 
     /// The person's numbers changed, so the figures of the report are old.
     fn numbers(&mut self, cx: &mut Context<Self>) {
-        let own = self.settings.read(cx).live.last_known().map(|s| s.power.energy.clone());
+        // at once: whether the report is asked for again
+        let own = last_sent(&self.settings.read(cx).live).map(|s| s.power.energy.clone());
         if own.is_some() && own != self.own {
             self.own = own;
             self.crossed = true;

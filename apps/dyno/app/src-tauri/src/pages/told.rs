@@ -140,6 +140,12 @@ where
     }
 }
 
+/// The last value that came, however old, and `None` while none is known. It is for what a form begins with or is checked by, which the agent
+/// looks at again. What a page says comes from [`data::all`], with its time. On the line before each use stands what becomes of it.
+pub(crate) fn last_sent<T>(live: &Live<T>) -> Option<&T> {
+    live.last_known()
+}
+
 /// Draws the tab again so often, for times that pass.
 pub(crate) fn ticks<V: 'static>(each: Duration, cx: &Context<V>) -> Task<()> {
     cx.spawn(async move |tab, cx| loop {

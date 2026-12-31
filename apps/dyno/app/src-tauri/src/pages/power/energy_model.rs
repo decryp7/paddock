@@ -1,6 +1,6 @@
 //! What the tab "Energy" says about the time this computer was on, and about the energy from the person's own numbers.
 
-use crate::pages::lines::{number, words, Line};
+use crate::pages::lines::{number, number_or, words, Line};
 use crate::pages::words::{duration, NOTHING};
 use dyno_core::power::energy::{EnergyDay, EnergyReport, EnergySettings, EnergySource};
 use gpui::chart::{Line as Drawn, Reading, Style};
@@ -145,6 +145,9 @@ pub(super) fn columns(days: &[EnergyDay]) -> [Drawn; 2] {
     ]
 }
 
+/// Why a day has no energy, cost or CO₂.
+const NOT_GIVEN: &str = "You have not given Dyno your numbers for it.";
+
 /// The days for the table, the newest first.
 pub(super) fn lines(report: &EnergyReport, zone: &TimeZone, region: &Region) -> Vec<Line> {
     let date = |day: &EnergyDay| match jiff::Timestamp::from_millisecond(day.day_start.millis()) {
@@ -152,16 +155,16 @@ pub(super) fn lines(report: &EnergyReport, zone: &TimeZone, region: &Region) -> 
         // A time beyond all calendars has no date.
         Err(_) => NOTHING.into(),
     };
-    let seconds = |seconds: u64| number(Some(seconds as f64), |_| time(seconds));
+    let seconds = |seconds: u64| number(seconds as f64, |_| time(seconds));
     let line = |day: &EnergyDay| {
         vec![
             words(date(day)),
             seconds(day.on_secs),
             seconds(day.sleep_secs),
             seconds(day.unknown_secs),
-            number(day.kwh, |v| energy(v, region)),
-            number(day.cost, |v| cost(v, report.currency.as_deref(), region)),
-            number(day.co2_kg, |v| co2(v, region)),
+            number_or(day.kwh, NOT_GIVEN, |v| energy(v, region)),
+            number_or(day.cost, NOT_GIVEN, |v| cost(v, report.currency.as_deref(), region)),
+            number_or(day.co2_kg, NOT_GIVEN, |v| co2(v, region)),
         ]
     };
     report.days.iter().rev().map(line).collect()
@@ -214,7 +217,7 @@ pub(super) mod tests {
         assert_eq!(totals[3..], ["Energy: Not set", "Cost: Not set", "CO₂: Not set"]);
         assert!(from(&report).starts_with("There are no energy figures yet"));
         let lines = lines(&report, &TimeZone::UTC, &british());
-        assert!(lines.iter().all(|line| line[4..].iter().all(|cell| cell.says() == NOTHING)));
+        assert!(lines.iter().all(|line| line[4..].iter().all(|cell| cell.says() == "not known")));
         assert_eq!(own_numbers(&EnergySettings::default(), &british()), None);
     }
 

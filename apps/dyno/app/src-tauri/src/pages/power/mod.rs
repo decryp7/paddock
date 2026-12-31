@@ -5,7 +5,7 @@
 
 use super::parts::{column, heading, note, row, said, text, Tone};
 use super::tabs::{Tab, Tabs};
-use super::told::{switch, ticks, Does, Newer, Told};
+use super::told::{last_sent, switch, ticks, Does, Newer, Told};
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{div, px, App, AppContext, Context, Div, IntoElement, ParentElement, Render, Stateful, Styled, Window};

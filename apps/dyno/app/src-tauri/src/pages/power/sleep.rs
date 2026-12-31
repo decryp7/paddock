@@ -4,7 +4,7 @@ use super::awake_model::capital;
 use super::sleep_model::{
     add, cannot, name, put, remove, repeats, state, timed_name, typed, warning, Can, RuleField, ACTIONS, REPEATS, TYPED,
 };
-use super::{switch, ticks, Does, Newer, Told};
+use super::{last_sent, switch, ticks, Does, Newer, Told};
 use crate::data;
 use crate::pages::clock::{clock, minute};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
@@ -130,7 +130,8 @@ impl Sleep {
 
     /// The settings came. What the person is editing stays, and the page says so.
     fn sees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let known = self.settings.read(cx).live.last_known().map(|s| s.power.idle.clone());
+        // at once: the fields of the form
+        let known = last_sent(&self.settings.read(cx).live).map(|s| s.power.idle.clone());
         if known.is_none() || known == self.began_with {
             return;
         }

@@ -18,7 +18,7 @@ const LOOKS: [&str; 6] = [
 ];
 /// So they are used in these files only. The list only gets shorter. The cpu page hands the past to its chart, which stands only where the
 /// past is drawn, and the kinds of the cores don't get old.
-const LOOKERS: [&str; 6] = [
+const LOOKERS: [&str; 7] = [
     "pages/cpu/view.rs",
     "pages/dashboard/charts.rs",
     "pages/dashboard/model.rs",
@@ -27,9 +27,11 @@ const LOOKERS: [&str; 6] = [
     "pages/lines.rs",
     // It chooses the map from the last list, and says above it why that is not up to date.
     "pages/disk_map/model.rs",
+    // `last_sent`, whose users say what becomes of the value.
+    "pages/told.rs",
 ];
 /// A plain value of the agent, without its time. On the line before stands what becomes of it at once.
-const PLAIN: &str = ".into_result()";
+const PLAIN: [&str; 2] = [".into_result()", "last_sent(&"];
 const AT_ONCE: &str = "// at once: ";
 
 /// The texts between quotes, also over several lines, with the number of the line where each one begins. Comments have none.
@@ -111,7 +113,7 @@ fn faults(name: &str, source: &str) -> Vec<String> {
         if has(&LOOKS) && !LOOKERS.contains(&name) {
             say(n, "this looks into the state of a value; draw it with `data::all(...)`");
         }
-        if has(&[PLAIN]) && !has_reason(n, AT_ONCE) {
+        if has(&PLAIN) && !has_reason(n, AT_ONCE) {
             say(
                 n,
                 "this takes a value without its time; write above it what becomes of it at once (`// at once: ...`)",

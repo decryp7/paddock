@@ -46,9 +46,17 @@ pub(super) fn repeat(chosen: Option<&str>, mask: u8) -> Repeat {
 }
 
 /// What happens after the wake: "Stay awake for 30 minutes, wake Attic and Cellar".
-pub(super) fn then(entry: &WakeSchedule, saved: &[WolDevice]) -> String {
+/// `saved`: the saved computers, or `None` while nobody knows them.
+pub(super) fn then(entry: &WakeSchedule, saved: Option<&[WolDevice]>) -> String {
     let stays = entry.stay_awake_minutes.map(|m| format!("stay awake for {}", length(m.into())));
-    let names: Vec<_> = entry.wake_devices.iter().map(|id| device(*id, saved)).collect();
+    let names = match saved {
+        Some(saved) => entry.wake_devices.iter().map(|id| device(*id, saved)).collect(),
+        None => match entry.wake_devices.len() {
+            0 => Vec::new(),
+            1 => vec!["one computer".to_owned()],
+            n => vec![format!("{n} computers")],
+        },
+    };
     let wakes = (!names.is_empty()).then(|| format!("wake {}", list(&names)));
     let runs = entry.job.map(|DynoJob::SoftwareInventory| "list the installed software".to_owned());
     capital(&stays.into_iter().chain(wakes).chain(runs).collect::<Vec<_>>().join(", "))
@@ -180,14 +188,14 @@ mod tests {
 
     #[test]
     fn what_follows_a_wake_is_one_sentence() {
-        assert_eq!(then(&entry(), &[]), "Stay awake for 30 minutes");
+        assert_eq!(then(&entry(), Some(&[])), "Stay awake for 30 minutes");
         let all = WakeSchedule {
             wake_devices: vec![1, 9],
             job: Some(DynoJob::SoftwareInventory),
             ..entry()
         };
         assert_eq!(
-            then(&all, &[attic()]),
+            then(&all, Some(&[attic()])),
             "Stay awake for 30 minutes, wake Attic and a computer that is no longer saved, list the installed software"
         );
         let wakes = WakeSchedule {
@@ -195,7 +203,9 @@ mod tests {
             wake_devices: vec![1],
             ..entry()
         };
-        assert_eq!(then(&wakes, &[attic()]), "Wake Attic");
+        assert_eq!(then(&wakes, Some(&[attic()])), "Wake Attic");
+        // A list that nobody knows takes no computer out of it.
+        assert_eq!(then(&wakes, None), "Wake one computer");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The form of a computer to wake, in a window of its own.
 
 use super::devices_model::password;
-use super::{switch, Does, Told};
+use super::{last_sent, switch, Does, Told};
 use crate::data;
 use crate::pages::parts::{column, note, row, Tone};
 use dyno_core::protocol::{Reply, Request};
@@ -97,8 +97,9 @@ impl Form {
     /// The window stays open until it is saved, so that nothing typed is lost.
     fn saves(&mut self, window: &Window, cx: &mut Context<Self>) {
         let device = self.wanted(cx);
-        // The agent's own rule, so that the words stand at their field. The agent looks again.
-        let saved = self.saved.read(cx).live.last_known();
+        // The agent's own rule, so that the words stand at their field.
+        // at once: the check, and the agent looks again
+        let saved = last_sent(&self.saved.read(cx).live);
         if let Some(Err(wrong)) = saved.map(|saved| validate_input(&device, &saved.devices)) {
             self.wrong = Some(wrong);
             return cx.notify();

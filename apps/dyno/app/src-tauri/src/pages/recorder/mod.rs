@@ -223,7 +223,7 @@ impl Recorder {
             };
             let begun = data::act(Request::Capture, read, cx);
             let then = |page: &mut Self, outcome: data::Outcome<u64>, cx: &mut Context<Self>| {
-                // Why it didn't work stands on the page already.
+                // at once: which capture is chosen; why it didn't work stands on the page already
                 if let Ok(id) = outcome.into_result() {
                     page.chosen = Some(id);
                     page.captures.update(cx, |captures, cx| captures.again(cx));
@@ -246,6 +246,7 @@ impl Recorder {
     fn head(&self, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let about = "The last ten minutes, second by second. They are saved when an alarm is raised or when you capture them.";
+        // now: what the button does
         let now = Button::new("capture", Kind::Main, "Capture now")
             .off(self.captures_now.now)
             .on_click(cx.listener(|page, _, _, cx| page.captures(cx)));
@@ -379,6 +380,7 @@ impl Recorder {
 
     fn both(&self, captures: &[RecorderSnapshotInfo], cx: &Context<Self>) -> AnyElement {
         if captures.is_empty() {
+            // now: the name of the button
             let words = "Choose \"Capture now\", or wait: Dyno saves the last ten minutes when an alarm is raised.";
             return Instead::nothing("no-captures", "Nothing saved yet", words).into_any_element();
         }

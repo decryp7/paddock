@@ -2,7 +2,7 @@
 
 use super::schedule_form;
 use super::schedule_model::{last_run, new, of, repeats, route, status, then};
-use super::{ticks, Does, Newer, Told};
+use super::{last_sent, ticks, Does, Newer, Told};
 use crate::data;
 use crate::pages::clock::clock;
 use crate::pages::parts::{badge, card, column, note, row, said, title, Tone};
@@ -103,8 +103,9 @@ impl Schedule {
         let button = |name: &'static str, label: &str| Button::new((name, id), Kind::Quiet, format!("{label} {}", entry.name));
         let (now, zone, region) = (data::standing(cx).time(), TimeZone::system(), Region::get(cx));
         let (tone, words) = status(wake, now, &zone, region);
-        let devices = self.devices.read(cx).live.last_known();
-        let follows = then(entry, devices.map_or(&[], |saved| &saved.devices));
+        // at once: the names in a sentence about the schedule
+        let devices = last_sent(&self.devices.read(cx).live);
+        let follows = then(entry, devices.map(|saved| saved.devices.as_slice()));
         let failed = match &wake.state {
             RowState::Failed { why } if can => Some(why.clone()),
             _ => None,

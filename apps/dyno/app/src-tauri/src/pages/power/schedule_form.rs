@@ -1,7 +1,7 @@
 //! The form of a scheduled wake, in a window of its own.
 
 use super::schedule_model::{at, chosen, device, repeat, stays, DAYS, JOB, REPEATS, WORKDAYS};
-use super::{switch, Does, Told};
+use super::{last_sent, switch, Does, Told};
 use crate::data;
 use crate::pages::clock::{self, clock};
 use crate::pages::parts::{column, note, row, said, Tone};
@@ -110,8 +110,9 @@ impl Form {
     /// The window stays open until it is saved, so that nothing typed is lost.
     fn saves(&mut self, window: &Window, cx: &mut Context<Self>) {
         let input = self.wanted(cx);
-        // The agent's own rule, so that the words stand at their field. The agent looks again.
-        let (wakes, saved) = (self.wakes.read(cx).live.last_known(), self.saved.read(cx).live.last_known());
+        // The agent's own rule, so that the words stand at their field.
+        // at once: the check, and the agent looks again
+        let (wakes, saved) = (last_sent(&self.wakes.read(cx).live), last_sent(&self.saved.read(cx).live));
         if let (Some(wakes), Some(saved)) = (wakes, saved) {
             let there: Vec<WakeSchedule> = wakes.rows.iter().map(|row| row.entry.clone()).collect();
             let devices: Vec<u64> = saved.devices.iter().map(|device| device.id).collect();
@@ -151,16 +152,20 @@ impl Form {
     /// The saved computers, and those of this schedule that are gone, so that the person can take them out.
     fn devices(&self, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
-        let quiet = |words: &'static str| said(t.text.label, words).text_color(t.colors.text_muted);
         let all = column(t.space.s2).child(said(t.text.body, "Wake these computers"));
-        let Some(saved) = self.saved.read(cx).live.last_known() else {
-            return all.child(quiet("The saved computers are not known yet."));
-        };
+        // The whole answer is drawn, so that a list from earlier says so, and one that did not come why.
+        all.child(data::all(&self.saved.read(cx).live).draw("saved-computers", |saved| self.choices(saved, cx), cx))
+    }
+
+    fn choices(&self, saved: &WolView, cx: &Context<Self>) -> Div {
+        let t = Theme::get(cx);
+        let all = column(t.space.s2);
         let known = |id: &u64| saved.devices.iter().any(|device| device.id == *id);
         let ids = saved.devices.iter().map(|device| device.id);
         let ids: Vec<u64> = ids.chain(self.input.wake_devices.iter().copied().filter(|id| !known(id))).collect();
         if ids.is_empty() {
-            return all.child(quiet("No computers are saved yet. Add them on the tab Wake devices."));
+            let words = "No computers are saved yet. Add them on the tab Wake devices.";
+            return all.child(said(t.text.label, words).text_color(t.colors.text_muted));
         }
         all.children(ids.into_iter().map(|id| {
             let on = self.input.wake_devices.contains(&id);
