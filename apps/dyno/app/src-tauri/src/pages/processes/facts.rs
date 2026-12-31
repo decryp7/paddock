@@ -99,7 +99,7 @@ pub(super) fn facts(
         ("Threads", number(d.threads)),
         (handles, number(d.handles)),
         ("Starts with", or(d.startup_source.clone(), NO_STARTUP)),
-        ("Now", or(live, NOT_READ)),
+        ("In use", or(live, NOT_READ)),
     ]
 }
 
@@ -234,7 +234,7 @@ mod tests {
         for name in ["Priority", "Cores", "Efficiency mode"] {
             assert_eq!(of(name), NOT_HERE);
         }
-        assert_eq!((of("Threads").as_str(), of("Now").as_str()), (NOTHING, NOT_READ));
+        assert_eq!((of("Threads").as_str(), of("In use").as_str()), (NOTHING, NOT_READ));
         assert_eq!((command(&d), folder(&d).as_str()), (None, NOT_READ));
         assert_eq!(of("Starts with"), NO_STARTUP);
         (d.process.parent, d.parents) = (Some(7), Vec::new());
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(no_parents(&d), "Dyno finds no process that started this one. It may have ended.");
     }
 
-    /// The details are read once. The line "Now" is of the newest reading, or it says that there is none.
+    /// The details are read once. The line "In use" is of the newest reading, or it says that there is none.
     #[test]
     fn now_is_the_newest_reading() {
         let d = details_of(process(10, "editor", 3.0));
@@ -255,7 +255,7 @@ mod tests {
         let facts = facts(&d, Some(&live), 8, Timestamp(70_000), &british());
         let of = |name| facts.iter().find(|f| f.0 == name).unwrap().1.replace('\u{a0}', " ");
         assert_eq!(
-            of("Now"),
+            of("In use"),
             "CPU 40 %\nMemory Unavailable: The system does not let Dyno read this process"
         );
         assert_eq!(of("Started"), "1 minute ago");

@@ -243,7 +243,7 @@ pub fn diagnose(input: &Input<'_>) -> Diagnosis {
         let mem = avg(input.samples, |s| s.memory_percent());
         causes.push(Cause {
             kind: CauseKind::NothingWrong,
-            title: "Nothing is slowing your computer down right now".into(),
+            title: "Found nothing that slows your computer down".into(),
             explanation: "CPU, memory and disk all have room to spare. If something felt slow, it may have been brief: \
                           the history charts show the last hour, and Dyno keeps watching."
                 .into(),
@@ -537,7 +537,7 @@ mod tests {
         let d = Case::new().run();
         assert_eq!(d.causes.len(), 1);
         assert_eq!(d.causes[0].kind, CauseKind::NothingWrong);
-        assert_eq!(d.headline, "Nothing is slowing your computer down right now");
+        assert_eq!(d.headline, "Found nothing that slows your computer down");
         let empty = Case {
             samples: vec![],
             procs: vec![],

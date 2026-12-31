@@ -50,7 +50,7 @@ fn a_check_that_failed_says_why(cx: &mut TestAppContext) {
     stage.until("the reason is there", || main.shows("why-again"));
 }
 
-/// "Right now" in a result is the time of its check. Without the agent the page says that it is old, and another agent checks again.
+/// Without the agent the page says that it is old, and another agent checks again.
 #[gpui::test]
 fn a_result_without_its_agent_is_old_and_the_next_one_checks_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
