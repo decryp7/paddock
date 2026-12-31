@@ -102,6 +102,8 @@ In this order, on one commit. A later commit begins again at step 3.
 - **macOS, the agent's view** (ADR [0026](adr/0026-macos-sockets-from-the-kernel-list.md)), in your own login session, because CI's Mac has none (ADR 0120, ER-60): install Dyno, let the
   start at login start the agent, open Network and see a connection of a program other than Dyno, and no "only its own sockets" message. Only this proves that the installed agent sees the
   whole list; a start from a terminal doesn't count.
+- **`paddock-setup.exe`:** take it out of the rehearsal's installer with 7-Zip. Its properties, page "Details", name the version of its crate and Paddock. Look for folders of the build
+  machine in it with `strings`, and write down what you find. That doesn't block the tag, but its SHA-256 then differs from machine to machine ("Windows Security false positives" below).
 - **Benchmarks on Linux:** the benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
 - **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file). A failure blocks the tag.
 - **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those packages, in the
@@ -128,7 +130,7 @@ to keep its bytes:
   code or constants change; an app release alone leaves the hash as it was.
 - **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; CI replaces only the name of its build folder
   (`--remap-path-prefix`). **Nothing checks the finished program for this today:** the scripts that replaced the other folders and looked at the version resource, the `asInvoker`
-  manifest and build paths went with the web apps (last at commit `d4a3f7b985`). Look by hand, step 1 below.
+  manifest and build paths went with the web apps (last at commit `d4a3f7b985`). Look by hand, under "Checks by hand" above.
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
   whenever the toolchain does): the same commit built three times from clean target folders, with app versions 1.1.1, 1.2.0 and 1.3.0, gave the same
   sha256 (see the commit body of the change). One of the three was built from a second checkout path. **Not measured:** the Windows runner
@@ -138,8 +140,7 @@ to keep its bytes:
 
 **After each tag** (once per release, from the tag's installer):
 
-1. Take `paddock-setup.exe` out of the installer with 7-Zip. In its properties, page "Details", look for the version of its crate and our name; `strings` (or a search in an editor) must
-   find no folder of the build machine. Then `certutil -hashfile paddock-setup.exe SHA256`. If the value equals the previous release's, the earlier verdict carries over: record
+1. Take `paddock-setup.exe` out of the installer with 7-Zip. Compute its SHA-256: `certutil -hashfile paddock-setup.exe SHA256`. If the value equals the previous release's, the earlier verdict carries over: record
    that and stop here for `paddock-setup.exe`; still submit the installer (step 3).
 2. Submit `paddock-setup.exe` (the file of step 1) at <https://www.microsoft.com/wdsi/filesubmission>
    as a **software developer**, choosing "Incorrectly detected as malware/malicious", with the detection name seen in the evidence, the file's
