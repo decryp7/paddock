@@ -446,6 +446,7 @@ mod tests {
     }
 
     /// The owner a tree's root key records, if it records one.
+    // clock: data — how old a leftover is
     #[allow(unsafe_code)]
     fn owner_and_age(name: &str) -> Option<(Option<ProcessId>, std::time::Duration)> {
         let root = open(HKEY_CURRENT_USER, &format!(r"Software\{name}"), REG_SAM_FLAGS(0)).ok()??;
@@ -488,6 +489,7 @@ mod tests {
 
     /// Removes the leftovers of an earlier run that was killed: the `HKCU\Software\DynoTest-*` trees whose owner process is gone, or
     /// that are stale with no owner record. A tree of a test that runs right now in another process is never touched.
+    // clock: data — how old a leftover is
     #[allow(unsafe_code)]
     fn sweep() {
         let Ok(Some(software)) = open(HKEY_CURRENT_USER, "Software", REG_SAM_FLAGS(KEY_ENUMERATE_SUB_KEYS.0)) else {
@@ -647,6 +649,7 @@ mod tests {
 
     /// Owned by the Windows runner: the sweep keeps a live owner's tree, deletes a dead owner's, and judges a tree with no owner record
     /// by the age of its last write.
+    // clock: data — ages that are arguments; nothing here waits
     #[test]
     fn the_sweep_keeps_a_live_owners_tree_and_deletes_a_dead_ones() {
         let me = ProcessId::of(std::process::id()).unwrap();

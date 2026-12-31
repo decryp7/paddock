@@ -176,6 +176,7 @@ fn params() -> SaveParams {
 }
 
 fn secs(t: Instant) -> f64 {
+    // clock: data — a measurement
     t.elapsed().as_secs_f64()
 }
 

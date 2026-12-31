@@ -155,7 +155,7 @@ pub fn policy() -> Policy {
         .max_redirects(3)
         .max_body(MAX_BYTES)
         .timeout(Duration::from_secs(120));
-    p.user_agent = format!("Dyno/{}", env!("CARGO_PKG_VERSION"));
+    p.user_agent = format!("{}/{}", dyno_core::names::USER_AGENT, env!("CARGO_PKG_VERSION"));
     p
 }
 
@@ -392,7 +392,7 @@ pub(crate) mod tests {
         assert_eq!(st.status.error, None);
         assert_eq!(load_entries(&r.dir.path().join("c")).len(), 2);
         assert_eq!(r.wire.sends(), 1);
-        assert!(policy().user_agent.starts_with("Dyno/"), "an honest User-Agent");
+        assert!(policy().user_agent.starts_with("Paddock-Dyno/"), "an honest User-Agent");
         let c = r.dir.path().join("c");
         assert!(
             !staging_path(&c.join(CURRENT)).exists() && !c.join("list.txt.staging.part").exists(),

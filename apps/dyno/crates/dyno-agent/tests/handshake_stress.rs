@@ -9,7 +9,7 @@ use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::protocol::{Reply, Request};
 use dyno_platform::fake::Fake;
-use std::time::Duration;
+use paddock_testkit::HANG_GUARD;
 
 #[path = "common/agent_log.rs"]
 mod agent_log;
@@ -39,7 +39,7 @@ fn a_hundred_short_connections_in_a_row_are_all_answered_and_none_is_left_holdin
     let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
     let ask = || -> Result<(), String> {
         let peer = connect(&dirs)?.0;
-        let reply = ask_within(&peer, Request::HelperStatus, Duration::from_secs(60));
+        let reply = ask_within(&peer, Request::HelperStatus, HANG_GUARD);
         peer.close();
         match reply? {
             Reply::HelperStatus(_) => Ok(()),

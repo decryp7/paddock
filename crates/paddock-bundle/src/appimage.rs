@@ -3,7 +3,7 @@
 //! It consists of a small program, the runtime, and the packed files of the app. The AppImage project's own tool puts both together. The
 //! tool, the runtime and the runtime's sources are pinned here by their hashes; nothing is taken from the net.
 
-use crate::check::{Fault, Finding, Purpose, made_self_test, purpose_fits, tree};
+use crate::check::{Fault, Finding, made_self_test, purpose_fits, tree};
 use crate::linux::{self, Linux, desktop_file, home, make_links, of, open_folders, take_links};
 use crate::pinned::Pinned;
 use crate::ran;
@@ -179,7 +179,7 @@ exec "$app" "$@"
 
 /// The file's name, such as `Paddock Sample_1.2.0_amd64.AppImage`.
 pub fn file_name(source: &Source) -> String {
-    Packaging::AppImage.file_name(&source.manifest.package_name(), &source.version)
+    Packaging::AppImage.file_name(&source.package_name(), &source.version)
 }
 
 /// What the runtime and the tool look for at the top, beside the file that starts: the entry and the icon. Each is a link: where it lies and
@@ -248,6 +248,11 @@ pub fn pack(
     Ok(image)
 }
 
+/// The names of the sources that go with every AppImage.
+pub fn sources() -> impl Iterator<Item = &'static str> {
+    SOURCES.iter().map(|source| source.name)
+}
+
 /// The sources that [`pack`] put beside `image`, and that have to go where it goes.
 pub fn beside(image: &Path) -> Vec<PathBuf> {
     let sources = SOURCES.iter();
@@ -264,13 +269,8 @@ pub fn beside(image: &Path) -> Vec<PathBuf> {
 ///
 /// # Errors
 /// There is no such file, or something could not be looked at. Then nothing is known about it.
-pub fn check(
-    image: &Path,
-    source: &Source,
-    purpose: Purpose,
-    into: &Path,
-) -> Result<Vec<Finding>, BundleError> {
-    let mut found = Vec::from_iter(purpose_fits(&source.manifest, purpose));
+pub fn check(image: &Path, source: &Source, into: &Path) -> Result<Vec<Finding>, BundleError> {
+    let mut found = Vec::from_iter(purpose_fits(source));
     let name = image.file_name().unwrap_or_default().to_string_lossy();
     if name != file_name(source) {
         let what = format!("it has to be called {}", file_name(source));

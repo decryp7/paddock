@@ -8,7 +8,9 @@
 //! Everything here is pure and works on bytes, so the parser and the arithmetic are tested on any OS. The call itself
 //! lives in `windows::nt_query`.
 
+use dyno_core::per_second::{per_second, Look};
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// The information class `SystemProcessInformation`.
 pub const SYSTEM_PROCESS_INFORMATION: u32 = 5;
@@ -290,17 +292,44 @@ fn within(a: u64, b: u64, slack: u64) -> bool {
     a.abs_diff(b) <= slack.max(a.max(b) / 4)
 }
 
+/// The look at the processes before this one.
+#[derive(Debug, Clone, Copy)]
+pub struct Since {
+    /// How long ago it was.
+    pub passed: Duration,
+    /// When it was, in seconds since the Unix epoch.
+    pub at_secs: u64,
+}
+
+impl Since {
+    /// The rates of a process that `which` names and that began at `started`, from what it had counted at the look before and has now. One
+    /// that began after that look has counted all of it since. `None`: they can't be compared, and the next look has them.
+    pub fn rates<K: PartialEq, const N: usize>(
+        &self,
+        which: &K,
+        started: u64,
+        before: Option<[f64; N]>,
+        now: [f64; N],
+    ) -> Option<[f64; N]> {
+        // A system tells the start in whole seconds.
+        let is_new = before.is_none() && started > 0 && started.saturating_add(1) >= self.at_secs;
+        let look = |counts| Look { of: which, counts };
+        // conformance: dropped-error — the next look has its rate
+        per_second(before.or(is_new.then_some([0.0; N])).map(look), look(now), self.passed).ok()
+    }
+}
+
 /// What the tracker derived for one process.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NtReading {
-    /// CPU in percent of the whole machine.
-    pub cpu: f32,
+    /// CPU in percent of the whole machine. This and the next two rates: `None` when there was no look before.
+    pub cpu: Option<f32>,
     /// Working set in bytes.
     pub memory: u64,
     /// Bytes read per second.
-    pub read_bps: f64,
+    pub read_bps: Option<f64>,
     /// Bytes written per second.
-    pub write_bps: f64,
+    pub write_bps: Option<f64>,
     /// Start time, seconds since the Unix epoch.
     pub start_secs: u64,
     /// The terminal-services session.
@@ -370,10 +399,16 @@ impl NtTracker {
         self.current.get(&pid).map(|r| r.session)
     }
 
-    /// Takes the next snapshot. `secs` is the time since the previous one, `cores` the logical CPUs, `api` the documented
+    /// Takes the next snapshot. `since` is the look before, `cores` the logical CPUs, `api` the documented
     /// counters of Dyno's own process read right after the snapshot (checked on the first one only). Returns the message
     /// to log when the snapshot disables the tracker, once.
-    pub fn update(&mut self, snapshot: Result<Vec<NtProcess>, NtError>, secs: f64, cores: f32, api: Option<ApiCounters>) -> Option<String> {
+    pub fn update(
+        &mut self,
+        snapshot: Result<Vec<NtProcess>, NtError>,
+        since: Option<Since>,
+        cores: f32,
+        api: Option<ApiCounters>,
+    ) -> Option<String> {
         let list = match snapshot {
             Ok(l) => l,
             Err(e) => {
@@ -403,21 +438,14 @@ impl NtTracker {
         self.own_session = list.iter().find(|p| p.pid == self.own_pid).map(|p| p.session);
         let mut current = HashMap::with_capacity(list.len());
         let mut previous = HashMap::with_capacity(list.len());
-        let cpu_scale = if secs > 0.0 && cores > 0.0 {
-            100.0 / (secs * 1e7 * f64::from(cores))
-        } else {
-            0.0
-        };
         for p in &list {
-            let before = self.previous.get(&(p.pid, p.create_time));
-            let (cpu, read_bps, write_bps) = match before {
-                Some(b) if secs > 0.0 => (
-                    (p.cpu_time().saturating_sub(b.cpu_time()) as f64 * cpu_scale).clamp(0.0, 100.0) as f32,
-                    p.read_bytes.saturating_sub(b.read_bytes) as f64 / secs,
-                    p.write_bytes.saturating_sub(b.write_bytes) as f64 / secs,
-                ),
-                _ => (0.0, 0.0, 0.0),
-            };
+            let which = (p.pid, p.create_time);
+            let counts = |p: &NtProcess| [p.cpu_time() as f64, p.read_bytes as f64, p.write_bytes as f64];
+            let before = self.previous.get(&which).map(counts);
+            let rates = since.and_then(|since| since.rates(&which, p.start_unix_secs(), before, counts(p)));
+            // Of a hundred nanoseconds each.
+            let cpu = rates.map(|[used, _, _]| (used / 1e7 / f64::from(cores.max(1.0)) * 100.0).clamp(0.0, 100.0) as f32);
+            let (read_bps, write_bps) = (rates.map(|r| r[1]), rates.map(|r| r[2]));
             current.insert(
                 p.pid,
                 NtReading {
@@ -689,29 +717,40 @@ mod tests {
         })
     }
 
+    /// One second ago, long after the processes of `snap` began.
+    fn since() -> Option<Since> {
+        let passed = Duration::from_secs(1);
+        Some(Since { passed, at_secs: 5_000 })
+    }
+
     #[test]
     fn readings_are_rates_between_two_snapshots_of_the_same_process() {
         let mut t = NtTracker::new(100);
         assert!(!t.usable() && t.reading(200).is_none());
-        assert_eq!(t.update(Ok(snap(0, 0)), 0.0, 4.0, api()), None);
+        assert_eq!(t.update(Ok(snap(0, 0)), None, 4.0, api()), None);
         assert!(t.usable());
         assert_eq!(t.own_session(), Some(1));
-        assert_eq!(t.reading(200).unwrap().cpu, 0.0, "the first snapshot has nothing to compare with");
+        assert_eq!(t.reading(200).unwrap().cpu, None, "the first snapshot has nothing to compare with");
         // One second later pid 200 used 2 s of CPU on a 4-core machine: 50 percent; it read 1 MiB.
-        t.update(Ok(snap(10_000_000, 1 << 20)), 1.0, 4.0, None);
+        t.update(Ok(snap(10_000_000, 1 << 20)), since(), 4.0, None);
         let r = *t.reading(200).unwrap();
-        assert!((r.cpu - 50.0).abs() < 0.01, "{}", r.cpu);
+        assert_eq!(r.cpu, Some(50.0));
         assert_eq!((r.memory, r.session, r.start_secs), (9 << 20, 3, 1_000));
-        assert!((r.read_bps - f64::from(1 << 20)).abs() < 1.0);
-        assert_eq!(r.write_bps, 0.0);
+        assert_eq!((r.read_bps, r.write_bps), (Some(f64::from(1 << 20)), Some(0.0)));
         assert_eq!(t.session_of(100), Some(1));
         assert_eq!(t.reading(999), None);
         // A reused pid (different create time) starts over instead of subtracting another process's counters.
         let mut reused = snap(10_000_000, 1 << 20);
         reused[1].create_time += 1;
         reused[1].user_time = 5;
-        t.update(Ok(reused), 1.0, 4.0, None);
-        assert_eq!(t.reading(200).unwrap().cpu, 0.0);
+        t.update(Ok(reused), since(), 4.0, None);
+        assert_eq!(t.reading(200).unwrap().cpu, None);
+        // One that began after the look before has done all of it since then.
+        let mut new = snap(10_000_000, 1 << 20);
+        new[1].create_time = (FILETIME_UNIX_DIFF_SECS + 5_000) * 10_000_000;
+        t.update(Ok(new), since(), 4.0, None);
+        let r = *t.reading(200).unwrap();
+        assert_eq!((r.cpu, r.read_bps), (Some(50.0), Some(f64::from(1 << 20))));
     }
 
     #[test]
@@ -721,12 +760,12 @@ mod tests {
             working_set: 1 << 40,
             ..api().unwrap()
         });
-        let msg = t.update(Ok(snap(0, 0)), 0.0, 4.0, bad).expect("logged");
+        let msg = t.update(Ok(snap(0, 0)), None, 4.0, bad).expect("logged");
         assert!(msg.contains("working set"), "{msg}");
         assert!(!t.usable() && t.reading(200).is_none());
         assert_eq!(t.session_of(200), None, "nothing is kept from an untrusted snapshot");
         assert_eq!(
-            t.update(Ok(snap(0, 0)), 1.0, 4.0, api()),
+            t.update(Ok(snap(0, 0)), since(), 4.0, api()),
             None,
             "disabled stays disabled and says nothing again"
         );
@@ -734,7 +773,7 @@ mod tests {
         // Not listing Dyno at all, a missing API answer and a failed call are all disabling.
         for (snapshot, a) in [(Ok(Vec::new()), api()), (Ok(snap(0, 0)), None), (Err(NtError::Malformed), api())] {
             let mut t = NtTracker::new(100);
-            assert!(t.update(snapshot, 0.0, 4.0, a).is_some());
+            assert!(t.update(snapshot, None, 4.0, a).is_some());
             assert!(!t.usable());
         }
     }

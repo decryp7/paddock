@@ -98,7 +98,7 @@ mod tests {
         let slot = std::sync::Mutex::new(Some(ours));
         let peer = connect_with("x", &|_, _| Ok(slot.lock().unwrap().take().unwrap())).unwrap();
         let answer = peer
-            .call(HelperMessage::Request(HelperRequest::Info), Duration::from_secs(5))
+            .call(HelperMessage::Request(HelperRequest::Info), paddock_testkit::HANG_GUARD)
             .unwrap();
         assert!(matches!(answer, HelperMessage::Reply(HelperReply::Bye)));
         peer.close();

@@ -416,6 +416,7 @@ impl ToolRunner for GuardedRunner {
             program: held.spawn_path.clone(),
             args: tool.args.clone(),
             env: tool.env.clone(),
+            at_stop: tool.at_stop,
         };
         // `held` stays open until the process has run: nobody can swap or delete the checked file meanwhile.
         let out = self.inner.run_tool(&checked, timeout);

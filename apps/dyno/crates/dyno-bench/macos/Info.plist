@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>net.decryptology.dyno.bench</string>
+	<string>net.decryptology.paddock.dyno.bench</string>
 	<key>CFBundleName</key>
-	<string>Dyno benchmark runner</string>
+	<string>Paddock Dyno benchmark runner</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 </dict>

@@ -3,7 +3,7 @@
 use crate::linux_app::{App, is_there};
 use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::appimage::{self, Tools};
-use paddock_bundle::check::{Fault, Finding, Purpose};
+use paddock_bundle::check::{Fault, Finding};
 use paddock_proc::command;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -40,13 +40,7 @@ fn made(app: &App, tools: &Tools) -> PathBuf {
 }
 
 fn faults(image: &Path, app: &App) -> Vec<Finding> {
-    appimage::check(
-        image,
-        &app.source("1.2.0"),
-        Purpose::Release,
-        &app.new_folder(),
-    )
-    .unwrap()
+    appimage::check(image, &app.source("1.2.0"), &app.new_folder()).unwrap()
 }
 
 fn has(found: &[Finding], fault: Fault, part: &str) -> bool {
@@ -310,8 +304,7 @@ fn several_are_made_and_looked_at_at_the_same_time() {
                 together.wait();
                 let image = made(app, &tools);
                 let into = app.new_folder();
-                let found =
-                    appimage::check(&image, &app.source("1.2.0"), Purpose::Release, &into).unwrap();
+                let found = appimage::check(&image, &app.source("1.2.0"), &into).unwrap();
                 assert_eq!(found, []);
                 assert_eq!(names(&into), ["squashfs-root"]);
                 let left = names(&app.root());

@@ -12,7 +12,6 @@
 //!    cannot run at all the test fails with `check broken`: a check that did not measure never passes (ER-33).
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
@@ -177,7 +176,7 @@ fn tree_has(krate: &str, target: &str) -> Result<bool, String> {
     .arg(&manifest);
     let (cmd, _private) = cmd.into_parts();
     let out =
-        dyno_platform::process::run_with_timeout(cmd, Duration::from_secs(120)).map_err(|e| format!("cargo tree could not run: {e}"))?;
+        dyno_platform::process::run_with_timeout(cmd, paddock_testkit::HANG_GUARD).map_err(|e| format!("cargo tree could not run: {e}"))?;
     let stdout = out.stdout().map_err(|e| e.to_string())?;
     let stderr = out.stderr_shown();
     let found = stdout.lines().any(|l| l.starts_with(&format!("{krate} v")));
