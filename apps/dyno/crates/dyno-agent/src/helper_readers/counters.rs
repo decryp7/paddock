@@ -186,7 +186,7 @@ impl HelperClimate {
         s.epoch != epoch || s.at.is_none_or(|at| now.since(at) >= EVERY || now < at)
     }
 
-    /// Reads once at `at`. Returns the day totals to save when they changed.
+    /// Reads once at `at`. Returns the day totals to save when they changed, and none when the saved ones could not be read.
     pub fn refresh(&self, at: Timestamp, zone: &dyn LocalZone) -> Option<BTreeMap<i64, f64>> {
         if !self.active {
             return None;
@@ -258,7 +258,7 @@ impl HelperClimate {
             if view.cpu_via == ReadVia::Helper { "read" } else { "not available" },
         );
         s.view = Some(view);
-        (s.meter.days() != &before).then(|| s.meter.days().clone())
+        (self.keeps && s.meter.days() != &before).then(|| s.meter.days().clone())
     }
 
     /// Puts the last read into `sample`: the helper's values when it gave them, else what the sensors already found, else the
@@ -308,7 +308,7 @@ pub fn spawn_worker(shared: &std::sync::Arc<crate::agent::Shared>) -> std::io::R
             if shared.climate.due(now) {
                 let zone = crate::agent::lock(&shared.core).zone.clone();
                 let days = shared.climate.refresh(now, zone.as_ref());
-                if let Some(days) = days.filter(|_| shared.climate.keeps) {
+                if let Some(days) = days {
                     match serde_json::to_string(&days) {
                         // The agent may have stopped during the read (a stop does not wait for it): then nothing is written.
                         Ok(json) => match shared.write_unless_stopped(|core| core.store.set_meta(META_KEY, &json)) {
@@ -462,6 +462,22 @@ mod tests {
         assert_eq!(via, ReadVia::unavailable(NO_MAC_TEMPERATURES));
         assert_eq!(sample.temperatures, Reading::Unavailable(NO_MAC_TEMPERATURES.into()));
         assert_eq!(c.live_via(), via);
+    }
+
+    /// What could not be read is not written over.
+    #[test]
+    fn totals_that_could_not_be_read_are_not_replaced() {
+        let none = || CounterValue::Unavailable("n".into());
+        let of = |saved| {
+            let answers = [2_000, 4_000].map(|watts| reply(answer(none(), none(), power(watts)))).into();
+            let c = HelperClimate {
+                keeps: saved,
+                ..rig(answers, true)
+            };
+            c.refresh(T0, &UTC);
+            c.refresh(T0.plus(EVERY), &UTC).is_some()
+        };
+        assert_eq!((of(true), of(false)), (true, false));
     }
 
     #[test]
