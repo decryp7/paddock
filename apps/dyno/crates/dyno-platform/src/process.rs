@@ -403,7 +403,7 @@ pub(crate) mod tests {
             cmd.env("LC_ALL", "de_DE.UTF-8").env("LANGUAGE", "de");
             cmd
         };
-        let limit = Duration::from_secs(20);
+        let limit = paddock_testkit::HANG_GUARD;
         let said = |ran: Result<Ran, PlatformError>| ran.unwrap().stdout().unwrap().trim().to_string();
         assert_eq!(said(run_with_timeout(german(), limit)), "C.UTF-8|");
         assert_eq!(said(run_to_its_end(german(), limit)), "C.UTF-8|");

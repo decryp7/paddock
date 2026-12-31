@@ -13,7 +13,6 @@ use dyno_core::jobs::JobSpec;
 use dyno_core::protocol::{Message, Reply, Request};
 use dyno_platform::fake::Fake;
 use paddock_ipc::BodyPeer;
-use std::time::Duration;
 
 const NOT_SAVED: &str = "when lists were fetched is not saved";
 
@@ -57,7 +56,7 @@ impl Agent {
     }
 
     fn fetch(&self, spec: JobSpec) {
-        assert!(run_job(&self.client, spec, Duration::from_secs(60)).is_err());
+        assert!(run_job(&self.client, spec, paddock_testkit::HANG_GUARD).is_err());
     }
 }
 
