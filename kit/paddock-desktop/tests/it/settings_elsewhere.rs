@@ -258,3 +258,53 @@ fn the_end_waits_for_the_service(cx: &mut TestAppContext) {
     assert!(ended.get());
     assert_eq!(app.heard(), [json!({ "on": true })]);
 }
+
+#[gpui::test]
+fn whoever_types_reads_that_the_value_was_changed_elsewhere(cx: &mut TestAppContext) {
+    let app = App::new(cx, known());
+    let page = app.page();
+    write(&page, "measuring.cores", "9");
+    app.service.values.borrow_mut()["cores"] = json!(6);
+    app.tell(known());
+    assert!(page.shows("measuring.cores-wrong") && !page.shows("again-measuring.cores"));
+    page.press("enter");
+    app.answers();
+    assert_eq!(app.heard(), [json!({ "cores": 9 })]);
+    assert!(!page.shows("measuring.cores-wrong") && !page.shows("unsaved-measuring"));
+    // The person's own value that comes back is no change of somebody else.
+    write(&page, "measuring.cores", "3");
+    page.press("enter");
+    write(&page, "measuring.cores", "5");
+    app.answers();
+    assert_eq!(app.service.values.borrow()["cores"], json!(3));
+    assert!(page.shows("unsaved-measuring") && !page.shows("measuring.cores-wrong"));
+}
+
+#[gpui::test]
+fn a_value_that_the_person_keeps_after_a_question_is_there_again(cx: &mut TestAppContext) {
+    let app = App::new(cx, known());
+    let page = app.page();
+    app.service.refuses.replace(Some(Refused::Kept));
+    write(&page, "measuring.cores", "2");
+    page.press("enter");
+    app.answers();
+    assert!(!page.shows("measuring.cores-wrong") && !page.shows("unsaved-measuring") && !page.shows("Cores saved."));
+}
+
+/// The service was slow to answer, and has the value.
+#[gpui::test]
+fn a_failure_goes_when_the_value_holds_after_all(cx: &mut TestAppContext) {
+    let app = App::new(cx, known());
+    let page = app.page();
+    app.service.refuses.replace(Some(Refused::Now("No answer.".into())));
+    page.click("measuring.on");
+    write(&page, "measuring.cores", "9");
+    page.press("enter");
+    app.answers();
+    app.answers();
+    assert!(page.shows("again-measuring.on") && page.shows("again-measuring.cores"));
+    app.service.values.replace(json!({ "on": true, "cores": 9, "pace": "a" }));
+    app.tell(known());
+    assert!(!page.shows("again-measuring.on") && !page.shows("again-measuring.cores"));
+    assert!(!page.shows("measuring.cores-wrong") && !page.shows("unsaved-measuring"));
+}
