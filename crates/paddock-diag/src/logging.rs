@@ -104,9 +104,12 @@ pub fn logging_section(handle: LogHandle) -> Arc<dyn Configurable> {
 /// after the log, finds it, keeps it aside and reports it.
 pub fn stored(path: &Path) -> LogSettings {
     // conformance: dropped-error — there is no log yet, and `Settings::open` finds the same cause in the same file and says it
-    let Ok(settings) = Settings::peek(path) else {
-        return LogSettings::default();
-    };
+    read(path).unwrap_or_default()
+}
+
+/// [`stored`] for a program whose log runs already: `Err` says why a file that is there can't be used. Without a file these are the defaults.
+pub fn read(path: &Path) -> Result<LogSettings, String> {
+    let settings = Settings::peek(path)?;
     let schema = Arc::new(schema());
     // Both answers are errors only for a schema that does not fit `LogSettings`, which the tests below would show.
     settings
@@ -118,8 +121,6 @@ pub fn stored(path: &Path) -> LogSettings {
                 .map_err(|e| e.to_string())
         })
         .map(LogSettings::clamped)
-        // conformance: dropped-error — only for a schema that does not fit `LogSettings`, which the tests below would show
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

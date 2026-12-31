@@ -8,7 +8,7 @@ use gpui::{
     PlatformInput, Render, Styled, TestAppContext, VisualTestContext, Window, WindowHandle, WindowOptions, div, point, px, size,
 };
 use jiff::tz::TimeZone;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const MINUTE: i64 = 60_000;
@@ -318,6 +318,31 @@ fn a_line_can_be_switched_off_and_more_than_eight_are_said(cx: &mut TestAppConte
     assert!(!s.page.shows("chart-more"));
     s.set(0, Data::Lines(lines(10)));
     assert!(s.page.shows("chart-line-7") && !s.page.shows("chart-line-8") && s.page.shows("chart-more"));
+}
+
+/// A small line isn't flat at the bottom because of a big one that is switched off.
+#[gpui::test]
+fn the_numbers_fit_the_lines_that_are_shown(cx: &mut TestAppContext) {
+    let written = Rc::<RefCell<Vec<f64>>>::default();
+    let writes = written.clone();
+    let measure = Measure::new(move |v, _| {
+        writes.borrow_mut().push(v);
+        v.to_string().into()
+    });
+    let s = shown(cx, |c| c.measure(measure));
+    let line = |name: &'static str, most: f64| Line::new(name, vec![Reading::new(0, 0.0), Reading::new(HOUR, most)]);
+    // No reading is a round number, so 10 and 1000 are written only at the edge.
+    s.set(1, Data::Lines(vec![line("small", 9.7), line("big", 970.0)]));
+    let ends = || {
+        written.borrow_mut().clear();
+        assert!(s.page.shows("chart-line-1"));
+        [10.0, 1000.0].map(|end| written.borrow().contains(&end))
+    };
+    assert_eq!(ends(), [false, true]);
+    s.page.click("chart-line-1");
+    assert_eq!(ends(), [true, false]);
+    s.page.click("chart-line-1");
+    assert_eq!(ends(), [false, true]);
 }
 
 #[gpui::test]

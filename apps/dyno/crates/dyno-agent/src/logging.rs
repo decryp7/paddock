@@ -31,11 +31,42 @@ pub fn install(dirs: &Dirs) -> Option<LogHandle> {
 /// What the person chose about the log in the window's settings. The agent's folder `config` lies in the window's; one that a variable names
 /// stands alone, and then the log is written as at first.
 pub fn chosen(config: &std::path::Path) -> paddock_log::LogSettings {
+    window_settings(config).map_or_else(Default::default, |file| paddock_diag::logging::stored(&file))
+}
+
+/// The file that the window's settings live in, `paddock_desktop::settings::open`.
+fn window_settings(config: &std::path::Path) -> Option<std::path::PathBuf> {
     let window = config.parent().filter(|_| config.ends_with(AGENT_FOLDER));
-    window.map_or_else(Default::default, |window| {
-        // The file that the window's settings live in, `paddock_desktop::settings::open`.
-        paddock_diag::logging::stored(&window.join("settings.json"))
-    })
+    window.map(|window| window.join("settings.json"))
+}
+
+/// Takes over the level that the person has chosen by now, for an agent that waited for its turn. When the settings can't be read, the level
+/// stays. The two limits of the files stay as they were when its log began.
+pub fn take_level(log: &LogHandle, dirs: &Dirs) {
+    let Some(file) = window_settings(dirs.places().config()) else {
+        return;
+    };
+    let chosen = match paddock_diag::logging::read(&file) {
+        Ok(chosen) => chosen.level,
+        Err(why) => {
+            log::warn!(Level:? = log.level(), Why = why.as_str(); "The log's level stays: the settings could not be read");
+            return;
+        }
+    };
+    let before = log.level();
+    let say = || log::info!(Before:? = before, Level:? = chosen; "The log's level was changed while this agent waited");
+    // Said while the more talkative of the two holds.
+    match chosen.log_filter().cmp(&before.log_filter()) {
+        std::cmp::Ordering::Equal => {}
+        std::cmp::Ordering::Less => {
+            say();
+            log.set_level(chosen);
+        }
+        std::cmp::Ordering::Greater => {
+            log.set_level(chosen);
+            say();
+        }
+    }
 }
 
 /// Logs a refused data folder (ER-27): the kind of folder, the reason class and the next step, in the OS's own logs folder, because the
@@ -133,6 +164,39 @@ pub fn parent_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole way that `dyno-agent run` takes: the settings beside the agent's folder decide how the log that it starts is written.
+    #[test]
+    fn the_log_starts_as_the_person_chose_it() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let settings = serde_json::json!({"version": 1, "sections": {paddock_diag::logging::LOGGING: {"level": "debug"}}});
+        std::fs::write(tmp.path().join("settings.json"), settings.to_string()).unwrap();
+        let log = install(&Dirs::at(tmp.path().join(AGENT_FOLDER))).expect("a log");
+        assert_eq!(log.level(), paddock_log::LogLevel::Debug);
+    }
+
+    /// Not known is not "Normal": a damaged file changes nothing and is said. A quieter level is said too.
+    #[test]
+    fn an_agent_whose_turn_comes_keeps_the_level_when_the_settings_are_damaged() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        let choose = |level: &str| {
+            let settings = serde_json::json!({"version": 1, "sections": {paddock_diag::logging::LOGGING: {"level": level}}});
+            std::fs::write(&file, settings.to_string()).unwrap();
+        };
+        let dirs = Dirs::at(tmp.path().join(AGENT_FOLDER));
+        choose("debug");
+        let log = install(&dirs).expect("a log");
+        std::fs::write(&file, "{").unwrap();
+        take_level(&log, &dirs);
+        assert_eq!(log.level(), paddock_log::LogLevel::Debug);
+        choose("error");
+        take_level(&log, &dirs);
+        assert_eq!(log.level(), paddock_log::LogLevel::Error);
+        let said = std::fs::read_to_string(log.active_file().expect("a file")).unwrap();
+        assert!(said.contains("The log's level stays: the settings could not be read"), "{said}");
+        assert!(said.contains("The log's level was changed while this agent waited"), "{said}");
+    }
 
     #[test]
     fn a_logs_folder_in_or_around_the_refused_folder_is_never_written() {

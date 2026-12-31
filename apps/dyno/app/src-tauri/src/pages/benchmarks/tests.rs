@@ -1400,9 +1400,10 @@ fn what_is_chosen_is_what_is_measured(cx: &mut TestAppContext) {
     let asked: Vec<_> = runs(4).iter().map(|a| (a.kind, a.disk_mib)).collect();
     assert_eq!(asked, [(Disk, 4096)]);
 
-    main.click("preset Sustained processor").click("minutes 5");
+    // Not the length that is chosen at first, and one that needs no temperature sensor.
+    main.click("preset Sustained processor").click("minutes 2");
     let asked: Vec<_> = runs(5).iter().map(|a| (a.kind, a.sustained_secs)).collect();
-    assert_eq!(asked, [(Cpu, Some(300))]);
+    assert_eq!(asked, [(Cpu, Some(120))]);
 }
 
 fn runs_kept(stage: &Stage) -> Vec<BenchRun> {
