@@ -223,9 +223,11 @@ impl Render for List {
 /// How a job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
+    /// It did all it should.
     Done,
     /// It didn't work, and why.
     Failed(SharedString),
+    /// The person stopped it.
     Cancelled,
     /// Nobody can say how it ended, and why.
     Unknown(SharedString),
