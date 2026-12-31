@@ -568,7 +568,7 @@ fn a_countdown_stands_in_the_window_until_it_is_over(cx: &mut TestAppContext) {
 }
 
 /// The agent plans `action`, and its time comes. Nothing of this computer is asked: the agent's power is a stand-in.
-fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -> Arc<dyno_agent::agent::Shared> {
+pub(crate) fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -> Arc<dyno_agent::agent::Shared> {
     use dyno_core::power::timed::{Repeat, TimedAction};
     let shared = stage.agent.shared();
     {
@@ -591,7 +591,7 @@ fn a_minute_passes(shared: &Arc<dyno_agent::agent::Shared>) {
     }
 }
 
-fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::power::timed::TimedEnd> {
+pub(crate) fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::power::timed::TimedEnd> {
     shared.power.view().timed.entries[0].last_run.as_ref().map(|run| run.end)
 }
 
@@ -643,6 +643,19 @@ fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     assert!(!shared.power.countdown_is_seen());
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
+/// The button of the message ends the countdown in the agent, not only on the screen.
+#[gpui::test]
+fn the_button_of_the_warning_stops_the_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("it is said", || main.shows("Dyno is about to shut down"));
+    main.click("Don't do it");
+    stage.until("the agent has stopped it", || ended(&shared) == Some(TimedEnd::Cancelled));
 }
 
 /// Nobody may believe that the computer stays on when it doesn't.

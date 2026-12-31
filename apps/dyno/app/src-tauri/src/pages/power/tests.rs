@@ -1,7 +1,7 @@
 //! What the tests of the tabs share, and the page in a window in memory with a real agent on a made-up computer. Nothing of this computer
 //! is held awake, put to sleep or woken: the agent's power, clock events and network are stand-ins.
 
-use crate::app::tests::Stage;
+use crate::app::tests::{ended, plans, Stage};
 use crate::link::Sink;
 use dyno_core::power::awake::{AwakeScope, AwakeUntil, AwakeView, BusyCond};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
@@ -173,8 +173,11 @@ fn a_refused_start_says_why_and_the_hold_goes_on(cx: &mut TestAppContext) {
     stage.until("it holds", || page.shows("stop-awake"));
     let before = holds(&stage);
     let nothing = super::awake_model::spec(AwakeUntil::For { minutes: 0 }, false);
-    stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing, cx)));
-    stage.until("the reason", || page.shows("problem"));
+    stage.until("the reason", || {
+        // Nothing is asked as long as the start before has not come back.
+        stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing.clone(), cx)));
+        page.shows("problem")
+    });
     assert_eq!(holds(&stage), before);
     assert!(page.shows("stop-awake"));
 }
@@ -288,6 +291,33 @@ fn a_countdown_has_its_buttons_and_the_agent_hears_them(cx: &mut TestAppContext)
     main.click("cancel-idle").click("snooze");
     stage.cx.run_until_parked();
     assert!(!main.shows("problem"));
+}
+
+/// "Cancel" stops a planned shutdown in the agent, not only on the page.
+#[gpui::test]
+fn a_planned_shutdown_is_stopped_on_the_page(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let (stage, main) = power(cx, "tab-rules");
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("it counts", || main.shows("cancel-idle"));
+    main.click("cancel-idle");
+    stage.until("the agent has stopped it", || ended(&shared) == Some(TimedEnd::Cancelled));
+}
+
+#[gpui::test]
+fn a_planned_shutdown_that_was_put_off_is_stopped_on_the_page(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let (stage, main) = power(cx, "tab-rules");
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("it counts", || main.shows("snooze"));
+    main.click("snooze");
+    stage.until("it is put off", || main.shows("cancel-snoozed"));
+    assert_eq!(ended(&shared), Some(TimedEnd::Began));
+    main.click("cancel-snoozed");
+    stage.until("the agent has stopped it", || ended(&shared) == Some(TimedEnd::Cancelled));
+    assert_eq!(shared.power.view().timed.snoozed, None);
 }
 
 #[gpui::test]
