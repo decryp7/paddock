@@ -18,8 +18,8 @@ pub mod keys;
 pub mod menu;
 pub mod number;
 pub mod path;
-pub mod red;
 pub mod press;
+pub mod red;
 #[cfg(target_os = "linux")]
 pub mod seat;
 pub mod select;
