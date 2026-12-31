@@ -46,7 +46,7 @@ fn probe(stage: &Stage) -> Page {
 }
 
 /// The agent stays connected, and none of its readings comes any more. Those of the test do.
-fn shut(stage: &Stage) {
+pub(crate) fn shut(stage: &Stage) {
     *stage.readings.lock().unwrap() = false;
     stage.cx.run_until_parked();
 }
@@ -59,7 +59,7 @@ pub(super) fn silence(stage: &Stage) -> SampleHold {
     hold
 }
 
-fn tell(stage: &Stage, push: Push) {
+pub(crate) fn tell(stage: &Stage, push: Push) {
     stage.cx.read(|cx| link(cx).read(cx).front()).tell(push);
     stage.cx.run_until_parked();
 }

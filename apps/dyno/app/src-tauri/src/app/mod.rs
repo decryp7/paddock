@@ -3,6 +3,7 @@
 use crate::agent_start::{self, Parts, Started};
 use crate::data::{self, Bridge};
 use crate::desk::Windows;
+use crate::engine_settings;
 use crate::front::Front;
 use crate::gate::{self, Decided};
 use crate::health::Hub;
@@ -155,6 +156,7 @@ pub fn start(
         link: behind.started.link.clone(),
     };
     paddock_desktop::login::start(names::NAME, entry, cx);
+    engine_settings::start(cx);
     end_with_the_agent(cx);
     let jobs = data::job::start(cx);
     cx.set_global(Dyno {
@@ -417,7 +419,7 @@ fn menus(cx: &mut App) -> Result<()> {
     let name = names::NAME;
     let about = Command::new("about", format!("About {name}"), |cx| drop(about::show(cx)));
     let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
-    let settings = Command::new("settings", "Settings...", |cx| drop(settings::show(cx))).keys("Mod+,");
+    let settings = Command::new("settings", "Settings...", |cx| engine_settings::show(None, cx)).keys("Mod+,");
     let quit = Command::quit(format!("Quit {name}"), windows::quit);
     let stop = Command::new(quit::QUIT_STOP_ID, quit::QUIT_STOP_LABEL, quit_and_stop);
     let close = Command::new("window.close", "Close window", |cx| {

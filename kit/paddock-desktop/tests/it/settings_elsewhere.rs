@@ -3,7 +3,7 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use jiff::civil::date;
 use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SectionView, SettingField, Settings, SettingsSection};
-use paddock_desktop::settings::{self, Elsewhere};
+use paddock_desktop::settings::{self, Elsewhere, Refused};
 use paddock_desktop::state::{Reading, Trouble};
 use paddock_desktop::windows;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use std::time::Duration;
 struct Service {
     values: RefCell<Value>,
     options: RefCell<Vec<&'static str>>,
-    refuses: RefCell<Option<&'static str>>,
+    refuses: RefCell<Option<Refused>>,
     heard: RefCell<Vec<Value>>,
     asked_again: Cell<usize>,
 }
@@ -85,8 +85,8 @@ impl App {
                     cx.spawn(async move |cx| {
                         answer.await;
                         service.heard.borrow_mut().push(values.clone());
-                        if let Some(why) = *service.refuses.borrow() {
-                            return Err(why.into());
+                        if let Some(why) = service.refuses.borrow().clone() {
+                            return Err(why);
                         }
                         let new = values.as_object().unwrap().clone();
                         service.values.borrow_mut().as_object_mut().unwrap().extend(new);
@@ -161,13 +161,19 @@ fn a_value_that_is_not_allowed_is_never_sent(cx: &mut TestAppContext) {
     assert!(page.shows("measuring.cores-wrong") && page.shows("unsaved-measuring"));
     assert!(!page.shows("again-measuring.cores"), "the same value again is refused again");
     assert_eq!(app.heard(), [] as [Value; 0]);
+    // The service knows a reason that the window doesn't.
+    app.service.refuses.replace(Some(Refused::Value("Not with 2 disks.".into())));
+    write(&page, "measuring.cores", "3");
+    page.press("enter");
+    app.answers();
+    assert!(page.shows("measuring.cores-wrong") && !page.shows("again-measuring.cores"));
 }
 
 #[gpui::test]
 fn what_the_service_refuses_can_be_tried_again(cx: &mut TestAppContext) {
     let app = App::new(cx, known());
     let page = app.page();
-    app.service.refuses.replace(Some("The disk is full."));
+    app.service.refuses.replace(Some(Refused::Now("The disk is full.".into())));
     page.click("measuring.on");
     app.answers();
     // It shows what holds.
@@ -177,7 +183,7 @@ fn what_the_service_refuses_can_be_tried_again(cx: &mut TestAppContext) {
     app.answers();
     assert!(page.shows("reset-measuring.on") && !page.shows("again-measuring.on"));
 
-    app.service.refuses.replace(Some("The disk is full."));
+    app.service.refuses.replace(Some(Refused::Now("The disk is full.".into())));
     write(&page, "measuring.cores", "9");
     page.press("enter");
     app.answers();

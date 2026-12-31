@@ -1,7 +1,7 @@
 //! The main window: the sidebar, the page that is open, and the status bar.
 
-use crate::data;
 use crate::pages::{self, Go, Place};
+use crate::{data, engine_settings};
 use dyno_core::widgets::popover_values::Navigate;
 use gpui::{
     div, AnyView, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
@@ -9,7 +9,7 @@ use gpui::{
 };
 use paddock_desktop::frame::Frame;
 use paddock_desktop::sidebar::{Chosen, Sidebar};
-use paddock_desktop::{health, jobs, settings};
+use paddock_desktop::{health, jobs};
 
 /// The main window.
 pub struct Main {
@@ -68,7 +68,7 @@ impl Main {
     fn navigate(&mut self, to: Navigate, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             Navigate::Page(page) => self.go(pages::id_of(page), window, cx),
-            Navigate::Settings(_) => drop(settings::show(cx)),
+            Navigate::Settings(section) => engine_settings::show(Some(section), cx),
         }
     }
 

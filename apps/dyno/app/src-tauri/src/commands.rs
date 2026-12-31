@@ -90,6 +90,7 @@ impl Commands {
             request,
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
+        let saves = matches!(request, Request::SaveSettings { .. });
         let reply = self.logged(request, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {
@@ -98,10 +99,14 @@ impl Commands {
             }
             _ if opens_browser => return Err(CommandError::internal("The agent did not return a web address.")),
             // Saved settings drive the tray and the login items; a registration that failed is told to the person.
-            Reply::Settings(s) => self
-                .shell
-                .settings_changed(s, &self.link)
-                .map_err(|m| CommandError::new(ErrorCode::AccessDenied, m))?,
+            Reply::Settings(s) => {
+                if saves {
+                    self.shell.settings_saved(s);
+                }
+                self.shell
+                    .settings_changed(s, &self.link)
+                    .map_err(|m| CommandError::new(ErrorCode::AccessDenied, m))?;
+            }
             _ => {}
         }
         Ok(reply)

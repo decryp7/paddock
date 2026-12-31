@@ -5,7 +5,7 @@
 
 use crate::runner::ToolRunner;
 use dyno_core::helper::HelperHost;
-use dyno_core::helper_counters::{CounterReader, CounterValue, EnergyDomain, FanSpeed, ThermalZone, MAX_ENTRIES};
+use dyno_core::helper_counters::{CounterReader, CounterValue, EnergyDomain, FanSpeed, ThermalZone, MAX_ENTRIES, NO_MAC_TEMPERATURES};
 use dyno_core::helper_requests::CounterId;
 use dyno_core::ports::PlatformError;
 use std::path::Path;
@@ -260,9 +260,7 @@ impl SystemCounters {
                 f if f.is_empty() => Err(nothing("fan speeds (Apple silicon Macs have no smc sampler)")),
                 f => Ok(CounterValue::Fans(f)),
             },
-            (HelperHost::Macos, CounterId::Thermal) => Err(PlatformError::Unsupported(
-                "macOS reports a thermal pressure level, not temperatures, to software.".into(),
-            )),
+            (HelperHost::Macos, CounterId::Thermal) => Err(PlatformError::Unsupported(NO_MAC_TEMPERATURES.into())),
             (HelperHost::Windows, CounterId::Thermal) => {
                 let system = self.system.clone().map_or_else(crate::system_powershell::system_folder, Ok)?;
                 let tool = crate::system_powershell::system_powershell(&system, MSACPI);

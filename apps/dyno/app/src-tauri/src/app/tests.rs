@@ -125,6 +125,10 @@ impl Stage {
         // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
         let shell = stage.shell();
         stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
+        // The windows hear of the agent on a way of their own, and later still.
+        stage.until("the windows know the agent", || {
+            stage.cx.read(|cx| data::link(cx).read(cx).knows_the_agent())
+        });
         stage
     }
 
