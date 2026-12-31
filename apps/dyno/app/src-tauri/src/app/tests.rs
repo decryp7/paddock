@@ -143,8 +143,9 @@ impl Stage {
         stage.until("the windows know the agent", || {
             stage.cx.read(|cx| data::link(cx).read(cx).knows_the_agent())
         });
-        // It answers as soon as it is found, and its launcher has it only when its start has returned.
-        stage.until("the launcher has the agent", || stage.agent.runs());
+        stage.until("the agent answers", || stage.link().connected());
+        // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
+        stage.has_measured();
         stage.earlier = stage.toaster.shown().len();
         stage
     }
@@ -153,6 +154,15 @@ impl Stage {
     pub fn toasts(&self) -> Vec<String> {
         let shown = self.toaster.shown();
         shown.iter().skip(self.earlier).map(|t| t.title.shown().to_string()).collect()
+    }
+
+    /// Waits for the agent's first measurement. The windows stand still meanwhile, so no page asks too early.
+    pub fn has_measured(&self) {
+        use dyno_core::metrics::Reading;
+        use dyno_core::protocol::{Reply, Request};
+        wait_until("the agent has a sample", || {
+            matches!(self.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
+        });
     }
 
     pub fn settings_file(&self) -> std::path::PathBuf {
@@ -190,10 +200,22 @@ impl Stage {
         });
     }
 
-    /// Another agent starts.
+    /// Another agent starts. It has measured when the windows hear of it.
     pub fn next_agent(&self) {
         self.agent.refuses.store(false, Ordering::SeqCst);
         self.link().reconnect();
+        self.has_measured();
+        self.windows_know();
+    }
+
+    /// Another agent starts that has measured nothing yet, for a test that holds the samples back.
+    pub fn next_agent_without_a_sample(&self) {
+        self.agent.refuses.store(false, Ordering::SeqCst);
+        self.link().reconnect();
+        self.windows_know();
+    }
+
+    fn windows_know(&self) {
         self.until("the next agent answers", || self.cx.read(|cx| data::standing(cx).away().is_none()));
     }
 
@@ -357,13 +379,24 @@ fn whoever_is_sent_to_a_page_gets_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn quit_ends_the_agent_and_closing_the_window_does_not(cx: &mut TestAppContext) {
+fn quit_ends_the_agent(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.main().vanish();
-    stage.cx.run_until_parked();
-    assert!(stage.agent.runs());
     stage.cx.update(windows::quit);
     stage.until("the agent has ended", || !stage.agent.runs());
+}
+
+/// Dyno goes on without a window where somebody can find it again: on a Mac in the Dock, elsewhere by its tray icon. Without an icon the last
+/// window ends it, with the agent that it started. Here is none.
+#[gpui::test]
+fn the_last_window_ends_dyno_only_where_nobody_could_find_it_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    if cfg!(target_os = "macos") {
+        assert!(stage.agent.runs());
+        stage.show();
+    } else {
+        stage.until("the agent has ended", || !stage.agent.runs());
+    }
 }
 
 /// Counts how often Dyno begins to end.
