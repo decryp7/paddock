@@ -30,10 +30,13 @@ pub struct Begun<T> {
 pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, cx: &mut App) -> Task<Result<Begun<T>, CommandError>> {
     let (tell, told) = oneshot::channel();
     // It goes on when nobody waits any more: somebody has to cancel the job then.
+    let kind = spec.kind().slug();
+    waits(cx, |waits| waits.asks(kind));
     cx.spawn(async move |cx| {
         let (job, of) = match begins(spec, cx).await {
             Ok(begun) => begun,
             Err(e) => {
+                cx.update(|cx| waits(cx, |waits| waits.is_answered(kind)));
                 // Nobody waits for the reason any more.
                 let _ = tell.send(Err(e));
                 return;
@@ -45,7 +48,11 @@ pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, c
             .foreground_executor()
             .spawn(async move { brought.await.unwrap_or_else(|_| Some(Answer::new(Err(stopped()), None))) });
         let (ended, _hears) = cx.update(|cx| {
-            waits(cx, |waits| waits.joins(of.clone()));
+            // In one step, so that its end never looks as if nobody waited.
+            waits(cx, |waits| {
+                waits.is_answered(kind);
+                waits.joins(of.clone());
+            });
             end_of(job, cx)
         });
         // Dropped here when nobody waits, and that is heard below.
@@ -76,11 +83,28 @@ const CANCELLED: usize = 64;
 #[derive(Default)]
 pub(super) struct Waits {
     waiting: HashMap<Of<u64>, usize>,
+    /// The kinds of jobs that were asked for, before their number is known. A short one may end before the answer is here.
+    asked: HashMap<&'static str, usize>,
     /// The jobs that were cancelled here because nobody waited any more, and when the agent has heard of it.
     cancelled: VecDeque<(Of<u64>, Shared<Task<()>>)>,
 }
 
 impl Waits {
+    fn asks(&mut self, kind: &'static str) {
+        *self.asked.entry(kind).or_default() += 1;
+    }
+
+    fn is_answered(&mut self, kind: &'static str) {
+        if let Some(asked) = self.asked.get_mut(kind) {
+            *asked = asked.saturating_sub(1);
+        }
+    }
+
+    fn is_awaited(&self, job: &JobSnapshot, agent: Option<&AgentRun>) -> bool {
+        self.asked.get(&*job.kind.0).is_some_and(|asked| *asked > 0)
+            || agent.is_some_and(|agent| self.waiting.contains_key(&Of::new(agent.clone(), job.id.0)))
+    }
+
     fn joins(&mut self, job: Of<u64>) {
         *self.waiting.entry(job).or_default() += 1;
     }
@@ -181,6 +205,10 @@ impl jobs::Owner for AgentsJobs {
         let asked = act_on(Of::new(agent, id.0), |id| Request::CancelJob { id }, heard, cx);
         cx.foreground_executor()
             .spawn(async move { asked.await.into_result().map_err(|e| e.message.into()) })
+    }
+
+    fn is_awaited(&self, job: &JobSnapshot, cx: &App) -> bool {
+        super::link(cx).read(cx).waits.is_awaited(job, self.whose.borrow().as_ref())
     }
 }
 
@@ -354,6 +382,27 @@ mod tests {
     fn is_cancelled(stage: &Stage, id: u64) -> bool {
         let shared = stage.agent.shared();
         shared.jobs.start(&shared, JobSpec::SleepBlockers).unwrap().id != id
+    }
+
+    /// The page that asked shows it, so no message lies over it.
+    #[gpui::test]
+    fn only_a_job_that_no_page_waits_for_is_told(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.agent.tools("linux", Tools::new([("systemd-inhibit", BLOCKER)]));
+        // Somebody who works in another program sees neither the page nor its answer.
+        let front = |w: gpui::AnyWindowHandle| stage.cx.update(|cx| w.update(cx, |_, w, _| w.activate_window()).unwrap());
+        front(stage.main().window());
+        let is_told = || stage.main().shows("Reading sleep blockers: done");
+        stage.main().click("alarms");
+        for _ in 0..3 {
+            let begun = told(&stage, begins(&stage)).unwrap();
+            assert!(brought(told(&stage, begun.ends)).unwrap().is_ok());
+            stage.cx.run_until_parked();
+            assert!(!is_told());
+        }
+        let shared = stage.agent.shared();
+        shared.jobs.start(&shared, JobSpec::SleepBlockers).unwrap();
+        stage.until("the agent's own is told", is_told);
     }
 
     /// The page may go before the agent has answered, and after it.
