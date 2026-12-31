@@ -10,7 +10,7 @@ use dyno_core::extras::changes::{ChangeKind, ChangesQuery};
 use dyno_core::extras::files::{FinderMode, FinderQuery, FinderResult};
 use dyno_core::extras::software::SoftwareInventory;
 use dyno_core::jobs::{JobOutput, JobSpec};
-use dyno_core::ports::PlatformError;
+use dyno_core::ports::{Missing, PlatformError, Unread};
 use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Message, Reply, Request};
 use dyno_core::read_at::{Newer, ReadAt, Wants};
@@ -218,10 +218,11 @@ fn what_starts_with_the_computer_is_compared_only_with_a_list_of_the_same_parts(
         location: dyno_core::startup::StartupLocation::LoginItem,
         state: dyno_core::startup::StartupState::Enabled,
     };
-    let looks = |ids: &[&str], unread: &[&str]| {
+    let hole = [Unread::items("login items", "no login items")];
+    let looks = |ids: &[&str], unread: &[Unread]| {
         h.fake.with(|fake| {
             fake.startup = ids.iter().map(|id| entry(id)).collect();
-            fake.startup_unread = unread.iter().map(|why| why.to_string()).collect();
+            fake.startup_unread = unread.to_vec();
         });
         dyno_agent::extras::record_changes(&s);
         let q = ChangesQuery { around: None, hours: 24 };
@@ -230,10 +231,19 @@ fn what_starts_with_the_computer_is_compared_only_with_a_list_of_the_same_parts(
         };
         t.changes.len()
     };
-    assert_eq!(looks(&["a"], &["no login items"]), 0, "the first list");
+    assert_eq!(looks(&["a"], &hole), 0, "the first list");
     assert_eq!(looks(&["a", "b", "c"], &[]), 0, "the hole is gone, nothing is new");
-    assert_eq!(looks(&["a"], &["no login items"]), 0, "nor removed");
-    assert_eq!(looks(&["a", "d"], &["no login items"]), 1);
+    assert_eq!(looks(&["a"], &hole), 0, "nor removed");
+    assert_eq!(looks(&["a", "d"], &hole), 1);
+    // The same hole for another reason, and one that is only about on and off (1171).
+    let said_otherwise = [
+        Unread::items("login items", "turned off"),
+        Unread {
+            missing: Missing::OnOff,
+            why: "launchctl failed".into(),
+        },
+    ];
+    assert_eq!(looks(&["a", "d", "e"], &said_otherwise), 2);
 }
 
 fn write(dir: &std::path::Path, name: &str, byte: u8, len: usize) -> std::path::PathBuf {

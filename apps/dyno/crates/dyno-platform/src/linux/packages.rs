@@ -124,8 +124,9 @@ impl SignatureLookup for PackageLookup {
                     full.push(p);
                     match self.tools.run(manager, &full, LOOKUP_TIMEOUT) {
                         Ok(o) if o.ok => Looked::Kept(parse(&o.stdout).map_or_else(not_from_a_package, |pkg| from_package(manager, &pkg))),
-                        // "Not owned by any package" stands on its ordinary output; a word beside it is a failure.
-                        Ok(o) if o.stderr.trim().is_empty() => Looked::Kept(not_from_a_package()),
+                        // "file ... is not owned by any package" stands on its ordinary output, in every language with the path, and a
+                        // warning beside it, for example of an old key, changes nothing (rpm's lib/query.cc).
+                        Ok(o) if o.stdout.contains(p) => Looked::Kept(not_from_a_package()),
                         Ok(o) => refused(manager, &o),
                         Err(e) => failed(manager, &e),
                     }
@@ -251,6 +252,10 @@ mod tests {
         }
         let nobody = |got| matches!(got, SignatureInfo::Unknown(m) if m.contains("Not installed from a package"));
         assert!(nobody(says("rpm", ends("file /opt/own/c is not owned by any package\n", ""))));
+        let warned = ends("file /opt/own/c is not owned by any package\n", "warning: an old key\n");
+        assert!(nobody(says("rpm", warned)), "1174");
+        let said_nothing = says("rpm", ends("", ""));
+        assert!(matches!(said_nothing, SignatureInfo::Unknown(m) if m.contains("did not answer")));
         assert!(nobody(says("pacman", ends("", "error: No package owns /opt/own/c"))));
     }
 

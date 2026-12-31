@@ -31,6 +31,9 @@ pub struct GpuProcess {
 pub struct GpuReport {
     /// Processes using the GPU, busiest first.
     pub processes: Vec<GpuProcess>,
+    /// Lines of the tool that could not be read. There may be a process in each.
+    #[serde(default)]
+    pub left_out: u32,
     /// Which tool or counter the numbers come from.
     pub source: Option<String>,
     /// Why there are none.
@@ -49,10 +52,12 @@ fn finish(map: BTreeMap<Pid, GpuProcess>) -> Vec<GpuProcess> {
 
 /// `nvidia-smi pmon -c 1 -s um`: `# gpu pid type sm mem enc dec fb command`, `-` for no value. The shown percentage is the
 /// larger of the SM and memory-bandwidth columns. A card that nobody uses has a row whose pid is `-`.
+/// Beside the processes: how many rows could not be read.
 ///
 /// # Errors
-/// The head with the names of the columns is missing, or a row has no pid.
-pub fn parse_nvidia_pmon(text: &str) -> Result<Vec<GpuProcess>, String> {
+/// The head with the names of the columns is missing, or there are rows and none can be read.
+pub fn parse_nvidia_pmon(text: &str) -> Result<(Vec<GpuProcess>, u32), String> {
+    let (mut good, mut odd) = (0u32, 0u32);
     let mut cols: Vec<String> = Vec::new();
     let mut map: BTreeMap<Pid, GpuProcess> = BTreeMap::new();
     for line in text.lines().map(clean) {
@@ -67,11 +72,17 @@ pub fn parse_nvidia_pmon(text: &str) -> Result<Vec<GpuProcess>, String> {
         let at = |name: &str| cols.iter().position(|c| c == name).and_then(|i| f.get(i).copied());
         let pid = match at("pid") {
             _ if f.is_empty() => continue,
-            Some("-") => continue,
-            pid => pid
-                .and_then(|p| p.parse::<Pid>().ok())
-                .ok_or_else(|| not_understood("nvidia-smi"))?,
+            Some("-") => {
+                good += 1;
+                continue;
+            }
+            pid => pid.and_then(|p| p.parse::<Pid>().ok()),
         };
+        let Some(pid) = pid else {
+            odd += 1;
+            continue;
+        };
+        good += 1;
         let num = |name: &str| at(name).and_then(|v| v.parse::<f32>().ok());
         let percent = num("sm").unwrap_or(0.0).max(num("mem").unwrap_or(0.0)).clamp(0.0, 100.0);
         let name = at("command").map(|c| clip(c, 100)).unwrap_or_default();
@@ -88,10 +99,10 @@ pub fn parse_nvidia_pmon(text: &str) -> Result<Vec<GpuProcess>, String> {
             (a, b) => a.or(b),
         };
     }
-    if cols.is_empty() {
+    if cols.is_empty() || (good == 0 && odd > 0) {
         return Err(not_understood("nvidia-smi"));
     }
-    Ok(finish(map))
+    Ok((finish(map), odd))
 }
 
 /// `typeperf "\GPU Engine(*)\Utilization Percentage" -sc 1`: a CSV with one column per engine instance
@@ -99,15 +110,15 @@ pub fn parse_nvidia_pmon(text: &str) -> Result<Vec<GpuProcess>, String> {
 /// Task Manager shows, per process, the busiest engine type, so engines of one type are summed and the types compared.
 ///
 /// # Errors
-/// The head is missing. Or it names engines, and no value belongs to a process.
+/// The head is missing or names no engine, which nobody has seen, so nobody knows whether it means that nothing uses the card. Or no value
+/// belongs to a process.
 pub fn parse_typeperf_gpu(text: &str) -> Result<Vec<GpuProcess>, String> {
     let mut lines = text.lines().map(clean).filter(|l| !l.is_empty());
     let Some(header) = lines.find(|l| l.starts_with("\"(PDH-CSV")) else {
         return Err(not_understood("typeperf"));
     };
     if !header.contains("GPU Engine(") {
-        // Nothing uses the card.
-        return Ok(Vec::new());
+        return Err(not_understood("typeperf"));
     }
     let Some(values) = lines.find(|l| l.starts_with('"') && !l.contains("PDH")) else {
         return Err(not_understood("typeperf"));
@@ -215,15 +226,24 @@ mod tests {
     0       4242     C     5     1     -     -    90  firefox
     0        900     G     -     -     -     -    20  Xorg
 ";
-        let p = parse_nvidia_pmon(t).unwrap();
+        let (p, left_out) = parse_nvidia_pmon(t).unwrap();
+        assert_eq!(left_out, 0);
         assert_eq!(p[0].pid, 4242);
         assert_eq!(p[0].gpu_percent, 35.0);
         assert_eq!(p[0].memory_bytes, Some(400 * 1024 * 1024));
         assert_eq!(p[0].name, "firefox");
         assert_eq!(p[1].pid, 900);
         let idle = "# gpu        pid  type    sm   mem  command\n# Idx          #   C/G     %     %  name\n    0          -     -     -     -  -\n";
-        assert_eq!(parse_nvidia_pmon(idle), Ok(vec![]), "nobody uses the card");
-        for unread in ["", "Something else\n", &t.replace("4242", "?"), "# gpu pid sm\n0\n"] {
+        assert_eq!(parse_nvidia_pmon(idle), Ok((vec![], 0)), "nobody uses the card");
+        // One odd line costs that line (1175).
+        let (rest, left_out) = parse_nvidia_pmon(&t.replace("900 ", "N/A ")).unwrap();
+        assert_eq!((rest.len(), left_out), (1, 1));
+        for unread in [
+            "",
+            "Something else\n",
+            &t.replace("4242", "?").replace("900", "?"),
+            "# gpu pid sm\n0\n",
+        ] {
             assert!(parse_nvidia_pmon(unread).is_err(), "{unread}");
         }
     }

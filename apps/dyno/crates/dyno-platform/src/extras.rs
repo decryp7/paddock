@@ -276,7 +276,7 @@ pub fn gpu_report(r: &dyn ToolRunner, os: &str, pause: Duration) -> GpuReport {
             &["\\GPU Engine(*)\\Utilization Percentage".to_string(), "-sc".into(), "1".into()],
             QUICK,
         ) {
-            Ok(t) => gpu_read(gpu::parse_typeperf_gpu(&t), "GPU Engine performance counters"),
+            Ok(t) => gpu_read(gpu::parse_typeperf_gpu(&t).map(|p| (p, 0)), "GPU Engine performance counters"),
             Err(e) => unavailable(&why("typeperf", &e)),
         },
         _ => match run(r, "nvidia-smi", &["pmon", "-c", "1", "-s", "um"], QUICK) {
@@ -308,15 +308,17 @@ fn macos_gpu(read: impl Fn() -> Result<GpuTimes, PlatformError>, clock: impl Fn(
     let elapsed = at.saturating_sub(began).as_millis().max(1) as u64;
     GpuReport {
         processes: gpu::macos_rates(&first, &second, elapsed),
+        left_out: 0,
         source: Some("ioreg (accelerator client time)".into()),
         unavailable: None,
     }
 }
 
-fn gpu_read(processes: Result<Vec<GpuProcess>, String>, source: &str) -> GpuReport {
-    match processes {
-        Ok(processes) => GpuReport {
+fn gpu_read(read: Result<(Vec<GpuProcess>, u32), String>, source: &str) -> GpuReport {
+    match read {
+        Ok((processes, left_out)) => GpuReport {
             processes,
+            left_out,
             source: Some(source.into()),
             unavailable: None,
         },
@@ -630,12 +632,15 @@ mod tests {
         let t = "\"(PDH-CSV 4.0)\",\"\\\\PC\\GPU Engine(pid_9_luid_0x0_0x1_phys_0_eng_0_engtype_3D)\\Utilization Percentage\"\n\"10/23/2026 10:00:00.1\",\"12.5\"\n";
         let g = gpu_report(&Scripted::new(vec![ok(t)]), "windows", Duration::ZERO);
         assert_eq!(g.processes[0].pid, 9);
-        let idle = gpu_report(
+        let unseen = gpu_report(
             &Scripted::new(vec![ok("\"(PDH-CSV 4.0)\",\"\\\\PC\\x\"\n")]),
             "windows",
             Duration::ZERO,
         );
-        assert_eq!((idle.processes.len(), idle.unavailable), (0, None), "nothing uses it");
+        assert!(
+            unseen.unavailable.is_some(),
+            "nobody has seen what it says when nothing uses the card (1173)"
+        );
         let odd = gpu_report(&Scripted::new(vec![ok("Error: no such counter")]), "windows", Duration::ZERO);
         assert!(odd.unavailable.is_some(), "an answer that says nothing is not an idle GPU");
 

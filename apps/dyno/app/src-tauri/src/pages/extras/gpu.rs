@@ -2,7 +2,7 @@
 
 use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::lines::{answered, fixed, hears, list, number, number_or, wide, words, Holds, Line, List};
-use crate::pages::parts::{column, row, said};
+use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::{memory, percent};
 use dyno_core::extras::gpu::{GpuProcess, GpuReport};
 use dyno_core::protocol::{Reply, Request};
@@ -73,9 +73,14 @@ impl Gpu {
     fn report(&self, report: &GpuReport, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         let from = report.source.as_ref().map(|source| format!("From {source}."));
+        let left_out = (report.left_out > 0).then(|| {
+            let n = Region::get(cx).number(report.left_out.into(), 0);
+            let words = format!("Lines of the tool that Dyno could not read: {n}. A process may be missing here.");
+            note("gpu-left-out", Tone::Warning, words, cx)
+        });
         let inside = if let Some(why) = &report.unavailable {
             Instead::away("gpu-not-known", "GPU use is not available", why.clone()).into_any_element()
-        } else if report.processes.is_empty() {
+        } else if report.processes.is_empty() && left_out.is_none() {
             let more = "Programs that draw heavily or compute on the graphics chip appear here while they do.";
             Instead::nothing("no-gpu", "No process is using the GPU", more).into_any_element()
         } else {
@@ -93,6 +98,7 @@ impl Gpu {
                     )
                     .child(self.read.read(cx).refresh("read-gpu")),
             )
+            .children(left_out)
             .child(div().flex_1().min_h(px(0.0)).child(inside))
             .into_any_element()
     }

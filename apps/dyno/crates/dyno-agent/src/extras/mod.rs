@@ -15,12 +15,14 @@ use dyno_core::extras::gpu::GpuReport;
 use dyno_core::extras::sleep::SleepReport;
 use dyno_core::extras::software::{render_report, validate_destination, InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::extras::usage::{self, UsageReport};
-use dyno_core::metrics::Reading;
+use dyno_core::metrics::{Reading, SystemSample};
+use dyno_core::ports::Unread;
 use dyno_core::protocol::{AgentError, BootRecord, ErrorCode, Reply, Request, SavedInventory};
 use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::{Timestamp, DAY, HOUR, SECOND};
 use dyno_platform::runner::{SystemRunner as OsRunner, ToolRunner};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -297,27 +299,29 @@ pub fn record_changes(shared: &Shared) {
         let mut items = lock(&shared.ports.startup);
         items.list().map(|list| Startup {
             entries: list.into_iter().map(|e| (e.id, e.name)).collect(),
-            unread: items.unavailable(),
+            unread: Unread::parts(&items.unavailable()),
         })
     };
     let startup = startup
         .inspect_err(|why| log::warn!("dyno-agent: what starts with the computer is not compared with the last time: {why}"))
         .ok();
-    let core = lock(&shared.core);
-    let store = &core.store;
-    // One whole: a list that is kept without its changes would hide them for good.
-    if let Err(e) = store.atomic(|| keep_changes(store, software, startup, t)) {
+    if let Err(e) = keep_changes(&lock(&shared.core).store, software, startup, t) {
         log::error!("dyno-agent: what changed on the computer could not be stored, so it is compared again the next time: {e}");
     }
 }
 
-/// What starts with the computer, and the parts of it that could not be read, a sentence each.
+/// What starts with the computer, and the parts of it that could not be read.
 struct Startup {
     entries: Vec<(String, String)>,
-    unread: Vec<String>,
+    unread: BTreeSet<String>,
 }
 
+/// One whole: a list that is kept without its changes would hide them for good.
 fn keep_changes(store: &Store, software: Option<SoftwareInventory>, startup: Option<Startup>, t: Timestamp) -> Result<(), StoreError> {
+    store.atomic(|| keeps_each(store, software, startup, t))
+}
+
+fn keeps_each(store: &Store, software: Option<SoftwareInventory>, startup: Option<Startup>, t: Timestamp) -> Result<(), StoreError> {
     let mut found: Vec<Change> = Vec::new();
     let mut baseline = false;
     if let Some(list) = software {
@@ -329,7 +333,7 @@ fn keep_changes(store: &Store, software: Option<SoftwareInventory>, startup: Opt
     }
     if let Some(list) = startup {
         // With another hole than the last time, what is in one of them would look new or removed.
-        let same_parts = last_list::<Vec<String>>(store, KEY_STARTUP_UNREAD)?.is_none_or(|unread| unread == list.unread);
+        let same_parts = last_list::<BTreeSet<String>>(store, KEY_STARTUP_UNREAD)?.is_none_or(|unread| unread == list.unread);
         match last_list::<Vec<(String, String)>>(store, KEY_STARTUP)? {
             Some(prev) if same_parts => found.extend(diff_startup(&prev, &list.entries, t)),
             Some(_) => {
@@ -525,13 +529,13 @@ fn both_starts(clock: impl Fn() -> Timestamp, tools: &dyn ToolRunner, os: &str) 
 
 /// The seconds until the desktop settled, when these samples show it. All that weren't looked at yet count, not only the newest: while the
 /// log of Windows was read, the sampler went on.
-fn settled(tracker: &mut SettleTracker, seen: &mut Timestamp, samples: impl IntoIterator<Item = (Timestamp, f32)>) -> Option<f32> {
-    samples.into_iter().find_map(|(at, cpu)| {
-        if at <= *seen {
+fn settled(tracker: &mut SettleTracker, seen: &mut Timestamp, recent: &VecDeque<SystemSample>) -> Option<f32> {
+    recent.iter().find_map(|sample| {
+        if sample.at <= *seen {
             return None;
         }
-        *seen = at;
-        tracker.observe(at, cpu)
+        *seen = sample.at;
+        tracker.observe(sample.at, sample.cpu.total)
     })
 }
 
@@ -584,7 +588,7 @@ fn record_boot(shared: &Shared, started: Timestamp, boot: Option<Started>, deadl
     let mut seen = Timestamp(0);
     while Instant::now() < deadline && !shared.stopped() {
         let ended = shared.write_unless_stopped(|core| {
-            let secs = settled(&mut tracker, &mut seen, core.recent.iter().map(|s| (s.at, s.cpu.total)))?;
+            let secs = settled(&mut tracker, &mut seen, &core.recent)?;
             if let Err(e) = core.store.set_boot_ready(at, took + secs) {
                 log::error!("how long this boot took could not be recorded: {e}");
             }
@@ -641,6 +645,30 @@ mod tests {
 
     const MINUTE: i64 = 60 * SECOND;
 
+    fn sample(at: i64, cpu: f32) -> SystemSample {
+        let mut sample = dyno_platform::fake::quiet_sample(Timestamp(at));
+        sample.cpu.total = cpu;
+        sample
+    }
+
+    /// A list that is kept without its changes hides them for good (R27).
+    #[test]
+    fn a_list_is_kept_only_with_its_changes() {
+        let store = Store::memory().unwrap();
+        let list = |ids: &[&str]| {
+            Some(Startup {
+                entries: ids.iter().map(|id| (id.to_string(), id.to_string())).collect(),
+                unread: BTreeSet::new(),
+            })
+        };
+        let kept = || last_list::<Vec<(String, String)>>(&store, KEY_STARTUP).unwrap().unwrap().len();
+        keep_changes(&store, None, list(&["a"]), Timestamp(DAY)).unwrap();
+        assert_eq!(kept(), 1);
+        store.loses("changes");
+        assert!(keep_changes(&store, None, list(&["a", "b"]), Timestamp(2 * DAY)).is_err());
+        assert_eq!(kept(), 1, "the next look finds \"b\" again");
+    }
+
     /// On a PC with Fast Startup the counter goes on for weeks (889, 1980).
     #[test]
     fn the_last_start_is_the_newer_of_counter_and_log() {
@@ -694,22 +722,22 @@ mod tests {
             is_exact: true,
         };
         assert_eq!(took(boot, dyno), Some(Some(30.0)));
-        let sample = |sec: i64| (Timestamp(DAY + sec * SECOND), if sec < 5 { 90.0 } else { 3.0 });
+        let recent = (0..=45).map(|sec| sample(DAY + sec * SECOND, if sec < 5 { 90.0 } else { 3.0 }));
         let (mut tracker, mut seen) = (SettleTracker::new(dyno, SETTLE_CPU, SETTLE_HOLD_MS), Timestamp(0));
-        assert_eq!(settled(&mut tracker, &mut seen, (0..=45).map(sample)), Some(5.0));
+        assert_eq!(settled(&mut tracker, &mut seen, &recent.collect()), Some(5.0));
     }
 
     #[test]
     fn each_sample_is_looked_at_once() {
-        let calm = |from: i64, to: i64| (from..=to).map(|sec| (Timestamp(sec * SECOND), 3.0));
         let (mut tracker, mut seen) = (SettleTracker::new(Timestamp(0), SETTLE_CPU, SETTLE_HOLD_MS), Timestamp(0));
-        assert_eq!(settled(&mut tracker, &mut seen, calm(1, 20)), None);
-        let busy = (Timestamp(21 * SECOND), 90.0);
-        assert_eq!(settled(&mut tracker, &mut seen, calm(1, 20).chain([busy])), None);
-        assert_eq!(
-            settled(&mut tracker, &mut seen, calm(1, 20).chain([busy]).chain(calm(22, 52))),
-            Some(22.0)
-        );
+        let mut recent = VecDeque::new();
+        let mut comes = |recent: &mut VecDeque<SystemSample>, secs: std::ops::RangeInclusive<i64>, cpu: f32| {
+            recent.extend(secs.map(|sec| sample(sec * SECOND, cpu)));
+            settled(&mut tracker, &mut seen, recent)
+        };
+        assert_eq!(comes(&mut recent, 1..=20, 3.0), None);
+        assert_eq!(comes(&mut recent, 21..=21, 90.0), None);
+        assert_eq!(comes(&mut recent, 22..=52, 3.0), Some(22.0));
     }
 
     #[test]

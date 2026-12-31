@@ -5,7 +5,7 @@ use super::paths::{home_dir, read_text};
 use super::tools::Tools;
 use crate::parse::desktop_entry::{self, DesktopEntry};
 use crate::parse::linux_tools::unit_files;
-use dyno_core::ports::{PlatformError, StartupItems};
+use dyno_core::ports::{PlatformError, StartupItems, Unread};
 use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ pub struct LinuxStartup {
     /// Is there while systemd runs the computer.
     systemd: PathBuf,
     /// What the last `list` could not read.
-    unavailable: Vec<String>,
+    unavailable: Vec<Unread>,
 }
 
 impl LinuxStartup {
@@ -84,13 +84,16 @@ impl LinuxStartup {
         }
     }
 
-    /// The entries of a folder. One that isn't there has none; what can't be read goes to `unread`, a sentence each.
-    fn read_entries(dir: &Path, unread: &mut Vec<String>) -> Vec<(String, DesktopEntry)> {
+    /// The entries of a folder. One that isn't there has none; what can't be read goes to `unread`.
+    fn read_entries(dir: &Path, unread: &mut Vec<Unread>) -> Vec<(String, DesktopEntry)> {
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(e) => {
-                unread.push(format!("{} could not be read: {e}.", dir.display()));
+                unread.push(Unread::items(
+                    dir.to_string_lossy(),
+                    format!("{} could not be read: {e}.", dir.display()),
+                ));
                 return Vec::new();
             }
         };
@@ -103,9 +106,15 @@ impl LinuxStartup {
         files.sort();
         let mut entries = Vec::new();
         for name in files {
-            match read_text(&dir.join(&name)) {
+            let path = dir.join(&name);
+            match read_text(&path) {
                 Some(text) => entries.push((name, desktop_entry::parse(&text))),
-                None => unread.push(format!("{} could not be read.", dir.join(&name).display())),
+                // A link that leads nowhere, for example after its program was removed. Nothing starts from it.
+                None if matches!(std::fs::metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) => {}
+                None => unread.push(Unread::items(
+                    path.to_string_lossy(),
+                    format!("{} could not be read.", path.display()),
+                )),
             }
         }
         entries
@@ -180,7 +189,8 @@ impl StartupItems for LinuxStartup {
         let user = match &self.user_dir {
             Some(dir) => Self::read_entries(dir, &mut unread),
             None => {
-                unread.push("Your own start-up programs are missing: no home folder is known.".into());
+                let why = "Your own start-up programs are missing: no home folder is known.";
+                unread.push(Unread::items("your own", why));
                 Vec::new()
             }
         };
@@ -215,20 +225,20 @@ impl StartupItems for LinuxStartup {
         }
         match self.list_units() {
             Ok(units) => out.extend(units),
-            Err(why) => unread.push(why),
+            Err(why) => unread.push(Unread::items("systemd", why)),
         }
-        for why in &unread {
-            log::warn!("Startup items: {why}");
+        for part in &unread {
+            log::warn!("Startup items: {}", part.why);
         }
         self.unavailable = unread;
         // Never an empty list that hides a failed read.
         match self.unavailable.first() {
-            Some(why) if out.is_empty() => Err(PlatformError::Failed(why.clone())),
+            Some(part) if out.is_empty() => Err(PlatformError::Failed(part.why.clone())),
             _ => Ok(out),
         }
     }
 
-    fn unavailable(&self) -> Vec<String> {
+    fn unavailable(&self) -> Vec<Unread> {
         self.unavailable.clone()
     }
 }
@@ -379,7 +389,13 @@ mod tests {
         }
         e.startup.systemd = e.user.join("missing");
         assert_eq!(e.startup.list(), Ok(vec![]), "a system without systemd");
-        assert_eq!(e.startup.unavailable(), Vec::<String>::new());
+        assert_eq!(e.startup.unavailable(), []);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(e.user.join("removed"), e.user.join("old.desktop")).unwrap();
+            assert_eq!(e.startup.list(), Ok(vec![]), "a link that leads nowhere starts nothing");
+            assert_eq!(e.startup.unavailable(), []);
+        }
         // A file where the folder should be can't be listed, by an administrator either.
         w(e.system.parent().unwrap(), "autostart", "no folder");
         assert!(e.startup.list().is_err());

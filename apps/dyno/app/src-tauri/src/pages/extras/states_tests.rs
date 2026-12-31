@@ -238,12 +238,20 @@ fn a_graphics_chip_that_nobody_uses_is_not_one_that_nobody_could_read(cx: &mut T
     stage.until("it is read", || main.shows("row-0"));
     let idle = GpuReport {
         processes: Vec::new(),
+        left_out: 0,
         source: Some("nvidia-smi pmon".into()),
         unavailable: None,
     };
     let seen = || ["no-gpu", "gpu-not-known", "row-0"].map(|id| main.shows(id));
     answers::<OnGpu>(&stage, idle.clone());
     assert_eq!(seen(), [true, false, false]);
+    assert!(!main.shows("gpu-left-out"));
+    let odd = GpuReport {
+        left_out: 1,
+        ..idle.clone()
+    };
+    answers::<OnGpu>(&stage, odd);
+    assert!(main.shows("gpu-left-out") && !main.shows("no-gpu"));
     let unread = GpuReport {
         unavailable: Some("The tool gave no answer.".into()),
         ..idle

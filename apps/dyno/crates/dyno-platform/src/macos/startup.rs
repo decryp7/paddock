@@ -9,7 +9,7 @@
 use crate::parse::btm::{BtmItem, BtmKind};
 use crate::parse::launchd::{parse_launch_agent, parse_print_disabled, LaunchAgent};
 use dyno_core::btm::LoginItemsLink;
-use dyno_core::ports::{PlatformError, StartupItems};
+use dyno_core::ports::{Missing, PlatformError, StartupItems, Unread};
 use dyno_core::read_via::ReadVia;
 use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use dyno_core::time::Timestamp;
@@ -165,7 +165,7 @@ pub struct LaunchAgents {
     /// The time source of the cache's age (a fake in tests: no test waits).
     clock: Arc<dyn Clock>,
     /// What the last `list` could not read.
-    unavailable: Vec<String>,
+    unavailable: Vec<Unread>,
 }
 
 /// How long a good read of the BTM database is reused.
@@ -324,7 +324,10 @@ impl StartupItems for LaunchAgents {
             Ok(disabled) => disabled,
             Err(e) => {
                 log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; the plists' own Disabled keys are used");
-                unavailable.push(format!("An item that was turned off can show as on here: {e}"));
+                unavailable.push(Unread {
+                    missing: Missing::OnOff,
+                    why: format!("An item that was turned off can show as on here: {e}"),
+                });
                 Vec::new()
             }
         };
@@ -340,7 +343,9 @@ impl StartupItems for LaunchAgents {
             log::info!(Source = what, Files = f.files, Skipped = f.skipped, Listed = out.len() - before; "Startup items: launch agent folder read");
             if let Some(why) = f.unreadable {
                 log::warn!(Source = what, Error = why.as_str(); "Startup items: a launch agent folder could not be read");
-                problems.push(PlatformError::Failed(format!("The {what} folder could not be read: {why}")));
+                let why = format!("The {what} folder could not be read: {why}");
+                unavailable.push(Unread::items(what, why.as_str()));
+                problems.push(PlatformError::Failed(why));
             }
             if f.skipped > 0 {
                 log::warn!(Source = what, Skipped = f.skipped; "Startup items: some plist files were unreadable or not launch agents");
@@ -368,7 +373,7 @@ impl StartupItems for LaunchAgents {
             }
             Some(Err(e)) => {
                 log::warn!(Error = e.to_string().as_str(); "Startup items: login items could not be read from the Background Task Management database");
-                unavailable.push(e.to_string());
+                unavailable.push(Unread::items("login items", e.to_string()));
                 problems.push(e.clone());
             }
             None => {}
@@ -403,7 +408,7 @@ impl StartupItems for LaunchAgents {
         self.btm_cache.as_ref().map(|kept| kept.read_at)
     }
 
-    fn unavailable(&self) -> Vec<String> {
+    fn unavailable(&self) -> Vec<Unread> {
         self.unavailable.clone()
     }
 }
@@ -608,6 +613,16 @@ mod tests {
         drop(d);
     }
 
+    /// 1170: a folder that can't be read is a hole in the list, and the rest is still there. A file where the folder should be can't be listed, by
+    /// an administrator either.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_said() {
+        let (d, mut la) = setup();
+        la.system_dir = Some(d.path().join("user").join("readme.txt"));
+        assert_eq!(la.list().unwrap().len(), 3, "two agents and a login item");
+        assert_eq!(Unread::parts(&la.unavailable()), ["system launch agents".to_string()].into());
+    }
+
     /// The page must say that login items are missing, not present a partial list as everything.
     #[test]
     fn a_partial_list_says_what_is_not_shown() {
@@ -619,7 +634,8 @@ mod tests {
         ))));
         la.refresh();
         assert_eq!(la.list().unwrap().len(), 3);
-        assert_eq!(la.unavailable(), vec!["Login items need administrator rights".to_string()]);
+        let why = "Login items need administrator rights";
+        assert_eq!(la.unavailable(), [Unread::items("login items", why)]);
     }
 
     /// The real source runs nothing: `sfltool dumpbtm` asks for an administrator password (measured in a VM).
@@ -730,7 +746,7 @@ mod tests {
             via: via.clone(),
         }));
         assert_eq!(la.list().unwrap().len(), 3);
-        assert_eq!(la.unavailable(), vec![reason.to_string()]);
+        assert_eq!(la.unavailable(), [Unread::items("login items", reason)]);
         assert!(matches!(la.btm_via(), ReadVia::NeedsHelper { .. }));
         // The person turns the helper on: no refresh is asked for, only the epoch moves.
         *answer.lock().unwrap() = Ok(one_login_item());
