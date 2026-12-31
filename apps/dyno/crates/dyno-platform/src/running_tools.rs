@@ -220,7 +220,6 @@ mod tests {
     use std::process::{Child, Command};
 
     /// A program of this test that runs for 50 s when nobody ends it.
-    #[expect(clippy::disallowed_methods, reason = "the test's own program, ended by the test")]
     fn sleeper() -> (Child, ProcessId) {
         let mut cmd: Command = if cfg!(windows) {
             let mut c = crate::process::command("ping");
