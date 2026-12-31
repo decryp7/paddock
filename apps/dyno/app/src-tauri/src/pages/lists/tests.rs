@@ -383,6 +383,57 @@ mod in_a_window {
         assert_eq!(updates, 1);
     }
 
+    /// The hour is over: one click, and the agent has one more job (758).
+    #[gpui::test]
+    fn update_now_updates_this_list(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[]);
+        let url = "https://lists.example/bad.txt".to_owned();
+        let source = NewSource::Url { url, every_hours: None };
+        edit(
+            &stage,
+            IntelEdit::AddList {
+                name: "Made up".into(),
+                source,
+            },
+        );
+        stage.cx.update(|cx| {
+            super::super::Asked::<super::super::Status>::kept(cx).update(cx, |read, cx| {
+                let mut then = status(&stage);
+                then.lists[0].next_allowed_ms = None;
+                read.answer(Ok(then), cx);
+            });
+        });
+        stage.cx.run_until_parked();
+        let updates = || {
+            let shared = stage.agent.shared();
+            shared
+                .jobs
+                .statuses()
+                .iter()
+                .filter(|j| j.kind == JobKind::UpdateList.slug())
+                .count()
+        };
+        let before = updates();
+        main.click("update-list-1");
+        stage.until("the update has begun", || updates() > before);
+        stage.until("it has ended", || main.shows("Update now"));
+        assert_eq!(updates(), before + 1);
+    }
+
+    /// Each switch has its own thing that goes online (759).
+    #[gpui::test]
+    fn the_own_place_has_a_switch_of_its_own(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[]);
+        let before = status(&stage).geo.switches;
+        assert!(before.own_location && before.location_databases);
+        main.click("online-place");
+        stage.until("it is off", || !status(&stage).geo.switches.own_location);
+        let mut wanted = before;
+        wanted.own_location = false;
+        wanted.first_run_note_seen = status(&stage).geo.switches.first_run_note_seen;
+        assert_eq!(status(&stage).geo.switches, wanted);
+    }
+
     #[gpui::test]
     fn text_that_was_typed_stays_after_a_refused_save(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);

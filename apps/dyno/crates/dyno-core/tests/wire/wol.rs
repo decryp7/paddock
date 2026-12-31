@@ -12,8 +12,8 @@ use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use dyno_core::wol::wake::{Answer, AnswerHow, SendResult, WolOutcome};
 use dyno_core::wol::{
-    ItemState, LastWake, Mac, Neighbour, NeighbourState, ReadinessItem, ReadinessKind, SecureOnEdit, ThisPcWol, WolDevice, WolDeviceInput,
-    WolView,
+    ItemState, LastWake, Mac, Neighbour, NeighbourState, Neighbours, ReadinessItem, ReadinessKind, SecureOnEdit, ThisPcWol, WolDevice,
+    WolDeviceInput, WolView,
 };
 use serde_json::{json, to_value, Value};
 use std::path::PathBuf;
@@ -93,13 +93,13 @@ fn sample() -> Value {
                 can_send: Capability::CantTell { reason: "No network card is connected.".into() },
             }))),
         },
-        "candidates": reply(Reply::WolCandidates(vec![
+        "candidates": reply(Reply::WolCandidates(Neighbours { left_out: Some("Computers with an IPv6 address are missing: ndp is not available on this computer.".into()), entries: vec![
             Neighbour { name: Reading::Available(Some("laptop.example".into())), mac: Mac([2, 0, 0x5e, 0x10, 0, 2]), ip: "192.0.2.50".into(), interface: "en0".into(), state: NeighbourState::Reachable },
             Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 3]), ip: "192.0.2.51".into(), interface: "en0".into(), state: NeighbourState::Stale },
             Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 4]), ip: "2001:db8::4".into(), interface: "en1".into(), state: NeighbourState::Probe },
             Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 5]), ip: "192.0.2.52".into(), interface: "en0".into(), state: NeighbourState::Permanent },
             Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 6]), ip: "192.0.2.53".into(), interface: "en0".into(), state: NeighbourState::Unknown },
-        ])),
+        ]})),
         "readiness": reply(Reply::WolReadiness(Box::new(ThisPcWol {
             items: vec![
                 ReadinessItem { kind: ReadinessKind::OsSetting, subject: None, state: ItemState::Ok { note: "Wake for network access is on.".into() } },

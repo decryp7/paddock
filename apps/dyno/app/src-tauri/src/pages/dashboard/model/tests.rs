@@ -668,10 +668,18 @@ fn a_processor_without_cores_says_nothing_of_them() {
 fn the_title_says_what_dyno_itself_needs() {
     let mut update = live(0.44);
     update.system.uptime_secs = 7_200;
-    update.overhead.agent_memory = 45 << 20;
-    let said = about(Shows::Now(&update), &region());
-    assert_eq!(said.iter().map(plain).collect::<Vec<_>>(), ["On for 2 h", "Dyno: 0.4 % CPU, 45 MB"]);
-    assert!(about(Shows::Old(&update, jiff::Timestamp::now(), Trouble::Away("".into())), &region()).is_empty());
+    let said = about(Shows::Now(&update), &region()).unwrap();
+    let words = [said.on.clone(), said.cpu.text().to_string(), said.memory.text().to_string()];
+    assert_eq!(words.iter().map(plain).collect::<Vec<_>>(), ["On for 2 h.", "0.4 %", "45 MB"]);
+    // Not measured is not nothing.
+    let own = update.overhead.agent.as_mut().unwrap();
+    own.memory = Measured::unavailable(UnavailableReason::NotPermitted);
+    let said = about(Shows::Now(&update), &region()).unwrap();
+    assert!(matches!((&said.cpu, &said.memory), (Short::Says(_), Short::NotKnown(_))));
+    update.overhead.agent = None;
+    let said = about(Shows::Now(&update), &region()).unwrap();
+    assert!(matches!((&said.cpu, &said.memory), (Short::NotKnown(_), Short::NotKnown(_))));
+    assert!(about(Shows::Old(&update, jiff::Timestamp::now(), Trouble::Away("".into())), &region()).is_none());
 }
 
 #[test]
@@ -811,7 +819,7 @@ fn the_six_that_needed_the_most_stand_in_their_order() {
     let one = |n: u8| Consumer {
         app: n.to_string(),
         cpu_avg: f32::from(n),
-        memory_avg: 0,
+        memory_avg: u64::from(n) << 30,
     };
     let past = history(|h| h.top_consumers = (1..=8).rev().map(one).collect());
     let shown: Vec<_> = consumers(&past, &region())
@@ -820,5 +828,7 @@ fn the_six_that_needed_the_most_stand_in_their_order() {
         .collect();
     let want = [8, 7, 6, 5, 4, 3].map(|n| (n.to_string(), format!("{n} %")));
     assert_eq!(shown, want);
+    let more = consumers(&past, &region()).remove(0).more.unwrap();
+    assert_eq!(plain(&more), "8 GB of memory");
     assert!(consumers(&history(|_| {}), &region()).is_empty());
 }

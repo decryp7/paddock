@@ -168,13 +168,29 @@ impl SysinfoSensors {
         Ok((cpu, memory))
     }
 
-    fn disks(&mut self, secs: f64, now: Timestamp) -> (Vec<DiskSample>, DiskIo) {
+    fn disk_io(&mut self, secs: f64) -> DiskIo {
+        let (mut read, mut written) = (0u64, 0u64);
+        if let Some(disks) = self.disks.as_mut() {
+            disks.refresh_specifics(false, DiskRefreshKind::nothing().with_io_usage());
+            for usage in disks.iter().map(sysinfo::Disk::usage) {
+                read = read.saturating_add(usage.read_bytes);
+                written = written.saturating_add(usage.written_bytes);
+            }
+        }
+        DiskIo {
+            read_bps: rate(read, secs),
+            write_bps: rate(written, secs),
+            queue: Reading::unavailable("This OS reports no disk queue length"),
+            busy: Reading::unavailable("This OS reports no disk busy time"),
+        }
+    }
+
+    /// The volumes and their space.
+    fn disks(&mut self, now: Timestamp) -> Vec<DiskSample> {
         // Free space is polled rarely: calling the OS' volume-space API often can stall Finder on macOS (an iStat Menus
         // lesson). I/O counters are cheap and refresh every tick.
         let storage_due = self.last_storage.is_none_or(|t| t.elapsed() >= STORAGE_EVERY);
-        let mut kind = DiskRefreshKind::nothing().with_io_usage();
         if storage_due {
-            kind = kind.with_storage();
             self.last_storage = Some(Instant::now());
             self.storage_at = now;
         }
@@ -183,21 +199,19 @@ impl SysinfoSensors {
         if storage_due {
             self.storage_refreshes += 1;
         }
-        let (mut read, mut written) = (0u64, 0u64);
         let mut seen = Vec::new();
         let mut out = Vec::new();
         let listed: &[sysinfo::Disk] = match self.disks.as_mut() {
             Some(disks) => {
-                disks.refresh_specifics(relist, kind);
+                if storage_due {
+                    disks.refresh_specifics(relist, DiskRefreshKind::nothing().with_storage());
+                }
                 disks
             }
             None => &[],
         };
         for d in listed {
             let mount = d.mount_point().to_string_lossy().into_owned();
-            let usage = d.usage();
-            read = read.saturating_add(usage.read_bytes);
-            written = written.saturating_add(usage.written_bytes);
             if seen.contains(&mount) {
                 continue;
             }
@@ -228,13 +242,7 @@ impl SysinfoSensors {
         }
         // A volume that is no longer listed (an unplugged drive) does not stay in the map for the life of the agent.
         prune_space(&mut self.space, &seen);
-        let io = DiskIo {
-            read_bps: rate(read, secs),
-            write_bps: rate(written, secs),
-            queue: Reading::unavailable("This OS reports no disk queue length"),
-            busy: Reading::unavailable("This OS reports no disk busy time"),
-        };
-        (out, io)
+        out
     }
 
     fn network(&mut self, secs: f64) -> Vec<NetworkSample> {
@@ -298,12 +306,15 @@ impl SysinfoSensors {
 
 impl SystemSensors for SysinfoSensors {
     fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
-        let instant = Instant::now();
-        let secs = self.last.map(|l| instant.duration_since(l).as_secs_f64()).unwrap_or(0.0);
-        self.last = Some(instant);
-        let (cpu, memory) = self.cpu_and_memory()?;
-        let (disks, disk_io) = self.disks(secs, now);
-        let network = self.network(secs);
+        let (began, (network, disk_io), slow) = one_look(
+            self,
+            self.last,
+            |_| Instant::now(),
+            |s, secs| (s.network(secs), s.disk_io(secs)),
+            |s| s.cpu_and_memory().map(|read| (read, s.disks(now))),
+        );
+        self.last = Some(began);
+        let ((cpu, memory), disks) = slow?;
         let temperatures = self.temperatures();
         let mut sample = SystemSample {
             at: now,
@@ -322,6 +333,21 @@ impl SystemSensors for SysinfoSensors {
         self.ticks = self.ticks.wrapping_add(1);
         Ok(sample)
     }
+}
+
+/// One sample in its order. The counters that become rates over the time since the last sample come right after the moment is taken:
+/// asking a sleeping drive for its space can take seconds, and what came in them would count as traffic of this look.
+fn one_look<S, C, D>(
+    source: &mut S,
+    last: Option<Instant>,
+    clock: impl Fn(&S) -> Instant,
+    counters: impl FnOnce(&mut S, f64) -> C,
+    slow: impl FnOnce(&mut S) -> D,
+) -> (Instant, C, D) {
+    let began = clock(source);
+    let secs = last.map_or(0.0, |last| began.duration_since(last).as_secs_f64());
+    let counters = counters(source, secs);
+    (began, counters, slow(source))
 }
 
 /// Bytes over `secs` as a rate (0 for the first sample).
@@ -357,6 +383,37 @@ fn volume_name(mount: &str, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// 100 bytes come each second, and at the second look a drive has to wake up first.
+    #[test]
+    fn a_slow_disk_changes_no_rate() {
+        struct Source {
+            now: Instant,
+            came: u64,
+            read: u64,
+        }
+        let pass = |s: &mut Source, secs: u64| {
+            s.now += Duration::from_secs(secs);
+            s.came += 100 * secs;
+        };
+        let begin = Instant::now();
+        let mut source = Source {
+            now: begin,
+            came: 0,
+            read: 0,
+        };
+        let mut last = None;
+        let mut rates = Vec::new();
+        for disk_takes in [0, 8, 0] {
+            let counters = |s: &mut Source, secs| rate(s.came - std::mem::replace(&mut s.read, s.came), secs);
+            let (began, seen, ()) = one_look(&mut source, last, |s| s.now, counters, |s| pass(s, disk_takes));
+            last = Some(began);
+            rates.push(seen);
+            pass(&mut source, 2);
+        }
+        assert_eq!(rates, [0.0, 100.0, 100.0]);
+    }
 
     #[test]
     fn the_space_map_forgets_volumes_that_are_no_longer_listed() {

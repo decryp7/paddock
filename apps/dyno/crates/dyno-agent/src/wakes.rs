@@ -59,10 +59,19 @@ struct Left {
     until: Option<Timestamp>,
 }
 
-impl Left {
-    fn is_over(&self, now: Timestamp) -> bool {
-        self.until.is_some_and(|until| until <= now)
+/// What to say of a wake that stayed. It is forgotten when its time is over.
+fn still_left(left: &mut Option<Left>, now: Timestamp) -> Result<(), JobError> {
+    match left {
+        Some(Left { until: Some(until), .. }) if *until <= now => *left = None,
+        Some(Left { why, .. }) => {
+            return Err(JobError::Failed(format!(
+                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time. \
+                 You can quit Dyno and delete it all the same."
+            )))
+        }
+        None => {}
     }
+    Ok(())
 }
 
 /// While the helper leaves; however that ends, it is over then.
@@ -332,17 +341,7 @@ impl WakeCentre {
             self.leaves.store(true, Ordering::SeqCst);
         }
         let done = work()?;
-        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-        if left.as_ref().is_some_and(|left| left.is_over(now())) {
-            *left = None;
-        }
-        match &*left {
-            None => Ok(done),
-            Some(Left { why, .. }) => Err(JobError::Failed(format!(
-                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time. \
-                 You can quit Dyno and delete it all the same."
-            ))),
-        }
+        still_left(&mut self.left.lock().unwrap_or_else(PoisonError::into_inner), now()).map(|()| done)
     }
 
     /// [`clear`](Self::clear), and what stays is remembered.
@@ -646,9 +645,17 @@ mod tests {
 
     #[test]
     fn a_wake_that_was_left_is_over_after_its_time_and_never_when_that_is_not_known() {
-        let left = |until| Left { why: String::new(), until };
-        assert!(!left(Some(Timestamp(1_000))).is_over(Timestamp(999)));
-        assert!(left(Some(Timestamp(1_000))).is_over(Timestamp(1_000)));
-        assert!(!left(None).is_over(Timestamp(i64::MAX)));
+        let mut left = Some(Left {
+            why: "The system keeps it.".into(),
+            until: Some(Timestamp(1_000)),
+        });
+        assert!(still_left(&mut left, Timestamp(999)).is_err());
+        assert!(still_left(&mut left, Timestamp(1_000)).is_ok() && left.is_none());
+        assert!(still_left(&mut left, Timestamp(999)).is_ok(), "it was forgotten");
+        left = Some(Left {
+            why: String::new(),
+            until: None,
+        });
+        assert!(still_left(&mut left, Timestamp(i64::MAX)).is_err());
     }
 }

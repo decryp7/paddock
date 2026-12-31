@@ -7,7 +7,7 @@
 
 use super::dashboard::{Thresholds, ValueTone};
 use super::popover::{PopoverKind, PopoverWidget, VolumeChoice};
-use crate::alarms::{Alarm, AlarmState};
+use crate::alarms::{Alarm, AlarmList, AlarmState};
 use crate::counters::{CounterReading, CounterUnit};
 use crate::disk::volume::{Volume, VolumeLocation};
 use crate::health::Severity;
@@ -215,6 +215,8 @@ pub struct AlarmRow {
     pub level: Level,
     /// When the condition first appeared, ms since the epoch.
     pub since: i64,
+    /// Since when nothing could say whether it still holds, ms since the epoch.
+    pub not_known_since: Option<i64>,
     /// Whether someone acknowledged it.
     pub acknowledged: bool,
 }
@@ -300,6 +302,8 @@ pub enum PopoverValue {
         rows: Vec<AlarmRow>,
         /// How many more there are.
         more: u32,
+        /// Why there may be others that could not be read, one sentence each.
+        not_read: Vec<String>,
     },
     /// Volumes and their space.
     DiskSpace {
@@ -434,7 +438,7 @@ pub struct Inputs<'a> {
     /// The last minute of live samples (the app).
     pub minute: &'a Minute,
     /// The alarms the agent keeps.
-    pub alarms: Source<&'a [Alarm]>,
+    pub alarms: Source<&'a AlarmList>,
     /// The mounted volumes (cached by the agent).
     pub volumes: Source<&'a [Volume]>,
     /// The issues of the last [`ISSUE_DAYS`] days, newest first, and how far a reading of the logs has come.
@@ -552,9 +556,13 @@ fn alarms(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
         Source::Ready(l) => l,
     };
     let mut open: Vec<&Alarm> = list
+        .alarms
         .iter()
         .filter(|a| matches!(a.state, AlarmState::Active | AlarmState::Acknowledged) && !a.is_shelved(inputs.now))
         .collect();
+    if open.is_empty() && !list.not_read.is_empty() {
+        return error("Couldn't read alarms", &list.not_read.join(" "), id);
+    }
     if open.is_empty() {
         return Some(WidgetState::Empty {
             title: "No active alarms".into(),
@@ -579,10 +587,12 @@ fn alarms(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
             title: a.title.clone(),
             level: a.severity.into(),
             since: a.first_seen.millis(),
+            not_known_since: a.not_known_since.map(Timestamp::millis),
             acknowledged: a.state == AlarmState::Acknowledged,
         })
         .collect();
-    ready(PopoverValue::ActiveAlarms { rows, more }, inputs.now)
+    let not_read = list.not_read.clone();
+    ready(PopoverValue::ActiveAlarms { rows, more, not_read }, inputs.now)
 }
 
 /// The volume Windows and macOS call the system one: `C:` or `/`; failing that the first internal volume.

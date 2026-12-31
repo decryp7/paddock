@@ -438,7 +438,13 @@ impl Place<'_> {
         }
         let read = apps
             .iter()
-            .filter_map(|a| Some(Bar::new(a.name.clone(), a.value?, a.says.clone())))
+            .filter_map(|a| {
+                let bar = Bar::new(a.name.clone(), a.value?, a.says.clone());
+                Some(match a.more.clone() {
+                    Some(more) => bar.more(more),
+                    None => bar,
+                })
+            })
             .collect();
         let t = Theme::get(cx);
         // A value that was not read says why.

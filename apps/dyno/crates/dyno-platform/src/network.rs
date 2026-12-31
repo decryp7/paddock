@@ -172,7 +172,7 @@ impl ProcessTraffic for OsTraffic {
         let mut cmd = crate::process::command("/usr/bin/nettop");
         cmd.args(["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"]);
         let text = crate::process::output_text(cmd, NETTOP_TIMEOUT)?;
-        Ok(dyno_core::network_traffic::parse_nettop(&text))
+        dyno_core::network_traffic::parse_nettop(&text).map_err(PlatformError::Failed)
     }
 
     #[cfg(target_os = "linux")]

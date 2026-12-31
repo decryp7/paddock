@@ -859,7 +859,7 @@ fn has_a_rule(s: &Stage) {
     s.shell.settings_changed(&ruled, &crate::testrig::idle_link(s.tmp.path())).unwrap();
 }
 
-/// An icon says "alert" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
+/// An icon says "(alarm)" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
 #[test]
 fn an_icon_follows_the_users_rules_and_their_alarms() {
     let s = stage();
@@ -867,14 +867,14 @@ fn an_icon_follows_the_users_rules_and_their_alarms() {
     s.shell.live(update(50.0));
     let drawn = s.drew();
     assert!(
-        drawn.iter().any(|d| d.starts_with("paint ")) && !drawn.iter().any(|d| d.contains("alert")),
+        drawn.iter().any(|d| d.starts_with("paint ")) && !drawn.iter().any(|d| d.contains("(alarm)")),
         "{drawn:?}"
     );
     s.shell.alarm(alarm(false, AlarmState::Active));
     // The tray draws at most twice a second, so the next pictures may take a moment.
-    wait_until("the icon says alert", || {
+    wait_until("the icon says alarm", || {
         s.shell.live(update(50.0));
-        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("alert"))
+        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("(alarm)"))
     });
 }
 
@@ -891,6 +891,7 @@ fn alerts_from_the_list(news: impl Fn(&Stage)) {
             Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
                 alarms: is_ready.then(|| alarm(false, AlarmState::Active).alarm).into_iter().collect(),
                 not_read: (!is_ready).then(|| "The store is locked.".into()).into_iter().collect(),
+                tries_again: !is_ready,
             }))
         }
         _ => Some(Reply::Ok),
@@ -899,12 +900,12 @@ fn alerts_from_the_list(news: impl Fn(&Stage)) {
     wait_until("the list was asked for", || {
         agent.asked().iter().any(|r| matches!(r, Request::Alarms { .. }))
     });
-    assert!(!s.drew().iter().any(|d| d.contains("alert")), "it is not known yet");
+    assert!(!s.drew().iter().any(|d| d.contains("(alarm)")), "it is not known yet");
     ready.store(true, std::sync::atomic::Ordering::SeqCst);
     // One that failed is tried again with the next reading.
-    wait_until("the icon says alert", || {
+    wait_until("the icon says alarm", || {
         s.shell.live(update(5.0));
-        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("alert"))
+        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("(alarm)"))
     });
     let asked = agent.asked().len();
     s.shell.live(update(5.0));
@@ -921,6 +922,66 @@ fn lost_alarm_news_is_read_again() {
             alarms: 3,
         });
     });
+}
+
+/// 846: a saved alarm that is damaged stays so. The others are known, so a mark goes when its alarm is over, and nobody asks for ever.
+#[test]
+fn a_damaged_alarm_neither_keeps_a_mark_nor_has_the_list_asked_for_again() {
+    let s = stage();
+    has_a_rule(&s);
+    let agent = s.asks(|asked| match asked {
+        Request::Alarms { .. } => Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+            alarms: vec![],
+            not_read: vec!["One saved alarm is damaged.".into()],
+            tries_again: false,
+        })),
+        _ => Some(Reply::Ok),
+    });
+    s.shell.alarm(alarm(false, AlarmState::Active));
+    assert_eq!(s.shell.alarmed().len(), 1);
+    // That it is over was among the news that got lost.
+    s.shell.events_lost(LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    });
+    wait_until("the mark is gone", || s.shell.alarmed().is_empty());
+    assert!(!s.shell.asks_for_alarms_again(), "written before the mark goes");
+    for _ in 0..3 {
+        s.shell.live(update(5.0));
+    }
+    let lists = agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
+    assert_eq!(lists, 1);
+}
+
+/// 851: the thread that reads the list says whether it has to be read again. It may have ended before whoever started it goes on.
+#[test]
+fn what_a_fast_reading_of_the_alarms_says_is_not_written_over() {
+    use crate::background::in_test::{with, Start};
+    let s = stage();
+    let agent = s.asks(|asked| match asked {
+        Request::Alarms { .. } => Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+            alarms: vec![],
+            not_read: vec!["The store is locked.".into()],
+            tries_again: true,
+        })),
+        _ => Some(Reply::Ok),
+    });
+    let lists = || agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
+    let lost = LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    };
+    with(Start::Never, || s.shell.events_lost(lost));
+    assert!(lists() == 0 && s.shell.asks_for_alarms_again(), "the thread didn't start");
+    with(Start::Never, || s.shell.live(update(5.0)));
+    assert!(lists() == 0 && s.shell.asks_for_alarms_again(), "nor did the next one");
+    for n in 1..3 {
+        with(Start::EndsFirst, || s.shell.live(update(5.0)));
+        assert_eq!(lists(), n);
+        assert!(s.shell.asks_for_alarms_again(), "the agent tries again, so another answer can come");
+    }
 }
 
 /// The same with the real agent, whose answer the made-up one above only repeats.

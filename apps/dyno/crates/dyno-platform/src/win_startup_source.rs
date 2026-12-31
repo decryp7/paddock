@@ -13,7 +13,7 @@
 use crate::parse::win_startup::{
     assemble, ApprovedKey, ApprovedValues, FolderKind, FolderRead, Hive, Reads, RegSource, RunKeyRead, SourceOutcome, COVERAGE,
 };
-use dyno_core::ports::{PlatformError, StartupItems};
+use dyno_core::ports::{PlatformError, StartupItems, Unread};
 use dyno_core::startup::StartupEntry;
 use std::time::Instant;
 
@@ -49,7 +49,7 @@ pub struct WinStartup<R: RegistryView, F: FolderList> {
     registry: R,
     folders: F,
     env: Env,
-    unavailable: Vec<String>,
+    unavailable: Vec<Unread>,
 }
 
 impl<R: RegistryView, F: FolderList> WinStartup<R, F> {
@@ -117,13 +117,13 @@ impl<R: RegistryView, F: FolderList> StartupItems for WinStartup<R, F> {
         );
         self.unavailable = assembled.unavailable.clone();
         if assembled.all_failed {
-            let first = assembled.unavailable.first().cloned().unwrap_or_default();
+            let first = assembled.unavailable.first().map(|u| u.why.clone()).unwrap_or_default();
             return Err(PlatformError::Failed(format!("No Windows startup source could be read. {first}")));
         }
         Ok(assembled.entries)
     }
 
-    fn unavailable(&self) -> Vec<String> {
+    fn unavailable(&self) -> Vec<Unread> {
         self.unavailable.clone()
     }
 
@@ -232,8 +232,14 @@ mod tests {
         assert_eq!(
             w.unavailable(),
             [
-                "The all-users Run key (32-bit) could not be read: access denied (error 5).",
-                "The all-users Startup folder could not be read: path not found (error 3)."
+                Unread::items(
+                    "hklm-run-32",
+                    "The all-users Run key (32-bit) could not be read: access denied (error 5)."
+                ),
+                Unread::items(
+                    "startup-folder-common",
+                    "The all-users Startup folder could not be read: path not found (error 3)."
+                )
             ]
         );
         // The next good read clears the sentences.

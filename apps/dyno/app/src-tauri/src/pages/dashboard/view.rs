@@ -175,13 +175,29 @@ impl Render for Dashboard {
             Some(Usual::Unusual(items)) => (None, Some(items)),
             None => (None, None),
         };
-        let mut about = model::about(data::all(now).shows(&data::standing(cx)), Region::get(cx));
-        about.extend(line);
+        let about = model::about(data::all(now).shows(&data::standing(cx)), Region::get(cx)).map(|about| {
+            let own = row(t.space.s1)
+                .debug_selector(|| "own-cost".into())
+                .flex_none()
+                .child("Dyno:")
+                .child(about.cpu.draw(cx))
+                .child("CPU,")
+                .child(about.memory.draw(cx))
+                .child("memory.");
+            [div().flex_none().child(about.on), own]
+        });
+        let about = text(t.text.label)
+            .text_color(t.colors.text_muted)
+            .flex()
+            .flex_wrap()
+            .gap_x(t.space.s1)
+            .children(about.into_iter().flatten())
+            .children(line.map(|line| div().min_w(px(0.0)).child(line)));
         let title = div()
             .flex_1()
             .min_w(px(0.0))
             .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child("Dashboard"))
-            .child(text(t.text.label).text_color(t.colors.text_muted).child(about.join(". ")));
+            .child(about);
         let processes = Button::new("open-processes", Kind::Ordinary, "Open Processes").on_click(|_, _, cx| pages::go("processes", cx));
         let board = |_: &_| {
             column(t.space.s4)

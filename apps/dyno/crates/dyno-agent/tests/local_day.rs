@@ -34,6 +34,10 @@ struct Harness {
 impl Harness {
     /// The agent over the fake in [`ZONE`], with `first` as the sample it reads from the start.
     fn start(first: Option<dyno_core::metrics::SystemSample>) -> Harness {
+        Self::start_in(ZONE, first)
+    }
+
+    fn start_in(zone: FixedZone, first: Option<dyno_core::metrics::SystemSample>) -> Harness {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let dirs = Dirs::at(tmp.path().join("data"));
         let fake = Fake::new();
@@ -42,7 +46,7 @@ impl Harness {
             fake.push_sample(s);
         }
         let mut platform = fake.platform();
-        platform.zone = Arc::new(ZONE);
+        platform.zone = Arc::new(zone);
         let running = Running::start(dirs.clone(), platform, Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
         Harness {
             running: Some(running),
@@ -343,4 +347,22 @@ fn the_agents_report_files_hold_no_logs() {
         .files
         .iter()
         .all(|f| !f.name.starts_with("logs/") && !f.text.contains("harness line")));
+}
+
+/// "By day" on the page Power, east and west of UTC.
+#[test]
+fn the_days_of_the_energy_report_begin_at_local_midnight() {
+    for zone in [ZONE, FixedZone(-300)] {
+        let h = Harness::start_in(zone, None);
+        let before = now();
+        let Reply::Energy(report) = ask(&h.client(), Request::EnergyReport { days: 2 }).unwrap() else {
+            panic!("the energy report")
+        };
+        let today = report.days[1].day_start;
+        assert!(
+            either(before, now(), |t| day_start(t, &zone)).contains(&today),
+            "{zone:?}: {today:?}"
+        );
+        assert_eq!(report.days[0].day_start, today.minus(DAY));
+    }
 }

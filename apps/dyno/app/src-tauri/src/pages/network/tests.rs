@@ -521,13 +521,18 @@ fn the_note_about_a_partial_table_is_shown() {
 
 mod in_a_window {
     use super::super::facts::PRIVATE;
-    use super::super::view::{show_country, OFTEN, PAUSE};
+    use super::super::view::{of_others, show_country, Sockets, OFTEN, PAUSE};
     use crate::app::tests::Stage;
-    use dyno_core::network::{NetworkQuery, Proto, SocketRow, SocketState};
+    use crate::data::Asked;
+    use dyno_core::metrics::Reading;
+    use dyno_core::network::{NetworkQuery, NetworkSnapshot, Proto, SocketRow, SocketState};
+    use dyno_core::network_traffic::{OthersTraffic, Traffic};
     use dyno_core::ports::PlatformError;
     use dyno_core::process::ProcessSample;
-    use dyno_core::read_at::Wants;
+    use dyno_core::read_at::{ReadAt, Wants};
+    use dyno_core::read_via::ReadVia;
     use dyno_platform::fake::FakeOp;
+    use gpui::number::Region;
     use gpui::test_support::Page;
     use gpui::TestAppContext;
     use paddock_desktop::{dialogs, layout};
@@ -939,5 +944,166 @@ mod in_a_window {
         let mine = shared.network.snapshot(&shared, NetworkQuery::default(), Wants::Anew);
         assert!(mine.is_err());
         assert_eq!(left(), asked.map(|n| n - 1), "only this test has asked");
+    }
+
+    fn moved_by(via: ReadVia, others: Option<OthersTraffic>) -> Reading<ReadAt<Traffic>> {
+        let rows = super::traffic(Reading::Available(Vec::new()), 1);
+        Reading::Available(rows.map(|read| Traffic { via, others, ..read }))
+    }
+
+    /// Puts this where the agent's reading was. The page asks again when the test's clock goes on.
+    fn answers(stage: &Stage, change: impl FnOnce(&mut NetworkSnapshot)) {
+        stage.cx.update(|cx| {
+            Asked::<Sockets>::kept(cx).update(cx, |read, cx| {
+                let mut all = read.last_known().cloned().unwrap();
+                change(&mut all);
+                read.answer(Ok(all), cx);
+            });
+        });
+        stage.cx.run_until_parked();
+    }
+
+    /// Who read the owners and the traffic, with the way out that each reason has (610).
+    #[gpui::test]
+    fn the_lines_about_the_helper_lead_to_its_settings(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
+        for id in ["owners", "traffic"] {
+            for (via, label) in [
+                (ReadVia::needs_admin("Why"), "Turn on administrator readings"),
+                (ReadVia::needs_update("Why"), "Update the helper"),
+            ] {
+                answers(&stage, |all| {
+                    all.owners_via = if id == "owners" { via.clone() } else { ReadVia::Local };
+                    let of_traffic = if id == "traffic" { via } else { ReadVia::Local };
+                    all.traffic = moved_by(of_traffic, None);
+                });
+                assert!(main.shows(label));
+                main.click(&format!("{id}-step"));
+                stage.cx.run_until_parked();
+                let settings = stage.window("settings");
+                stage.until("its settings are there", || settings.shows("Not available here"));
+                settings.vanish();
+            }
+        }
+        answers(&stage, |all| {
+            all.owners_via = ReadVia::Helper;
+            let others = OthersTraffic {
+                programs: 2,
+                bytes_in: 5 << 30,
+                bytes_out: 0,
+            };
+            all.traffic = moved_by(ReadVia::Helper, Some(others));
+        });
+        assert!(main.shows("owners-helper") && main.shows("traffic-helper"));
+        let others = of_others(
+            &OthersTraffic {
+                programs: 2,
+                bytes_in: 5 << 30,
+                bytes_out: 0,
+            },
+            &Region::new("en-GB").unwrap(),
+        );
+        assert!(
+            others.starts_with("Other users and ended programs: 2") && main.shows(&others),
+            "{others}"
+        );
+    }
+
+    /// Each entry of a menu is about its own row, here the second one (629, 636).
+    #[gpui::test]
+    fn the_menu_of_a_row_is_about_this_row(cx: &mut TestAppContext) {
+        let sockets = vec![to(Some(10), "9.9.9.9", 443), to(Some(11), "8.8.8.8", 25)];
+        let (stage, main) = stage(cx, sockets);
+        main.click("by-nothing");
+        // The order is the page's: this row is the one that says so.
+        main.click("row-1").click("socket-copy");
+        let line = copied(&stage).unwrap();
+        let (program, address) = if line.contains("9.9.9.9") {
+            ("web", "9.9.9.9")
+        } else {
+            ("mail", "8.8.8.8")
+        };
+        main.press("escape");
+        assert!(!main.shows("socket-copy"));
+        main.press("shift-f10 down enter");
+        assert!(main.shows(&format!("{program} to {address}")));
+        main.press("escape");
+        main.click("more-0").click("Copy as text");
+        assert!(!copied(&stage).unwrap().contains(address), "the other row");
+        main.click("more-1").click("Copy as text");
+        assert_eq!(copied(&stage), Some(line));
+
+        main.click("more-1").click("Look up address in the browser");
+        stage.until("the browser was asked", || stage.cx.opened_url().is_some());
+        assert_eq!(stage.cx.opened_url(), Some(format!("https://ipinfo.io/{address}")));
+        // The panel has a button with the same words, so the keys choose the third entry.
+        main.click("more-1").press("down down down enter");
+        let asked = || stage.agent.fake.with(|s| s.names_asked.clone());
+        stage.until("the system was asked", || !asked().is_empty());
+        assert_eq!(asked(), [address.parse::<std::net::IpAddr>().unwrap()]);
+
+        main.click("more-1").click("Search the web...");
+        let id = main.window().window_id();
+        let dialog = || stage.cx.read(|cx| dialogs::blocking(id, cx));
+        stage.until("the dialog is open", || dialog().is_some());
+        let page = Page::new("dialog", dialog().unwrap(), &stage.cx);
+        stage.until("the words are there", || page.shows("search-for"));
+        page.click("search-go");
+        stage.until("the browser was asked for the program", || {
+            stage.cx.opened_url().is_some_and(|url| !url.contains("ipinfo"))
+        });
+        let url = stage.cx.opened_url().unwrap();
+        assert!(url.contains(program), "{url}");
+    }
+
+    /// Both kinds of sockets, with a choice between them, and the ways to group them (618, 636).
+    #[gpui::test]
+    fn each_choice_shows_what_it_says(cx: &mut TestAppContext) {
+        let udp = |socket: SocketRow| SocketRow {
+            proto: Proto::Udp,
+            state: SocketState::Other,
+            ..socket
+        };
+        let sockets = vec![
+            to(Some(10), "9.9.9.9", 443),
+            udp(to(Some(11), "8.8.8.8", 53)),
+            udp(at(Some(11), "0.0.0.0", 5353)),
+        ];
+        let (stage, main) = stage(cx, sockets);
+        let one = |name: &str| format!("{name}: 1\u{a0}connection, 1\u{a0}host");
+        let (web, mail) = (one("web"), one("mail"));
+        assert!(main.shows(&web) && main.shows(&mail));
+        main.click("proto-udp");
+        stage.until("only UDP", || !main.shows(&web) && main.shows(&mail));
+        main.click("row-1").click("socket-copy");
+        assert!(copied(&stage).unwrap().starts_with("UDP 192.168.1.5:50000 -> 8.8.8.8:53"));
+        main.press("escape").click("proto-tcp");
+        stage.until("only TCP", || main.shows(&web) && !main.shows(&mail));
+        main.click("proto-all");
+        stage.until("both", || main.shows(&web) && main.shows(&mail));
+
+        main.click("by-host");
+        assert!(main.shows("8.8.8.8: 1\u{a0}connection") && !main.shows(&web));
+        main.click("by-program");
+        assert!(main.shows(&web) && !main.shows("8.8.8.8: 1\u{a0}connection"));
+
+        main.click("tab-listening").click("proto-tcp");
+        stage.until("no port is TCP", || main.shows("table-message"));
+        main.click("proto-udp");
+        stage.until("the UDP port is there", || main.shows("mail: 1\u{a0}port, 1\u{a0}exposed"));
+    }
+
+    /// The note about owners is read once, and the button asks at once (636).
+    #[gpui::test]
+    fn the_note_goes_and_the_button_reads_again(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![to(None, "9.9.9.9", 443)]);
+        assert!(main.shows("network-owners"));
+        main.click("owners-read");
+        assert!(!main.shows("network-owners"));
+        stage.agent.fake.with(|s| s.sockets.push(to(None, "8.8.8.8", 25)));
+        main.click("read-network");
+        // The clock of the test stands still, so nobody else asks.
+        stage.until("the other one is there", || main.shows("row-2"));
+        assert!(!main.shows("network-owners"), "it stays away");
     }
 }

@@ -83,11 +83,13 @@ fn alarms(count: u64, more: usize) -> State {
         title: format!("Alarm {id}"),
         level: Level::Info,
         since: NOW,
+        not_known_since: None,
         acknowledged: false,
     };
     ready(PopoverValue::ActiveAlarms {
         rows: (0..count).map(one).collect(),
         more: more.try_into().unwrap(),
+        not_read: vec![],
     })
 }
 
@@ -190,6 +192,25 @@ fn the_first_popup_shows_all_its_widgets_at_once(cx: &mut TestAppContext) {
     assert!(shown.scrolls() > 0.0);
 }
 
+/// 890: beside the alarms that are there stands that others could not be read, and why.
+#[gpui::test]
+fn alarms_that_could_not_be_read_are_named_beside_the_others(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shown = Shown::new(&stage);
+    shown.gives("active-alarms", alarms(2, 0));
+    assert!(!shown.page.shows("others-not-read") && shown.page.shows("2 active"));
+    let mut some = alarms(2, 0);
+    if let WidgetState::Ready {
+        value: PopoverValue::ActiveAlarms { not_read, .. },
+        ..
+    } = &mut some
+    {
+        not_read.push("One saved alarm is damaged.".into());
+    }
+    shown.gives("active-alarms", some);
+    assert!(shown.page.shows("There may be others: One saved alarm is damaged.") && shown.page.shows("at least 2 active"));
+}
+
 /// The Tab key goes through the widgets from the top, and then to the buttons.
 #[gpui::test]
 fn the_tab_key_follows_the_order_of_the_widgets(cx: &mut TestAppContext) {
@@ -202,7 +223,7 @@ fn the_tab_key_follows_the_order_of_the_widgets(cx: &mut TestAppContext) {
     };
     let second = shown();
     second.page.press("tab tab enter");
-    stage.until("the drive was asked again", || !second.page.shows("Couldn't read this"));
+    stage.until("the drive was asked again", || stage.shell().popover_refresh_wanted());
     shown().page.press("tab enter");
     stage.until("the alarm leads to its page", || stage.main().shows("page-alarms"));
 }
@@ -246,4 +267,32 @@ fn a_widget_without_values_says_what_the_agent_does(cx: &mut TestAppContext) {
     assert_eq!(says(None), [true, false, false]);
     assert_eq!(says(Some(PopoverNoticeKind::AgentStopped)), [false, true, false]);
     assert_eq!(says(Some(PopoverNoticeKind::AgentSilent)), [false, false, true]);
+}
+
+/// Nobody can say whether it still holds, so its row doesn't look like one that is true at this moment.
+#[gpui::test]
+fn an_alarm_that_nobody_can_judge_says_since_when(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shown = Shown::new(&stage);
+    shown.gives("active-alarms", alarms(1, 0));
+    let words = |page: &Page| {
+        let at = stage.cx.read(|cx| {
+            let zone = shown.popup.read(cx).zone.clone();
+            crate::pages::words::moment(dyno_core::time::Timestamp(NOW), data::standing(cx).time(), &zone, Region::get(cx))
+        });
+        page.shows(&format!("Not known since {at}"))
+    };
+    assert!(!words(&shown.page));
+    let WidgetState::Ready {
+        value: PopoverValue::ActiveAlarms { mut rows, more, not_read },
+        as_of,
+        stale_since,
+    } = alarms(1, 0)
+    else {
+        unreachable!("it is made that way")
+    };
+    rows[0].not_known_since = Some(NOW);
+    let value = PopoverValue::ActiveAlarms { rows, more, not_read };
+    shown.gives("active-alarms", WidgetState::Ready { value, as_of, stale_since });
+    assert!(words(&shown.page));
 }
