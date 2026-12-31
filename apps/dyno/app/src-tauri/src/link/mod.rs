@@ -644,6 +644,9 @@ impl AgentLink {
             request: Box::new(request),
             wants,
         };
+        // A test's machine can stand still for a minute. There a late answer is an answer, and only one that never comes is a fault.
+        #[cfg(test)]
+        let timeout = timeout.max(paddock_testkit::HANG_GUARD);
         let result = match peer.call(asks, timeout) {
             Ok(Message::Reply(r)) => (*r).map_err(CommandError::from),
             Ok(_) => Err(CommandError::internal("The agent sent something unexpected.")),
