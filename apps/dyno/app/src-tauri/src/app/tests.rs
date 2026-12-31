@@ -366,6 +366,9 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     const RUNS: &str = "Dyno stops measuring...";
     let stage = Stage::new(cx);
     let ends = ends(&stage);
+    // A message goes only while the person looks.
+    let main = stage.main().window();
+    stage.cx.update(|cx| main.update(cx, |_, w, _| w.activate_window())).unwrap();
     let system = stage.login.state.clone();
     let known = system.lock().unwrap().clone();
     // The system takes its time with the answer.
@@ -386,6 +389,11 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     *system.lock().unwrap() = known;
     stage.cx.update(quit_and_stop);
     stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
+    let log = crate::testrig::noted(&stage.login.log);
+    assert!(
+        !log.iter().any(|l| l.contains("asked whether it runs")),
+        "a quit of its own: {log:?}"
+    );
 }
 
 #[test]
