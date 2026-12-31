@@ -176,17 +176,10 @@ fn act(action: &WidgetActionId, cx: &mut App) {
 }
 
 /// Over the lower edge of what scrolls: a fade while there is more below. macOS shows its scroll bar only while one scrolls.
-fn more_below(place: ScrollHandle, cx: &Context<Popup>) -> Div {
+fn more_below(place: ScrollHandle, cx: &App) -> Div {
     let ground = Theme::get(cx).colors.bg;
-    let (popup, was) = (cx.entity_id(), place.max_offset().y);
-    let looks = place.clone();
     let fade = canvas(
-        // How much there is, is known only now, and the keys need it as well.
-        move |_, _, cx| {
-            if (looks.max_offset().y > px(0.0)) != (was > px(0.0)) {
-                cx.defer(move |cx| cx.notify(popup));
-            }
-        },
+        |_, _, _| {},
         move |edge, (), window, _| {
             if is_more_below(&place) {
                 let to = linear_gradient(180.0, linear_color_stop(ground.opacity(0.0), 0.0), linear_color_stop(ground, 1.0));

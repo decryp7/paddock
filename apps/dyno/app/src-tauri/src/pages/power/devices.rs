@@ -18,8 +18,8 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window,
+    div, px, AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Task, Window,
 };
 use paddock_desktop::dialogs::{self, Choice};
 use paddock_desktop::jobs::One;
@@ -310,7 +310,7 @@ impl Devices {
             let words = "Turn the other computer on and look again, or add it by hand.";
             return Instead::nothing("nobody-near", "No other computers seen", words).into_any_element();
         }
-        let one = |(i, near): (usize, &Neighbour)| {
+        let one = |near: &Neighbour| {
             let name = match &near.name {
                 Reading::Available(name) => name.clone().unwrap_or_else(|| "The network knows no name".into()),
                 Reading::Unavailable(why) => format!("Name not known: {why}"),
@@ -322,14 +322,15 @@ impl Devices {
                 .min_w(px(0.0))
                 .child(said(t.text.body, name))
                 .child(said(t.text.label, about).text_color(t.colors.text_muted));
+            let id = SharedString::from(format!("add-near-{}-{}", near.mac, near.ip));
             let label = format!("Add {}", near.name.value().and_then(Option::as_ref).unwrap_or(&near.ip));
-            let add = Button::new(("add-near", i), Kind::Ordinary, label)
-                .on_click(move |_, window, cx| device_form::show(input.clone(), false, window, cx));
+            let add =
+                Button::new(id, Kind::Ordinary, label).on_click(move |_, window, cx| device_form::show(input.clone(), false, window, cx));
             row(t.space.s3).child(words).child(add)
         };
         column(t.space.s2)
             .children(missing)
-            .children(near.entries.iter().enumerate().map(one))
+            .children(near.entries.iter().map(one))
             .into_any_element()
     }
 

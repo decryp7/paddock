@@ -1,6 +1,6 @@
 //! The button. `clippy.toml` refuses GPUI Kit's own, so that every page has the one of the design guide (section 8).
 
-use crate::press::Still;
+use crate::press::{Clicks, Still};
 use crate::theme::Theme;
 use crate::tip::tip;
 use gpui::prelude::FluentBuilder;
@@ -222,7 +222,9 @@ impl RenderOnce for Button {
             .when_some(self.chosen, |b, chosen| b.aria_toggled(accesskit::Toggled::from(chosen)))
             .track_focus(&focus)
             .relative()
-            .when_some(self.on_click, |b, f| b.on_click(f))
+            .when_some(self.on_click.filter(|_| !self.off), |b, f| {
+                b.clicks_with_edge(px(1.0), format!("{} {:?}", self.label, self.chosen), f)
+            })
             .child(self.label)
             .children(ring);
         // Other words during a press, such as "Saving...", don't move the button beside it. A wide one has the width of its place.
@@ -302,9 +304,10 @@ impl RenderOnce for IconButton {
             .when(self.off, |b| b.cursor_not_allowed())
             .track_focus(&focus)
             .relative()
-            .when_some(self.on_click, |b, f| {
+            .when_some(self.on_click.filter(|_| !self.off), |b, f| {
                 // A title around it would take the press for the start of a drag.
-                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(f)
+                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .clicks(format!("{name} {}", self.chosen), f)
             })
             .child(Icon::new(self.icon).size(px(16.0)))
             .children(ring)

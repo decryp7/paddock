@@ -222,7 +222,7 @@ mod tests {
         }
         let waited = bridge.take();
         assert_eq!(waited.newest.len(), 3);
-        assert!(matches!(&waited.newest[0], (Push::Live(u), _) if u.overhead.agent_cpu == 30.0));
+        assert!(matches!(&waited.newest[0], (Push::Live(u), _) if u.overhead.agent_cpu() == Some(30.0)));
         assert_eq!(waited.missed, Missed::default());
         assert!(bridge.take().newest.is_empty());
     }

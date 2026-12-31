@@ -6,6 +6,7 @@
 //! the machine.
 
 use crate::agent::{lock, now, Shared};
+use dyno_core::helper_wire::HelperAction;
 use dyno_core::issues::ReadControl;
 use dyno_core::jobs::{JobKind, JobOutput, JobSpec, KEPT_FINISHED};
 use dyno_core::protocol::{AgentError, ErrorCode};
@@ -326,7 +327,16 @@ fn execute(shared: &Arc<Shared>, ctx: &JobContext, spec: JobSpec, wants: Wants) 
             .map_err(|e| JobError::Failed(e.message)),
         JobSpec::AppUsage => tool_step(ctx, "usage", "Reading network and energy use", || crate::extras::app_usage(shared))
             .map(|r| JobOutput::AppUsage(Box::new(r))),
-        JobSpec::Helper { action } => shared.helper.run(ctx, action).map(|s| JobOutput::Helper(Box::new(s))),
+        JobSpec::Helper { action } => {
+            let work = || shared.helper.run(ctx, action);
+            let status = match action {
+                HelperAction::TurnOff => shared.wakes.without_any(shared, shared.helper.is_there(), work),
+                _ => work(),
+            };
+            // What is planned is set by the helper that is there now, also by one that stayed because its removal failed.
+            shared.wakes.sync_all(shared);
+            status.map(|s| JobOutput::Helper(Box::new(s)))
+        }
         JobSpec::InstallTool { tool } => crate::tool_download::install(shared, ctx, tool).map(|s| JobOutput::Tool(Box::new(s))),
         JobSpec::SoftwareInventory => tool_step(ctx, "software", "Listing installed software", || {
             crate::extras::software_for_page(shared, wants)

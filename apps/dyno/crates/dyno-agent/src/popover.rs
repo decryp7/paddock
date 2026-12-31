@@ -41,12 +41,7 @@ pub fn values(shared: &Arc<Shared>, asked: &[PlacementId]) -> Result<Vec<Popover
     let has = |k: PopoverKind| wanted.iter().any(|p| p.widget.kind() == k);
 
     let alarms = if has(PopoverKind::ActiveAlarms) {
-        let list = lock(&shared.core).alarms.list(&AlarmFilter::default(), t);
-        if list.alarms.is_empty() && !list.not_read.is_empty() {
-            Source::Failed(list.not_read.join(" "))
-        } else {
-            Source::Ready(list.alarms)
-        }
+        Source::Ready(lock(&shared.core).alarms.list(&AlarmFilter::default(), t))
     } else {
         Source::NotYet
     };
@@ -79,7 +74,7 @@ pub fn values(shared: &Arc<Shared>, asked: &[PlacementId]) -> Result<Vec<Popover
 
     let minute = Minute::default();
     let mut inputs = Inputs::empty(t, &minute);
-    inputs.alarms = alarms.as_slice();
+    inputs.alarms = alarms.as_ref();
     inputs.volumes = volumes.as_slice();
     inputs.issues = match &issues {
         Source::Ready(l) => Source::Ready(IssuesInput {

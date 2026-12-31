@@ -500,7 +500,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     let (platform, details) = platforms(&dirs);
     let running = Running::start_os(dirs.clone(), platform, details, Box::new(|_| Ok(())))?;
     let (peer, _) = connect(&dirs)?;
-    let seen = Arc::new(Mutex::new((0u64, 0f32, 0u64)));
+    let seen = Arc::new(Mutex::new((0u64, None::<dyno_core::protocol::Overhead>)));
     let s = seen.clone();
     let listener = {
         let (conn_peer, _) = connect(&dirs)?;
@@ -513,8 +513,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
                 if let Message::Live(l) = m {
                     let mut g = crate::agent::lock(&s);
                     g.0 += 1;
-                    g.1 = l.overhead.agent_cpu;
-                    g.2 = l.overhead.agent_memory;
+                    g.1 = Some(l.overhead);
                 }
             }),
         )
@@ -531,7 +530,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     std::thread::sleep(Duration::from_secs(seconds.max(5)));
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, kind);
     let (cpu, rss) = sys.process(me).map(|p| (p.cpu_usage(), p.memory())).unwrap_or((0.0, 0));
-    let (updates, reported_cpu, reported_mem) = *crate::agent::lock(&seen);
+    let (updates, reported) = *crate::agent::lock(&seen);
     drop((peer, listener));
     running.stop();
     paddock_proc::cleanup::remove_dir_all_warn(&tmp);
@@ -541,8 +540,8 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
         "liveUpdates": updates,
         "cpuPercentOfOneCore": cpu,
         "residentMegabytes": rss as f64 / 1_048_576.0,
-        "agentReportedCpuPercentOfOneCore": reported_cpu,
-        "agentReportedMegabytes": reported_mem as f64 / 1_048_576.0,
+        "agentReportedCpuPercentOfOneCore": reported.and_then(|own| own.agent_cpu()),
+        "agentReportedMegabytes": reported.and_then(|own| own.agent_memory()).map(|bytes| bytes as f64 / 1_048_576.0),
         "logicalCores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
         "note": "in-process agent + one subscriber asking for the full process list; the sampling loop adapts to the load",
     });

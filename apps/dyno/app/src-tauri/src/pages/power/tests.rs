@@ -674,7 +674,7 @@ fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
     stage.until("it says what is missing", || main.shows("near-left-out"));
     assert!(!main.shows("nobody-near"), "half a look is not nobody");
     hears(vec![near], None);
-    main.click("add-near-0");
+    main.click("add-near-00:11:22:33:44:66-192.0.2.9");
     dialog(&stage, &main).click("save-device");
     closed(&stage, &main);
     let saved = devices(&stage).remove(0);

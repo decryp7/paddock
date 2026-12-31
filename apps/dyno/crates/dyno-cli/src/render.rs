@@ -42,7 +42,7 @@ pub struct StatusJson {
     /// Seconds since boot.
     pub uptime_secs: u64,
     /// Dyno's own cost.
-    pub dyno_cpu_percent: f32,
+    pub dyno_cpu_percent: Option<f32>,
 }
 
 /// The agent in `status --json`.
@@ -110,7 +110,7 @@ pub fn status_data(u: &LiveUpdate, agent: &AgentInfo) -> StatusJson {
         network_down_bps: s.network_totals().value().map(|(down, _)| *down),
         network_up_bps: s.network_totals().value().map(|(_, up)| *up),
         uptime_secs: s.uptime_secs,
-        dyno_cpu_percent: u.overhead.agent_cpu,
+        dyno_cpu_percent: u.overhead.agent_cpu(),
     }
 }
 
@@ -158,7 +158,10 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
         out += &format!("Battery   {:.0}%\n", b.charge);
     }
     out += &format!("Uptime    {}\n", duration(s.uptime_secs));
-    out += &format!("Dyno      {:.1}% CPU, {}\n", u.overhead.agent_cpu, bytes(u.overhead.agent_memory));
+    let cpu = u.overhead.agent_cpu();
+    let cpu = cpu.map_or_else(|| "CPU not known".into(), |cpu| format!("{cpu:.1}% CPU"));
+    let memory = u.overhead.agent_memory().map_or_else(|| "memory not known".into(), bytes);
+    out += &format!("Dyno      {cpu}, {memory}\n");
     out
 }
 
@@ -519,6 +522,7 @@ mod tests {
         let partly = alarms_text(&AlarmList {
             alarms: e.alarms(),
             not_read: vec!["Damaged: 1.".into()],
+            tries_again: false,
         });
         assert!(
             partly.contains("(active; not known whether it still is)") && partly.ends_with("Damaged: 1.\n"),

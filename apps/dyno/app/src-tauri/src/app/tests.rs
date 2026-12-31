@@ -113,7 +113,7 @@ fn where_it_stands(agent: &InProcess) -> String {
             .unwrap();
         }
         for file in ["loadavg", "pressure/io", "pressure/cpu", "pressure/memory"] {
-            let read = std::fs::read_to_string(Path::new("/proc").join(file));
+            let read = std::fs::read_to_string(format!("/proc/{file}"));
             writeln!(says, "{file}: {}", read.unwrap_or_else(|e| e.to_string()).trim()).unwrap();
         }
     }
@@ -208,8 +208,13 @@ impl Stage {
             hub,
             jobs,
             clock,
-            paces: agent_start::Paces::default(),
+            // A test that wants the status told again asks for it. By itself it would change a page in the middle of a test.
+            paces: agent_start::Paces {
+                status: Duration::from_secs(60 * 60),
+                ..agent_start::Paces::default()
+            },
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
+            mcp_program: || Ok(crate::ai_access::Program::at("/made/up/Paddock Dyno/dyno")),
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -285,7 +290,10 @@ impl Stage {
     pub fn window(&self, name: &'static str) -> Page {
         self.cx.run_until_parked();
         let window = self.cx.read(|cx| windows::get(name, cx));
-        Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx)
+        let page = Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx);
+        // Every window that a test looks at, so every dialog too, at the size that it has there.
+        assert_eq!(page.cut_off(), Vec::<String>::new(), "of the window {name:?}");
+        page
     }
 
     /// A part of a page in a window of its own, so that a test can reach into it.
@@ -296,6 +304,8 @@ impl Stage {
     ) -> (Page, Entity<V>) {
         let made = Rc::new(std::cell::RefCell::new(None));
         let keeps = made.clone();
+        // One of this name that a test made before goes.
+        self.cx.update(|cx| windows::close(name, cx));
         drop(self.cx.update(|cx| {
             windows::show(name, WindowOptions::default(), cx, move |window, cx| {
                 let view = cx.new(|cx| make(window, cx));
@@ -371,6 +381,11 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         self.link().quit();
+        // Of two things with one id a click could go to the wrong one when a list moves. This looks at all that the test has drawn.
+        if !std::thread::panicking() {
+            let same = self.cx.update(gpui::press::twins);
+            assert_eq!(same, Vec::<String>::new(), "things to click with one id");
+        }
     }
 }
 
@@ -1014,21 +1029,24 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
     for os in ["macos", "linux"] {
-        let says = super::what_quitting_ends(os);
+        let says = super::what_quitting_ends(os, false);
         assert!(
             says.contains("goes on measuring after you quit it, and planned sleep still comes"),
             "{says}"
         );
         assert!(says.contains("Without it, both stop"), "{says}");
     }
-    let says = super::what_quitting_ends("windows");
-    assert!(
-        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
-        "{says}"
-    );
+    let says = super::what_quitting_ends("windows", false);
+    let image = super::what_quitting_ends("linux", true);
+    for says in [says, image] {
+        assert!(
+            says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+            "{says}"
+        );
+    }
     let stage = Stage::new(cx);
     let page = at_login_settings(&stage);
-    let says = super::what_quitting_ends(std::env::consts::OS);
+    let says = super::what_quitting_ends(std::env::consts::OS, false);
     assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
 }
 
@@ -1118,4 +1136,201 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
     stage.until("it is read", || page.shows("AI access is off"));
     assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
     assert!(page.shows("Nothing listens, because AI access is off."));
+}
+
+/// Dyno's messages in a run of the program with this folder, and the page that shows them.
+fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestAppContext, Page) {
+    use paddock_env::{AppDirs, AppId, MapVars, Os};
+    let app = AppId::new(names::SHORT, names::NAME).unwrap();
+    let vars = MapVars::new().with("PADDOCK_DYNO_HOME", home);
+    let dirs = AppDirs::resolve(&app, Os::current(), &vars, None, true).unwrap();
+    let asked = paddock_desktop::instance::Asked {
+        args: args.iter().map(ToString::to_string).collect(),
+        folder: None,
+    };
+    let program = Program::begin(&spec(), dirs, &asked, Duration::ZERO, || None).unwrap().unwrap();
+    let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| {
+        cx.set_global(program);
+        let (watched, _) = health::watched(vec![]).unwrap();
+        let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx));
+        start_notices(&faults, Arc::<FakeToaster>::default(), cx);
+        drop(windows::show("messages", WindowOptions::default(), cx, |_, cx| {
+            let page = cx.new(pages::messages::Messages::new);
+            cx.new(|_| Alone(page))
+        }));
+    });
+    cx.run_until_parked();
+    let window = cx.read(|cx| windows::get("messages", cx)).unwrap();
+    let page = Page::new("messages", window, &cx);
+    (cx, page)
+}
+
+fn told(cause: &str, title: &'static str) -> NewNotice {
+    NewNotice::new(cause, "test", NoticeSeverity::Info, title, NoticeScope::App)
+}
+
+/// What a person removed stays gone. A message about something that was under way ends with the program that did it.
+#[gpui::test]
+fn the_messages_come_back_after_a_restart_and_never_in_safe_mode(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let (first, page) = a_run(cx, home.path(), &[]);
+    first.update(|cx| {
+        notices::post(told("a", "The first"), cx);
+        notices::post(told("b", "The second"), cx);
+        notices::post(told(&format!("{}.5", crate::shell::COUNTDOWNS[0]), "Dyno will sleep"), cx);
+        notices::post(told(STOPS, "Dyno stops measuring..."), cx);
+        notices::post(told(STAYED, "Dyno no longer measures"), cx);
+    });
+    first.run_until_parked();
+    assert!(page.shows("The first") && page.shows("Dyno will sleep"));
+    page.click("list-remove-1");
+    first.quit();
+    first.run_until_parked();
+    // The place of the running program is free again.
+    drop((page, first));
+    let shows = |args: &[&str]| {
+        let (cx, page) = a_run(cx, home.path(), args);
+        let all = [
+            "The first",
+            "The second",
+            "Dyno will sleep",
+            "Dyno stops measuring...",
+            "Dyno no longer measures",
+        ];
+        let shown = all.map(|title| page.shows(title));
+        cx.quit();
+        cx.run_until_parked();
+        shown
+    };
+    assert_eq!(shows(&["--safe-mode"]), [false; 5]);
+    assert_eq!(shows(&[]), [false, true, false, false, false]);
+}
+
+/// A message goes from its corner after a few seconds. The person can read it later, also when no window was open.
+#[gpui::test]
+fn a_message_that_went_can_be_read_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| notices::post(told("a", "Saved the report"), cx));
+    stage.cx.run_until_parked();
+    assert!(main.shows("mark-messages"), "a message waits for somebody who sees it");
+    stage.cx.update(|cx| windows::to_front("main", cx));
+    stage.cx.run_until_parked();
+    assert!(main.shows("Saved the report"));
+    stage.later(Duration::from_secs(60));
+    stage.cx.run_until_parked();
+    assert!(!main.shows("Saved the report") && !main.shows("mark-messages"), "it was seen");
+    main.click("messages");
+    assert!(main.shows("page-messages") && main.shows("Saved the report"));
+    main.vanish();
+    let faults = stage.cx.read(|cx| cx.global::<Dyno>().health.clone());
+    let list = stage.cx.read(|cx| messages(&faults, cx)).list.expect("a place with the list");
+    stage.cx.update(|cx| list(cx));
+    stage.cx.run_until_parked();
+    assert!(stage.main().shows("page-messages"));
+}
+
+/// Whoever is in safe mode finds the way out where the way in was.
+#[gpui::test]
+fn the_menu_leads_into_safe_mode_and_back(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    for (args, label) in [(&[][..], "Restart in safe mode"), (&["--safe-mode"], "Restart as usual")] {
+        let (cx, _) = a_run(cx, home.path(), args);
+        cx.update(|cx| {
+            menus(cx).unwrap();
+            let menus = cx.get_menus().unwrap();
+            let here = |item: &gpui::OwnedMenuItem| matches!(item, gpui::OwnedMenuItem::Action { name, .. } if name == label);
+            assert!(menus[0].items.iter().any(here), "{label}");
+        });
+        cx.quit();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_settings_have_the_log(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    drop(stage.cx.update(|cx| settings::show_at(logging::SECTION, cx)));
+    let window = stage.window("settings");
+    for field in ["level", "maxFileMb", "keepFiles"] {
+        assert!(window.shows(&format!("{}.{field}", logging::SECTION)), "{field}");
+    }
+}
+
+/// The agent finds what was chosen in the window's settings.
+#[gpui::test]
+fn the_agent_takes_over_how_much_is_logged(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let (cx, _page) = a_run(cx, home.path(), &[]);
+    let config = cx.update(|cx| {
+        start_settings(cx).unwrap();
+        drop(settings::change(logging::SECTION, serde_json::json!({"level": "debug"}), cx));
+        cx.global::<Program>().dirs.config().to_owned()
+    });
+    cx.run_until_parked();
+    let level = |folder: &str| dyno_agent::logging::chosen(&config.join(folder)).level;
+    assert_eq!(level(names::AGENT_FOLDER), paddock_log::LogLevel::Debug);
+    assert_eq!(level("elsewhere"), paddock_log::LogLevel::Info, "a folder that a variable names");
+}
+
+/// "Prepare removal", up to its end.
+fn prepares_removal(stage: &Stage, page: &Page) {
+    stage.until("it can be pressed", || page.shows("removal-prepare"));
+    page.click("removal-prepare");
+    stage.cx.run_until_parked();
+    let asks = stage
+        .cx
+        .read(|cx| paddock_desktop::dialogs::blocking(page.window().window_id(), cx));
+    Page::new("dialog", asks.expect("a question"), &stage.cx).click("prepare");
+    stage.cx.run_until_parked();
+}
+
+/// Whoever puts Dyno in the Trash finds nothing of it that still starts or runs. The helper goes first, because only the agent can remove it.
+#[gpui::test]
+fn before_dyno_goes_it_takes_away_what_it_set_up(cx: &mut TestAppContext) {
+    use crate::testrig::{Is, MadeUpHelper};
+    let stage = Stage::new(cx);
+    let (helper, answer) = MadeUpHelper::new(Is::On);
+    stage.agent_goes();
+    stage.agent.helper_is(helper.clone());
+    stage.next_agent();
+    let page = at_login_settings(&stage);
+    page.click("login-switch");
+    stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
+    let before = changes(&stage).len();
+    page.click(paddock_desktop::removal::SECTION);
+    // The system ends the agent with its service.
+    let (agent, running) = (stage.agent.refuses.clone(), stage.agent.clone());
+    *stage.login.ends.lock().unwrap() = Some(Box::new(move || {
+        agent.store(true, Ordering::SeqCst);
+        running.finish(Duration::ZERO);
+    }));
+    // What the person will say to the system. A test's background work runs on its own thread, so it can't answer in between.
+    answer.send(Err("You chose Cancel, so the helper is still there.".into())).unwrap();
+    prepares_removal(&stage, &page);
+    assert_eq!(changes(&stage)[before..], ["service uninstall", "app item false"]);
+    let agent_waits = format!("The agent: {}", gpui::text::t("removal-waits"));
+    let said = format!("The helper: You chose Cancel, so the helper is still there.\n{agent_waits}");
+    assert!(
+        page.shows(&said) && !page.shows("removal-quit"),
+        "the helper was asked before the agent ended"
+    );
+    stage.next_agent();
+    answer.send(Ok(())).unwrap();
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
+    assert_eq!(helper.prompts.load(Ordering::SeqCst), 2);
+}
+
+/// As in an AppImage, which has no helper.
+#[gpui::test]
+fn where_there_is_no_helper_the_removal_ends_too(cx: &mut TestAppContext) {
+    use dyno_core::helper_wire::HelperState;
+    let stage = Stage::new(cx);
+    let helper = stage.link().call(Request::HelperStatus).unwrap();
+    assert!(matches!(helper, Reply::HelperStatus(s) if s.state == HelperState::NotIncluded));
+    let page = at_login_settings(&stage);
+    page.click(paddock_desktop::removal::SECTION);
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
 }

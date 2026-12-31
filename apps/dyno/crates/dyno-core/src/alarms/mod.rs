@@ -144,6 +144,8 @@ pub struct AlarmList {
     pub alarms: Vec<Alarm>,
     /// Why others may be missing, one sentence each.
     pub not_read: Vec<String>,
+    /// The agent reads the store again by itself, so another answer can come. Not so for a saved alarm that is damaged: that one stays so.
+    pub tries_again: bool,
 }
 
 impl Alarm {

@@ -7,9 +7,7 @@ use dyno_core::names;
 use futures::channel::mpsc;
 use futures::StreamExt;
 use gpui::button::{Button, Kind};
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
-use gpui::component::switch::Switch;
 use gpui::component::Disableable;
 use gpui::field::Field;
 use gpui::number::{Region, Thousand};
@@ -17,6 +15,8 @@ use gpui::select::selectable;
 use gpui::table::{Column, Rows, Table, Width};
 use gpui::text::heard;
 use gpui::theme::Theme;
+use gpui::toggle::Checkbox;
+use gpui::toggle::Switch;
 use gpui::{
     div, px, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Window,
@@ -29,6 +29,9 @@ use paddock_mcp::listener::ListenerView;
 use paddock_mcp::{AuditRow, Emit, IssuedKey, KeyInfo, McpControl, McpError, McpSettings, McpView, Outcome, ToolInfo};
 use std::sync::{Arc, Mutex, PoisonError};
 
+mod program;
+pub use program::Program;
+
 /// The section of the settings that [`start`] fills.
 pub const SECTION: &str = "ai-access";
 
@@ -40,13 +43,24 @@ pub fn section() -> SettingsSection {
     ))
 }
 
-/// The control, once it is there. Whoever observes it hears of every question.
-struct Access(Option<Arc<McpControl>>);
+/// The control, once it is there, and what other programs start. Whoever observes it hears of every question.
+struct Access(Option<Made>);
+
+#[derive(Clone)]
+struct Made {
+    control: Arc<McpControl>,
+    program: Result<Program, SharedString>,
+}
 
 impl Global for Access {}
 
-/// Makes the control and puts the page into the [`section`], which the settings must have. `make` reads files and may begin to listen.
-pub fn start(make: impl FnOnce(Emit) -> Arc<McpControl> + Send + 'static, cx: &mut App) {
+/// Makes the control and puts the page into the [`section`], which the settings must have. `make` reads files and may begin to listen; `find`
+/// looks for the program that others start.
+pub fn start(
+    find: impl FnOnce() -> Result<Program, String> + Send + 'static,
+    make: impl FnOnce(Emit) -> Arc<McpControl> + Send + 'static,
+    cx: &mut App,
+) {
     cx.set_global(Access(None));
     // One place is enough: whoever hears it reads everything that is there.
     let (tell, mut told) = mpsc::channel(0);
@@ -59,10 +73,15 @@ pub fn start(make: impl FnOnce(Emit) -> Arc<McpControl> + Send + 'static, cx: &m
             }
         }
     });
-    let made = cx.background_spawn(async move { make(emit) });
+    let made = cx.background_spawn(async move {
+        Made {
+            control: make(emit),
+            program: find().map_err(Into::into),
+        }
+    });
     cx.spawn(async move |cx| {
-        let control = made.await;
-        cx.update(|cx| cx.set_global(Access(Some(control))));
+        let made = made.await;
+        cx.update(|cx| cx.set_global(Access(Some(made))));
         while told.next().await.is_some() {
             cx.update(|cx| {
                 cx.global_mut::<Access>();
@@ -83,7 +102,8 @@ struct Page {
     client: Entity<InputState>,
     /// A key that was just made. It stands nowhere else.
     issued: Option<IssuedKey>,
-    copied: bool,
+    /// What was copied last.
+    copied: Option<Copied>,
     /// Why the last change was not made.
     wrong: Option<SharedString>,
     /// Why no key was made.
@@ -91,6 +111,25 @@ struct Page {
     busy: bool,
     /// Something was asked while the page was reading.
     again: bool,
+}
+
+/// What can be copied here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Copied {
+    Key,
+    Command,
+    Settings,
+}
+
+impl Copied {
+    /// The id and the label of its button.
+    fn button(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Key => ("ai-key-copy", "Copy key"),
+            Self::Command => ("ai-command-copy", "Copy command"),
+            Self::Settings => ("ai-settings-copy", "Copy settings"),
+        }
+    }
 }
 
 /// What a change gave, beside the new state.
@@ -108,7 +147,7 @@ impl Page {
             calls,
             client,
             issued: None,
-            copied: false,
+            copied: None,
             wrong: None,
             no_key: None,
             busy: false,
@@ -134,7 +173,7 @@ impl Page {
         work: impl FnOnce(&McpControl) -> Done + Send + 'static,
         then: impl FnOnce(&mut Self, Done) + 'static,
     ) {
-        let Some(control) = cx.global::<Access>().0.clone() else {
+        let Some(control) = cx.global::<Access>().0.as_ref().map(|made| made.control.clone()) else {
             return;
         };
         self.busy = true;
@@ -185,7 +224,7 @@ impl Page {
         }
         let work = move |control: &McpControl| control.issue_key(&client).map(Some);
         self.run(cx, work, |page, done| match done {
-            Ok(issued) => (page.issued, page.copied, page.no_key) = (issued, false, None),
+            Ok(issued) => (page.issued, page.copied, page.no_key) = (issued, None, None),
             Err(e) => page.no_key = Some(e.message.into()),
         });
     }
@@ -410,15 +449,9 @@ impl Page {
     fn new_key(&self, view: &McpView, cx: &mut Context<Self>) -> Div {
         let look = *Theme::get(cx);
         if let Some(issued) = &self.issued {
-            let key = issued.key.clone();
-            let copy = cx.listener(move |page, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
-                page.copied = true;
-                cx.notify();
-            });
             let done = cx.listener(|page, _, window, cx| {
                 page.client.update(cx, |field, cx| field.set_value("", window, cx));
-                (page.issued, page.copied) = (None, false);
+                (page.issued, page.copied) = (None, None);
                 cx.notify();
             });
             return column(look.space.s2)
@@ -436,18 +469,17 @@ impl Page {
                         .child(selectable("ai-key", issued.key.clone())),
                 )
                 .child(div().text_color(look.colors.text_muted).child(format!(
-                    "Give it to the program in the variable {} and let it start \u{201c}{} mcp\u{201d}. Whoever has the key can ask everything that is on below.",
+                    "Give it to the program in the variable {}, or copy the settings below, which have it in them. Whoever has the key can ask everything that is on below.",
                     names::MCP_KEY_VARIABLE,
-                    names::COMMAND,
                 )))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(look.space.s2)
-                        .child(Button::new("ai-key-copy", Kind::Ordinary, "Copy key").on_click(copy))
+                        .child(self.copy(Copied::Key, issued.key.clone(), cx))
                         .child(Button::new("ai-key-done", Kind::Main, "Done").on_click(done))
-                        .children(self.copied.then(|| heard("ai-key-copied", "Copied"))),
+                        .children(self.was_copied(&[Copied::Key])),
                 );
         }
         let used = view.keys.iter().filter(|k| !k.revoked).count();
@@ -516,6 +548,57 @@ impl Page {
             all = all.child(row);
         }
         all.child(self.new_key(view, cx))
+    }
+
+    fn copy(&self, what: Copied, text: String, cx: &mut Context<Self>) -> Button {
+        let copy = cx.listener(move |page, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            page.copied = Some(what);
+            cx.notify();
+        });
+        let (id, label) = what.button();
+        Button::new(id, Kind::Ordinary, label).on_click(copy)
+    }
+
+    fn was_copied(&self, here: &[Copied]) -> Option<impl IntoElement + use<>> {
+        self.copied.filter(|what| here.contains(what)).map(|_| heard("ai-copied", "Copied"))
+    }
+
+    /// What the other program starts.
+    fn program(&self, cx: &mut Context<Self>) -> Div {
+        let look = *Theme::get(cx);
+        let all = column(look.space.s3).child(Self::title(cx, "Connect a program"));
+        let found = cx.global::<Access>().0.as_ref().map(|made| made.program.clone());
+        let program = match found {
+            // The page waits for the control, which comes together with this.
+            None => return all,
+            Some(Err(why)) => return all.child(heard("ai-no-program", why).text_color(look.colors.danger)),
+            Some(Ok(program)) => program,
+        };
+        let quiet = |words: &'static str| div().text_color(look.colors.text_muted).child(words);
+        let key = self.issued.as_ref().map(|issued| issued.key.as_str());
+        let about = if key.is_some() {
+            "The settings are for a file with \u{201c}mcpServers\u{201d}, such as that of Claude Desktop. They have the new key in them."
+        } else {
+            "The settings are for a file with \u{201c}mcpServers\u{201d}, such as that of Claude Desktop. Put a key into them where they say so."
+        };
+        all.child(quiet("A program that asks Dyno starts this command:"))
+            .child(
+                div()
+                    .w_full()
+                    .font_family(gpui::font::MONO)
+                    .child(selectable("ai-command", program.line())),
+            )
+            .child(quiet(about))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(look.space.s2)
+                    .child(self.copy(Copied::Command, program.line(), cx))
+                    .child(self.copy(Copied::Settings, program.entry(key), cx))
+                    .children(self.was_copied(&[Copied::Command, Copied::Settings])),
+            )
     }
 
     fn asked(&self, cx: &mut Context<Self>) -> Div {
@@ -591,8 +674,9 @@ impl Render for Page {
                     })),
             )
             .child(switch);
-        let (keys, tools, asked) = (self.keys(view, cx), self.tools(view, cx), self.asked(cx));
-        page.child(head).child(keys).child(tools).child(asked)
+        let (keys, program) = (self.keys(view, cx), self.program(cx));
+        let (tools, asked) = (self.tools(view, cx), self.asked(cx));
+        page.child(head).child(keys).child(program).child(tools).child(asked)
     }
 }
 

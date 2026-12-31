@@ -94,21 +94,25 @@ impl Short {
     pub fn cell(&self, cx: &App) -> Option<AnyElement> {
         match self {
             Self::Says(_) => None,
-            Self::Nothing | Self::NotKnown(_) => Some(self.draw(cx)),
+            Self::Nothing | Self::NotKnown(_) => Some(self.draw("not-known", cx)),
         }
     }
 
-    /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button.
-    pub fn draw(&self, cx: &App) -> AnyElement {
+    /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button. `id` is its own within the part
+    /// that it stands in: of two with one id, one never shows its reason.
+    pub fn draw(&self, id: impl Into<SharedString>, cx: &App) -> AnyElement {
         match self.sign() {
             (words, None) => div().min_w(px(0.0)).truncate().child(words).into_any_element(),
-            (sign, Some(why)) => div()
-                .id("not-known")
-                .debug_selector(|| "not-known".into())
-                .text_color(Theme::get(cx).colors.text_muted)
-                .tooltip(tip(why))
-                .child(sign)
-                .into_any_element(),
+            (sign, Some(why)) => {
+                let named: SharedString = id.into();
+                div()
+                    .id(named.clone())
+                    .debug_selector(move || named.to_string())
+                    .text_color(Theme::get(cx).colors.text_muted)
+                    .tooltip(tip(why))
+                    .child(sign)
+                    .into_any_element()
+            }
         }
     }
 }
@@ -253,7 +257,8 @@ pub(crate) fn hint(code: ErrorCode) -> Option<&'static str> {
     match code {
         ErrorCode::AgentUnavailable => Some("The Dyno agent is not running. It starts again by itself. Try again in a moment."),
         ErrorCode::AccessDenied => Some("The system refused. This reading needs administrator rights."),
-        ErrorCode::Timeout => Some("It took too long. Try again."),
+        // Each of these messages says that it took too long.
+        ErrorCode::Timeout => Some("Try again in a moment."),
         ErrorCode::Busy => Some("Dyno is busy with another task. Try again when it is done."),
         ErrorCode::Stale => Some("It was changed in another window. Try again."),
         // Each of these messages says what is gone.
@@ -277,7 +282,7 @@ mod tests {
                 E::AccessDenied,
                 Some("The system refused. This reading needs administrator rights."),
             ),
-            (E::Timeout, Some("It took too long. Try again.")),
+            (E::Timeout, Some("Try again in a moment.")),
             (E::Busy, Some("Dyno is busy with another task. Try again when it is done.")),
             (E::Stale, Some("It was changed in another window. Try again.")),
             (E::NotFound, None),

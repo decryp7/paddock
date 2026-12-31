@@ -10,6 +10,7 @@ pub mod counters;
 pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
+mod earlier;
 pub(crate) mod exports;
 pub mod extras;
 pub mod firewall;
@@ -21,6 +22,7 @@ pub(crate) mod lines;
 mod lists;
 mod map;
 mod marks;
+pub mod messages;
 pub mod network;
 #[cfg(test)]
 mod opened_again;
@@ -31,6 +33,8 @@ pub mod processes;
 pub mod recorder;
 pub mod reports;
 pub(crate) mod saved;
+#[cfg(test)]
+mod sizes;
 pub(crate) mod source;
 pub(crate) mod tabs;
 pub mod throttling;
@@ -59,7 +63,7 @@ pub struct Place {
 }
 
 /// Every page.
-pub const PLACES: [Place; 21] = [
+pub const PLACES: [Place; 22] = [
     Place {
         id: "dashboard",
         name: "Dashboard",
@@ -207,12 +211,19 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         makes: |_, cx| cx.new(lifespan::Lifespan::new).into(),
     },
+    Place {
+        id: messages::ID,
+        name: "Past messages",
+        icon: IconName::BookOpen,
+        inside: None,
+        makes: |_, cx| cx.new(messages::Messages::new).into(),
+    },
 ];
 
 /// The page with this id.
 pub fn place(id: &str) -> Option<&'static Place> {
     // A constant in the program's memory, so that an entry can be lent for good.
-    static ALL: [Place; 21] = PLACES;
+    static ALL: [Place; 22] = PLACES;
     ALL.iter().find(|p| p.id == id)
 }
 
@@ -272,7 +283,8 @@ mod tests {
     #[test]
     fn every_page_of_the_old_list_has_a_place() {
         let names: Vec<_> = entries().map(|e| e.name().to_string()).collect();
-        assert_eq!(names.join(", "), OLD);
+        // There the messages stood behind a bell above the pages.
+        assert_eq!(names.join(", "), format!("{OLD}, Past messages"));
         assert!(
             place("cpu").is_some_and(|p| p.inside == Some("dashboard")),
             "the one that was opened from another"

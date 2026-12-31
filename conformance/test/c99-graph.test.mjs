@@ -387,7 +387,16 @@ test('C99 dependency scan finds SecKeychainSetUserInteractionAllowed in the real
   const scan = sourceScan(g, { scanBindings: true });
   assert.ok(scan.read > 0 && scan.findings.some((f) => /security-framework@.*SecKeychainSetUserInteractionAllowed/.test(f.what)), 'the scan sees the real call');
   assert.ok(!sourceScan(g).findings.some((f) => /security-framework/.test(f.what)), 'with the binding allowed it is not reported');
-  assert.deepEqual(graphFindings(g), [], 'and Dyno has no unreviewed parent');
+  // The Rust C99 judges GPUI's own keychain file (docs/adr/amendments/0057-the-keychain-file-of-gpui-2026-12-31.md). This older graph
+  // knows no such file, so it names GPUI and what it brings, and nothing else.
+  assert.deepEqual(
+    graphFindings(g).map((f) => f.what),
+    [
+      'objc2-security@0.3.2 is in the macOS build below gpui_platform_apple@0.3.0, which has not been reviewed to leave keychain items alone',
+      'objc2-security@0.3.2 has the Keychain features SecItem on in the macOS build',
+    ],
+    'Dyno has no other unreviewed parent and no other keychain feature',
+  );
 });
 
 // A dead network must fail in minutes, not hold the job for the 15 minutes of one spawn limit (CI run 9395). The probe gives

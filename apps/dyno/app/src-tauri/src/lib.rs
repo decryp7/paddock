@@ -10,9 +10,11 @@ extern crate paddock_kit as gpui;
 
 pub mod actions;
 pub mod agent_start;
-mod ai_access;
+pub mod ai_access;
 pub mod app;
 pub mod background;
+#[cfg(test)]
+mod bans;
 pub mod breadcrumb;
 pub mod commands;
 pub mod crash_reports;

@@ -101,6 +101,7 @@ impl AgentCalls for FakeAgent {
             Request::Alarms { .. } => Reply::AlarmList(dyno_core::alarms::AlarmList {
                 alarms: self.alarms.clone(),
                 not_read: self.alarms_not_read.clone(),
+                tries_again: false,
             }),
             Request::AlarmHistory { .. } => Reply::AlarmChanges(self.changes.clone()),
             Request::History { .. } => Reply::History(Box::new(self.history.clone())),

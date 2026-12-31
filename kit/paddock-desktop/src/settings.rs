@@ -67,11 +67,14 @@ pub fn appearance() -> SettingsSection {
     section
 }
 
+/// The file with a program's settings, in its folder for them.
+pub(crate) const FILE: &str = "settings.json";
+
 /// The settings in the program's folder. Those of a program in safe mode, and in a test, live in memory: what is in the file may be the reason
 /// for the trouble.
 pub fn open(cx: &App) -> Settings {
     match Program::config_folder(cx) {
-        Some(folder) => Settings::open(folder.join("settings.json")),
+        Some(folder) => Settings::open(folder.join(FILE)),
         None => Settings::in_memory(),
     }
 }

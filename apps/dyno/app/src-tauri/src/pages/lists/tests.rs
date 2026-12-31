@@ -461,16 +461,12 @@ mod in_a_window {
         // Once more changed: the person has not seen that one either.
         edit(&stage, IntelEdit::SetAllow { text: "9.9.9.3".into() });
         page.click("text-save");
-        stage.until("it is refused again", || !page.shows("dialog-failed") && page.shows("Save over it"));
-        stage.cx.run_until_parked();
+        stage.until("it is refused again", || stage.cx.read(crate::pages::told::at_rest));
+        assert!(page.shows("Save over it"));
         assert_eq!(status(&stage).allow, "9.9.9.3");
-        stage.until("it is saved over the one that was named", || {
-            if let Some(page) = dialog(&stage) {
-                page.click("text-save");
-            }
-            status(&stage).allow == "9.9.9.2"
-        });
+        page.click("text-save");
         closes(&stage);
+        assert_eq!(status(&stage).allow, "9.9.9.2", "it is saved over the one that was named");
         stage.until("the page shows it", || main.shows("9.9.9.2"));
     }
 
@@ -563,9 +559,13 @@ mod in_a_window {
         assert!(!now.own_location && now.first_run_note_seen);
         // One that can't be saved is said.
         refuses_to_save(&stage);
-        stage.until("the page has it", || !main.shows("lists-says"));
-        main.click("online-databases");
-        stage.until("the reason is there", || main.shows("lists-says"));
+        // The switches are off until the page has the answer of the change before.
+        stage.until("the reason is there", || {
+            main.shows("lists-says") || {
+                main.click("online-databases");
+                false
+            }
+        });
         assert!(!status(&stage).geo.switches.location_databases);
     }
 

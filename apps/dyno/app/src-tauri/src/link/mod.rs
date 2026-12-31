@@ -138,6 +138,22 @@ pub trait Agent: Send + Sync {
     fn connected(&self) -> bool;
 }
 
+/// Asks for one kind of answer, which `take` takes out of the reply. The one way for whoever has no other use for another answer: that is
+/// an error too, with the names of what was asked and of what came.
+///
+/// # Errors
+/// As [`Agent::call`], and when the answer is of another kind.
+pub fn ask_for<T>(link: &dyn Agent, request: Request, take: impl FnOnce(Reply) -> Option<T>) -> Result<T, CommandError> {
+    let asked = steps::debug_variant_name(&request);
+    let reply = link.call(request)?;
+    let came = steps::debug_variant_name(&reply);
+    take(reply).ok_or_else(|| {
+        CommandError::internal(format!(
+            "The agent gave another kind of answer than the one asked for ({came} for {asked}). Restart Dyno."
+        ))
+    })
+}
+
 impl Agent for AgentLink {
     fn call(&self, request: Request) -> Result<Reply, CommandError> {
         AgentLink::call(self, request)

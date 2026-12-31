@@ -16,6 +16,7 @@ pub const PROCESS: &str = "agent";
 pub fn install(dirs: &Dirs) -> Option<LogHandle> {
     let _ = elapsed_ms();
     let config = LogConfig::new(&app_id(), PROCESS, env!("CARGO_PKG_VERSION"))
+        .with_settings(chosen(dirs.places().config()))
         .with_log_dir(&dirs.logs())
         .with_crash_marker(&CrashMarker::path_for(dirs.root(), PROCESS));
     match Logging::new(config).install() {
@@ -25,6 +26,16 @@ pub fn install(dirs: &Dirs) -> Option<LogHandle> {
             None
         }
     }
+}
+
+/// What the person chose about the log in the window's settings. The agent's folder `config` lies in the window's; one that a variable names
+/// stands alone, and then the log is written as at first.
+pub fn chosen(config: &std::path::Path) -> paddock_log::LogSettings {
+    let window = config.parent().filter(|_| config.ends_with(AGENT_FOLDER));
+    window.map_or_else(Default::default, |window| {
+        // The file that the window's settings live in, `paddock_desktop::settings::open`.
+        paddock_diag::logging::stored(&window.join("settings.json"))
+    })
 }
 
 /// Logs a refused data folder (ER-27): the kind of folder, the reason class and the next step, in the OS's own logs folder, because the

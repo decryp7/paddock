@@ -1,9 +1,9 @@
 //! "Disk health tool" in the settings: smartmontools, fetched from its publisher when the person clicks, and installed by the helper.
 
 use super::doing::{kept, Doing, Over};
-use super::helper::Helper;
-use crate::data::{all, Asked, Counts, From, How, Question};
-use crate::pages::parts::{badge, column, row, said, Tone};
+use super::helper::{Helper, Looks};
+use crate::data::{all, Asked, Came, Counts, From, How, Question};
+use crate::pages::parts::{badge, column, note, row, said, Tone};
 use dyno_core::jobs::JobSpec;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::tool_offer::{OfferState, ToolOffer, ToolSource};
@@ -69,18 +69,53 @@ fn face(offer: &ToolOffer) -> (String, Tone, String) {
 struct Tool {
     asked: Entity<Asked<Offer>>,
     doing: Entity<Doing>,
-    _ends: [Subscription; 2],
+    /// What came of the last installation that ended well.
+    installed: Installed,
+    _hears: [Subscription; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Installed {
+    /// There was none, or the tool is seen.
+    Nothing,
+    /// It is not known yet whether Dyno sees the tool.
+    IsLooked,
+    /// Dyno doesn't see it.
+    Unseen,
 }
 
 impl Tool {
     fn new(cx: &mut Context<Self>) -> Self {
         let asked = cx.new(Asked::new);
         let doing = cx.new(|_| Doing::default());
-        // The helper installs it, so another helper may mean another offer.
-        let helper = kept(Helper::new, cx).read(cx).doing.clone();
-        let again = |this: &mut Self, _, _: &Over, cx: &mut Context<Self>| this.asks(cx);
-        let ends = [cx.subscribe(&doing, again), cx.subscribe(&helper, again)];
-        Self { asked, doing, _ends: ends }
+        let ends = cx.subscribe(&doing, |this: &mut Self, _, over: &Over, cx| {
+            if over.done {
+                this.installed = Installed::IsLooked;
+            }
+            this.asks(cx);
+        });
+        let came = cx.subscribe(&asked, |this: &mut Self, _, _: &Came, cx| {
+            let is_there = |offer: &ToolOffer| matches!(offer.state, OfferState::Installed(_));
+            let Ok(is_there) = this.asked.read(cx).current(cx).map(is_there) else {
+                return;
+            };
+            if is_there {
+                this.installed = Installed::Nothing;
+            } else if this.installed == Installed::IsLooked {
+                this.installed = Installed::Unseen;
+            }
+        });
+        // The helper installs it and says whether it is there, so what is known of the helper decides what is offered.
+        let helper = kept(Helper::new, cx);
+        let helper = cx.subscribe(&helper, |this: &mut Self, _, _: &Came, cx| {
+            this.asked.update(cx, Asked::again_quietly);
+        });
+        Self {
+            asked,
+            doing,
+            installed: Installed::Nothing,
+            _hears: [ends, came, helper],
+        }
     }
 
     fn asks(&mut self, cx: &mut Context<Self>) {
@@ -90,6 +125,8 @@ impl Tool {
 
 struct Page {
     tool: Entity<Tool>,
+    /// What is offered depends on the helper, also when nobody opens the helper's own section.
+    _looks: Entity<Looks>,
     _hears: [Subscription; 2],
 }
 
@@ -111,6 +148,7 @@ impl Page {
         tool.update(cx, Tool::asks);
         Self {
             tool,
+            _looks: cx.new(Looks::new),
             _hears: [
                 cx.observe(&asked, |_, _, cx| cx.notify()),
                 cx.observe(&doing, |_, _, cx| cx.notify()),
@@ -121,6 +159,14 @@ impl Page {
     fn known(&self, offer: &ToolOffer, cx: &App) -> Div {
         let (t, tool) = (Theme::get(cx), self.tool.read(cx));
         let (label, tone, words) = face(offer);
+        let doing = tool.doing.read(cx);
+        let is_at_work = doing.is_at_work();
+        // What was offered before it began is no longer so.
+        let (label, tone) = if is_at_work {
+            ("Installing".into(), Tone::Info)
+        } else {
+            (label, tone)
+        };
         let facts = (offer.size > 0).then(|| {
             let words = format!(
                 "{} {}, {} from {}. Licence {}. Dyno checks the size and the SHA-256 that it knows before the helper installs it, and keeps \
@@ -135,13 +181,20 @@ impl Page {
         });
         let page = column(t.space.s3)
             .child(row(t.space.s2).child(badge(label, tone, cx)))
-            .child(said(t.text.body, words))
-            .children(facts);
-        let doing = tool.doing.read(cx);
-        let page = page.children(doing.draw("tool-ended", None, cx));
-        if doing.is_at_work() {
+            .children((!is_at_work).then(|| said(t.text.body, words)))
+            .children(facts)
+            .children(doing.draw("tool-ended", None, cx));
+        if is_at_work {
             return page;
         }
+        let unseen = (tool.installed == Installed::Unseen).then(|| {
+            let words = format!(
+                "The installation finished, but Dyno can't see {} yet: the helper doesn't name it. Wait a moment and choose \"Check again\". \
+                 If it stays like this, turn administrator readings off and on again. That installs the helper anew.",
+                offer.name
+            );
+            note("tool-unseen", Tone::Warning, words, cx)
+        });
         let install = (offer.state == OfferState::Available).then(|| {
             let (doing, tool) = (self.tool.read(cx).doing.clone(), offer.tool);
             Button::new("tool-install", Kind::Main, format!("Download and install {}", offer.name)).on_click(move |_, _, cx| {
@@ -156,7 +209,8 @@ impl Page {
         });
         let tool = self.tool.clone();
         let again = Button::new("tool-again", Kind::Ordinary, "Check again").on_click(move |_, _, cx| tool.update(cx, Tool::asks));
-        page.child(row(t.space.s2).flex_wrap().children(install).children(source).child(again))
+        page.children(unseen)
+            .child(row(t.space.s2).flex_wrap().children(install).children(source).child(again))
     }
 }
 
@@ -176,7 +230,7 @@ pub(super) fn answers(offer: ToolOffer, cx: &mut App) {
 #[cfg(test)]
 pub(super) fn is_over(cx: &mut App) {
     let doing = kept(Tool::new, cx).read(cx).doing.clone();
-    doing.update(cx, |_, cx| cx.emit(Over));
+    doing.update(cx, |_, cx| cx.emit(Over { done: true }));
 }
 
 #[cfg(test)]
@@ -203,36 +257,46 @@ mod tests {
             })
         };
         let windows = HelperHost::Windows;
-        for (offer, label, says) in [
+        for (offer, label, tone, says) in [
             (
                 smartmontools_offer(windows, pin(), true, None),
                 "Not installed",
+                Tone::Info,
                 "download it from its publisher",
             ),
-            (smartmontools_offer(windows, pin(), false, None), "Needs the helper", "Turn on"),
+            (
+                smartmontools_offer(windows, pin(), false, None),
+                "Needs the helper",
+                Tone::Info,
+                "Turn on",
+            ),
             (
                 smartmontools_offer(HelperHost::Linux, None, true, None),
                 "Not offered here",
+                Tone::Info,
                 "package manager",
             ),
             (
                 smartmontools_offer(windows, pin(), true, there(ToolSource::Helper)),
                 "Installed (version 7.4)",
+                Tone::Good,
                 "installed by the helper",
             ),
             (
                 smartmontools_offer(windows, pin(), true, there(ToolSource::Dyno)),
                 "Installed (version 7.4)",
+                Tone::Good,
                 "Dyno's own folder",
             ),
             (
                 smartmontools_offer(windows, pin(), true, there(ToolSource::Own("/usr/sbin/smartctl".into()))),
                 "Installed (version 7.4)",
+                Tone::Good,
                 "that you installed (/usr/sbin/smartctl)",
             ),
         ] {
-            let (found, _, words) = face(&offer);
-            assert_eq!(found, label);
+            let (found, colour, words) = face(&offer);
+            assert_eq!((found.as_str(), colour), (label, tone));
             assert!(words.contains(says), "{words}");
         }
     }

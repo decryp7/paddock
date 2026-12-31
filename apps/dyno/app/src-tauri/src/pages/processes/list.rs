@@ -209,7 +209,7 @@ impl List {
             .items_center()
             .justify_end();
         match value {
-            Err(why) => frame.child(Short::NotKnown(why.into()).draw(cx)).into_any_element(),
+            Err(why) => frame.child(Short::NotKnown(why.into()).draw("not-known", cx)).into_any_element(),
             Ok(value) => {
                 let color = if self.model.look().sort.column == column {
                     t.accent.tint
