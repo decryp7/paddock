@@ -26,7 +26,7 @@ pub struct Missed {
 /// About the messages to the person.
 #[derive(Debug)]
 pub(crate) enum Message {
-    Says(NewNotice),
+    Says(Box<NewNotice>),
     /// The one with this cause goes.
     Over(&'static str),
 }
@@ -150,7 +150,7 @@ impl Front for Bridge {
                 waiting.forget(&notice.cause);
             }
             if critical || waiting.messages.len() < MOST {
-                waiting.messages.push_back(Message::Says(notice));
+                waiting.messages.push_back(Message::Says(Box::new(notice)));
             } else {
                 log::error!(
                     "a message is not shown, because {MOST} others wait for the window: {}",
