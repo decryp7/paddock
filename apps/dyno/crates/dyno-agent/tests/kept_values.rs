@@ -50,7 +50,7 @@ fn clocks(text: &str) -> usize {
     // From a module of tests on: `#[cfg(test)]` at the start of a line, other attributes, `mod name {`.
     let begins = |at: usize| {
         let opens = text[at..].lines().skip(1).find(|line| !line.starts_with("#["));
-        opens.is_some_and(|line| line.starts_with("mod ") && line.ends_with('{'))
+        opens.is_some_and(|line| (line.starts_with("mod ") || line.starts_with("pub(crate) mod ")) && line.ends_with('{'))
     };
     let tests = text.match_indices("#[cfg(test)]\n").map(|(at, _)| at).find(|at| begins(*at));
     text[..tests.unwrap_or(text.len())].matches(".elapsed() <").count()

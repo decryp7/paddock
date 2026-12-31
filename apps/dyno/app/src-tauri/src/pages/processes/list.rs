@@ -3,7 +3,7 @@
 use super::model::{Cell, Key, Look, Model, Row};
 use super::view::Processes;
 use crate::pages::parts::{badge, row, text, Tone};
-use crate::pages::words::{self, NOTHING};
+use crate::pages::words::{self, Short};
 use gpui::menu::Entry;
 use gpui::number::Region;
 use gpui::table::{Branch, Column, Order, Rows, Sort, Width};
@@ -117,9 +117,9 @@ impl Rows for List {
         };
         match (column, number(row, column)) {
             (_, Some((Ok(value), partial))) => written(column, value, partial, Region::get(cx)).into(),
-            (_, Some((Err(_), _))) => "Unavailable".into(),
+            (_, Some((Err(why), _))) => Short::NotKnown(why.into()).text(),
             ("name", _) => row.name.clone().into(),
-            ("user", _) => row.user.clone().unwrap_or_else(|| NOTHING.into()).into(),
+            ("user", _) => row.user.text(),
             _ => row.pid.map(|pid| pid.to_string()).unwrap_or_default().into(),
         }
     }
@@ -129,6 +129,7 @@ impl Rows for List {
         match number(r, column) {
             Some((value, partial)) => Some(self.number_cell(r, place, column, value, partial, cx)),
             None if column == "name" && (r.count > 1 || r.suspended) => Some(name_cell(r, place, cx)),
+            None if column == "user" => r.user.cell(cx),
             None => None,
         }
     }
@@ -199,12 +200,7 @@ impl List {
             .items_center()
             .justify_end();
         match value {
-            Err(why) => frame
-                .text_color(t.colors.text_muted)
-                .italic()
-                .tooltip(tip(format!("Unavailable: {why}")))
-                .child(words)
-                .into_any_element(),
+            Err(why) => frame.child(Short::NotKnown(why.into()).draw(cx)).into_any_element(),
             Ok(value) => {
                 let full = FULL.iter().find(|(c, _)| *c == column).map_or(1.0, |f| f.1);
                 let part = (value / full).min(1.0);

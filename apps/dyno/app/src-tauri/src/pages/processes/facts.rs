@@ -55,7 +55,7 @@ pub(super) fn cores(mask: u64, count: usize) -> String {
 fn measured<T: Copy>(value: &Measured<T>, write: impl Fn(T) -> String) -> String {
     match value {
         Measured::Value(v) => write(*v),
-        Measured::Unavailable { reason } => format!("Unavailable: {}", words::why(*reason)),
+        Measured::Unavailable { reason } => format!("Not known: {}", words::why(*reason)),
     }
 }
 
@@ -272,7 +272,7 @@ mod tests {
                 .1
         };
         for (name, wanted) in [
-            ("Started", "Unavailable: Needs administrator rights to read"),
+            ("Started", "Not known: Needs administrator rights to read"),
             ("Priority", "priority was refused."),
             ("Cores", "affinity was refused."),
             ("Efficiency mode", "mode was refused."),
@@ -323,7 +323,7 @@ mod tests {
         let of = |name| facts.iter().find(|f| f.0 == name).unwrap().1.replace('\u{a0}', " ");
         assert_eq!(
             of("In use"),
-            "CPU 40 %\nMemory Unavailable: The system does not let Dyno read this process"
+            "CPU 40 %\nMemory Not known: The system does not let Dyno read this process"
         );
         assert_eq!(of("Started"), "1 minute ago");
     }

@@ -24,6 +24,7 @@ fn the_cores_the_apps_and_the_past_come_from_the_agent(cx: &mut TestAppContext) 
     assert!(main.shows("P1: 20\u{a0}%") && main.shows("P2: 10\u{a0}%"));
     assert!(main.shows("Performance cores") && main.shows("Efficiency cores"));
     stage.until("the apps are there", || main.shows("hot-Editor"));
+    assert!(main.shows("not-known"), "the speed of the third core");
     // The agent has no minute of the past yet, or its first.
     stage.until("the past is there", || {
         main.shows("past-nothing") || main.shows("Load of each core")

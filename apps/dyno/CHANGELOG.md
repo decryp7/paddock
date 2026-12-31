@@ -8,8 +8,14 @@
 - The new window has the page Extras: what changed on this computer, what keeps it awake and what woke it, how long it took to start, use per app, the graphics processor, large files and copies in a folder that you choose, the installed software with a report, and maintenance windows.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
 
+### Changed
+
+- What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state of the Windows firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
+- Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
+
 ### Removed
 
+- The switch "Hide signed apps" for startup entries, and their publisher. No system ever filled it in, so the switch hid nothing.
 - The web window (roadmap 1706). From this source there is no app to install or start until the GPUI version. The agent, the command line and the administrator helper are unchanged. Version 1.1.0 stays on the releases page.
 
 ### Fixed
