@@ -365,8 +365,8 @@ pub(crate) struct Measures {
     value: Mutex<Option<f64>>,
     /// The graphics adapters that it lists, or why it can't.
     pub adapters: Mutex<Result<Vec<GpuAdapter>, String>>,
-    /// Where each run was to write.
-    pub scratch: Mutex<Vec<PathBuf>>,
+    /// What it was asked to measure.
+    pub asked: Mutex<Vec<ChildRequest>>,
 }
 
 impl Measures {
@@ -375,7 +375,7 @@ impl Measures {
             until_stopped: false,
             value: Mutex::new(Some(value)),
             adapters: Mutex::new(Ok(Vec::new())),
-            scratch: Mutex::default(),
+            asked: Mutex::default(),
         })
     }
 
@@ -384,7 +384,7 @@ impl Measures {
             until_stopped: true,
             value: Mutex::default(),
             adapters: Mutex::new(Ok(Vec::new())),
-            scratch: Mutex::default(),
+            asked: Mutex::default(),
         })
     }
 
@@ -405,7 +405,7 @@ impl BenchLauncher for Measures {
     }
 
     fn run(&self, request: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
-        self.scratch.lock().unwrap().push(request.scratch.clone());
+        self.asked.lock().unwrap().push(request.clone());
         if self.until_stopped {
             while events.stop().is_none() {
                 std::thread::sleep(Duration::from_millis(5));

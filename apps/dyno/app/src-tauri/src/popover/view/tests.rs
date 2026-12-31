@@ -24,8 +24,8 @@ struct Shown<'a> {
 impl<'a> Shown<'a> {
     fn new(stage: &'a Stage) -> Self {
         let shell = stage.shell();
-        // From now on only the test gives values.
-        *shell.shut.lock().unwrap() = true;
+        // The shell asks at a reading of the agent, so without them an answer may never come.
+        *shell.shut.lock().unwrap() = false;
         let window = stage
             .cx
             .update(|cx| gpui::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|cx| Popup::new(shell, cx))));
@@ -35,8 +35,17 @@ impl<'a> Shown<'a> {
         // The layout comes from the agent too, and before it is there nothing waits.
         let is_there = |id: &str| page.shows(&format!("popup-{id}")) && !page.shows(&format!("{id}-waits"));
         stage.until("its values are there", || {
-            ["active-alarms", "disk-space"].iter().all(|id| is_there(id))
+            if !["active-alarms", "disk-space"].iter().all(|id| is_there(id)) {
+                return false;
+            }
+            // A reading that is on its way ends first.
+            let shell = stage.shell();
+            let mut shut = shell.shut.lock().unwrap();
+            *shut = shell.popover_is_quiet();
+            *shut
         });
+        // From now on only the test gives values: nothing is on its way, and the last answer is drawn.
+        stage.cx.run_until_parked();
         let this = Self { stage, popup, page };
         this.is_high(720.0);
         this
