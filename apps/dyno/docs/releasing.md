@@ -106,8 +106,6 @@ In this order, on one commit. A later commit begins again at step 3.
   whole list; a start from a terminal doesn't count.
 - **The commit:** with each installed package, `dyno agent --version` and Dyno's About window name the rehearsal's commit. Where `dyno` lies on each system: [cli.md](cli.md).
 - **Starts and quits**, on each system: start Dyno, open a few pages, choose "Quit and stop measuring". No program of Dyno is left, and the next start reports no crash.
-- **`paddock-setup.exe`:** take it out of the rehearsal's installer with 7-Zip. Look for folders of the build
-  machine in it with `strings`, and write down what you find. That doesn't block the tag, but its SHA-256 then differs from machine to machine ("Windows Security false positives" below).
 - **Benchmarks on Linux:** the benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
 - **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file). A failure blocks the tag.
 - **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those packages, in the
@@ -132,9 +130,9 @@ to keep its bytes:
 - **Its own version.** `paddock-setup` has the version of its crate (`crates/paddock-setup/Cargo.toml`), not the app's. `FileVersion` and the
   installer's `check-version` use it (read from the embedded file at compile time, include v5). Change the crate version only when the program's
   code or constants change; an app release alone leaves the hash as it was.
-- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; CI replaces only the name of its build folder
-  (`--remap-path-prefix`). The bundler compares the finished program's version and product name. **Nothing checks its bytes today:** the scripts that replaced the other folders and looked at the `asInvoker`
-  manifest and build paths went with the web apps (last at commit `d4a3f7b985`). Look by hand, under "Checks by hand" above.
+- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`. In every program that people get, the bundler gives other names to the folders of the build
+  (`--remap-path-prefix`: `/cargo`, `/rust`, `/paddock`, `/paddock-target`), and it refuses a program that still holds the name of a person's folder on the computer that built it. It also compares the
+  finished program's version and product name. **Nothing compares its bytes from release to release today.**
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
   whenever the toolchain does): the same commit built three times from clean target folders, with app versions 1.1.1, 1.2.0 and 1.3.0, gave the same
   sha256 (see the commit body of the change). One of the three was built from a second checkout path. **Not measured:** the Windows runner
