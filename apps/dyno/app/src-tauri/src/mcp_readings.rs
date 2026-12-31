@@ -711,7 +711,16 @@ struct HistoryMetric {
     value: fn(&HistoryPoint) -> Option<f64>,
     max: fn(&HistoryPoint) -> Option<f64>,
     missing: &'static str,
+    /// What a reader has to know to compare the values with each other.
+    note: Option<&'static str>,
 }
+
+/// The history of an earlier Dyno came along as it was.
+const DISK_NOTE: Option<&str> = if cfg!(target_os = "macos") {
+    Some("Values from before Dyno 1.2 count this Mac's internal drive twice.")
+} else {
+    None
+};
 
 const METRICS: [HistoryMetric; 8] = [
     HistoryMetric {
@@ -720,6 +729,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| Some(f64::from(p.cpu)),
         max: |p| Some(f64::from(p.cpu_max)),
         missing: "",
+        note: None,
     },
     HistoryMetric {
         name: "memory",
@@ -727,6 +737,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| Some(f64::from(p.memory)),
         max: |p| Some(f64::from(p.memory_max)),
         missing: "",
+        note: None,
     },
     HistoryMetric {
         name: "disk_read",
@@ -734,6 +745,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.disk_read_bps,
         max: |p| p.disk_read_bps,
         missing: "Dyno did not measure this in this range.",
+        note: DISK_NOTE,
     },
     HistoryMetric {
         name: "disk_write",
@@ -741,6 +753,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.disk_write_bps,
         max: |p| p.disk_write_bps,
         missing: "Dyno did not measure this in this range.",
+        note: DISK_NOTE,
     },
     HistoryMetric {
         name: "network_receive",
@@ -748,6 +761,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.net_rx_bps,
         max: |p| p.net_rx_bps,
         missing: "Dyno did not measure this in this range.",
+        note: None,
     },
     HistoryMetric {
         name: "network_send",
@@ -755,6 +769,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.net_tx_bps,
         max: |p| p.net_tx_bps,
         missing: "Dyno did not measure this in this range.",
+        note: None,
     },
     HistoryMetric {
         name: "gpu",
@@ -762,6 +777,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.gpu.map(f64::from),
         max: |p| p.gpu.map(f64::from),
         missing: "Dyno has no GPU readings in this range: this computer's graphics card is not measured, or Dyno was not running.",
+        note: None,
     },
     HistoryMetric {
         name: "temperature",
@@ -769,6 +785,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.temperature.map(f64::from),
         max: |p| p.temperature.map(f64::from),
         missing: "Dyno has no temperature readings in this range: this computer does not report them, or they need administrator readings.",
+        note: None,
     },
 ];
 
@@ -822,6 +839,7 @@ fn history(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError
         "toMs": h.to.millis(),
         "resolutionMs": h.resolution_ms.saturating_mul(i64::try_from(per_bucket).unwrap_or(1)),
         "points": points,
+        "note": metric.note,
     }))
 }
 

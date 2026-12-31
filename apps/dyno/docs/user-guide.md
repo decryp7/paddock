@@ -23,6 +23,7 @@ one; **Start Dyno at login** is off until you turn it on under **Settings > Star
 
 1. Open **Dashboard**. Tiles show CPU, memory, disk, network and, where your machine has them, GPU, battery, temperatures and
    fans. A tile that cannot be read says why (for example "no battery") instead of showing zero.
+   On a Mac, what goes through a mounted disk image counts twice in the disk speed: for the image and for the drive that it lies on.
 2. Press **Check now** to get the diagnosis: the likeliest cause of slowness, with evidence and suggestions in words.
 3. Look at **Processes** to see which applications use the most.
 4. In **Settings**, choose what the tray icon shows and how long history is kept.
