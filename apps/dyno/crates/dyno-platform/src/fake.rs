@@ -109,6 +109,7 @@ impl FakeState {
 pub struct Fake {
     state: Arc<Mutex<FakeState>>,
     gate: Arc<Gate>,
+    wakes: Arc<Gate>,
     /// Its counters: `set` changes them at any time.
     pub counters: Arc<crate::counters::FakeCounters>,
 }
@@ -119,6 +120,7 @@ impl Default for Fake {
         Self {
             state: Arc::default(),
             gate: Arc::default(),
+            wakes: Arc::default(),
             counters: Arc::new(crate::counters::FakeCounters::new(vec![
                 of_memory("Free", 5.0),
                 of_memory("Used", 7.0),
@@ -127,7 +129,7 @@ impl Default for Fake {
     }
 }
 
-/// Whether [`SystemSensors::sample`] is held, and whether a caller waits at the hold.
+/// Whether something of the fake is held, and whether a caller waits at the hold.
 #[derive(Debug, Default)]
 struct Gate {
     state: Mutex<GateState>,
@@ -145,7 +147,7 @@ impl Gate {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits while held (the sampler's side).
+    /// Waits while held (the agent's side).
     fn pass(&self) {
         let mut g = self.lock();
         while g.held {
@@ -157,12 +159,12 @@ impl Gate {
     }
 }
 
-/// Holds the fake's sensors (from [`Fake::hold_samples`]): every [`SystemSensors::sample`] waits until this is dropped.
+/// Holds what the fake would do at once (from [`Fake::hold_samples`] and [`Fake::hold_wakes`]) until this is dropped.
 #[derive(Debug)]
 pub struct SampleHold(Arc<Gate>);
 
 impl SampleHold {
-    /// Waits until a sampler waits at the hold, so no sample is on its way any more; false if none came within `limit`
+    /// Waits until the agent waits at the hold, so no sample is on its way any more; false if none came within `limit`
     /// (a hang guard).
     pub fn wait_parked(&self, limit: Duration) -> bool {
         let g = self.0.lock();
@@ -179,6 +181,27 @@ impl Drop for SampleHold {
     fn drop(&mut self) {
         self.0.lock().held = false;
         self.0.changed.notify_all();
+    }
+}
+
+/// The clock of a wake: its pauses take no time, and with [`Fake::hold_wakes`] it stands still.
+struct HeldClock {
+    clock: dyno_core::wol::fake::FakeClock,
+    gate: Arc<Gate>,
+}
+
+impl dyno_core::wol::WolClock for HeldClock {
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    fn sleep(&self, d: Duration) {
+        if self.gate.lock().held {
+            // The wake looks after each pause whether somebody cancelled it.
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            self.clock.sleep(d);
+        }
     }
 }
 
@@ -202,6 +225,13 @@ impl Fake {
     pub fn hold_samples(&self) -> SampleHold {
         self.gate.lock().held = true;
         SampleHold(self.gate.clone())
+    }
+
+    /// Until the returned guard is dropped, a wake of another computer goes on waiting for its answer. Without it a wake has ended
+    /// before anybody can cancel it.
+    pub fn hold_wakes(&self) -> SampleHold {
+        self.wakes.lock().held = true;
+        SampleHold(self.wakes.clone())
     }
 
     /// Queues a sample.
@@ -269,7 +299,13 @@ impl Fake {
                 actions: std::sync::Arc::new(FakePowerActions::default()),
                 signals: std::sync::Arc::new(FakeIdleSignals::default()),
             },
-            wol: crate::wol::WolPorts::fake(),
+            wol: crate::wol::WolPorts {
+                clock: Arc::new(HeldClock {
+                    clock: dyno_core::wol::fake::FakeClock::default(),
+                    gate: self.wakes.clone(),
+                }),
+                ..crate::wol::WolPorts::fake()
+            },
             memory: Box::new(FakeMemory),
         }
     }

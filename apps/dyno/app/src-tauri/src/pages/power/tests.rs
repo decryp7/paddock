@@ -798,6 +798,8 @@ fn a_refused_wake_says_why_and_holds_no_other_up(cx: &mut TestAppContext) {
 fn a_test_wake_is_cancelled_with_its_button_and_says_so(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-devices");
     adds_attic(&stage, &main);
+    // Else the wake has ended before the button is there.
+    let _held = stage.agent.fake.hold_wakes();
     main.click("test-wake-1");
     let cancel = || (1..50).map(|id| format!("job-cancel-{id}")).find(|button| main.shows(button));
     stage.until("it runs", || cancel().is_some());

@@ -69,7 +69,8 @@ fn page(cx: &TestAppContext) -> (Stage, Page) {
     let main = stage.main();
     main.resize(1300.0, 1600.0);
     main.click("recorder");
-    stage.until("the captures are known", || main.shows("no-captures"));
+    // The switch stands above the list and would move it when it comes.
+    stage.until("the page is known", || main.shows("no-captures") && main.shows("record"));
     (stage, main)
 }
 
@@ -88,7 +89,7 @@ fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
     stage.cx.run_until_parked();
     let main = stage.window("recorder-test");
     main.resize(1300.0, 1600.0);
-    stage.until("the captures are known", || main.shows("no-captures"));
+    stage.until("the page is known", || main.shows("no-captures") && main.shows("record"));
     answers_captures(&stage, Ok(vec![info(1), info(2)]));
     let open = view.clone();
     // The agent of this test has no such capture and has said so; then the made-up one comes.
