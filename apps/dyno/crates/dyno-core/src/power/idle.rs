@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 pub const MIN_COUNTDOWN_SECS: u32 = 30;
 /// The longest countdown, in seconds.
 pub const MAX_COUNTDOWN_SECS: u32 = 600;
+/// The shortest and longest time without anybody at the computer, in seconds.
+pub const AFTER_SECS: (u32, u32) = (60, 24 * 3600);
+/// The smallest and largest rate of a disk or the network that can be a limit, in bytes per second.
+pub const LIMIT_BYTES: (u64, u64) = (1024, 10 << 30);
+/// At most this many programs keep the computer from acting.
+pub const MAX_PROGRAMS: usize = 16;
 /// How long after asking the agent waits before it says "it did not happen".
 pub const ACT_WAIT_SECS: i64 = 120;
 /// At most this many timed actions.
@@ -111,18 +117,18 @@ impl Default for IdleSettings {
 impl IdleSettings {
     /// Every value in range.
     pub fn normalised(mut self) -> Self {
-        self.after_secs = self.after_secs.clamp(60, 24 * 3600);
+        self.after_secs = self.after_secs.clamp(AFTER_SECS.0, AFTER_SECS.1);
         self.countdown_secs = self.countdown_secs.clamp(MIN_COUNTDOWN_SECS, MAX_COUNTDOWN_SECS);
         let e = &mut self.exceptions;
         e.cpu_pct = e.cpu_pct.filter(|v| v.is_finite()).map(|v| v.clamp(1.0, 100.0));
-        e.disk_bytes_per_s = e.disk_bytes_per_s.map(|v| v.clamp(1024, 10 << 30));
-        e.net_bytes_per_s = e.net_bytes_per_s.map(|v| v.clamp(1024, 10 << 30));
+        e.disk_bytes_per_s = e.disk_bytes_per_s.map(|v| v.clamp(LIMIT_BYTES.0, LIMIT_BYTES.1));
+        e.net_bytes_per_s = e.net_bytes_per_s.map(|v| v.clamp(LIMIT_BYTES.0, LIMIT_BYTES.1));
         e.programs = e
             .programs
             .iter()
             .map(|p| p.trim().chars().take(256).collect::<String>())
             .filter(|p| !p.is_empty())
-            .take(16)
+            .take(MAX_PROGRAMS)
             .collect();
         self
     }

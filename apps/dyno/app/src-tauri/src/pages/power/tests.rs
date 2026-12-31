@@ -163,3 +163,103 @@ fn where_the_system_cannot_the_page_says_so_and_has_no_buttons(cx: &mut TestAppC
     stage.until("it says so", || main.shows("no-awake"));
     assert!(!main.shows("begin-length"));
 }
+
+/// The settings as the agent has them.
+fn settings(stage: &Stage) -> dyno_core::settings::Settings {
+    match stage.link().call(Request::Settings).unwrap() {
+        Reply::Settings(settings) => *settings,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui::test]
+fn no_power_action_is_on_by_itself(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("The idle rule is off"));
+    main.click("act-when-idle");
+    replaces(&main, "idle-after", "15");
+    let power = settings(&stage).power;
+    assert!(!power.idle.enabled && !power.timed.enabled && power.idle.after_secs == 1800);
+    main.click("save-rule");
+    stage.until("the rule is on", || settings(&stage).power.idle.enabled);
+    assert_eq!(settings(&stage).power.idle.after_secs, 900);
+}
+
+/// Types into a field in the place of what stands there.
+fn replaces(main: &Page, field: &str, text: &str) {
+    main.click(field).press("secondary-a").type_text(text);
+}
+
+/// A wrong field says so, and the other changes are not sent without it.
+#[gpui::test]
+fn half_a_rule_is_never_sent(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("save-rule"));
+    let before = settings(&stage).power.idle;
+    main.click("act-when-idle");
+    replaces(&main, "idle-warn", "5");
+    assert!(main.shows("idle-warn-wrong"));
+    main.click("save-rule");
+    stage.cx.run_until_parked();
+    assert_eq!(settings(&stage).power.idle, before);
+    main.click("discard-rule");
+    assert!(!main.shows("idle-warn-wrong"));
+}
+
+#[gpui::test]
+fn a_rule_changed_elsewhere_does_not_take_what_the_person_edits(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("save-rule"));
+    replaces(&main, "idle-after", "15");
+    let commands = stage.cx.read(|cx| crate::data::link(cx).read(cx).commands().clone());
+    let theirs = crate::pages::saved::change_with(&commands, |s| {
+        s.power.idle.after_secs = 600;
+        Ok(())
+    });
+    theirs.unwrap();
+    stage.until("the page says so", || main.shows("changed-elsewhere"));
+    assert_eq!(settings(&stage).power.idle.after_secs, 600);
+    main.click("save-rule");
+    stage.until("theirs is replaced on purpose", || settings(&stage).power.idle.after_secs == 900);
+    stage.until("nothing is said any more", || !main.shows("changed-elsewhere"));
+}
+
+/// The way out of a countdown stands on the page. The ones of the menu bar and of the command line have their own tests.
+#[gpui::test]
+fn a_countdown_has_its_buttons_and_the_agent_hears_them(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::{Cause, IdleAction, IdleView};
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("save-rule"));
+    stage.shell().power_changed(PowerView {
+        idle: IdleView::Countdown {
+            action: IdleAction::Sleep,
+            deadline: Timestamp(jiff::Timestamp::now().as_millisecond() + 80_000),
+            cause: Cause::Idle,
+        },
+        ..has(&stage)
+    });
+    stage.until("it counts", || main.shows("cancel-idle") && main.shows("snooze"));
+    main.click("cancel-idle").click("snooze");
+    stage.cx.run_until_parked();
+    assert!(!main.shows("problem"));
+}
+
+#[gpui::test]
+fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("add-timed"));
+    let entries = || settings(&stage).power.timed.entries;
+    main.click("add-timed");
+    stage.cx.run_until_parked();
+    assert!(entries().is_empty(), "without a time nothing is added");
+    main.click("timed-at").type_text("23:30").click("add-timed");
+    stage.until("it is there", || main.shows("remove-timed-1"));
+    assert_eq!(entries().len(), 1);
+    assert!(!settings(&stage).power.timed.enabled, "it doesn't run yet");
+    main.click("run-timed");
+    stage.until("it runs", || settings(&stage).power.timed.enabled);
+    stage.until("it is gone", || {
+        main.click("remove-timed-1");
+        entries().is_empty()
+    });
+}
