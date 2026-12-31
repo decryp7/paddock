@@ -617,11 +617,19 @@ fn alarm_event_with(shared: &Shared, event: AlarmEvent, between: &dyn Fn()) -> A
 }
 
 fn subscribe(shared: &Arc<Shared>, conn: &Conn, detail: LiveDetail) -> Answer {
+    subscribe_with(shared, conn, detail, &|| {})
+}
+
+/// [`subscribe`] with `between` run after the reading was taken and before it is sent. The sampler, which this wakes, may measure again in
+/// that moment.
+pub(crate) fn subscribe_with(shared: &Arc<Shared>, conn: &Conn, detail: LiveDetail, between: &dyn Fn()) -> Answer {
     conn.detail.store(crate::agent::detail_code(detail), Ordering::Relaxed);
     shared.asked_for(detail);
     // Show something at once instead of waiting for the next tick.
-    let live = lock(&shared.core).latest.live.clone();
-    if let Some(l) = live {
+    // The core stays locked until it is sent: the sampler sends under the same lock, so its newer reading comes after this one.
+    let core = lock(&shared.core);
+    if let Some(l) = core.latest.live.clone() {
+        between();
         let l = crate::sampler::for_detail(l, detail);
         for s in lock(&shared.subs).iter().filter(|s| Arc::ptr_eq(&s.detail, &conn.detail)) {
             let _ = s.tx.try_send(Message::Live(Box::new(l.clone())));
