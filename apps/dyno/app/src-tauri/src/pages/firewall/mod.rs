@@ -19,7 +19,7 @@ use paddock_desktop::state::Instead;
 
 /// The most height of a table with many rules is this share of the window, and never less than [`LEAST`]. It scrolls in itself then, and the page
 /// scrolls past it to the next firewall.
-const SHARE: f32 = 0.6;
+const SHARE: f32 = 0.5;
 const LEAST: f32 = 360.0;
 
 /// The columns, in the order of the cells of [`model::line`].
@@ -123,9 +123,9 @@ impl Firewall {
             return part.flex_none().children(reader).into_any_element();
         }
         let quiet = |words: String| said(t.text.body, words).flex_none().text_color(t.colors.text_muted);
-        let states = model::states(of).into_iter().map(|(words, tone)| badge(words, tone, cx));
+        let states: Vec<_> = model::states(of).into_iter().map(|(words, tone)| badge(words, tone, cx)).collect();
         let part = part
-            .child(row(t.space.s2).flex_none().flex_wrap().children(states))
+            .children((!states.is_empty()).then(|| row(t.space.s2).flex_none().flex_wrap().children(states)))
             .children(model::defaults(of).map(quiet))
             .children(model::reasons(of).into_iter().map(quiet))
             .children(reader)

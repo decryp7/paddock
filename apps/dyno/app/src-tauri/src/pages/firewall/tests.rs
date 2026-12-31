@@ -87,6 +87,28 @@ fn a_firewall_that_could_not_be_read_says_only_why(cx: &mut TestAppContext) {
     assert!(!main.shows("0\u{a0}rules.") && !main.shows("row-0"));
 }
 
+/// A firewall that only an administrator reads has the way to it, and no rules. Whoever may not see the rules sees how many there are.
+#[gpui::test]
+fn what_needs_an_administrator_has_the_way_to_it(cx: &mut TestAppContext) {
+    let counted = FirewallSource {
+        rule_count: 12,
+        rules_hidden: true,
+        ..firewall(Vec::new())
+    };
+    let (stage, main) = page(cx, Ok(counted));
+    let only = "12\u{a0}rules. Only the owner of this computer or an administrator sees them.";
+    stage.until("it is read", || main.shows(only));
+    assert!(!main.shows("row-0"));
+    // Windows has no firewall that needs the helper.
+    let helped = [
+        ("macos", "macOS packet filter (pf)", "pf-step"),
+        ("linux", "Linux nftables", "nftables-step"),
+    ];
+    for (_, name, button) in helped.into_iter().filter(|(os, ..)| *os == std::env::consts::OS) {
+        assert!(main.shows(name) && main.shows(button), "{name}");
+    }
+}
+
 /// What was read before does not stay under the new time.
 #[gpui::test]
 fn read_again_it_shows_what_is_there_then(cx: &mut TestAppContext) {
