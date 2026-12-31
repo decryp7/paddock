@@ -192,3 +192,10 @@ opt-level = 3
 # nextest and llvm-cov build with the dev profile, so the override reaches the ci runs too.
 [profile.dev.package.paddock-service]
 opt-level = 3
+
+# What people get: `paddock-setup`, which `./dev bundle make` builds for each app.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -3,12 +3,12 @@
 use crate::macos;
 use crate::manifest::{HELPER_NUMBER, Manifest, SETUP};
 use crate::packages::signer;
-use crate::stage::{BundleError, Purpose, Source, unwritten};
+use crate::stage::{BundleError, Purpose, Source, unread, unwritten};
 use paddock_proc::command;
 use paddock_updater::signature::UpdateKey;
 use serde::Deserialize;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Where it is built. Each path is a whole one, because Cargo runs in another folder.
@@ -25,7 +25,7 @@ pub struct Places<'a> {
 /// Builds the programs, puts them into `to`, a new folder, and gives the app with the version of its main program.
 ///
 /// # Errors
-/// A program isn't there, or something in it doesn't compile. Cargo's own words are on the screen then.
+/// A program isn't there, a workspace lacks the profile of shipped builds, or something doesn't compile. Cargo's own words are on the screen then.
 pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, BundleError> {
     let given = match std::env::var(KEY) {
         Ok(text) => Some(text),
@@ -40,6 +40,14 @@ pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, 
     )?;
     let asked = metadata(&source.folder);
     let known = output(asked).and_then(|text| Workspace::parse(&text))?;
+    known.ships()?;
+    // An app for macOS replaces itself and has no such program.
+    let with_setup = !cfg!(target_os = "macos");
+    if with_setup {
+        output(metadata(places.setup))
+            .and_then(|text| Workspace::parse(&text))?
+            .ships()?;
+    }
     let wanted = known.wanted(&source.manifest)?;
     source.version = wanted.version;
 
@@ -75,8 +83,7 @@ pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, 
         take(&folder, program, to)?;
     }
 
-    // An app for macOS replaces itself and has no such program.
-    if !cfg!(target_os = "macos") {
+    if with_setup {
         let folder = places.build.join("setup");
         let mut asked = cargo_build(places.setup, &folder, key);
         asked.args(["-p", SETUP, "--bin", SETUP]);
@@ -117,10 +124,34 @@ fn names(manifest: &Manifest) -> [(&'static str, String); 3] {
     ]
 }
 
+/// The profile that every app names in its `Cargo.toml` for what people get. Cargo names a folder after it.
+const PROFILE: &str = "dist";
+
+/// What a workspace without [`PROFILE`] is told to add.
+const PROFILE_LINES: &str = "[profile.dist]
+inherits = \"release\"
+lto = \"thin\"
+codegen-units = 1
+strip = true";
+
+/// `text` is the `Cargo.toml` at `path`, that of a whole workspace.
+fn ships(path: &Path, text: &str) -> Result<(), BundleError> {
+    let refused = |why: String| Err(BundleError::Refused(format!("{}: {why}", path.display())));
+    match toml::from_str::<toml::Table>(text) {
+        Err(why) => refused(format!("it can't be read: {why}")),
+        Ok(all) => match all.get("profile").and_then(|all| all.get(PROFILE)) {
+            Some(_) => Ok(()),
+            None => refused(format!(
+                "it has no profile for shipped builds. Add these lines:\n{PROFILE_LINES}"
+            )),
+        },
+    }
+}
+
 fn take(built: &Path, program: &str, to: &Path) -> Result<(), BundleError> {
     let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     let to = to.join(&name);
-    let from = built.join("release").join(&name);
+    let from = built.join(PROFILE).join(&name);
     std::fs::copy(&from, &to).map_err(|error| BundleError::File {
         path: from,
         doing: "copied",
@@ -137,7 +168,11 @@ fn cargo(folder: &Path, word: &str) -> Command {
 
 fn cargo_build(folder: &Path, build: &Path, key: Option<&str>) -> Command {
     let mut asked = cargo(folder, "build");
-    asked.arg("--release").arg("--target-dir").arg(build);
+    asked
+        .args(["--profile", PROFILE, "--target-dir"])
+        .arg(build);
+    // CI turns incremental builds on where it keeps the folder. A release is never built that way, so a package to try isn't either.
+    asked.env("CARGO_INCREMENTAL", "0");
     match key {
         Some(key) => asked.env(KEY, key),
         None => asked.env_remove(KEY),
@@ -186,6 +221,7 @@ fn no_answer(why: &dyn std::fmt::Display) -> BundleError {
 #[derive(Debug, Deserialize)]
 struct Workspace {
     packages: Vec<Package>,
+    workspace_root: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,6 +248,13 @@ struct Wanted {
 impl Workspace {
     fn parse(text: &str) -> Result<Workspace, BundleError> {
         serde_json::from_str(text).map_err(|e| no_answer(&e))
+    }
+
+    /// Refuses a workspace that doesn't say how what people get is built.
+    fn ships(&self) -> Result<(), BundleError> {
+        let path = self.workspace_root.join("Cargo.toml");
+        let text = std::fs::read_to_string(&path).map_err(unread(&path))?;
+        ships(&path, &text)
     }
 
     fn wanted(&self, manifest: &Manifest) -> Result<Wanted, BundleError> {
@@ -267,7 +310,7 @@ mod tests {
             {"name":"try","kind":["bin"]},{"name":"agent","kind":["test"]},{"name":"twice","kind":["bin"]}]},
         {"name":"try-agent","version":"0.4.0","targets":[
             {"name":"agent","kind":["bin"]},{"name":"twice","kind":["bin"]},{"name":"try","kind":["lib"]}]}
-        ],"target_directory":"/t"}"#;
+        ],"target_directory":"/t","workspace_root":"/w"}"#;
 
     #[test]
     fn each_program_is_found_in_its_package_and_the_main_one_gives_the_version() {
@@ -326,6 +369,39 @@ mod tests {
         };
         assert_eq!(told(Some(public)), Some(Some(public.into())));
         assert_eq!(told(None), Some(None), "one of the job stays outside");
+    }
+
+    #[test]
+    fn what_people_get_is_built_with_the_profile_for_it_and_never_incrementally() {
+        let asked = cargo_build(Path::new("a"), Path::new("b"), None);
+        let args: Vec<_> = asked.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "build",
+                "--locked",
+                "--profile",
+                "dist",
+                "--target-dir",
+                "b"
+            ]
+        );
+        let mut told = asked.get_envs();
+        let incremental = told.find(|(name, _)| *name == "CARGO_INCREMENTAL");
+        assert_eq!(incremental.and_then(|(_, value)| value), Some("0".as_ref()));
+    }
+
+    #[test]
+    fn a_workspace_without_that_profile_is_told_the_lines_to_add() {
+        let at = Path::new("Cargo.toml");
+        let why = ships(at, "[profile.release]\nlto = true")
+            .unwrap_err()
+            .to_string();
+        let (says, lines) = why.split_once('\n').unwrap();
+        assert!(says.starts_with("Cargo.toml: it has no profile"), "{why}");
+        ships(at, lines).unwrap();
+        let why = ships(at, "[profile").unwrap_err().to_string();
+        assert!(why.contains("can't be read"), "{why}");
     }
 
     /// `check` compares the same three with what the finished program says.
