@@ -24,6 +24,8 @@ pub struct List {
     scroll: ScrollHandle,
     /// What the person has seen here, and how often it had come by then.
     seen: Vec<(NoticeId, u32)>,
+    /// So many went with "Remove all" and can come back.
+    gone: usize,
 }
 
 impl List {
@@ -41,6 +43,7 @@ impl List {
             zone: TimeZone::system(),
             scroll: ScrollHandle::new(),
             seen: Vec::new(),
+            gone: 0,
         }
     }
 
@@ -196,14 +199,35 @@ impl Render for List {
             })
             .collect();
         let newest = all.iter().map(|n| n.id).max();
+        let [clears, undoes] = ["list-clear", "list-undo"].map(|id| own_focus(&id.into(), window, cx));
         let clear = newest.map(|newest| {
+            let (undoes, count) = (undoes.clone(), all.len());
+            let button = Button::new("list-clear", Kind::Ordinary, t("notice-list-clear")).track_focus(&clears);
             // One that came after this was drawn stays.
-            Button::new("list-clear", Kind::Ordinary, t("notice-list-clear")).on_click(move |_, _, cx| {
+            button.on_click(cx.listener(move |list, _, window, cx| {
                 cx.global::<Notices>().centre.dismiss_all("", newest);
+                list.gone = count;
+                undoes.focus(window, cx);
                 settle(cx);
-            })
+                cx.notify();
+            }))
         });
-        let limit = t("notice-list-limit").replace("{count}", &APP_CAP.to_string());
+        // It stands away from "Remove all", so a second click there does not take the first one back.
+        let undo = (self.gone > 0).then(|| {
+            let button = Button::new("list-undo", Kind::Ordinary, t("notice-list-undo")).track_focus(&undoes);
+            button.on_click(cx.listener(move |list, _, window, cx| {
+                cx.global::<Notices>().centre.put_back("");
+                list.gone = 0;
+                clears.focus(window, cx);
+                settle(cx);
+                cx.notify();
+            }))
+        });
+        let says = match self.gone {
+            0 => t("notice-list-limit").replace("{count}", &APP_CAP.to_string()).into(),
+            1 => t("notice-list-gone-one"),
+            some => t("notice-list-gone-some").replace("{count}", &some.to_string()).into(),
+        };
         let body = if rows.is_empty() {
             div()
                 .size_full()
@@ -250,14 +274,19 @@ impl Render for List {
                     .child(
                         div()
                             .id("list-limit")
-                            .flex_1()
+                            .debug_selector({
+                                let says = says.clone();
+                                move || says.to_string()
+                            })
                             .min_w(px(0.0))
-                            .role(Role::Label)
-                            .aria_label(limit.clone())
+                            .role(Role::Status)
+                            .aria_label(says.clone())
                             .text_size(text.label.size)
                             .text_color(c.text_muted)
-                            .child(limit),
+                            .child(says),
                     )
+                    .children(undo)
+                    .child(div().flex_1())
                     .children(clear),
             )
             .child(div().flex_1().min_h(px(0.0)).child(body))

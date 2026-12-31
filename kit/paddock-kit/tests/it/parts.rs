@@ -69,7 +69,10 @@ impl Render for Icons {
             div().flex().gap(px(4.0)).children(ids.map(icon))
         };
         let rows = div().flex().flex_col().gap(px(8.0));
-        div().size_full().p(px(200.0)).child(rows.child(row([0, 1, 2])).child(row([3, 4, 5])))
+        div()
+            .size_full()
+            .p(px(200.0))
+            .child(rows.child(row([0, 1, 2])).child(row([3, 4, 5])))
     }
 }
 
