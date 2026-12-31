@@ -25,6 +25,7 @@ use paddock_health::notify::os::OsLevel;
 use paddock_jobs::FakeClock;
 use paddock_testkit::wait::wait_until;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A tray that writes down what it was asked.
 #[derive(Default)]
@@ -324,6 +325,30 @@ fn a_slow_widget_that_was_not_answered_says_why() {
         )
     });
     assert!(s.shell.popover_refresh_wanted());
+}
+
+/// The age of the newest reading counts, not the connection. The agent slows down by itself when the last window closes, and that is no
+/// silence.
+#[test]
+fn readings_that_stop_are_said_once_by_the_icons_and_the_popup() {
+    let s = stage();
+    let silent = || s.shell.popover_snapshot().notice.is_some();
+    let away = || s.drew().iter().filter(|d| d.starts_with("away")).count();
+    s.clock.advance(Duration::from_secs(100));
+    s.shell.looks();
+    assert!(!silent(), "no agent is there yet: that is said by its state");
+    s.shell.live(update(5.0));
+    away();
+    s.clock.advance(Duration::from_secs(10));
+    s.shell.looks();
+    assert!(!silent() && away() == 0);
+    s.clock.advance(Duration::from_secs(1));
+    s.shell.looks();
+    s.shell.looks();
+    assert!(silent());
+    assert_eq!(away(), 1);
+    s.shell.live(update(6.0));
+    assert!(!silent());
 }
 
 /// An open popup counts as visible at once and gets what is known; it does not wait for the next tick.

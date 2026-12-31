@@ -1,11 +1,12 @@
 //! The icons, their menu and their popup in a whole Dyno, on icons in memory.
 
-use crate::app::tests::Stage;
+use crate::app::tests::{ends, Stage};
 use crate::tray_hint;
 use dyno_core::health::HealthReport;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::Page;
+use gpui::theme::Theme;
 use gpui::TestAppContext;
 use paddock_desktop::tray::{Event, Place, Rect};
 use paddock_desktop::{notices, windows};
@@ -105,6 +106,103 @@ fn with_the_agent_away_the_popup_says_so_and_shows_no_score(cx: &mut TestAppCont
     stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
 }
 
+/// The person's own order, from the top. With none left, the popup says how to get some.
+#[gpui::test]
+fn the_popup_shows_the_widgets_in_their_order_or_offers_to_choose(cx: &mut TestAppContext) {
+    use dyno_core::widgets::SurfaceEdit;
+    use paddock_widgets::{Edit, PlacementId};
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    let widgets = ["active-alarms", "disk-space", "cpu-memory"];
+    let tops = || widgets.map(|id| page.bounds(&format!("popup-{id}")).map(|b| f32::from(b.origin.y)));
+    let first = tops();
+    assert!(first[0].is_some() && first[0] < first[1] && first[1] < first[2], "{first:?}");
+    let edit = |edit| {
+        let edit = SurfaceEdit::Popover(edit);
+        let request = Request::EditWidgetLayout { edit, base_revision: None };
+        stage.link().call(request).unwrap();
+    };
+    let id = |id: &str| PlacementId::new(id).unwrap();
+    edit(Edit::Move {
+        id: id("cpu-memory"),
+        to: 0,
+    });
+    stage.until("the popup follows", || tops()[2] < tops()[0]);
+    for widget in widgets {
+        edit(Edit::Remove { id: id(widget) });
+    }
+    stage.until("nothing is left", || page.shows("Choose widgets"));
+    page.click("Choose widgets");
+    stage.until("the settings are open", || {
+        stage.cx.read(|cx| windows::get("settings", cx)).is_some()
+    });
+}
+
+/// "Memory, 88.8 of 99.9 GB" is not cut. Its letters are 135.02 px wide at 12 px in the font's own file; a window in memory has other letters.
+#[gpui::test]
+fn the_words_for_the_memory_fit_beside_the_cpu(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    let half = page.bounds("half-CPU").expect("both halves have one width");
+    assert!(f32::from(half.size.width) > 135.02, "{half:?}");
+    assert_eq!(stage.cx.read(|cx| f32::from(Theme::get(cx).text.label.size)), 12.0);
+}
+
+/// The two last entries both end Dyno. Only the last one stops an agent for good, whoever keeps it.
+#[gpui::test]
+fn the_menu_of_the_popup_customizes_and_quits(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    settled(&stage).click("popup-more").click("Customize widgets…");
+    stage.until("the settings are open", || {
+        stage.cx.read(|cx| windows::get("settings", cx)).is_some()
+    });
+    stage.shell().set_keeps_measuring(true);
+    let page = settled(&stage);
+    page.click("popup-more");
+    assert!(page.shows("Quit Dyno (keeps measuring)") && !page.shows("Quit Dyno"));
+    drop(stage);
+    for (entry, is_noted) in [("Quit Dyno", false), ("Quit and stop measuring", true)] {
+        let stage = Stage::new(cx);
+        let (root, ends) = (stage.link().dirs.root().to_path_buf(), ends(&stage));
+        settled(&stage).click("popup-more").click(entry);
+        stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+        stage.until("the agent has ended", || !stage.agent.runs());
+        assert_eq!(crate::quit::peek_marker(&root).is_some(), is_noted, "{entry}");
+    }
+}
+
+#[gpui::test]
+fn the_popup_restarts_an_agent_that_stopped(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    stage.agent_goes();
+    stage.until("the popup says it", || page.shows("Agent stopped"));
+    stage.agent.refuses.store(false, std::sync::atomic::Ordering::SeqCst);
+    page.click("Restart agent");
+    stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
+}
+
+/// It stays connected and says nothing: no window is open, and the icons and the popup don't take the last reading for the present.
+#[gpui::test]
+fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let held = stage.agent.fake.hold_samples();
+    let page = opens(&stage);
+    stage.until("the popup says it", || {
+        stage.later(Duration::from_secs(1));
+        page.shows("Nothing new") && page.shows("popup-notice")
+    });
+    assert!(stage.link().connected() && !page.shows("Monitoring"));
+    let tips = || stage.icon.items.borrow().iter().map(|i| i.tooltip.clone()).collect::<Vec<_>>();
+    stage.until("the icons say it", || {
+        tips().iter().all(|t| t.ends_with("the agent sends nothing new"))
+    });
+    drop(held);
+    stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
+    stage.until("the icons show readings", || tips().iter().all(|t| !t.contains("nothing new")));
+}
+
 #[gpui::test]
 fn a_button_of_the_popup_leads_to_its_window_and_closes_it(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -165,6 +263,17 @@ fn the_hint_comes_once_for_each_new_icon(cx: &mut TestAppContext) {
         [told(&["a"]), told(&["a"]), told(&["a", "b"]), told(&["b"])],
         [true, false, true, false]
     );
+}
+
+/// Elsewhere than on Windows there are no such settings, so its button fails, and that is said.
+#[cfg(not(windows))]
+#[gpui::test]
+fn a_taskbar_whose_settings_do_not_open_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| tray_hint::tell(&["a".to_owned()], cx));
+    main.click("Open taskbar settings");
+    stage.until("it is said", || main.shows("Could not open the taskbar settings"));
 }
 
 /// The menu's deepest place. The number of a process is given again, so its start time goes with it.

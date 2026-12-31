@@ -101,19 +101,14 @@ impl Popup {
         }
     }
 
-    fn agent_stopped(&self) -> bool {
-        self.values.notice_kind == Some(PopoverNoticeKind::AgentStopped)
-    }
-
     fn head(&self, cx: &App) -> Div {
         let t = Theme::get(cx);
         let standing = data::standing(cx);
-        let state = if self.agent_stopped() {
-            "Agent stopped"
-        } else if standing.away().is_some() {
-            "Connecting…"
-        } else {
-            "Monitoring"
+        let state = match self.values.notice_kind {
+            Some(PopoverNoticeKind::AgentStopped) => "Agent stopped",
+            Some(PopoverNoticeKind::AgentSilent) => "Nothing new",
+            None if standing.away().is_some() => "Connecting…",
+            None => "Monitoring",
         };
         // Of an agent that is away no score is shown.
         let score = self

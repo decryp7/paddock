@@ -53,7 +53,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often it is looked whether news still comes, while somebody watches.
+/// How often it is looked whether news still comes: for the icons and the popup always, for the pages while somebody watches.
 const LOOKS: Duration = Duration::from_secs(1);
 /// How often the windows are drawn again without news: "in 3 hours" and "Open now, until 14:00" change by themselves.
 const CLOCK: Duration = Duration::from_secs(30);
@@ -149,6 +149,13 @@ pub(crate) fn start(bridge: Arc<Bridge>, mut called: UnboundedReceiver<()>, star
         watchers: 0,
     });
     cx.set_global(ThisLink(link.clone()));
+    let shell = Arc::downgrade(&link.read(cx).started.shell);
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(LOOKS).await;
+        let Some(shell) = shell.upgrade() else { return };
+        shell.looks();
+    })
+    .detach();
     let link = link.downgrade();
     cx.spawn(async move |cx| {
         while called.next().await.is_some() {
@@ -245,13 +252,7 @@ impl Link {
         }
         match push {
             Push::Live(update) => {
-                let each = Duration::from_millis(update.overhead.sampling_interval_ms.into());
-                // An agent that doesn't say it leaves the one of the settings.
-                let each = if each.is_zero() {
-                    self.started.shell.sampling_interval()
-                } else {
-                    each
-                };
+                let each = self.started.shell.comes_each(&update);
                 if self.pulse.came(update.system.at, now, each) {
                     self.news.update(cx, |_, cx| cx.emit(*update));
                 }

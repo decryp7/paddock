@@ -213,6 +213,38 @@ mod tests {
     }
 
     #[test]
+    fn beside_the_title_stands_how_many_there_are() {
+        use dyno_core::widgets::popover_values::{AlarmRow, IssueValue};
+        let says = |value: PopoverValue| beside(&value, &british()).map(|words| plain(&words));
+        let alarms = |count: usize, more| {
+            let one = AlarmRow {
+                id: 1,
+                title: "Hot".into(),
+                level: Level::Info,
+                since: 0,
+                acknowledged: false,
+            };
+            says(PopoverValue::ActiveAlarms {
+                rows: vec![one; count],
+                more,
+            })
+        };
+        assert_eq!(alarms(1, 2).as_deref(), Some("3 active"));
+        let counters = PopoverValue::PinnedCounters { rows: vec![], more: 3 };
+        assert_eq!(says(counters).as_deref(), Some("3 pinned"));
+        let issue = IssueValue {
+            title: "It hangs".into(),
+            app: String::new(),
+            kind: String::new(),
+            level: Level::Info,
+            at: 0,
+            days: 14,
+        };
+        assert_eq!(says(PopoverValue::LastIssue(issue)).as_deref(), Some("last 14 days"));
+        assert_eq!(says(PopoverValue::TopApps { rows: vec![] }), None);
+    }
+
+    #[test]
     fn an_old_value_carries_its_time() {
         assert_eq!(updated(14 * HOUR, NOW), "Updated 1 hour ago");
     }

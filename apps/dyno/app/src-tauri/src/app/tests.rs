@@ -75,6 +75,22 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
+/// The clock of the computer, and so much ahead of it as a test wants.
+#[derive(Default)]
+struct Ahead(Mutex<Duration>);
+
+impl paddock_jobs::Clock for Ahead {
+    fn monotonic(&self) -> Duration {
+        paddock_jobs::SystemClock.monotonic() + *self.0.lock().unwrap()
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        paddock_jobs::SystemClock.wall()
+    }
+    fn wait(&self, d: Duration, cancel: &paddock_jobs::CancelToken) -> Result<(), paddock_jobs::Cancelled> {
+        paddock_jobs::SystemClock.wait(d, cancel)
+    }
+}
+
 /// A whole Dyno whose windows are in memory. Its agent runs in this process and measures a computer that isn't there.
 pub(crate) struct Stage {
     pub cx: TestAppContext,
@@ -88,6 +104,7 @@ pub(crate) struct Stage {
     pub readings: Arc<Mutex<bool>>,
     /// The moment of the last one that came as far as the windows.
     pub newest: Arc<Mutex<Option<Timestamp>>>,
+    ahead: Arc<Ahead>,
     pub login: FakeLogin,
     tmp: paddock_testkit::PrivateTemp,
 }
@@ -129,6 +146,7 @@ impl Stage {
         let open = readings.clone();
         let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
         let sees = newest.clone();
+        let ahead: Arc<Ahead> = Arc::default();
         let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
@@ -138,7 +156,7 @@ impl Stage {
             pixels,
             hub,
             jobs,
-            clock: Arc::new(paddock_jobs::SystemClock),
+            clock: ahead.clone(),
             paces: agent_start::Paces::default(),
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
@@ -159,6 +177,7 @@ impl Stage {
             earlier: 0,
             readings,
             newest,
+            ahead: ahead.clone(),
             login,
             tmp,
         };
@@ -218,6 +237,12 @@ impl Stage {
             self.cx.run_until_parked();
             holds()
         });
+    }
+
+    /// Lets time pass for the windows and the shell.
+    pub fn later(&self, time: Duration) {
+        *self.ahead.0.lock().unwrap() += time;
+        self.cx.executor().advance_clock(time);
     }
 
     pub fn link(&self) -> Arc<crate::link::AgentLink> {
@@ -439,7 +464,7 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
 }
 
 /// Counts how often Dyno begins to end.
-fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
+pub(super) fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
     let ends = Arc::new(Mutex::new(0));
     let count = ends.clone();
     stage.cx.update(|cx| {

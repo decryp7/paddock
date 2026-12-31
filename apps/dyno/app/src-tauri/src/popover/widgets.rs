@@ -239,11 +239,15 @@ impl Drawing<'_> {
                 let used = words::in_use(*memory_used, *memory_total, region);
                 let half = |name: String, percent, tone| {
                     let level = words::load(tone).map(|(tone, word)| badge(word, tone, cx));
-                    column(t.space.s1).flex_1().min_w(px(0.0)).child(muted(name, cx).truncate()).child(
-                        row(t.space.s1)
-                            .child(said(t.text.title, whole(percent, region)).font_weight(FontWeight::SEMIBOLD))
-                            .children(level),
-                    )
+                    column(t.space.s1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(muted(name.clone(), cx).truncate().debug_selector(|| format!("half-{name}")))
+                        .child(
+                            row(t.space.s1)
+                                .child(said(t.text.title, whole(percent, region)).font_weight(FontWeight::SEMIBOLD))
+                                .children(level),
+                        )
                 };
                 let line = minute(format!("{id}-minute").into(), "CPU, the last minute", cpu_minute);
                 let line = line.scale(Scale::Zero(Some(100.0))).color(color(*cpu_tone, t)).area();

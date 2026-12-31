@@ -154,6 +154,8 @@ pub type PopoverSurface = SurfaceValues<PopoverValue, WidgetActionId>;
 pub enum PopoverNoticeKind {
     /// The agent is not running: nothing is being measured.
     AgentStopped,
+    /// The agent is connected, and no reading comes from it any more.
+    AgentSilent,
 }
 
 /// Everything the popup shows: the notice and its kind, and each placement's state.
@@ -541,7 +543,7 @@ fn count(n: usize) -> u32 {
 fn alarms(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let list = match inputs.alarms.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read alarms", "The alarm store didn't answer.", id),
+        Source::Failed(why) => return error("Couldn't read alarms", &why, id),
         Source::Ready(l) => l,
     };
     let mut open: Vec<&Alarm> = list
@@ -619,7 +621,7 @@ fn location_rank(l: &VolumeLocation) -> u8 {
 fn disk_space(choice: &VolumeChoice, id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let volumes = match inputs.volumes.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read volumes", "The volume list didn't answer.", id),
+        Source::Failed(why) => return error("Couldn't read volumes", &why, id),
         Source::Ready(v) => v,
     };
     let chosen: Vec<&Volume> = match choice {
@@ -719,7 +721,7 @@ fn top_apps(inputs: &Inputs<'_>) -> Option<State> {
 fn last_issue(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let issues = match inputs.issues.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read issues", "The issue index is unavailable.", id),
+        Source::Failed(why) => return error("Couldn't read issues", &why, id),
         Source::Ready(i) => i,
     };
     let newest = issues
@@ -763,7 +765,7 @@ fn last_issue(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
 fn counters(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let c = match inputs.counters.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read counters", "The counters didn't answer.", id),
+        Source::Failed(why) => return error("Couldn't read counters", &why, id),
         Source::Ready(c) => c,
     };
     if c.pinned == 0 {
@@ -819,6 +821,15 @@ pub fn mark_stale(values: &mut [PopoverState]) {
 /// The notice for the whole surface when the app lost the agent: "Agent stopped", with Restart agent. `paused_at` is
 /// the time of the last reading, `zone` the person's.
 pub fn agent_stopped(paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
+    paused("Agent stopped", paused_at, zone)
+}
+
+/// The notice for the whole surface when the agent is connected and sends nothing new.
+pub fn agent_silent(paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
+    paused("The agent sends nothing new", paused_at, zone)
+}
+
+fn paused(title: &str, paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
     let detail = match paused_at {
         Some(t) => {
             let m = crate::time::local_minute(t, zone);
@@ -828,7 +839,7 @@ pub fn agent_stopped(paused_at: Option<Timestamp>, zone: &dyn crate::time::Local
     };
     SurfaceNotice {
         tone: Tone::Danger,
-        title: "Agent stopped".into(),
+        title: title.into(),
         detail,
         action: action(WidgetActionId::RestartAgent, "Restart agent"),
     }
