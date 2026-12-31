@@ -26,7 +26,7 @@ mod sleep_model;
 #[cfg(test)]
 mod tests;
 
-static TABS: [Tab; 5] = [
+pub(super) static TABS: [Tab; 5] = [
     Tab {
         id: "tab-awake",
         name: "Keep awake",

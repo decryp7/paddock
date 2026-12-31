@@ -252,6 +252,8 @@ impl<Q: Question> Asked<Q> {
 
     fn begins(&mut self, cx: &mut Context<Self>) {
         let Some(chosen) = &self.chosen else { return };
+        #[cfg(test)]
+        heard::<Q>(true, cx);
         self.is_job = false;
         self.brings = std::mem::take(&mut self.wants);
         let brings = self.brings;
@@ -320,6 +322,8 @@ impl<Q: Question> Asked<Q> {
 
     /// Every question ends here. `Ok(None)`: somebody cancelled the job. An error: it did not begin.
     fn ends(&mut self, answer: Result<Option<Answer<Q::Answer>>, CommandError>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        heard::<Q>(false, cx);
         (self.job, self.waits, self.is_job) = (None, None, false);
         if std::mem::take(&mut self.another) {
             self.begins(cx);
@@ -433,6 +437,31 @@ impl<Q: Question> Asked<Q> {
                     again(cx);
                 }
             })
+    }
+}
+
+/// The questions that were asked, for a test that looks at all pages. It is there only when the test puts it there.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Heard {
+    /// The names of their types, in the order in which they were asked.
+    pub asked: Vec<&'static str>,
+    /// Those that have no answer yet.
+    pub waiting: Vec<&'static str>,
+}
+
+#[cfg(test)]
+impl Global for Heard {}
+
+#[cfg(test)]
+fn heard<Q>(begins: bool, cx: &mut App) {
+    if cx.has_global::<Heard>() {
+        let (heard, name) = (cx.global_mut::<Heard>(), std::any::type_name::<Q>());
+        heard.waiting.retain(|one| *one != name);
+        if begins {
+            heard.asked.push(name);
+            heard.waiting.push(name);
+        }
     }
 }
 

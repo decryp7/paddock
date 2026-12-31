@@ -5,7 +5,7 @@ use super::parts::{card, column, heading, note, row, said, text, title, Tone};
 use super::words::moment;
 use crate::data::{self, Asked, Came, Counts, From, How, Question};
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::throttle::{InputStatus, ThrottleOverview};
+use dyno_core::throttle::{InputStatus, Tells, ThrottleOverview};
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::Icon;
@@ -157,6 +157,11 @@ impl Throttling {
                 "Not known",
                 "Dyno would not notice a slowdown: this computer reports neither its clock speed nor a limit. See below.",
             )),
+            Past::NotLookedYet => part.child(Instead::away(
+                "not-looked-yet",
+                "Not known yet",
+                "Dyno has no slowdown from these days. It has not asked yet whether this computer reports one: it does so while the processor is busy.",
+            )),
             Past::NotKnown(why) => part.child(note(
                 "past-not-known",
                 Tone::Warning,
@@ -168,7 +173,7 @@ impl Throttling {
 
     fn inputs(&self, overview: &ThrottleOverview, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
-        let open = self.open.unwrap_or(!overview.can_tell);
+        let open = self.open.unwrap_or(overview.tells == Tells::No);
         let label = if open { "Hide" } else { "Show" };
         let button = Button::new("inputs", Kind::Quiet, label).on_click(cx.listener(move |page, _, _, cx| {
             page.open = Some(!open);

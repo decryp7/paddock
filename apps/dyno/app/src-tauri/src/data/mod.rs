@@ -4,7 +4,7 @@
 //! does something ([`act`]). It keeps what comes in a [`Live`]. That another agent came or that news was lost is heard only in here: then
 //! everything is asked for again. Nothing here waits on the window's thread.
 
-mod asked;
+pub(crate) mod asked;
 mod bridge;
 pub mod job;
 mod live;

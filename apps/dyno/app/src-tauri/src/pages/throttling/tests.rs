@@ -6,7 +6,7 @@ use crate::app::tests::Stage;
 use crate::data::Asked;
 use crate::dto::CommandError;
 use dyno_core::metrics::Reading;
-use dyno_core::throttle::{ThrottleCause, ThrottleOverview, Verdict};
+use dyno_core::throttle::{Tells, ThrottleCause, ThrottleOverview, Verdict};
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 
@@ -92,7 +92,7 @@ fn the_last_days_are_a_table_that_is_sorted_by_its_columns(cx: &mut TestAppConte
 fn where_nothing_would_be_noticed_the_page_does_not_say_that_nothing_was(cx: &mut TestAppContext) {
     let (stage, main) = page(cx);
     let mut blind = overview(Verdict::CannotTell, vec![], None);
-    blind.can_tell = false;
+    blind.tells = Tells::No;
     answers(&stage, Ok(blind.clone()));
     assert!(main.shows("would-not-tell") && !main.shows("no-slowdown") && !main.shows("Confidence: high"));
     for part in ["Temperature", "Not reported", "Nothing reports it."] {
@@ -105,6 +105,10 @@ fn where_nothing_would_be_noticed_the_page_does_not_say_that_nothing_was(cx: &mu
     blind.past = Reading::unavailable("It is locked.");
     answers(&stage, Ok(blind));
     assert!(main.shows("past-not-known") && !main.shows("would-not-tell"));
+    let mut idle = overview(Verdict::NotBusy, vec![], None);
+    idle.tells = Tells::NotLookedYet;
+    answers(&stage, Ok(idle));
+    assert!(main.shows("not-looked-yet") && !main.shows("would-not-tell") && !main.shows("no-slowdown"));
 }
 
 #[gpui::test]

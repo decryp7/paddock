@@ -12,11 +12,8 @@ pub(crate) mod exports;
 pub mod extras;
 pub mod health;
 pub(crate) mod lines;
-mod lists;
-mod map;
-mod marks;
-pub mod network;
-mod paint;
+#[cfg(test)]
+mod opened_again;
 pub(crate) mod parts;
 pub mod power;
 pub mod processes;

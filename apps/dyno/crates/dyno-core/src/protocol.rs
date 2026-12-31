@@ -103,7 +103,7 @@ use serde::{Deserialize, Serialize};
 /// `HealthReport.facts_at`, `SleepReport.at`, `WakeLog.since`, `WakeEvent.at` and `BootReport.started` are times that were missing.
 ///
 /// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
-/// slowdown would be noticed at all (`can_tell`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
+/// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a

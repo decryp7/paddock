@@ -157,6 +157,7 @@ pub(super) mod tests {
                 cpu_avg: 7.5,
                 memory_avg: 2 << 30,
             }],
+            apps_left_out: Some("Only of the end.".into()),
             crashes: Reading::Available(Counted::all(1)),
             alerts: 25,
             highlights: vec!["Studio was the busiest app.".into()],

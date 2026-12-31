@@ -787,7 +787,8 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
     if weeks_ago > MAX_WEEKS_AGO {
         return Err(bad(format!("Dyno keeps at most {MAX_WEEKS_AGO} weeks; choose a more recent one.")));
     }
-    let to = now().minus(i64::from(weeks_ago) * 7 * DAY);
+    let now = now();
+    let to = now.minus(i64::from(weeks_ago) * 7 * DAY);
     let from = to.minus(7 * DAY);
     // The score now is measured (and recorded for the trend); earlier weeks use what was recorded.
     let live_score =
@@ -838,6 +839,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         to,
         points: &points,
         top_apps,
+        apps_left_out: report::apps_left_out(from, to, core.settings.retention, now),
         score,
         score_before: recorded(from.minus(7 * DAY), from, report::NO_SCORE_BEFORE)?,
         crashes,
@@ -854,7 +856,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
             &s.throttle_episodes(from).map_err(internal)?,
             from,
             to,
-            &shared.hardware.lifespan_overview(s, to.min(now())).map_err(internal)?.forecasts,
+            &shared.hardware.lifespan_overview(s, to.min(now)).map_err(internal)?.forecasts,
         ),
     }))
 }

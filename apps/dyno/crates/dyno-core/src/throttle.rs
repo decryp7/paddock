@@ -236,11 +236,17 @@ pub fn detect(window: &[ThrottleInput]) -> ThrottleReading {
                 evidence,
             )
         } else {
+            let explanation = if window.iter().any(|i| i.os != OsThrottle::default()) {
+                "The system reports no speed limit right now. This machine does not report the CPU's clock speed, so Dyno cannot check whether \
+                 something else slows it down."
+            } else {
+                "This machine does not report the CPU's clock speed or a speed limit, so Dyno cannot compare it with what it should be."
+            };
             reading(
                 Verdict::CannotTell,
                 Confidence::Low,
                 "Cannot tell if the CPU is slowed down",
-                "This machine does not report the CPU's clock speed or a speed limit, so Dyno cannot compare it with what it should be.",
+                explanation,
                 evidence,
             )
         };
@@ -412,6 +418,18 @@ pub struct InputStatus {
     pub detail: String,
 }
 
+/// Whether a slowdown would be noticed on this machine: it reports its clock beside the speed that it should have, or a limit of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tells {
+    /// It would.
+    Yes,
+    /// The machine reports neither.
+    No,
+    /// Dyno has not asked for the limit since its agent started: it does so only while the processor is busy.
+    NotLookedYet,
+}
+
 /// Everything the Throttling page shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -424,9 +442,8 @@ pub struct ThrottleOverview {
     pub current: Option<ThrottleEpisode>,
     /// The last 30 days.
     pub past: Reading<PastEpisodes>,
-    /// Whether this machine reports a slowdown at all: its clock beside the speed that it should have, or a limit of its own. Without that,
-    /// no episode means nothing.
-    pub can_tell: bool,
+    /// Whether this machine reports a slowdown at all. Without that, no episode means nothing.
+    pub tells: Tells,
     /// What this machine reports.
     pub inputs: Vec<InputStatus>,
 }
@@ -777,9 +794,25 @@ mod tests {
         }));
         assert_eq!(r.verdict, Verdict::CannotTell);
         assert_eq!(r.confidence, Confidence::Low);
+        assert!(r.explanation.contains("or a speed limit"), "{}", r.explanation);
         assert_eq!(detect(&[]).verdict, Verdict::CannotTell);
         let one = detect(&window(|_| {})[..2]);
         assert_eq!(one.confidence, Confidence::Low, "two samples are thin evidence");
+    }
+
+    /// A busy Mac: 1.1.0 told it that it reports no speed limit, beside a list that said it does.
+    #[test]
+    fn a_limit_that_is_reported_is_not_called_missing() {
+        let r = detect(&window(|i| {
+            (i.frequency_mhz, i.expected_mhz) = (3_200, 0);
+            i.os.thermal = Some(false);
+        }));
+        assert_eq!(r.verdict, Verdict::CannotTell);
+        assert!(
+            r.explanation.starts_with("The system reports no speed limit right now."),
+            "{}",
+            r.explanation
+        );
     }
 
     #[test]

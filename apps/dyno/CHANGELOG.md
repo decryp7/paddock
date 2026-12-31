@@ -7,7 +7,7 @@
 - The new window has the disk map: rings or a table of what fills a volume or a folder, with the hidden space and what could not be read. A new scan leaves the old map in place until it is done.
 - The new window has the page Extras: what changed on this computer, what keeps it awake and what woke it, how long it took to start, use per app, the graphics processor, large files and copies in a folder that you choose, the installed software with a report, and maintenance windows.
 - The new window has the page Throttling: whether the processor is slowed right now, by what and how sure Dyno is, and the slowdowns of the last 30 days.
-- The new window has the page Reports: one of the last 52 weeks with its score, load, busiest apps, disks, issues and alarms, and the week as Markdown or a web page where you choose.
+- The new window has the page Reports: one of the last 12 weeks with its score, load, busiest apps, disks, issues and alarms, and the week as Markdown or a web page where you choose.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
 
 ### Changed

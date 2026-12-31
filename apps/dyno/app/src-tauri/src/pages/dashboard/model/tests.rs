@@ -230,6 +230,7 @@ fn week(score_change: Reading<i32>) -> WeeklyReport {
         score_change,
         load: Reading::unavailable("Nothing was measured."),
         top_apps: Vec::new(),
+        apps_left_out: None,
         crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
         alerts: 0,
         highlights: Vec::new(),

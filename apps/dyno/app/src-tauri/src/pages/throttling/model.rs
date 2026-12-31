@@ -5,7 +5,7 @@ use crate::pages::parts::Tone;
 use crate::pages::words::{count, duration, moment, percent};
 use dyno_core::hardware::Confidence;
 use dyno_core::metrics::Reading;
-use dyno_core::throttle::{PastEpisodes, ThrottleCause, ThrottleEpisode, ThrottleOverview, ThrottleReading, Verdict};
+use dyno_core::throttle::{PastEpisodes, Tells, ThrottleCause, ThrottleEpisode, ThrottleOverview, ThrottleReading, Verdict};
 use dyno_core::time::Timestamp;
 use gpui::number::Region;
 use jiff::tz::TimeZone;
@@ -68,6 +68,8 @@ pub(super) enum Past {
     Never,
     /// It has no episode, and would not have noticed one.
     WouldNotTell,
+    /// It has no episode, and Dyno has not asked yet whether it would have noticed one.
+    NotLookedYet,
     /// The store can't be read, and why.
     NotKnown(String),
 }
@@ -78,7 +80,11 @@ pub(super) fn past(overview: &ThrottleOverview, region: &Region) -> Past {
         Reading::Unavailable(why) => return Past::NotKnown(why.clone()),
     };
     if past.count == 0 && overview.current.is_none() {
-        return if overview.can_tell { Past::Never } else { Past::WouldNotTell };
+        return match overview.tells {
+            Tells::Yes => Past::Never,
+            Tells::No => Past::WouldNotTell,
+            Tells::NotLookedYet => Past::NotLookedYet,
+        };
     }
     let PastEpisodes {
         newest,
@@ -136,7 +142,7 @@ pub(super) mod tests {
             },
             past: Reading::Available(PastEpisodes::of(ended, current.as_ref(), NOW)),
             current,
-            can_tell: true,
+            tells: Tells::Yes,
             inputs: vec![InputStatus {
                 label: "Temperature".into(),
                 available: false,
@@ -201,8 +207,10 @@ pub(super) mod tests {
         let says = |o: &ThrottleOverview| past(o, &british());
         let mut none = overview(Verdict::NotBusy, vec![], None);
         assert_eq!(says(&none), Past::Never);
-        none.can_tell = false;
+        none.tells = Tells::No;
         assert_eq!(says(&none), Past::WouldNotTell);
+        none.tells = Tells::NotLookedYet;
+        assert_eq!(says(&none), Past::NotLookedYet);
         none.past = Reading::unavailable("It is locked.");
         assert_eq!(says(&none), Past::NotKnown("It is locked.".into()));
     }

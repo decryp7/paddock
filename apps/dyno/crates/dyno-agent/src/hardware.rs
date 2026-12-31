@@ -12,7 +12,7 @@ use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, OsThrottle, NO_
 use dyno_core::lifespan::{self, BatteryFacts, CapacityPoint, LifeSubject, LifespanOverview, SsdFacts, WearPoint};
 use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
-use dyno_core::throttle::{self, InputStatus, PastEpisodes, ThrottleInput, ThrottleOverview, ThrottleTracker, TrackerEvent};
+use dyno_core::throttle::{self, InputStatus, PastEpisodes, Tells, ThrottleInput, ThrottleOverview, ThrottleTracker, TrackerEvent};
 use dyno_core::time::{Timestamp, DAY, HOUR};
 use paddock_jobs::{Answer, SingleFlight};
 use std::sync::{Arc, Mutex};
@@ -39,6 +39,8 @@ struct State {
     tracker: ThrottleTracker,
     os: Reading<OsThrottle>,
     os_at: Option<Instant>,
+    /// Whether the system reports a limit, as far as Dyno has asked. A later try that fails doesn't change that it does.
+    reports_limit: Option<bool>,
     wear: Reading<Vec<DiskWear>>,
     battery: Reading<BatteryCapacity>,
     power_saver: Option<bool>,
@@ -159,6 +161,7 @@ impl HardwareCentre {
                 tracker: ThrottleTracker::new(),
                 os: Reading::unavailable("Not read yet"),
                 os_at: None,
+                reports_limit: None,
                 wear: Reading::unavailable("Not read yet"),
                 // Until the first slow read there is nothing to say about a battery.
                 battery: Reading::unavailable(NO_BATTERY),
@@ -178,7 +181,7 @@ impl HardwareCentre {
         *lock(&self.wear) = wear;
         *lock(&self.battery) = battery;
         let mut s = lock(&self.state);
-        s.os_at = None;
+        (s.os_at, s.reports_limit) = (None, None);
         s.os = Reading::unavailable("Not read yet");
     }
 
@@ -218,6 +221,7 @@ impl HardwareCentre {
         if due {
             let reading = lock(&self.signals).read();
             let mut s = lock(&self.state);
+            s.reports_limit = Some(reading.value().is_some() || s.reports_limit == Some(true));
             s.os = reading;
             s.os_at = Some(Instant::now());
         }
@@ -230,9 +234,15 @@ impl HardwareCentre {
 
     /// The Throttling page.
     pub fn throttle_overview(&self, store: &Store, sample: Option<&SystemSample>, t: Timestamp) -> ThrottleOverview {
-        let (reading, current, os, power_saver) = {
+        let (reading, current, os, reports_limit, power_saver) = {
             let s = lock(&self.state);
-            (s.tracker.reading().cloned(), s.tracker.current(), s.limit_said(), s.power_saver)
+            (
+                s.tracker.reading().cloned(),
+                s.tracker.current(),
+                s.limit_said(),
+                s.reports_limit,
+                s.power_saver,
+            )
         };
         let past = match store.throttle_episodes(t.minus(EPISODE_DAYS * DAY)) {
             Ok(ended) => Reading::Available(PastEpisodes::of(ended, current.as_ref(), t)),
@@ -246,7 +256,12 @@ impl HardwareCentre {
             reading: reading.unwrap_or_else(|| throttle::detect(&[])),
             current,
             past,
-            can_tell: sample.is_some_and(|s| clock(s).is_some()) || os.value().is_some(),
+            tells: match reports_limit {
+                _ if sample.is_some_and(|s| clock(s).is_some()) => Tells::Yes,
+                Some(true) => Tells::Yes,
+                Some(false) => Tells::No,
+                None => Tells::NotLookedYet,
+            },
             inputs: inputs(sample, &os, power_saver),
         }
     }
@@ -737,7 +752,7 @@ mod tests {
     fn before_the_first_measurement_nothing_is_said_about_the_computer() {
         let c = centre(Reading::unavailable("never read"));
         let overview = c.throttle_overview(&Store::memory().unwrap(), None, Timestamp(0));
-        assert!(!overview.can_tell);
+        assert_eq!(overview.tells, Tells::NotLookedYet);
         let all = overview.inputs;
         assert!(
             all.len() == 4 && all.iter().all(|i| i.detail == "Dyno has not measured yet."),
@@ -758,6 +773,35 @@ mod tests {
         lock(&c.state).os_at = Instant::now().checked_sub(OS_SIGNAL_FRESH);
         assert_eq!(c.context().os, OsThrottle::default(), "a diagnosis doesn't name it as the cause");
         assert_eq!((said(&c).available, said(&c).detail.as_str()), (false, LIMIT_NOT_READ));
+    }
+
+    /// A Mac reports no base speed, and its limit is read only while it is busy.
+    #[test]
+    fn a_computer_that_reports_a_limit_does_so_also_while_it_is_idle() {
+        let c = centre(Reading::Available(OsThrottle {
+            thermal: Some(false),
+            ..OsThrottle::default()
+        }));
+        let of = |load| {
+            let mut sample = sample(0, load, 3_200);
+            sample.cpu.base_frequency_mhz = 0;
+            sample
+        };
+        let (store, idle) = (Store::memory().unwrap(), of(3.0));
+        let tells = |c: &HardwareCentre| c.throttle_overview(&store, Some(&idle), Timestamp(0)).tells;
+        c.on_sample(&idle);
+        assert_eq!(tells(&c), Tells::NotLookedYet);
+        c.on_sample(&of(95.0));
+        assert_eq!(tells(&c), Tells::Yes);
+        lock(&c.state).os_at = Instant::now().checked_sub(OS_SIGNAL_FRESH);
+        assert_eq!(tells(&c), Tells::Yes, "however long ago that was");
+        *lock(&c.signals) = Box::new(FakeThrottle(vec![Reading::unavailable("It did not answer.")]));
+        lock(&c.state).os_at = None;
+        c.on_sample(&of(95.0));
+        assert_eq!(tells(&c), Tells::Yes, "one failed try doesn't take it back");
+        let blind = centre(Reading::unavailable("Windows does not say"));
+        blind.on_sample(&of(95.0));
+        assert_eq!(tells(&blind), Tells::No);
     }
 
     #[test]

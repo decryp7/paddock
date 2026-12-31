@@ -3,7 +3,7 @@
 use crate::disk::volume::is_plumbing_mount;
 use crate::forecast::Forecast;
 use crate::health::Severity;
-use crate::history::{Consumer, HistoryPoint};
+use crate::history::{Consumer, HistoryPoint, Retention, Tier};
 use crate::issues::Counted;
 use crate::metrics::Reading;
 use crate::time::{offset_label, to_local, LocalZone, Timestamp};
@@ -26,6 +26,8 @@ pub struct WeeklyReport {
     pub load: Reading<WeekLoad>,
     /// Biggest consumers.
     pub top_apps: Vec<Consumer>,
+    /// Why they are not, or not all, of the whole week.
+    pub apps_left_out: Option<String>,
     /// App crashes.
     pub crashes: Reading<Counted<u32>>,
     /// Alerts raised.
@@ -62,7 +64,7 @@ impl WeekLoad {
     /// Of the week's points. A week without any has no load, which is not a load of 0.
     fn of(points: &[HistoryPoint]) -> Reading<WeekLoad> {
         if points.is_empty() {
-            return Reading::unavailable("Dyno recorded no measurements in this week.");
+            return Reading::unavailable("Dyno has no measurements of this week.");
         }
         let average = |of: fn(&HistoryPoint) -> f32| points.iter().map(of).sum::<f32>() / points.len() as f32;
         Reading::Available(WeekLoad {
@@ -73,10 +75,10 @@ impl WeekLoad {
     }
 }
 
-/// Said when nobody asked for the score in a week, so that none was recorded.
-pub const NO_SCORE: &str = "Dyno recorded no health score in this week.";
+/// Said when nobody asked for the score in a week, or when it is deleted already.
+pub const NO_SCORE: &str = "Dyno has no health score of this week.";
 /// The same of the week before.
-pub const NO_SCORE_BEFORE: &str = "Dyno recorded no health score in the week before.";
+pub const NO_SCORE_BEFORE: &str = "Dyno has no health score of the week before.";
 
 /// Most issues the report lists.
 pub const MAX_LISTED: usize = 20;
@@ -129,6 +131,8 @@ pub struct ReportInput<'a> {
     pub points: &'a [HistoryPoint],
     /// Consumers over the week.
     pub top_apps: Vec<Consumer>,
+    /// Why they are not of the whole week (see [`apps_left_out`]).
+    pub apps_left_out: Option<String>,
     /// Score at the end of the week.
     pub score: Reading<u32>,
     /// Score at the end of the week before.
@@ -162,6 +166,21 @@ pub fn is_report_disk(d: &ReportDisk) -> bool {
         .iter()
         .any(|p| d.disk == *p || d.disk.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')));
     !temp && !is_plumbing_mount(&d.disk) && d.total >= MIN_REPORT_DISK_BYTES && d.free <= d.total
+}
+
+/// Said when the use per app of a week is deleted already, or a part of it.
+pub fn apps_left_out(from: Timestamp, to: Timestamp, retention: Retention, now: Timestamp) -> Option<String> {
+    let kept_from = retention.cutoff(Tier::Minute, now);
+    let (days, s) = (
+        retention.clamped().minute_days,
+        if retention.clamped().minute_days == 1 { "" } else { "s" },
+    );
+    let kept = format!("Dyno keeps the use per app for {days} day{s}");
+    if to <= kept_from {
+        Some(format!("{kept}, so the busiest apps of this week are not known."))
+    } else {
+        (from < kept_from).then(|| format!("{kept}, so the busiest apps are only of the end of this week."))
+    }
 }
 
 /// Builds the report.
@@ -227,6 +246,7 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
         score_change,
         load,
         top_apps: i.top_apps,
+        apps_left_out: i.apps_left_out,
         crashes: i.crashes,
         alerts: i.alerts,
         highlights,
@@ -239,7 +259,7 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
 }
 
 fn nothing(r: &WeeklyReport) -> String {
-    const NOTHING: &str = "Nothing to report for this week: Dyno recorded no history or issues.";
+    const NOTHING: &str = "Nothing to report for this week: Dyno has no history and no issues of it.";
     match r.crashes.value() {
         Some(Counted { left_out: None, .. }) => NOTHING.into(),
         _ => format!("{NOTHING} App crashes: {}.", crashes_words(&r.crashes)),
@@ -408,6 +428,9 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
             o.push_str(&format!("| {} | {:.1}% | {} |\n", md_cell(&a.app), a.cpu_avg, bytes(a.memory_avg)));
         }
     }
+    if let Some(why) = &r.apps_left_out {
+        o.push_str(&format!("\n{why}\n"));
+    }
     if !r.disks.is_empty() {
         o.push_str("\n## Disks\n\n");
         for d in &r.disks {
@@ -516,6 +539,9 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         }
         o.push_str("</table>\n");
     }
+    if let Some(why) = &r.apps_left_out {
+        o.push_str(&format!("<p>{}</p>\n", e(why)));
+    }
     if !r.disks.is_empty() {
         o.push_str("<h2>Disks</h2>\n<ul>\n");
         for d in &r.disks {
@@ -618,7 +644,7 @@ pub fn validate_destination(path: &str, format: ReportFormat) -> Result<std::pat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::FixedZone;
+    use crate::time::{FixedZone, DAY};
 
     const UTC: &FixedZone = &FixedZone::UTC;
 
@@ -632,6 +658,7 @@ mod tests {
             to: Timestamp(1),
             points,
             top_apps: vec![],
+            apps_left_out: None,
             score: Reading::Available(80),
             score_before: Reading::unavailable(NO_SCORE_BEFORE),
             crashes: seen(0),
@@ -818,7 +845,7 @@ mod tests {
         i.score_before = Reading::Available(70);
         let r = weekly(i);
         assert_eq!(r.score_change, Reading::unavailable(NO_SCORE));
-        assert!(to_markdown(&r, UTC).contains("Health score not known: Dyno recorded no health score in this week."));
+        assert!(to_markdown(&r, UTC).contains("Health score not known: Dyno has no health score of this week."));
     }
 
     /// 1.1.0 wrote 0 for a change and a load that it did not know, and the page said "no change" and "0 %".
@@ -830,13 +857,10 @@ mod tests {
         assert_eq!(r.score_change, Reading::unavailable(NO_SCORE_BEFORE));
         assert_eq!(r.load.value(), None);
         for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
-            assert!(
-                text.contains("CPU: not known (Dyno recorded no measurements in this week.)"),
-                "{text}"
-            );
+            assert!(text.contains("CPU: not known (Dyno has no measurements of this week.)"), "{text}");
             assert!(text.contains("Memory: not known") && !text.contains(": 0%"), "{text}");
             assert!(
-                text.contains("Health score 80 (change against a week ago not known: Dyno recorded no"),
+                text.contains("Health score 80 (change against a week ago not known: Dyno has no"),
                 "{text}"
             );
         }
@@ -877,10 +901,39 @@ mod tests {
         assert!(validate_destination(&format!("/{}.md", "a".repeat(2_000)), ReportFormat::Markdown).is_err());
     }
 
+    /// 1.1.0 left the busiest apps out from the third week back, without a word.
+    #[test]
+    fn a_week_whose_apps_are_deleted_already_says_so() {
+        let (now, week) = (Timestamp(100 * DAY), 7 * DAY);
+        let says = |ago: i64, minute_days| {
+            let to = now.minus(ago * week);
+            let retention = Retention {
+                minute_days,
+                ..Retention::default()
+            };
+            apps_left_out(to.minus(week), to, retention, now)
+        };
+        assert_eq!((says(0, 14), says(1, 14)), (None, None));
+        let gone = says(2, 14);
+        assert!(
+            gone.as_deref()
+                .is_some_and(|w| w.contains("for 14 days") && w.contains("not known")),
+            "{gone:?}"
+        );
+        let part = says(1, 10);
+        assert!(part.as_deref().is_some_and(|w| w.contains("only of the end")), "{part:?}");
+        assert!(says(0, 1).is_some_and(|w| w.contains("for 1 day,")));
+        let mut old = busy_week();
+        (old.top_apps, old.apps_left_out) = (vec![], gone.clone());
+        for text in [to_markdown(&old, UTC), to_html(&old, UTC)] {
+            assert!(text.contains(gone.as_deref().unwrap()), "{text}");
+        }
+    }
+
     #[test]
     fn an_empty_week() {
         let r = weekly(input(&[]));
-        assert_eq!(r.highlights, ["Dyno recorded no measurements in this week."]);
+        assert_eq!(r.highlights, ["Dyno has no measurements of this week."]);
     }
 
     #[test]

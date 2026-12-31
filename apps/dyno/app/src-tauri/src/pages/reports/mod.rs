@@ -73,7 +73,11 @@ impl Reports {
     /// The page with the week that was seen last, at first the newest.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (report, exports) = (Asked::<Week>::kept(cx), kept::<Exports<Self>>(cx));
-        report.update(cx, |report, cx| report.first(Week(0), cx));
+        report.update(cx, |report, cx| {
+            report.first(Week(0), cx);
+            // "The last 7 days" are others by now.
+            report.again_quietly(cx);
+        });
         let chosen = report.read(cx).chosen().map_or(0, |week| week.0);
         let week = cx.new(|cx| Choice::new(Vec::new(), "", cx));
         let axis = cx.new(|_| Axis::new(0, 1));
@@ -202,6 +206,7 @@ impl Reports {
     fn report(&self, report: &WeeklyReport, cx: &App) -> AnyElement {
         let (t, region, zone) = (Theme::get(cx), Region::get(cx), TimeZone::system());
         let inside = column(t.space.s4).child(title(model::range(report, &zone, region), cx));
+        let muted = |words: String| said(t.text.body, words).text_color(t.colors.text_muted);
         let hardware = (!report.hardware.is_empty()).then(|| sentences("Hardware", &report.hardware, cx));
         let inside = if report.nothing_to_report {
             // "No crash" is a part of "nothing", so it is said when nobody knows that.
@@ -213,7 +218,7 @@ impl Reports {
                 .child(Instead::nothing(
                     "nothing-to-report",
                     "Nothing to report",
-                    "Dyno recorded no history and no issues for this week.",
+                    "Dyno has no history and no issues of this week.",
                 ))
                 .children(crashes)
                 .children(hardware)
@@ -229,6 +234,7 @@ impl Reports {
                 .children((!report.highlights.is_empty()).then(|| sentences("Highlights", &report.highlights, cx)))
                 .children(trend)
                 .children((!report.top_apps.is_empty()).then(|| table("Busiest apps", &self.apps, cx)))
+                .children(report.apps_left_out.clone().map(muted))
                 .children((!report.disks.is_empty()).then(|| table("Drives", &self.disks, cx)))
                 .child(self.attention(report, cx))
                 .children(hardware)

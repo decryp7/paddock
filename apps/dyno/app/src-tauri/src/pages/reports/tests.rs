@@ -46,6 +46,7 @@ fn every_part_of_the_week_is_there(cx: &mut TestAppContext) {
         "Studio was the busiest app.",
         "Health score over the week",
         "Busiest apps",
+        "Only of the end.",
         "Drives",
         "Warning",
         "The newest 1 of 25\u{a0}alerts are listed.",
@@ -110,7 +111,8 @@ fn another_week_is_chosen_and_stays_chosen(cx: &mut TestAppContext) {
     assert!(main.shows("nothing-to-report"));
     main.click("dashboard").click("reports");
     assert_eq!(chosen(&stage), Some(Week(2)));
-    assert!(!asks(&stage) && main.shows("nothing-to-report"), "nothing is read twice");
+    assert!(main.shows("nothing-to-report"), "it stands there until the new answer comes");
+    stage.until("it is read again", || !asks(&stage));
     main.click("week").click("entry-2");
     assert!(!asks(&stage), "it is the same week");
     let held = stage.agent.shared();

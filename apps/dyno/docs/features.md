@@ -294,7 +294,7 @@ file-system events; the Windows change journal once the helper exists).
 health score and its trend, CPU and memory, the busiest apps, free space and the disk-full forecast per disk, the week's alerts
 as issues, and what changed (installs, updates and startup entries seen). A week with nothing in it is a valid
 report ("Nothing to report"). What Dyno does not know about a week (a score, its change, the load, crashes) is named with the reason,
-never shown as 0 or "no change". The **Reports** page has a week selector and exports the week as Markdown or a web page
+never shown as 0 or "no change". The **Reports** page offers the last 12 weeks and exports the week as Markdown or a web page
 (`SaveReport`, through the OS save dialog; dates in the export are in your time zone, which it names). The health score is recorded hourly while the app asks
 for it (the dashboard and Reports do), so a week with no visit has no trend. A weekly OS notification is not built.
 [WP-08](roadmap.md#wp-08-alerts-and-the-weekly-report).

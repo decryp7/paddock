@@ -806,6 +806,7 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
     };
     assert!(old.nothing_to_report && old.score.value().is_none() && old.load.value().is_none() && old.issues.is_empty());
     assert!(old.to < now.from);
+    assert!(old.apps_left_out.is_some() && now.apps_left_out.is_none());
     // What is from long before or after the week is not said of it, and a cut list says how much there was.
     {
         use dyno_core::time::DAY;
