@@ -3,6 +3,9 @@
 pub(crate) mod causes;
 pub(crate) mod cores;
 pub mod dashboard;
+pub(crate) mod parts;
+pub(crate) mod source;
+pub(crate) mod trouble;
 pub(crate) mod words;
 
 use crate::data;

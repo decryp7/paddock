@@ -29,7 +29,6 @@ pub struct Sampler {
     last_pinned: Option<Instant>,
     /// Where the process table came from (the helper's part of it), kept between the ticks that read it.
     provenance: dyno_core::others::ProcessProvenance,
-    last_watching: Option<LiveDetail>,
 }
 
 impl Sampler {
@@ -44,7 +43,6 @@ impl Sampler {
             ticks: 0,
             last_pinned: None,
             provenance: Default::default(),
-            last_watching: None,
         }
     }
 
@@ -86,11 +84,10 @@ impl Sampler {
             )
         };
         let watching = shared.watching();
-        // A process page opened (or opened again after "Try again"): the helper is asked at once, not after its quiet window.
-        if watching == Some(LiveDetail::Processes) && self.last_watching != Some(LiveDetail::Processes) {
+        // A process page opened, or its "Try again" was clicked: the helper is asked at once, not after its quiet window.
+        if shared.take_processes_asked() {
             self.processes.retry_helper();
         }
-        self.last_watching = watching;
         let iv = intervals(
             settings,
             Load {

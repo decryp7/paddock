@@ -99,6 +99,11 @@ struct Dyno {
 
 impl Global for Dyno {}
 
+/// The agent's jobs, for a page or a dialog that begins one.
+pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
+    cx.global::<Dyno>().jobs.clone()
+}
+
 /// Starts Dyno's own part and shows the main window. `parts` gives what the agent's link works with.
 ///
 /// # Errors

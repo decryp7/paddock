@@ -493,6 +493,8 @@ pub struct Shared {
     /// Generations of the pushed whole-state views that have no generation of their own (Dyno ADR 0034).
     views: Generation,
     stop: AtomicBool,
+    /// An app asked for the processes since the sampler looked last.
+    processes_asked: AtomicBool,
     wake: (Mutex<bool>, Condvar),
     next_conn: AtomicU64,
 }
@@ -885,6 +887,7 @@ impl Shared {
             stop_token: paddock_jobs::CancelToken::new(),
             stop_gate: StopGate::default(),
             stop: AtomicBool::new(false),
+            processes_asked: AtomicBool::new(false),
             wake: (Mutex::new(false), Condvar::new()),
             next_conn: AtomicU64::new(1),
             settings_apply: Mutex::new(()),
@@ -971,6 +974,19 @@ impl Shared {
             .wait_timeout_while(guard, d, |w| !*w && !self.stopped())
             .unwrap_or_else(PoisonError::into_inner);
         *woken = false;
+    }
+
+    /// An app subscribed to this detail, for the first time or once more ("Try again"). The sampler hears of it at once.
+    pub fn asked_for(&self, detail: LiveDetail) {
+        if detail == LiveDetail::Processes {
+            self.processes_asked.store(true, Ordering::SeqCst);
+        }
+        self.wake_sampler();
+    }
+
+    /// Whether an app asked for the processes since the last call.
+    pub fn take_processes_asked(&self) -> bool {
+        self.processes_asked.swap(false, Ordering::SeqCst)
     }
 
     /// The most detailed live view anyone wants.

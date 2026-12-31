@@ -605,6 +605,29 @@ fn a_subscription_that_failed_on_an_open_connection_is_tried_again() {
     handle.join().unwrap();
 }
 
+/// Without a connection each request shows as a failure.
+#[test]
+fn only_somebody_who_tries_again_asks_twice_for_the_same() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Processes)));
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    let peer = lock(&r.link.peer).take();
+    r.link.wish("another page", Some(LiveDetail::Processes));
+    assert!(
+        until(HANG_GUARD, || !lock(&r.link.detail).runs),
+        "a wish that the agent knows is no request"
+    );
+    r.link.try_again();
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Processes)));
+    r.link.quit();
+    handle.join().unwrap();
+}
+
 /// The pause is longer than any test, so only Quit can end it.
 #[test]
 fn quit_ends_the_pause_before_the_next_try() {
