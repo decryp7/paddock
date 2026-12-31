@@ -559,9 +559,13 @@ mod in_a_window {
         assert!(!now.own_location && now.first_run_note_seen);
         // One that can't be saved is said.
         refuses_to_save(&stage);
-        stage.until("the page has it", || !main.shows("lists-says"));
-        main.click("online-databases");
-        stage.until("the reason is there", || main.shows("lists-says"));
+        // The switches are off until the page has the answer of the change before.
+        stage.until("the reason is there", || {
+            main.shows("lists-says") || {
+                main.click("online-databases");
+                false
+            }
+        });
         assert!(!status(&stage).geo.switches.location_databases);
     }
 
