@@ -222,15 +222,13 @@ fn report() -> HealthReport {
     }
 }
 
-fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
+fn week(score_change: Reading<i32>) -> WeeklyReport {
     WeeklyReport {
         from: Timestamp(0),
         to: Timestamp(NOW),
-        score,
+        score: Reading::Available(70),
         score_change,
-        avg_cpu: 0.0,
-        peak_cpu: 0.0,
-        avg_memory: 0.0,
+        load: Reading::unavailable("Nothing was measured."),
         top_apps: Vec::new(),
         crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
         alerts: 0,
@@ -247,9 +245,9 @@ fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
 fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
     let of = |report: &HealthReport, week: Option<&WeeklyReport>| {
         let week = week.map_or(Shows::Unasked, Shows::Now);
-        score(report, week, Timestamp(NOW), &region())
+        score(report, week, Timestamp(NOW), &region(), 3)
     };
-    let score = of(&report(), Some(&week(Some(70), -4)));
+    let score = of(&report(), Some(&week(Reading::Available(-4))));
     assert_eq!(plain(&score.said), "Health score 60 of 100, Fair, 2 facts not checked");
     let trend = "−4 vs last week. Held at fair by an active warning alarm. Performance alone: 88.";
     assert_eq!(score.trend.as_deref(), Some(trend));
@@ -261,13 +259,14 @@ fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
     assert_eq!(score.reasons[1].costs, Some(("−9".into(), "Costs 9\u{a0}points".into())));
     assert_eq!(score.gaps, [("Disk health and battery".into(), "They did not answer.".into())]);
     assert_eq!(score.cover.as_deref(), Some("Dyno does not check fans on this system."));
-    // Without a score of last week there is nothing to compare with.
+    // Without a score of last week nobody knows the change. 1.1.0 wrote ±0.
     let mut good = report();
     good.capped_by = None;
     good.reasons.clear();
-    let score = of(&good, Some(&week(None, -4)));
+    let score = of(&good, Some(&week(Reading::unavailable("No score."))));
     let calm = (Tone::Info, "Nothing found in what Dyno could check.");
-    assert_eq!((score.trend, score.calm), (None, Some(calm)));
+    let trend = "The change since last week is not known: No score";
+    assert_eq!((score.trend.as_deref(), score.calm), (Some(trend), Some(calm)));
     good.not_checked.clear();
     assert_eq!(of(&good, None).calm, Some((Tone::Good, "Nothing needs your attention.")));
 }

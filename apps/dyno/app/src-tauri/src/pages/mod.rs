@@ -8,6 +8,7 @@ pub mod counters;
 pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
+pub(crate) mod exports;
 pub mod extras;
 pub mod firewall;
 pub mod inventory;
@@ -22,9 +23,11 @@ pub(crate) mod parts;
 pub mod power;
 pub mod processes;
 pub mod recorder;
+pub mod reports;
 pub(crate) mod saved;
 pub(crate) mod source;
 pub(crate) mod tabs;
+pub mod throttling;
 pub(crate) mod told;
 pub(crate) mod trouble;
 pub(crate) mod why_slow;
@@ -95,12 +98,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|_, cx| cx.new(why_slow::WhySlow::new).into()),
     },
-    later(
-        "throttling",
-        "Throttling",
-        IconName::Sun,
-        "When the processor had to slow down, and why.",
-    ),
+    Place {
+        id: "throttling",
+        name: "Throttling",
+        icon: IconName::Sun,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(throttling::Throttling::new).into()),
+    },
     later(
         "issues",
         "Issues",
@@ -164,7 +168,13 @@ pub const PLACES: [Place; 21] = [
         shows: Shows::Page(|window, cx| cx.new(|cx| benchmarks::Benchmarks::new(window, cx)).into()),
     },
     later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
-    later("reports", "Reports", IconName::FileText, "The past week in one page."),
+    Place {
+        id: "reports",
+        name: "Reports",
+        icon: IconName::FileText,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(reports::Reports::new).into()),
+    },
     Place {
         id: "recorder",
         name: "Flight recorder",

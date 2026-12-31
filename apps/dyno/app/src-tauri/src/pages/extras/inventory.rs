@@ -2,22 +2,19 @@
 
 use super::kept;
 use crate::commands::Export;
-use crate::data::{self, Asked, Counts, From, How, Question};
-use crate::dto::CommandError;
-use crate::pages::lines::{answered, fixed, hears, list, name_of, short, wide, words, Holds, Line, List};
+use crate::data::{Asked, Counts, From, How, Question};
+use crate::pages::exports::Exports;
+use crate::pages::lines::{answered, fixed, list, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
-use crate::pages::trouble;
 use crate::pages::words::{count, Short};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::jobs::{JobOutput, JobSpec};
-use dyno_core::protocol::Reply;
 use dyno_core::read_at::ReadAt;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::field::Field;
 use gpui::menu::{self, At, Entry};
-use gpui::number::{Region, Thousand};
-use gpui::select::selectable;
+use gpui::number::Region;
 use gpui::table::{Order, Sort};
 use gpui::theme::Theme;
 use gpui::{
@@ -25,18 +22,10 @@ use gpui::{
 };
 use paddock_desktop::state::Instead;
 
-/// What became of the report.
-#[derive(Default)]
-struct Report {
-    saving: bool,
-    /// What was saved and where, or why not.
-    said: Option<Result<(String, String), String>>,
-}
-
 /// The tab.
 pub(super) struct Inventory {
     read: Entity<Asked<Installed>>,
-    report: Entity<Report>,
+    exports: Entity<Exports<Self>>,
     list: List,
     /// The list has a column for the publisher.
     publishers: bool,
@@ -71,7 +60,7 @@ impl Question for Installed {
 
 impl Inventory {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (read, report) = (Asked::<Installed>::kept(cx), kept::<Report>(cx));
+        let (read, exports) = (Asked::<Installed>::kept(cx), kept::<Exports<Self>>(cx));
         read.update(cx, |read, cx| read.first(Installed, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search installed software"));
         let [came, draws] = hears(&read, Self::sees, cx);
@@ -81,7 +70,7 @@ impl Inventory {
             _hears: [
                 came,
                 draws,
-                cx.observe(&report, |_, _, cx| cx.notify()),
+                cx.observe(&exports, |_, _, cx| cx.notify()),
                 cx.subscribe(&search, |tab: &mut Self, search, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         let text = search.read(cx).value().to_string();
@@ -91,7 +80,7 @@ impl Inventory {
                 }),
             ],
             read,
-            report,
+            exports,
             search,
             menu: None,
         };
@@ -137,22 +126,7 @@ impl Inventory {
     }
 
     fn saves(&mut self, format: InventoryFormat, cx: &mut Context<Self>) {
-        let saves = data::command(cx, move |commands| commands.export(Export::Inventory(format)));
-        self.report.update(cx, |report, cx| {
-            (report.saving, report.said) = (true, None);
-            cx.notify();
-            // It goes on when the person leaves the page.
-            cx.spawn(async move |report, cx| {
-                let answer = saves.await;
-                // conformance: dropped-error — the program ends, and nobody reads the line
-                let _ = report.update(cx, |report, cx| {
-                    // at once: where the report was saved, which does not change.
-                    (report.saving, report.said) = (false, saved(answer.into_result(), Region::get(cx)));
-                    cx.notify();
-                });
-            })
-            .detach();
-        });
+        self.exports.update(cx, |exports, cx| exports.saves(Export::Inventory(format), cx));
     }
 
     fn software(&self, software: &SoftwareInventory, cx: &App) -> AnyElement {
@@ -182,18 +156,12 @@ impl Inventory {
 impl Render for Inventory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let report = self.report.read(cx);
-        let label = if report.saving { "Saving…" } else { "Export report…" };
+        let exports = self.exports.read(cx);
+        let label = if exports.is_saving() { "Saving…" } else { "Export report…" };
         let export = Button::new("export", Kind::Ordinary, label)
-            .off(report.saving)
+            .off(exports.is_saving())
             .on_click(cx.listener(Self::opens_menu));
-        let became = report.said.clone().map(|became| match became {
-            Ok((words, path)) => column(t.space.s1)
-                .child(note("report-saved", Tone::Good, words, cx))
-                .child(selectable("report-path", path))
-                .into_any_element(),
-            Err(why) => note("report-refused", Tone::Danger, why, cx).into_any_element(),
-        });
+        let became = exports.became(cx);
         let many = answered(&self.read, cx).map(|software| {
             let words = programs(self.list.shows(cx), software.value().items.len() as u64, Region::get(cx));
             said(t.text.body, words).text_color(t.colors.text_muted)
@@ -256,26 +224,10 @@ fn programs(shown: u64, all: u64, region: &Region) -> String {
     }
 }
 
-/// What is said about the report. `None`: the person did not choose a place.
-fn saved(answer: Result<Option<Reply>, CommandError>, region: &Region) -> Option<Result<(String, String), String>> {
-    match answer {
-        Ok(Some(Reply::InventorySaved(saved))) => {
-            let size = region.size(saved.bytes, Thousand::Storage);
-            Some(Ok((format!("Saved {} ({size}) to:", name_of(&saved.path)), saved.path)))
-        }
-        Ok(Some(_)) => Some(Err(
-            "It is not known whether the report was saved: the agent gave an answer of another kind.".into(),
-        )),
-        Ok(None) => None,
-        Err(e) => Some(Err(trouble::said(&e))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::{british, plain};
     use super::*;
-    use dyno_core::protocol::SavedInventory;
 
     #[test]
     fn what_is_not_known_of_a_program_is_said() {
@@ -303,23 +255,5 @@ mod tests {
     fn the_number_of_programs_follows_the_search() {
         let says = [(0, 0), (1, 1), (1204, 1204), (0, 1), (3, 1204)].map(|(shown, all)| plain(&programs(shown, all, &british())));
         assert_eq!(says, ["", "1 program", "1,204 programs", "0 of 1 program", "3 of 1,204 programs"]);
-    }
-
-    #[test]
-    fn it_is_said_what_became_of_the_report() {
-        let path = "/made/up/dyno-inventory.md";
-        let reply = Reply::InventorySaved(SavedInventory {
-            path: path.into(),
-            bytes: 9,
-        });
-        let saved = |answer| super::saved(answer, &british());
-        let (words, place) = saved(Ok(Some(reply))).unwrap().unwrap();
-        assert_eq!(
-            (plain(&words).as_str(), place.as_str()),
-            ("Saved dyno-inventory.md (9 B) to:", path)
-        );
-        assert_eq!(saved(Ok(None)), None);
-        assert_eq!(saved(Err(CommandError::bad("No room."))), Some(Err("No room.".into())));
-        assert!(saved(Ok(Some(Reply::Ok))).unwrap().unwrap_err().contains("not known"));
     }
 }

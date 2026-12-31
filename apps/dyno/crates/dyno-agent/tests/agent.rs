@@ -804,8 +804,38 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
     let Reply::Report(old) = ask(&peer, Request::WeeklyReport { weeks_ago: 5 }).unwrap() else {
         panic!("report")
     };
-    assert!(old.nothing_to_report && old.score.is_none() && old.issues.is_empty());
+    assert!(old.nothing_to_report && old.score.value().is_none() && old.load.value().is_none() && old.issues.is_empty());
     assert!(old.to < now.from);
+    // What is from long before or after the week is not said of it, and a cut list says how much there was.
+    {
+        use dyno_core::time::DAY;
+        let shared = shared(&h);
+        let core = dyno_agent::agent::lock(&shared.core);
+        let before = |days: i64| now.to.minus(days * DAY);
+        core.store.put_score(before(60), 40).unwrap();
+        for days in [60, 38] {
+            let disk = if days == 60 { "/gone" } else { "/there" };
+            core.store.put_disk_free(disk, before(days), 1 << 40, 1 << 39).unwrap();
+        }
+        for n in 0..25 {
+            let alert = dyno_core::alerts::Alert {
+                id: format!("old-{n}"),
+                at: before(38).plus(n),
+                kind: dyno_core::alerts::AlertKind::LongHighCpu,
+                severity: dyno_core::health::Severity::Warning,
+                title: "Busy".into(),
+                detail: String::new(),
+            };
+            core.store.put_alert(&alert).unwrap();
+        }
+    }
+    let Reply::Report(old) = ask(&peer, Request::WeeklyReport { weeks_ago: 5 }).unwrap() else {
+        panic!("report")
+    };
+    assert_eq!(old.score, dyno_core::metrics::Reading::unavailable(dyno_core::report::NO_SCORE));
+    assert_eq!((old.alerts, old.issues.len()), (25, 20));
+    let disks: Vec<_> = old.disks.iter().map(|d| d.disk.as_str()).collect();
+    assert_eq!(disks, ["/there"]);
     assert!(ask(&peer, Request::WeeklyReport { weeks_ago: 53 })
         .unwrap_err()
         .contains("at most 52"));
@@ -830,7 +860,7 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
         Request::SaveReport {
             path: html.to_string_lossy().into_owned(),
             format: dyno_core::report::ReportFormat::Html,
-            weeks_ago: 5,
+            weeks_ago: 20,
         },
     )
     .unwrap();
@@ -998,8 +1028,8 @@ fn a_throttling_episode_with_evidence_raises_an_alarm_and_is_remembered() {
     let Reply::Throttling(o) = ask(&peer, Request::Throttling).unwrap() else {
         panic!("throttling")
     };
-    assert_eq!(o.episodes.len(), 1);
-    assert_eq!(o.minutes_30d, 2);
+    let past = o.past.value().unwrap();
+    assert_eq!((past.newest.len(), past.count, past.total_ms), (1, 1, 120_000));
     assert_eq!(o.inputs.len(), 4);
 }
 
@@ -1030,7 +1060,7 @@ fn throttling_alarms_can_be_switched_off_but_the_episode_is_still_recorded() {
     let Reply::Throttling(o) = ask(&peer, Request::Throttling).unwrap() else {
         panic!("throttling")
     };
-    assert_eq!(o.episodes.len(), 1);
+    assert_eq!(o.past.value().map(|p| p.count), Some(1));
 }
 
 #[test]

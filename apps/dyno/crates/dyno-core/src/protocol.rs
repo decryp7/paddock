@@ -94,15 +94,16 @@ use serde::{Deserialize, Serialize};
 ///
 /// Also in version 8 (still unreleased, so no further bump; roadmap 937): fields where nothing had more than one meaning say which. They are
 /// `Reading<T>`, or `Reading<Option<T>>` where "there is none" is an answer too, and lists are `ListOrReason`: the firewall's types,
-/// `ProcessDetails`, `History.crashes`, `WeeklyReport.crashes`, `HostName`, `Neighbour`, `SystemInventory`, `SleepReport.wakes` and
+/// `ProcessDetails`, `History.crashes`, `HostName`, `Neighbour`, `SystemInventory`, `SleepReport.wakes` and
 /// `DiskVolumes`. `UnusualItem.signing` and `SoftwareInventory.left_out` take the place of a bare "none". What nobody ever filled is gone:
 /// `StartupEntry.publisher` with `hide_signed`, `signed_count` and `signer_read`.
 ///
 /// Also there: what the agent keeps for a while goes out as a [`ReadAt`], with its time. `Message::Request` carries what the asker wants
 /// ([`Wants`]) beside the request, `NetworkQuery.retry_helper` is gone, and `NetworkSnapshot.traffic` holds rows, source and time in one.
 /// `HealthReport.facts_at`, `SleepReport.at`, `WakeLog.since`, `WakeEvent.at` and `BootReport.started` are times that were missing.
-/// `SystemSample.battery` tells "no battery" from "could not be read", `PowerSource` gained `NotKnown`, and `SleepReport.blockers` holds the
-/// list or why there is none.
+///
+/// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
+/// slowdown would be noticed at all (`can_tell`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a

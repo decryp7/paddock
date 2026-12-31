@@ -40,7 +40,7 @@ use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
-use dyno_core::read_via::ReadVia;
+use dyno_core::throttle::{ThrottleCause, ThrottleEpisode};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use dyno_core::widgets::Metric;
 use dyno_core::widgets::{PopoverWidget, SurfaceEdit};
@@ -242,6 +242,23 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
             ready_secs: None,
         };
         store.put_boot(&boot).unwrap();
+    }
+    for (n, days, minutes, cause, lost) in [
+        (1, 1, 4, ThrottleCause::Thermal, 35.0),
+        (2, 6, 11, ThrottleCause::Power, 22.0),
+        (3, 19, 2, ThrottleCause::Thermal, 41.0),
+    ] {
+        let start = Timestamp(end - days * DAY - 3 * HOUR);
+        let slowed = ThrottleEpisode {
+            id: format!("slowed-{n}"),
+            start,
+            end: Some(start.plus(minutes * MINUTE)),
+            cause,
+            avg_lost_percent: lost * 0.7,
+            peak_lost_percent: lost,
+            peak_temperature_c: Some(96.0),
+        };
+        store.put_throttle_episode(&slowed).unwrap();
     }
     store.set_meta("changes.since", &(end - 30 * DAY).to_string()).unwrap();
     let alert = Alert {
