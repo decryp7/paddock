@@ -72,6 +72,42 @@ fn a_value_that_cannot_be_used_is_refused_with_its_field() {
 }
 
 #[test]
+fn the_helper_is_a_side_program_with_a_service() {
+    let helper = |program: &str, service: &str| {
+        Manifest::parse(&format!(
+            "{MANIFEST}[windows]\nicon = \"icon.ico\"\n[windows.helper]\nprogram = \"{program}\"\nservice = \"{service}\"\n"
+        ))
+    };
+    let named = helper("try-agent", "TryHelper").unwrap();
+    assert_eq!(named.windows.unwrap().helper.unwrap().service, "TryHelper");
+    // The main program can't run as the service beside itself, and nothing in the name may end the text of the installer.
+    for (program, service, field) in [
+        ("try", "TryHelper", "windows.helper.program"),
+        ("other", "TryHelper", "windows.helper.program"),
+        ("try-agent", "Try Helper", "windows.helper.service"),
+        ("try-agent", "$TEMP", "windows.helper.service"),
+        ("try-agent", "a\\\\b", "windows.helper.service"),
+        ("try-agent", "", "windows.helper.service"),
+    ] {
+        let why = helper(program, service).unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("{field}: `")),
+            "{program} {service}: {why}"
+        );
+    }
+    let on_a_mac = |program: &str| {
+        let named = format!("[macos]\nhelper = \"{program}\"\n");
+        Manifest::parse(&MANIFEST.replacen("[macos]\n", &named, 1))
+    };
+    let named = on_a_mac("try-agent").unwrap();
+    assert_eq!(named.macos.helper.as_deref(), Some("try-agent"));
+    for program in ["try", "other", ""] {
+        let why = on_a_mac(program).unwrap_err().to_string();
+        assert!(why.contains("macos.helper: `"), "{program}: {why}");
+    }
+}
+
+#[test]
 fn the_programs_are_the_main_one_and_those_beside_it() {
     let manifest = Manifest::parse(MANIFEST).unwrap();
     assert_eq!(

@@ -20,9 +20,13 @@ const FAILURE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The last failed read and when it happened.
 static LAST_FAILURE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 
+/// The last zone that could be read. A computer that can't say its zone for a moment has not moved to another one: with UTC in its place
+/// each planned time would move.
+static LAST_READ: Mutex<Option<TimeZone>> = Mutex::new(None);
+
 /// The zone the OS is set to, read again at every lookup (`jiff` caches it and notices a change). When the OS zone cannot
-/// be read, the lookup answers UTC, logs why once, and [`LocalZone::describe`] says so in the diagnostics bundle; a failed
-/// read is reused for five minutes.
+/// be read, the lookup answers with the last one that could be, or UTC when there was none yet, logs why once, and
+/// [`LocalZone::describe`] says so in the diagnostics bundle; a failed read is reused for five minutes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemZone;
 
@@ -51,39 +55,47 @@ fn read_through(
     result
 }
 
+/// The zone that counts, and why it isn't the one of now when it isn't.
+fn zone_that_counts(last: &Mutex<Option<TimeZone>>, read: Result<TimeZone, String>) -> (TimeZone, Option<String>) {
+    let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match read {
+        Ok(zone) => {
+            *last = Some(zone.clone());
+            (zone, None)
+        }
+        Err(why) => (last.clone().unwrap_or(TimeZone::UTC), Some(why)),
+    }
+}
+
 impl LocalZone for SystemZone {
     fn offset_minutes(&self, at: Timestamp) -> i32 {
-        match SystemZone::read() {
-            Ok(tz) => offset_in(&tz, at),
-            Err(e) => {
-                log_failure_once(&e);
-                0
-            }
+        let (zone, why) = zone_that_counts(&LAST_READ, SystemZone::read());
+        if let Some(why) = why {
+            log_failure_once(&unreadable(&zone, &why));
         }
+        offset_in(&zone, at)
     }
 
     fn describe(&self) -> String {
-        match SystemZone::read() {
-            Ok(tz) => tz
+        match zone_that_counts(&LAST_READ, SystemZone::read()) {
+            (zone, None) => zone
                 .iana_name()
                 .map_or_else(|| "the OS zone (no IANA name)".to_string(), str::to_string),
-            Err(e) => unreadable(&e),
+            (zone, Some(why)) => unreadable(&zone, &why),
         }
     }
 }
 
-fn unreadable(error: &str) -> String {
-    format!("UTC: the OS time zone could not be read ({error})")
+fn unreadable(used: &TimeZone, error: &str) -> String {
+    let used = used.iana_name().unwrap_or("the last zone that could be read");
+    format!("{used}: the OS time zone could not be read ({error})")
 }
 
 /// Logs a failed read the first time only; returns whether it logged.
-fn log_failure_once(error: &str) -> bool {
+fn log_failure_once(words: &str) -> bool {
     let first = !FAILURE_LOGGED.swap(true, Ordering::Relaxed);
     if first {
-        eprintln!(
-            "dyno: {}; local days, quiet hours and maintenance windows use UTC",
-            unreadable(error)
-        );
+        eprintln!("dyno: {words}; local days, quiet hours, planned times and maintenance windows use it");
     }
     first
 }
@@ -203,12 +215,30 @@ mod tests {
 
     #[test]
     fn a_failed_read_is_logged_once_and_described() {
-        assert!(unreadable("no zone").contains("could not be read (no zone)"));
+        assert_eq!(
+            unreadable(&TimeZone::UTC, "no zone"),
+            "UTC: the OS time zone could not be read (no zone)"
+        );
         FAILURE_LOGGED.store(false, Ordering::Relaxed);
         assert!(log_failure_once("no zone"));
         assert!(!log_failure_once("no zone"), "only once");
         assert_eq!(TzZone::posix("<+08>-8").unwrap().describe(), "a POSIX rule");
         assert!(!SystemZone.describe().is_empty());
+    }
+
+    /// With UTC in its place each planned time would move by hours, and one of the next minutes to tomorrow.
+    #[test]
+    fn a_zone_that_cannot_be_read_for_a_moment_stays_the_one_it_was() {
+        let last = Mutex::new(None);
+        let at = Timestamp(SPRING);
+        let offset = |read| offset_in(&zone_that_counts(&last, read).0, at);
+        let fails = || Err("no zone".to_string());
+        assert_eq!(offset(fails()), 0, "none was ever read");
+        assert_eq!(offset(Ok(TimeZone::posix("<+08>-8").unwrap())), 480);
+        assert_eq!(offset(fails()), 480);
+        assert_eq!(zone_that_counts(&last, fails()).1.as_deref(), Some("no zone"));
+        assert_eq!(offset(Ok(TimeZone::posix("CET-1").unwrap())), 60, "the computer moved");
+        assert_eq!(offset(fails()), 60);
     }
 
     #[test]

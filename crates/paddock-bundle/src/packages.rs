@@ -1,8 +1,9 @@
 //! Makes every package that a system makes of an app, and compares each with `bundle.toml`.
 
-use crate::check::{self, Finding, Purpose};
-use crate::stage::{BundleError, Source, unwritten, write};
-use crate::{appimage, deb, installer, macos, windows};
+use crate::check::{self, Finding};
+use crate::stage::{BundleError, Purpose, Source, unwritten, write};
+use crate::{appimage, deb, installer, mac_packages, macos, windows};
+use paddock_codesign::Signer;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// What a package is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The app's folder for macOS.
+    /// The app's folder for macOS, with the image for a first install and the package for an update.
     App,
     /// The installer for Windows.
     Installer,
@@ -85,11 +86,14 @@ pub fn verdict(outcomes: &[(Kind, Outcome)]) -> Verdict {
 }
 
 /// What a person reads about one package.
-pub fn said(kind: Kind, outcome: &Outcome) -> Vec<String> {
+pub fn said(kind: Kind, purpose: Purpose, outcome: &Outcome) -> Vec<String> {
     let (mut lines, found): (_, &[Finding]) = match outcome {
         Outcome::Made(package, found) if found.is_empty() => {
             let package = package.display().to_string();
-            let unsigned = "not signed with a key: to try, not to give to others";
+            let unsigned = match purpose {
+                Purpose::Release => "not signed yet: the release signs it in a job of its own",
+                Purpose::Try => "to try, not to give to others: it can't update itself",
+            };
             (vec![package, unsigned.into()], &[])
         }
         Outcome::Made(package, found) => {
@@ -118,7 +122,7 @@ pub fn make(
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Outcome {
     let made = match kind {
-        Kind::App => app(source, programs, &out.join("app")),
+        Kind::App => app(source, programs, &out.join("app"), variable),
         Kind::Installer => {
             let work = out.join("installer");
             windows_installer(source, programs, &work, variable(MAKENSIS))
@@ -133,7 +137,8 @@ pub fn make(
         Outcome::Made(package, found) if found.is_empty() => {
             let mut files = match kind {
                 Kind::AppImage => appimage::beside(&package),
-                Kind::App | Kind::Installer | Kind::Deb => Vec::new(),
+                Kind::App => mac_packages::beside(&package, source).into(),
+                Kind::Installer | Kind::Deb => Vec::new(),
             };
             files.push(package);
             give_out(&files, out)
@@ -158,12 +163,52 @@ const APPIMAGE_TOOLS: &str = "PADDOCK_APPIMAGE_TOOLS";
 
 // Each of these makes its package in `work`, a folder that isn't there yet, and gives it no other place.
 
-fn app(source: &Source, programs: &Path, work: &Path) -> Result<Outcome, BundleError> {
+/// The certificate that a release for macOS is sealed with, and the keychain that it lies in. `tools/mac-ci-signing.sh unlock` names both.
+const CERTIFICATE: &str = "PADDOCK_SEAL_CERTIFICATE";
+const KEYCHAIN: &str = "PADDOCK_SEAL_KEYCHAIN";
+
+/// Who seals. A package to try is sealed without an identity, also where there is one, so it opens no keychain.
+pub(crate) fn signer(
+    purpose: Purpose,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Signer, BundleError> {
+    if purpose == Purpose::Try {
+        return Ok(Signer::Nobody);
+    }
+    let refused = |why: String| {
+        let next = "`tools/mac-ci-signing.sh unlock` names the two";
+        BundleError::Refused(format!(
+            "A release needs our seal, and {why}. Next: {next}."
+        ))
+    };
+    let given = |name: &str| {
+        let value = variable(name).filter(|value| !value.is_empty());
+        value.ok_or_else(|| refused(format!("{name} is not set")))
+    };
+    let certificate = given(CERTIFICATE)?;
+    let certificate = certificate.to_string_lossy().parse();
+    Ok(Signer::Identity {
+        certificate: certificate.map_err(|why| refused(format!("{CERTIFICATE} {why}")))?,
+        keychain: given(KEYCHAIN)?.into(),
+    })
+}
+
+fn app(
+    source: &Source,
+    programs: &Path,
+    work: &Path,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Outcome, BundleError> {
     new(work)?;
     let app = work.join(macos::folder(source));
     write(&macos::items(source)?, programs, &app)?;
-    macos::seal(&app, source)?;
-    let found = check::app(&app, source, Purpose::Try)?;
+    let signer = signer(source.purpose, variable)?;
+    macos::seal(&app, source, &signer)?;
+    let mut found = check::app(&app, source, &signer)?;
+    // An app with a fault is packed for nobody.
+    if found.is_empty() {
+        found = mac_packages::make(&app, source, work)?;
+    }
     Ok(Outcome::Made(app, found))
 }
 
@@ -171,7 +216,7 @@ fn debian(source: &Source, programs: &Path, work: &Path) -> Result<Outcome, Bund
     new(work)?;
     write(&deb::items(source)?, programs, &work.join("packed"))?;
     let package = deb::pack(&work.join("packed"), source, work)?;
-    let found = deb::check(&package, source, Purpose::Try, &work.join("unpacked"))?;
+    let found = deb::check(&package, source, &work.join("unpacked"))?;
     Ok(Outcome::Made(package, found))
 }
 
@@ -193,7 +238,7 @@ fn app_image(
     };
     let tools = appimage::Tools::open(Path::new(&tools))?;
     let image = appimage::pack(&packed, source, &tools, work)?;
-    let found = appimage::check(&image, source, Purpose::Try, &work.join("unpacked"))?;
+    let found = appimage::check(&image, source, &work.join("unpacked"))?;
     Ok(Outcome::Made(image, found))
 }
 
@@ -213,7 +258,7 @@ fn windows_installer(
     };
     let made = installer::make(source, programs, Path::new(&makensis), work)?;
     let mut found = windows::start(&work.join("files"), source)?;
-    found.extend(installer::check(&made, source, Purpose::Try)?);
+    found.extend(installer::check(&made, source)?);
     Ok(Outcome::Made(made, found))
 }
 
@@ -284,14 +329,23 @@ mod tests {
     #[test]
     fn a_person_reads_that_a_package_is_unsigned_or_was_not_given_out() {
         let fault = || vec![Finding::new(Fault::Missing, "x", "isn't there")];
-        let good = said(Kind::Deb, &Outcome::Made("out/a.deb".into(), vec![]));
-        let unsigned = ".deb: not signed with a key: to try, not to give to others";
+        let good = said(
+            Kind::Deb,
+            Purpose::Try,
+            &Outcome::Made("out/a.deb".into(), vec![]),
+        );
+        let unsigned = ".deb: to try, not to give to others: it can't update itself";
         assert_eq!(good, [".deb: out/a.deb", unsigned]);
-        let faulty = said(Kind::Deb, &Outcome::Made("out/deb/a.deb".into(), fault()));
+        let faulty = said(
+            Kind::Deb,
+            Purpose::Release,
+            &Outcome::Made("out/deb/a.deb".into(), fault()),
+        );
         assert_eq!(faulty[0], ".deb: not given out: out/deb/a.deb");
         assert!(faulty.len() == 2 && faulty[1].starts_with(".deb: fault: "));
         let failed = said(
             Kind::App,
+            Purpose::Release,
             &Outcome::Failed(BundleError::Refused("no".into())),
         );
         assert_eq!(failed, ["app: not made: no"]);
@@ -299,9 +353,45 @@ mod tests {
             variable: MAKENSIS,
             found: fault(),
         };
-        let no_tool = said(Kind::Installer, &no_tool);
+        let no_tool = said(Kind::Installer, Purpose::Release, &no_tool);
         assert!(no_tool[0].starts_with("installer: NOT MEASURED: PADDOCK_MAKENSIS "));
         assert!(no_tool[1].starts_with("installer: fault: "));
+    }
+
+    /// Without this a release would go out with the seal that every build has, and the person would grant Full Disk Access again after each update.
+    #[test]
+    fn a_release_is_sealed_with_an_identity_or_not_at_all() {
+        let (sum, keychain) = (
+            "0123456789ABCDEF0123456789abcdef01234567",
+            "/k/ci.keychain-db",
+        );
+        let with = |sum: Option<&str>, keychain: Option<&str>| {
+            let [sum, keychain] = [sum, keychain].map(|value| value.map(OsString::from));
+            move |name: &str| match name {
+                CERTIFICATE => sum.clone(),
+                KEYCHAIN => keychain.clone(),
+                _ => None,
+            }
+        };
+        let whole = with(Some(sum), Some(keychain));
+        let wanted = Signer::Identity {
+            certificate: sum.parse().unwrap(),
+            keychain: keychain.into(),
+        };
+        assert_eq!(signer(Purpose::Release, &whole).unwrap(), wanted);
+        assert_eq!(signer(Purpose::Try, &whole).unwrap(), Signer::Nobody);
+        for (lacks, says) in [
+            (with(None, Some(keychain)), CERTIFICATE),
+            (with(Some(""), Some(keychain)), CERTIFICATE),
+            (with(Some("-"), Some(keychain)), CERTIFICATE),
+            (with(Some(sum), None), KEYCHAIN),
+        ] {
+            let why = signer(Purpose::Release, &lacks).unwrap_err().to_string();
+            assert!(
+                why.contains(says) && why.contains("mac-ci-signing.sh"),
+                "{why}"
+            );
+        }
     }
 
     #[test]

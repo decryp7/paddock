@@ -1,13 +1,18 @@
 //! A whole app on a Mac: put together, sealed without an identity, compared, its programs started with `--self-test`. It stays in a folder of the test,
 //! no keychain is opened and nothing is installed.
 
-use crate::support::{MANIFEST, Place, Try, broken_in_every_way, drawing, icns, without_self_test};
-use paddock_bundle::check::{Fault, Finding, Purpose, app};
-use paddock_bundle::{macos, stage};
+use crate::support::{
+    MANIFEST, Place, Try, broken_in_every_way, drawing, icns, with_number, without_key,
+    without_self_test,
+};
+use paddock_bundle::check::{Fault, Finding, app};
+use paddock_bundle::{BundleError, Purpose, macos, stage};
+use paddock_codesign::Signer;
 use paddock_proc::{Limits, command, run_bounded};
 
 fn staged(change: impl FnOnce(&Try)) -> Try {
     let made = Try::new();
+    without_key(&made.built("try"));
     change(&made);
     let items = macos::items(&made.source()).unwrap();
     stage::write(&items, &made.programs(), &made.out()).unwrap();
@@ -15,13 +20,17 @@ fn staged(change: impl FnOnce(&Try)) -> Try {
 }
 
 fn seal(made: Try) -> Try {
-    macos::seal(&made.out(), &made.source()).unwrap();
+    macos::seal(&made.out(), &made.source(), &Signer::Nobody).unwrap();
     made
 }
 
-/// What is wrong with the app. That no program was started because of it is held here, and not said again in each test.
+fn look(made: &Try, purpose: Purpose) -> Result<Vec<Finding>, BundleError> {
+    app(&made.out(), &made.source_for(purpose), &Signer::Nobody)
+}
+
+/// What is wrong with the app, made to try. That no program was started because of it is held here, and not said again in each test.
 fn check(made: &Try) -> Vec<Finding> {
-    let mut found = app(&made.out(), &made.source(), Purpose::Release).unwrap();
+    let mut found = look(made, Purpose::Try).unwrap();
     let crashes = |f: &Finding| matches!(f.fault, Fault::Seal | Fault::Linked);
     if found.iter().any(crashes) {
         let last = found.pop().unwrap();
@@ -174,21 +183,27 @@ fn a_small_drawing_is_red_in_an_app() {
     assert_eq!(faults(&check(&made)), [Fault::Icon]);
 }
 
+/// No keychain is opened on the computer of whoever runs this, so a release with our seal is only made in the job of the release.
 #[test]
-fn a_try_build_is_red_as_a_release() {
-    let text = MANIFEST.replace("\"try\"\npub", "\"try-preview\"\npub");
-    let made = seal(staged(|app| {
-        app.put("bundle.toml", text);
-        app.program("try-preview");
-    }));
-    assert_eq!(faults(&check(&made)), [Fault::Preview]);
-    assert_eq!(app(&made.out(), &made.source(), Purpose::Try).unwrap(), []);
+fn a_macos_release_without_our_seal_is_red() {
+    let made = seal(staged(|_| {}));
+    let found = look(&made, Purpose::Release).unwrap();
+    assert_eq!(found[0].fault, Fault::Seal, "{found:?}");
+    assert!(found[0].what.contains("without our identity"), "{found:?}");
+    // Another certificate than the one named is found by macOS itself.
+    let signer = Signer::Identity {
+        certificate: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+        keychain: "/nowhere".into(),
+    };
+    let found = app(&made.out(), &made.source(), &signer).unwrap();
+    let ours = |f: &&Finding| f.fault == Fault::Seal && f.what.contains("codesign refused");
+    assert_eq!(found.iter().filter(ours).count(), 2, "{found:?}");
 }
 
 #[test]
 fn an_app_that_is_not_there_is_never_green() {
     let made = Try::new();
-    assert!(app(&made.out(), &made.source(), Purpose::Release).is_err());
+    assert!(look(&made, Purpose::Release).is_err());
 }
 
 #[test]
@@ -196,11 +211,11 @@ fn a_program_that_cannot_be_read_is_not_known_to_be_good() {
     use std::os::unix::fs::PermissionsExt;
     let made = seal(staged(|_| {}));
     std::fs::write(made.out().join("Contents/MacOS/try-agent"), "no program").unwrap();
-    assert!(app(&made.out(), &made.source(), Purpose::Release).is_err());
+    assert!(look(&made, Purpose::Release).is_err());
     let made = seal(staged(|_| {}));
     let info = made.out().join("Contents/Info.plist");
     std::fs::set_permissions(info, std::fs::Permissions::from_mode(0o0)).unwrap();
-    assert!(app(&made.out(), &made.source(), Purpose::Release).is_err());
+    assert!(look(&made, Purpose::Release).is_err());
 }
 
 #[test]
@@ -215,4 +230,41 @@ fn a_library_named_only_as_a_file_is_red() {
         assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
         assert!(found[0].what.contains("not known"), "{found:?}");
     }
+}
+
+/// The helper is sealed first and gets no other seal, so the number that the agent was built with stays that of the helper in the app.
+#[test]
+fn a_release_without_a_checkable_helper_is_red() {
+    let app = |number: &dyn Fn(String) -> Option<String>| {
+        let made = Try::with_helper();
+        without_key(&made.built("try"));
+        let (programs, source) = (made.programs(), made.source());
+        let sealed = macos::seal_helper(&programs, "try-helper", &source, &Signer::Nobody).unwrap();
+        if let Some(number) = number(sealed) {
+            with_number(&made.built("try-agent"), &number);
+        }
+        let items = macos::items(&source).unwrap();
+        stage::write(&items, &programs, &made.out()).unwrap();
+        seal(made)
+    };
+    let good = app(&Some);
+    assert_eq!(check(&good), []);
+    // Nobody read the number, or it is that of another helper.
+    for number in [&(|_| None) as &dyn Fn(String) -> _, &|_| {
+        Some("0".repeat(64))
+    }] {
+        let found = check(&app(number));
+        assert_eq!(faults(&found), [Fault::Helper], "{found:?}");
+        assert!(found[0].place.ends_with("try-helper"), "{found:?}");
+    }
+    // The helper was changed after the build. Its new seal is right, only its number isn't.
+    without_self_test(&good.out().join("Contents/MacOS/try-helper"));
+    let helper = good.out().join("Contents/MacOS/try-helper");
+    for (path, name) in [
+        (&helper, "net.example.try.try-helper"),
+        (&good.out(), "net.example.try"),
+    ] {
+        paddock_codesign::seal(path, name, &[], &Signer::Nobody).unwrap();
+    }
+    assert!(faults(&check(&good)).contains(&Fault::Helper));
 }

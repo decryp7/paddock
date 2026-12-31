@@ -12,7 +12,8 @@
 //!
 //! [`Hashes`] go from one step to the next, because the steps run in different jobs: a file that was changed in between is found.
 //!
-//! No key is needed and none is read here.
+//! A package is made for a [`Purpose`]: a release is built with the public key for updates and, on a Mac, sealed as [`Signer::Identity`]. The
+//! secret half of that key is not needed and never read here.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod appimage;
@@ -25,16 +26,19 @@ pub mod icon;
 pub mod installer;
 pub mod linked;
 pub mod linux;
+pub mod mac_packages;
 pub mod macos;
 pub mod manifest;
 pub mod packages;
 mod pinned;
 pub mod programs;
 mod ran;
+pub mod release;
 pub mod stage;
 pub mod updates;
 pub mod windows;
 
 pub use hashes::Hashes;
 pub use manifest::{Manifest, ManifestError, SETUP};
-pub use stage::{BundleError, Content, Item, Source};
+pub use paddock_codesign::{Certificate, Signer};
+pub use stage::{BundleError, Content, Item, Purpose, Source};

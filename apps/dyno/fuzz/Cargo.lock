@@ -208,12 +208,6 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
-
-[[package]]
-name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -756,7 +750,6 @@ dependencies = [
  "paddock-env",
  "paddock-ipc",
  "paddock-service",
- "paddock-updater",
 ]
 
 [[package]]
@@ -774,6 +767,7 @@ dependencies = [
  "paddock-power",
  "paddock-proc",
  "paddock-secrets",
+ "paddock-service",
  "plist",
  "serde",
  "serde_json",
@@ -1611,12 +1605,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
-name = "minisign-verify"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "871285dc19d8d0ebe0eef3d0e99a205f2a71363b122632cbbfa4a6c370a960ce"
-
-[[package]]
 name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2182,25 +2170,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paddock-updater"
-version = "0.2.0"
-dependencies = [
- "base64 0.22.1",
- "log",
- "minisign-verify",
- "paddock-download",
- "paddock-env",
- "paddock-jobs",
- "paddock-limits",
- "paddock-workspace-hack",
- "semver",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "paddock-widgets"
 version = "0.1.0"
 dependencies = [
@@ -2215,7 +2184,7 @@ name = "paddock-workspace-hack"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
- "base64 0.23.1",
+ "base64",
  "bitflags 2.13.2",
  "crc32fast",
  "crossbeam-utils",
@@ -2314,7 +2283,7 @@ version = "1.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "327a4cb2ad49dc48adfdc9da89e22c64d488b508c67a044d71ba729e4521a285"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "indexmap",
  "quick-xml",
  "serde",
@@ -3300,7 +3269,7 @@ version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7be76686bdf7198002062423ca0d8cf9b75a27c8e1de804513b97e97b555d9d"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "log",
  "percent-encoding",
  "rustls",
@@ -3316,7 +3285,7 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "http",
  "httparse",
  "log",

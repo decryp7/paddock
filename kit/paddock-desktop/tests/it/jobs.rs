@@ -8,7 +8,7 @@ use gpui::{
     div, px,
 };
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::jobs::{self, JobId, JobRegistry, JobSnapshot, Jobs, Kind, List, One, Owner, Status};
+use paddock_desktop::jobs::{self, Ended, JobId, JobRegistry, JobSnapshot, Jobs, Kind, List, One, Owner, Status};
 use paddock_desktop::notices::{self, FakeToaster, Program, SharedOsSettings, SystemClock};
 use paddock_desktop::windows;
 use paddock_jobs::{FakeClock, JobContext, JobError, JobState, Phase};
@@ -325,6 +325,10 @@ type Answer<T> = oneshot::Sender<Result<T, SharedString>>;
 struct Agent {
     lists: Rc<RefCell<Vec<Answer<Vec<JobSnapshot>>>>>,
     cancels: Rc<RefCell<Vec<Answer<()>>>>,
+    /// What a page waits for.
+    awaited: Rc<Cell<Option<JobId>>>,
+    /// What it does by itself.
+    own: Rc<Cell<Option<JobId>>>,
 }
 
 fn answer<T: Send + 'static>(to: &RefCell<Vec<Answer<T>>>, cx: &App) -> Task<Result<T, SharedString>> {
@@ -340,6 +344,14 @@ impl Owner for Agent {
 
     fn cancel(&self, _: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
         answer(&self.cancels, cx)
+    }
+
+    fn is_awaited(&self, job: &JobSnapshot, _: &App) -> bool {
+        self.awaited.get() == Some(job.id)
+    }
+
+    fn is_asked_for(&self, job: &JobSnapshot, _: &App) -> bool {
+        self.own.get() != Some(job.id)
     }
 }
 
@@ -390,6 +402,41 @@ fn no_answer_is_not_an_empty_list(cx: &mut TestAppContext) {
     other.id = JobId(2);
     agent.lists(Ok(vec![other]), &seen);
     assert!(page.shows("job-row-1") && page.shows("job-row-2") && !page.shows("jobs-missing"));
+}
+
+#[gpui::test]
+fn a_page_that_waits_for_a_job_says_its_end_itself(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    let ends = |title: &str, id| {
+        let job = told(title, |job| drop(job.run(|_| Ok(())))).pop().unwrap();
+        JobSnapshot { id: JobId(id), ..job }
+    };
+    agent.awaited.set(Some(JobId(1)));
+    seen.jobs(|jobs, cx| jobs.hear([ends("Copy recordings", 1), ends("Copy reports", 2)], cx));
+    assert!(!seen.page.shows("Copy recordings: done") && seen.page.shows("Copy reports: done"));
+}
+
+#[gpui::test]
+fn what_nobody_asked_for_is_told_only_when_it_failed(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    let ends = |title: &str, id, end: Result<(), JobError>| {
+        let job = told(title, |job| drop(job.run(|_| end))).pop().unwrap();
+        JobSnapshot { id: JobId(id), ..job }
+    };
+    agent.own.set(Some(JobId(1)));
+    let news = [ends("Tidy up", 1, Ok(())), ends("Copy reports", 2, Ok(()))];
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(!seen.page.shows("Tidy up: done") && seen.page.shows("Copy reports: done"));
+    agent.own.set(Some(JobId(3)));
+    let news = [ends("Tidy up", 3, Err(JobError::Failed("The disk is full.".into())))];
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(seen.page.shows("Tidy up failed"));
 }
 
 #[gpui::test]
@@ -690,4 +737,38 @@ fn every_end_is_told_once_in_whatever_order_it_is_heard_of(cx: &mut TestAppConte
             seen.page.vanish();
         }
     }
+}
+
+/// Whether it still runs, is unheard of, or how it ended: a page that reads the result must not take one for the other.
+#[gpui::test]
+fn a_page_learns_how_its_job_ended(cx: &mut TestAppContext) {
+    let mut here = Here::new(cx);
+    let of = |here: &mut Here, id| {
+        here.seen
+            .change(|main, cx| main.one = Some(cx.new(|cx| One::new(&main.jobs, id, cx))));
+        let main = here.seen.main.upgrade().unwrap();
+        here.seen.cx.read(|cx| main.read(cx).one.as_ref().unwrap().read(cx).ended(cx))
+    };
+    assert_eq!(of(&mut here, JobId(99)), None);
+    let [copied, refused, stopped] = ["Copy photos", "Copy films", "Copy music"].map(|title| here.begin(title));
+    let ids = [copied.id(), refused.id(), stopped.id()];
+    for id in ids {
+        assert_eq!(of(&mut here, id), None);
+    }
+    copied.run(|_| Ok(())).unwrap();
+    assert!(refused.run(|_| Err::<(), _>(JobError::Failed("The disk is full.".into()))).is_err());
+    JobRegistry::cancel(&here.registry, ids[2]);
+    assert!(stopped.run(|job| job.check()).is_err());
+    here.told();
+    let ended = ids.map(|id| of(&mut here, id));
+    let wanted = [Ended::Done, Ended::Failed("The disk is full.".into()), Ended::Cancelled];
+    assert_eq!(ended, wanted.map(Some));
+
+    let left = here.begin("Copy letters");
+    let one = left.id();
+    assert_eq!(of(&mut here, one), None);
+    here.seen.jobs(Jobs::begin_anew);
+    let main = here.seen.main.upgrade().unwrap();
+    let ended = here.seen.cx.read(|cx| main.read(cx).one.as_ref().unwrap().read(cx).ended(cx));
+    assert!(matches!(ended, Some(Ended::Unknown(_))), "{ended:?}");
 }

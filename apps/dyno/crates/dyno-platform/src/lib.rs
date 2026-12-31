@@ -12,7 +12,6 @@ pub mod battery;
 pub mod btm_reader;
 pub mod build_id;
 pub mod counters;
-pub mod dev_folders;
 pub mod extras;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -37,15 +36,18 @@ pub mod process;
 pub mod processes;
 pub mod readability;
 pub mod runner;
+pub mod running_tools;
 pub mod sensors;
 pub mod signatures;
 pub mod smart_reader;
 pub mod smartctl_search;
+pub mod system_powershell;
 pub mod tool_install;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 pub mod unix_proc;
 pub mod unsupported;
+pub mod volume_identity;
 pub mod volumes;
 pub mod wakes;
 pub mod win_facts_source;

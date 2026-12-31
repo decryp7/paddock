@@ -24,6 +24,8 @@ pub struct Exe {
     pub version: BTreeMap<String, String>,
     /// The numbers beside them. `paddock-setup` takes these for the version, not the texts.
     pub numbers: Option<Version>,
+    /// Whether Windows looks for the libraries named above only in its own folder, not beside the program.
+    pub only_system_libraries: bool,
     /// Whether it has an icon. Without one Windows shows an empty window in its place.
     pub icon: bool,
 }
@@ -43,8 +45,12 @@ pub fn read(bytes: &[u8]) -> Result<Exe, String> {
         .ok_or("its list of libraries for later is damaged")?;
     libraries.extend(later);
     let resources = file.resources().ok_or("its version resource is damaged")?;
+    let only_system_libraries = file
+        .only_system_libraries()
+        .ok_or("what it says about its start is damaged")?;
     Ok(Exe {
         libraries,
+        only_system_libraries,
         ..resources
     })
 }
@@ -57,7 +63,10 @@ pub fn read(bytes: &[u8]) -> Result<Exe, String> {
 /// - `uiautomationcore`: Windows XP:
 ///   <https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiahostproviderfromhwnd>
 /// - `gdiplus`: Windows XP: <https://learn.microsoft.com/en-us/windows/win32/api/gdiplusinit/nf-gdiplusinit-gdiplusstartup>
-pub const SYSTEM: [&str; 56] = [
+///
+/// Dyno asks which share a drive letter stands for:
+/// - `mpr`: Windows 2000: <https://learn.microsoft.com/en-us/windows/win32/api/winnetwk/nf-winnetwk-wnetgetconnectionw>
+pub const SYSTEM: [&str; 57] = [
     "advapi32",
     "avrt",
     "bcrypt",
@@ -83,6 +92,7 @@ pub const SYSTEM: [&str; 56] = [
     "imm32",
     "iphlpapi",
     "kernel32",
+    "mpr",
     "msimg32",
     "msvcrt",
     "mswsock",
@@ -143,6 +153,8 @@ struct File<'a> {
     bytes: &'a [u8],
     /// Where the table of the 16 parts begins, and how many there are.
     parts: (usize, usize),
+    /// Whether it has the form for 32 bits.
+    small: bool,
     sections: Vec<Section>,
 }
 
@@ -171,9 +183,9 @@ impl<'a> File<'a> {
         let count = u16_at(bytes, head + 6)?;
         let optional = head + 24;
         // The two forms have their tables at different places.
-        let table = match u16_at(bytes, optional)? {
-            0x10b => optional + 96,
-            0x20b => optional + 112,
+        let (table, small) = match u16_at(bytes, optional)? {
+            0x10b => (optional + 96, true),
+            0x20b => (optional + 112, false),
             _ => return None,
         };
         let parts = (table, u32_at(bytes, table - 4)?);
@@ -193,6 +205,7 @@ impl<'a> File<'a> {
         Some(File {
             bytes,
             parts,
+            small,
             sections,
         })
     }
@@ -238,6 +251,20 @@ impl<'a> File<'a> {
             found.push(text.to_ascii_lowercase());
         }
         None
+    }
+
+    /// Whether the load configuration says so: `DependentLoadFlags` is `LOAD_LIBRARY_SEARCH_SYSTEM32`.
+    fn only_system_libraries(&self) -> Option<bool> {
+        let Some(place) = self.part(10)? else {
+            return Some(false);
+        };
+        let config = self.at(place)?;
+        let at = if self.small { 54 } else { 78 };
+        // It begins with its size, and an older linker wrote a shorter one.
+        if u32_at(config, 0)? < at + 2 {
+            return Some(false);
+        }
+        Some(u16_at(config, at)? == 0x800)
     }
 
     /// What the resources say: the texts of the version and its numbers, and whether there is an icon.

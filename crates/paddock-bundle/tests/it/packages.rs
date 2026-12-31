@@ -46,15 +46,22 @@ fn faulty(outcome: &Outcome) -> bool {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_app_gets_its_name_only_when_nothing_is_wrong_with_it() {
+    // Whoever runs this has no identity to seal a release with, so it is one to try.
     let app = Try::new();
-    let (outcome, names) = made(Kind::App, &app.source(), &app.programs());
+    let source = app.to_try();
+    let (outcome, names) = made(Kind::App, &source, &app.programs());
     assert!(!faulty(&outcome), "{outcome:?}");
-    assert_eq!(names, ["Try App.app", "app"]);
+    let image = format!("Try App.dev_{}_aarch64.dmg", source.version);
+    let given_out = ["Try App.dev.app", "Try App.dev.app.tar.gz", &image, "app"];
+    assert_eq!(names, given_out);
+    // Nothing of the image is open any more.
+    let mounted = app.programs().with_file_name("given-out/app/mounted");
+    assert_eq!(mounted.read_dir().unwrap().count(), 0);
 
     for icon in [b"no picture".to_vec(), icns(&drawing(0..8))] {
         let app = Try::new();
         app.put("icon.icns", icon);
-        let (outcome, names) = made(Kind::App, &app.source(), &app.programs());
+        let (outcome, names) = made(Kind::App, &app.to_try(), &app.programs());
         assert!(faulty(&outcome), "{outcome:?}");
         assert_eq!(names, ["app"]);
     }
@@ -65,10 +72,12 @@ fn an_app_gets_its_name_only_when_nothing_is_wrong_with_it() {
 fn an_app_that_ends_halfway_has_no_name_in_the_output_folder() {
     let app = Try::new();
     std::fs::write(app.built("try-agent"), "no program").unwrap();
-    let (outcome, names) = made(Kind::App, &app.source(), &app.programs());
+    let (outcome, names) = made(Kind::App, &app.to_try(), &app.programs());
     assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
     assert_eq!(names, ["app"]);
-    let half = app.programs().with_file_name("given-out/app/Try App.app");
+    let half = app
+        .programs()
+        .with_file_name("given-out/app/Try App.dev.app");
     assert!(
         half.metadata().unwrap().is_dir(),
         "it ended before the first file"

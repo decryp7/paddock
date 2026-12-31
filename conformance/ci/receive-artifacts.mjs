@@ -3,6 +3,7 @@
 //
 //   node conformance/ci/receive-artifacts.mjs --max-bytes <n> \
 //     --artifact <name> [--when <value>] --entry <entry>=<path> [--entry ...] [--artifact ...]
+//   ... --artifact <name> --sums "$LIST" --into <folder>     the files that LIST names, one `<SHA-256>  <name>` a line, as sha256sum prints them
 //
 // Why not a download action: the jobs that upload run foreign code, so an artifact is foreign data. The unpacking action lets the archive
 // choose paths: an entry `x/../../conformance/ci/dev-tool-publish.sh`, or an artifact named `../conformance/ci`, replaced the script that the
@@ -23,12 +24,13 @@
 // - The log names the server (the runner's or Gitea's) and the status of every answer, never an address, the signature or the token.
 // - One bad artifact does not hold back the others: each is reported, and the exit code is 1. `--when ''` leaves an artifact out.
 //
-// For callers whose file names hold a version (the release jobs): a name that comes from a build job's output is foreign data too. Check it
-// against a fixed pattern and put it into a fixed folder; never pass a job output on as `--entry` as it is. A file that is received is the
-// file its job named only when its SHA-256 is compared with that job's output afterwards.
+// For callers whose file names hold a version (the release jobs): LIST comes from the output of the job that made the files, so its names are
+// foreign data too. Each is held to a fixed pattern and goes into the folder that the caller wrote. All files must have the hash that their job
+// gave them before one of them is written; an empty list, from a job that failed, is refused. Never pass a job output on as `--entry`.
 //
 // The archive's shape is the one ChristopherHX/gitea-upload-artifact v4 writes (two real artifacts read on 2026-12-20: deflate, a data
 // descriptor with its signature after each entry, no zip64, no gap).
+import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, rmSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -265,6 +267,18 @@ async function download(name, maxBytes, env) {
   return tried(from, { limit: maxBytes, seconds: 300, tokenOnward: false }, `${name}: its download`, env);
 }
 
+/** The files of a list as sha256sum prints it: each name with its hash. */
+function listed(list) {
+  const sums = new Map();
+  for (const line of list.split(/\r?\n/).filter((l) => l !== '')) {
+    const [, sum, name] = /^([0-9a-f]{64})  ([A-Za-z0-9](?:[A-Za-z0-9 ._~-]{0,149}[A-Za-z0-9])?)$/.exec(line) ?? [];
+    if (!name || sums.has(name)) throw new Error(`--sums has the line ${shown(line)}, which is no hash with a plain name, or names a file twice`);
+    sums.set(name, sum);
+  }
+  if (sums.size === 0) throw new Error('--sums is empty: the job that makes these files handed nothing over');
+  return sums;
+}
+
 /** The command line, or an error that names what is wrong with it. */
 export function parseArgs(argv) {
   const artifacts = [];
@@ -277,22 +291,27 @@ export function parseArgs(argv) {
     else if (flag === '--artifact' && value !== '') artifacts.push({ name: value, wanted: true, entries: new Map() });
     else if (flag === '--when' && last) last.wanted = value !== '';
     else if (flag === '--entry' && last && /^[^=]+=.+$/.test(value) && !last.entries.has(value.split('=')[0])) last.entries.set(value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1));
+    else if (flag === '--sums' && last?.entries.size === 0) last.sums = listed(value);
+    else if (flag === '--into' && last?.sums && last.entries.size === 0 && /^[a-z][a-z0-9-]*$/.test(value)) last.entries = new Map([...last.sums.keys()].map((name) => [name, `${value}/${name}`]));
     else throw new Error(`${flag} ${shown(value)} is not understood here`);
   }
-  if (!maxBytes || artifacts.length === 0 || artifacts.some((a) => a.entries.size === 0)) throw new Error('--max-bytes, an --artifact and an --entry for each are needed');
+  if (!maxBytes || artifacts.length === 0 || artifacts.some((a) => a.entries.size === 0)) throw new Error('--max-bytes, an --artifact and for each an --entry, or --sums and --into, are needed');
   return { maxBytes, artifacts };
 }
 
 async function main() {
   const { maxBytes, artifacts } = parseArgs(process.argv.slice(2));
   let failed = 0;
-  for (const { name, wanted, entries } of artifacts) {
+  for (const { name, wanted, entries, sums } of artifacts) {
     if (!wanted) {
       console.log(`receive-artifacts: ${name}: left out, its job handed nothing over`);
       continue;
     }
     try {
       const found = readEntries(await download(name, maxBytes, process.env), [...entries.keys()], maxBytes);
+      for (const [entry, sum] of sums ?? []) {
+        if (createHash('sha256').update(found.get(entry)).digest('hex') !== sum) throw new Error(`${shown(entry)} is another file than its job named (SHA-256)`);
+      }
       for (const [entry, path] of entries) {
         writeNew(path, found.get(entry));
         console.log(`receive-artifacts: ${name}: ${path} (${found.get(entry).length} bytes)`);

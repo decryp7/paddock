@@ -34,6 +34,10 @@ struct Harness {
 impl Harness {
     /// The agent over the fake in [`ZONE`], with `first` as the sample it reads from the start.
     fn start(first: Option<dyno_core::metrics::SystemSample>) -> Harness {
+        Self::start_in(ZONE, first)
+    }
+
+    fn start_in(zone: FixedZone, first: Option<dyno_core::metrics::SystemSample>) -> Harness {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let dirs = Dirs::at(tmp.path().join("data"));
         let fake = Fake::new();
@@ -42,7 +46,7 @@ impl Harness {
             fake.push_sample(s);
         }
         let mut platform = fake.platform();
-        platform.zone = Arc::new(ZONE);
+        platform.zone = Arc::new(zone);
         let running = Running::start(dirs.clone(), platform, Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
         Harness {
             running: Some(running),
@@ -105,6 +109,17 @@ fn around_local_now(m: i32) -> (u16, u16) {
 #[test]
 fn todays_issue_score_and_the_crash_chart_start_at_local_midnight() {
     let h = Harness::start(None);
+    // Without a log of crashes only one that was seen makes a chart.
+    let crash = dyno_core::issues::Issue::new(
+        dyno_core::issues::IssueSourceId::MacReports,
+        now(),
+        dyno_core::issues::IssueKind::AppCrash,
+        "editor",
+        "editor crashed",
+        "",
+        "1",
+    );
+    h.shared().core.lock().unwrap().store.put_issues(&[crash]).unwrap();
     let peer = h.client();
     let before = now();
     let Reply::Issues(o) = ask(
@@ -133,10 +148,11 @@ fn todays_issue_score_and_the_crash_chart_start_at_local_midnight() {
     .unwrap() else {
         panic!("history")
     };
-    let first = hist.crashes.first().expect("a crash count per day").day;
+    let days = hist.crashes.value().expect("the crashes were counted");
+    let first = days.seen.first().expect("a crash count per day").day;
     assert_eq!(first, day_start(hist.from, &ZONE));
     assert!(
-        hist.crashes.iter().all(|d| d.day.millis().rem_euclid(DAY) == 16 * HOUR),
+        days.seen.iter().all(|d| d.day.millis().rem_euclid(DAY) == 16 * HOUR),
         "{:?}",
         hist.crashes
     );
@@ -152,7 +168,6 @@ fn quiet_hours_and_until_tomorrow_follow_the_local_clock() {
     s.alarms.quiet.enabled = true;
     s.alarms.quiet.start_minute = start;
     s.alarms.quiet.end_minute = end;
-    s.alarms.quiet.critical_bypass = false;
     save(&peer, s);
     ask(
         &peer,
@@ -161,7 +176,10 @@ fn quiet_hours_and_until_tomorrow_follow_the_local_clock() {
         },
     )
     .unwrap();
-    h.fake.push_sample(full_disk_sample());
+    // Low, but not so low that the alarm is a critical one, which the quiet hours let through.
+    let mut low = full_disk_sample();
+    low.disks[0].free = 5 << 30;
+    h.fake.push_sample(low);
     let alarm = wait_for_alarm(&peer);
     let Reply::AlarmChanges(log) = ask(
         &peer,
@@ -306,10 +324,28 @@ fn the_agents_report_files_hold_no_logs() {
     let h = Harness::start(None);
     let own = h.shared().dirs.logs();
     std::fs::create_dir_all(&own).unwrap();
-    std::fs::write(own.join("dyno-agent.2026-10-31.log"), "harness line\n").unwrap();
+    std::fs::write(own.join("paddock-dyno-agent.2026-10-31.log"), "harness line\n").unwrap();
     let bundle = dyno_agent::diagnostics::collect(&h.shared());
     assert!(bundle
         .files
         .iter()
         .all(|f| !f.name.starts_with("logs/") && !f.text.contains("harness line")));
+}
+
+/// "By day" on the page Power, east and west of UTC.
+#[test]
+fn the_days_of_the_energy_report_begin_at_local_midnight() {
+    for zone in [ZONE, FixedZone(-300)] {
+        let h = Harness::start_in(zone, None);
+        let before = now();
+        let Reply::Energy(report) = ask(&h.client(), Request::EnergyReport { days: 2 }).unwrap() else {
+            panic!("the energy report")
+        };
+        let today = report.days[1].day_start;
+        assert!(
+            either(before, now(), |t| day_start(t, &zone)).contains(&today),
+            "{zone:?}: {today:?}"
+        );
+        assert_eq!(report.days[0].day_start, today.minus(DAY));
+    }
 }

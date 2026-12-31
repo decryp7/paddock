@@ -15,6 +15,7 @@ mod linux_app;
 mod mac;
 mod manifest;
 mod packages;
+mod release;
 mod start;
 mod support;
 mod template;

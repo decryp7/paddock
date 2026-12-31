@@ -559,16 +559,17 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
                 layout::start_with(None, cx);
                 settings::start(Arc::new(settings::store::Settings::in_memory()), |_| {}, cx);
                 start_messages(cx);
-                windows::before_end("last work", cx, move |cx| {
+                windows::before_end("last work", cx, move |_, cx| {
                     see.set(Some(there.exists()));
                     windows::LastWork {
                         limit: Duration::from_secs(5),
                         task: match hangs {
                             "last work" => cx.background_spawn(std::future::pending()),
-                            _ => Task::ready(Ok(())),
+                            _ => Task::ready(Ok(windows::Ended::Everything)),
                         },
                         must_end: false,
                         if_stays: None,
+                        if_ends: None,
                     }
                 });
                 windows::pretend_stuck(hangs, cx);
@@ -671,6 +672,8 @@ fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut Test
         });
         let look = cx.read(|cx| Theme::get(cx).look);
         assert_eq!((look.scheme, look.contrast), (DARK.scheme, DARK.contrast), "as the system says");
+        let messages = cx.read(notices::file);
+        assert_eq!(messages, keeps.then(|| config.join("messages.json")), "{args:?}");
         let main = cx.read(|cx| windows::get("main", cx)).unwrap();
         Page::new("main", main, &cx).resize(700.0, 500.0);
         cx.update(|cx| {
@@ -758,6 +761,7 @@ fn only_a_program_with_an_icon_starts_hidden(cx: &mut TestAppContext) {
         quit: Box::new(windows::quit),
         act: Box::new(|_, _| {}),
         popover: None,
+        seen: Box::new(|_, _| {}),
     };
     let view = TrayView::new("Idle", vec![item(QUIT_ID, "Quit")], "idle");
     cx.update(|cx| tray::start(&view, vec![], program, cx, icon.give()));

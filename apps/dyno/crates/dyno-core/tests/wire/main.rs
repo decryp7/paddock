@@ -15,7 +15,6 @@ mod jobs;
 mod power;
 mod read_via;
 mod startup;
-mod tray_host;
 mod wake;
 mod wol;
 

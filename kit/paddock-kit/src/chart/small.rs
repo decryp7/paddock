@@ -5,6 +5,7 @@ use super::{Line, Reading, Scale, latest_and_highest};
 use crate::number::Region;
 use crate::text::t;
 use crate::theme::Theme;
+use crate::tip::named;
 use gpui::accesskit::Role;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -188,6 +189,7 @@ pub struct Bar {
     name: SharedString,
     value: Option<f64>,
     says: SharedString,
+    more: Option<SharedString>,
 }
 
 impl Bar {
@@ -197,7 +199,14 @@ impl Bar {
             name: name.into(),
             value: Some(value).filter(|v| v.is_finite()),
             says: says.into(),
+            more: None,
         }
+    }
+
+    /// What else is known of it. It stands beside the pointer, behind the name and the value.
+    pub fn more(mut self, more: impl Into<SharedString>) -> Self {
+        self.more = Some(more.into());
+        self
     }
 
     /// A row whose value is not known: it says so and has no bar.
@@ -251,10 +260,13 @@ impl RenderOnce for Bars {
         let rows = self.bars.into_iter().enumerate().map(|(n, bar)| {
             let part = bar.value.map(|v| (v / full).clamp(0.0, 1.0) as f32);
             let says = if part.is_some() { bar.says } else { t("chart-not-known") };
+            let short = format!("{}: {says}", bar.name);
+            let whole = bar.more.map(|more| format!("{short}, {more}"));
             div()
                 .id((id.clone(), n))
                 .role(Role::ListItem)
-                .aria_label(format!("{}: {says}", bar.name))
+                .aria_label(whole.clone().unwrap_or(short))
+                .when_some(whole, |d, whole| d.tooltip(named("bar-more", whole)))
                 .flex()
                 .items_center()
                 .gap(space.s2)
