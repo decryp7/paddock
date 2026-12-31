@@ -148,7 +148,7 @@ fn live() -> LiveUpdate {
         removable: false,
         read_at: dyno_core::time::Timestamp(0),
     }];
-    system.network = vec![
+    system.network = Reading::Available(vec![
         NetworkSample {
             name: "en0".into(),
             rx_bps: 1000.0,
@@ -159,7 +159,7 @@ fn live() -> LiveUpdate {
             rx_bps: 5.0,
             tx_bps: 5.0,
         },
-    ];
+    ]);
     system.temperatures = Reading::Available(vec![Temperature {
         label: "CPU package".into(),
         celsius: 61.5,
@@ -300,10 +300,10 @@ fn history(n: usize) -> History {
                 memory: 50.0,
                 memory_max: 55.0,
                 memory_min: 45.0,
-                disk_read_bps: 1000.0,
-                disk_write_bps: 2000.0,
-                net_rx_bps: 3000.0,
-                net_tx_bps: 4000.0,
+                disk_read_bps: Some(1000.0),
+                disk_write_bps: Some(2000.0),
+                net_rx_bps: Some(3000.0),
+                net_tx_bps: Some(4000.0),
                 gpu: None,
                 temperature: Some(60.0),
             })

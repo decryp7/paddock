@@ -32,6 +32,8 @@ pub enum UnavailableReason {
     NotPermitted,
     /// This platform or this OS version cannot give the value at all.
     NotSupported,
+    /// A rate, and there was no look before this one to compare with. The next look brings it.
+    NotYet,
     /// Linux gives Dyno only the resident memory of other users' and system processes, which Dyno does not show as their memory.
     ResidentMemoryOnly,
 }
@@ -610,12 +612,14 @@ mod tests {
             UnavailableReason::NeedsAdmin => "needsAdmin",
             UnavailableReason::NotPermitted => "notPermitted",
             UnavailableReason::NotSupported => "notSupported",
+            UnavailableReason::NotYet => "notYet",
             UnavailableReason::ResidentMemoryOnly => "residentMemoryOnly",
         };
         let all = [
             UnavailableReason::NeedsAdmin,
             UnavailableReason::NotPermitted,
             UnavailableReason::NotSupported,
+            UnavailableReason::NotYet,
             UnavailableReason::ResidentMemoryOnly,
         ];
         let names: Vec<&str> = fixture["reasons"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
@@ -637,6 +641,7 @@ mod tests {
             (UnavailableReason::NeedsAdmin, "needsAdmin"),
             (UnavailableReason::NotPermitted, "notPermitted"),
             (UnavailableReason::NotSupported, "notSupported"),
+            (UnavailableReason::NotYet, "notYet"),
             (UnavailableReason::ResidentMemoryOnly, "residentMemoryOnly"),
         ] {
             let m = Measured::<u64>::unavailable(reason);

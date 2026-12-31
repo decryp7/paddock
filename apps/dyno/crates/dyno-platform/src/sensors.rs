@@ -4,9 +4,10 @@
 
 use crate::battery::BatteryReader;
 use dyno_core::metrics::{derive_pressure, CpuSample, DiskIo, DiskSample, MemorySample, NetworkSample, Reading, SystemSample, Temperature};
+use dyno_core::per_second::{per_second, Look, NoRate};
 use dyno_core::ports::{PlatformError, SystemSensors};
 use dyno_core::time::Timestamp;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use sysinfo::{Components, CpuRefreshKind, DiskRefreshKind, Disks, MemoryRefreshKind, Networks, System};
 
 /// Adds OS-specific readings to a sample that the common sensors filled in.
@@ -37,7 +38,7 @@ pub(crate) fn split_memory(macos: bool, total: u64, sys_available: u64, sys_used
     }
 }
 
-/// Volumes are re-listed (new USB drives) every this many ticks; between, only their space and I/O are refreshed.
+/// Volumes are re-listed (new USB drives) every this many ticks; between, only their space is refreshed.
 const RELIST_DISKS_EVERY: u64 = 5;
 /// Volume free space is refreshed at most this often.
 const STORAGE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -54,6 +55,8 @@ pub struct SysinfoSensors {
     sys: Option<System>,
     disks: Option<Disks>,
     networks: Option<Networks>,
+    /// What they had counted at the last look.
+    interfaces: Vec<Interface>,
     components: Option<Components>,
     battery: BatteryReader,
     probe: Box<dyn SensorProbe>,
@@ -101,7 +104,7 @@ impl SysinfoSensors {
                 sys.refresh_cpu_list(CpuRefreshKind::nothing());
                 sys
             });
-        let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage().with_io_usage())
+        let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage())
             .inspect_err(|why| log::warn!("the volume list is unavailable (sysinfo): {why}; no volumes are listed"))
             .ok();
         let networks = Networks::new_with_refreshed_list()
@@ -111,6 +114,7 @@ impl SysinfoSensors {
             sys,
             disks,
             networks,
+            interfaces: Vec::new(),
             components: None,
             battery: BatteryReader::new(BATTERY_EVERY),
             probe,
@@ -168,18 +172,11 @@ impl SysinfoSensors {
         Ok((cpu, memory))
     }
 
-    fn disk_io(&mut self, secs: f64) -> DiskIo {
-        let (mut read, mut written) = (0u64, 0u64);
-        if let Some(disks) = self.disks.as_mut() {
-            disks.refresh_specifics(false, DiskRefreshKind::nothing().with_io_usage());
-            for usage in disks.iter().map(sysinfo::Disk::usage) {
-                read = read.saturating_add(usage.read_bytes);
-                written = written.saturating_add(usage.written_bytes);
-            }
-        }
+    /// What the common part knows of the disks' activity: nothing. sysinfo counts for each volume, and on a Mac the volumes of one drive all
+    /// have the counters of the drive, so their sum is too much. Each probe asks its system for the drives.
+    fn disk_io() -> DiskIo {
         DiskIo {
-            read_bps: rate(read, secs),
-            write_bps: rate(written, secs),
+            rates: Reading::unavailable("This OS reports no disk traffic"),
             queue: Reading::unavailable("This OS reports no disk queue length"),
             busy: Reading::unavailable("This OS reports no disk busy time"),
         }
@@ -188,7 +185,7 @@ impl SysinfoSensors {
     /// The volumes and their space.
     fn disks(&mut self, now: Timestamp) -> Vec<DiskSample> {
         // Free space is polled rarely: calling the OS' volume-space API often can stall Finder on macOS (an iStat Menus
-        // lesson). I/O counters are cheap and refresh every tick.
+        // lesson).
         let storage_due = self.last_storage.is_none_or(|t| t.elapsed() >= STORAGE_EVERY);
         if storage_due {
             self.last_storage = Some(Instant::now());
@@ -245,22 +242,27 @@ impl SysinfoSensors {
         out
     }
 
-    fn network(&mut self, secs: f64) -> Vec<NetworkSample> {
+    /// What each interface received and sent since the last look; nothing without a look before.
+    fn network(&mut self, passed: Option<Duration>) -> Reading<Vec<NetworkSample>> {
         let Some(networks) = self.networks.as_mut() else {
-            return Vec::new();
+            return Reading::unavailable("The system does not tell its network interfaces");
         };
         networks.refresh(true);
-        let mut out: Vec<NetworkSample> = networks
-            .iter()
-            .filter(|(_, n)| n.total_received() > 0 || n.total_transmitted() > 0)
-            .map(|(name, n)| NetworkSample {
-                name: name.to_string_lossy().into_owned(),
-                rx_bps: rate(n.received(), secs),
-                tx_bps: rate(n.transmitted(), secs),
-            })
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
+        let counted = networks.iter().map(|(name, n)| Interface {
+            name: name.to_string_lossy().into_owned(),
+            received: n.total_received(),
+            sent: n.total_transmitted(),
+        });
+        let now: Vec<Interface> = counted.filter(|n| n.received > 0 || n.sent > 0).collect();
+        let before = std::mem::replace(&mut self.interfaces, now);
+        match passed {
+            Some(passed) => match network_rates(&before, &self.interfaces, passed) {
+                // Interfaces without a rate are not the same as none.
+                rates if rates.is_empty() && !self.interfaces.is_empty() => Reading::unavailable(NoRate::First.to_string()),
+                rates => Reading::Available(rates),
+            },
+            None => Reading::unavailable(NoRate::First.to_string()),
+        }
     }
 
     fn temperatures(&mut self) -> Reading<Vec<Temperature>> {
@@ -306,11 +308,11 @@ impl SysinfoSensors {
 
 impl SystemSensors for SysinfoSensors {
     fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
-        let (began, (network, disk_io), slow) = one_look(
+        let (began, network, slow) = one_look(
             self,
             self.last,
             |_| Instant::now(),
-            |s, secs| (s.network(secs), s.disk_io(secs)),
+            Self::network,
             |s| s.cpu_and_memory().map(|read| (read, s.disks(now))),
         );
         self.last = Some(began);
@@ -321,7 +323,7 @@ impl SystemSensors for SysinfoSensors {
             cpu,
             memory,
             disks,
-            disk_io,
+            disk_io: Self::disk_io(),
             network,
             gpu: Reading::unavailable("This OS reports no GPU load"),
             battery: self.battery.read(),
@@ -341,22 +343,46 @@ fn one_look<S, C, D>(
     source: &mut S,
     last: Option<Instant>,
     clock: impl Fn(&S) -> Instant,
-    counters: impl FnOnce(&mut S, f64) -> C,
+    counters: impl FnOnce(&mut S, Option<Duration>) -> C,
     slow: impl FnOnce(&mut S) -> D,
 ) -> (Instant, C, D) {
     let began = clock(source);
-    let secs = last.map_or(0.0, |last| began.duration_since(last).as_secs_f64());
-    let counters = counters(source, secs);
+    let counters = counters(source, last.map(|last| began.duration_since(last)));
     (began, counters, slow(source))
 }
 
-/// Bytes over `secs` as a rate (0 for the first sample).
-pub(crate) fn rate(bytes: u64, secs: f64) -> f64 {
-    if secs > 0.0 {
-        bytes as f64 / secs
-    } else {
-        0.0
-    }
+/// What one network interface has counted since the system knows it.
+struct Interface {
+    name: String,
+    received: u64,
+    sent: u64,
+}
+
+/// By name. An interface that is new or began to count again is in the list from the next look on.
+fn network_rates(before: &[Interface], now: &[Interface], passed: Duration) -> Vec<NetworkSample> {
+    let look = |n: &'_ Interface| [n.received as f64, n.sent as f64];
+    let rates = now.iter().filter_map(|n| {
+        let old = before.iter().find(|old| old.name == n.name);
+        let old = old.map(|old| Look {
+            of: &old.name,
+            counts: look(old),
+        });
+        // conformance: dropped-error — the next look has its rate
+        let [rx_bps, tx_bps] = per_second(
+            old,
+            Look {
+                of: &n.name,
+                counts: look(n),
+            },
+            passed,
+        )
+        .ok()?;
+        let name = n.name.clone();
+        Some(NetworkSample { name, rx_bps, tx_bps })
+    });
+    let mut rates: Vec<NetworkSample> = rates.collect();
+    rates.sort_by(|a, b| a.name.cmp(&b.name));
+    rates
 }
 
 /// A percentage kept in 0–100 (NaN → 0).
@@ -383,7 +409,6 @@ fn volume_name(mount: &str, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     /// 100 bytes come each second, and at the second look a drive has to wake up first.
     #[test]
@@ -406,13 +431,30 @@ mod tests {
         let mut last = None;
         let mut rates = Vec::new();
         for disk_takes in [0, 8, 0] {
-            let counters = |s: &mut Source, secs| rate(s.came - std::mem::replace(&mut s.read, s.came), secs);
+            let counters = |s: &mut Source, passed: Option<Duration>| {
+                let grew = s.came - std::mem::replace(&mut s.read, s.came);
+                passed.map(|passed| grew / passed.as_secs())
+            };
             let (began, seen, ()) = one_look(&mut source, last, |s| s.now, counters, |s| pass(s, disk_takes));
             last = Some(began);
             rates.push(seen);
             pass(&mut source, 2);
         }
-        assert_eq!(rates, [0.0, 100.0, 100.0]);
+        assert_eq!(rates, [None, Some(100), Some(100)]);
+    }
+
+    #[test]
+    fn an_interface_that_came_is_not_told_with_all_it_did_before() {
+        let of = |name: &str, received, sent| Interface {
+            name: name.into(),
+            received,
+            sent,
+        };
+        let before = [of("wifi", 1_000, 100), of("restarted", 900, 900)];
+        let now = [of("wifi", 1_200, 140), of("vpn", 6_000_000_000, 1), of("restarted", 5, 5)];
+        let rates = network_rates(&before, &now, Duration::from_secs(2));
+        let rates: Vec<_> = rates.iter().map(|n| (n.name.as_str(), n.rx_bps, n.tx_bps)).collect();
+        assert_eq!(rates, [("wifi", 100.0, 20.0)]);
     }
 
     #[test]
@@ -429,8 +471,6 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(rate(1000, 2.0), 500.0);
-        assert_eq!(rate(1000, 0.0), 0.0);
         assert_eq!(clamp_pct(f32::NAN), 0.0);
         assert_eq!(clamp_pct(150.0), 100.0);
         assert_eq!(clamp_pct(-1.0), 0.0);
@@ -480,7 +520,10 @@ mod tests {
         assert!(second.memory.pressure.value().is_some());
         assert!(!second.disks.is_empty(), "no volumes found");
         assert!(second.disks.iter().all(|d| d.free <= d.total));
-        assert_eq!(first.disk_io.read_bps, 0.0);
+        assert!(
+            first.disk_io.rates.value().is_none() && first.network.value().is_none(),
+            "one count is no rate"
+        );
         assert_eq!(second.fans, Reading::unavailable("probe ran"));
         assert!(second.uptime_secs > 0);
         let mut quiet = SysinfoSensors::new(Box::new(NoProbe));

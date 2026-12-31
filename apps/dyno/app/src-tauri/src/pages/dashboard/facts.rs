@@ -429,9 +429,9 @@ fn kept_of(metric: &Metric, point: &HistoryPoint) -> Option<f64> {
     match metric {
         Metric::CpuTotal | Metric::CpuPerCore => Some(point.cpu.into()),
         Metric::Memory => Some(point.memory.into()),
-        Metric::NetworkDown => Some(point.net_rx_bps),
-        Metric::NetworkUp => Some(point.net_tx_bps),
-        Metric::NetworkBoth => Some(point.net_rx_bps + point.net_tx_bps),
+        Metric::NetworkDown => point.net_rx_bps,
+        Metric::NetworkUp => point.net_tx_bps,
+        Metric::NetworkBoth => point.net_rx_bps.zip(point.net_tx_bps).map(|(down, up)| down + up),
         Metric::GpuLoad => point.gpu.map(f64::from),
         Metric::Temperature => point.temperature.map(f64::from),
         _ => None,
@@ -568,7 +568,11 @@ mod tests {
         let mut known = Known::default();
         let mut busy = |at, busy| {
             let mut update = reading(at, 1.0);
-            (update.system.disk_io.busy, update.system.disk_io.read_bps) = (busy, 5e8);
+            let rates = dyno_core::metrics::DiskRates {
+                read_bps: 5e8,
+                write_bps: 0.0,
+            };
+            (update.system.disk_io.busy, update.system.disk_io.rates) = (busy, Reading::Available(rates));
             hears(&mut known, update);
         };
         busy(1_000, Reading::Available(40.0));

@@ -696,7 +696,7 @@ fn diagnosis(
         ("Memory", words::percent(system.memory_percent().round().into(), region)),
         (
             "Disk, read and write",
-            words::rate(system.disk_io.read_bps + system.disk_io.write_bps, region),
+            words::rate_if_known(system.disk_io.rates.value().map(|r| r.both()), region),
         ),
         ("Busiest app", busiest),
     ];

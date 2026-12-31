@@ -2,6 +2,10 @@
 //! derived from two readings (macOS has no busy-time counter; the time the disk spent serving reads and writes is the closest
 //! thing, and the same quantity iostat-style tools show as utilisation).
 
+use crate::parse::drives::Drive;
+use dyno_core::per_second::{per_second, Look};
+use std::time::Duration;
+
 /// One disk driver's cumulative counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskCounters {
@@ -15,6 +19,18 @@ pub struct DiskCounters {
     pub read_bytes: u64,
     /// "Bytes (Write)".
     pub write_bytes: u64,
+}
+
+impl Drive for DiskCounters {
+    type Identity = u64;
+
+    fn identity(&self) -> &u64 {
+        &self.id
+    }
+
+    fn moved(&self) -> (u64, u64) {
+        (self.read_bytes, self.write_bytes)
+    }
 }
 
 /// The number after `"key"=` (integers only).
@@ -65,14 +81,25 @@ pub fn parse_disk_counters(text: &str) -> Vec<DiskCounters> {
 /// either reading, or whose counters went backwards (detached and re-attached), are skipped. `None` when no disk can be
 /// compared or no time passed.
 pub fn busy_percent(prev: &[DiskCounters], now: &[DiskCounters], wall_ns: u64) -> Option<f32> {
-    if wall_ns == 0 {
-        return None;
-    }
+    let look = |d: &'_ DiskCounters| [d.read_ns as f64, d.write_ns as f64];
     now.iter()
         .filter_map(|n| {
             let p = prev.iter().find(|p| p.id == n.id)?;
-            let (dr, dw) = (n.read_ns.checked_sub(p.read_ns)?, n.write_ns.checked_sub(p.write_ns)?);
-            let pct = (dr as f64 + dw as f64) / wall_ns as f64 * 100.0;
+            let before = Look {
+                of: &p.id,
+                counts: look(p),
+            };
+            // conformance: dropped-error — a disk that can't be compared does not count
+            let [read, written] = per_second(
+                Some(before),
+                Look {
+                    of: &n.id,
+                    counts: look(n),
+                },
+                Duration::from_nanos(wall_ns),
+            )
+            .ok()?;
+            let pct = (read + written) / 1e9 * 100.0;
             Some(pct.clamp(0.0, 100.0) as f32)
         })
         .reduce(f32::max)

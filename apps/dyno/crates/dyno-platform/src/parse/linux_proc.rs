@@ -2,7 +2,10 @@
 //! locks, CPU lists and mount filtering. Pure functions over text, so they are tested on every OS; none of them
 //! panics on any input.
 
+use crate::parse::drives::Drive;
 use dyno_core::metrics::MemoryPressure;
+use dyno_core::per_second::{per_second, Look};
+use std::time::Duration;
 
 /// Most bytes of a `/proc` or `/sys` file the readers hand to these parsers.
 pub const MAX_PROC_TEXT: usize = 2 * 1024 * 1024;
@@ -95,15 +98,41 @@ pub fn stat_value(text: &str, key: &str) -> Option<u64> {
     })
 }
 
+/// A drive of Linux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxDrive {
+    /// Device name (`sda`, `nvme0n1`).
+    pub name: String,
+    /// The number the kernel gave this very drive (`/sys/block/<name>/diskseq`, from Linux 5.15 on): the next drive with the same name gets
+    /// another. `/proc/diskstats` doesn't have it.
+    pub seq: Option<u64>,
+}
+
 /// One disk's counters from `/proc/diskstats`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskStat {
-    /// Device name (`sda`, `nvme0n1`).
-    pub name: String,
+    /// Which drive it is.
+    pub drive: LinuxDrive,
+    /// Bytes read since the system knows the drive.
+    pub read_bytes: u64,
+    /// Bytes written since the system knows the drive.
+    pub write_bytes: u64,
     /// Milliseconds the device had I/O in flight (`io_ticks`).
     pub io_ticks_ms: u64,
     /// Weighted milliseconds spent doing I/O: integrating the queue length over time.
     pub weighted_ms: u64,
+}
+
+impl Drive for DiskStat {
+    type Identity = LinuxDrive;
+
+    fn identity(&self) -> &LinuxDrive {
+        &self.drive
+    }
+
+    fn moved(&self) -> (u64, u64) {
+        (self.read_bytes, self.write_bytes)
+    }
 }
 
 /// Parses `/proc/diskstats`, keeping whole physical disks only (see [`is_whole_disk`]).
@@ -116,8 +145,15 @@ pub fn diskstats(text: &str) -> Vec<DiskStat> {
             if !is_whole_disk(name) {
                 return None;
             }
+            // This table counts in sectors of 512 bytes, whatever the drive's own are (Documentation/admin-guide/iostats.rst).
+            let sectors = |at: usize| f.get(at)?.parse::<u64>().ok()?.checked_mul(512);
             Some(DiskStat {
-                name: (*name).to_string(),
+                drive: LinuxDrive {
+                    name: (*name).to_string(),
+                    seq: None,
+                },
+                read_bytes: sectors(5)?,
+                write_bytes: sectors(9)?,
                 io_ticks_ms: f.get(12)?.parse().ok()?,
                 weighted_ms: f.get(13)?.parse().ok()?,
             })
@@ -156,20 +192,28 @@ pub struct DiskLoad {
 /// The queue length and busy percentage between two readings `elapsed_ms` apart. `None` when no time passed, no
 /// disk is in both readings, or the counters went backwards (reset).
 pub fn disk_load(prev: &[DiskStat], now: &[DiskStat], elapsed_ms: u64) -> Option<DiskLoad> {
-    if elapsed_ms == 0 {
-        return None;
-    }
+    let look = |d: &'_ DiskStat| [d.io_ticks_ms as f64, d.weighted_ms as f64];
     let (mut queue, mut busy, mut seen) = (0.0f64, 0.0f64, false);
     for n in now {
-        let Some(p) = prev.iter().find(|p| p.name == n.name) else {
-            continue;
-        };
-        let (Some(ticks), Some(weighted)) = (n.io_ticks_ms.checked_sub(p.io_ticks_ms), n.weighted_ms.checked_sub(p.weighted_ms)) else {
+        let before = prev.iter().find(|p| p.drive == n.drive);
+        let before = before.map(|p| Look {
+            of: &p.drive,
+            counts: look(p),
+        });
+        let passed = Duration::from_millis(elapsed_ms);
+        let Ok([ticks, weighted]) = per_second(
+            before,
+            Look {
+                of: &n.drive,
+                counts: look(n),
+            },
+            passed,
+        ) else {
             continue;
         };
         seen = true;
-        queue += weighted as f64 / elapsed_ms as f64;
-        busy = busy.max((ticks as f64 * 100.0 / elapsed_ms as f64).min(100.0));
+        queue += weighted / 1000.0;
+        busy = busy.max((ticks * 100.0 / 1000.0).min(100.0));
     }
     seen.then_some(DiskLoad {
         queue: queue as f32,
@@ -424,9 +468,10 @@ mod tests {
     #[test]
     fn whole_disks_only() {
         let d = diskstats(DISKSTATS);
-        let names: Vec<&str> = d.iter().map(|d| d.name.as_str()).collect();
+        let names: Vec<&str> = d.iter().map(|d| d.drive.name.as_str()).collect();
         assert_eq!(names, ["sda", "nvme0n1"]);
         assert_eq!((d[0].io_ticks_ms, d[0].weighted_ms), (4000, 4500));
+        assert_eq!(d[0].moved(), (400_000 * 512, 160_000 * 512));
         for good in ["sda", "vdb", "xvda", "hda", "nvme0n1", "nvme12n3", "mmcblk0"] {
             assert!(is_whole_disk(good), "{good}");
         }
@@ -452,46 +497,32 @@ mod tests {
 
     #[test]
     fn disk_load_from_deltas() {
-        let prev = vec![
-            DiskStat {
-                name: "sda".into(),
-                io_ticks_ms: 1000,
-                weighted_ms: 1000,
-            },
-            DiskStat {
-                name: "sdb".into(),
-                io_ticks_ms: 0,
-                weighted_ms: 0,
-            },
+        let stat = |name: &str, seq, io_ticks_ms, weighted_ms| DiskStat {
+            drive: LinuxDrive { name: name.into(), seq },
+            read_bytes: 0,
+            write_bytes: 0,
+            io_ticks_ms,
+            weighted_ms,
+        };
+        let prev = [
+            stat("sda", Some(1), 1000, 1000),
+            stat("sdb", None, 0, 0),
+            stat("sdd", Some(2), 0, 0),
         ];
-        let now = vec![
-            DiskStat {
-                name: "sda".into(),
-                io_ticks_ms: 1500,
-                weighted_ms: 2500,
-            },
-            DiskStat {
-                name: "sdb".into(),
-                io_ticks_ms: 100,
-                weighted_ms: 100,
-            },
-            DiskStat {
-                name: "sdc".into(),
-                io_ticks_ms: 5,
-                weighted_ms: 5,
-            },
+        let now = [
+            stat("sda", Some(1), 1500, 2500),
+            stat("sdb", None, 100, 100),
+            stat("sdc", None, 5, 5),
+            // Another drive with the name of one that went.
+            stat("sdd", Some(3), 900, 9_000),
         ];
         let l = disk_load(&prev, &now, 1000).unwrap();
         assert!((l.busy - 50.0).abs() < 0.01 && (l.queue - 1.6).abs() < 0.01, "{l:?}");
         assert_eq!(disk_load(&prev, &now, 0), None);
         assert_eq!(disk_load(&[], &now, 1000), None);
         // A counter reset is skipped rather than underflowing.
-        assert_eq!(disk_load(&now, &prev, 1000), None);
-        let over = vec![DiskStat {
-            name: "sda".into(),
-            io_ticks_ms: 9000,
-            weighted_ms: 9000,
-        }];
+        assert_eq!(disk_load(&now[..2], &prev, 1000), None);
+        let over = [stat("sda", Some(1), 9000, 9000)];
         assert_eq!(disk_load(&prev[..1], &over, 1000).map(|l| l.busy), Some(100.0));
     }
 
