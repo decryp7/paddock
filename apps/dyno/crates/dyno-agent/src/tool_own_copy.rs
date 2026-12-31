@@ -72,6 +72,21 @@ pub fn remove(tools: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What a person reads when [`remove`] failed.
+pub fn not_removed(tools: &Path, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        return format!(
+            "The tool could not be removed: the system doesn't let Dyno read or change the folder {}. Close anything using the tool and try \
+             again. If that doesn't help, your account needs the right to read and change that folder.",
+            tools.display()
+        );
+    }
+    format!(
+        "The tool could not be removed ({}). Close anything using it and try again.",
+        e.kind()
+    )
+}
+
 fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     if depth == 0 {
         return None;
@@ -461,6 +476,16 @@ mod tests {
             own.install(ToolKind::Smartmontools, vec![1]).is_err(),
             "nothing is installed after the stop"
         );
+    }
+
+    /// To close something helps nobody who may not read the folder.
+    #[test]
+    fn a_folder_that_dyno_may_not_read_is_named_when_the_tool_cant_be_removed() {
+        let tools = Path::new("tools-of-dyno");
+        let said = |kind: std::io::ErrorKind| not_removed(tools, &kind.into());
+        let denied = said(std::io::ErrorKind::PermissionDenied);
+        assert!(denied.contains("tools-of-dyno") && denied.contains("needs the right"), "{denied}");
+        assert!(said(std::io::ErrorKind::ResourceBusy).ends_with("(resource busy). Close anything using it and try again."));
     }
 
     #[test]
