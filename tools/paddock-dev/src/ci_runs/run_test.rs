@@ -77,8 +77,9 @@ pub const POLL: Duration = Duration::from_secs(15);
 pub const MAX_STRESS: u32 = 1000;
 /// The step of the workflow that makes the list and then runs the tests.
 pub const TESTS_STEP: &str = "Tests (stress)";
-/// How often `--new` repeats each new or changed test on Linux and on Windows when `--stress` is not given (decision 848).
-pub const NEW_STRESS_DEFAULT: u32 = 20;
+/// How often `--new` runs each new or changed test on Linux and on Windows when `--stress` is not given: once (decision 1994). Repeating a
+/// test proves nothing about a race; its cause is planted instead.
+pub const NEW_STRESS_DEFAULT: u32 = 1;
 
 /// The longest filterset accepted. It reaches nextest in one command line, and Windows takes 32,767 characters for the whole of that.
 pub const MAX_FILTER: usize = 24_000;
@@ -131,7 +132,7 @@ pub struct RunTestArgs {
     #[arg(long, requires = "workspace")]
     pub filter: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`).
-    /// Required, except with `--new`: default 20 with --new (decision 848).
+    /// Required, except with `--new`, which runs each test once without it.
     #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
     pub stress: Option<u32>,
     /// Take the path of a release tag without a tag: `./dev` is built from source, no shared cache is read, and the run fails when that did not
@@ -143,7 +144,7 @@ pub struct RunTestArgs {
     #[arg(long)]
     pub own_tool: bool,
     /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on
-    /// macOS with `--mac`) from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and
+    /// macOS with `--mac`) from the pushed branch head, each once or `--stress` times, one run per workspace and
     /// system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
     pub new: bool,
@@ -368,7 +369,7 @@ pub fn check_stress(stress: u32, most: u32) -> Result<u32, String> {
     Ok(stress)
 }
 
-/// How often `run-test --new` repeats each test: `--stress` when given, else [`NEW_STRESS_DEFAULT`]; checked the same way as `parse`.
+/// How often `run-test --new` runs each test: `--stress` when given, else [`NEW_STRESS_DEFAULT`]; checked the same way as `parse`.
 pub fn new_stress(a: &RunTestArgs) -> Result<u32, String> {
     check_stress(a.stress.unwrap_or(NEW_STRESS_DEFAULT), MAX_STRESS)
 }

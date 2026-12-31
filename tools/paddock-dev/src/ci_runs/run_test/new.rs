@@ -1,7 +1,7 @@
 //! `ci run-test --new`: the Rust tests that this branch adds or changes, run from the pushed branch head before the landing, because twice a
 //! new test was green on the Mac and red only in the landing run (a Windows path, root in the Linux container). Each run is the ordinary
 //! `ci run-test` of one workspace and one system; the systems run side by side, inside one `--max`. What starts where is [`super::work`]'s to
-//! say: Linux and Windows, each test 20 times unless `--stress N` says otherwise; macOS only with `--mac`.
+//! say: Linux and Windows, each test once unless `--stress N` says otherwise; macOS only with `--mac`.
 //!
 //! A test is named by its workspace, test binary and path inside the binary (module path from the file path and the `mod` blocks, then
 //! the name), never by its bare name: `generated_typescript_is_current` exists 24 times in `crates`. It is new when its file at the head

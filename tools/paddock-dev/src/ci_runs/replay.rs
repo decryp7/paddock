@@ -1345,7 +1345,7 @@ fn a_recorded_run_whose_log_masks_the_names_of_its_tests_is_green() {
     assert!(r.stress.tests.keys().all(|(_, test)| !test.contains("***")), "{}", r.text());
 }
 
-/// The live shape of `ci run-test --new` at its default of 20 (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
+/// The live shape of `ci run-test --new --stress 20` (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
 /// are green, the results file names the one test once per iteration, in the form without a stress suffix, and the log counts 20 passes of it.
 const RUN_TEST_NEW_STRESS20_SHAPE: &str = "run-test-new-stress20";
 
