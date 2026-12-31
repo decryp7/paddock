@@ -12,6 +12,7 @@ pub mod render;
 pub use connection::{Agent, Env, IpcAgent, Problem};
 
 use args::{Command, Invocation};
+use dyno_core::names::MCP_KEY_VARIABLE;
 use dyno_core::protocol::{LiveDetail, Reply, Request};
 use std::io::Write;
 
@@ -25,9 +26,6 @@ pub fn agent_args(args: &[String]) -> Option<&[String]> {
     }
 }
 
-/// The environment variable that holds the AI access key `dyno mcp` sends (a key on a command line shows in process lists).
-pub const MCP_KEY_VAR: &str = "DYNO_MCP_KEY";
-
 /// Whether `args` is `mcp` (the bridge a host such as Claude Desktop starts; ADR 0007 rule 1).
 pub fn is_mcp(args: &[String]) -> bool {
     matches!(args, [first, ..] if first == "mcp")
@@ -39,12 +37,15 @@ pub fn run_mcp(args: &[String], env_key: Option<String>, err: &mut dyn Write) ->
     if args.len() > 1 {
         let _ = writeln!(
             err,
-            "dyno mcp: takes no options; set {MCP_KEY_VAR} to the key from Settings > AI access"
+            "dyno mcp: takes no options; set {MCP_KEY_VARIABLE} to the key from Settings > AI access"
         );
         return 2;
     }
     let Some(key) = env_key.filter(|k| !k.trim().is_empty()) else {
-        let _ = writeln!(err, "dyno mcp: set {MCP_KEY_VAR} to a key issued in Dyno's Settings > AI access");
+        let _ = writeln!(
+            err,
+            "dyno mcp: set {MCP_KEY_VARIABLE} to a key issued in Dyno's Settings > AI access"
+        );
         return 2;
     };
     let dirs =

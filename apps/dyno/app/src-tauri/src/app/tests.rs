@@ -553,3 +553,15 @@ fn a_refused_start_at_login_says_why(cx: &mut TestAppContext) {
     stage.until("it is on", || !page.shows(REFUSED));
     assert_eq!(stage.login.item.now().state, Ok(paddock_desktop::login::State::On));
 }
+
+/// The page is there with the tools that ask this Dyno's own agent, and everything is off.
+#[gpui::test]
+fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    drop(stage.cx.update(|cx| settings::show_at(ai_access::SECTION, cx)));
+    let page = stage.window("settings");
+    page.resize(1000.0, 3000.0);
+    stage.until("it is read", || page.shows("AI access is off"));
+    assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
+    assert!(page.shows("Nothing listens, because AI access is off."));
+}

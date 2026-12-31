@@ -10,7 +10,7 @@ use crate::health::Hub;
 use crate::quit::Left;
 use crate::shell::NoPixels;
 use crate::window::Main;
-use crate::{quit, CHANGELOG, LEGAL, VERSION};
+use crate::{ai_access, mcp, quit, CHANGELOG, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
 use dyno_core::names;
 use dyno_core::protocol::{Reply, Request};
@@ -135,6 +135,8 @@ pub(crate) fn start(
     let more = parts.report;
     let started = agent_start::start(parts)?;
     start_report(&started.link, more, own, cx);
+    let (dirs, shell) = (folders(&started.link, cx), started.shell.clone());
+    ai_access::start(move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
     data::start(bridge, called, started, desk, cx);
@@ -196,6 +198,7 @@ fn start_settings(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
     settings.register(Arc::new(paddock_desktop::login::section()))?;
+    settings.register(Arc::new(ai_access::section()))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }
@@ -210,10 +213,15 @@ fn start_about(cx: &mut App) -> Result<()> {
     about::start(facts, cx)
 }
 
+/// The app's own folders. `dyno mcp` looks in them for the way to this window, so the agent's folder below them would not do.
+fn folders(link: &crate::link::AgentLink, cx: &App) -> paddock_env::AppDirs {
+    // In a test there is no program, and the agent's folders are all there is.
+    Program::get(cx).map_or_else(|| link.dirs.places().clone(), |p| p.dirs.clone())
+}
+
 /// "Report a problem": the files of the window and of the agent, and what the system says about the helper and the service.
 fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSections, work: Arc<paddock_jobs::JobRegistry>, cx: &mut App) {
-    // In a test there is no program, and the agent's folders are all there is.
-    let folders = Program::get(cx).map_or_else(|| link.dirs.places().clone(), |p| p.dirs.clone());
+    let folders = folders(link, cx);
     let all = more(&link.dirs, link.clone());
     let add = |setup| all.into_iter().fold(setup, report::Setup::section);
     report::start(crate::report::app_info(), folders, add, work, cx);

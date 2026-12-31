@@ -15,6 +15,8 @@ pub const WINDOW: &str = "paddock-dyno";
 pub const AGENT: &str = "paddock-dyno-agent";
 /// The launchd job that the window loads for its own agent.
 pub const AGENT_JOB: &str = "net.decryptology.paddock.dyno.agent.ondemand";
+/// The variable from which `dyno mcp` takes its key. On a command line other programs could read it.
+pub const MCP_KEY_VARIABLE: &str = "DYNO_MCP_KEY";
 /// The variable that names another folder for the agent.
 pub const DATA_VARIABLE: &str = "PADDOCK_DYNO_DATA_DIR";
 
