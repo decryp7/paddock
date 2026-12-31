@@ -426,11 +426,11 @@ pub(crate) mod fake {
     /// The job of the usual folder.
     pub const LABEL: &str = names::AGENT_JOB;
 
-    /// The usual folders, of somebody whose home is `/home/u`.
+    /// The usual folders, of a made-up person.
     pub fn usual() -> Dirs {
-        let home = MapVars::new().with("HOME", "/home/u").with("USERPROFILE", "/home/u");
-        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        Dirs::resolve(&home, Path::new("/none")).unwrap()
+        let of = |name| paddock_testkit::path::abs(["home", name]);
+        let home = MapVars::new().with("HOME", of("u")).with("USERPROFILE", of("u"));
+        Dirs::resolve(&home, &of("none")).unwrap()
     }
 
     /// The uid of the fake's domain.
@@ -693,9 +693,9 @@ mod tests {
         );
         // Whoever moves the whole app moves its agent with it.
         let home = dyno_agent::paths::app_id().home_var();
-        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let moved = Dirs::resolve(&MapVars::new().with(&home, "/elsewhere"), Path::new("/none")).unwrap();
-        assert_eq!(agent_env(&moved, leak), [(home, "/elsewhere".to_string())]);
+        let of = |name| paddock_testkit::path::abs([name]);
+        let moved = Dirs::resolve(&MapVars::new().with(&home, of("elsewhere")), &of("none")).unwrap();
+        assert_eq!(agent_env(&moved, leak), [(home, of("elsewhere").display().to_string())]);
     }
 
     /// launchd may not have started the job when `bootstrap` returns: the launcher says "none yet", and a second launch in that
