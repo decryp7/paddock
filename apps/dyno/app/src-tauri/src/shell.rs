@@ -58,6 +58,21 @@ pub(crate) fn notice_severity(alarm: dyno_core::health::Severity) -> paddock_hea
     }
 }
 
+/// The metrics with an alarm, for the log. A program's name is the user's own, so it only says that it is one.
+fn marked(metrics: &[dyno_core::widgets::Metric]) -> String {
+    use dyno_core::widgets::Metric;
+    let names = metrics.iter().map(|m| match m {
+        Metric::Process(_) => "a program".to_owned(),
+        m => format!("{m:?}"),
+    });
+    let names: Vec<String> = names.collect();
+    if names.is_empty() {
+        "nothing".into()
+    } else {
+        names.join(", ")
+    }
+}
+
 /// The notice an alarm becomes in the shell's centre: its severity, title and detail, keyed by the alarm's condition so a
 /// repeat updates the message instead of adding another.
 pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify::centre::NewNotice {
@@ -1011,11 +1026,19 @@ impl Shell {
         self.alarms_due.store(again, Ordering::SeqCst);
         // Asked again at each reading, and said once.
         let before = std::mem::replace(&mut *lock(&self.alarms_missing), why.clone());
+        let news = !again || before != why;
         if !why.is_empty() && before != why {
             logging::warn(&format!("not every open alarm could be read: {why}"));
         }
         let mut open = lock(&self.open_alarms);
         let metrics = open.ends(read.as_deref());
+        if news {
+            let held = read.map_or("not known".to_owned(), |alarms| alarms.len().to_string());
+            logging::info(&format!(
+                "alarms that hold, read from the agent: {held}; the icons mark {}",
+                marked(&metrics)
+            ));
+        }
         lock(&self.tray).set_alarmed(metrics);
     }
 
@@ -1080,7 +1103,11 @@ impl Sink for Shell {
             // The tray items whose metric an alarm rule covers show their alert while the condition of an alarm for it holds now (an alarm
             // that cleared and was not acknowledged stays in the list, not on the tray).
             let mut open = lock(&self.open_alarms);
+            let before = open.metrics();
             let metrics = open.update(&change.alarm);
+            if metrics != before {
+                logging::info(&format!("alarm {} changed; the icons mark {}", change.alarm.id, marked(&metrics)));
+            }
             lock(&self.tray).set_alarmed(metrics);
         }
         if change.notify {
