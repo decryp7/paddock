@@ -1,6 +1,9 @@
 //! Dyno's pages, in the order of the sidebar.
 
+pub(crate) mod causes;
+pub(crate) mod cores;
 pub mod dashboard;
+pub(crate) mod words;
 
 use crate::data;
 use dyno_core::widgets::popover_values::Page;
