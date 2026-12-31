@@ -23,7 +23,7 @@ fn at_the_agent(stage: &Stage) -> Settings {
 }
 
 /// The settings window at this section, with the values of the agent.
-pub(super) fn page(stage: &Stage, section: &'static str) -> Page {
+pub(crate) fn page(stage: &Stage, section: &'static str) -> Page {
     stage.cx.update(|cx| {
         show(None, cx);
         drop(settings::show_at(section, cx));

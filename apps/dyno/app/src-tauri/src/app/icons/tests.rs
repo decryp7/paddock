@@ -363,7 +363,7 @@ fn icons_that_go_and_come_back_are_told_in_the_window(cx: &mut TestAppContext) {
     assert!(!main.shows(NO_HOST_SUMMARY));
     let view = stage.icon.view.take();
     assert!(view.is_some());
-    stage.icon.send(tray::Event::Gone);
+    stage.icon.send(Event::Gone);
     stage.cx.run_until_parked();
     stage.later(std::time::Duration::from_secs(9));
     stage.cx.run_until_parked();
@@ -373,7 +373,7 @@ fn icons_that_go_and_come_back_are_told_in_the_window(cx: &mut TestAppContext) {
     let settings = crate::engine_settings::tests::page(&stage, "menu-bar");
     stage.until("the settings say it", || settings.shows("no-place"));
     *stage.icon.view.borrow_mut() = view;
-    stage.icon.send(tray::Event::Back);
+    stage.icon.send(Event::Back);
     stage.until("the status bar is quiet again", || !main.shows(NO_HOST_SUMMARY));
     stage.until("and so are the settings", || !settings.shows("no-place"));
 }
