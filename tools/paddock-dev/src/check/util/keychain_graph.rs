@@ -37,6 +37,9 @@ pub static SYMBOLS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// GPUI's ways to the Keychain (`App` and its platforms have them). Nobody may use them: [`GPUI_KEYCHAIN`] rests on that.
+pub static GPUI_CREDENTIALS: LazyLock<Regex> = LazyLock::new(|| rx(r"\b((?:write|read|delete)_credentials(?:_\w+)?)\b"));
+
 /// Crates only paddock-secrets may use (and only off macOS).
 pub const ONE_DOOR: [&str; 5] = [
     "keyring",
@@ -75,6 +78,24 @@ pub const REVIEWED_BINARIES: [(&str, &str); 3] = [("ring", "0.17"), ("evtx", "0.
 /// `src/tests/lib/libteststatic.a` that only its own unit tests point pkg-config at. A fixture is skipped only while the file is still
 /// empty (an archive with content cannot be assumed harmless), at the reviewed series, at that exact path.
 pub const REVIEWED_FIXTURES: [(&str, &str, &[&str]); 1] = [("system-deps", "6", &["src/tests/lib/libteststatic.a"])];
+
+/// The one dependency file that may hold Keychain calls, because nobody calls it (decided by the user, 31 December 2026, for exactly this
+/// file and this version): the crate, its version and the file. In return [`GPUI_CREDENTIALS`] are findings everywhere else, and it
+/// holds for the crate of crates.io alone, whose text the lockfile pins. Another version is a new question to the user.
+pub const GPUI_KEYCHAIN: (&str, &str, &str) = ("gpui_platform_apple", "0.3.0", "src/keychain.rs");
+
+/// The one feature of objc2-security that [`GPUI_KEYCHAIN`] switches on.
+const GPUI_FEATURE: &str = "SecItem";
+
+/// GPUI's own crates of the macOS build that pass [`GPUI_CREDENTIALS`] on, at the version of [`GPUI_KEYCHAIN`].
+const GPUI_CRATES: [&str; 3] = ["gpui", "gpui_platform_macos", GPUI_KEYCHAIN.0];
+
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+/// Whether `p` is one of GPUI's own crates, as they were read.
+fn of_gpui(p: &Package) -> bool {
+    GPUI_CRATES.contains(&p.name.as_str()) && p.version == GPUI_KEYCHAIN.1 && p.source.as_deref() == Some(CRATES_IO)
+}
 
 /// The objc2-security features that switch a Keychain item on (ADR 0057 §3.2); the crate gates each Sec* item behind its own.
 static KEYCHAIN_FEATURE: LazyLock<Regex> =
@@ -299,8 +320,17 @@ pub fn graph_findings(graph: &Graph) -> Vec<KeyFinding> {
             });
         } else if MACOS_ONLY_BANNED.contains(&p.name.as_str()) {
             let reviewed: &[(&str, &str)] = BINDING_PARENTS.iter().find(|(n, _)| *n == p.name).map_or(&[], |(_, r)| r);
+            let gpui = graph
+                .crates
+                .iter()
+                .find(|x| x.name == GPUI_KEYCHAIN.0 && of_gpui(x))
+                .map(Package::label);
+            let below_gpui = p.name == "objc2-security" && gpui.is_some_and(|x| parents.contains(&&x));
             for par in &parents {
                 let (pn, pv) = (name_of(par), par.rfind('@').map_or("", |i| &par[i + 1..]));
+                if below_gpui && pn == GPUI_KEYCHAIN.0 {
+                    continue;
+                }
                 match reviewed.iter().find(|(n, _)| *n == pn) {
                     None => out.push(KeyFinding {
                         key: format!("{}<-{pn}", p.name),
@@ -320,7 +350,7 @@ pub fn graph_findings(graph: &Graph) -> Vec<KeyFinding> {
                     .into_iter()
                     .flatten()
                     .map(String::as_str)
-                    .filter(|f| KEYCHAIN_FEATURE.is_match(f))
+                    .filter(|f| KEYCHAIN_FEATURE.is_match(f) && !(below_gpui && *f == GPUI_FEATURE))
                     .collect();
                 if !on.is_empty() {
                     out.push(KeyFinding {
@@ -402,7 +432,7 @@ fn reviewed_empty_fixture(p: &Package, rel: &str) -> bool {
     matches!(std::fs::metadata(folder(&p.manifest_path).join(rel)), Ok(m) if m.len() == 0)
 }
 
-/// Layer 3: the Keychain symbols in the sources of the graph's crates. The binding crates define the symbols and are skipped unless
+/// Layer 3: the Keychain symbols, and calls of GPUI's functions for them, in the sources of the graph's crates. The binding crates define the symbols and are skipped unless
 /// `scan_bindings` is set (the positive control scans them to prove the scan sees a real call).
 pub fn source_scan(crates: &[Package], src: &Sources, scan_bindings: bool) -> Scan {
     let mut scan = Scan::default();
@@ -450,7 +480,11 @@ pub fn source_scan(crates: &[Package], src: &Sources, scan_bindings: bool) -> Sc
         scan.read += files.len();
         for (file, text) in &files {
             let mut seen: Vec<&str> = Vec::new();
-            for m in SYMBOLS.captures_iter(text) {
+            let theirs = of_gpui(p);
+            let sys = SYMBOLS
+                .captures_iter(text)
+                .filter(|_| !(theirs && p.name == GPUI_KEYCHAIN.0 && file == GPUI_KEYCHAIN.2));
+            for m in sys.chain(GPUI_CREDENTIALS.captures_iter(text).filter(|_| !theirs)) {
                 let s = m.get(1).map_or("", |g| g.as_str());
                 if !seen.contains(&s) {
                     seen.push(s);
