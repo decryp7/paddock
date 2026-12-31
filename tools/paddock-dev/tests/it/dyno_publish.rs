@@ -11,7 +11,6 @@ use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 const MOVING: &str = "paddock-dyno-latest";
-const LIST: &str = "{\"version\":\"1.2.3\"}";
 const FILES: [&str; 3] = [
     "Paddock Dyno_1.2.3_amd64.deb",
     "Paddock Dyno_1.2.3_amd64.deb.sig",
@@ -44,6 +43,8 @@ struct State {
     answers: Option<usize>,
     /// The server keeps only the first byte of a file.
     loses: bool,
+    /// The server keeps a file under a name without spaces.
+    renames: bool,
 }
 
 impl State {
@@ -136,7 +137,10 @@ impl State {
                 if self.loses {
                     bytes.truncate(1);
                 }
-                let name = name.strip_prefix("name=").unwrap().to_string();
+                let mut name = name.strip_prefix("name=").unwrap().to_string();
+                if self.renames {
+                    name = name.replace(' ', ".");
+                }
                 self.releases[at].assets.push(Asset { id, name, bytes });
                 let release = &self.releases[at];
                 ok(self.asset(release, release.assets.last().unwrap()))
@@ -245,12 +249,21 @@ impl Try {
             job.write(&format!("work/signed/{file}"), &format!("the bytes of {file}"));
         }
         job.write("work/texts/notes.md", "### New\n\n- \"A\" thing\n");
-        job.write("work/texts/latest.json", LIST);
         job.set("GITHUB_SERVER_URL", url);
         job.set("GITEA_TOKEN", "job");
         job.set("MOVING", MOVING);
         job.set("TAG", "dyno-v1.2.3");
-        Try { job, server }
+        let run = Try { job, server };
+        run.names("dyno-v1.2.3");
+        run
+    }
+
+    /// The new list names the package on the page of `tag`.
+    fn names(&self, tag: &str) {
+        let file = FILES[0].replace(' ', "%20");
+        let url = self.state(|state| format!("{}/we/ours/releases/download/{tag}/{file}", state.url));
+        let list = json!({"version": "1.2.3", "platforms": {"linux-x86_64-deb": {"url": url}}});
+        self.job.write("work/texts/latest.json", &list.to_string());
     }
 
     fn publish(&self) -> Output {
@@ -359,6 +372,7 @@ fn a_version_to_try_changes_nothing_for_installed_copies() {
     let mut run = Try::new(&[("latest.json", "1.2.2")]);
     run.job.set("VERSION", "1.2.3-rc.1");
     run.job.set("TAG", "dyno-v1.2.3-rc.1");
+    run.names("dyno-v1.2.3-rc.1");
     let out = run.publish();
     assert!(out.status.success(), "{}", said(&out));
     run.state(|state| {
@@ -403,4 +417,23 @@ fn a_file_that_arrived_in_part_is_never_shown() {
     });
     assert!(run.publish().status.success());
     run.assert_done("the next run");
+}
+
+/// The server keeps the package under another name than the list says. Then an installed copy finds the version and never gets it.
+#[test]
+fn an_address_that_nobody_can_download_from_is_told_to_no_installed_copy() {
+    for (tag, version) in [("dyno-v1.2.3", "1.2.3"), ("dyno-v1.2.3-rc.1", "1.2.3-rc.1")] {
+        let mut run = Try::new(&[("latest.json", "1.2.2")]);
+        run.job.set("TAG", tag);
+        run.job.set("VERSION", version);
+        run.names(tag);
+        run.state(|state| state.renames = true);
+        let out = run.publish();
+        let address = format!("nobody can download {}", run.state(|state| state.url.clone()));
+        assert!(!out.status.success() && said(&out).contains(&address), "{tag}: {}", said(&out));
+        run.state(|state| {
+            assert_eq!(state.list().as_deref(), Some("1.2.2"), "{tag}");
+            assert!(state.did.iter().all(|did| !did.contains("/7/")), "{tag}: {:?}", state.did);
+        });
+    }
 }

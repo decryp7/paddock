@@ -727,6 +727,16 @@ jobs:
           fi
           echo "$TAG has its page."
 
+          # The addresses that installed copies download from, asked as they do it, for the first byte. A version to try is asked too: so it shows
+          # a wrong address before the first version for everybody.
+          addresses=$(jq -er '.platforms[].url' texts/latest.json | sort -u)
+          while read -r address; do
+            if ! curl -sSL --fail --max-time 60 --range 0-0 -o /dev/null "$address"; then
+              echo "::error::publish: nobody can download $address, and installed copies would try to. They were told nothing of $VERSION. Next: run this job again. If it says the same, look at the page of $TAG for the name that the server gave this file, repair the cause and release a higher number."
+              exit 1
+            fi
+          done <<< "$addresses"
+
           if [ "$whole" = false ]; then
             echo "::notice::$TAG is a version to try: it has its page, and no installed copy updates to it."
             exit 0
