@@ -531,7 +531,7 @@ fn every_kind_has_something_to_show(cx: &mut TestAppContext) {
 
 /// The list moves first. At its end the board goes on.
 #[gpui::test]
-fn the_wheel_moves_the_events_before_the_board(cx: &mut TestAppContext) {
+fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
     shut(&stage);
@@ -557,6 +557,16 @@ fn the_wheel_moves_the_events_before_the_board(cx: &mut TestAppContext) {
     let down = f32::from(top()) - 250.0;
     dash.page.resize(1300.0, 700.0);
     dash.page.scroll("board-scroll", 0.0, -down);
+    assert!(dash.page.shows("Alert 60") && !dash.page.shows("Alert 1"));
+    // By key: the list is a stop, and the keys move it.
+    dash.page.click("board-widget-events");
+    let mut stops = 0;
+    while !dash.page.shows("Alert 1") {
+        dash.page.press("tab end");
+        stops += 1;
+        assert!(stops < 100, "the keyboard never comes to the list");
+    }
+    dash.page.press("home");
     assert!(dash.page.shows("Alert 60") && !dash.page.shows("Alert 1"));
     let before = top();
     dash.page.scroll("board-inside-events", 0.0, -100.0);

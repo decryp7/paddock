@@ -597,15 +597,14 @@ impl Place<'_> {
             entries[range].iter().map(one).collect::<Vec<_>>()
         });
         let t = Theme::get(cx);
-        let note = full.then(|| muted(format!("The latest {count} events."), cx));
+        let (gap, note) = (t.space.s1, full.then(|| muted(format!("The latest {count} events."), cx)));
         let moved = place.0.borrow().base_handle.clone();
-        let list = moves_first(&moved)
-            .relative()
+        let list = moves_first(self.name("keys"), "Recent events", &moved, window, cx)
             .flex_1()
             .min_h(px(EVENT))
             .child(list.size_full().track_scroll(&place))
             .vertical_scrollbar(&place);
-        column(t.space.s1).size_full().child(list).children(note).into_any_element()
+        column(gap).size_full().child(list).children(note).into_any_element()
     }
 
     /// What needs the history of the chosen range. Around it stand the buttons that also work without it.
