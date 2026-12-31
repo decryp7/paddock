@@ -6,7 +6,7 @@ use super::machine::Phase;
 use super::*;
 use dyno_agent::Running;
 use dyno_platform::fake::{process, Fake};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Condvar;
 use std::time::Instant;
