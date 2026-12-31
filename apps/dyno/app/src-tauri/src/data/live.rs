@@ -261,6 +261,11 @@ impl<T> Live<T> {
         }
     }
 
+    /// The work that would have brought it did not begin.
+    pub fn refused(&mut self, why: &CommandError) {
+        self.troubled(trouble(why));
+    }
+
     /// The person stopped the work that would have brought it.
     pub fn stopped(&mut self) {
         self.troubled(Trouble::Failed("It was stopped before it finished.".into()));

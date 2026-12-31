@@ -4,6 +4,7 @@ pub(crate) mod causes;
 pub(crate) mod cores;
 pub mod dashboard;
 pub mod disk_map;
+pub mod extras;
 pub(crate) mod parts;
 pub(crate) mod source;
 pub(crate) mod trouble;
@@ -135,12 +136,13 @@ pub const PLACES: [Place; 21] = [
         IconName::Moon,
         "Keeping the computer awake, putting it to sleep, waking others.",
     ),
-    later(
-        "extras",
-        "Extras",
-        IconName::Inbox,
-        "What changed, sleep, start, large files and software.",
-    ),
+    Place {
+        id: "extras",
+        name: "Extras",
+        icon: IconName::Inbox,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| extras::Extras::new(window, cx)).into()),
+    },
     later(
         "lifespan",
         "Lifespan",

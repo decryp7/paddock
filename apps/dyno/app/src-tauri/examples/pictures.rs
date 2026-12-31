@@ -1,8 +1,8 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>]...]`, by default the dashboard. A page that needs more of the
-//! computer gets it in [`computer`] or [`past`].
+//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>][@<x>,<y>]...]`, by default the dashboard. With a point,
+//! that is clicked first, such as a tab. A page that needs more of the computer gets it in [`computer`], [`TOOLS`] or [`past`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -21,6 +21,7 @@ use dyno_app_lib::agent_start::{Paces, Parts};
 use dyno_app_lib::shell::NoPixels;
 use dyno_app_lib::{app, pages, VERSION};
 use dyno_core::alerts::{Alert, AlertKind};
+use dyno_core::extras::changes::{Change, ChangeKind};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, HistoryPoint, Tier};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
@@ -46,6 +47,26 @@ const APPS: [(&str, f32, u64); 7] = [
     ("Mail", 1.4, 820),
     ("Terminal", 0.8, 210),
     ("Notes", 0.3, 180),
+];
+
+/// What the system's own programs say. Without this the agent would ask those of the computer that this runs on.
+const TOOLS: [(&str, &str); 4] = [
+    (
+        "systemd-inhibit",
+        "WHO UID USER PID COMM WHAT WHY MODE\nMusic 1000 sam 2210 music sleep Playing audio block\nBuilder 1000 sam 2315 builder idle Building block\n",
+    ),
+    (
+        "systemd-analyze",
+        "Startup finished in 3.2s (firmware) + 2.1s (loader) + 1.5s (kernel) + 9.7s (userspace) = 16.5s\n5.1s network.service\n2.3s disks.service\n0.8s sound.service\n",
+    ),
+    (
+        "nvidia-smi",
+        "# gpu pid type sm mem enc dec fb command\n0 400 C+G 42 18 - - 2150 Studio\n0 401 G 11 6 - 3 640 Browser\n0 403 G 1 0 - - 96 Music\n",
+    ),
+    (
+        "dpkg-query",
+        "browser\t128.0.1\nbuilder\t4.7.2\nmail\t9.1\nmusic\t2.14.0\nnotes\t1.3.8\nstudio\t26.1\nterminal\t3.0.5\n",
+    ),
 ];
 
 /// How busy the computer is at a time, from 0 to 1: calm waves, more by day, and a peak now and then.
@@ -187,6 +208,19 @@ fn past(store: &Store, now: Timestamp) {
     ] {
         store.put_event(&e).unwrap();
     }
+    let change = |back, kind, title: &str, detail: &str| Change {
+        at: Timestamp(end - back),
+        kind,
+        title: title.into(),
+        detail: detail.into(),
+    };
+    let changes = [
+        change(HOUR, ChangeKind::Updated, "Updated Browser", "127.0.4 to 128.0.1"),
+        change(3 * HOUR, ChangeKind::Installed, "Installed Notes", "Version 1.3.8"),
+        change(26 * HOUR, ChangeKind::StartupAdded, "Music starts with the computer", "Turned on"),
+        change(27 * HOUR, ChangeKind::Removed, "Removed Old Player", ""),
+    ];
+    store.put_changes(&changes, now).unwrap();
     all.commit().unwrap();
 }
 
@@ -233,6 +267,7 @@ fn with_dyno(scheme: Scheme, take: impl FnOnce(&mut Studio)) {
     while !answers(&mut studio) {
         lives(&mut studio, 1);
     }
+    agent.tools("linux", testrig::Tools::new(TOOLS));
     take(&mut studio);
     let link = studio.update(|cx| app::link(cx));
     drop(studio);
@@ -258,6 +293,7 @@ fn main() {
     for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
         with_dyno(scheme, |studio| {
             for id in &ids {
+                let (id, point) = id.split_once('@').map_or((id.as_str(), None), |(id, at)| (id, at.split_once(',')));
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let height = height.parse().expect("a height in units of length");
                 studio.update(|cx| {
@@ -268,8 +304,14 @@ fn main() {
                 let window = studio.update(|cx| cx.windows()[0]);
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
+                let mut file = format!("{id}-{name}.png");
+                if let Some((x, y)) = point {
+                    let number = |n: &str| n.parse().expect("a place in the window");
+                    studio.click(window, number(x), number(y));
+                    file = format!("{id}-{x}-{y}-{name}.png");
+                }
                 lives(studio, 6);
-                let file = Path::new(&out).join(format!("{id}-{name}.png"));
+                let file = Path::new(&out).join(file);
                 studio.picture(window).expect("it can be drawn").save(&file).unwrap();
                 println!("{}", file.display());
             }
