@@ -490,7 +490,7 @@ pub(crate) mod tests {
         let h = hand.clone();
         let canceller = std::thread::spawn(move || {
             while h.stop.lock().unwrap().is_none() {
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::yield_now();
             }
             h.cancel();
         });
