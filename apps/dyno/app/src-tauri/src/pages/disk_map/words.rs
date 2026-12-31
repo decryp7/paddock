@@ -138,7 +138,7 @@ pub(super) fn subtitle(
     let Some(status) = shown else { return what };
     let when = match (&status.state, status.scanned_at) {
         (ScanState::Running, _) if stale => "scan not finished".into(),
-        (ScanState::Running, _) => "scanning now".into(),
+        (ScanState::Running, _) => "being scanned".into(),
         (ScanState::Done, Some(at)) => format!("scanned {}", ago(at, now, zone, region)),
         (ScanState::Done, None) => "scanned".into(),
         (ScanState::Cancelled, _) => "partial scan, stopped by you".into(),
@@ -224,10 +224,13 @@ pub(super) fn saved(status: &DiskScanStatus, region: &Region) -> Option<String> 
     }
     let change = match status.changed_bytes {
         None => String::new(),
-        Some(0) => " As much space is used now as then.".into(),
+        Some(0) => " As much space was used when Dyno opened it as at the scan.".into(),
         Some(n) => {
             let more = if n > 0 { "more" } else { "less" };
-            format!(" {} {more} is used now than then, all in all.", size(n.unsigned_abs(), region))
+            format!(
+                " {} {more} was used when Dyno opened it than at the scan, all in all.",
+                size(n.unsigned_abs(), region)
+            )
         }
     };
     Some(format!("This map was saved.{change} Scan again to see what changed."))
@@ -356,10 +359,10 @@ pub(super) fn space(volume: Option<&Volume>, status: Option<&DiskScanStatus>) ->
     })
 }
 
-/// How full a volume is now, or was when the agent last said it. `None`: it isn't among the volumes that the agent sees.
-pub(super) fn full(volume: Option<&Volume>, old: bool, zone: &TimeZone, region: &Region) -> String {
+/// How full a volume is. `when` says from when that is: "Now", "Last known at 09:21". `None`: it isn't among the volumes that the agent sees.
+pub(super) fn full(volume: Option<&Volume>, when: &str, zone: &TimeZone, region: &Region) -> String {
     let Some(volume) = volume else {
-        return "How full this volume is now is not known: it isn't connected, or Dyno could not read the volumes.".into();
+        return "It is not known how full this volume is: it isn't connected, or Dyno could not read the volumes.".into();
     };
     if !volume.reachable {
         return free(volume, zone, region);
@@ -373,7 +376,8 @@ pub(super) fn full(volume: Option<&Volume>, old: bool, zone: &TimeZone, region: 
         (None, Some(capacity)) => format!("{} in total, ", size(capacity, region)),
         (_, None) => String::new(),
     };
-    let when = if old { "Last known" } else { "Now" };
+    // The agent has not read it for a while, and says since when.
+    let when = if volume.freshness == Freshness::Fresh { when } else { "Last known" };
     format!("{when}{server}: {used}{}", free(volume, zone, region))
 }
 
@@ -580,9 +584,18 @@ mod tests {
         map.origin = ScanOrigin::Saved { saved_at: Timestamp(0) };
         for (changed, says) in [
             (None, "This map was saved. Scan again"),
-            (Some(0), "This map was saved. As much space is used now as then."),
-            (Some(2_000), "This map was saved. 2 KB more is used now than then"),
-            (Some(-2_000), "This map was saved. 2 KB less is used now than then"),
+            (
+                Some(0),
+                "This map was saved. As much space was used when Dyno opened it as at the scan.",
+            ),
+            (
+                Some(2_000),
+                "This map was saved. 2 KB more was used when Dyno opened it than at the scan",
+            ),
+            (
+                Some(-2_000),
+                "This map was saved. 2 KB less was used when Dyno opened it than at the scan",
+            ),
         ] {
             map.changed_bytes = changed;
             let text = plain(&saved(&map, r).unwrap());
@@ -628,10 +641,10 @@ mod tests {
     #[test]
     fn the_space_of_now_and_that_of_the_scan_are_told_apart() {
         let r = &british();
-        let full = |v: Option<&Volume>| super::full(v, false, &TimeZone::UTC, r).replace('\u{a0}', " ");
+        let full = |v: Option<&Volume>| super::full(v, "Now", &TimeZone::UTC, r).replace('\u{a0}', " ");
         let mut volume = inside();
-        let old = super::full(Some(&volume), true, &TimeZone::UTC, r).replace('\u{a0}', " ");
-        assert_eq!(old, "Last known: 8 KB used of 20 KB, 12 KB free");
+        let old = super::full(Some(&volume), "Last known at 09:21", &TimeZone::UTC, r).replace('\u{a0}', " ");
+        assert_eq!(old, "Last known at 09:21: 8 KB used of 20 KB, 12 KB free");
         assert_eq!(full(Some(&volume)), "Now: 8 KB used of 20 KB, 12 KB free");
         (volume.whole_volume, volume.reachable, volume.measured_at) = (false, false, Some(14 * HOUR));
         assert_eq!(full(Some(&volume)), "Not answering since 14:00");
@@ -640,9 +653,14 @@ mod tests {
             full(Some(&volume)),
             "Now on the server's volume: 8 KB used of 20 KB, 12 KB free on the server"
         );
-        (volume.capacity, volume.free) = (None, None);
+        volume.freshness = Freshness::Late;
+        assert_eq!(
+            full(Some(&volume)),
+            "Last known on the server's volume: 8 KB used of 20 KB, 12 KB free on the server, as of 14:00"
+        );
+        (volume.capacity, volume.free, volume.freshness) = (None, None, Freshness::Fresh);
         assert_eq!(full(Some(&volume)), "Free space not reported");
-        assert!(full(None).contains("is not known"));
+        assert!(full(None).starts_with("It is not known"));
 
         let now = Timestamp(10 * DAY);
         let when = |state| from_when(&scan(1, 1, Some(inside()), state), now, &TimeZone::UTC, r);
@@ -713,7 +731,7 @@ mod tests {
             line(&scan(1, 1, Some(inside()), ScanState::Done)),
             "Studio (APFS, internal), scanned 2 hours ago"
         );
-        assert_eq!(line(&scan(1, 1, None, ScanState::Running)), "up (folder), scanning now");
+        assert_eq!(line(&scan(1, 1, None, ScanState::Running)), "up (folder), being scanned");
         assert_eq!(
             line(&scan(1, 1, None, ScanState::Cancelled)),
             "up (folder), partial scan, stopped by you"

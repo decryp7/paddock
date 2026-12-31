@@ -1,14 +1,13 @@
 //! The software of this computer, and the report about it and the hardware.
 
-use super::lines::{fixed, list, name_of, wide, words, Holds, Line, List};
-use super::now;
-use super::read::{drawn, kept, refresh, How, Read};
+use super::kept;
+use super::lines::{answered, fixed, list, name_of, wide, words, Holds, Line, List};
 use crate::commands::Export;
-use crate::data;
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
-use crate::pages::words::{ago, count, NOTHING};
+use crate::pages::words::{count, NOTHING};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::Reply;
@@ -35,19 +34,40 @@ struct Report {
 
 /// The tab.
 pub(super) struct Inventory {
-    read: Entity<Read<SoftwareInventory>>,
+    read: Entity<Asked<Installed>>,
     report: Entity<Report>,
     list: List,
     search: Entity<InputState>,
     menu: menu::Open,
-    _hears: [Subscription; 3],
+    _hears: [Subscription; 4],
 }
 
-fn how() -> How<SoftwareInventory> {
-    How::Job(JobSpec::SoftwareInventory, |output| match output {
-        JobOutput::Software(software) => Some(*software),
-        _ => None,
-    })
+/// What is installed.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Installed;
+
+impl Question for Installed {
+    type Answer = SoftwareInventory;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<SoftwareInventory> {
+        How::Job(JobSpec::SoftwareInventory, |output| match output {
+            JobOutput::Software(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the software".into()
+    }
+
+    fn from(software: &SoftwareInventory) -> From {
+        match software.saved_at {
+            // The agent gives the list it has kept, and reads the system again.
+            Some(at) => From::ReadsAnother(at),
+            None => From::Asked,
+        }
+    }
 }
 
 impl Inventory {
@@ -61,13 +81,15 @@ impl Inventory {
             column: "name",
             order: Order::Up,
         };
-        let (read, report) = (kept::<Read<SoftwareInventory>>(cx), kept::<Report>(cx));
-        read.update(cx, |read, cx| read.first(how(), cx));
+        let (read, report) = (Asked::<Installed>::kept(cx), kept::<Report>(cx));
+        read.update(cx, |read, cx| read.first(Installed, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search installed software"));
+        let [came, draws] = super::hears(&read, Self::sees, cx);
         let mut tab = Self {
             list: list(columns, Some(by_name), "Nothing matches. Try a shorter name or the publisher.", cx),
             _hears: [
-                cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+                came,
+                draws,
                 cx.observe(&report, |_, _, cx| cx.notify()),
                 cx.subscribe(&search, |tab: &mut Self, search, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -87,7 +109,7 @@ impl Inventory {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let lines = self.read.read(cx).last().map(|s| s.items.iter().map(line).collect());
+        let lines = answered(&self.read, cx).map(|s| s.items.iter().map(line).collect());
         self.list.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
     }
@@ -125,6 +147,7 @@ impl Inventory {
                 let answer = saves.await;
                 // conformance: dropped-error — the program ends, and nobody reads the line
                 let _ = report.update(cx, |report, cx| {
+                    // at once: where the report was saved, which does not change.
                     (report.saving, report.said) = (false, saved(answer.into_result(), Region::get(cx)));
                     cx.notify();
                 });
@@ -142,13 +165,6 @@ impl Inventory {
             let more = "The system lists no installed programs that Dyno can read.";
             return Instead::nothing("no-software", "No software found", more).into_any_element();
         }
-        let old = software.saved_at.map(|at| {
-            let words = format!(
-                "This is the last known list, read {}. Dyno is reading the system again.",
-                ago(at, now())
-            );
-            note("old-software", Tone::Info, words, cx)
-        });
         let cut = software.truncated.then(|| {
             let n = Region::get(cx).number(software.items.len() as f64, 0);
             let words = format!("This system has more packages than Dyno lists. The first {n} are shown.");
@@ -156,7 +172,6 @@ impl Inventory {
         });
         column(t.space.s3)
             .size_full()
-            .children(old)
             .child(div().flex_1().min_h(px(0.0)).child(self.list.clone()))
             .children(cut)
             .into_any_element()
@@ -178,10 +193,11 @@ impl Render for Inventory {
                 .into_any_element(),
             Err(why) => note("report-refused", Tone::Danger, why, cx).into_any_element(),
         });
-        let many = self.read.read(cx).last().map(|software| {
+        let many = answered(&self.read, cx).map(|software| {
             let words = programs(self.list.shows(cx), software.items.len() as u64, Region::get(cx));
             said(t.text.body, words).text_color(t.colors.text_muted)
         });
+        let list = self.read.read(cx).draw("software", |software| self.software(software, cx), cx);
         let search = Field::text("search-software", "", &self.search, cx).on(t.colors.bg);
         column(t.space.s3)
             .size_full()
@@ -190,11 +206,11 @@ impl Render for Inventory {
                     .child(div().w(px(280.0)).child(search))
                     .children(many)
                     .child(div().flex_1())
-                    .child(refresh("read-software", &self.read, cx))
+                    .child(self.read.read(cx).refresh("read-software"))
                     .child(export),
             )
             .children(became)
-            .child(drawn("software", &self.read, |software| self.software(software, cx), cx))
+            .child(div().flex_1().min_h(px(0.0)).child(list))
             .children(menu::shown(&self.menu))
     }
 }

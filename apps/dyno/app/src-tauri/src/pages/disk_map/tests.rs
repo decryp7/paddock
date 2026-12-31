@@ -121,7 +121,7 @@ pub(super) fn does<T>(done: Result<T, &str>) -> Outcome<T> {
 
 /// A map of the agent with this number.
 pub(super) fn of(agent: u32, scan: u64) -> Of<u64> {
-    let mut live = Live::default();
+    let mut live = Live::told();
     live.came(answer(agent, Ok(scan)));
     live.of(|scan| Some(*scan)).unwrap()
 }
@@ -386,6 +386,21 @@ fn a_map_of_an_agent_that_went_is_old() {
     assert!(why.is_some() && !current);
     // One that came back and cannot give its list of maps.
     let mut model = page(vec![done(1)]);
+    // The space of the volume is of now only when the newest question has its answer (366).
+    let is_now = |model: &Model| {
+        let when = model.volumes_when(&standing(1), &jiff::tz::TimeZone::UTC, &british());
+        assert_eq!(when == "Now", model.volumes_are_now(&standing(1)), "{when}");
+        when == "Now"
+    };
+    assert!(is_now(&model));
+    model.begins();
+    assert!(!is_now(&model), "a newer one is on its way");
+    model.volumes_came(super::tests::says(Ok(vec![inside()])));
+    assert!(is_now(&model));
+    model.begins();
+    model.volumes_came(super::tests::says(Err("No volumes.")));
+    assert!(!is_now(&model));
+    model.volumes_came(super::tests::says(Ok(vec![inside()])));
     model.begins();
     assert_eq!(model.stale(&standing(1)), None, "it is asked");
     model.volumes_came(super::tests::says(Ok(vec![inside()])));

@@ -1,5 +1,6 @@
 //! The rows of every table on the page: words in cells, in one list or in groups that fold.
 
+use crate::data::{self, Asked, Question};
 use crate::pages::parts::{badge, Tone};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
@@ -297,6 +298,11 @@ pub(super) fn list(columns: Vec<Column>, sort: Option<Sort>, empty: &'static str
             None => table,
         }
     })
+}
+
+/// The last answer, to make the rows of a table from it. How old it is is said by [`Asked::draw`], and the table stands only in that.
+pub(super) fn answered<'a, Q: Question>(asked: &'a Entity<Asked<Q>>, cx: &'a App) -> Option<&'a Q::Answer> {
+    data::all(asked.read(cx)).shows(&data::standing(cx)).however_old()
 }
 
 /// What a table does with its rows.

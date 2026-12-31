@@ -17,7 +17,15 @@ const LOOKS: [&str; 6] = [
     ".last_known()",
 ];
 /// So they are used in these files only. The list only gets shorter.
-const LOOKERS: [&str; 3] = ["pages/dashboard/charts.rs", "pages/dashboard/model.rs", "pages/dashboard/view.rs"];
+const LOOKERS: [&str; 5] = [
+    "pages/dashboard/charts.rs",
+    "pages/dashboard/model.rs",
+    "pages/dashboard/view.rs",
+    // The rows of a table, which stands only in what `Asked::draw` draws.
+    "pages/extras/lines.rs",
+    // It chooses the map from the last list, and says above it why that is not up to date.
+    "pages/disk_map/model.rs",
+];
 /// A plain value of the agent, without its time. On the line before stands what becomes of it at once.
 const PLAIN: &str = ".into_result()";
 const AT_ONCE: &str = "// at once: ";

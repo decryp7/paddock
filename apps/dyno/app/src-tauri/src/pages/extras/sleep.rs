@@ -1,7 +1,7 @@
 //! What keeps the computer awake, and what woke it.
 
-use super::lines::{fixed, list, wide, words, Holds, Line, List};
-use super::read::{drawn, kept, refresh, How, Read};
+use super::lines::{answered, fixed, list, wide, words, Holds, Line, List};
+use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, row, said, title};
 use crate::pages::source::source;
 use crate::pages::words::{count, duration, NOTHING};
@@ -16,17 +16,34 @@ use paddock_desktop::state::Instead;
 
 /// The tab.
 pub(super) struct Sleep {
-    read: Entity<Read<SleepReport>>,
+    read: Entity<Asked<Awake>>,
     blockers: List,
     wakes: List,
-    _hears: Subscription,
+    _hears: [Subscription; 2],
 }
 
-fn how() -> How<SleepReport> {
-    How::Job(JobSpec::SleepBlockers, |output| match output {
-        JobOutput::Sleep(report) => Some(*report),
-        _ => None,
-    })
+/// What keeps it awake.
+#[derive(Debug, Clone, PartialEq)]
+struct Awake;
+
+impl Question for Awake {
+    type Answer = SleepReport;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<SleepReport> {
+        How::Job(JobSpec::SleepBlockers, |output| match output {
+            JobOutput::Sleep(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "sleep".into()
+    }
+
+    fn from(_: &SleepReport) -> From {
+        From::Asked
+    }
 }
 
 impl Sleep {
@@ -38,12 +55,12 @@ impl Sleep {
             fixed("held", "Held for", 120.0).number(),
         ];
         let wakes = vec![fixed("when", "When", 190.0).always(), wide("reason", "What woke it", 1.0)];
-        let read = kept::<Read<SleepReport>>(cx);
-        read.update(cx, |read, cx| read.first(how(), cx));
+        let read = Asked::<Awake>::kept(cx);
+        read.update(cx, |read, cx| read.first(Awake, cx));
         let mut tab = Self {
             blockers: list(blockers, None, "", cx),
             wakes: list(wakes, None, "", cx),
-            _hears: cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+            _hears: super::hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);
@@ -51,7 +68,7 @@ impl Sleep {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let report = self.read.read(cx).last();
+        let report = answered(&self.read, cx);
         let blockers = report.map(|r| r.blockers.iter().map(blocker).collect());
         let wakes = report.map(|r| r.wakes.iter().map(|w| wake(w, Region::get(cx))).collect());
         self.blockers.holds_lines(blockers.unwrap_or_default(), cx);
@@ -114,7 +131,7 @@ impl Sleep {
                     many(&report.blockers_unavailable, report.blockers.len(), "program", "programs"),
                 )
                 .child(div().flex_1())
-                .child(refresh("read-sleep", &self.read, cx)),
+                .child(self.read.read(cx).refresh("read-sleep")),
             )
             .children(via)
             .child(blockers)
@@ -133,7 +150,7 @@ impl Render for Sleep {
             .size_full()
             .flex()
             .flex_col()
-            .child(drawn("sleep", &self.read, |report| self.report(report, cx), cx))
+            .child(self.read.read(cx).draw("sleep", |report| self.report(report, cx), cx))
     }
 }
 

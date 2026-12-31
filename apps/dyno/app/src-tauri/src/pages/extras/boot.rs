@@ -1,8 +1,7 @@
 //! How long the computer took to start, and what slowed it.
 
-use super::lines::{fixed, list, number, wide, words, Holds, List};
-use super::now;
-use super::read::{drawn, kept, refresh, How, Read};
+use super::lines::{answered, fixed, list, number, wide, words, Holds, List};
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::words::{duration, moment, NOTHING};
 use dyno_core::extras::boot::{BootReport, BootRow};
@@ -20,16 +19,33 @@ const BARS: usize = 12;
 
 /// The tab.
 pub(super) struct Boot {
-    read: Entity<Read<BootReport>>,
+    read: Entity<Asked<Starts>>,
     slowest: List,
-    _hears: Subscription,
+    _hears: [Subscription; 2],
 }
 
-fn how() -> How<BootReport> {
-    How::Job(JobSpec::BootAnalysis, |output| match output {
-        JobOutput::Boot(report) => Some(*report),
-        _ => None,
-    })
+/// How the computer started.
+#[derive(Debug, Clone, PartialEq)]
+struct Starts;
+
+impl Question for Starts {
+    type Answer = BootReport;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<BootReport> {
+        How::Job(JobSpec::BootAnalysis, |output| match output {
+            JobOutput::Boot(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the start-ups".into()
+    }
+
+    fn from(_: &BootReport) -> From {
+        From::Asked
+    }
 }
 
 impl Boot {
@@ -38,11 +54,11 @@ impl Boot {
             wide("name", "Service or program", 1.0).always(),
             fixed("delay", "Delay", 130.0).number(),
         ];
-        let read = kept::<Read<BootReport>>(cx);
-        read.update(cx, |read, cx| read.first(how(), cx));
+        let read = Asked::<Starts>::kept(cx);
+        read.update(cx, |read, cx| read.first(Starts, cx));
         let mut tab = Self {
             slowest: list(columns, None, "", cx),
-            _hears: cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+            _hears: super::hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);
@@ -51,7 +67,7 @@ impl Boot {
 
     fn sees(&mut self, cx: &mut Context<Self>) {
         let region = Region::get(cx);
-        let steps = self.read.read(cx).last().map(|r| &*r.slowest).unwrap_or_default();
+        let steps = answered(&self.read, cx).map(|r| &*r.slowest).unwrap_or_default();
         let lines = steps
             .iter()
             .map(|step| vec![words(step.name.clone()), number(Some(step.secs.into()), |s| seconds(s, region))])
@@ -61,8 +77,8 @@ impl Boot {
     }
 
     fn report(&self, report: &BootReport, cx: &App) -> AnyElement {
-        let (t, region, zone) = (Theme::get(cx), Region::get(cx), TimeZone::system());
-        let again = refresh("read-boot", &self.read, cx);
+        let (t, region, zone, now) = (Theme::get(cx), Region::get(cx), TimeZone::system(), data::standing(cx).time());
+        let again = self.read.read(cx).refresh("read-boot");
         if report.boots.is_empty() && report.last_total_secs.is_none() {
             let why = report
                 .steps_unavailable
@@ -75,7 +91,7 @@ impl Boot {
         }
         let started = report.boots.first().map_or_else(
             || "Start time not known".into(),
-            |boot| format!("Started {}", moment(boot.at, now(), &zone, region)),
+            |boot| format!("Started {}", moment(boot.at, now, &zone, region)),
         );
         let last = row(t.space.s4)
             .flex_wrap()
@@ -87,7 +103,7 @@ impl Boot {
             )
             .children(report.verdict.clone().map(|v| said(t.text.body, v).flex_1().min_w(px(200.0))))
             .child(again);
-        let bars = bars(&report.boots, region, |boot| moment(boot.at, now(), &zone, region));
+        let bars = bars(&report.boots, region, |boot| moment(boot.at, now, &zone, region));
         let chart = (bars.len() >= 2).then(|| {
             card(cx)
                 .child(title("Time until the system was up", cx))
@@ -129,7 +145,7 @@ impl Render for Boot {
             .size_full()
             .flex()
             .flex_col()
-            .child(drawn("boot", &self.read, |report| self.report(report, cx), cx))
+            .child(self.read.read(cx).draw("boot", |report| self.report(report, cx), cx))
     }
 }
 

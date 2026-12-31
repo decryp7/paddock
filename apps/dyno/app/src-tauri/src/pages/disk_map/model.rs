@@ -1,14 +1,15 @@
 //! Which map the page shows and which answers still count. The agent owns every size; nothing here knows a window, a clock or the agent.
 //! What happens is told to the [`Model`], and it gives back what is to be asked of the agent.
 
-use crate::data::{Answer, Live, Of, Outcome, Shows, Standing};
-use crate::pages::parts::last;
+use crate::data::{all, Answer, Live, Of, Outcome, Shows, Standing};
 use crate::pages::trouble::said;
 use dyno_core::disk::index::{DiskChildren, DiskNode, DiskRings, NodeKind, RingNode};
 use dyno_core::disk::scan::{DiskScanStatus, DiskTarget, ScanOrigin, ScanState};
 use dyno_core::disk::settings::RefreshOnOpen;
 use dyno_core::disk::volume::{Volume, VolumeLocation};
 use dyno_core::time::{Timestamp, DAY};
+use gpui::number::Region;
+use jiff::tz::TimeZone;
 use paddock_desktop::state::Trouble;
 use std::collections::HashSet;
 
@@ -113,7 +114,6 @@ struct Out {
 }
 
 /// The disk map without its window.
-#[derive(Default)]
 pub(super) struct Model {
     volumes: Live<Vec<Volume>>,
     /// They came since the page began.
@@ -152,6 +152,35 @@ pub(super) struct Model {
     wants: u32,
     /// Whether it was asked already if a saved map is to be scanned again by itself.
     asked_to_refresh: bool,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            volumes: Live::told(),
+            volumes_known: Default::default(),
+            chosen: Default::default(),
+            scans: Live::told(),
+            scans_known: Default::default(),
+            missed: Default::default(),
+            heard: Default::default(),
+            shown: Default::default(),
+            about: Default::default(),
+            trail: Default::default(),
+            seen: Default::default(),
+            no_level: Default::default(),
+            no_rings: Default::default(),
+            trouble: Default::default(),
+            view: Default::default(),
+            leaves_out: Default::default(),
+            starting: Default::default(),
+            turn: Default::default(),
+            out: Default::default(),
+            again: Default::default(),
+            wants: Default::default(),
+            asked_to_refresh: Default::default(),
+        }
+    }
 }
 
 pub(super) fn opens(node: &DiskNode) -> bool {
@@ -227,12 +256,12 @@ impl Model {
 
     /// The volumes that were known last.
     pub fn volumes(&self) -> &[Volume] {
-        last(&self.volumes).map_or(&[], Vec::as_slice)
+        self.volumes.last_known().map_or(&[], Vec::as_slice)
     }
 
     /// The newest word on each map that the agent has, the oldest map first.
     pub fn scans(&self) -> &[DiskScanStatus] {
-        last(&self.scans).map_or(&[], Vec::as_slice)
+        self.scans.last_known().map_or(&[], Vec::as_slice)
     }
 
     /// The map that is seen. Its last word stays when the agent is away.
@@ -251,12 +280,17 @@ impl Model {
 
     /// Why the page may show what isn't so any more. `None`: it shows what the agent says, or that is on its way.
     pub fn stale(&self, now: &Standing) -> Option<Stale> {
-        why(&self.scans.shows(now)).or_else(|| why(&self.volumes.shows(now)))
+        why(&all(&self.scans).shows(now)).or_else(|| why(&all(&self.volumes).shows(now)))
     }
 
-    /// Whether the volumes are those that the agent knew last, and not those of now.
-    pub fn volumes_are_old(&self, now: &Standing) -> bool {
-        why(&self.volumes.shows(now)).is_some()
+    /// Whether these are the volumes as they are.
+    pub fn volumes_are_now(&self, now: &Standing) -> bool {
+        matches!(all(&self.volumes).shows(now), Shows::Now(_))
+    }
+
+    /// From when the volumes are: "Now", or "Last known at 09:21".
+    pub fn volumes_when(&self, now: &Standing, zone: &TimeZone, region: &Region) -> String {
+        all(&self.volumes).shows(now).when(now, zone, region)
     }
 
     /// Whether the agent that answers now has these maps, so that it can do something with them.
@@ -339,9 +373,9 @@ impl Model {
 
     /// The setting for saved maps. One that is older than it says is scanned again, once each time that Dyno runs.
     pub fn refresh_came(&mut self, answer: Answer<RefreshOnOpen>, now: Timestamp) -> Vec<Ask> {
-        let mut when = Live::default();
+        let mut when = Live::told();
         when.came(answer);
-        let limit = match last(&when).copied().unwrap_or(RefreshOnOpen::Off) {
+        let limit = match when.last_known().copied().unwrap_or(RefreshOnOpen::Off) {
             RefreshOnOpen::Off => return Vec::new(),
             RefreshOnOpen::OlderThanDay => DAY,
             RefreshOnOpen::OlderThanWeek => 7 * DAY,
@@ -400,8 +434,8 @@ impl Model {
         self.out = Some(Out {
             turn: self.turn,
             trail: self.trail.clone(),
-            level: Live::default(),
-            rings: Live::default(),
+            level: Live::told(),
+            rings: Live::told(),
             rings_ended: read.all,
         });
         let rings = (!read.all).then(|| Ask::Rings(read.clone()));
@@ -437,7 +471,10 @@ impl Model {
             level.children.extend(page.children.into_iter().filter(|c| !there.contains(&c.id)));
             level.next_offset = page.next_offset;
         });
-        let more = last(&out.level).and_then(|l| l.next_offset.filter(|_| (l.children.len() as u64) < u64::from(self.wants)));
+        let more = out
+            .level
+            .last_known()
+            .and_then(|l| l.next_offset.filter(|_| (l.children.len() as u64) < u64::from(self.wants)));
         match more {
             Some(offset) => vec![Ask::Level { read, offset }],
             None => self.ends_read_when_all_is_there(),
@@ -456,18 +493,21 @@ impl Model {
 
     fn ends_read_when_all_is_there(&mut self) -> Vec<Ask> {
         let whole = |o: &mut Out| {
-            let more = last(&o.level).is_none_or(|l| l.next_offset.is_some() && (l.children.len() as u64) < u64::from(self.wants));
+            let more = o
+                .level
+                .last_known()
+                .is_none_or(|l| l.next_offset.is_some() && (l.children.len() as u64) < u64::from(self.wants));
             !more && o.rings_ended
         };
         let Some(out) = self.out.take_if(whole) else {
             return Vec::new();
         };
-        if let Some(level) = last(&out.level).cloned() {
+        if let Some(level) = out.level.last_known().cloned() {
             self.no_level = None;
             self.seen = Some(Seen {
                 trail: out.trail,
                 level,
-                rings: last(&out.rings).cloned(),
+                rings: out.rings.last_known().cloned(),
             });
         }
         self.ends_read()
@@ -570,6 +610,7 @@ impl Model {
 
     /// The person chose a folder, or none.
     pub fn folder_came(&mut self, outcome: Outcome<Option<String>>) -> Vec<Ask> {
+        // at once: the folder that the person chose is scanned.
         match outcome.into_result() {
             Ok(Some(path)) => self.start(DiskTarget::Folder { path }, None),
             Ok(None) => Vec::new(),

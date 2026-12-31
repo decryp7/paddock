@@ -1,10 +1,10 @@
 //! When Dyno's own heavier work may run.
 
-use super::now;
+use super::lines::answered;
 use crate::commands::Commands;
-use crate::data::{self, Live};
+use crate::data::{self, Asked, Came, Counts, From, How, Question};
 use crate::dto::{CommandError, ErrorCode};
-use crate::pages::parts::{card, column, last, note, row, said, text, Tone};
+use crate::pages::parts::{card, column, note, row, said, text, Tone};
 use crate::pages::trouble;
 use crate::pages::words::moment;
 use dyno_core::extras::maintenance::{MaintenanceSettings, MaintenanceStatus, Weekday, Window as Hours, MAX_WINDOWS};
@@ -18,9 +18,10 @@ use gpui::field::Field;
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    div, px, AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
 };
 use jiff::tz::TimeZone;
+use std::time::Duration;
 
 const DAYS: [(Weekday, &str); 7] = [
     (Weekday::Mon, "Mon"),
@@ -180,13 +181,64 @@ fn says(status: &MaintenanceStatus, now: Timestamp, zone: &TimeZone, region: &Re
             open_now: true,
             closes_at: Some(closes),
             ..
-        } => (Tone::Good, format!("Open now, until {}.", at(*closes))),
-        MaintenanceStatus { open_now: true, .. } => (Tone::Good, "Open now.".into()),
+        } => (Tone::Good, format!("Open until {}.", at(*closes))),
+        MaintenanceStatus { open_now: true, .. } => (Tone::Good, "Open.".into()),
         MaintenanceStatus {
             next_opens_at: Some(opens),
             ..
-        } => (Tone::Info, format!("Closed now. The next window opens {}.", at(*opens))),
+        } => (Tone::Info, format!("Closed. The next window opens {}.", at(*opens))),
         _ => (Tone::Info, "Closed. No window opens in the coming week.".into()),
+    }
+}
+
+/// So often both are asked for: a window opens and closes without a word, and somebody else can change them.
+pub(super) const EACH: Duration = Duration::from_secs(60);
+
+/// The windows that are set.
+#[derive(Debug, Clone, PartialEq)]
+struct Windows;
+
+impl Question for Windows {
+    type Answer = MaintenanceSettings;
+    const COUNTS: Counts = Counts::each(EACH);
+
+    fn how(&self) -> How<MaintenanceSettings> {
+        How::Ask(Request::Settings, |reply| match reply {
+            Reply::Settings(settings) => Some(settings.maintenance),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the windows".into()
+    }
+
+    fn from(_: &MaintenanceSettings) -> From {
+        From::Asked
+    }
+}
+
+/// Whether heavier work can run.
+#[derive(Debug, Clone, PartialEq)]
+struct IsOpen;
+
+impl Question for IsOpen {
+    type Answer = MaintenanceStatus;
+    const COUNTS: Counts = Counts::each(EACH);
+
+    fn how(&self) -> How<MaintenanceStatus> {
+        How::Ask(Request::Maintenance, |reply| match reply {
+            Reply::Maintenance(status) => Some(status),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the windows".into()
+    }
+
+    fn from(_: &MaintenanceStatus) -> From {
+        From::Asked
     }
 }
 
@@ -199,8 +251,8 @@ struct Fields {
 
 /// The tab.
 pub(super) struct Maintenance {
-    settings: Live<MaintenanceSettings>,
-    status: Live<MaintenanceStatus>,
+    settings: Entity<Asked<Windows>>,
+    status: Entity<Asked<IsOpen>>,
     /// The windows that the draft began with. They can change in another window meanwhile.
     began_with: Option<MaintenanceSettings>,
     draft: Draft,
@@ -209,7 +261,8 @@ pub(super) struct Maintenance {
     refused: Option<String>,
     /// Somebody else changed the windows while the person was editing them.
     elsewhere: bool,
-    _hears: Subscription,
+    _asks: Task<()>,
+    _hears: [Subscription; 3],
 }
 
 fn settings(commands: &Commands) -> Result<Box<dyno_core::settings::Settings>, CommandError> {
@@ -240,20 +293,26 @@ fn save(commands: &Commands, seen: &MaintenanceSettings, windows: MaintenanceSet
 
 impl Maintenance {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = |reply| match reply {
-            Reply::Settings(settings) => Some(settings.maintenance),
-            _ => None,
-        };
-        let status = |reply| match reply {
-            Reply::Maintenance(status) => Some(status),
-            _ => None,
-        };
-        let this = cx.entity();
+        let (settings, status) = (cx.new(Asked::<Windows>::new), cx.new(Asked::<IsOpen>::new));
+        settings.update(cx, |asked, cx| asked.ask(Windows, cx));
+        status.update(cx, |asked, cx| asked.ask(IsOpen, cx));
+        let asks = cx.spawn(async move |tab, cx| loop {
+            cx.background_executor().timer(EACH).await;
+            if tab.update(cx, |tab: &mut Self, cx| tab.asks_quietly(cx)).is_err() {
+                // The page is closed.
+                return;
+            }
+        });
         Self {
-            settings: Live::asked(cx, |tab: &mut Self| &mut tab.settings, |_| Request::Settings, settings, |_, _| {}),
-            status: Live::asked(cx, |tab: &mut Self| &mut tab.status, |_| Request::Maintenance, status, |_, _| {}),
+            _hears: [
+                cx.subscribe_in(&settings, window, |tab, _, _: &Came, window, cx| tab.sees(window, cx)),
+                cx.observe(&settings, |_, _, cx| cx.notify()),
+                cx.observe(&status, |_, _, cx| cx.notify()),
+            ],
+            _asks: asks,
+            settings,
+            status,
             began_with: None,
-            _hears: cx.observe_in(&this, window, |tab, _, window, cx| tab.sees(window, cx)),
             draft: Draft::default(),
             fields: Vec::new(),
             saving: false,
@@ -262,9 +321,14 @@ impl Maintenance {
         }
     }
 
+    fn asks_quietly(&self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |asked, cx| asked.again_quietly(cx));
+        self.status.update(cx, |asked, cx| asked.again_quietly(cx));
+    }
+
     /// Other windows came. What the person is editing stays, and the page says so.
     fn sees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let known = last(&self.settings);
+        let known = answered(&self.settings, cx);
         if known == self.began_with.as_ref() {
             return;
         }
@@ -344,8 +408,7 @@ impl Maintenance {
             let _ = tab.update(cx, |tab, cx| {
                 tab.saving = false;
                 tab.refused = answer.problem().map(trouble::said);
-                tab.settings.again_quietly(cx);
-                tab.status.again_quietly(cx);
+                tab.asks_quietly(cx);
                 cx.notify();
             });
         })
@@ -398,7 +461,7 @@ impl Maintenance {
     fn form(&self, settings: &MaintenanceSettings, status: &MaintenanceStatus, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
         let draft = &self.draft;
-        let (tone, words) = says(status, now(), &TimeZone::system(), Region::get(cx));
+        let (tone, words) = says(status, data::standing(cx).time(), &TimeZone::system(), Region::get(cx));
         let label = "Only run heavier work in these windows";
         let switch = Switch::new("only-in-windows")
             .checked(draft.enabled)
@@ -462,8 +525,8 @@ impl Maintenance {
 
 impl Render for Maintenance {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let both = self.settings.with(&self.status, &data::standing(cx));
-        let form = data::draw(both, "maintenance", |(settings, status)| self.form(settings, status, cx), cx);
+        let both = data::all((self.settings.read(cx), self.status.read(cx)));
+        let form = both.draw("maintenance", |(settings, status)| self.form(settings, status, cx), cx);
         div().size_full().flex().flex_col().child(form)
     }
 }
@@ -563,11 +626,11 @@ mod tests {
             says(false, true, None, None),
             "Not limited: heavier background work can run at any time."
         );
-        assert_eq!(says(true, true, None, None), "Open now.");
-        assert_eq!(says(true, true, Some(2), None), "Open now, until 14:00.");
+        assert_eq!(says(true, true, None, None), "Open.");
+        assert_eq!(says(true, true, Some(2), None), "Open until 14:00.");
         assert_eq!(
             says(true, false, None, Some(24)),
-            "Closed now. The next window opens 12 Jan 1970, 12:00."
+            "Closed. The next window opens 12 Jan 1970, 12:00."
         );
         assert_eq!(says(true, false, None, None), "Closed. No window opens in the coming week.");
     }

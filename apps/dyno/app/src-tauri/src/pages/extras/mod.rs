@@ -1,10 +1,12 @@
 //! More ways to look at the computer, one below each tab. A tab reads when it is opened for the first time.
 
 use super::parts::{column, heading, row};
-use dyno_core::time::Timestamp;
+use crate::data::{self, Asked, Came, Question};
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
-use gpui::{div, px, AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{div, px, AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use lines::{Holds, List};
 
 mod apps;
@@ -15,7 +17,6 @@ mod gpu;
 mod inventory;
 mod lines;
 mod maintenance;
-mod read;
 mod sleep;
 #[cfg(test)]
 mod tests;
@@ -88,14 +89,14 @@ impl Extras {
             tab: 0,
             open: Default::default(),
         };
-        let left = read::kept::<Left>(cx).read(cx).0;
+        let left = kept::<Left>(cx).read(cx).0;
         page.opens(left, window, cx);
         page
     }
 
     fn opens(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
-        read::kept::<Left>(cx).update(cx, |left, _| left.0 = tab);
+        kept::<Left>(cx).update(cx, |left, _| left.0 = tab);
         if self.open[tab].is_none() {
             self.open[tab] = Some((TABS[tab].opens)(window, cx));
         }
@@ -120,8 +121,29 @@ impl Render for Extras {
     }
 }
 
-fn now() -> Timestamp {
-    Timestamp(jiff::Timestamp::now().as_millisecond())
+/// The one `T` of this program, made when somebody first wants it. It outlives the page: whoever comes back finds it as it was.
+fn kept<T: Default + 'static>(cx: &mut App) -> Entity<T> {
+    struct Kept<T>(Entity<T>);
+    impl<T: 'static> Global for Kept<T> {}
+    if let Some(kept) = cx.try_global::<Kept<T>>() {
+        return kept.0.clone();
+    }
+    let new = cx.new(|_| T::default());
+    cx.set_global(Kept(new.clone()));
+    new
+}
+
+/// Calls `sees` after each answer, and draws the tab again when anything about the question changes.
+fn hears<V: 'static, Q: Question>(asked: &Entity<Asked<Q>>, sees: fn(&mut V, &mut Context<V>), cx: &mut Context<V>) -> [Subscription; 2] {
+    let came = cx.subscribe(asked, move |tab, _, _: &Came, cx| sees(tab, cx));
+    [came, cx.observe(asked, |_, _, cx| cx.notify())]
+}
+
+/// The day it is, for words such as "Yesterday" in rows that are made only when an answer comes.
+fn today(cx: &App) -> Option<Date> {
+    // conformance: dropped-error — a clock beyond all calendars has no day, and the rows then say only the time
+    let now = jiff::Timestamp::from_millisecond(data::standing(cx).time().millis()).ok()?;
+    Some(now.to_zoned(TimeZone::system()).date())
 }
 
 /// Opens and folds all groups of a table.

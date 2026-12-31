@@ -35,7 +35,7 @@ impl DiskMap {
             shown,
             self.model.volume(),
             self.stale(cx).is_some(),
-            now(),
+            self.standing(cx).time(),
             &TimeZone::system(),
             Region::get(cx),
         );
@@ -145,9 +145,11 @@ impl DiskMap {
         let space = words::space(volume, self.model.shown())?;
         let size = |bytes| words::size(bytes, region);
         let zone = TimeZone::system();
-        let old = self.model.volumes_are_old(&self.standing(cx));
-        let line = words::full(self.model.volume_now(), old, &zone, region);
-        let when = self.model.shown().map(|s| words::from_when(s, now(), &zone, region));
+        let standing = self.standing(cx);
+        let when = self.model.volumes_when(&standing, &zone, region);
+        let is_now = self.model.volumes_are_now(&standing);
+        let line = words::full(self.model.volume_now(), &when, &zone, region);
+        let when = self.model.shown().map(|s| words::from_when(s, standing.time(), &zone, region));
         let parts = [
             ("Counted", Some(space.counted), draw::fill(What::Loose(0), t.accent.control, t)),
             (
@@ -199,7 +201,7 @@ impl DiskMap {
                 .gap(t.space.s1)
                 .child(
                     div()
-                        .debug_selector(move || if old { "space-last-known" } else { "space" }.into())
+                        .debug_selector(move || if is_now { "space" } else { "space-last-known" }.into())
                         .child(line),
                 )
                 .child(whole.children(bar))

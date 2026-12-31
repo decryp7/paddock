@@ -1,7 +1,7 @@
 //! What each app sent, received and cost in energy.
 
-use super::lines::{fixed, left_out, list, number, wide, words, Holds, Line, List};
-use super::read::{drawn, kept, refresh, How, Read};
+use super::lines::{answered, fixed, left_out, list, number, wide, words, Holds, Line, List};
+use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::memory;
 use dyno_core::extras::usage::{AppUsageRow, UsageReport};
@@ -14,11 +14,11 @@ use paddock_desktop::state::Instead;
 
 /// The tab.
 pub(super) struct Apps {
-    read: Entity<Read<UsageReport>>,
+    read: Entity<Asked<Usage>>,
     list: List,
     /// What the columns of the list were made for.
     measured: Measured,
-    _hears: Subscription,
+    _hears: [Subscription; 2],
 }
 
 /// What this computer can measure.
@@ -96,22 +96,39 @@ fn no_apps(report: &UsageReport) -> Option<&'static str> {
     }
 }
 
-fn how() -> How<UsageReport> {
-    How::Job(JobSpec::AppUsage, |output| match output {
-        JobOutput::AppUsage(report) => Some(*report),
-        _ => None,
-    })
+/// What the apps used.
+#[derive(Debug, Clone, PartialEq)]
+struct Usage;
+
+impl Question for Usage {
+    type Answer = UsageReport;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<UsageReport> {
+        How::Job(JobSpec::AppUsage, |output| match output {
+            JobOutput::AppUsage(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the apps".into()
+    }
+
+    fn from(_: &UsageReport) -> From {
+        From::Asked
+    }
 }
 
 impl Apps {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let read = kept::<Read<UsageReport>>(cx);
-        read.update(cx, |read, cx| read.first(how(), cx));
-        let measured = Measured::of(read.read(cx).last());
+        let read = Asked::<Usage>::kept(cx);
+        read.update(cx, |read, cx| read.first(Usage, cx));
+        let measured = Measured::of(answered(&read, cx));
         let mut tab = Self {
             list: measured.list(cx),
             measured,
-            _hears: cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+            _hears: super::hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);
@@ -119,7 +136,7 @@ impl Apps {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let report = self.read.read(cx).last();
+        let report = answered(&self.read, cx);
         let measured = Measured::of(report);
         let lines = report.map(|r| r.apps.iter().map(|app| measured.line(app, Region::get(cx))).collect());
         if measured != self.measured {
@@ -157,7 +174,7 @@ impl Apps {
                             .min_w(px(0.0))
                             .text_color(t.colors.text_muted),
                     )
-                    .child(refresh("read-apps", &self.read, cx)),
+                    .child(self.read.read(cx).refresh("read-apps")),
             )
             .children(body)
             .into_any_element()
@@ -170,7 +187,7 @@ impl Render for Apps {
             .size_full()
             .flex()
             .flex_col()
-            .child(drawn("apps", &self.read, |report| self.report(report, cx), cx))
+            .child(self.read.read(cx).draw("apps", |report| self.report(report, cx), cx))
     }
 }
 

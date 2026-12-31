@@ -2,6 +2,8 @@
 
 use super::lines::{Group, Line};
 use crate::app::tests::Stage;
+use crate::data::{self, Asked};
+use crate::link::ports::Launcher;
 use crate::testrig::Tools;
 
 use dyno_core::disk::settings::RefreshOnOpen;
@@ -65,12 +67,13 @@ fn each_tab_shows_what_the_agent_found(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     stage.until("the changes are read", || main.shows("no-changes"));
     for (tab, parts) in [
-        ("tab-sleep", &["row-0", "read-sleep"][..]),
-        ("tab-boot", &["row-0", "read-boot"]),
-        ("tab-apps", &["no-energy", "read-apps"]),
-        ("tab-gpu", &["row-0", "read-gpu", "From nvidia-smi pmon."]),
+        // What is read once says from when it is.
+        ("tab-sleep", &["row-0", "read-sleep", "sleep-time"][..]),
+        ("tab-boot", &["row-0", "read-boot", "boot-time"]),
+        ("tab-apps", &["no-energy", "read-apps", "apps-time"]),
+        ("tab-gpu", &["row-0", "read-gpu", "From nvidia-smi pmon.", "gpu-time"]),
         ("tab-files", &["no-folder", "choose-folder"]),
-        ("tab-inventory", &["row-0", "3\u{a0}programs"]),
+        ("tab-inventory", &["row-0", "3\u{a0}programs", "software-time"]),
         ("tab-maintenance", &["windows-now", "only-in-windows"]),
     ] {
         main.click(tab);
@@ -121,10 +124,47 @@ fn what_was_read_is_there_when_the_person_comes_back(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     main.click("tab-inventory");
     stage.until("the list is read", || main.shows("3\u{a0}programs"));
-    stage.agent.tools("linux", Tools::new([]));
+    let is_read = || {
+        stage
+            .cx
+            .update(|cx| Asked::<super::inventory::Installed>::kept(cx).read(cx).is_asking())
+    };
     main.click("dashboard").click("extras").click("tab-inventory");
-    stage.cx.run_until_parked();
-    assert!(main.shows("3\u{a0}programs"));
+    assert!(main.shows("3\u{a0}programs") && !is_read());
+    main.click("read-software");
+    assert!(is_read(), "so a reading is seen here");
+    stage.until("it has ended", || !is_read());
+}
+
+/// The agent that has just begun gives the list of its last run, and reads the system meanwhile. The page waits for that one.
+#[gpui::test]
+fn a_saved_list_gives_way_to_the_one_of_now(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-inventory");
+    stage.until("the list is read", || main.shows("3\u{a0}programs"));
+    stage.agent.finish(std::time::Duration::ZERO);
+    let gone = stage.link().connection();
+    stage.until("another agent answers", || stage.link().connection() != gone && stage.agent.runs());
+    let (held, goes_on) = Tools::held([("dpkg-query", "bash\t5.2-1\nplayer\t1.0\n")]);
+    stage.agent.tools("linux", held.clone());
+    main.click("Try again");
+    let is_old = || {
+        stage.cx.update(|cx| {
+            matches!(
+                data::all(Asked::<super::inventory::Installed>::kept(cx).read(cx)).shows(&data::standing(cx)),
+                data::Shows::Renews(..)
+            )
+        })
+    };
+    stage.until("the system is read", || {
+        held.have_begun() && main.shows("3\u{a0}programs") && is_old()
+    });
+    drop(goes_on);
+    stage.until("the new list is there", || {
+        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        main.shows("2\u{a0}programs")
+    });
+    assert!(!is_old() && main.shows("software-time"));
 }
 
 /// Whoever leaves the page finds the tab again that was open.
@@ -191,13 +231,18 @@ fn files_are_looked_for_in_the_chosen_folder_only(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("note.txt"), "small").unwrap();
     let (stage, main) = extras(cx);
+    let looks = || {
+        stage
+            .cx
+            .update(|cx| Asked::<super::files::Find>::kept(cx).read(cx).chosen().is_some())
+    };
     main.click("tab-files").click("1 GB").click("Copies");
-    assert!(main.shows("no-folder"), "nothing is looked for without a folder");
+    assert!(main.shows("no-folder") && !looks(), "nothing is looked for without a folder");
     main.click("choose-folder");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
     stage.cx.simulate_path_prompt_response(|_| None);
     stage.cx.run_until_parked();
-    assert!(main.shows("no-folder"));
+    assert!(main.shows("no-folder") && !looks());
     main.click("choose-folder");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_paths());
     stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
@@ -291,7 +336,8 @@ fn windows_that_were_changed_elsewhere_can_be_taken(cx: &mut TestAppContext) {
         settings: Box::new(other),
     };
     stage.link().call(request).unwrap();
-    stage.cx.update(crate::data::again);
+    // Nobody tells the page; it asks each minute.
+    stage.cx.executor().advance_clock(super::maintenance::EACH);
     stage.until("the page says so", || main.shows("changed-elsewhere"));
     assert!(main.shows("from-1"), "what the person made stays");
     main.click("discard");
@@ -368,6 +414,22 @@ fn another_search_takes_the_place_of_the_one_that_waits(cx: &mut TestAppContext)
         main.shows("row-1") && !main.shows("Cancel") && searches().len() == 2
     });
     assert!(!main.shows("row-2"), "the smaller file belongs to the first search");
+    // The next one waits again, and the earlier result says what it was looked for.
+    let (held, goes_on) = Tools::held(SAYS);
+    stage.agent.tools("linux", held);
+    shared.jobs.start(&shared, dyno_core::jobs::JobSpec::SleepBlockers).unwrap();
+    main.click("Copies");
+    let about = stage.cx.update(|cx| {
+        let search = Asked::<super::files::Find>::kept(cx);
+        match data::all(search.read(cx)).shows(&data::standing(cx)) {
+            data::Shows::Earlier(_, earlier) => plain(&earlier.about),
+            other => panic!("{other:?}"),
+        }
+    });
+    assert!(about.ends_with(", large files, at least 1 GB"), "{about}");
+    assert!(main.shows("row-1") && main.shows("files-time"));
+    drop(goes_on);
+    stage.until("the third one has ended", || main.shows("no-files") && !main.shows("Cancel"));
     let first = format!("{:?}", searches()[0].state);
     assert!(first.contains("Cancelled"), "{first}");
 }
@@ -377,7 +439,7 @@ fn another_search_takes_the_place_of_the_one_that_waits(cx: &mut TestAppContext)
 fn another_connection_asks_a_question_again(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     stage.until("the changes are read", || main.shows("no-changes"));
-    let now = super::now();
+    let now = dyno_core::time::Timestamp(jiff::Timestamp::now().as_millisecond());
     let change = dyno_core::extras::changes::Change {
         at: now,
         kind: dyno_core::extras::changes::ChangeKind::Installed,
@@ -394,7 +456,7 @@ fn another_connection_asks_a_question_again(cx: &mut TestAppContext) {
 fn a_search_that_does_not_begin_says_why(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     stage.cx.update(|cx| {
-        super::read::kept::<super::files::Wanted>(cx).update(cx, |wanted, _| wanted.folder = Some("/made/up".into()));
+        super::kept::<super::files::Wanted>(cx).update(cx, |wanted, _| wanted.folder = Some("/made/up".into()));
     });
     main.click("tab-files").click("Copies");
     stage.until("it is refused", || main.shows("Try again"));

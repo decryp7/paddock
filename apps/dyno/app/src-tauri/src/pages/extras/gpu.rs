@@ -1,7 +1,7 @@
 //! What each program does on the graphics chip.
 
-use super::lines::{fixed, list, number, wide, words, Holds, Line, List};
-use super::read::{drawn, kept, refresh, How, Read};
+use super::lines::{answered, fixed, list, number, wide, words, Holds, Line, List};
+use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, row, said};
 use crate::pages::words::{memory, percent};
 use dyno_core::extras::gpu::{GpuProcess, GpuReport};
@@ -13,16 +13,33 @@ use paddock_desktop::state::Instead;
 
 /// The tab.
 pub(super) struct Gpu {
-    read: Entity<Read<GpuReport>>,
+    read: Entity<Asked<OnGpu>>,
     list: List,
-    _hears: Subscription,
+    _hears: [Subscription; 2],
 }
 
-fn how() -> How<GpuReport> {
-    How::Question(Request::GpuProcesses, |reply| match reply {
-        Reply::Gpu(report) => Some(*report),
-        _ => None,
-    })
+/// What the programs do on the graphics chip.
+#[derive(Debug, Clone, PartialEq)]
+struct OnGpu;
+
+impl Question for OnGpu {
+    type Answer = GpuReport;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<GpuReport> {
+        How::Ask(Request::GpuProcesses, |reply| match reply {
+            Reply::Gpu(report) => Some(*report),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the graphics chip".into()
+    }
+
+    fn from(_: &GpuReport) -> From {
+        From::Asked
+    }
 }
 
 impl Gpu {
@@ -32,11 +49,11 @@ impl Gpu {
             fixed("load", "GPU load", 140.0).number(),
             fixed("memory", "GPU memory", 140.0).number(),
         ];
-        let read = kept::<Read<GpuReport>>(cx);
-        read.update(cx, |read, cx| read.first(how(), cx));
+        let read = Asked::<OnGpu>::kept(cx);
+        read.update(cx, |read, cx| read.first(OnGpu, cx));
         let mut tab = Self {
             list: list(columns, None, "", cx),
-            _hears: cx.observe(&read, |tab, _, cx| tab.sees(cx)),
+            _hears: super::hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);
@@ -44,7 +61,7 @@ impl Gpu {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let report = self.read.read(cx).last();
+        let report = answered(&self.read, cx);
         let lines = report.map(|r| r.processes.iter().map(|p| process(p, Region::get(cx))).collect());
         self.list.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
@@ -57,7 +74,7 @@ impl Gpu {
             Instead::away("no-gpu", "GPU use is not available", why.clone()).into_any_element()
         } else if report.processes.is_empty() {
             let more = "Programs that draw heavily or compute on the graphics chip appear here while they do.";
-            Instead::nothing("no-gpu", "No process is using the GPU right now", more).into_any_element()
+            Instead::nothing("no-gpu", "No process is using the GPU", more).into_any_element()
         } else {
             self.list.clone().into_any_element()
         };
@@ -71,7 +88,7 @@ impl Gpu {
                             .min_w(px(0.0))
                             .children(from.map(|from| said(t.text.body, from).text_color(t.colors.text_muted))),
                     )
-                    .child(refresh("read-gpu", &self.read, cx)),
+                    .child(self.read.read(cx).refresh("read-gpu")),
             )
             .child(div().flex_1().min_h(px(0.0)).child(inside))
             .into_any_element()
@@ -84,7 +101,7 @@ impl Render for Gpu {
             .size_full()
             .flex()
             .flex_col()
-            .child(drawn("gpu", &self.read, |report| self.report(report, cx), cx))
+            .child(self.read.read(cx).draw("gpu", |report| self.report(report, cx), cx))
     }
 }
 
