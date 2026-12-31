@@ -228,8 +228,11 @@ impl Service {
     pub fn status(&mut self) -> Status {
         match self.os {
             Os::Mac => {
-                let Ok(text) = std::fs::read_to_string(self.plist_path()) else {
-                    return Status::NotInstalled;
+                let plist = self.plist_path();
+                let text = match std::fs::read_to_string(&plist) {
+                    Ok(text) => text,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Status::NotInstalled,
+                    Err(e) => return Status::NotKnown(format!("{} can't be read: {e}", plist.display())),
                 };
                 let current = text.contains(&*self.exe.to_string_lossy());
                 let asked = self
