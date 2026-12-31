@@ -50,7 +50,6 @@ paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-mcp = { path = "../../../../crates/paddock-mcp" }
 # The shared launchd readers and the repair decision (a pending or running job is never stale).
 paddock-service = { path = "../../../../crates/paddock-service" }
-paddock-startup = { path = "../../../../crates/paddock-startup" }
 paddock-updater = { path = "../../../../crates/paddock-updater" }
 # The per-machine hand-off's contract (which download `apply-update` accepts, its exit codes' sentences) and the installer lock
 # (ADR 0053 section 4), wired up in `per_machine`.

@@ -1853,7 +1853,6 @@ dependencies = [
  "paddock-proc",
  "paddock-service",
  "paddock-setup",
- "paddock-startup",
  "paddock-testkit",
  "paddock-updater",
  "paddock-widgets",
