@@ -19,6 +19,32 @@ pub mod sleep;
 pub mod software;
 pub mod usage;
 
+/// The first rows of a list, and how many there are beyond them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cut<T> {
+    /// Those that are listed.
+    pub rows: Vec<T>,
+    /// How many are not.
+    pub left_out: u32,
+}
+
+impl<T> Cut<T> {
+    fn after(mut rows: Vec<T>, most: usize) -> Self {
+        let left_out = u32::try_from(rows.len().saturating_sub(most)).unwrap_or(u32::MAX);
+        rows.truncate(most);
+        Self { rows, left_out }
+    }
+}
+
+impl<T> Default for Cut<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            left_out: 0,
+        }
+    }
+}
+
 /// Whether a line of tool output is worth parsing at all (bounded, printable): used by every parser to drop noise.
 pub(crate) fn clean(line: &str) -> &str {
     let t = line.trim();

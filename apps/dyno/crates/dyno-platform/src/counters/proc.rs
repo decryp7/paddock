@@ -17,6 +17,8 @@ const MAX_FILE: u64 = 1024 * 1024;
 const MAX_DEVICES: usize = 64;
 
 /// `/proc/meminfo`: every `Key: value kB` line as bytes.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_meminfo(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|l| {
@@ -29,6 +31,8 @@ pub fn parse_meminfo(text: &str) -> Vec<Entry> {
 }
 
 /// `/proc/vmstat`: the paging counters worth charting, under friendly names.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_vmstat(text: &str) -> Vec<Entry> {
     const NAMES: [(&str, &str); 7] = [
         ("pgfault", "Page Faults"),
@@ -50,6 +54,8 @@ pub fn parse_vmstat(text: &str) -> Vec<Entry> {
 }
 
 /// `/proc/net/dev`: bytes, packets and errors per interface.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_net_dev(text: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     for l in text.lines().skip(2).take(MAX_DEVICES) {
@@ -77,6 +83,8 @@ pub fn parse_net_dev(text: &str) -> Vec<Entry> {
 
 /// `/proc/diskstats`: operations and bytes per disk (partitions and virtual devices are included; loop and ram
 /// devices are not).
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_diskstats(text: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut disks = 0;
@@ -107,6 +115,8 @@ pub fn parse_diskstats(text: &str) -> Vec<Entry> {
 }
 
 /// `/proc/loadavg`: the three load averages and the runnable and total task counts.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_loadavg(text: &str) -> Vec<Entry> {
     let f: Vec<&str> = text.split_whitespace().collect();
     if f.len() < 4 {
@@ -132,6 +142,8 @@ pub fn parse_loadavg(text: &str) -> Vec<Entry> {
 }
 
 /// `/proc/stat`: context switches, tasks created and blocked.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_stat(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|l| {
@@ -148,6 +160,8 @@ pub fn parse_stat(text: &str) -> Vec<Entry> {
 }
 
 /// `/proc/pressure/<resource>`: the share of the last 10 seconds tasks were stalled (`some`) or all stalled (`full`).
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_pressure(resource: &str, text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|l| {

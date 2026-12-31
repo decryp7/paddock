@@ -8,7 +8,7 @@ use dyno_agent::cli::{ask, connect, run_job};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::extras::files::{FinderMode, FinderQuery};
-use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, ReadControl};
+use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, LogRead, ReadControl};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{ErrorCode, Message, Reply, Request};
@@ -68,9 +68,9 @@ impl IssueSource for Slow {
     fn id(&self) -> IssueSourceId {
         self.id
     }
-    fn read(&self, _since: Timestamp, _until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
         self.gate.pass();
-        Ok(self.issues.clone())
+        LogRead::of(self.issues.clone(), since, Begins::At(since))
     }
 }
 
@@ -345,7 +345,7 @@ fn only_the_last_few_finished_jobs_are_kept_and_an_unknown_id_is_not_found() {
     assert!(all.iter().any(|j| !j.is_terminal()), "the job that has not ended is listed");
     assert!(all.windows(2).all(|w| w[0].id < w[1].id && w[0].seq >= 1));
     let err = peer
-        .call(Message::Request(Box::new(Request::JobResult { id: 9999 })), Duration::from_secs(5))
+        .call(Message::request(Request::JobResult { id: 9999 }), Duration::from_secs(5))
         .unwrap();
     assert!(matches!(err, Message::Reply(r) if matches!(*r, Err(ref e) if e.code == ErrorCode::NotFound)));
     // Cancelling an unknown or finished job is harmless.
@@ -366,13 +366,13 @@ impl IssueSource for Streaming {
     fn id(&self) -> IssueSourceId {
         IssueSourceId::MacLog
     }
-    fn read(&self, since: Timestamp, until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
         self.read_controlled(since, until, &dyno_core::issues::NoControl)
     }
     fn controllable(&self) -> bool {
         true
     }
-    fn read_controlled(&self, _since: Timestamp, _until: Timestamp, control: &dyn ReadControl) -> Result<Vec<Issue>, PlatformError> {
+    fn read_controlled(&self, _since: Timestamp, _until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
         // Cancel wakes this read through the registered stop, as it kills a child process.
         let stopped = Arc::new((Mutex::new(false), Condvar::new()));
         let s = stopped.clone();
@@ -663,10 +663,10 @@ impl IssueSource for ClassProbe {
     fn id(&self) -> IssueSourceId {
         IssueSourceId::MacReports
     }
-    fn read(&self, _since: Timestamp, _until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
         let thread = std::thread::current().name().map(str::to_string);
         self.0.lock().unwrap().push((thread, dyno_platform::priority::current_qos_class()));
-        Ok(Vec::new())
+        LogRead::of(Vec::new(), since, Begins::At(since))
     }
 }
 

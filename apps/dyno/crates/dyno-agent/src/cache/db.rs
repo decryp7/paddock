@@ -70,6 +70,9 @@ pub enum CacheError {
     /// The cache volume would keep less free space than the floor.
     #[error("not enough free space to save the map")]
     NoSpace,
+    /// The database could not be opened again, or the agent is ending.
+    #[error("the cache database is not open")]
+    Ended,
     /// A test-injected failure.
     #[error("injected failure")]
     Injected,

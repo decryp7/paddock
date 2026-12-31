@@ -52,7 +52,7 @@ mod tests {
     use paddock_jobs::FakeClock;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    const GUARD: Duration = Duration::from_secs(10);
+    use paddock_testkit::HANG_GUARD;
 
     fn counter() -> (Arc<AtomicU32>, impl FnOnce() + Send + 'static) {
         let n = Arc::new(AtomicU32::new(0));
@@ -64,11 +64,7 @@ mod tests {
 
     /// Waits (in real time, with a guard) until the callback has run `n` times; the clock decides when it may.
     fn ran(n: &AtomicU32, want: u32) -> bool {
-        let start = std::time::Instant::now();
-        while n.load(Ordering::SeqCst) < want && start.elapsed() < Duration::from_secs(2) {
-            std::thread::yield_now();
-        }
-        n.load(Ordering::SeqCst) == want
+        paddock_testkit::poll_until_within(HANG_GUARD, || n.load(Ordering::SeqCst) >= want) && n.load(Ordering::SeqCst) == want
     }
 
     #[test]
@@ -77,7 +73,7 @@ mod tests {
         let timer = AwayTimer::new(Arc::new(clock.clone()));
         let (n, then) = counter();
         timer.lost(then);
-        assert!(clock.wait_for_pending(1, GUARD));
+        assert!(clock.wait_for_pending(1, HANG_GUARD));
         clock.advance_ms(2_999);
         assert!(!ran_within_a_moment(&n), "not yet at 2.999 s");
         clock.advance_ms(1);
@@ -98,7 +94,7 @@ mod tests {
         let timer = AwayTimer::new(Arc::new(clock.clone()));
         let (n, then) = counter();
         timer.lost(then);
-        assert!(clock.wait_for_pending(1, GUARD));
+        assert!(clock.wait_for_pending(1, HANG_GUARD));
         clock.advance_ms(2_000);
         timer.back();
         clock.advance_ms(10_000);
@@ -111,11 +107,11 @@ mod tests {
         let timer = AwayTimer::new(Arc::new(clock.clone()));
         let (n1, then1) = counter();
         timer.lost(then1);
-        assert!(clock.wait_for_pending(1, GUARD));
+        assert!(clock.wait_for_pending(1, HANG_GUARD));
         clock.advance_ms(2_000);
         let (n2, then2) = counter();
         timer.lost(then2);
-        assert!(clock.wait_for_pending(1, GUARD));
+        assert!(clock.wait_for_pending(1, HANG_GUARD));
         clock.advance_ms(3_000);
         assert!(ran(&n2, 1), "the second wait ran its full three seconds");
         assert_eq!(n1.load(Ordering::SeqCst), 0, "the first was replaced");
@@ -123,7 +119,7 @@ mod tests {
         timer.back();
         let (n3, then3) = counter();
         timer.lost(then3);
-        assert!(clock.wait_for_pending(1, GUARD));
+        assert!(clock.wait_for_pending(1, HANG_GUARD));
         clock.advance_ms(3_000);
         assert!(ran(&n3, 1));
     }

@@ -57,3 +57,17 @@ fn a_missing_folder_is_an_error_and_makes_nothing() {
     assert!(Scratch::create(&missing).is_err());
     assert!(!missing.exists());
 }
+
+/// The agent makes the folder only on the drive that was chosen. The runner opens its file by path, so this is what keeps it from another drive
+/// that takes the place of the first one meanwhile.
+#[test]
+fn a_drive_that_takes_the_place_of_the_chosen_one_gets_no_file() {
+    let d = paddock_testkit::private_tempdir().unwrap();
+    let place = d.path().join("Work");
+    let folder = place.join(".paddock-dyno-bench-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::rename(&place, d.path().join("pulled out")).unwrap();
+    std::fs::create_dir(&place).unwrap();
+    assert!(Scratch::create(&folder).is_err());
+    assert_eq!(std::fs::read_dir(&place).unwrap().count(), 0, "neither a folder nor a file");
+}

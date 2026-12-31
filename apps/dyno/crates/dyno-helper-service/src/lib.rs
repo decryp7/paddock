@@ -14,25 +14,19 @@
 
 use dyno_core::helper_paths::WindowsRoots;
 use dyno_core::helper_wire::{HelperAction, HelperUser, HELPER_API};
+use dyno_core::names::HELPER;
 use paddock_env::Os;
 use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
 use paddock_service::privileged::{
     assess as assess_installed, backend_for, layout, run_elevated, start_kind, Assessment, BundledHelper, Cause, ElevationError,
-    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
+    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProgramFolders, ProtectedFiles, Report, Roots, SignatureCheck,
+    SourceVerifier,
 };
 use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use paddock_service::{Elevator, ServiceError, Start, Switch, System};
 use std::path::{Path, PathBuf};
 
-/// The launchd label (also the protected file's name on macOS).
-pub const LABEL: &str = "net.decryptology.dyno.helper";
-/// The Windows service name.
-pub const SERVICE_NAME: &str = "DynoHelper";
-/// The program's file name without `.exe`, and the systemd unit's name.
-pub const PROGRAM: &str = "dyno-helper";
-/// The folder under Program Files (Windows).
-pub const WINDOWS_FOLDER: &str = "Dyno Helper";
 /// The oldest installed helper this Dyno accepts (ADR 0027 §4: raised only when a helper fix must reach users). WP-3
 /// moves it next to `HELPER_API` in `dyno_core::helper_wire`.
 pub const MIN_HELPER_VERSION: &str = "1.1.0";
@@ -52,7 +46,7 @@ pub const UNINSTALL_VERB: &str = "uninstall";
 /// ADR 0027 §1 (no network, only `/proc`, root-only files, SMART pass-through and `nft`).
 ///
 /// # Panics
-/// Never: the constants above are valid (a test builds it).
+/// Never: the names in [`dyno_core::names`] are valid (a test builds it).
 pub fn spec() -> ServiceSpec {
     let hardening = Hardening::new()
         .windows_privileges(["SeChangeNotifyPrivilege"])
@@ -67,13 +61,13 @@ pub fn spec() -> ServiceSpec {
                     "CAP_NET_ADMIN",
                 ])
                 .address_families(["AF_UNIX", "AF_NETLINK"])
-                .state_dir("dyno-helper")
-                .runtime_dir("dyno-helper")
-                .logs_dir("dyno-helper"),
+                .state_dir(HELPER.program)
+                .runtime_dir(HELPER.program)
+                .logs_dir(HELPER.program),
         );
-    ServiceSpec::builder(LABEL, SERVICE_NAME, PROGRAM)
-        .unit(PROGRAM)
-        .display_name("Dyno helper")
+    ServiceSpec::builder(HELPER.label, HELPER.service, HELPER.program)
+        .unit(HELPER.program)
+        .display_name(HELPER.display)
         .description(DESCRIPTION)
         .args(["serve"])
         .kind(Kind::SystemService)
@@ -131,17 +125,25 @@ pub fn install_roots(folders: &dyn KnownFolders) -> Result<Roots, ServiceError> 
 /// # Errors
 /// Never for the constant spec; the error type is the layout's.
 pub fn helper_layout(os: Os, roots: &Roots) -> Result<Layout, ServiceError> {
-    layout(os, &spec(), WINDOWS_FOLDER, roots)
+    let folders = ProgramFolders {
+        windows: HELPER.program_folder,
+        linux: dyno_core::names::LINUX_FOLDER,
+    };
+    layout(os, &spec(), folders, roots)
 }
 
 /// What to tell the user before the OS prompt (ADR 0027 R1: the prompt does not always name Dyno).
-pub fn prompt_notice(os: Os) -> &'static str {
+pub fn prompt_notice(os: Os) -> String {
     match os {
-        Os::MacOs => "macOS will ask for your password for osascript, on behalf of Dyno. It installs Dyno's helper once.",
-        Os::Windows => {
-            "Windows will ask you to allow dyno-helper.exe (publisher: Unknown) to make changes. It installs Dyno's helper once."
-        }
-        Os::Linux => "Your desktop will ask you to authenticate to run /usr/bin/dyno-helper. It starts Dyno's helper once.",
+        Os::MacOs => "macOS will ask for your password for osascript, on behalf of Dyno. It installs Dyno's helper once.".into(),
+        Os::Windows => format!(
+            "Windows will ask you to allow {}.exe (publisher: Unknown) to make changes. It installs Dyno's helper once.",
+            HELPER.program
+        ),
+        Os::Linux => format!(
+            "Your desktop will ask you to authenticate to run {}. It starts Dyno's helper once.",
+            HELPER.linux_program().display()
+        ),
     }
 }
 
@@ -168,7 +170,7 @@ pub fn switch_for(action: HelperAction) -> Switch {
 }
 
 /// Turns the helper on, repairs it or updates it: runs `<bundled helper> install` through the OS's one prompt and waits. `bundled`
-/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: `/usr/bin/dyno-helper`).
+/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: the package's own, `HELPER.linux_program()`).
 ///
 /// # Errors
 /// What the user did or what went wrong.

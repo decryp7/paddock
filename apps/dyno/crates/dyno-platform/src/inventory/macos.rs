@@ -9,6 +9,8 @@ use serde_json::Value;
 const MAX_BYTES: usize = 512 * 1024;
 
 /// "8 GB" / "16384 MB" / "512 KB" as bytes.
+///
+/// `None`: it is not a size.
 pub fn parse_size(s: &str) -> Option<u64> {
     let mut it = s.split_whitespace();
     let n: f64 = it.next()?.replace(',', ".").parse().ok()?;
@@ -23,6 +25,8 @@ pub fn parse_size(s: &str) -> Option<u64> {
 }
 
 /// "2667 MHz" as MT/s.
+///
+/// `None`: it is not a speed.
 fn parse_speed(s: &str) -> Option<u32> {
     let n: u32 = s.split_whitespace().next()?.parse().ok()?;
     (n > 0 && n < 100_000).then_some(n)

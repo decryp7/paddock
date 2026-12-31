@@ -6,6 +6,7 @@
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, WindowBounds, point, px, size};
 use paddock_dialogs::placement::{Monitor, Rect};
 use std::rc::Rc;
+use std::sync::Once;
 
 /// A display and the part of it that windows may use.
 #[derive(Debug, Clone, Copy)]
@@ -56,8 +57,12 @@ pub fn of_display(id: DisplayId, cx: &App) -> Option<Screen> {
 
 /// What to save to find a window's display again; `None` when the system doesn't say.
 pub fn uuid(window: &Window, cx: &App) -> Option<String> {
-    // conformance: dropped-error — a display whose name the system doesn't say is not found again, and the window opens on the main one
-    Some(window.display(cx)?.uuid().ok()?.to_string())
+    // It is asked at every move of a window, and said once.
+    static SAID: Once = Once::new();
+    let name = window.display(cx)?.uuid();
+    let name = name.inspect_err(|e| SAID.call_once(|| log::warn!("the system names no display, so the window's place is not kept: {e}")));
+    // conformance: dropped-error — said in the log above; the place on this display is not kept, the one before stays
+    name.ok().map(|name| name.to_string())
 }
 
 /// Where a window goes that remembers its display.

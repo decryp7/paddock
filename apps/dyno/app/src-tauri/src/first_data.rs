@@ -26,6 +26,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_first_update_after_each_connection_reports_its_delay_once() {
         let t0 = Instant::now();

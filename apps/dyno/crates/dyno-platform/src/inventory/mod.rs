@@ -75,11 +75,19 @@ fn read_impl(total: u64) -> MemoryLayout {
 
 #[cfg(windows)]
 fn read_impl(total: u64) -> MemoryLayout {
-    let run = |script: &str| {
-        let mut cmd = crate::process::command("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-        crate::process::output_text(cmd, TOOL_TIMEOUT)
-    };
+    match crate::system_powershell::system_folder() {
+        Ok(system) => read_windows(&crate::runner::SystemRunner, &system, total),
+        Err(e) => MemoryLayout::TotalOnly {
+            total,
+            reason: Unavailable::failed(format!("The memory details could not be read: {e}")),
+        },
+    }
+}
+
+/// The memory of a Windows PC, from two questions to the PowerShell in `system`. In the helper this runs with all rights.
+#[cfg(any(windows, test))]
+fn read_windows(runner: &dyn crate::runner::ToolRunner, system: &std::path::Path, total: u64) -> MemoryLayout {
+    let run = |script: &str| runner.run_text(&crate::system_powershell::system_powershell(system, script), TOOL_TIMEOUT);
     let modules = run("Get-CimInstance Win32_PhysicalMemory | Select-Object BankLabel,DeviceLocator,Capacity,Speed,ConfiguredClockSpeed,SMBIOSMemoryType,Manufacturer,PartNumber,FormFactor | ConvertTo-Json -Compress");
     let array =
         run("Get-CimInstance Win32_PhysicalMemoryArray | Select-Object MemoryDevices,MaxCapacity,MaxCapacityEx | ConvertTo-Json -Compress");
@@ -118,4 +126,20 @@ pub(crate) fn clean(s: &str) -> Option<String> {
         "empty",
     ];
     (!junk.contains(&l.as_str()) && !l.chars().all(|c| c == '0' || c == 'f' || c == ' ')).then_some(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_slots_are_read_with_the_systems_own_powershell() {
+        let ran = crate::system_powershell::tests::Notes::default();
+        let folder = r"D:\Win\System32";
+        assert!(matches!(
+            read_windows(&ran, std::path::Path::new(folder), 8 << 30),
+            MemoryLayout::TotalOnly { .. }
+        ));
+        ran.are_the_systems_own(2, folder);
+    }
 }

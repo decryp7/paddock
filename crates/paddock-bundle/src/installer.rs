@@ -225,7 +225,10 @@ fn definitions(
     for path in there.values() {
         size += std::fs::metadata(path).map_err(unread(path))?.len();
     }
-    let images: Vec<_> = manifest.programs().map(program).collect();
+    // A helper that runs from the app's folder is about to install or to remove itself. Ended half way, it would leave half a service.
+    let helper = windows::part(source)?.helper.as_ref();
+    let ends = |name: &&str| helper.is_none_or(|helper| helper.program != *name);
+    let images: Vec<_> = manifest.programs().filter(ends).map(program).collect();
     let mut text = String::new();
     for (key, value) in [
         // The include asks for the names of our own template by this one.
@@ -244,6 +247,10 @@ fn definitions(
         ("APP_LIST", appfiles::LIST),
     ] {
         define(&mut text, key, value);
+    }
+    if let Some(helper) = helper {
+        define(&mut text, "HELPER", &program(&helper.program));
+        define(&mut text, "HELPER_SERVICE", &helper.service);
     }
 
     // The include installs `paddock-setup.exe` itself.
