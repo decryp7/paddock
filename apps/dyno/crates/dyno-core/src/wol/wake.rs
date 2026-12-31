@@ -231,6 +231,11 @@ pub fn judge(elapsed: u32, timeout: u32, obs: &Observation, last_ip: Option<&str
     }
 }
 
+/// A reason as a part of another sentence: some are whole sentences themselves.
+fn clause(why: &str) -> &str {
+    why.trim_end_matches('.')
+}
+
 /// One look: the table first (it also gives a moved address), then an echo to the best address known.
 fn observe(ports: &WakePorts<'_>, req: &WakeRequest) -> Observation {
     let mut obs = Observation::default();
@@ -245,7 +250,7 @@ fn observe(ports: &WakePorts<'_>, req: &WakeRequest) -> Observation {
         None => Err("its address is not known".into()),
     };
     if let (Err(table), Err(echo)) = (table, echo) {
-        obs.blind = Some(format!("{table}; {echo}"));
+        obs.blind = Some(format!("{}; {}", clause(&table.to_string()), clause(&echo.to_string())));
     }
     obs
 }
@@ -268,8 +273,6 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
         o
     };
     let timeout = req.test_timeout_secs;
-    let mut unseen = None;
-    let mut could_see = false;
     if let Some(timeout) = timeout {
         pacer.progress(WakePhase::Checking, 0, None);
         let obs = observe(ports, req);
@@ -316,13 +319,12 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
         let waited = pacer.elapsed_secs();
         pacer.progress(WakePhase::Waiting, waited, None);
         let obs = observe(ports, req);
-        could_see |= obs.blind.is_none();
-        unseen = obs.blind.clone().or(unseen);
         match judge(waited, timeout, &obs, req.last_ip.as_deref()) {
             Verdict::Answered(a) => return finish(results, Some(a), false, false, pacer),
             Verdict::TimedOut => {
                 let mut o = finish(results, None, true, false, pacer);
-                o.unseen = unseen.filter(|_| !could_see);
+                // The last look decides: the computer had its whole time by then.
+                o.unseen = obs.blind;
                 o.message = outcome_message(&o);
                 return o;
             }
@@ -357,7 +359,10 @@ pub fn outcome_message(o: &WolOutcome) -> String {
     let sent: u32 = o.sent.iter().map(|r| u32::from(r.sent)).sum();
     if sent == 0 {
         return match o.sent.first().and_then(|r| r.error.as_deref()) {
-            Some(e) => format!("Nothing was sent: {e}. Check that this computer is on the same network, then try again."),
+            Some(e) => format!(
+                "Nothing was sent: {}. Check that this computer is on the same network, then try again.",
+                clause(e)
+            ),
             None => "Nothing was sent: no network card is connected. Connect to the network, then try again.".into(),
         };
     }
@@ -674,5 +679,46 @@ mod tests {
             let o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
             assert!(o.unseen.is_none() && o.message.starts_with("No answer in 10 s"), "{}", o.message);
         }
+    }
+
+    /// Right after the sending no computer can be awake yet, so a look at that time is no answer for the end.
+    #[test]
+    fn the_last_look_says_whether_dyno_could_look() {
+        let udp = FakeUdp::default();
+        // Before the sending, right after it, then never again.
+        let nb = FakeNeighbours::failing_from(2);
+        let pr = FakeProber::erroring();
+        let ports = WakePorts {
+            udp: &udp,
+            neighbours: &nb,
+            prober: &pr,
+        };
+        let o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
+        assert!(
+            o.timed_out && o.message.starts_with("Sent, but Dyno could not look"),
+            "{}",
+            o.message
+        );
+    }
+
+    #[test]
+    fn a_reason_that_is_a_sentence_itself_ends_once() {
+        let udp = FakeUdp::default();
+        let nb = FakeNeighbours::failing();
+        let pr = FakeProber::erroring_with("The system's program took too long.");
+        let ports = WakePorts {
+            udp: &udp,
+            neighbours: &nb,
+            prober: &pr,
+        };
+        let mut o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
+        assert!(o.message.ends_with("The system's program took too long."), "{}", o.message);
+        assert!(!o.message.contains(".."), "{}", o.message);
+        for r in &mut o.sent {
+            r.sent = 0;
+            r.error = Some("No route.".into());
+        }
+        let message = outcome_message(&o);
+        assert!(message.starts_with("Nothing was sent: No route. Check"), "{message}");
     }
 }
