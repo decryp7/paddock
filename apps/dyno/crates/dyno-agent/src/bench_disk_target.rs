@@ -91,7 +91,7 @@ pub fn resolve(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<T
     for t in &mut targets {
         let chosen = plan.folders.iter().find(|f| f.volume == t.mount.to_string_lossy());
         if let (Some(f), None) = (chosen, &t.refusal) {
-            match folder_on_volume(Path::new(&f.folder), &t.mount) {
+            match chosen_folder(Path::new(&f.folder)) {
                 Ok(p) => t.folder_root = Some(p),
                 Err(why) => t.refusal = Some(why),
             }
@@ -100,37 +100,14 @@ pub fn resolve(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<T
     targets
 }
 
-/// The folder the person chose, canonicalised, if it is a folder on the volume mounted at `mount` (the same device) and not a
-/// link out of it.
-pub fn folder_on_volume(folder: &Path, mount: &Path) -> Result<PathBuf, String> {
+/// The folder the person chose, with its links resolved. Whether it is on its drive is asked by the drive's identity before anything is written
+/// (`ScratchFolder::create`): on a Mac no folder of a person has the device number of "/".
+fn chosen_folder(folder: &Path) -> Result<PathBuf, String> {
     let canon = std::fs::canonicalize(folder).map_err(|e| format!("The folder you chose cannot be used ({e})."))?;
-    if !canon.is_dir() {
-        return Err("The folder you chose is not a folder.".into());
-    }
-    if same_device(&canon, mount) {
+    if canon.is_dir() {
         Ok(canon)
     } else {
-        Err(format!(
-            "The folder you chose is not on {}. Choose a folder on that drive.",
-            mount.display()
-        ))
-    }
-}
-
-fn same_device(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev())
-    }
-    #[cfg(windows)]
-    {
-        matches!((dyno_platform::fileid::file_facts(a), dyno_platform::fileid::file_facts(b)), (Ok(x), Ok(y)) if x.volume == y.volume)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (a, b);
-        false
+        Err("The folder you chose is not a folder.".into())
     }
 }
 
@@ -340,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_folder_is_used_only_when_it_is_on_that_drive() {
+    fn a_chosen_folder_is_used_only_when_it_is_a_folder() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let mount = d.path().join("vol");
         let inside = mount.join("bench");

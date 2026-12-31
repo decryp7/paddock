@@ -22,6 +22,17 @@ pub struct ListedVolume {
 
 /// Lists volumes. The real one asks the OS; tests give a fixed list.
 pub trait VolumeLister: Send + Sync {
+    /// Which volume the opened `folder` is on, by the volume's own identity.
+    ///
+    /// # Errors
+    /// It can't be told, and then nothing is written there.
+    fn identity_of(&self, folder: &std::path::Path) -> std::io::Result<String> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!("nobody can tell which drive has {}", folder.display()),
+        ))
+    }
+
     /// The volumes mounted now.
     fn list(&self) -> Vec<ListedVolume>;
     /// The capacity and free bytes of one local volume right now (a scan's total is the used space as of its start, not as of
@@ -170,6 +181,10 @@ impl OsVolumes {
 }
 
 impl VolumeLister for OsVolumes {
+    fn identity_of(&self, folder: &std::path::Path) -> std::io::Result<String> {
+        dyno_platform::volume_identity::of_folder(folder)
+    }
+
     fn capacity_now(&self, volume: &ListedVolume) -> Option<(u64, u64)> {
         // A network volume may block in the kernel for as long as the server is gone: only local volumes are asked here.
         if matches!(volume.volume.location, dyno_core::disk::volume::VolumeLocation::Network { .. }) {

@@ -504,7 +504,8 @@ struct AgentBenchEnv(Weak<Shared>);
 
 impl crate::bench::BenchEnv for AgentBenchEnv {
     fn identity(&self, folder: &std::path::Path) -> std::io::Result<String> {
-        dyno_platform::volume_identity::of_folder(folder)
+        let shared = self.0.upgrade().ok_or_else(|| std::io::Error::other("the agent is stopping"))?;
+        shared.disk.identity_of(folder)
     }
 
     fn register_job(&self, title: &str, subject: Option<&str>) -> Option<paddock_jobs::JobContext> {

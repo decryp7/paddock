@@ -744,6 +744,14 @@ impl DiskCentre {
         self.relist.is_running()
     }
 
+    /// Which volume the opened `folder` is on.
+    ///
+    /// # Errors
+    /// See [`VolumeLister::identity_of`].
+    pub fn identity_of(&self, folder: &Path) -> std::io::Result<String> {
+        self.lister().identity_of(folder)
+    }
+
     fn refresh(&self) -> Vec<ListedVolume> {
         self.refresh_as("ask")
     }

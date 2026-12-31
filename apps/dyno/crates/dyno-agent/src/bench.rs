@@ -1145,24 +1145,29 @@ impl BenchCentre {
     }
 }
 
-/// The answer when the test would not write to the chosen drive, or `unknown` says why nobody can tell. For the system's drive it is the folder for
-/// temporary files that is elsewhere, on another drive or in memory; a folder that the person chooses on the system's drive helps.
+/// The answer when the test would not write to the chosen drive, or `unknown` says why nobody can tell. Another folder helps, but not where the
+/// drive itself was to be tested. For the system's drive it is the folder for temporary files that is elsewhere, on another drive or in memory.
 fn not_that_drive(t: &disk_target::Target, unknown: Option<&std::io::Error>) -> (BenchStatus, bool) {
-    let (name, place, system) = (&t.name, t.mount.display(), t.is_system && t.folder_root.is_none());
-    let folder = format!("the folder for temporary files ({})", t.scratch_root.display());
-    let why = match (system, unknown) {
-        (true, None) => format!("On another drive than {name} is {folder}"),
-        (true, Some(e)) => format!("Dyno can't tell whether {folder} is on {name}: {e}"),
-        (false, None) => format!("Another drive is where {name} was ({place})"),
-        (false, Some(e)) => format!("Dyno can't tell which drive is at {place}: {e}"),
+    let name = &t.name;
+    let folder = match &t.folder_root {
+        Some(chosen) => Some(format!("folder you chose ({})", chosen.display())),
+        None if t.is_system => Some(format!("folder for temporary files ({})", t.scratch_root.display())),
+        None => None,
     };
-    let next = if system {
+    let place = t.mount.display();
+    let why = match (&folder, unknown) {
+        (Some(folder), None) => format!("The {folder} is not on {name}"),
+        (Some(folder), Some(e)) => format!("Dyno can't tell whether the {folder} is on {name}: {e}"),
+        (None, None) => format!("Another drive is where {name} was ({place})"),
+        (None, Some(e)) => format!("Dyno can't tell which drive is at {place}: {e}"),
+    };
+    let next = if folder.is_some() {
         format!("a folder on {name}")
     } else {
         "a drive again".into()
     };
     let reason = format!("{why}. Nothing was written. Choose {next}.");
-    (BenchStatus::Unavailable { reason }, system)
+    (BenchStatus::Unavailable { reason }, folder.is_some())
 }
 
 /// Whether a refusal to write is one a folder chosen by the person can cure: the drive's top is not writable, no folder was chosen yet,
@@ -1672,6 +1677,37 @@ mod tests {
                 "{result:?}"
             );
             assert!(result.needs_folder && lock(&seen).is_empty());
+        }
+    }
+
+    /// On a Mac a person's folder is on "/" by its identity only, not by its device number.
+    #[test]
+    fn a_chosen_folder_is_on_the_system_drive_by_its_identity() {
+        for (says, tested) in [("one", true), ("another", false)] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let system = system_volume();
+            let c = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(Fake::plain())).0;
+            let drive = dyno_core::bench::ChosenDrive {
+                volume: system.id.clone(),
+                identity: Some("one".into()),
+            };
+            let folder = dyno_core::bench::DiskFolder {
+                volume: system.id.clone(),
+                folder: tmp.path().to_string_lossy().into_owned(),
+            };
+            c.attach(Arc::new(Roomy {
+                volumes: vec![system],
+                space: Some((TB, TB / 2)),
+                says: Mutex::new(vec![Some(says), Some(says)].into()),
+            }));
+            let plan = plan_with(&[BenchKind::Disk], None, "disk", None, true).unwrap();
+            let plan = plan.with_drives(&[drive], false).unwrap().with_folders(&[folder]).unwrap();
+            c.start(plan, None, LoadAtRun::default(), "m".into(), false).unwrap();
+            let result = wait_idle(&c).runs[0].results[0].clone();
+            assert_eq!(matches!(result.status, BenchStatus::Done { .. }), tested, "{result:?}");
+            let helps = |reason: &str| reason.starts_with("The folder you chose") && reason.contains("Choose a folder on System");
+            let refused = matches!(&result.status, BenchStatus::Unavailable { reason } if helps(reason));
+            assert_eq!((refused, result.needs_folder), (!tested, !tested), "{result:?}");
         }
     }
 
