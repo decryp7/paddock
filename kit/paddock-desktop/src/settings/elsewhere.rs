@@ -17,8 +17,16 @@ pub struct Elsewhere {
     pub known: Reading<()>,
 }
 
-/// Whether the values hold now, or why nothing was changed.
-type Changed = Result<(), String>;
+/// Why nothing was changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The value doesn't fit. The same one again is refused again.
+    Value(String),
+    /// It did not work now. The person can try the same once more.
+    Now(String),
+}
+
+type Changed = Result<(), Refused>;
 
 type Change = dyn Fn(&str, Value, &mut App) -> Task<Changed>;
 
@@ -100,8 +108,15 @@ pub(super) fn change(section: &str, values: &Value, cx: &mut App) -> Option<Task
         .spawn(async move |cx| {
             before.await;
             let changing = cx.update(|cx| change(&id, Value::Object(wanted), cx));
-            let refused = |message| SettingsError::Apply { section: id, message };
-            changing.await.map(|()| result).map_err(refused)
+            match changing.await {
+                Ok(()) => Ok(result),
+                Err(Refused::Value(why)) => Ok(SetResult {
+                    applied: false,
+                    errors: vec![FieldError::new("", why)],
+                    ..result
+                }),
+                Err(Refused::Now(message)) => Err(SettingsError::Apply { section: id, message }),
+            }
         })
         .shared();
     let last = changed.clone();

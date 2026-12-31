@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use elsewhere::{Elsewhere, add_elsewhere, tell};
+pub use elsewhere::{Elsewhere, Refused, add_elsewhere, tell};
 pub use paddock_settings as store;
 
 const SIZE: Size<gpui::Pixels> = size(px(860.0), px(640.0));
