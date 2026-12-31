@@ -98,12 +98,16 @@ impl Inside {
 /// Lets connections in until the agent stops. Each one is checked on a thread of its own, so one that stays silent holds nobody up,
 /// the agent's stop included.
 pub fn serve(shared: &Arc<Shared>, host: Host) {
+    serve_at_most(LIMITS, shared, host);
+}
+
+fn serve_at_most(limits: DoorLimits, shared: &Arc<Shared>, host: Host) {
     let inside = Arc::new(Inside {
         shared: shared.clone(),
         peers: Mutex::default(),
         run: paddock_log::fingerprint(host.endpoint()),
     });
-    let mut door = Door::new(host, LIMITS);
+    let mut door = Door::new(host, limits);
     while !shared.stopped() {
         inside.forget_closed();
         let theirs = inside.clone();
@@ -423,6 +427,30 @@ mod tests {
         agent.join().unwrap();
         assert!(app.wait_closed(Some(paddock_testkit::HANG_GUARD)));
         drop(silent);
+    }
+
+    /// One more than the limit is told that the agent is busy; the one inside goes on.
+    #[test]
+    fn one_more_than_may_be_open_is_told_that_the_agent_is_busy() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let shared = made(tmp.path());
+        let host = crate::wire::listen().unwrap();
+        let (endpoint, token) = (host.endpoint().to_string(), host.token().clone());
+        let agent = {
+            let shared = shared.clone();
+            // Two checks, so that only the open one can be too many.
+            std::thread::spawn(move || serve_at_most(DoorLimits { open: 1, checks: 2 }, &shared, host))
+        };
+        let conn = crate::wire::connect(&endpoint, &token).unwrap();
+        let app = BodyPeer::start(conn, BodyOptions::new("the agent")).unwrap();
+        let ask = || crate::cli::ask(&app, dyno_core::protocol::Request::Jobs);
+        ask().unwrap();
+        let second = crate::wire::connect(&endpoint, &token).map(drop);
+        assert!(matches!(&second, Err(IpcError::Remote(e)) if e.code == codes::BUSY), "{second:?}");
+        ask().unwrap();
+        app.close();
+        shared.request_stop();
+        agent.join().unwrap();
     }
 
     /// A connection whose check ends after the stop is closed.
