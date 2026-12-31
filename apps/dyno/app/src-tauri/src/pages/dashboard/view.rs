@@ -4,8 +4,9 @@ use super::keeper::AtTheAgent;
 use super::model::{self, Tone, Usual};
 use super::options;
 use super::source::Source;
-use super::tiles::{column, ink, row, sign, text, Charts, DynoTiles, CPU_VIEW};
+use super::tiles::{ink, sign, Charts, DynoTiles, CPU_VIEW};
 use crate::data::{self, Live};
+use crate::pages::parts::{column, row, text};
 use crate::pages::{self, words};
 use dyno_core::protocol::LiveDetail;
 use dyno_core::widgets::DynoSurface;
@@ -106,7 +107,8 @@ impl Dashboard {
         let t = Theme::get(cx);
         let quiet = || text(t.text.label).text_color(t.colors.text_muted);
         let items = match model::usual(overview, &self.zone, Region::get(cx))? {
-            Usual::Line(line) => return Some(quiet().child(line)),
+            // It stands below the title.
+            Usual::Line(_) => return None,
             Usual::Unusual(items) => items,
         };
         let one = |(n, item): (usize, model::Unusual)| {
@@ -143,10 +145,17 @@ impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let up = self.now.reading().last().map(|up| format!("On for {}", words::duration(*up)));
+        let usual = self.source.read(cx).known.usual.last();
+        let usual = usual.and_then(|overview| model::usual(overview, &self.zone, Region::get(cx)));
+        let line = match usual {
+            Some(Usual::Line(line)) => Some(line),
+            _ => None,
+        };
+        let about: Vec<_> = up.into_iter().chain(line).collect();
         let title = div()
             .flex_1()
             .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child("Dashboard"))
-            .children(up.map(|up| text(t.text.label).text_color(t.colors.text_muted).child(up)));
+            .child(text(t.text.label).text_color(t.colors.text_muted).child(about.join(". ")));
         let processes = Button::new("open-processes", Kind::Ordinary, "Open Processes").on_click(|_, _, cx| pages::go("processes", cx));
         let board = |_: &u64| {
             column(t.space.s4)

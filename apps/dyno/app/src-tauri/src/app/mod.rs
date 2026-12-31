@@ -108,7 +108,7 @@ pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
 ///
 /// # Errors
 /// The data folder is refused, or a part of the kit or the link did not start.
-pub(crate) fn start(
+pub fn start(
     parts: impl FnOnce(Arc<dyn Front>, Hub, Arc<paddock_jobs::JobRegistry>) -> Parts,
     toaster: Arc<dyn Toaster>,
     cx: &mut App,

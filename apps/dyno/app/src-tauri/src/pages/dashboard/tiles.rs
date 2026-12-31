@@ -5,6 +5,7 @@ use super::facts::{measures, Known, Topic};
 use super::model::{self, Act, App as Row, Drive, Entry, Heat, Number, Processor, Score, Shown, Tone, Verdict, PARTS, RANGES};
 use super::source::{again, Source};
 use crate::pages::cores::{Core, Cores};
+use crate::pages::parts::{column, row, text};
 use crate::pages::{self, causes};
 use dyno_core::widgets::{DashboardCatalogue, DashboardKind, DashboardWidget, Metric};
 use gpui::button::{Button, IconButton, Kind};
@@ -13,7 +14,7 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
-use gpui::theme::{TextSize, Theme};
+use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
     div, px, relative, uniform_list, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -156,18 +157,6 @@ struct Place<'a> {
     source: &'a Entity<Source>,
     /// The person arranges the widgets: its buttons do nothing.
     off: bool,
-}
-
-pub(super) fn text(size: TextSize) -> Div {
-    div().text_size(size.size).line_height(size.line)
-}
-
-pub(super) fn column(gap: gpui::Pixels) -> Div {
-    div().flex().flex_col().gap(gap)
-}
-
-pub(super) fn row(gap: gpui::Pixels) -> Div {
-    div().flex().items_center().gap(gap)
 }
 
 fn muted(words: impl Into<SharedString>, cx: &App) -> Div {
