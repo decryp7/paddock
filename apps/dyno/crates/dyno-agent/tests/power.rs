@@ -547,7 +547,15 @@ fn a_battery_that_cannot_be_read_is_not_plugged_in() {
             s.samples.push_back(sample);
         });
         assert!(paddock_testkit::poll_until_within(HANG_GUARD, || has(&battery)), "it is measured");
-        match (h.tick(1_000), blocks) {
+        // The agent's own power thread may still be writing down what it saw before the computer was idle: look until the rule has judged.
+        let mut view = h.tick(1_000);
+        let judged = |view: &IdleView| !matches!(view, IdleView::Watching { blockers, .. } if blockers.is_empty());
+        let looked = paddock_testkit::poll_until_within(HANG_GUARD, || {
+            view = h.tick(1_000);
+            judged(&view)
+        });
+        assert!(looked, "{battery:?}: {view:?}");
+        match (view, blocks) {
             (IdleView::Countdown { .. }, None) => {}
             (IdleView::Watching { blockers, .. }, Some(cant_tell)) => {
                 assert_eq!(
