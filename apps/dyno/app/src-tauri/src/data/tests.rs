@@ -323,7 +323,8 @@ fn closing_a_page_ends_what_it_watched(cx: &mut TestAppContext) {
     assert_eq!(stage.link().wanted_detail(), nothing);
 }
 
-fn answer<T: 'static>(stage: &Stage, asked: Task<T>) -> T {
+/// Waits for it while the windows work.
+pub(crate) fn answer<T: 'static>(stage: &Stage, asked: Task<T>) -> T {
     let told = Rc::new(RefCell::new(None));
     let keeps = told.clone();
     let waits = async move { *keeps.borrow_mut() = Some(asked.await) };

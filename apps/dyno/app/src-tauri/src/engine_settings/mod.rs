@@ -189,12 +189,15 @@ impl Known {
         self.waits = Some(cx.spawn(async move |known, cx| {
             let answer = answer.await;
             // conformance: dropped-error — the program ends
-            let _ = known.update(cx, |known, cx| {
-                known.waits = None;
-                known.live.merges(answer, newer);
-                known.tells(cx);
-            });
+            let _ = known.update(cx, |known, cx| known.came(answer, cx));
         }));
+    }
+
+    /// The answer to the question that waited.
+    fn came(&mut self, answer: Answer<Settings>, cx: &mut Context<Self>) {
+        self.waits = None;
+        self.live.merges(answer, newer);
+        self.tells(cx);
     }
 
     fn tells(&self, cx: &mut Context<Self>) {

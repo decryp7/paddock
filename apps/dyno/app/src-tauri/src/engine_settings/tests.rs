@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::tests::Stage;
-use crate::data::tests::{catch_jobs, tell};
+use crate::data::tests::{answer, catch_jobs, tell};
 use crate::dto::{AgentState, AgentStatus, CommandError};
 use crate::front::Push;
 use dyno_core::helper::HelperHost;
@@ -125,6 +125,37 @@ fn settings_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext) {
     assert!(!page.shows(row));
     page.click("elsewhere-again");
     stage.until("they are there again", || page.shows(row));
+}
+
+/// Answers can overtake each other on their way. What the agent said before a change never takes the place of what it said after it.
+#[gpui::test]
+fn an_older_answer_that_comes_last_changes_nothing(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "energy");
+    let known = stage.cx.read(|cx| cx.global::<This>().0.clone());
+    let read = |reply| match reply {
+        Reply::Settings(settings) => Some(*settings),
+        _ => None,
+    };
+    let asks = || stage.cx.update(|cx| known.read(cx).asker.ask(Request::Settings, read, cx));
+    let (told, late) = (at_the_agent(&stage), answer(&stage, asks()));
+    let saved = answer(&stage, stage.cx.update(|cx| data::act(Request::Settings, read, cx)));
+    another_program(&stage, |s| s.power.energy.watts_on = Some(12.5));
+    let new = answer(&stage, asks());
+    let holds = |who: &str| {
+        let watts = |s: &Settings| s.power.energy.watts_on;
+        let now = stage.cx.read(|cx| known.read(cx).live.last_known().and_then(watts));
+        assert_eq!(now, Some(12.5), "{who}");
+        assert!(page.shows("reset-energy.power.energy.wattsOn"), "{who}");
+    };
+    stage.cx.update(|cx| known.update(cx, |known, cx| known.came(new, cx)));
+    holds("the newest answer");
+    tell(&stage, Push::Settings(Box::new(told)));
+    holds("older news");
+    stage.cx.update(|cx| known.update(cx, |known, cx| known.came(late, cx)));
+    holds("an older answer to a question");
+    stage.cx.update(|cx| known.update(cx, |known, cx| known.takes(saved, cx)));
+    holds("an older answer to a change");
 }
 
 /// Another program set the same. Then nothing has to be saved, and the window still shows it.

@@ -93,6 +93,22 @@ fn a_job_at_work_says_what_it_does_and_no_other_begins(cx: &mut TestAppContext) 
     assert_eq!(helper.prompts.load(Ordering::SeqCst), 1);
 }
 
+/// The helper was installed and doesn't come up. The person doesn't have to wait for the end of that.
+#[gpui::test]
+fn a_job_at_work_can_be_cancelled(cx: &mut TestAppContext) {
+    let (stage, helper, answer) = with_helper(Is::Off, cx);
+    helper.hangs.store(true, Ordering::SeqCst);
+    let page = page(&stage, "helper");
+    stage.until("the helper is off", || page.shows(TURN_ON));
+    page.click(TURN_ON);
+    answer.send(Ok(())).unwrap();
+    stage.until("how far it is stands there", || page.shows("Cancel"));
+    page.click("Cancel");
+    stage.until("it has ended", || page.shows("helper-ended"));
+    assert!(page.shows("Stopped before it finished."), "the person's own wish is no failure");
+    assert!(!page.shows("Turning on"));
+}
+
 /// The person says no to the system. The page says that nothing came of it, and the same button is there.
 #[gpui::test]
 fn after_a_no_to_the_system_it_can_be_tried_again(cx: &mut TestAppContext) {

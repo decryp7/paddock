@@ -205,6 +205,8 @@ pub(crate) struct MadeUpHelper {
     /// How often the system asked the person.
     pub prompts: AtomicU32,
     answers: Mutex<Receiver<Result<(), String>>>,
+    /// Once it is installed it never gets further than its start.
+    pub hangs: AtomicBool,
 }
 
 impl MadeUpHelper {
@@ -215,6 +217,7 @@ impl MadeUpHelper {
             is: Mutex::new(is),
             prompts: AtomicU32::new(0),
             answers: Mutex::new(answers),
+            hangs: AtomicBool::new(false),
         };
         (Arc::new(this), answer)
     }
@@ -276,7 +279,8 @@ impl HelperTransport for Reached {
 
 impl HelperInstaller for Reached {
     fn install(&mut self, _: HelperAction) -> Result<(), String> {
-        self.0.asks(Is::On)
+        let hangs = self.0.hangs.load(Ordering::SeqCst);
+        self.0.asks(if hangs { Is::Starting } else { Is::On })
     }
     fn uninstall(&mut self) -> Result<(), String> {
         self.0.asks(Is::Off)
