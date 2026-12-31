@@ -226,7 +226,7 @@ impl List {
             Err(why) => frame.child(Short::NotKnown(why.into()).draw("not-known", cx)).into_any_element(),
             Ok(value) => {
                 let color = behind(self.model.look().sort.column == column, t);
-                let is = format!("bar {column} {}", r.name);
+                let is = format!("bar-{column}-{place}");
                 let bar = div()
                     .debug_selector(move || is)
                     .absolute()
