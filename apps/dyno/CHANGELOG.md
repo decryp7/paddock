@@ -6,13 +6,15 @@
 
 - The new window has the disk map: rings or a table of what fills a volume or a folder, with the hidden space and what could not be read. A new scan leaves the old map in place until it is done.
 - The new window has the page Extras: what changed on this computer, what keeps it awake and what woke it, how long it took to start, use per app, the graphics processor, large files and copies in a folder that you choose, the installed software with a report, and maintenance windows.
+- The new window has the page Network: the connections and the listening ports, by program, by remote host or in one list, with the traffic of each program. The chosen connection stays the chosen one while the list changes. Dyno asks the name server for host names only after you switch that on.
+- The new window has the page Firewall: the state of the system firewall, its defaults and its rules. Rules that Dyno can't show as what they are get counted, with the reason. Dyno never changes a rule.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
 
 ### Changed
 
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
 - Critical alarms are always announced, in quiet hours too. The setting that could silence them is gone; if you had switched it off, critical alarms are heard again.
-- What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state of the Windows firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
+- What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state and the rules of a firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
 - Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
 
 ### Removed

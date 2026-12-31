@@ -2,7 +2,7 @@
 
 use super::today;
 use crate::data::{self, Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, list, marked, short, wide, words, Group, Holds, List};
+use crate::pages::lines::{answered, fixed, hears, list, marked, short, wide, words, Group, Holds, List};
 use crate::pages::parts::{column, row, said, Tone};
 use crate::pages::words::{count, Short};
 use dyno_core::extras::changes::{Change, ChangeKind, ChangeTimeline, ChangesQuery};
@@ -73,7 +73,7 @@ impl Changes {
         read.update(cx, |read, cx| read.first(Past(72), cx));
         let mut tab = Self {
             list: list(columns, None, "", cx),
-            _hears: super::hears(&read, Self::sees, cx),
+            _hears: hears(&read, Self::sees, cx),
             read,
             today: None,
         };

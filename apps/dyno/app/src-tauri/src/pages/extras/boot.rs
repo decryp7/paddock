@@ -1,7 +1,7 @@
 //! How long the computer took to start, and what slowed it.
 
 use crate::data::{self, Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, list, number, wide, words, Holds, List};
+use crate::pages::lines::{answered, fixed, hears, list, number, wide, words, Holds, List};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::words::{duration, moment, Short};
 use dyno_core::extras::boot::{BootReport, BootRow, Compared, SystemBoot, Than, Until};
@@ -62,7 +62,7 @@ impl Boot {
         read.update(cx, |read, cx| read.first(Starts, cx));
         let mut tab = Self {
             slowest: list(columns, None, "", cx),
-            _hears: super::hears(&read, Self::sees, cx),
+            _hears: hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);

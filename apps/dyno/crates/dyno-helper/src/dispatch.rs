@@ -347,12 +347,12 @@ impl Dispatcher {
                 let view = self.firewall.read();
                 let ms = started.elapsed().as_millis() as u64;
                 match &view {
-                    Ok(v) => log::info!(rules = v.rule_count, access:? = ctx.access, ms = ms; "Helper: firewall read"),
+                    Ok(v) => log::info!(rules:? = v.rule_count, access:? = ctx.access, ms = ms; "Helper: firewall read"),
                     Err(e) => log::warn!(error = e.to_string().as_str(), ms = ms; "Helper: firewall read failed"),
                 }
                 view.map_err(|e| remote(&e))?
                     .for_access(ctx.access)
-                    .map(HelperReply::Firewall)
+                    .map(|v| HelperReply::Firewall(Box::new(v)))
                     .ok_or_else(|| RemoteError::new(codes::REFUSED, "This account may not read the firewall."))
             }
             HelperRequest::Uninstall => {
@@ -811,13 +811,16 @@ mod tests {
         let r = rig_firewall(FakeFirewall(Ok(firewall_view())));
         let full = r.d.handle(None, HelperRequest::Firewall).unwrap();
         match full {
-            HelperReply::Firewall(v) => assert_eq!((v.rule_count, v.rules.len(), v.rules_hidden), (1, 1, false)),
+            HelperReply::Firewall(v) => assert_eq!(
+                (v.rule_count, v.rules.value().map(Vec::len)),
+                (dyno_core::metrics::Reading::Available(1), Some(1))
+            ),
             other => panic!("{other:?}"),
         }
         let mut other = Ctx::anonymous(Some(9));
         other.access = Access::CountsOnly;
         match r.d.handle_for(&other, HelperRequest::Firewall).unwrap() {
-            HelperReply::Firewall(v) => assert_eq!((v.rule_count, v.rules.len(), v.rules_hidden), (1, 0, true)),
+            HelperReply::Firewall(v) => assert_eq!((v.rule_count, v.rules.value()), (dyno_core::metrics::Reading::Available(1), None)),
             other => panic!("{other:?}"),
         }
         other.access = Access::Denied;

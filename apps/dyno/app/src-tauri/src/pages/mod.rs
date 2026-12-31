@@ -9,10 +9,15 @@ pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
 pub mod extras;
+pub mod firewall;
 pub mod inventory;
 pub mod lifespan;
 pub(crate) mod lines;
+mod lists;
+mod map;
 mod marks;
+pub mod network;
+mod paint;
 pub(crate) mod parts;
 pub mod power;
 pub mod processes;
@@ -116,15 +121,34 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|window, cx| cx.new(|cx| disk_map::DiskMap::new(window, cx)).into()),
     },
-    later("network", "Network", IconName::Network, "Which programs are connected to what."),
-    later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
-    later("lists", "IP lists", IconName::Ban, "The lists of addresses that Dyno marks."),
-    later(
-        "firewall",
-        "Firewall",
-        IconName::Frame,
-        "The state and the rules of the system's firewall.",
-    ),
+    Place {
+        id: "network",
+        name: "Network",
+        icon: IconName::Network,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| network::Network::new(window, cx)).into()),
+    },
+    Place {
+        id: "map",
+        name: "Connections map",
+        icon: IconName::Globe,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(map::Map::new).into()),
+    },
+    Place {
+        id: "lists",
+        name: "IP lists",
+        icon: IconName::Ban,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(lists::Lists::new).into()),
+    },
+    Place {
+        id: "firewall",
+        name: "Firewall",
+        icon: IconName::Frame,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(firewall::Firewall::new).into()),
+    },
     Place {
         id: "counters",
         name: "Counters",

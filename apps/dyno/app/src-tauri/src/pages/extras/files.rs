@@ -3,7 +3,7 @@
 use super::{kept, today};
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::lines;
-use crate::pages::lines::{answered, file, fixed, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
+use crate::pages::lines::{answered, file, fixed, hears, list, middle, name_of, number, wide, words, Group, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
 use crate::pages::words::{count, moment};
@@ -109,7 +109,7 @@ impl Files {
             fixed("changed", "Changed", 170.0).number().from_width(560.0),
         ];
         let (read, wanted) = (Asked::<Find>::kept(cx), kept::<Wanted>(cx));
-        let [came, draws] = super::hears(&read, Self::sees, cx);
+        let [came, draws] = hears(&read, Self::sees, cx);
         let mut tab = Self {
             list: list(columns, None, "", cx),
             today: None,

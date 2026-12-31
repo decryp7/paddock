@@ -12,22 +12,22 @@ use gpui::number::Region;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 
-pub(super) fn british() -> Region {
+pub(in crate::pages) fn british() -> Region {
     Region::new("en-GB").unwrap()
 }
 
 /// With ordinary spaces.
-pub(super) fn plain(text: &str) -> String {
+pub(in crate::pages) fn plain(text: &str) -> String {
     text.replace(['\u{a0}', '\u{202f}'], " ")
 }
 
-pub(super) fn line(line: &Line) -> String {
+pub(in crate::pages) fn line(line: &Line) -> String {
     let cells: Vec<_> = line.iter().map(|c| plain(c.says())).collect();
     cells.join(" | ")
 }
 
 /// The headings and the rows, as a person reads them.
-pub(super) fn said_by(groups: &[Group]) -> Vec<String> {
+pub(in crate::pages) fn said_by(groups: &[Group]) -> Vec<String> {
     let of = |g: &Group| {
         g.heading
             .iter()

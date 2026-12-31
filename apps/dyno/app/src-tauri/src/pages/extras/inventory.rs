@@ -4,7 +4,7 @@ use super::kept;
 use crate::commands::Export;
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
-use crate::pages::lines::{answered, fixed, list, name_of, short, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, hears, list, name_of, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
 use crate::pages::words::{count, Short};
@@ -74,7 +74,7 @@ impl Inventory {
         let (read, report) = (Asked::<Installed>::kept(cx), kept::<Report>(cx));
         read.update(cx, |read, cx| read.first(Installed, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search installed software"));
-        let [came, draws] = super::hears(&read, Self::sees, cx);
+        let [came, draws] = hears(&read, Self::sees, cx);
         let mut tab = Self {
             list: programs_table(true, cx),
             publishers: true,

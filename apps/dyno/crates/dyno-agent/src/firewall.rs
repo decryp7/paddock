@@ -15,9 +15,11 @@ use dyno_core::firewall::{FirewallReader, FirewallSource, FirewallView, RuleSour
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::metrics::Reading;
+use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
+use dyno_platform::runner::ToolRunner;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -120,6 +122,27 @@ fn local_readers(host: HelperHost, clock: Arc<dyn paddock_jobs::time::Clock>) ->
     Vec::new()
 }
 
+/// What an agent has instead that works in a folder of its own, for a test or while Dyno is built: such an agent runs no program of this
+/// computer and asks it nothing (ER-14). The page says so, and doesn't take it for a computer without a firewall.
+struct NotAsked;
+
+impl FirewallReader for NotAsked {
+    fn read(&self) -> Result<FirewallSource, PlatformError> {
+        Err(PlatformError::Unsupported(
+            "This agent works in a folder of its own, so it doesn't read the firewall of this computer.".into(),
+        ))
+    }
+}
+
+fn not_asked(host: HelperHost) -> Readers {
+    let source = match host {
+        HelperHost::Windows => RuleSource::WindowsFirewall,
+        HelperHost::Macos => RuleSource::ApplicationFirewall,
+        HelperHost::Linux => return Vec::new(),
+    };
+    vec![(source, Box::new(NotAsked))]
+}
+
 /// A source as the agent presents it: **who read it is set here**, whatever the reader put in the field.
 fn presented(mut source: FirewallSource, via: ReadVia) -> FirewallSource {
     source.via = via;
@@ -132,11 +155,14 @@ impl crate::keeps::Readers for FirewallView {
     }
 }
 
-type Readers = Vec<(RuleSource, Box<dyn FirewallReader>)>;
+/// What reads a firewall on this computer, each with the name of what it reads.
+pub type Readers = Vec<(RuleSource, Box<dyn FirewallReader>)>;
 
 struct Inner {
     os: HelperHost,
-    readers: Readers,
+    /// Asks on Linux who writes the rules, also while the helper is off. `None`: this computer is not asked.
+    tools: Option<Box<dyn ToolRunner>>,
+    readers: Mutex<Readers>,
     helper_sources: Mutex<HelperSources>,
     /// Whether there are sources only the helper reads: set when they are made and by [`FirewallCentre::bind_helper`], so
     /// [`Inner::epoch`] never waits for `helper_sources`, which a running read holds for its whole length (Dyno ADR 0034).
@@ -166,19 +192,17 @@ impl Inner {
         port.epoch()
     }
 
-    /// Reads every reader. A reader that fails becomes a source with a note saying why, so one broken reader never hides the others.
+    /// Reads every reader. A reader that fails becomes a source that says why, so one broken reader never hides the others.
     fn read_all(&self, wants: Wants) -> Result<FirewallView, AgentError> {
         let mut sources = Vec::new();
-        for (source, reader) in &self.readers {
+        for (source, reader) in self.readers.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             let started = Instant::now();
             match reader.read() {
                 Ok(s) => sources.push(presented(s, ReadVia::Local)),
                 Err(e) => {
                     log::warn!(target: "dyno::firewall", "reader failed: ms={}", started.elapsed().as_millis());
-                    let mut s = FirewallSource::new(*source);
-                    s.rules_hidden = true;
-                    s.note = Some(e.to_string());
-                    sources.push(presented(s, ReadVia::unavailable(&e.to_string())));
+                    let why = e.to_string();
+                    sources.push(presented(FirewallSource::not_read(*source, &why), ReadVia::unavailable(&why)));
                 }
             }
         }
@@ -191,11 +215,13 @@ impl Inner {
             match got.value {
                 Reading::Available(s) => sources.push(presented(s, ReadVia::Helper)),
                 Reading::Unavailable(why) => {
-                    let mut s = FirewallSource::new(*source);
-                    s.rules_hidden = true;
-                    s.note = Some(why);
-                    sources.push(presented(s, got.via));
+                    sources.push(presented(FirewallSource::not_read(*source, &why), got.via));
                 }
+            }
+        }
+        if let Some(tools) = &self.tools {
+            for of in sources.iter_mut().filter(|s| s.source == RuleSource::Nftables) {
+                of.note = dyno_platform::firewall_readers::who_runs(tools.as_ref());
             }
         }
         if sources.is_empty() {
@@ -213,13 +239,17 @@ impl FirewallCentre {
     /// a test agent for another system wires what that system's agent would; the readers that run on this computer exist only
     /// for the host that is this computer's. The sources only the helper reads say it is off until
     /// [`bind_helper`](Self::bind_helper) gives them the helper (the platform is built before the agent's `Shared` exists).
-    pub fn for_host(host: HelperHost, clock: Arc<dyn paddock_jobs::time::Clock>) -> FirewallCentre {
+    /// `own_folder`: this agent works in the real data folder. Only then is this computer asked.
+    pub fn for_host(host: HelperHost, own_folder: bool, clock: Arc<dyn paddock_jobs::time::Clock>) -> FirewallCentre {
         let helper_sources = match host {
             HelperHost::Windows => vec![],
             HelperHost::Macos => vec![RuleSource::Pf],
             HelperHost::Linux => vec![RuleSource::Nftables],
         };
-        FirewallCentre::new(host, local_readers(host, clock), helper_sources)
+        let readers = if own_folder { local_readers(host, clock) } else { not_asked(host) };
+        let asked = own_folder && cfg!(target_os = "linux") && host == HelperHost::Linux;
+        let tools = asked.then(|| Box::new(dyno_platform::runner::SystemRunner) as Box<dyn ToolRunner>);
+        FirewallCentre::with(host, readers, helper_sources, WAIT, tools)
     }
 
     /// Readers given (tests); the helper is off until bound.
@@ -245,13 +275,30 @@ impl FirewallCentre {
         self.inner.kept.forget();
     }
 
+    /// Reads with these from now on, and drops the kept view: a test agent reads a firewall that isn't there (ER-14).
+    pub fn use_readers(&self, readers: Readers) {
+        *self.inner.readers.lock().unwrap_or_else(PoisonError::into_inner) = readers;
+        self.inner.kept.forget();
+    }
+
     /// As [`new`](Self::new) with a given longest wait (tests).
     pub fn with_wait(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>, wait: Duration) -> FirewallCentre {
+        FirewallCentre::with(os, readers, helper_sources, wait, None)
+    }
+
+    fn with(
+        os: HelperHost,
+        readers: Readers,
+        helper_sources: Vec<RuleSource>,
+        wait: Duration,
+        tools: Option<Box<dyn ToolRunner>>,
+    ) -> FirewallCentre {
         let off: Arc<dyn HelperPort> = Arc::new(OffPort);
         FirewallCentre {
             inner: Arc::new(Inner {
                 os,
-                readers,
+                tools,
+                readers: Mutex::new(readers),
                 has_helper_sources: std::sync::atomic::AtomicBool::new(!helper_sources.is_empty()),
                 helper_sources: Mutex::new(helper_sources_over(&helper_sources, &off)),
                 helper_port: Mutex::new(off),
@@ -292,7 +339,7 @@ impl FirewallCentre {
         joined.waits(self.wait).unwrap_or_else(|| {
             Err(AgentError::new(
                 ErrorCode::Busy,
-                "Still reading the firewall. Try Refresh in a moment.",
+                "Still reading the firewall. Try again in a moment.",
             ))
         })
     }
@@ -338,15 +385,11 @@ mod tests {
         let v = c.view(WhatIsKept).unwrap().into_value();
         assert_eq!(v.sources.len(), 3);
         assert_eq!((v.sources[0].note.as_deref(), &v.sources[0].via), (None, &ReadVia::Local));
-        assert!(v.sources[1].rules_hidden && v.sources[1].note.as_deref().unwrap().contains("failed"));
+        assert!(v.sources[1].rules.unavailable_reason().unwrap().contains("failed"));
         assert!(matches!(v.sources[1].via, ReadVia::Unavailable { .. }));
         let pf = &v.sources[2];
         assert_eq!(pf.source, RuleSource::Pf);
-        assert!(
-            pf.rules_hidden && pf.note.as_deref().unwrap().contains("pf firewall"),
-            "{:?}",
-            pf.note
-        );
+        assert!(pf.rules.unavailable_reason().unwrap().contains("pf firewall"), "{:?}", pf.rules);
         assert!(
             matches!(&pf.via, ReadVia::NeedsHelper { reason, .. } if reason.contains("pf firewall")),
             "{:?}",
@@ -379,16 +422,16 @@ mod tests {
 
     #[test]
     fn a_ready_helper_gives_the_rules_and_the_agent_says_so() {
-        let (c, _, _) = bound(true, vec![Ok(HelperReply::Firewall(nft(2)))]);
+        let (c, _, _) = bound(true, vec![Ok(HelperReply::Firewall(Box::new(nft(2))))]);
         let view = c.view(WhatIsKept).unwrap();
         let s = &view.value().sources[0];
-        assert_eq!((s.rules.len(), &s.via, s.rules_hidden), (2, &ReadVia::Helper, false));
+        assert_eq!((s.rules.value().map(Vec::len), &s.via), (Some(2), &ReadVia::Helper));
     }
 
     #[test]
     fn the_agent_always_overwrites_via() {
         // The helper's reply claims it was not read by the helper; a local reader claims it was. Neither is believed.
-        let lie = |via| HelperReply::Firewall(nft(1).with_via(via));
+        let lie = |via| HelperReply::Firewall(Box::new(nft(1).with_via(via)));
         let (c, _, _) = bound(true, vec![Ok(lie(ReadVia::Local))]);
         assert_eq!(
             c.view(WhatIsKept).unwrap().value().sources[0].via,
@@ -411,12 +454,12 @@ mod tests {
 
     #[test]
     fn a_caller_who_may_only_count_gets_the_counts_and_the_helper_is_still_the_reader() {
-        let (c, _, _) = bound(true, vec![Ok(HelperReply::Firewall(nft(12).counts_only()))]);
+        let (c, _, _) = bound(true, vec![Ok(HelperReply::Firewall(Box::new(nft(12).counts_only())))]);
         let view = c.view(WhatIsKept).unwrap();
         let s = &view.value().sources[0];
         assert_eq!(
-            (s.rule_count, s.rules.len(), s.rules_hidden, &s.via),
-            (12, 0, true, &ReadVia::Helper)
+            (&s.rule_count, s.rules.value(), &s.via),
+            (&Reading::Available(12), None, &ReadVia::Helper)
         );
     }
 
@@ -429,9 +472,10 @@ mod tests {
         let (c, _, _) = bound(true, vec![refused]);
         let view = c.view(WhatIsKept).unwrap();
         let s = &view.value().sources[0];
-        assert!(s.rules_hidden && s.rules.is_empty());
         assert_ne!(s.via, ReadVia::Helper);
-        assert!(s.note.as_deref().unwrap().contains("nftables is not installed"), "{:?}", s.note);
+        for why in [s.rules.unavailable_reason(), s.rule_count.unavailable_reason()] {
+            assert!(why.unwrap().contains("nftables is not installed"), "{why:?}");
+        }
     }
 
     /// After a failure the helper is left alone for a while. A person who reads again doesn't wait for that.
@@ -440,18 +484,21 @@ mod tests {
         for (wants, wanted) in [(WhatIsKept, 0), (Anew, 3)] {
             let (c, _, _) = bound(
                 true,
-                vec![Err(TransportError::Silent("late".into())), Ok(HelperReply::Firewall(nft(3)))],
+                vec![
+                    Err(TransportError::Silent("late".into())),
+                    Ok(HelperReply::Firewall(Box::new(nft(3)))),
+                ],
             );
             let late = c.view(WhatIsKept).unwrap().into_value();
             assert!(late.sources[0].via.asks_to_retry(), "{:?}", late.sources[0].via);
             let view = c.view(wants).unwrap().into_value();
-            assert_eq!(view.sources[0].rules.len(), wanted, "{wants:?}");
+            assert_eq!(view.sources[0].rules.value().map_or(0, Vec::len), wanted, "{wants:?}");
         }
     }
 
     #[test]
     fn turning_the_helper_on_makes_the_next_view_read_again_inside_the_reuse_window() {
-        let (c, net, clock) = bound(false, vec![Ok(HelperReply::Firewall(nft(3)))]);
+        let (c, net, clock) = bound(false, vec![Ok(HelperReply::Firewall(Box::new(nft(3))))]);
         assert!(
             matches!(c.view(WhatIsKept).unwrap().value().sources[0].via, ReadVia::NeedsHelper { .. }),
             "the helper is not there yet"
@@ -460,7 +507,10 @@ mod tests {
         // The kept view is younger than the reuse time, but the helper's standing changed: Ready now.
         clock.advance(Duration::from_secs(6));
         let v = c.view(WhatIsKept).unwrap().into_value();
-        assert_eq!((&v.sources[0].via, v.sources[0].rules.len()), (&ReadVia::Helper, 3));
+        assert_eq!(
+            (&v.sources[0].via, v.sources[0].rules.value().map(Vec::len)),
+            (&ReadVia::Helper, Some(3))
+        );
     }
 
     /// Dyno ADR 0034 (P2-7): a read holds the helper sources for its whole length; a second `view()` must still answer inside its wait
@@ -480,6 +530,54 @@ mod tests {
             let e = answered.expect("view() answered within its bound").unwrap_err();
             assert_eq!(e.code, ErrorCode::Busy);
         });
+    }
+
+    /// Also while the helper is off: then it is the only thing that is known.
+    #[test]
+    fn who_runs_the_firewall_of_linux_is_said_without_the_helper() {
+        struct Runs;
+        impl ToolRunner for Runs {
+            fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
+                Ok(dyno_platform::runner::ToolOutput {
+                    ok: true,
+                    stdout: "running".into(),
+                    error: String::new(),
+                })
+            }
+        }
+        let said = |host, source, tools| {
+            let v = FirewallCentre::with(host, vec![], vec![source], HANG_GUARD, tools)
+                .view(WhatIsKept)
+                .unwrap();
+            v.into_value().sources[0].note.clone()
+        };
+        let runs = || Some(Box::new(Runs) as Box<dyn ToolRunner>);
+        assert_eq!(
+            said(HelperHost::Linux, RuleSource::Nftables, runs()).as_deref(),
+            Some("firewalld runs this firewall.")
+        );
+        assert_eq!(said(HelperHost::Linux, RuleSource::Nftables, None), None);
+        assert_eq!(said(HelperHost::Macos, RuleSource::Pf, runs()), None);
+    }
+
+    /// Otherwise every test that opens the page would start the system's tool.
+    #[test]
+    fn an_agent_in_a_folder_of_its_own_asks_no_real_firewall() {
+        for (host, source) in [
+            (HelperHost::Windows, RuleSource::WindowsFirewall),
+            (HelperHost::Macos, RuleSource::ApplicationFirewall),
+        ] {
+            let view = FirewallCentre::for_host(host, false, Arc::new(paddock_jobs::time::SystemClock))
+                .view(WhatIsKept)
+                .unwrap()
+                .into_value();
+            let first = &view.sources[0];
+            assert_eq!((first.source, first.states.len(), first.rules.value()), (source, 0, None));
+            assert!(
+                matches!(&first.via, ReadVia::Unavailable { reason, .. } if reason.contains("a folder of its own")),
+                "{first:?}"
+            );
+        }
     }
 
     #[test]

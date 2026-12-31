@@ -2,11 +2,11 @@
 
 use super::parts::{column, heading};
 use super::tabs::{kept, Tab, Tabs};
-use crate::data::{self, Asked, Came, Question};
+use crate::data;
 use crate::pages::lines::{Holds, List};
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
-use gpui::{div, px, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use gpui::{div, px, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -19,7 +19,7 @@ mod inventory;
 mod maintenance;
 mod sleep;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 static TABS: [Tab; 8] = [
     Tab {
@@ -88,12 +88,6 @@ impl Render for Extras {
             .child(self.tabs.buttons(|page| &mut page.tabs, cx))
             .child(div().flex_1().min_h(px(0.0)).children(self.tabs.view()))
     }
-}
-
-/// Calls `sees` after each answer, and draws the tab again when anything about the question changes.
-fn hears<V: 'static, Q: Question>(asked: &Entity<Asked<Q>>, sees: fn(&mut V, &mut Context<V>), cx: &mut Context<V>) -> [Subscription; 2] {
-    let came = cx.subscribe(asked, move |tab, _, _: &Came, cx| sees(tab, cx));
-    [came, cx.observe(asked, |_, _, cx| cx.notify())]
 }
 
 /// The day it is, for words such as "Yesterday" in rows that are made only when an answer comes.

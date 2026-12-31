@@ -781,6 +781,8 @@ impl Shared {
         // The user's own folder, not one that somebody named (tests, development agents): only the user's agent uses this computer's
         // helper and runs the background checks (ER-14).
         let own_folder = dirs.is_users_own();
+        // An agent that a test starts never goes online.
+        let online = own_folder || !cfg!(any(test, feature = "test-support"));
         let own_tools = dirs.tools();
         let helper_first = own_folder || wiring.is_some();
         let Platform {
@@ -821,8 +823,8 @@ impl Shared {
             }
         };
         let shared = Arc::new_cyclic(|me| Shared {
-            firewall: crate::firewall::FirewallCentre::for_host(host, Arc::new(paddock_jobs::time::SystemClock)),
-            intel: crate::intel_centre::IntelCentre::new(dirs.clone(), Arc::new(paddock_jobs::time::SystemClock)),
+            firewall: crate::firewall::FirewallCentre::for_host(host, own_folder, Arc::new(paddock_jobs::time::SystemClock)),
+            intel: crate::intel_centre::IntelCentre::new(dirs.clone(), Arc::new(paddock_jobs::time::SystemClock), online),
             plugins: dyno_plugin_host::PluginHost::new(dyno_plugin_host::HostConfig::new(dirs.plugins())),
             dirs,
             core: Mutex::new(core),

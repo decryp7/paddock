@@ -28,7 +28,6 @@ pub(crate) enum Short {
     NotKnown(SharedString),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the Firewall page and the options take them"))]
 impl Short {
     /// A value that there always is.
     pub fn of<T, S: Into<SharedString>>(reading: &Reading<T>, says: impl FnOnce(&T) -> S) -> Self {

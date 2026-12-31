@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 /// - 6: `HelperReply::Counters(Vec<TrafficCounter>)` became `Traffic(TrafficAnswer)` (helper-wiring plan, WP-TRF): the helper
 ///   scopes the counters to the asking account and adds the other accounts' programs as one total. A helper of API 5 would send a
 ///   reply the agent cannot read, so every dev machine with an older helper must Repair.
-/// - 7: in `FirewallSource`, what could not be read is `Reading::Unavailable` instead of "off", "allow" or "names none" (roadmap 937).
+/// - 7: in `FirewallSource`, what could not be read is `Reading::Unavailable` instead of "off", "allow" or "names none", the rules and
+///   their number among it, and rules that nobody can show stand in `left_out` (roadmap 937).
 ///   The helper of Dyno 1.1.0 has other names and is never asked, so only dev machines with an earlier helper of this Dyno must Repair.
 pub const HELPER_API: u32 = 7;
 
@@ -178,7 +179,7 @@ pub enum HelperReply {
     /// Answer to `Audit`.
     Entries(Vec<AuditEntry>),
     /// Answer to `Firewall`, already reduced to what the caller may have.
-    Firewall(FirewallSource),
+    Firewall(Box<FirewallSource>),
     /// Answer to `ScheduleWake` and `ListWakes`: Dyno's pending wakes, soonest first.
     Wakes(Vec<WakeEntry>),
     /// Answer to `CancelWake`: whether there was one to cancel.

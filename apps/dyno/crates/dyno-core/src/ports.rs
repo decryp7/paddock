@@ -98,6 +98,10 @@ pub trait ProcessTraffic: Send + Sync {
             via: crate::read_via::ReadVia::Local,
         }
     }
+
+    /// A person wants it now: the next read also asks a helper that is left alone after a failure. A reader without a helper has nothing
+    /// to do.
+    fn retry_now(&self) {}
 }
 
 /// The OS's performance counters (WP-12): what exists and what they read now. Observe-only. Reading is bounded by a

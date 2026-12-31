@@ -20,17 +20,19 @@ fn a_standard_user_reads_profiles_and_rules() {
         Ok(s) => s,
         Err(e) => panic!("the firewall should be readable as a standard user: {e}"),
     };
+    let Some(listed) = source.rules.value() else {
+        panic!("Windows gives the rules: {:?}", source.rules)
+    };
     println!(
-        "profiles={} rules={} listed={} cold_first_read_ms={}",
+        "profiles={} rules={:?} listed={} cold_first_read_ms={}",
         source.states.len(),
         source.rule_count,
-        source.rules.len(),
+        listed.len(),
         started.elapsed().as_millis()
     );
     assert!(!source.states.is_empty(), "no profiles");
-    assert!(source.rule_count > 0 && !source.rules.is_empty(), "no rules");
-    let raw: Vec<_> = source
-        .rules
+    assert!(source.rule_count.value().is_some_and(|n| *n > 0) && !listed.is_empty(), "no rules");
+    let raw: Vec<_> = listed
         .iter()
         .flat_map(|r| [Some(r.name.as_str()), r.group.value().and_then(Option::as_deref)])
         .flatten()
@@ -42,9 +44,12 @@ fn a_standard_user_reads_profiles_and_rules() {
         "{:?} {:?} {:?} {:?}",
         source.states, source.switches, source.default_in, source.default_out
     );
-    assert!(!text.contains("Unavailable") && source.note.is_none(), "{text} {:?}", source.note);
-    let refused: Vec<String> = source
-        .rules
+    assert!(
+        !text.contains("Unavailable") && source.left_out.is_empty(),
+        "{text} {:?}",
+        source.left_out
+    );
+    let refused: Vec<String> = listed
         .iter()
         .map(|r| format!("{r:?}"))
         .filter(|r| r.contains("Unavailable"))
