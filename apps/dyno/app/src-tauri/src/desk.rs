@@ -28,13 +28,16 @@ impl Windows {
     /// `main` shows the main window.
     pub fn start(main: fn(&mut App) -> Showing, cx: &mut App) -> Arc<Self> {
         let (wishes, mut wished) = unbounded::<Wish>();
+        let (end, ends) = oneshot::channel::<()>();
+        let ends = ends.shared();
+        let ended = ends.clone();
         cx.spawn(async move |cx| {
-            while let Some(wish) = wished.next().await {
+            // A wish that comes after the end would find no program.
+            while let Either::Right((Some(wish), _)) = select(ended.clone(), wished.next()).await {
                 cx.update(wish);
             }
         })
         .detach();
-        let (end, ends) = oneshot::channel::<()>();
         let mut end = Some(end);
         cx.on_app_quit(move |_| {
             // An open dialog would hold its thread to the last moment.
@@ -42,7 +45,6 @@ impl Windows {
             std::future::ready(())
         })
         .detach();
-        let ends = ends.shared();
         Arc::new(Self { wishes, main, ends })
     }
 

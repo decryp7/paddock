@@ -474,16 +474,19 @@ impl Asker {
     }
 
     /// Asks the agent. `read` takes the answer apart; an answer of another kind is an error.
+    #[track_caller]
     pub fn ask<T: Send + 'static>(&self, request: Request, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Answer<T>> {
         self.ask_as(request, Wants::WhatIsKept, read, cx)
     }
 
     /// The same, with what the asker wants.
+    #[track_caller]
     fn ask_as<T: Send + 'static>(&self, request: Request, wants: Wants, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Answer<T>> {
         answer_to(request, wants, None, read, cx)
     }
 
     /// Asks for a part of something with a number. Another agent than the one that gave the number isn't asked.
+    #[track_caller]
     pub fn ask_about<I, T: Send + 'static>(
         &self,
         of: Of<I>,
@@ -498,12 +501,14 @@ impl Asker {
 
 /// Does something for the person that only the agent can: start, cancel, open, save. For a value that a page shows there are
 /// [`Asked`] and [`Asker`].
+#[track_caller]
 pub fn act<T: Send + 'static>(request: Request, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Outcome<T>> {
     let done = answer_to(request, Wants::WhatIsKept, None, read, cx);
     cx.foreground_executor().spawn(async move { Outcome(done.await) })
 }
 
 /// The same with something that has a number. Another agent than the one that gave the number isn't asked.
+#[track_caller]
 pub fn act_on<I, T: Send + 'static>(
     of: Of<I>,
     request: impl FnOnce(I) -> Request,
@@ -521,11 +526,13 @@ pub fn done(reply: Reply) -> Option<()> {
 }
 
 /// Does something with the program's commands that waits for the person or for the agent, such as choosing a folder.
+#[track_caller]
 pub fn command<T: Send + 'static>(cx: &App, work: impl FnOnce(&Commands) -> Result<T, CommandError> + Send + 'static) -> Task<Outcome<T>> {
     let done = from_the_agent(work, cx);
     cx.foreground_executor().spawn(async move { Outcome(done.await) })
 }
 
+#[track_caller]
 fn answer_to<T: Send + 'static>(
     request: Request,
     wants: Wants,
@@ -542,6 +549,7 @@ fn answer_to<T: Send + 'static>(
 }
 
 /// Does `work` beside, and notes which agent it was that answered.
+#[track_caller]
 fn from_the_agent<T: Send + 'static>(
     work: impl FnOnce(&Commands) -> Result<T, CommandError> + Send + 'static,
     cx: &App,
@@ -587,14 +595,19 @@ pub fn ask_helper_again(cx: &App) {
 }
 
 /// Does `work` on a thread of its own: it may wait for the agent or for the person, and holds nobody else up.
+#[track_caller]
 pub fn beside<T: Send + 'static>(
     cx: &App,
     work: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
 ) -> Task<Result<T, CommandError>> {
     let (tell, told) = oneshot::channel();
+    #[cfg(test)]
+    let under_way = background::in_test::UnderWay::begins();
     let runs = background::run("dyno-ask", move || {
         // Nobody listens when the page was closed meanwhile.
         let _ = tell.send(work());
+        #[cfg(test)]
+        drop(under_way);
     });
     cx.foreground_executor().spawn(async move {
         told.await.unwrap_or_else(|_| {

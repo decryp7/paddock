@@ -365,19 +365,21 @@ fn a_folder_question_holds_no_other_work_up(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_program_that_ends_answers_an_open_question(cx: &mut TestAppContext) {
+    use crate::front::Desk;
     cx.executor().allow_parking();
     let desk = cx.update(|cx| crate::desk::Windows::start(|_| unreachable!("no window is asked for"), cx));
     let (tell, told) = channel();
-    std::thread::spawn(move || {
-        use crate::front::Desk;
-        tell.send(desk.pick_folder("Choose a folder"))
-    });
+    let asks = desk.clone();
+    std::thread::spawn(move || tell.send(asks.pick_folder("Choose a folder")));
     paddock_testkit::wait::wait_until("the question is open", || {
         cx.run_until_parked();
         cx.did_prompt_for_paths()
     });
     cx.update(gpui::App::shutdown);
     assert_eq!(told.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(), None);
+    // What another thread wishes after the end is not done any more.
+    desk.show_main();
+    cx.run_until_parked();
 }
 
 /// "In 3 hours" and "Last known" change by themselves, although nothing comes.
