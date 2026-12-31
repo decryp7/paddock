@@ -277,15 +277,16 @@ mod tests {
     fn a_target_keeps_the_identity_that_was_chosen_and_without_one_it_is_refused() {
         let mut there = vol("/Volumes/USB", "USB", VolumeLocation::External { bus: None });
         there.identity = Some("another".into());
+        let scratch = paddock_testkit::path::abs(["tmp"]);
         let mut p = plan(&["/Volumes/USB"], false);
-        let t = resolve(&p, std::slice::from_ref(&there), Path::new("/tmp"));
+        let t = resolve(&p, std::slice::from_ref(&there), &scratch);
         assert_eq!(
             t[0].identity.as_deref(),
             Some("one"),
             "not the one of the drive that is there by now"
         );
         p.drives[0].identity = None;
-        let t = resolve(&p, &[there], Path::new("/tmp"));
+        let t = resolve(&p, &[there], &scratch);
         assert!(t[0].refusal.as_ref().unwrap().contains("no identity"));
     }
 
