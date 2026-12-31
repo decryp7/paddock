@@ -316,13 +316,10 @@ fn a_timed_action_is_what_was_chosen(cx: &mut TestAppContext) {
         replaces(&main, "timed-at", &format!("23:0{n}"));
         main.click(action).click("timed-repeat").click(often);
         let new = || settings(&stage).power.timed.entries.get(n).cloned();
-        stage.until("it is added", || {
-            // The button is off until the one before is saved.
-            if new().is_none() {
-                main.click("add-timed");
-            }
-            new().is_some()
-        });
+        // The button is off until the one before is saved. A second click that takes would add the same one again.
+        stage.until("the button is on", || stage.cx.read(crate::pages::told::at_rest));
+        main.click("add-timed");
+        stage.until("it is added", || new().is_some());
         let new = new().unwrap();
         assert_eq!((new.action, new.at_minute, new.repeat), (wanted, minute, repeat));
     }
@@ -428,13 +425,9 @@ fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) 
     assert!(!settings(&stage).power.timed.enabled, "it doesn't run yet");
     main.click("run-timed");
     stage.until("it runs", || settings(&stage).power.timed.enabled);
-    // The button is off as long as the switch above is being saved, and gone as soon as the entry is.
-    stage.until("it is gone", || {
-        if let Some(button) = main.bounds("remove-timed-1") {
-            main.click_at(button.center());
-        }
-        entries().is_empty()
-    });
+    stage.until("the button is on", || stage.cx.read(crate::pages::told::at_rest));
+    main.click("remove-timed-1");
+    stage.until("it is gone", || entries().is_empty());
 }
 
 /// A shutdown that was put off for half an hour must not come without a way to stop it.
