@@ -330,11 +330,13 @@ fn execute(shared: &Arc<Shared>, ctx: &JobContext, spec: JobSpec, wants: Wants) 
         JobSpec::Helper { action } => {
             let work = || shared.helper.run(ctx, action);
             let status = match action {
-                HelperAction::TurnOff => shared.wakes.without_any(shared, shared.helper.is_there(), work),
+                HelperAction::TurnOff if !dyno_core::left_out(1) => shared.wakes.without_any(shared, shared.helper.is_there(), work),
                 _ => work(),
             };
             // What is planned is set by the helper that is there now, also by one that stayed because its removal failed.
-            shared.wakes.sync_all(shared);
+            if !dyno_core::left_out(2) {
+                shared.wakes.sync_all(shared);
+            }
             status.map(|s| JobOutput::Helper(Box::new(s)))
         }
         JobSpec::InstallTool { tool } => crate::tool_download::install(shared, ctx, tool).map(|s| JobOutput::Tool(Box::new(s))),

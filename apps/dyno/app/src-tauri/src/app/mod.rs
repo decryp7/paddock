@@ -224,7 +224,7 @@ pub fn show(cx: &mut App) -> Showing {
 /// What goes on after Quit. Only a service that the system runs keeps the agent; Windows and an AppImage have none (`quit::keeps_measuring`).
 fn what_quitting_ends(os: &str, in_appimage: bool) -> &'static str {
     match os {
-        _ if in_appimage => {
+        _ if in_appimage && !dyno_core::left_out(13) => {
             "This Dyno is an AppImage, so it measures only while it is open. When you quit it, it stops measuring, and planned sleep doesn't \
              come until you open it again."
         }

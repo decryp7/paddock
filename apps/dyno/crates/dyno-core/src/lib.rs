@@ -81,3 +81,8 @@ pub mod wake;
 pub mod weblinks;
 pub mod widgets;
 pub mod wol;
+
+/// Whether this round leaves out guard number `n`.
+pub fn left_out(n: u32) -> bool {
+    std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r.parse() == Ok(n))
+}

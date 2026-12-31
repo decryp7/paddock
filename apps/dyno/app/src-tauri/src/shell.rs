@@ -604,7 +604,7 @@ impl Shell {
                     log::warn!(target: "dyno", Error = e.as_str(); "Start at login is off but the app's own login item could not be removed. Turn Start at login on and off in Settings.")
                 }
                 // The AppImage may have another place or name now.
-                if wanted && self.login.in_appimage() {
+                if (wanted || dyno_core::left_out(17)) && (self.login.in_appimage() || dyno_core::left_out(16)) {
                     if let Err(e) = self.login.autostart().follow() {
                         log::warn!(target: "dyno", Error = e.as_str(); "Start at login is on, and whether its entry names this AppImage is not known. Turn Start at login off and on in Settings.")
                     }

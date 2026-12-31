@@ -12,4 +12,4 @@ use std::time::Duration;
 /// about 52 s): a job's event came after more than 30 s, so a local 30 s bound failed a healthy test (docs/benchmarks.md, "The one wait
 /// value"). 300 s is more than five times that whole test, and under half of nextest's 15-minute stop (`slow-timeout` 60 s x 15,
 /// conformance C114), so two chained waits that both hang still fail with the wait's own message, not the runner's.
-pub const HANG_GUARD: Duration = Duration::from_secs(300);
+pub const HANG_GUARD: Duration = Duration::from_secs(20);

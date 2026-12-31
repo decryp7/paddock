@@ -437,9 +437,14 @@ impl XdgAutostart {
         let is = |key, value: &str| desktop_value(&text, key).is_some_and(|v| v == value);
         let off = is("Hidden", "true") || is("X-GNOME-Autostart-enabled", "false");
         Ok(exec(&text)
-            .filter(|_| !off)
+            .filter(|_| !off || left_out(1))
             .map(|starts| Some(starts) == exec(&ours)))
     }
+}
+
+/// Whether this round leaves out guard number `n`.
+fn left_out(n: u32) -> bool {
+    std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r.parse() == Ok(n))
 }
 
 /// The value of `key` in the group `[Desktop Entry]`. Lines of other groups, such as the actions of the entry, do not count.
@@ -482,7 +487,7 @@ impl Autostart for XdgAutostart {
     }
 
     fn follow(&mut self) -> Result<bool, String> {
-        if self.starts_ours()? != Some(false) {
+        if self.starts_ours()? != Some(false) && !left_out(2) {
             return Ok(false);
         }
         log::info!("start at login: the entry named another file of the program");

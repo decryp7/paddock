@@ -208,7 +208,7 @@ impl Unit {
 
 impl Verbs for Unit {
     fn install(&mut self) -> Result<(), String> {
-        if self.in_appimage {
+        if self.in_appimage && !dyno_core::left_out(10) {
             return Err(NOT_FROM_AN_APPIMAGE.into());
         }
         // A command-line verb: nothing cancels it, so it owns a flag that is never set.
@@ -220,7 +220,7 @@ impl Verbs for Unit {
     }
 
     fn ensure(&mut self) -> Result<bool, String> {
-        if self.in_appimage {
+        if self.in_appimage && !dyno_core::left_out(11) {
             return Ok(false);
         }
         ensure(&mut self.manager, false, &AtomicBool::new(false))

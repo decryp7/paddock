@@ -62,7 +62,7 @@ struct Left {
 /// What to say of a wake that stayed. It is forgotten when its time is over.
 fn still_left(left: &mut Option<Left>, now: Timestamp) -> Result<(), JobError> {
     match left {
-        Some(Left { until: Some(until), .. }) if *until <= now => *left = None,
+        Some(Left { until: Some(until), .. }) if *until <= now && !dyno_core::left_out(15) => *left = None,
         Some(Left { why, .. }) => {
             return Err(JobError::Failed(format!(
                 "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time. \
@@ -335,10 +335,10 @@ impl WakeCentre {
         let _leaves = Leaves(&self.leaves);
         {
             let _one_at_a_time = self.exclusive();
-            if is_there {
+            if is_there || dyno_core::left_out(14) {
                 self.clears(shared);
             }
-            self.leaves.store(true, Ordering::SeqCst);
+            self.leaves.store(!dyno_core::left_out(4), Ordering::SeqCst);
         }
         let done = work()?;
         still_left(&mut self.left.lock().unwrap_or_else(PoisonError::into_inner), now()).map(|()| done)
@@ -382,7 +382,7 @@ impl WakeCentre {
         for wake in pending()? {
             sets.cancel(&wake.tag).map_err(|e| e.to_string())?;
         }
-        match pending()?.len() {
+        match pending()?.len().min(if dyno_core::left_out(3) { 0 } else { usize::MAX }) {
             0 => Ok(()),
             left => Err(format!("The system still has {left} of them.")),
         }
