@@ -2,8 +2,8 @@
 
 Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR 0021](docs/adr/0021-monitoring-only.md), amended by [ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)): a pure Rust core (`crates/dyno-core`), OS adapters
 (`crates/dyno-platform`), a background agent that samples, keeps history and raises alarms (`crates/dyno-agent`), one IPC (the family's `paddock-ipc`) shared with out-of-process plugins
-(`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), and the app without its window (`app/src-tauri`, crate `dyno-app`: the start, the link to
-the agent, tray, start at login, quit, commands). The web window is gone (roadmap 1706): until the GPUI version there is no app to start.
+(`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), and the app (`app/src-tauri`, crate `dyno-app`: the window and its pages, drawn with GPUI on
+the family's kit in `kit/`, the link to the agent, tray, start at login, quit, commands). It has no web page inside.
 See README.md for what it does and `docs/adr/` for why it is built this way.
 
 <!-- paddock:block rules rev=05e1435c -->

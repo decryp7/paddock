@@ -1,9 +1,8 @@
 # Features
 
 What Dyno does, and honestly how far each feature is. Taming, cleanup and tuning are dropped ([ADR 0021](adr/0021-monitoring-only.md), listed in the [roadmap](roadmap.md#dropped)).
-**Built** means the code exists and is tested; **Engine only** means the agent and core implement it and the protocol
-exposes it but the UI screen is still a placeholder; **Planned** means it is not in the code (see [roadmap.md](roadmap.md)
-for the work package). Screenshots are in `docs/screenshots`; each is shown here as a light and dark pair that follows your colour scheme.
+**Built** means the code exists and is tested; **Planned** means it is not in the code (see [roadmap.md](roadmap.md) for the work package).
+How to use each page is in the [user guide](user-guide.md).
 
 ## Contents
 
@@ -21,37 +20,17 @@ for the work package). Screenshots are in `docs/screenshots`; each is shown here
 - [AI access](#ai-access)
 - [What Dyno writes](#what-dyno-writes)
 - [Extensibility](#extensibility)
+- [Updates](#updates)
 - [Later](#later)
 - [Platforms](#platforms)
 
 ## Live monitoring
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dashboard-dark.png">
-  <img alt="The dashboard with live tiles, the health score and the diagnosis" src="screenshots/dashboard-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/cpu-detail-dark.png">
-  <img alt="CPU detail with the per-core load over time" src="screenshots/cpu-detail-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/widgets-edit-dark.png">
-  <img alt="Editing the dashboard: the widget gallery" src="screenshots/widgets-edit-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/recorder-dark.png">
-  <img alt="The flight recorder" src="screenshots/recorder-light.png">
-</picture>
 
 **Built.** The agent samples CPU (total, per core), memory (used, commit, pressure), disks (free space, throughput),
 network, and GPU, battery, temperatures and fans where the OS tells; every sensor that is missing shows *why* (a `Reading`
 with a reason), never a zero. Intervals adapt: 1 s and 2 s by default while someone watches, 2 s and 10 s when nobody does,
 doubled on battery, stretched when Dyno itself is over its CPU budget. The dashboard shows tiles with sparklines, the top
 apps by CPU and memory, and "Dyno: x % CPU, y MB" (its own overhead, measured; [architecture](architecture.md#dynos-own-overhead)).
-
 
 ## History
 
@@ -62,62 +41,38 @@ window closed. Retention is configurable. A damaged database is moved aside and 
 
 ## Issues
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/issues-dark.png">
-  <img alt="Issues with the stability score and statistics" src="screenshots/issues-light.png">
-</picture>
-
 **Built.** The agent reads what the OS itself recorded, read-only and with timeouts: macOS crash reports in
 `~/Library/Logs/DiagnosticReports` and the unified log (`log show`), the Windows Event Log (Application, System, Windows
 Update), the Linux journal and `coredumpctl`. Crashes, hangs, unexpected shutdowns, disk and memory errors, overheating, failing
 services, running out of memory, update and driver failures are normalised, stored in SQLite and shown with a daily
 **stability score** (0 to 100, a pure function of how often each kind happened), the apps and kinds with the most trouble, the
-trend against the period before and each event's own text (plain text, never HTML). A log that cannot be read is listed as
+trend against the period before and each event's own text. A log that cannot be read is listed as
 "could not be read: reason", never an error, and no score is claimed when none can be read. **Export for Debrief** saves the
 period as JSON lines. Serious issues raise alarms; a crash loop raises the crash-loop alert; the health reason "crashing apps"
 and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-program-baseline.md).
 
 ## New and unusual programs
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/unusual-dark.png">
-  <img alt="New and unusual programs" src="screenshots/unusual-light.png">
-</picture>
-
 **Built.** A transparency tool, not an antivirus. Dyno keeps a baseline of the programs seen on this PC, learning silently for a
 configurable period (7 days by default) so a fresh install does not flag everything. After that it lists programs it has not
 seen, and says **why** one may be worth a look ("unusual because it runs from a temporary folder, is not signed"): an unusual
 place, a name one letter from a system program, an invalid or missing signature, many child programs or connections, a new
-startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing ends or removes a program.
+startup entry. An entry that is only new goes away by itself after 14 days; "Forget the programs Dyno knows..." starts the learning again.
+Nothing ends or removes a program.
 
 ## Processes
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/processes-dark.png">
-  <img alt="Processes grouped by application, with details" src="screenshots/processes-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/network-connections-dark.png">
-  <img alt="Network connections of a program, with the details panel" src="screenshots/network-connections-light.png">
-</picture>
-
 **Built.** A tree grouped by application ([ADR 0003](adr/0003-process-grouping.md)); details per process (command line,
 working directory, modules, connections, signer; on macOS and Linux today, Windows details are not wired yet); "what is locking
-this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Snapshots of the process list can be taken and compared. Protected processes no longer exist as a
-concept: Dyno has no way to act on any process.
+this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. `dyno snapshot` prints
+all processes as they are now; the window has no page to compare two moments. Dyno has no way to act on any process.
 
-
+![The page Network: connections grouped by program](screenshots/window/network.png)
 
 **Network traffic per program** (Network page, process details): macOS from `nettop`, Linux from the kernel's per-socket TCP byte
 counters (no root; other users' programs are not attributed), Windows needs administrator rights for the OS's per-connection counters, so the page says so. Where it cannot be read the page shows the reason instead of zeros.
 
 ## Why is it slow?
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/why-slow-dark.png">
-  <img alt="Why is the computer slow" src="screenshots/why-slow-light.png">
-</picture>
 
 **Built.** `WhySlow` returns a diagnosis: a headline and causes (kind, confidence, evidence, the busiest apps behind each cause,
 how many seconds were measured, and suggestions in words); `Anomalies` lists unusual behaviour; disk-full
@@ -127,31 +82,6 @@ every cause with what was measured, the apps involved, links to Processes / Netw
 does not store diagnoses).
 
 ## Extras
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/extras-changes-dark.png">
-  <img alt="Extras: what changed" src="screenshots/extras-changes-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/extras-boot-dark.png">
-  <img alt="Extras: start-up time" src="screenshots/extras-boot-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/extras-apps-dark.png">
-  <img alt="Extras: apps and their network use" src="screenshots/extras-apps-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/extras-files-dark.png">
-  <img alt="Extras: large files" src="screenshots/extras-files-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/inventory-dark.png">
-  <img alt="Hardware inventory with the memory drawing" src="screenshots/inventory-light.png">
-</picture>
 
 **Built** (WP-13), all read-only, on the **Extras** page; every tool runs with a timeout and a missing or refused tool becomes a sentence
 saying why, never an empty screen.
@@ -175,38 +105,15 @@ saying why, never an empty screen.
 
 ## Health and startup
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/health-dark.png">
-  <img alt="Health score and start-up items" src="screenshots/health-light.png">
-</picture>
-
 **Built** (view only). `Health` returns a score and grade with reasons (no fix buttons). `StartupEntries` lists what starts at
-login (Windows: not wired yet; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
+login (Windows: the Run entries of the registry and the Startup folders; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
 the operating system's entries. Dyno does not enable or disable an entry.
 
 ## Throttling, hardware life and what is normal
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/throttling-dark.png">
-  <img alt="Throttling" src="screenshots/throttling-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/forecasts-dark.png">
-  <img alt="Lifespan of the disk and the battery" src="screenshots/forecasts-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/benchmarks-dark.png">
-  <img alt="Benchmarks" src="screenshots/benchmarks-light.png">
-</picture>
-
 **Benchmarks** (ADR 0030) run only on a click, as a job with phases, a Cancel that always works, and no timeout. *Quick* and *Full* presets, a *Sustained processor* run (2 to 20 minutes, with clock and temperature beside the throughput, stopped by Dyno if the processor stays close to its critical temperature) and *Custom*. The picker shows about how long the run takes and the most it writes to each drive. The disk test writes one scratch file per chosen drive with the file system's cache bypassed, removes it whatever happens, and never writes more than the amount shown. Results show the median with the spread of the repetitions and mark an unsteady metric in words; no single score.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/benchmarks-running-dark.png">
-  <img alt="A sustained processor run in progress, with its Cancel button" src="screenshots/benchmarks-running-light.png">
-</picture>
+![The page Lifespan: how long the drive and the battery are likely to last](screenshots/window/lifespan.png)
 
 **Built** ([WP-23](roadmap.md#wp-23-throttling-detector), [WP-24](roadmap.md#wp-24-disk-and-battery-life-forecasts),
 [WP-25](roadmap.md#wp-25-is-this-normal-baselines), [ADR 0018](adr/0018-throttling-lifespan-and-baselines.md)). All three only
@@ -234,60 +141,31 @@ observe; nothing here changes a setting.
 
 ## Disk map
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/disk-map-dark.png">
-  <img alt="The disk map as a ring chart" src="screenshots/disk-map-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/disk-map-table-dark.png">
-  <img alt="The disk map as a table" src="screenshots/disk-map-table-light.png">
-</picture>
-
-**In progress for 1.0 (the engine is built; the screen is being built).** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
+**Built.** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
 each ring is one folder level. Click a segment to make that folder the centre, use the breadcrumb or the centre to go back,
-hover for name, size and share. The scan is a live job with phases and Cancel, bounded in depth, entries and time. A table view
-lists the same level with the keyboard. It is a map to look at: Dyno deletes, moves and renames nothing; the only actions are
-Reveal in the file manager and Copy path.
+hover for name, size and share. The scan shows its progress, has a Cancel and is bounded in what it keeps. **Table** lists the same level.
+It is a map to look at: Dyno deletes, moves and renames nothing; it only shows a folder in the file manager and copies its path or size.
 
 **Saved maps (1.1, ADR 0029).** A finished scan is kept on this computer, in the
 system cache folder (on macOS marked out of Time Machine backups; on Windows and Linux the cache folder, which backup tools usually skip, is not enforced), so the disk map opens on the last map at once after a restart, an update or a login,
 with its age ("scanned 3 days ago", "saved") and, for a whole volume, the net change in used space since the scan (a net
 figure: files deleted and files written add up). A cancelled or failed scan is kept too and marked partial. Nothing is read
-again unless you press **Rescan**, or choose "Refresh when opened" in Settings (off by default: scanning a volume is the
-heaviest thing Dyno does). **Rescan changed in 1.1:** the map you were looking at stays on screen, readable, with the new
+again unless you choose **Scan again**, or set "Refresh when opened" in the settings (off by default: scanning a volume is the
+heaviest thing Dyno does). The map you were looking at stays on screen, readable, with the new
 pass's progress above it and **Show progress** for the growing tree; the page swaps to the new map when the pass is done, and
-Cancel or a failed rescan keeps the old map. The counter list and the installed-software list are kept the same way and
-shown at once as "last known", with their age, while Dyno reads them again. In Settings > Saved disk maps: keep them or not
+Cancel or a failed scan keeps the old map. The counter list and the installed-software list are kept the same way and
+shown at once as "last known", with their age, while Dyno reads them again. In the settings under Disk map: keep them or not
 (off forgets them all, with the saved counter list and software list), the space they may take (1,024 MB by default, 64 to 8,192), refresh when opened, and **Forget saved
 maps**; each map has **Forget this map**. Sixteen maps at most, one per volume or folder; a map of a different disk
 mounted under the same name is not shown.
 
-**Planned for 1.1.** Tabs for the largest files, the oldest large files and duplicate hints, and the breakdown of hidden space
-(purgeable space, snapshots, other volumes). **Planned for 1.2.** Refreshing a saved map by reading only what changed (macOS
+**Planned.** Tabs for the largest files, the oldest large files and duplicate hints, and the breakdown of hidden space
+(purgeable space, snapshots, other volumes). Refreshing a saved map by reading only what changed (macOS
 file-system events; the Windows change journal once the helper exists).
 
 ## Alerts and reports
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/alarms-dark.png">
-  <img alt="Active alarms" src="screenshots/alarms-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/alarms-history-dark.png">
-  <img alt="Alarm history" src="screenshots/alarms-history-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/alarms-rules-dark.png">
-  <img alt="Alarm rules and statistics" src="screenshots/alarms-rules-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/reports-dark.png">
-  <img alt="The weekly report" src="screenshots/reports-light.png">
-</picture>
+![The page Alarms with four open alarms](screenshots/window/alarms.png)
 
 **Built.** Alarms (low disk, overheating, crash loops, throttling) notify and follow an ISA-18.2 style lifecycle
 ([ADR 0013](adr/0013-alarms-lifecycle.md)); acknowledging, muting and notes are Dyno's own data and change nothing else. `WeeklyReport { weeksAgo }` builds the report for any of the last 52 weeks from stored data, in the engine:
@@ -300,11 +178,6 @@ for it (the dashboard and Reports do), so a week with no visit has no trend. A w
 [WP-08](roadmap.md#wp-08-alerts-and-the-weekly-report).
 
 ## Performance counters
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/counters-dark.png">
-  <img alt="The counter browser with charts" src="screenshots/counters-light.png">
-</picture>
 
 **Built.** The **Counters** page browses the raw performance counters the OS offers, found by name: first the objects, then an
 object's counters with its instances, or a search by words (every word must match; best match first). Any counter can be charted
@@ -324,39 +197,11 @@ the running Dyno refuses with a message. [cli.md](cli.md). [WP-27](roadmap.md#wp
 
 ## Tray, window and settings
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/tray-dark.png">
-  <img alt="The tray popover" src="screenshots/tray-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/settings-dark.png">
-  <img alt="The Settings window" src="screenshots/settings-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/settings-menu-bar-dark.png">
-  <img alt="Menu bar items" src="screenshots/settings-menu-bar-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/command-palette-dark.png">
-  <img alt="The command palette" src="screenshots/command-palette-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/jobs-dark.png">
-  <img alt="The Jobs list with a running job" src="screenshots/jobs-light.png">
-</picture>
-
-**Built.** A tray icon with a live metric (CPU, memory, …, chosen in Settings; a template image on macOS) and a compact dropdown
-window; closing the window destroys it and keeps the tray and the agent; when Start at login is on, Quit leaves the
+**Built.** An icon with a live metric (CPU, memory, …, chosen in Settings; a template image on macOS) with a menu, and a small popup on macOS and Windows; closing the window destroys it and keeps the tray and the agent; when Start at login is on, Quit leaves the
 agent measuring on macOS and Linux; otherwise, and always on Windows, Quit ends it too: a planned sleep doesn't come until Dyno is open
 again, and of the planned wakes at most the next one, which the system may have already. Settings: tray metric and style, sampling intervals, history
-retention, launch at login, alert settings; the theme, accent and density are the shell's Appearance page. Light and dark themes with a colour-vision-checked palette
-([ADR 0011](adr/0011-design-system.md)); a desktop feel ([ADR 0009](adr/0009-native-feel.md)): no text selection on chrome,
-Dyno's own Copy menu, no browser keys.
-
+retention, start at login, alert settings; light or dark, contrast and how close things stand are under Appearance. Light and dark themes with a colour-vision-checked palette
+([ADR 0011](adr/0011-design-system.md)); the window is drawn with GPUI and has no web page inside.
 
 ## Power
 
@@ -387,7 +232,7 @@ computer that speaks MCP read eight reading tools (a system summary, CPU and mem
 programs, a network summary, alarms, the history of one metric, sensors) and two power readings (power state, saved
 computers). Two actions, waking a saved computer and keeping this one awake for up to 12 hours, stay hidden until you allow
 each by name. Dyno listens on this computer only, while it runs and a key exists; `dyno mcp` bridges a client that starts
-commands. Sleep, shut down, timed actions and scheduled wakes are never tools. Pitwall 1.1 is planned as a client.
+commands. Sleep, shut down, timed actions and scheduled wakes are never tools.
 
 ## What Dyno writes
 
@@ -399,27 +244,24 @@ commands. Sleep, shut down, timed actions and scheduled wakes are never tools. P
 **Partly built.** Out-of-process Rust plugins (`dyno-plugin-api`, `dyno-plugin-host`, an example plugin; guarded with timeouts,
 a memory cap and quarantine) are built and listed in Settings; they are sensors only, and their contributions are minimally wired
 ([G5](roadmap.md#known-gaps-in-the-foundation)). Declarative TOML packs (read-only data) are planned for after 1.0
-([WP-15](roadmap.md#wp-15-declarative-toml-packs)). See [plugins.md](plugins.md) and [ADR 0007](adr/0007-extensibility-three-tiers.md).
+([WP-15](roadmap.md#wp-15-declarative-toml-packs-later-after-10)). See [plugins.md](plugins.md) and [ADR 0007](adr/0007-extensibility-three-tiers.md).
 
 ## Right-click search and hash search
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/web-search-dark.png">
-  <img alt="Search the web, with the text redacted" src="screenshots/web-search-light.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/hash-search-dark.png">
-  <img alt="Search a file hash on VirusTotal" src="screenshots/hash-search-light.png">
-</picture>
 
 - **Search the web** (Processes, Network, Issues, New and unusual menus): a dialog with the text, private details removed
   (home folders, user and computer names, IP and e-mail addresses, GUIDs, serial numbers) and what was removed. Edit it; nothing
   leaves the computer until Search, which opens your browser.
 - **Search file hash on VirusTotal**: Dyno computes the SHA-256 on your computer, shows it, and on a click opens VirusTotal's page
   for that hash. Nothing is uploaded.
-- **Startup filter** (Health): hide the operating system's entries, with a count; remembered.
+- **Hide system entries** (Health): leaves out the operating system's start-up entries, with a count.
 - **Network changes on the timeline**: Wi-Fi joins and leaves, VPN up and down, IPv4 address changes.
+
+## Updates
+
+**Built in the family's kit; switched on with the release** ([releasing.md](releasing.md#what-has-to-be-there-first)). Dyno looks for a newer version when you
+ask, or once a day if you turn that on. Download and install are a click each, and only a package that is signed for Dyno is installed. How it goes on
+each system: [user guide](user-guide.md#updates).
+
 ## Later
 
 After 1.0 (all in [roadmap.md](roadmap.md)): declarative read-only packs (WP-15), an optional local web API (WP-16), "Explain
@@ -430,6 +272,7 @@ this" via Pitwall (WP-17), suite tie-ins (WP-30), session recording to CSV or Pa
 | | Windows 10 / 11 | macOS 13+ | Linux (systemd) |
 | --- | --- | --- | --- |
 | Sensors | CPU, memory, disk, network through performance counters | sysinfo plus memory pressure, GPU | sysinfo plus PSI, diskstats, hwmon, GPU |
-| Details, locks, startup, facts | not wired yet | built | built |
+| Details of a process, locks of a file | not read yet | built | built |
+| Startup entries, facts | built | built | built |
 | Agent at login | per-user Run entry | launch agent (`SMAppService`) | systemd user unit |
-| Installer | NSIS | `.dmg` (ad-hoc signed) | `.deb`, AppImage |
+| Package | installer for every user of the PC | app (ad-hoc signed) | `.deb`, AppImage |
