@@ -54,6 +54,10 @@ fn internal(msg: impl std::fmt::Display) -> AgentError {
     AgentError::new(ErrorCode::Internal, msg.to_string())
 }
 
+/// So long after a reading in the background the page that waits for it gets what it brought. The page asks every ten seconds. Later it is
+/// somebody else who asks, and wants to know what is there then.
+const AWAITED: Duration = Duration::from_secs(60);
+
 /// The software list as it was read last in this run.
 struct KeptSoftware {
     since: Instant,
@@ -64,9 +68,9 @@ struct KeptSoftware {
 }
 
 impl KeptSoftware {
-    /// The list with the time of its reading, so that nobody takes it for one that was read for them. `None` when it is too old.
-    fn given(&self) -> Option<SoftwareInventory> {
-        (self.since.elapsed() < SOFTWARE_TTL).then(|| SoftwareInventory {
+    /// The list with the time of its reading, so that nobody takes it for one that was read for them. `None` when it is older than this.
+    fn given(&self, longest: Duration) -> Option<SoftwareInventory> {
+        (self.since.elapsed() < longest).then(|| SoftwareInventory {
             read_at: Some(self.read_at),
             ..self.list.clone()
         })
@@ -81,8 +85,10 @@ pub struct ExtrasCentre {
     software: Arc<Mutex<Option<KeptSoftware>>>,
     /// A read of the software list for the saved one is under way in the background.
     software_refreshing: Arc<std::sync::atomic::AtomicBool>,
-    /// Why that read brought nothing, until the page has got it.
-    software_failed: Arc<Mutex<Option<String>>>,
+    /// When and why that read brought nothing, until the page has got it.
+    software_failed: Arc<Mutex<Option<(Instant, String)>>>,
+    /// [`AWAITED`]; a test waits less.
+    awaited: Mutex<Duration>,
     /// Its thread, so a test can wait for it to end.
     software_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The readings the helper can give better (what keeps Windows awake); none until the agent is
@@ -103,6 +109,7 @@ impl ExtrasCentre {
             software: Arc::new(Mutex::new(None)),
             software_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             software_failed: Arc::new(Mutex::new(None)),
+            awaited: Mutex::new(AWAITED),
             software_thread: Mutex::new(None),
             helper: Mutex::new(None),
             helper_port: Mutex::new(None),
@@ -162,6 +169,11 @@ impl ExtrasCentre {
         *lock(&self.software) = None;
     }
 
+    /// Tests: how long the page gets what was read for it in the background.
+    pub fn use_awaited(&self, longest: Duration) {
+        *lock(&self.awaited) = longest;
+    }
+
     /// Tests: pretend to be another OS (`macos`, `windows`, `linux`).
     pub fn use_os(&self, os: &'static str) {
         *lock(&self.os) = os;
@@ -203,7 +215,7 @@ const SAVED_FORMAT: u32 = 1;
 /// compares it with the last baseline, which a saved list would make look like nothing changed).
 pub fn software(shared: &Shared) -> SoftwareInventory {
     let x = &shared.extras;
-    if let Some(list) = lock(&x.software).as_ref().and_then(KeptSoftware::given) {
+    if let Some(list) = lock(&x.software).as_ref().and_then(|kept| kept.given(SOFTWARE_TTL)) {
         return list;
     }
     read_software(&x.software, false, x.tools(), x.os(), shared.cache.as_ref())
@@ -237,16 +249,17 @@ fn read_software(
 /// wants to know what is there now, so the system is read, however new the kept list is.
 pub fn software_for_page(shared: &Shared) -> SoftwareInventory {
     let x = &shared.extras;
+    let longest = *lock(&x.awaited);
     let first_of_this_run = lock(&x.software).is_none();
     let saved = first_of_this_run.then(|| saved_software(shared)).flatten();
     let Some(mut saved) = saved else {
         let awaited = lock(&x.software)
             .as_mut()
-            .and_then(|kept| std::mem::take(&mut kept.is_awaited).then(|| kept.given()).flatten());
+            .and_then(|kept| std::mem::take(&mut kept.is_awaited).then(|| kept.given(longest)).flatten());
         return awaited.unwrap_or_else(|| read_software(&x.software, false, x.tools(), x.os(), shared.cache.as_ref()));
     };
     // It is said once, and the page asks no more. Whoever wants to try again asks, and the system is read again.
-    if let Some(why) = lock(&x.software_failed).take() {
+    if let Some((_, why)) = lock(&x.software_failed).take().filter(|(since, _)| since.elapsed() < longest) {
         saved.unavailable = Some(why);
         return saved;
     }
@@ -266,7 +279,7 @@ pub fn software_for_page(shared: &Shared) -> SoftwareInventory {
                     None => log::info!("Installed software listed again in the background"),
                     Some(why) => {
                         log::warn!("Installed software could not be listed again in the background: {why}");
-                        *lock(&failed) = Some(why);
+                        *lock(&failed) = Some((Instant::now(), why));
                     }
                 }
                 flag.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -275,7 +288,7 @@ pub fn software_for_page(shared: &Shared) -> SoftwareInventory {
         match spawned {
             Ok(h) => *lock(&x.software_thread) = Some(h),
             Err(e) => {
-                *lock(&x.software_failed) = Some(format!("Dyno could not begin to read it: {e}"));
+                *lock(&x.software_failed) = Some((Instant::now(), format!("Dyno could not begin to read it: {e}")));
                 flag.store(false, std::sync::atomic::Ordering::SeqCst);
             }
         }
@@ -365,7 +378,7 @@ pub fn record_changes(shared: &Shared) {
 /// Boot history and what slowed the last start (runs OS tools).
 pub fn boot_report(shared: &Shared) -> Result<BootReport, AgentError> {
     let x = &shared.extras;
-    let facts = dyno_platform::extras::boot_facts(x.tools().as_ref(), x.os());
+    let facts = dyno_platform::extras::boot_facts(x.tools().as_ref(), x.os(), computer_started());
     let t = now();
     let mut rows: Vec<BootRow> = lock(&shared.core)
         .store
@@ -447,15 +460,24 @@ fn save_inventory(shared: &Shared, path: &str, format: InventoryFormat) -> Resul
     })
 }
 
+/// When the computer started, when the system says it.
+fn computer_started() -> Option<Timestamp> {
+    let secs = sysinfo::System::boot_time()
+        .inspect_err(|why| log::warn!("the time when the computer started is unavailable (sysinfo): {why}"))
+        .ok()?;
+    let millis = i64::try_from(secs).ok()?.checked_mul(SECOND)?;
+    (millis > 0).then_some(Timestamp(millis))
+}
+
 /// Records this boot (once) and finds when the desktop settled after login, so Boot analysis has a history. Runs once at
 /// agent start; a restart of the agent in the middle of a session records nothing.
 fn record_boot(shared: &Shared) {
-    let boot_secs = sysinfo::System::boot_time()
-        .inspect_err(|why| log::warn!("the boot time is unavailable (sysinfo): {why}; this boot is not recorded"))
-        .unwrap_or(0);
-    let boot_ms = i64::try_from(boot_secs).unwrap_or(0).saturating_mul(SECOND);
+    let Some(Timestamp(boot_ms)) = computer_started() else {
+        log::warn!("this boot is not recorded");
+        return;
+    };
     let started = now();
-    if boot_ms <= 0 || started.millis() - boot_ms > BOOT_WINDOW_MS || started.millis() < boot_ms {
+    if started.millis() - boot_ms > BOOT_WINDOW_MS || started.millis() < boot_ms {
         return;
     }
     let at = Timestamp(boot_ms);
