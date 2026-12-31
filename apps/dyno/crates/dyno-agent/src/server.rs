@@ -19,11 +19,11 @@ use crate::agent::{lock, JobSlot, Pending, ScanSlot, Shared, Sub, VolumesSlot};
 use crate::discovery::Discovery;
 use crate::handlers::{handle, Conn};
 use dyno_core::protocol::{AgentError, ErrorCode, Message, PROTOCOL_VERSION};
-use paddock_ipc::{codes, BodyOptions, BodyPeer, Connection, Host, IpcError, RemoteError};
+use paddock_ipc::{codes, BodyOptions, BodyPeer, Connection, Door, DoorLimits, Host, IpcError, RemoteError};
 use std::sync::atomic::AtomicU8;
 use std::sync::mpsc::{sync_channel, Receiver};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Frames waiting for a slow app, per connection.
 const QUEUE: usize = 4;
@@ -44,42 +44,88 @@ pub fn bind(shared: &Shared) -> std::io::Result<(Host, Discovery)> {
     Ok((host, d))
 }
 
-/// Accepts connections until the agent stops. Each connection gets a [`Peer`] whose handler answers requests.
-pub fn serve(shared: &Arc<Shared>, mut host: Host) {
-    let mut peers: Vec<(u64, BodyPeer<Message>, std::time::Instant)> = Vec::new();
-    // The same fingerprint the app writes when it connects: a connect in the app's log and this run's lines are one story.
-    let run = paddock_log::fingerprint(host.endpoint());
-    while !shared.stopped() {
-        // A closed connection loses its subscription; dropping the sender ends its push thread.
-        let gone: Vec<u64> = peers.iter().filter(|(_, p, _)| p.is_closed()).map(|(id, _, _)| *id).collect();
-        if !gone.is_empty() {
-            for (id, _, since) in peers.iter().filter(|(id, _, _)| gone.contains(id)) {
-                log::info!(ConnectionId = *id, ConnectedMs = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX); "Client disconnected");
-            }
-            peers.retain(|(id, _, _)| !gone.contains(id));
-            lock(&shared.subs).retain(|s| !gone.contains(&s.id));
-            shared.wake_sampler();
-        }
-        match host.accept(Duration::from_millis(400)) {
-            Ok(conn) => match connect(shared, conn, answers, on_a_thread) {
-                Ok((id, peer)) => {
-                    log::info!(ConnectionId = id, AgentRun = run.as_str(), SinceStartMs = crate::logging::elapsed_ms(); "Client connected");
-                    peers.push((id, peer, std::time::Instant::now()));
-                }
-                Err(e) => log::error!("dyno-agent: could not start a connection: {e}"),
-            },
-            Err(IpcError::Timeout) => {}
-            Err(e) => {
-                // A client with the wrong token or version: refused, logged without content.
-                log::error!("dyno-agent: refused a connection: {e}");
-                std::thread::sleep(Duration::from_millis(50));
+/// Far more than the window, the message area and the `dyno` command need at once. Who is over it is told that the agent is busy.
+const LIMITS: DoorLimits = DoorLimits { open: 64, checks: 16 };
+
+/// The connections that are open.
+struct Inside {
+    shared: Arc<Shared>,
+    peers: Mutex<Vec<(u64, BodyPeer<Message>, Instant)>>,
+    /// The same fingerprint the app writes when it connects: a connect in the app's log and this run's lines are one story.
+    run: String,
+}
+
+impl Inside {
+    /// Runs on the thread that checked the connection. After the agent's stop it is closed: the stop doesn't wait for the checks.
+    fn enter(&self, conn: Connection) {
+        let (id, peer) = match connect(&self.shared, conn, answers, on_a_thread) {
+            Ok(made) => made,
+            Err(e) => return log::error!("dyno-agent: could not start a connection: {e}"),
+        };
+        {
+            let mut peers = lock(&self.peers);
+            if !self.shared.stopped() {
+                log::info!(ConnectionId = id, AgentRun = self.run.as_str(), SinceStartMs = crate::logging::elapsed_ms(); "Client connected");
+                peers.push((id, peer, Instant::now()));
+                return;
             }
         }
+        peer.close();
     }
+
+    /// A closed connection loses its subscription; dropping the sender ends its push thread.
+    fn forget_closed(&self) {
+        let mut gone = Vec::new();
+        lock(&self.peers).retain(|(id, peer, since)| {
+            if peer.is_closed() {
+                gone.push((*id, since.elapsed()));
+            }
+            !peer.is_closed()
+        });
+        if gone.is_empty() {
+            return;
+        }
+        for (id, connected) in &gone {
+            log::info!(ConnectionId = *id, ConnectedMs = u64::try_from(connected.as_millis()).unwrap_or(u64::MAX); "Client disconnected");
+        }
+        lock(&self.shared.subs).retain(|s| !gone.iter().any(|(id, _)| *id == s.id));
+        self.shared.wake_sampler();
+    }
+}
+
+/// Lets connections in until the agent stops. Each one is checked on a thread of its own, so one that stays silent holds nobody up,
+/// the agent's stop included.
+pub fn serve(shared: &Arc<Shared>, host: Host) {
+    let inside = Arc::new(Inside {
+        shared: shared.clone(),
+        peers: Mutex::default(),
+        run: paddock_log::fingerprint(host.endpoint()),
+    });
+    let mut door = Door::new(host, LIMITS);
+    while !shared.stopped() {
+        inside.forget_closed();
+        let theirs = inside.clone();
+        door.admit(
+            Duration::from_millis(400),
+            || lock(&inside.peers).len(),
+            refused,
+            move |checked| match checked {
+                Ok(conn) => theirs.enter(conn),
+                Err(e) => refused(e),
+            },
+        );
+    }
+    // Out of the list first: nothing of a connection's end waits for it then.
+    let peers = std::mem::take(&mut *lock(&inside.peers));
     for (_, p, _) in &peers {
         p.close();
     }
     Discovery::remove_if_mine(&shared.dirs.discovery());
+}
+
+/// Silent, with the wrong token or version, or one too many. Logged without content.
+fn refused(e: IpcError) {
+    log::error!("dyno-agent: refused a connection: {e}");
 }
 
 /// A connection on the list of those that get the news. It is on it before its first request is answered: else a job that begins and ends
@@ -239,6 +285,7 @@ mod tests {
     use super::*;
     use crate::agent::{AlarmSlot, EVENT_QUEUE, MAX_PENDING_ALARMS};
     use dyno_core::disk::scan::*;
+    use paddock_jobs::time::FakeClock;
     use std::sync::mpsc::sync_channel;
 
     /// A new ticket for an alarm change, as `Shared::broadcast_alarm` takes one.
@@ -339,6 +386,65 @@ mod tests {
         app.close();
         shared.request_stop();
         agent.join().unwrap();
+    }
+
+    /// The silent one is never timed out here: its clock stands still.
+    #[test]
+    fn a_silent_connection_holds_up_neither_the_others_nor_the_stop() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let shared = made(tmp.path());
+        let clock = FakeClock::new();
+        let host = crate::wire::listen()
+            .unwrap()
+            .with_clock(Arc::new(clock.clone()), Duration::from_secs(10));
+        let (endpoint, token) = (host.endpoint().to_string(), host.token().clone());
+        let (ended, has_ended) = std::sync::mpsc::channel();
+        let agent = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                serve(&shared, host);
+                ended.send(()).unwrap();
+            })
+        };
+        let silent = paddock_ipc::endpoint::Stream::connect(&endpoint, paddock_testkit::HANG_GUARD).unwrap();
+        assert!(
+            clock.wait_for_started(1, paddock_testkit::HANG_GUARD),
+            "the silent one is being checked"
+        );
+        let conn = crate::wire::connect(&endpoint, &token).expect("the next one gets in");
+        let app = BodyPeer::start(conn, BodyOptions::new("the agent")).unwrap();
+        crate::cli::ask(&app, dyno_core::protocol::Request::Jobs).unwrap();
+        shared.request_stop();
+        has_ended
+            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the stop doesn't wait for the silent one");
+        agent.join().unwrap();
+        assert!(app.wait_closed(Some(paddock_testkit::HANG_GUARD)));
+        drop(silent);
+    }
+
+    /// A connection whose check ends after the stop is closed.
+    #[test]
+    fn who_comes_in_after_the_stop_is_closed() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let shared = made(tmp.path());
+        let mut host = crate::wire::listen().unwrap();
+        let (endpoint, token) = (host.endpoint().to_string(), host.token().clone());
+        let app = std::thread::spawn(move || {
+            let conn = crate::wire::connect(&endpoint, &token).unwrap();
+            BodyPeer::<Message>::start(conn, BodyOptions::new("the agent")).unwrap()
+        });
+        let conn = host.accept(paddock_testkit::HANG_GUARD).unwrap();
+        let app = app.join().unwrap();
+        let inside = Inside {
+            shared: shared.clone(),
+            peers: Mutex::default(),
+            run: String::new(),
+        };
+        shared.request_stop();
+        inside.enter(conn);
+        assert!(app.wait_closed(Some(paddock_testkit::HANG_GUARD)), "the app is told");
+        assert!(lock(&inside.peers).is_empty());
     }
 
     /// A slow app: its queue is full of other frames while a scan runs, ends and runs again. The final state must still arrive.
