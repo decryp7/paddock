@@ -161,7 +161,7 @@ impl WakeCentre {
     pub fn route_state(&self) -> WakeRouteState {
         if self.local.is_some() {
             return WakeRouteState::Agent {
-                note: "Windows wakes the computer for a timer that Dyno sets, so a scheduled wake works while Dyno's agent is running. A computer that is shut down is not woken."
+                note: "Windows wakes the computer for a timer that Dyno sets, so a scheduled wake works while Dyno is open. Its window may be closed. A computer that is shut down is not woken."
                     .into(),
                 cant_tell: vec![
                     "Allow wake timers: Dyno can't tell. Check Power Options, Change advanced settings, Sleep.".into(),

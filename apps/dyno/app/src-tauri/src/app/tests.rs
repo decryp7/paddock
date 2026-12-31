@@ -14,6 +14,7 @@ use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestA
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::Memory;
+use paddock_desktop::windows::Ended;
 use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -161,25 +162,43 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::made(cx, true, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {}, None)
     }
 
     /// On a desktop that has no place for icons.
     pub(super) fn without_icons(cx: &TestAppContext) -> Self {
-        Self::made(cx, false, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, false, &serde_json::json!({}), |_, _| {}, None)
     }
 
     /// A start with what an earlier run left in the data folder and with the system.
     fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
-        Self::made(cx, true, &serde_json::json!({}), earlier)
+        Self::made(cx, true, &serde_json::json!({}), earlier, None)
     }
 
     /// These settings are there from an earlier run.
     pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
-        Self::made(cx, true, settings, |_, _| {})
+        Self::made(cx, true, settings, |_, _| {}, None)
     }
 
-    fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+    /// A Dyno that gets newer versions this way.
+    pub(super) fn that_updates(cx: &TestAppContext, new: NewVersions) -> Self {
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {}, Some(new))
+    }
+
+    /// The same, and a service runs the agent, so it isn't the window's own.
+    pub(super) fn that_updates_beside_a_service(cx: &TestAppContext, new: NewVersions) -> Self {
+        let serves = |_: &std::path::Path, login: &FakeLogin| *login.state.lock().unwrap() = Ok(SUPERVISED);
+        Self::made(cx, true, &serde_json::json!({}), serves, Some(new))
+    }
+
+    /// Without `new` it never looks for another version, also in a build with the real key.
+    fn made(
+        cx: &TestAppContext,
+        has_icons: bool,
+        settings: &serde_json::Value,
+        left: impl FnOnce(&std::path::Path, &FakeLogin),
+        new: Option<NewVersions>,
+    ) -> Self {
         // From here on the log is kept, for a wait that gives up.
         drop(crate::logging::testlog::timed());
         let tmp = paddock_testkit::private_tempdir().unwrap();
@@ -190,6 +209,9 @@ impl Stage {
         left(&tmp.path().join("data"), &login);
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
+        if login.supervises() {
+            login.runs(agent.clone());
+        }
         let toaster = Arc::new(FakeToaster::default());
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         // The agent, the link and the questions run on threads of their own.
@@ -222,7 +244,8 @@ impl Stage {
         let icon = Rc::new(Memory::default());
         icon.refused.set(!has_icons);
         cx.update(|cx| {
-            start(parts, shows, icon.give(), cx).unwrap();
+            let new = new.unwrap_or_else(|| NewVersions::none().unwrap());
+            start(new, parts, shows, icon.give(), cx).unwrap();
             drop(show(cx));
         });
         let mut stage = Self {
@@ -372,7 +395,7 @@ impl Stage {
         self.cx.read(|cx| data::link(cx).read(cx).started().shell.clone())
     }
 
-    fn show(&self) -> Page {
+    pub(super) fn show(&self) -> Page {
         drop(self.cx.update(show));
         self.main()
     }
@@ -594,18 +617,25 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+const SUPERVISED: crate::link::ServiceState = crate::link::ServiceState {
+    installed: true,
+    supervises: true,
+    pending: false,
+};
+
 /// Counts how often Dyno begins to end.
 pub(super) fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
     let ends = Arc::new(Mutex::new(0));
     let count = ends.clone();
     stage.cx.update(|cx| {
-        windows::before_end("the count", cx, move |_| {
+        windows::before_end("the count", cx, move |_, _| {
             *count.lock().unwrap() += 1;
             LastWork {
                 limit: END,
-                task: gpui::Task::ready(Ok(())),
+                task: gpui::Task::ready(Ok(Ended::Everything)),
                 must_end: false,
                 if_stays: None,
+                if_ends: None,
             }
         });
     });
@@ -656,13 +686,14 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     let stayed = Arc::new(Mutex::new(false));
     let note = stayed.clone();
     stage.cx.update(|cx| {
-        windows::before_end("whether it stays", cx, move |_| {
+        windows::before_end("whether it stays", cx, move |_, _| {
             let note = note.clone();
             LastWork {
                 limit: END,
-                task: Task::ready(Ok(())),
+                task: Task::ready(Ok(Ended::Everything)),
                 must_end: false,
                 if_stays: Some(Box::new(move |_, _| *note.lock().unwrap() = true)),
+                if_ends: None,
             }
         });
     });
@@ -707,9 +738,16 @@ fn a_stop_that_is_not_proven_gives_the_reason_and_the_next_step() {
 fn a_program_that_stays_says_whether_something_still_measures() {
     let title = |worked, left| stays(&worked, left).0;
     let not_known = "It is not known whether Dyno still measures";
-    assert_eq!(title(Worked::Done, Some(Left::Nothing)), "Dyno no longer measures");
-    assert_eq!(title(Worked::Done, Some(Left::TheService)), "Dyno shows nothing new");
+    assert_eq!(
+        title(Worked::Done(Ended::Everything), Some(Left::Nothing(quit::AllGone::MADE_UP))),
+        "Dyno no longer measures"
+    );
+    assert_eq!(
+        title(Worked::Done(Ended::SomethingRunsOn), Some(Left::TheService)),
+        "Dyno shows nothing new"
+    );
     assert_eq!(title(Worked::TooLate, None), not_known);
+    assert_eq!(title(Worked::Done(Ended::SomethingRunsOn), Some(Left::Perhaps)), not_known);
     let (failed, text) = stays(&Worked::Failed("The agent still answers.".into()), None);
     assert_eq!(failed, not_known);
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
@@ -887,6 +925,22 @@ fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     assert!(!shared.power.countdown_is_shown());
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
+/// A service goes on measuring after Quit, but nobody could cancel the countdown any more. So it ends, and is told as not carried out.
+#[gpui::test]
+fn a_quit_calls_off_the_countdown_that_a_service_would_carry_out(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    for action in [IdleAction::Sleep, IdleAction::ShutDown] {
+        let serves = |_: &std::path::Path, login: &FakeLogin| *login.state.lock().unwrap() = Ok(SUPERVISED);
+        let stage = Stage::made(cx, true, &serde_json::json!({}), serves, None);
+        let shared = plans(&stage, action);
+        stage.until("the countdown runs", || ended(&shared) == Some(TimedEnd::Began));
+        stage.cx.update(windows::quit);
+        stage.until("it is called off", || ended(&shared) == Some(TimedEnd::Missed));
+        assert!(stage.agent.runs(), "the service goes on");
+    }
 }
 
 /// The button of the message ends the countdown in the agent, not only on the screen.
@@ -1138,6 +1192,40 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
     assert!(page.shows("Nothing listens, because AI access is off."));
 }
 
+/// The menu bar of macOS names the whole app; the title bar elsewhere and the icon's menu say it with one text.
+#[test]
+fn quit_in_the_menu_is_named_as_each_system_does_it() {
+    assert_eq!(quit_in_the_menu(true), "Quit Paddock Dyno");
+    assert_eq!(quit_in_the_menu(false), "Quit Dyno");
+}
+
+/// Updates, past messages and "Prepare removal" were each missed once: the kit had them, the sample used them, and Dyno didn't.
+#[test]
+fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let left_out = [
+        ("dock", "Dyno has pages, and no panels to move"),
+        ("frame::Activity", "one list of pages at the side, and no places above it"),
+        ("health::List", "the bar at the bottom shows the faults"),
+        ("jobs::List", "the bar at the bottom shows the work that runs"),
+        ("jobs::Kind", "the agent says what each work is"),
+        ("app::Open", "Dyno opens no files"),
+        ("dialogs::form", "Dyno's own dialogs bring their fields"),
+        (
+            "save::save",
+            "the agent writes the file, so only the place is asked: save::ask_where",
+        ),
+        ("settings::change_look", "the look is chosen in the settings"),
+        ("tray::MAX_ITEMS", "the agent keeps the list of items, with its own limit"),
+        ("health::Cause", "taken from paddock-health"),
+        ("health::RepairAction", "taken from paddock-health"),
+        ("health::ServiceSpec", "taken from paddock-health"),
+        ("jobs::JobRegistry", "taken from paddock-jobs"),
+        ("report::AppInfo", "taken from paddock-diag"),
+    ];
+    paddock_desktop::same_as_sample::check(&source, &left_out).unwrap_or_else(|faults| panic!("{faults}"));
+}
+
 /// Dyno's messages in a run of the program with this folder, and the page that shows them.
 fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestAppContext, Page) {
     use paddock_env::{AppDirs, AppId, MapVars, Os};
@@ -1263,7 +1351,7 @@ fn the_agent_takes_over_how_much_is_logged(cx: &mut TestAppContext) {
     let home = paddock_testkit::private_tempdir().unwrap();
     let (cx, _page) = a_run(cx, home.path(), &[]);
     let config = cx.update(|cx| {
-        start_settings(cx).unwrap();
+        start_settings(NewVersions::none().unwrap().section(), cx).unwrap();
         drop(settings::change(logging::SECTION, serde_json::json!({"level": "debug"}), cx));
         cx.global::<Program>().dirs.config().to_owned()
     });

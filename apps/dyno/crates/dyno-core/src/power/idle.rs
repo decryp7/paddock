@@ -398,6 +398,8 @@ pub enum IdleEvent {
     Ask,
     /// The computer goes to sleep, or it woke.
     Slept,
+    /// The agent stops: the person quits Dyno, or another version takes its place. The next agent goes on with no warning of this one.
+    Stops,
     /// The system did not take the request.
     ActFailed {
         /// Why.
@@ -639,6 +641,15 @@ fn note(order: Box<Order>, end: TimedEnd, words: impl Into<String>, now: Moment)
     }
 }
 
+/// Why nothing that began before this event goes on after it.
+fn cut_off(event: &IdleEvent) -> Option<&'static str> {
+    match event {
+        IdleEvent::Slept => Some("The computer went to sleep meanwhile."),
+        IdleEvent::Stops => Some("Dyno was closed or updated meanwhile."),
+        _ => None,
+    }
+}
+
 /// The system was asked and nothing came of it. The entry of a timed action says so; the idle rule stops until the computer is used.
 fn did_not_happen(source: Source, why: String, last_idle: u64, log: IdleEffect, now: Moment) -> (State, Vec<IdleEffect>) {
     match source {
@@ -769,7 +780,7 @@ impl IdleMachine {
         // is noted as what it is.
         let mut fx = Vec::new();
         if event != IdleEvent::Cancel {
-            self.end_what_is_over(event == IdleEvent::Slept, now, &mut fx);
+            self.end_what_is_over(cut_off(&event), now, &mut fx);
         }
         let state = std::mem::replace(&mut self.state, State::Off);
         let (next, more) = self.transition(state, event, now);
@@ -786,7 +797,7 @@ impl IdleMachine {
         if self.waiting.as_ref().is_some_and(|(order, _)| !self.rules.timed.has(order)) {
             self.waiting = None;
         }
-        self.end_what_is_over(false, now, &mut fx);
+        self.end_what_is_over(None, now, &mut fx);
         match (self.rules.on(), was_on) {
             (false, true) => {
                 self.state = State::Off;
@@ -801,13 +812,12 @@ impl IdleMachine {
         fx
     }
 
-    /// Ends the countdown and the snooze that are no longer valid.
-    fn end_what_is_over(&mut self, slept: bool, now: Moment, fx: &mut Vec<IdleEffect>) {
-        const SLEPT: &str = "The computer went to sleep meanwhile.";
+    /// Ends the countdown and the snooze that are no longer valid: all of them when something cut them off, for this reason.
+    fn end_what_is_over(&mut self, cut_off: Option<&'static str>, now: Moment, fx: &mut Vec<IdleEffect>) {
         if let State::Counting { countdown, last_idle } = &mut self.state {
-            let over = match slept {
-                true => Some((TimedEnd::Missed, SLEPT)),
-                false => countdown.is_over(&self.rules, now),
+            let over = match cut_off {
+                Some(why) => Some((TimedEnd::Missed, why)),
+                None => countdown.is_over(&self.rules, now),
             };
             countdown.last = now;
             if let Some((end, why)) = over {
@@ -845,10 +855,10 @@ impl IdleMachine {
             }
         }
         if let Some(snoozed) = &mut self.snoozed {
-            let why = match slept {
-                true => Some(SLEPT),
-                false if !self.rules.timed.has(&snoozed.order) => Some(CHANGED),
-                false => broken(snoozed.last, now),
+            let why = match cut_off {
+                Some(why) => Some(why),
+                None if !self.rules.timed.has(&snoozed.order) => Some(CHANGED),
+                None => broken(snoozed.last, now),
             };
             snoozed.last = now;
             if let Some(why) = why {
@@ -917,7 +927,7 @@ impl IdleMachine {
                 watching(false, last_idle),
                 vec![Log("the computer sleeps after the request".into())],
             ),
-            (s, IdleEvent::Slept) => (s, vec![]),
+            (s, IdleEvent::Slept | IdleEvent::Stops) => (s, vec![]),
             (State::Counting { countdown, last_idle }, IdleEvent::Cancel) => {
                 let mut fx = vec![
                     HideCountdown,
@@ -1881,11 +1891,19 @@ mod tests {
         }
         // What happens, how far each clock goes on meanwhile, how often the system is asked, and what is noted.
         type Case = (&'static str, Happens, i64, i64, usize, &'static [TimedEnd]);
-        let table: [Case; 8] = [
+        let table: [Case; 9] = [
             ("nothing", |_| vec![], 0, 0, 1, &[]),
             ("a cancel", |m| m.step(IdleEvent::Cancel, ZERO), 0, 0, 0, &[TimedEnd::Cancelled]),
             ("switched off", |m| m.step(off(), ZERO), 0, 0, 0, &[TimedEnd::Missed]),
             ("sleep", |m| m.step(IdleEvent::Slept, ZERO), 0, 0, 0, &[TimedEnd::Missed]),
+            (
+                "the end of the agent",
+                |m| m.step(IdleEvent::Stops, ZERO),
+                0,
+                0,
+                0,
+                &[TimedEnd::Missed],
+            ),
             (
                 "a snooze",
                 |m| m.step(IdleEvent::Snooze { minutes: 5 }, ZERO),

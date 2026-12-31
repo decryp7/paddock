@@ -123,7 +123,7 @@ impl Problem {
     /// The sentence shown to the user, saying what to do.
     pub fn message(&self) -> String {
         match self {
-            Problem::NotRunning => "Dyno is not running. Open Dyno, or start its agent with: paddock-dyno-agent run".into(),
+            Problem::NotRunning => "Dyno is not running. Open Dyno, or run its agent in this terminal with: dyno agent run".into(),
             Problem::VersionMismatch { agent, ours, agent_build } if agent > ours => format!(
                 "The running Dyno ({agent_build}) speaks a newer protocol ({agent}) than this dyno command ({ours}). Update the dyno command to the same release as Dyno."
             ),
@@ -290,7 +290,9 @@ mod tests {
     #[test]
     fn problems_have_distinct_exit_codes_and_helpful_text() {
         assert_eq!(Problem::NotRunning.exit_code(), 4);
-        assert!(Problem::NotRunning.message().contains("not running"));
+        let says = Problem::NotRunning.message();
+        // `paddock-dyno-agent` is on nobody's PATH; `dyno` is what the person has just started.
+        assert!(says.contains("not running") && says.ends_with(": dyno agent run"), "{says}");
         assert_eq!(Problem::Failed("x".into()).exit_code(), 1);
     }
 

@@ -155,7 +155,8 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
         Reading::Unavailable(why) => format!("Network   not known: {why}\n"),
     };
     if let Ok(b) = s.battery() {
-        out += &format!("Battery   {:.0}%\n", b.charge);
+        let missing = b.missing.as_ref().map(|why| format!(" ({why})")).unwrap_or_default();
+        out += &format!("Battery   {:.0}%{missing}\n", b.charge);
     }
     out += &format!("Uptime    {}\n", duration(s.uptime_secs));
     let cpu = u.overhead.agent_cpu();

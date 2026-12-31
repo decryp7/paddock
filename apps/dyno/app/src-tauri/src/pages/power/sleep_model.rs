@@ -46,13 +46,18 @@ pub(super) fn warning(action: IdleAction) -> &'static str {
     }
 }
 
-/// That nothing comes without Dyno. An action that can cost open work needs its window as well.
-pub(super) fn needs_dyno(action: IdleAction) -> &'static str {
-    match loses_open_work(action, std::env::consts::OS) {
-        true => {
-            "Dyno has to be running then, because it opens a window with a warning first. \"Start at login\" in the settings sees to that."
+/// What has to run for it. An action that can cost open work needs Dyno's window. `goes_on`: the agent runs on after Quit. When that isn't
+/// known, nothing is promised.
+pub(super) fn needs_dyno(action: IdleAction, goes_on: Option<bool>) -> &'static str {
+    match (loses_open_work(action, std::env::consts::OS), goes_on) {
+        (true, _) => {
+            "Dyno has to be running then, because it opens a window with a warning first. After you quit it, nothing happens. \
+             \"Start at login\" in the settings opens it when you log in."
         }
-        false => "Dyno has to be running then. \"Start at login\" in the settings sees to that.",
+        (false, Some(true)) => "This happens also after you quit Dyno, because \"Start at login\" is on. Quitting calls off only a warning that has already begun.",
+        (false, Some(false) | None) => {
+            "Dyno has to be running then. After you quit it, nothing happens. \"Start at login\" in the settings opens it when you log in."
+        }
     }
 }
 
@@ -640,7 +645,13 @@ mod tests {
         assert_eq!(ACTIONS.map(|(a, _)| cannot(&caps, a)), [None, Some("no swap"), None]);
         assert_eq!(ACTIONS.map(|(a, _)| name(a)), ["Sleep", "Hibernate", "Shut down"]);
         assert!(warning(IdleAction::ShutDown).contains("unsaved work"));
-        assert!(ACTIONS.iter().all(|(a, _)| needs_dyno(*a).contains("Start at login")));
-        assert!(needs_dyno(IdleAction::ShutDown).contains("window") && !needs_dyno(IdleAction::Sleep).contains("window"));
+        for goes_on in [None, Some(false), Some(true)] {
+            let [sleep, _, shut_down] = ACTIONS.map(|(a, _)| needs_dyno(a, goes_on));
+            assert!(sleep.contains("Start at login") && shut_down.contains("Start at login"));
+            assert!(shut_down.contains("window") && !sleep.contains("window"));
+            let ends = "After you quit it, nothing happens.";
+            assert!(shut_down.contains(ends), "its window is gone then");
+            assert_eq!(sleep.contains(ends), goes_on != Some(true), "{goes_on:?}");
+        }
     }
 }

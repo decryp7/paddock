@@ -78,8 +78,11 @@ impl CustomMetric {
             CustomMetric::GpuLoad => read(s.gpu.value().map(|g| f64::from(g.utilization))),
             CustomMetric::Temperature => read(s.hottest().map(|t| f64::from(t.celsius))),
             CustomMetric::Battery => match &s.battery {
+                // The charge of one of two batteries is not that of the computer.
+                Reading::Available(Some(crate::metrics::BatterySample { missing: Some(why), .. })) | Reading::Unavailable(why) => {
+                    Reading::Unavailable(why.clone())
+                }
                 Reading::Available(battery) => Reading::Available(battery.as_ref().map(|b| f64::from(b.charge))),
-                Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
             },
         }
     }
@@ -502,6 +505,7 @@ mod tests {
                     health: 100.0,
                     cycles: None,
                     seconds_to_empty: None,
+                    missing: None,
                 })),
                 Reading::Unavailable(why) => Reading::Unavailable(why),
             };
@@ -513,6 +517,12 @@ mod tests {
         assert_eq!(both.len(), 2);
         let unread = &e.evaluate(Timestamp(2), &rules, &of(9, Reading::unavailable("no answer")))[1];
         assert_eq!(unread.condition, Condition::NotKnown, "not read is not none");
+        let mut half = of(9, Reading::Available(Some(5)));
+        if let Reading::Available(Some(battery)) = &mut half.battery {
+            battery.missing = Some("1 of 2 could not be read".into());
+        }
+        let half = &e.evaluate(Timestamp(2), &rules, &half)[1];
+        assert_eq!(half.condition, Condition::NotKnown, "one of two batteries is not the charge");
         let out = e.evaluate(Timestamp(3), &rules, &of(0, Reading::Available(None)));
         assert_eq!(
             out.iter().map(|o| o.condition).collect::<Vec<_>>(),

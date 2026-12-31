@@ -34,6 +34,8 @@ impl Drive for DiskCounters {
 }
 
 /// The number after `"key"=` (integers only).
+///
+/// `None`: the key is not in it, or no number follows.
 fn number_after(text: &str, key: &str) -> Option<u64> {
     let pat = format!("\"{key}\"=");
     let start = text.find(&pat)? + pat.len();
@@ -50,7 +52,10 @@ fn header_id(block: &str) -> Option<u64> {
 }
 
 /// Parses the driver list; a driver without the four counters is skipped.
-pub fn parse_disk_counters(text: &str) -> Vec<DiskCounters> {
+///
+/// # Errors
+/// It says something, and no driver in it can be read.
+pub fn parse_disk_counters(text: &str) -> Result<Vec<DiskCounters>, String> {
     let mut out = Vec::new();
     for block in text.split("+-o ").skip(1) {
         let (Some(id), Some(at)) = (header_id(block), block.find("\"Statistics\"")) else {
@@ -73,7 +78,10 @@ pub fn parse_disk_counters(text: &str) -> Vec<DiskCounters> {
             write_bytes,
         });
     }
-    out
+    if out.is_empty() && !text.trim().is_empty() {
+        return Err(dyno_core::metrics::not_understood("ioreg"));
+    }
+    Ok(out)
 }
 
 /// The busiest disk's busy percentage (0 to 100) over `wall_ns`: the growth of its read plus write service time against the
@@ -135,7 +143,7 @@ mod tests {
 
     #[test]
     fn parses_every_driver_with_its_id_and_counters() {
-        let d = parse_disk_counters(TWO);
+        let d = parse_disk_counters(TWO).unwrap();
         assert_eq!(d.len(), 2);
         assert_eq!(
             d[0],
@@ -152,10 +160,10 @@ mod tests {
 
     #[test]
     fn garbage_and_incomplete_drivers_are_skipped() {
-        assert!(parse_disk_counters("").is_empty());
-        assert!(parse_disk_counters("\u{0}\u{1}\"Statistics\"").is_empty());
-        assert!(parse_disk_counters("+-o X  <class X, id 0x1>\n \"Statistics\" = {\"Bytes (Read)\"=1}").is_empty());
-        assert!(parse_disk_counters("+-o X  <class X>\n \"Statistics\" = {\"Bytes (Read)\"=1}").is_empty());
+        assert_eq!(parse_disk_counters(""), Ok(vec![]));
+        assert!(parse_disk_counters("\u{0}\u{1}\"Statistics\"").is_err());
+        assert!(parse_disk_counters("+-o X  <class X, id 0x1>\n \"Statistics\" = {\"Bytes (Read)\"=1}").is_err());
+        assert!(parse_disk_counters("+-o X  <class X>\n \"Statistics\" = {\"Bytes (Read)\"=1}").is_err());
     }
 
     #[test]

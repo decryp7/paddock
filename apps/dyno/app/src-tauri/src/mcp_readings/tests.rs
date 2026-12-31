@@ -175,6 +175,7 @@ fn live() -> LiveUpdate {
         health: 91.0,
         cycles: Some(212),
         seconds_to_empty: Some(7200),
+        missing: None,
     }));
     LiveUpdate {
         system,

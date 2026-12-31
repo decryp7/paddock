@@ -77,6 +77,7 @@ fn sample() -> Value {
             to_value(Request::PowerIdleCancel).unwrap(),
             to_value(Request::PowerIdleSnooze { minutes: 30 }).unwrap(),
             to_value(Request::PowerCountdownShown { deadline: Timestamp(1_700_000_060_000) }).unwrap(),
+            to_value(Request::PowerCountdownEnds).unwrap(),
             to_value(Request::EnergyReport { days: 7 }).unwrap(),
         ],
         "views": {

@@ -64,7 +64,7 @@ pub fn reveal(path: &Path) -> Result<(), PlatformError> {
     let dir = path.parent().unwrap_or(path);
     let mut cmd = crate::process::command("xdg-open");
     cmd.arg(dir);
-    crate::process::run_with_timeout(cmd, Duration::from_secs(10)).map(|_| ())
+    crate::process::run_to_its_end(cmd, Duration::from_secs(10)).map(|_| ())
 }
 
 #[cfg(test)]

@@ -39,6 +39,7 @@ fn steps(started: &Started) -> Vec<Step> {
             ops: ops.clone(),
             login: login.clone(),
         })
+        .map(drop)
     };
     vec![
         Step::new("The helper", move || take_helper(&link)),

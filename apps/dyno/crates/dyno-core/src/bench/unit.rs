@@ -121,6 +121,8 @@ pub fn manager_state_command() -> UnitCommand {
 }
 
 /// Whether `is-system-running`'s answer means a usable user manager (`running`, or `degraded`: running with a failed unit).
+///
+/// Empty is an answer: no other word promises that a unit can be started, and without one a benchmark runs without a unit.
 pub fn manager_usable(output: &str) -> bool {
     matches!(output.trim(), "running" | "degraded")
 }
@@ -131,15 +133,20 @@ pub fn parse_invocation_id(output: &str) -> Option<String> {
     (id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
 }
 
-/// The benchmark unit names in `list-units` output (the first column of each line); anything else is ignored.
-pub fn parse_unit_list(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter_map(|u| u.strip_suffix(".service"))
-        .filter(|u| u.starts_with(BENCHMARK_UNIT) && u.len() > BENCHMARK_UNIT.len())
-        .map(str::to_string)
-        .collect()
+/// The benchmark unit names in `list-units` output. A mark can stand before the name of a unit that failed.
+///
+/// # Errors
+/// A line names no service: a unit that is still there could be the one that is missing.
+pub fn parse_unit_list(output: &str) -> Result<Vec<String>, String> {
+    let mut units = Vec::new();
+    for line in output.lines().filter(|l| !l.trim().is_empty()) {
+        let name = line.split_whitespace().take(2).find_map(|word| word.strip_suffix(".service"));
+        let name = name.ok_or_else(|| crate::metrics::not_understood("systemctl"))?;
+        if name.starts_with(BENCHMARK_UNIT) && name.len() > BENCHMARK_UNIT.len() {
+            units.push(name.to_string());
+        }
+    }
+    Ok(units)
 }
 
 /// What the agent wrote down before it began to measure.
@@ -241,7 +248,14 @@ mod tests {
         assert_eq!(parse_invocation_id(&"g".repeat(32)), None);
         assert_eq!(parse_invocation_id(""), None);
         let list = "paddock-dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\npaddock-dyno-bench-.service x\ndyno-bench-8.service loaded active running X\npaddock-dyno-bench-9.service not-found inactive dead\n";
-        assert_eq!(parse_unit_list(list), vec!["paddock-dyno-bench-7", "paddock-dyno-bench-9"]);
+        let names = |list: &str| parse_unit_list(list);
+        assert_eq!(names(list), Ok(vec!["paddock-dyno-bench-7".into(), "paddock-dyno-bench-9".into()]));
+        assert_eq!(
+            names("\u{25cf} paddock-dyno-bench-8.service not-found failed failed x\n"),
+            Ok(vec!["paddock-dyno-bench-8".into()])
+        );
+        assert_eq!(names("\n"), Ok(vec![]));
+        assert!(names("Failed to list units\n").is_err());
     }
 
     #[test]
