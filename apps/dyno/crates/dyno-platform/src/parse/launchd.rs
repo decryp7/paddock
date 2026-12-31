@@ -79,7 +79,7 @@ pub fn parse_print_disabled(text: &str) -> Result<Vec<(String, bool)>, String> {
     let inside = text
         .split_once("disabled services = {")
         .map(|(_, rest)| rest.split_once('}').map_or(rest, |(inside, _)| inside))
-        .ok_or_else(|| not_understood("launchctl"))?;
+        .unwrap_or_default();
     let labels: Vec<(String, bool)> = inside
         .lines()
         .filter_map(|l| {

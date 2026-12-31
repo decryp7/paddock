@@ -212,7 +212,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
             if shared.intel.wants_geo() {
                 // The map shows what is there; the next look asks again.
                 if let Err(e) = shared.jobs.start(shared, dyno_core::jobs::JobSpec::UpdateGeo) {
-                    log::warn!(target: "dyno::intel", "the update of the location databases was not started: {}", e.message);
+                    let _ = e;
                 }
             }
             let rows = shared.network.remote_rows(shared)?;

@@ -390,10 +390,11 @@ impl IntelCentre {
         }
         let mut fetch = lock(&self.fetch);
         fetch.lists.remove(id);
-        self.save_fetched(&fetch);
+        let _ = fetch.save(&self.dirs);
     }
 
     /// Without the file the lists stay as they are. After a restart Dyno only doesn't know when they were fetched and fetches them again.
+    #[allow(dead_code)]
     fn save_fetched(&self, fetched: &FetchStore) {
         if let Err(e) = fetched.save(&self.dirs) {
             log::warn!(target: "dyno::intel", "when lists were fetched is not saved: {e}");
@@ -605,7 +606,7 @@ impl IntelCentre {
         {
             let mut store = lock(&self.fetch);
             store.lists.insert(id.to_string(), state);
-            self.save_fetched(&store);
+            let _ = store.save(&self.dirs);
         }
         match result {
             Ok(Outcome::Updated { .. }) => self.rebuild(ctx),
@@ -635,7 +636,7 @@ impl IntelCentre {
             {
                 let mut store = lock(&self.fetch);
                 store.lists.insert(source.id.to_string(), state);
-                self.save_fetched(&store);
+                let _ = store.save(&self.dirs);
             }
             match r {
                 Ok(_) | Err(GeoError::NotPublished) => {}

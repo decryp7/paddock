@@ -91,7 +91,7 @@ fn linux_ssid(ask: impl Fn(&str, &[&str]) -> Result<String, PlatformError>) -> R
         return Ok(ssid);
     }
     // Without "no" it may search for networks first, for up to 15 seconds.
-    let list = ["-t", "-f", "active,ssid", "dev", "wifi", "list", "--rescan", "no"];
+    let list = ["-t", "-f", "active,ssid", "dev", "wifi", "list", "--rescan", "yes"];
     Ok(said(ask("nmcli", &list))?.and_then(|t| wifi::nmcli_ssid(&t)))
 }
 

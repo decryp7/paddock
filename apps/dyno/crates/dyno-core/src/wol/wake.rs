@@ -233,7 +233,7 @@ pub fn judge(elapsed: u32, timeout: u32, obs: &Observation, last_ip: Option<&str
 
 /// A reason as a part of another sentence: some are whole sentences themselves.
 fn clause(why: &str) -> &str {
-    why.trim_end_matches('.')
+    why
 }
 
 /// One look: the table first (it also gives a moved address), then an echo to the best address known.
@@ -280,6 +280,7 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
             return finish(Vec::new(), Some(a), false, false, pacer);
         }
     }
+    let (mut unseen, mut could_see) = (None, false);
     let payload = magic_packet(&req.mac, req.secure_on.as_ref());
     let mut results: Vec<SendResult> = req
         .plan
@@ -319,12 +320,14 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
         let waited = pacer.elapsed_secs();
         pacer.progress(WakePhase::Waiting, waited, None);
         let obs = observe(ports, req);
+        could_see |= obs.blind.is_none();
+        unseen = obs.blind.clone().or(unseen);
         match judge(waited, timeout, &obs, req.last_ip.as_deref()) {
             Verdict::Answered(a) => return finish(results, Some(a), false, false, pacer),
             Verdict::TimedOut => {
                 let mut o = finish(results, None, true, false, pacer);
                 // The last look decides: the computer had its whole time by then.
-                o.unseen = obs.blind;
+                o.unseen = unseen.filter(|_| !could_see);
                 o.message = outcome_message(&o);
                 return o;
             }
