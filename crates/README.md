@@ -1854,6 +1854,10 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 [paddock-bundle/src/manifest.rs](paddock-bundle/src/manifest.rs); an unknown one is refused.
 [kit/sample/bundle.toml](../kit/sample/bundle.toml) is the example.
 
+The app's workspace also needs the profile that its packages are built with: the table `[profile.dist]` of
+[templates/repo/Cargo.profiles.toml](../templates/repo/Cargo.profiles.toml), copied into its `Cargo.toml`. Without it Cargo stops before it compiles
+anything: "profile `dist` is not defined". Packages are never built incrementally, so CI and a build by hand make them the same way.
+
 - `Source::open` reads it, `macos::items` says which files the app consists of, `stage::write` writes them into a new folder, `macos::seal`
   seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that

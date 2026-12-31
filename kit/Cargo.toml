@@ -93,3 +93,7 @@ debug = false
 lto = "thin"
 codegen-units = 4
 strip = "symbols"
+# What people get (`./dev bundle make`).
+[profile.dist]
+inherits = "release"
+codegen-units = 1

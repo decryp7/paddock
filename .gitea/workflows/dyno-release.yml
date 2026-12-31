@@ -375,6 +375,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
       # The slot goes back last: its folders and its sccache port are this job's until then.
       - uses: ./.gitea/actions/job-isolation
         if: always()
