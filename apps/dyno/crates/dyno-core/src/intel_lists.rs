@@ -273,6 +273,9 @@ pub enum EditError {
     /// The lists could not be written, so nothing was changed.
     #[error("The lists could not be saved, so nothing was changed: {0}")]
     NotSaved(String),
+    /// All lists together would be more than the next start reads.
+    #[error("All lists together can have at most {0} MB, so nothing was changed. Remove a list or shorten one.")]
+    TooMuch(u64),
     /// The file with the lists is there and could not be read. Nothing is written over it.
     #[error("{0}")]
     NotRead(String),

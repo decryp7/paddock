@@ -43,7 +43,7 @@ const TIP: (f32, f32) = (260.0, 120.0);
 
 /// Where do the connections go?
 #[derive(Debug, Clone, PartialEq)]
-struct Where;
+pub(super) struct Where;
 
 impl Question for Where {
     type Answer = GeoSummary;
