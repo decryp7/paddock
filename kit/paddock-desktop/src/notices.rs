@@ -141,6 +141,11 @@ struct Look {
     _watch: Option<Subscription>,
 }
 
+/// The file for the messages, in the program's folder. None in safe mode, which begins as if nothing was remembered, and none in a test.
+pub fn file(cx: &App) -> Option<PathBuf> {
+    crate::app::Program::config_folder(cx).map(|folder| folder.join("messages.json"))
+}
+
 /// Begins to show messages. `toaster` shows the system's notifications: [`Native`], or one in memory for a test.
 pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
     let labels = program
@@ -225,8 +230,18 @@ pub fn resolve(cause: &str, cx: &mut App) {
     }
 }
 
-/// All messages of this kind are over, except the one with the cause `keep`. The list can have some of an earlier run.
-pub(crate) fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
+/// How many messages of the [`List`] nobody has read yet. Every change of it draws the windows anew.
+pub fn count_unread(cx: &App) -> usize {
+    let all = cx
+        .try_global::<Notices>()
+        .map(|n| n.centre.snapshot("").notices)
+        .unwrap_or_default();
+    all.iter().filter(|n| !n.read && n.cause != DIGEST_CAUSE).count()
+}
+
+/// All messages of this kind are over, except the one with the cause `keep`. A cause is `kind.more`. The list can have some of an earlier run:
+/// call it at the start for a kind that tells what is going on, because what went on then has ended.
+pub fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
     let is_over = |n: &Notice| is_of(n, kind) && Some(n.cause.as_str()) != keep;
     notices.centre.forget_removed(is_over);
