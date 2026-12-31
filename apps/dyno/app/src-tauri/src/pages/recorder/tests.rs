@@ -3,9 +3,11 @@
 use super::{Capture, Captures};
 use crate::app::tests::Stage;
 use crate::data::Asked;
+use crate::dto::CommandError;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::recorder::{CaptureReason, RecorderProcess, RecorderSample, RecorderSnapshot, RecorderSnapshotInfo, SCHEMA_VERSION};
 use dyno_core::time::Timestamp;
+use gpui::number::Region;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 
@@ -87,11 +89,7 @@ fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
     let main = stage.window("recorder-test");
     main.resize(1300.0, 1600.0);
     stage.until("the captures are known", || main.shows("no-captures"));
-    stage.cx.update(|cx| {
-        let captures = Asked::<Captures>::kept(cx);
-        captures.update(cx, |captures, cx| captures.answer(Ok(vec![info(1), info(2)]), cx));
-    });
-    stage.cx.run_until_parked();
+    answers_captures(&stage, Ok(vec![info(1), info(2)]));
     let open = view.clone();
     // The agent of this test has no such capture and has said so; then the made-up one comes.
     stage.until("the capture was asked for", || {
@@ -185,12 +183,81 @@ fn another_capture_is_chosen_and_stays_chosen(cx: &mut TestAppContext) {
     main.click("captured-1");
     let open = || stage.cx.read(|cx| view.read(cx).capture.read(cx).chosen().cloned());
     assert_eq!(open(), Some(Capture(1)));
+    answers_captures(&stage, Ok(vec![info(1), info(2), info(3)]));
+    assert_eq!(open(), Some(Capture(1)));
+}
+
+fn answers_captures(stage: &Stage, answer: Result<Vec<RecorderSnapshotInfo>, CommandError>) {
     stage.cx.update(|cx| {
         let captures = Asked::<Captures>::kept(cx);
-        captures.update(cx, |captures, cx| captures.answer(Ok(vec![info(1), info(2), info(3)]), cx));
+        captures.update(cx, |captures, cx| captures.answer(answer, cx));
     });
     stage.cx.run_until_parked();
-    assert_eq!(open(), Some(Capture(1)));
+}
+
+/// The heads of the charts read out the chosen moment, with units.
+#[gpui::test]
+fn the_heads_of_the_charts_say_the_values_of_the_moment(cx: &mut TestAppContext) {
+    let (_stage, main, _) = filled(cx);
+    let region = Region::new("en-GB").unwrap();
+    for (of, name) in super::CHARTS {
+        assert!(main.shows(name), "{name}");
+        let value = super::read(of, &sample_at(5, 90.0), &region);
+        assert!(main.shows(&value), "{name}: {value}");
+    }
+}
+
+/// The arrows walk through the seconds after a click in a chart, and Enter chooses the one they are at.
+#[gpui::test]
+fn the_keys_choose_a_moment(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    main.click_at(stage_point(&main));
+    let chosen = || stage.cx.read(|cx| view.read(cx).axis.read(cx).chosen()).unwrap();
+    let at = chosen();
+    main.press("left");
+    assert_eq!(chosen(), at, "looking at a second chooses nothing");
+    main.press("enter");
+    assert_eq!(chosen(), at - 1_000);
+}
+
+/// Without an answer the reason and "Try again" are there, and what was known stays.
+#[gpui::test]
+fn a_list_that_did_not_come_says_why_and_can_be_asked_for_again(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx);
+    answers_captures(&stage, Err(CommandError::internal("The recorder is not answering.")));
+    assert!(main.shows("The recorder is not answering."));
+    main.click("captures-again");
+    stage.until("it has answered", || !main.shows("The recorder is not answering."));
+    assert!(main.shows("no-captures"));
+}
+
+/// The list stays usable beside a capture that is gone.
+#[gpui::test]
+fn a_capture_that_did_not_come_leaves_the_list(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    main.click("captured-1");
+    // The agent of this test has no such capture.
+    stage.until("it says why", || main.shows("timeline-again"));
+    assert!(main.shows("captured-1") && main.shows("captured-2"));
+    assert!(!main.shows("Who was busiest"), "nothing of another capture stands there");
+    main.click("captured-2");
+    answers(&stage, &view);
+    assert!(main.shows("Who was busiest"));
+}
+
+#[gpui::test]
+fn an_empty_capture_says_so(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    let empty = RecorderSnapshot {
+        samples: Vec::new(),
+        ..capture()
+    };
+    stage.cx.update(|cx| {
+        let read = view.read(cx).capture.clone();
+        read.update(cx, |read, cx| read.answer(Ok(empty), cx));
+    });
+    stage.cx.run_until_parked();
+    assert!(main.shows("no-readings") && !main.shows("Who was busiest"));
 }
 
 /// The agent of a test has recorded nothing yet or a few seconds, and either answer is right on the page.
@@ -209,6 +276,26 @@ fn capture_now_opens_what_it_saved_or_says_why_not(cx: &mut TestAppContext) {
     if let Some(info) = saved.first() {
         assert!(main.shows(&format!("captured-{}", info.id)));
     }
+}
+
+/// A second click while the first one works does nothing.
+#[gpui::test]
+fn two_quick_clicks_capture_once(cx: &mut TestAppContext) {
+    let (stage, _main, view) = filled(cx);
+    let twice = |page: &mut super::Recorder, cx: &mut gpui::Context<super::Recorder>| {
+        page.captures(cx);
+        page.captures(cx);
+    };
+    // The agent has to have recorded something, or there would be nothing to save twice.
+    stage.until("something is recorded", || stage.link().call(Request::Capture).is_ok());
+    let saved = || match stage.link().call(Request::RecorderSnapshots).unwrap() {
+        Reply::RecorderSnapshots(list) => list.len(),
+        other => panic!("{other:?}"),
+    };
+    let before = saved();
+    stage.cx.update(|cx| view.update(cx, twice));
+    stage.until("it is saved", || stage.cx.read(|cx| !view.read(cx).captures_now.now));
+    assert_eq!(saved(), before + 1);
 }
 
 #[gpui::test]

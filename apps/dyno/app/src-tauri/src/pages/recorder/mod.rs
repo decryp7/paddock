@@ -91,7 +91,8 @@ pub struct Recorder {
     captures_now: Does,
     switches: Does,
     _asks: Task<()>,
-    _hears: [Subscription; 6],
+    _hears: [Subscription; 4],
+    _hears_capture: [Subscription; 2],
 }
 
 impl Recorder {
@@ -121,11 +122,10 @@ impl Recorder {
             _hears: [
                 cx.observe(&captures, |_, _, cx| cx.notify()),
                 cx.subscribe(&captures, |page: &mut Self, _, _: &Came, cx| page.opens(cx)),
-                cx.observe(&capture, |_, _, cx| cx.notify()),
-                cx.subscribe(&capture, |page: &mut Self, _, _: &Came, cx| page.sees(cx)),
                 cx.observe(&settings, |_, _, cx| cx.notify()),
                 cx.observe(&axis, |page: &mut Self, _, cx| page.points(cx)),
             ],
+            _hears_capture: Self::hears(&capture, cx),
             captures,
             capture,
             settings,
@@ -150,13 +150,22 @@ impl Recorder {
         })
     }
 
-    /// The capture that is to be shown, asked for once.
+    fn hears(capture: &Entity<Asked<Capture>>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        [
+            cx.observe(capture, |_, _, cx| cx.notify()),
+            cx.subscribe(capture, |page: &mut Self, _, _: &Came, cx| page.sees(cx)),
+        ]
+    }
+
+    /// The capture that is to be shown, asked for once. The one before goes, so that it never stands under the name of another.
     fn opens(&mut self, cx: &mut Context<Self>) {
         let captures = answered(&self.captures, cx);
         let Some(id) = captures.and_then(|list| shown(list, self.chosen)) else {
             return;
         };
         if self.capture.read(cx).chosen() != Some(&Capture(id)) {
+            self.capture = cx.new(Asked::new);
+            self._hears_capture = Self::hears(&self.capture, cx);
             self.capture.update(cx, |capture, cx| capture.ask(Capture(id), cx));
         }
     }
