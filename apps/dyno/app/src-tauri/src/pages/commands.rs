@@ -188,7 +188,8 @@ pub(crate) mod tests {
         let stage = Stage::new(cx);
         let main = stage.main();
         runs(&stage, &main, "add rule");
-        assert!(main.shows("page-alarms") && main.shows("add-rule"));
+        assert!(main.shows("page-alarms"));
+        stage.until("the rules are known", || main.shows("add-rule"));
         let of = main.window().window_id();
         let form = stage
             .cx
