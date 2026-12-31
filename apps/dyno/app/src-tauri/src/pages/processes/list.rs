@@ -79,6 +79,14 @@ fn number(row: &Row, column: &str) -> Option<(Cell, bool)> {
     }
 }
 
+/// How much of the cell the bar behind this number fills. `None`: it has no bar.
+fn filled(column: &str, value: f64) -> Option<f32> {
+    let full = FULL.iter().find(|(c, _)| *c == column)?.1;
+    let part = value / full;
+    // This leaves out a value that is no number, too.
+    (part >= LEAST).then_some(part.min(1.0) as f32)
+}
+
 fn written(column: &str, value: f64, partial: bool, region: &Region) -> String {
     let value = match column {
         "cpu" => words::percent(value, region),
@@ -202,8 +210,6 @@ impl List {
         match value {
             Err(why) => frame.child(Short::NotKnown(why.into()).draw(cx)).into_any_element(),
             Ok(value) => {
-                let full = FULL.iter().find(|(c, _)| *c == column).map_or(1.0, |f| f.1);
-                let part = (value / full).min(1.0);
                 let color = if self.model.look().sort.column == column {
                     t.accent.tint
                 } else {
@@ -211,7 +217,7 @@ impl List {
                 };
                 let bar = div().absolute().left_0().top_0().bottom_0().rounded(t.radius.tag).bg(color);
                 let frame = frame
-                    .children((part >= LEAST).then(|| bar.w(relative(part as f32))))
+                    .children(filled(column, value).map(|part| bar.w(relative(part))))
                     .child(div().relative().px(t.space.s1).child(words));
                 if partial {
                     frame.tooltip(tip(PARTIAL)).into_any_element()
@@ -242,4 +248,26 @@ fn name_cell(r: &Row, place: u64, cx: &App) -> AnyElement {
         .children(count)
         .children(r.suspended.then(|| badge("Suspended", Tone::Warning, cx)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bar_shows_how_much_and_never_more_than_all() {
+        for (value, wanted) in [
+            (20.0, Some(0.5)),
+            (40.0, Some(1.0)),
+            (900.0, Some(1.0)),
+            (2.0, Some(0.05)),
+            (1.0, None),
+            (0.0, None),
+            (-1.0, None),
+            (f64::NAN, None),
+        ] {
+            assert_eq!(filled("cpu", value), wanted, "{value}");
+        }
+        assert_eq!(filled("pid", 5.0), None);
+    }
 }

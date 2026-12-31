@@ -389,10 +389,13 @@ fn quiet(words: impl Into<SharedString>, cx: &App) -> Div {
 
 fn list(id: &'static str, lines: &[String], more: bool, cx: &App) -> Div {
     let t = Theme::get(cx);
-    let lines = lines
-        .iter()
-        .enumerate()
-        .map(|(n, line)| div().font_family(MONO).child(selectable((id, n), line.clone())));
+    let lines = lines.iter().enumerate().map(|(n, line)| {
+        let named = line.clone();
+        div()
+            .debug_selector(move || named)
+            .font_family(MONO)
+            .child(selectable((id, n), line.clone()))
+    });
     column(t.space.s1)
         .text_size(t.text.label.size)
         .line_height(t.text.label.line)
