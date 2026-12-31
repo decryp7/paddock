@@ -458,7 +458,7 @@ jobs:
           # The Linux partition (`, 2/3`, empty on the other legs): nextest's hash partition of the whole package's tests.
           PART_LABEL: ${{ matrix.part_label }}
           PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
-          # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
+          # A run with since_run: each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
           RERUN: ${{ github.event.inputs.since_run }}
         run: |
           # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
@@ -730,7 +730,7 @@ jobs:
           # The packages that this change reaches, when the plan names them.
           TEST_FILTER: ${{ matrix.test_filter }}
           TEST_SKIP: ${{ matrix.test_skip }}
-          # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
+          # A run with since_run: each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
           RERUN: ${{ github.event.inputs.since_run }}
         run: |
           if [ -z "$FILTER" ] && [ "$TEST_SKIP" = true ]; then echo "::notice::this run's selection holds no test of the kit: nothing to test here"; exit 0; fi
@@ -1338,7 +1338,7 @@ jobs:
           # The packages whose pass of the same key the test cache reuses (ADR 0116, `./dev plan --ci`): a filterset that leaves them out;
           # empty while the switch is off. A leg with a filter of its own (hostTests) ANDs it with that filter: its pass was recorded under the same filter.
           TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
-          # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
+          # A run with since_run: each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
           RERUN: ${{ github.event.inputs.since_run }}
         run: |
           # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).

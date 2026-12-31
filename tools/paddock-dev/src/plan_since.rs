@@ -1653,7 +1653,7 @@ mod tests {
     #[test]
     fn a_round_that_failed_because_a_named_test_was_gone_reruns_its_job_whole_next_time() {
         // `./dev ci rerun-check` failed the test step before nextest ran: the log names the missing test and holds no nextest run, so the
-        // next failed-only round of this run cannot narrow the job to tests and reruns it whole (the renamed test is then run).
+        // next run with `since_run` of this one cannot narrow the job to tests and reruns it whole (the renamed test is then run).
         let log = "2026-11-24T07:30:27.2207850Z ::group::Run cargo nextest list --workspace --all-features --message-format json\n\
                    2026-11-24T07:31:00.0000000Z ::error::rerun-check: the failed test paddock-service per_machine::tests::gone matches no test at this commit (renamed or removed since the run that failed)\n\
                    2026-11-24T07:31:00.1000000Z ##[error]Process completed with exit code 1.\n";

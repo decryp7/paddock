@@ -738,12 +738,12 @@ pub fn goes_first(r: &RunInfo) -> bool {
 pub const DISPATCH_ID: &str = "dispatch_id";
 
 /// What a dispatch asks a workflow to run, carried in its token (after the last `.`) so a reader of the run list tells a full run from
-/// a failed-only round without reading logs (guard 2).
+/// one that only repeats what failed, without reading logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunKind {
     /// No `base`, `since_run`, `os` or `app`: the whole plan of the ref (a landing run).
     Full,
-    /// A failed-only round (`since_run=<run>`, ER-10).
+    /// Only what failed in that run (`since_run=<run>`).
     Since(u64),
     /// A member run (`base`): narrowed, never complete.
     Member,

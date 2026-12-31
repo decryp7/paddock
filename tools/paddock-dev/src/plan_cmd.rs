@@ -1092,7 +1092,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     // A rerun never runs an inactive app either (crate::active_apps).
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
     // The apps of the failed `app` legs count as asked for, as an explicit `--app` does: a leg of an inactive app (the demos, `active = []`) that
-    // failed must rerun, or the failed-only round plans no leg for it, runs nothing and can end green.
+    // failed must rerun, or a run with `since_run` plans no leg for it, runs nothing and can end green.
     let asked_apps: Vec<String> = plan
         .reruns
         .iter()
@@ -1278,7 +1278,7 @@ mod tests {
         }
     }
 
-    /// A failed-only round after a failed `app pitwall (ubuntu-latest)` leg: Pitwall is inactive (`active = []` in
+    /// A run with `since_run` after a failed `app pitwall (ubuntu-latest)` leg: Pitwall is inactive (`active = []` in
     /// docs/ci-active-apps.toml), the rerun planner used to leave them out, planned no leg, ran nothing and could end green. The apps of the
     /// failed legs count as asked for, so their leg is planned (and the guard would end the plan if it were not: `app` named by `rerun_jobs`).
     #[test]

@@ -1,7 +1,7 @@
 // ci-runs-reader: the newest runs of a branch, for the tests that failed there last and run first in the next run; no pass/fail on a commit
 //! Which run of a branch failed last ([`last_red`]). A new run of the branch gets its number in the input [`INPUT`], and the plan job then
 //! gives each leg its tests that failed there ([`crate::plan_first`]): they run before everything else of the leg, and the leg runs whole
-//! after them (roadmap 1994; it replaces the failed-only round of decisions 757 and 759).
+//! after them (roadmap 1994; it builds decision 757 and replaces the separate round of 759).
 //!
 //! It only saves time. So what can't be read is said, and the run goes out without it.
 
