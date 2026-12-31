@@ -704,13 +704,15 @@ mod in_a_window {
         log.tells(Ok(vec![logged(4 * MINUTE, IssueKind::DiskError, "", "A disk error")]));
         let before = log.reads.load(Ordering::SeqCst);
         main.click("read-logs");
-        stage.until("it runs", || main.shows("Cancel"));
+        // A job that is stopped before it reaches the log doesn't read it at all.
+        let reads = || log.reads.load(Ordering::SeqCst);
+        stage.until("it reads the log", || main.shows("Cancel") && reads() > before);
         // One read at a time, also after the page was left.
         main.click("read-logs").click("lists").click("issues");
         stage.until("the running read is shown again", || main.shows("Cancel"));
         main.click("Cancel");
         stage.until("it was stopped", || main.shows("Stopped reading the system logs."));
-        assert_eq!(log.reads.load(Ordering::SeqCst), before + 1);
+        assert_eq!(reads(), before + 1);
         stage.until("the issues are there", || main.shows("row-3"));
         assert!(!main.shows("row-4") && !main.shows("Cancel"));
     }
