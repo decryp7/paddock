@@ -12,8 +12,7 @@ use dyno_core::bench::wire::{Liveness, PhaseProgress};
 use dyno_core::bench::{BenchKind, BenchStatus};
 use paddock_testkit::Actions;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Fails the test when there is no user manager: an ignored test that is asked for must run (ER-12).
 fn manager() {
