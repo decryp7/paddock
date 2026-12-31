@@ -81,6 +81,7 @@ fn the_popup_opens_at_the_item_that_was_clicked(cx: &mut TestAppContext) {
 fn the_popup_has_values_at_once_and_none_are_asked_after_it_closed(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     assert!(!stage.shell().popover_wants_values());
+    stage.until("a reading came before the popup opens", || stage.shell().newest_live().is_ok());
     let page = opens(&stage);
     assert!(page.shows("popup-cpu-memory") && page.shows("5\u{a0}%") && page.shows("50\u{a0}%"));
     assert!(stage.shell().popover_wants_values());
