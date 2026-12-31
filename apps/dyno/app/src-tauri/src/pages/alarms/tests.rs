@@ -584,20 +584,8 @@ fn alone<V: gpui::Render>(
     stage: &Stage,
     make: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V + 'static,
 ) -> (Page, gpui::Entity<V>) {
-    use gpui::AppContext;
-    let made = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let keeps = made.clone();
-    drop(stage.cx.update(|cx| {
-        paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
-            let view = cx.new(|cx| make(window, cx));
-            keeps.replace(Some(view.clone()));
-            view
-        })
-    }));
-    stage.cx.run_until_parked();
-    let page = stage.window("alone");
+    let (page, view) = stage.alone("alone", make);
     page.resize(500.0, 1400.0);
-    let view = made.borrow_mut().take().unwrap();
     (page, view)
 }
 

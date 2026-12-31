@@ -126,7 +126,7 @@ impl Rules {
             Ok(())
         };
         let then = |tab: &mut Self, saved: data::Outcome<Settings>, cx: &mut Context<Self>| {
-            // What went wrong stands on the page already.
+            // at once: the hours go to their fields. What went wrong stands on the page already.
             if let Ok(settings) = saved.into_result() {
                 tab.shown = settings.alarms.quiet;
                 tab.saves_hours(cx);

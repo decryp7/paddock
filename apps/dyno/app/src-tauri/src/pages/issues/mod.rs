@@ -42,6 +42,8 @@ pub struct Issues {
     log: Entity<Asked<Days>>,
     programs: Entity<Asked<Programs>>,
     works: Entity<Works>,
+    /// The palette's "Export for Debrief..." waits for the issues.
+    wants_export: bool,
     _sees: [Subscription; 3],
     _often: Task<()>,
 }
@@ -61,7 +63,10 @@ impl Issues {
         let works = kept::<Works>(cx);
         Self {
             _sees: [
-                cx.observe(&log, |_, _, cx| cx.notify()),
+                cx.observe(&log, |page, _, cx| {
+                    page.goes_on(cx);
+                    cx.notify();
+                }),
                 cx.observe(&programs, |_, _, cx| cx.notify()),
                 cx.observe(&works, |_, _, cx| cx.notify()),
             ],
@@ -77,6 +82,7 @@ impl Issues {
                 }
             }),
             tabs: Tabs::new(&TABS, window, cx),
+            wants_export: false,
             log,
             programs,
             works,
@@ -89,8 +95,23 @@ impl Issues {
         self.works.update(cx, |works, cx| works.reads(days, cx));
     }
 
+    /// What "Export for Debrief…" does. A page that was just opened reads its issues first.
+    pub(super) fn exports_once_read(&mut self, cx: &mut Context<Self>) {
+        self.wants_export = true;
+        self.goes_on(cx);
+    }
+
+    /// Begins the export that waits for the issues. When they can't be read, the page says why, and nothing is exported.
+    fn goes_on(&mut self, cx: &mut Context<Self>) {
+        let log = self.log.read(cx);
+        if self.wants_export && (log.current(cx).is_ok() || !log.is_asking()) {
+            self.wants_export = false;
+            self.exports(cx);
+        }
+    }
+
     /// Saves the issues of the chosen days in a file that Debrief opens.
-    pub(super) fn exports(&mut self, cx: &mut Context<Self>) {
+    fn exports(&mut self, cx: &mut Context<Self>) {
         if self.can_export(cx) {
             let days = self.days(cx);
             self.works.update(cx, |works, cx| works.exports(days, cx));

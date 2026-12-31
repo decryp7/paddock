@@ -169,7 +169,7 @@ impl Details {
             .child(Self::fact("First seen", clock.at(alarm.first_seen), cx))
             .child(Self::fact("Last seen", clock.at(alarm.last_seen), cx))
             .child(Self::fact("Seen", format!("{count} times"), cx))
-            .children(fact("Value now", is))
+            .children(fact("Latest value", is))
             .children(fact("Acknowledged", alarm.acknowledged_at.map(|at| clock.at(at))))
             .children(fact("Returned", alarm.cleared_at.map(|at| clock.at(at))))
             .child(Self::fact("Rule", names::of_rule(&alarm.rule, &own_rules(&self.settings, cx)), cx))
@@ -281,7 +281,7 @@ impl Render for Details {
             .asked
             .read(cx)
             .draw("alarm-changes", |changes| Self::log(changes, cx), cx);
-        let unread = self.changes.read(cx).asked.read(cx).last_known().is_none();
+        let unread = pages::lines::answered(&self.changes.read(cx).asked, cx).is_none();
         let log = in_place(!unread, px(120.0), log);
         let inside = column(t.space.s3)
             .p(t.space.s4)
