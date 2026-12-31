@@ -181,19 +181,22 @@ type Medium = (String, String, Option<String>);
 #[derive(Default)]
 pub struct OsVolumes {
     inflight: InFlight,
-    /// By the volume's identity too: another stick at the same drive letter is another medium.
-    media: Mutex<HashMap<Medium, MediaTraits>>,
+    media: Media,
 }
 
-impl OsVolumes {
+/// What is known of each medium, by the volume's identity too: another stick at the same drive letter is another medium.
+#[derive(Default)]
+struct Media(Mutex<HashMap<Medium, MediaTraits>>);
+
+impl Media {
     /// What is known of the medium of `m`, asked with `traits` once for each volume. `identity`: the one that the volume has in this list.
     fn medium(&self, m: &RawMount, identity: Option<String>, traits: impl FnOnce(&RawMount) -> MediaTraits) -> MediaTraits {
         let key = (m.mount.clone(), m.source.clone(), identity.clone());
-        if let Some(known) = lock(&self.media).get(&key) {
+        if let Some(known) = lock(&self.0).get(&key) {
             return known.clone();
         }
         let medium = MediaTraits { identity, ..traits(m) };
-        lock(&self.media).insert(key, medium.clone());
+        lock(&self.0).insert(key, medium.clone());
         medium
     }
 }
@@ -228,7 +231,7 @@ impl VolumeLister for OsVolumes {
                 if let Err(e) = &identity {
                     log::debug!("dyno-agent: disk {}: its identity is not known: {e}", m.mount);
                 }
-                self.medium(m, identity.ok(), dyno_platform::volumes::media_traits)
+                self.media.medium(m, identity.ok(), dyno_platform::volumes::media_traits)
             },
             dyno_platform::volumes::capacity,
             NETWORK_PROBE,
@@ -274,11 +277,11 @@ mod tests {
 
     #[test]
     fn another_volume_at_the_same_place_is_another_medium_and_the_same_one_is_asked_once() {
-        let volumes = OsVolumes::default();
+        let media = Media::default();
         let stick = raw("E:", "exfat");
         let asked = std::cell::Cell::new(0);
         let look = |identity: Option<&str>, bus: &str| {
-            let medium = volumes.medium(&stick, identity.map(String::from), |_| {
+            let medium = media.medium(&stick, identity.map(String::from), |_| {
                 asked.set(asked.get() + 1);
                 MediaTraits {
                     bus: Some(bus.into()),
