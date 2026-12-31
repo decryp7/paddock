@@ -79,10 +79,12 @@ impl<P: 'static> Tabs<P> {
     }
 }
 
+struct Kept<T>(Entity<T>);
+
+impl<T: 'static> Global for Kept<T> {}
+
 /// The one `T` of this program, made when somebody first wants it. It outlives the page: whoever comes back finds it as it was.
 pub(crate) fn kept<T: Default + 'static>(cx: &mut App) -> Entity<T> {
-    struct Kept<T>(Entity<T>);
-    impl<T: 'static> Global for Kept<T> {}
     if let Some(kept) = cx.try_global::<Kept<T>>() {
         return kept.0.clone();
     }

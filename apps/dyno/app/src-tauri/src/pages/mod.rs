@@ -8,6 +8,7 @@ pub mod disk_map;
 pub mod extras;
 pub(crate) mod lines;
 pub(crate) mod parts;
+pub mod power;
 pub(crate) mod saved;
 pub(crate) mod source;
 pub(crate) mod tabs;
@@ -135,12 +136,13 @@ pub const PLACES: [Place; 21] = [
         IconName::Heart,
         "How well the computer is, with the reasons, and what starts at sign-in.",
     ),
-    later(
-        "power",
-        "Power",
-        IconName::Moon,
-        "Keeping the computer awake, putting it to sleep, waking others.",
-    ),
+    Place {
+        id: "power",
+        name: "Power",
+        icon: IconName::Moon,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| power::Power::new(window, cx)).into()),
+    },
     Place {
         id: "extras",
         name: "Extras",
