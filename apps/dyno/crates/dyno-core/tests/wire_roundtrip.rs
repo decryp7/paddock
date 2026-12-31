@@ -331,6 +331,7 @@ fn tag_reply(v: &Reply) -> &'static str {
         Reply::Plugins(_) => "Plugins",
         Reply::Inventory(_) => "Inventory",
         Reply::Alarms(_) => "Alarms",
+        Reply::AlarmList(_) => "AlarmList",
         Reply::AlarmStats(_) => "AlarmStats",
         Reply::AlarmChanges(_) => "AlarmChanges",
         Reply::Captured(_) => "Captured",
@@ -857,6 +858,7 @@ fn reply_samples() -> Vec<Reply> {
             zero(),
         ))),
         Reply::Alarms(vec![]),
+        Reply::AlarmList(zero()),
         Reply::AlarmStats(zero()),
         Reply::AlarmChanges(vec![]),
         Reply::Captured(zero()),
@@ -889,6 +891,7 @@ fn reply_samples() -> Vec<Reply> {
             path: "/x.jsonl".into(),
             bytes: 1,
             count: 1,
+            left_out: Some("The journal was not read.".into()),
         }),
         Reply::Unusual(zero()),
         Reply::SearchSeed(dyno_core::weblinks::SearchSeed {

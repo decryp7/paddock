@@ -73,7 +73,7 @@ Update), the Linux journal and `coredumpctl`. Crashes, hangs, unexpected shutdow
 services, running out of memory, update and driver failures are normalised, stored in SQLite and shown with a daily
 **stability score** (0 to 100, a pure function of how often each kind happened), the apps and kinds with the most trouble, the
 trend against the period before and each event's own text (plain text, never HTML). A log that cannot be read is listed as
-"could not be read: reason", never an error, and no score is claimed when none can be read. **Export for Debrief** saves the
+"could not be read: reason", never an error, and no score is claimed when none can be read, or for a day that nobody read. **Export for Debrief** saves the
 period as JSON lines. Serious issues raise alarms; a crash loop raises the crash-loop alert; the health reason "crashing apps"
 and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-program-baseline.md).
 
@@ -88,7 +88,7 @@ and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-prog
 configurable period (7 days by default) so a fresh install does not flag everything. After that it lists programs it has not
 seen, and says **why** one may be worth a look ("unusual because it runs from a temporary folder, is not signed"): an unusual
 place, a name one letter from a system program, an invalid or missing signature, many child programs or connections, a new
-startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing ends or removes a program.
+startup entry. The page offers no action on a program; nothing ends or removes one.
 
 ## Processes
 
@@ -104,7 +104,7 @@ startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing 
 
 **Built.** A tree grouped by application ([ADR 0003](adr/0003-process-grouping.md)); details per process (command line,
 working directory, modules, connections, signer; on macOS and Linux today, Windows details are not wired yet); "what is locking
-this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Snapshots of the process list can be taken and compared. Protected processes no longer exist as a
+this file" (`lsof`, `/proc`; Windows not wired); open its folder. Your own and the system's processes are listed one by one; other accounts' processes are one **Other users** row, and details the OS withholds say *Unavailable* with the reason. Protected processes no longer exist as a
 concept: Dyno has no way to act on any process.
 
 
@@ -201,7 +201,7 @@ the operating system's entries. Dyno does not enable or disable an entry.
   <img alt="Benchmarks" src="screenshots/benchmarks-light.png">
 </picture>
 
-**Benchmarks** (ADR 0030) run only on a click, as a job with phases, a Cancel that always works, and no timeout. *Quick* and *Full* presets, a *Sustained processor* run (2 to 20 minutes, with clock and temperature beside the throughput, stopped by Dyno if the processor stays close to its critical temperature) and *Custom*. The picker shows about how long the run takes and the most it writes to each drive. The disk test writes one scratch file per chosen drive with the file system's cache bypassed, removes it whatever happens, and never writes more than the amount shown. Results show the median with the spread of the repetitions and mark an unsteady metric in words; no single score.
+**Benchmarks** (ADR 0030) run only on a click, as a job with phases, a Cancel that always works, and no timeout. *Quick* and *Full* presets, a *Sustained processor* run (2 to 20 minutes, with clock and temperature beside the throughput, stopped by Dyno if the processor stays close to its critical temperature) and *Custom*. The picker shows about how long the run takes and the most it writes to each drive. The disk test writes one scratch file per chosen drive and never writes more than the amount shown. It bypasses the file system's cache where the drive allows that, and the result says so where it did not. It removes the file at the end, also after Cancel or an error. Only when its program could not be ended does the folder stay, until the agent's next start. Results show the median with the spread of the repetitions and mark an unsteady metric in words; no single score.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/benchmarks-running-dark.png">
@@ -244,7 +244,7 @@ observe; nothing here changes a setting.
   <img alt="The disk map as a table" src="screenshots/disk-map-table-light.png">
 </picture>
 
-**In progress for 1.0 (the engine is built; the screen is being built).** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
+**Built.** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
 each ring is one folder level. Click a segment to make that folder the centre, use the breadcrumb or the centre to go back,
 hover for name, size and share. The scan is a live job with phases and Cancel, bounded in depth, entries and time. A table view
 lists the same level with the keyboard. It is a map to look at: Dyno deletes, moves and renames nothing; the only actions are
@@ -263,8 +263,9 @@ shown at once as "last known", with their age, while Dyno reads them again. In S
 maps**; each map has **Forget this map**. Sixteen maps at most, one per volume or folder; a map of a different disk
 mounted under the same name is not shown.
 
-**Planned for 1.1.** Tabs for the largest files, the oldest large files and duplicate hints, and the breakdown of hidden space
-(purgeable space, snapshots, other volumes). **Planned for 1.2.** Refreshing a saved map by reading only what changed (macOS
+Hidden space is one number. The largest files and the copies in a folder are on the page Extras.
+
+**Planned.** What the hidden space is made of (purgeable space, snapshots, other volumes). Refreshing a saved map by reading only what changed (macOS
 file-system events; the Windows change journal once the helper exists).
 
 ## Alerts and reports

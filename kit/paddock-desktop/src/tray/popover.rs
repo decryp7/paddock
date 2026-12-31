@@ -221,7 +221,7 @@ impl Body {
 }
 
 impl Render for Body {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let card = div()
             .debug_selector(|| "popover".into())
@@ -247,7 +247,8 @@ impl Render for Body {
             .track_focus(&self.focus)
             .on_action(|_: &Leave, _, cx| close_popover(cx))
             // Whoever clicks beside the card means what is behind.
-            .on_click(|_, _, cx| close_popover(cx));
+            .on_click(|_, _, cx| close_popover(cx))
+            .child(gpui::focus::base(window, cx));
         if self.below {
             body.child(card).child(free)
         } else {

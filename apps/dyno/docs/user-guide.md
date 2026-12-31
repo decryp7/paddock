@@ -35,8 +35,9 @@ one; **Start Dyno at login** is off until you turn it on under **Settings > Star
   directory, modules, connections, signer), what is locking a file, and **Open location**. Take a snapshot and compare it with a
   later one. Dyno cannot end, suspend or change a process; use your system's own task manager for that.
 - **Tray.** The icon shows the metric you chose; its dropdown is a compact dashboard. Closing the window keeps Dyno in the
-  tray and the agent measuring. **Quit Dyno** closes the app. On macOS and Linux with Launch at login on, the menu says
-  **Quit Dyno (keeps measuring)**, because the background agent keeps running. Otherwise, and always on Windows, it ends the agent too. **Quit and stop measuring** closes the app and stops the agent until you open Dyno
+  tray and the agent measuring. **Quit Dyno** closes the app, and the menu says what happens to the measuring. On macOS and Linux with
+  Launch at login on, it is **Quit Dyno (keeps measuring)**, because the background agent keeps running. Otherwise, and always on
+  Windows, it is **Quit Dyno (stops measuring)**: the agent ends too. **Quit and stop measuring** closes the app and stops the agent until you open Dyno
   again or log in next time; it does not turn off Launch at login, and it leaves the administrator helper alone.
 - **Windows 11: new tray icons start under the ^ arrow** until you drag them onto the taskbar. Windows remembers where you put them.
 - **Why slow** explains the likeliest cause of a slow PC: what was measured, which apps are behind it, where to look closer.

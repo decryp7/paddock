@@ -2,16 +2,21 @@
 
 use super::model::{entry, Face, Field, Shelf, View};
 use super::{Editor, Hint, Look};
-use crate::data::{all, Asked, Came, Counts, From, How, Question};
+use crate::data::{self, all, Asked, Came, Counts, From, How, Question};
 use crate::engine_settings::doing::looks_each;
-use crate::pages::parts::Tone;
+use crate::pages::parts::{column, said, Tone};
+use crate::popover::view::WIDTH;
+use crate::popover::widgets::{widgets, Drawing};
 use dyno_core::disk::volume::Volume;
 use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover::{PopoverKind, PopoverWidget, VolumeChoice};
+use dyno_core::widgets::popover_values::{PopoverSurface, PopoverSurfaceValues};
 use dyno_core::widgets::{widget_choices, DynoSurface, SurfaceEdit, SurfaceView, TrayPlatform};
 use gpui::number::Region;
-use gpui::{App, Context, Entity, SharedString, Task};
+use gpui::theme::Theme;
+use gpui::{px, App, Context, Div, Entity, InteractiveElement, ParentElement, SharedString, Styled, Task};
+use jiff::tz::TimeZone;
 use paddock_desktop::state::Reading;
 use paddock_widgets::Edit;
 use std::time::Duration;
@@ -47,7 +52,14 @@ impl Question for Volumes {
     }
 }
 
+/// So often the preview is renewed. A change of the list shows in it at once.
+const SHOWS: Duration = Duration::from_secs(2);
+
 pub(super) struct Popup {
+    /// What the popup would show now.
+    values: PopoverSurfaceValues,
+    zone: TimeZone,
+    _shows: Task<()>,
     volumes: Entity<Asked<Volumes>>,
     /// Why the last question brought none.
     missing: Option<SharedString>,
@@ -145,6 +157,31 @@ impl Look for Popup {
         };
         cx.subscribe(&volumes, came).detach();
         Self {
+            // Until the first answer each widget waits.
+            values: PopoverSurfaceValues {
+                notice_kind: None,
+                surface: PopoverSurface {
+                    notice: None,
+                    placements: Vec::new(),
+                },
+            },
+            zone: TimeZone::system(),
+            _shows: cx.spawn(async move |editor, cx| loop {
+                let asked = cx.update(|cx| data::command(cx, |commands| Ok(commands.popover_preview())));
+                // at once: the next one comes in two seconds, and each widget holds from when its value is.
+                let came = asked.await.into_result();
+                let shown = editor.update(cx, |editor, cx| {
+                    // Without an answer the agent is away, and the page says that itself.
+                    if let Ok(values) = came {
+                        editor.look.values = values;
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(SHOWS).await;
+            }),
             _looks: looks_each(EACH, &volumes, cx),
             missing: None,
             volumes,
@@ -153,6 +190,26 @@ impl Look for Popup {
 
     fn fields(&self, widget: &PopoverWidget, cx: &App) -> Vec<Field> {
         fields(widget, self.volumes(cx).last().and_then(ListOrReason::items))
+    }
+
+    /// Drawn as in the popup itself. Its buttons do nothing.
+    fn preview(&self, view: &View<Self>, cx: &App) -> Option<Div> {
+        let t = Theme::get(cx);
+        let drawing = Drawing {
+            values: &self.values,
+            now: data::standing(cx).time(),
+            zone: &self.zone,
+            does: None,
+        };
+        let popup = widgets(&view.layout.placements, &drawing, cx)
+            .debug_selector(|| "popup-preview".into())
+            .p(t.space.s3)
+            .rounded(t.radius.card)
+            .border_1()
+            .border_color(t.colors.hairline)
+            .bg(t.colors.bg);
+        let title = said(t.text.label, "Preview").text_color(t.colors.text_muted);
+        Some(column(t.space.s1).w(px(WIDTH as f32)).flex_none().child(title).child(popup))
     }
 
     fn again(kind: PopoverKind) -> &'static str {

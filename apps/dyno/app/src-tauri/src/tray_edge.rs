@@ -214,6 +214,7 @@ mod tests {
         let mut calls = || std::iter::from_fn(|| called.try_recv().ok()).count();
         edge.sync_items(&[spec("a"), spec("b")], &firsts(&["a", "b"]));
         edge.paint("a", &frame("5 %"));
+        edge.set_keeps_measuring(false);
         assert_eq!(calls(), 1);
         edge.take();
         edge.paint("a", &frame("5 %"));

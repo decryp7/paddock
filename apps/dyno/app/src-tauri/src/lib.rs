@@ -35,6 +35,7 @@ pub mod pages;
 pub mod per_machine;
 pub mod popover;
 pub mod power_menu;
+mod pulse;
 pub mod quit;
 pub mod report;
 pub mod service_ops;
