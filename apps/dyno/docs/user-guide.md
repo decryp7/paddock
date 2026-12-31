@@ -85,8 +85,8 @@ the server that it asks.
 
 On macOS and with the AppImage you can also turn on **Install it when the program quits**. Then nothing is restarted now.
 
-**If it doesn't work,** the version that you have stays, and the page says why and what helps. You can always download the new package
-yourself and install it over the old one.
+**If it doesn't work,** the version that you have stays, and the page says why and what helps. Do what the page says. Install by hand
+only when the page offers it, never after a failed signature check.
 
 ## Coming from Dyno 1.1.0
 
