@@ -2,7 +2,7 @@
 //! A network mount's capacity is asked on a thread that is given up after a limit, because the call can block in the
 //! kernel for as long as the server is gone.
 
-use dyno_core::disk::volume::{classify, is_listed, network_protocol, share_identity, MediaTraits, RawMount, Volume};
+use dyno_core::disk::volume::{classify, is_listed, network_protocol, share_folder, share_identity, MediaTraits, RawMount, Volume};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -18,6 +18,20 @@ pub struct ListedVolume {
     pub volume: Volume,
     /// Where the walk starts (the mount point, except on the macOS startup disk).
     pub root: PathBuf,
+    /// The folder in a share that is mounted, when it is not the whole share.
+    pub folder: Option<String>,
+}
+
+impl ListedVolume {
+    /// What a map of it shows, by the volume's own identity: another folder of the same share is the same drive, but another map.
+    pub fn shown(&self) -> Option<String> {
+        let volume = self.volume.identity.as_ref()?;
+        Some(
+            self.folder
+                .as_ref()
+                .map_or_else(|| volume.clone(), |folder| format!("{volume}/{folder}")),
+        )
+    }
 }
 
 /// Lists volumes. The real one asks the OS; tests give a fixed list.
@@ -151,6 +165,7 @@ pub fn list_mounts(
             ListedVolume {
                 volume: classify(&m, &medium, size, reachable),
                 root,
+                folder: share_folder(&m.fs, &m.source),
             }
         })
         .collect()

@@ -520,6 +520,13 @@ impl DiskCentre {
         self.refresh();
     }
 
+    /// Forgets the drives, as an agent that has listed none yet: whoever asks next waits for `lister`. Only tests have it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn list_anew_with(&self, lister: Arc<dyn VolumeLister>) {
+        *lock(&self.lister) = lister;
+        *lock(&self.known) = None;
+    }
+
     fn lister(&self) -> Arc<dyn VolumeLister> {
         lock(&self.lister).clone()
     }
@@ -774,7 +781,7 @@ impl DiskCentre {
             }
             let identity = |l: &Vec<ListedVolume>| {
                 l.iter()
-                    .map(|v| (v.volume.id.clone(), v.volume.identity.clone(), v.volume.reachable))
+                    .map(|v| (v.volume.id.clone(), v.shown(), v.volume.reachable))
                     .collect::<Vec<_>>()
             };
             let changed = known
@@ -981,7 +988,7 @@ impl DiskCentre {
     fn begin(&self, target: DiskTarget, r: &Resolved, key: &str, replaces: Option<u64>) -> Result<DiskScanStatus, AgentError> {
         let live = lock(&self.live).entry(r.host.clone()).or_default().clone();
         let scan = self.next.fetch_add(1, Ordering::Relaxed);
-        let kept = Arc::new(Kept::live(r.listed.as_ref().and_then(|l| l.volume.identity.clone())));
+        let kept = Arc::new(Kept::live(r.listed.as_ref().and_then(ListedVolume::shown)));
         let meta = Arc::new_cyclic(|this| Meta {
             scan,
             replaces,
@@ -1118,8 +1125,8 @@ impl DiskCentre {
         known
             .as_ref()
             .and_then(|k| k.iter().find(|l| &l.volume.id == id))
-            .and_then(|l| l.volume.identity.as_ref())
-            .is_some_and(|now| *now != was)
+            .and_then(ListedVolume::shown)
+            .is_some_and(|now| now != was)
     }
 
     /// Whether a finished Rescan of the same target has taken this scan's place.
@@ -1566,6 +1573,7 @@ mod tests {
                 freshness: Default::default(),
             },
             root: root.to_path_buf(),
+            folder: None,
         }
     }
 
@@ -1635,8 +1643,6 @@ mod tests {
         }
     }
 
-    /// The cached list is `None` before the first listing (the request itself never lists), starts one in the background and
-    /// is the listed volumes afterwards.
     #[test]
     fn another_volume_at_the_same_place_is_news() {
         let (dir, tmp) = (Arc::new(FakeFs::new()), paddock_testkit::private_tempdir().unwrap());
@@ -1657,6 +1663,8 @@ mod tests {
         );
     }
 
+    /// The cached list is `None` before the first listing (the request itself never lists), starts one in the background and
+    /// is the listed volumes afterwards.
     #[test]
     fn the_cached_volumes_never_list_on_the_request() {
         let fs = Arc::new(FakeFs::new());

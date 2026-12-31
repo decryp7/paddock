@@ -435,6 +435,32 @@ fn a_map_of_a_different_disk_is_not_offered_and_comes_back_with_its_disk() {
     assert_eq!(r.centre.scans().len(), 1);
 }
 
+/// M: was a folder of a share, and is another one of the same share now.
+#[test]
+fn a_map_of_another_folder_of_the_share_is_not_offered() {
+    let fs = Arc::new(FakeFs::new());
+    tree(&fs, &fs.root());
+    let d = paddock_testkit::private_tempdir().unwrap();
+    let share = |folder: Option<&str>| {
+        let mut share = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
+        share.volume.identity = Some("smb nas/media".into());
+        share.folder = folder.map(String::from);
+        vec![share]
+    };
+    let first = rig(fs.clone(), share(Some("films")));
+    let cache = attach(&first, d.path(), Arc::new(Roomy), CacheSettings::default());
+    let scan = first.centre.start(volume_target()).unwrap();
+    wait_final(&first, scan.scan);
+    cache.flush();
+    let (r, _cache) = restarted(first, &fs, d.path(), Some("smb nas/media"));
+    let on = |folder| {
+        *lock(&r.lister.0) = share(folder);
+        r.centre.refresh();
+        r.centre.scans().len()
+    };
+    assert_eq!([on(Some("films")), on(Some("music")), on(None), on(Some("films"))], [1, 0, 0, 1]);
+}
+
 #[test]
 fn forgetting_removes_the_row_and_the_entry() {
     let d = paddock_testkit::private_tempdir().unwrap();

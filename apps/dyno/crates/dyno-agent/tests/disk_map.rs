@@ -43,6 +43,7 @@ impl VolumeLister for OneVolume {
                 freshness: Default::default(),
             },
             root: self.0.clone(),
+            folder: None,
         }]
     }
 }

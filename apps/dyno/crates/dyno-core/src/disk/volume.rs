@@ -260,6 +260,21 @@ pub fn share_identity(fs: &str, source: &str) -> Option<String> {
     Some(format!("{} {server}/{}", fs.to_ascii_lowercase(), path.trim_end_matches('/')))
 }
 
+/// The folder in a Windows share that is mounted, when it is not the whole share: "films" of `\\nas\media\films`. The drive is the same with
+/// another folder of it, what is seen there is not. Any other kind of network drive has its folder in [`share_identity`].
+pub fn share_folder(fs: &str, source: &str) -> Option<String> {
+    if network_protocol(fs)? != NetworkProtocol::Smb {
+        return None;
+    }
+    // What has no identity for sure may have a secret in its path.
+    share_identity(fs, source)?;
+    let source = source.trim();
+    let address = source.split_once("://").map_or(source, |(_, rest)| rest);
+    // The server and the share stand first.
+    let folders: Vec<&str> = address.split(['/', '\\']).filter(|part| !part.is_empty()).skip(2).collect();
+    (!folders.is_empty()).then(|| folders.join("/").to_lowercase())
+}
+
 /// A display name for a mount point: its last folder, or the whole thing for a drive letter or the root.
 pub fn name_of_mount(mount: &str) -> String {
     let trimmed = mount.trim_end_matches(['/', '\\']);
@@ -407,6 +422,22 @@ mod tests {
             ("apfs", "/dev/disk3s1", None),
         ] {
             assert_eq!(share_identity(fs, source).as_deref(), is, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_a_share_is_told_beside_the_share() {
+        for (fs, source, is) in [
+            ("smbfs", "//alex@nas/Media/Films/New/", Some("films/new")),
+            ("smb", r"\\nas\media\films", Some("films")),
+            ("smb", r"\\nas\media", None),
+            ("smbfs", "smb://nas/media/films", Some("films")),
+            // Its folder is in its identity.
+            ("nfs", "nas:/export/films", None),
+            ("smbfs", "//alex:sec/ret@nas/media/films", None),
+            ("apfs", "/dev/disk3s1", None),
+        ] {
+            assert_eq!(share_folder(fs, source).as_deref(), is, "{source}");
         }
     }
 

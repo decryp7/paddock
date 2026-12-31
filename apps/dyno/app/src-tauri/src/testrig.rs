@@ -200,6 +200,7 @@ impl VolumeLister for Drives {
         let listed = |volume: &Volume| ListedVolume {
             volume: volume.clone(),
             root: PathBuf::from(&volume.mount),
+            folder: None,
         };
         self.0.iter().map(listed).collect()
     }
