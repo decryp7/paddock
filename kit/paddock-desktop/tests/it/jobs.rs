@@ -8,7 +8,7 @@ use gpui::{
     div, px,
 };
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::jobs::{self, JobId, JobRegistry, JobSnapshot, Jobs, Kind, List, One, Owner, Status};
+use paddock_desktop::jobs::{self, Ended, JobId, JobRegistry, JobSnapshot, Jobs, Kind, List, One, Owner, Status};
 use paddock_desktop::notices::{self, FakeToaster, Program, SharedOsSettings, SystemClock};
 use paddock_desktop::windows;
 use paddock_jobs::{FakeClock, JobContext, JobError, JobState, Phase};
@@ -690,4 +690,38 @@ fn every_end_is_told_once_in_whatever_order_it_is_heard_of(cx: &mut TestAppConte
             seen.page.vanish();
         }
     }
+}
+
+/// Whether it still runs, is unheard of, or how it ended: a page that reads the result must not take one for the other.
+#[gpui::test]
+fn a_page_learns_how_its_job_ended(cx: &mut TestAppContext) {
+    let mut here = Here::new(cx);
+    let of = |here: &mut Here, id| {
+        here.seen
+            .change(|main, cx| main.one = Some(cx.new(|cx| One::new(&main.jobs, id, cx))));
+        let main = here.seen.main.upgrade().unwrap();
+        here.seen.cx.read(|cx| main.read(cx).one.as_ref().unwrap().read(cx).ended(cx))
+    };
+    assert_eq!(of(&mut here, JobId(99)), None);
+    let [copied, refused, stopped] = ["Copy photos", "Copy films", "Copy music"].map(|title| here.begin(title));
+    let ids = [copied.id(), refused.id(), stopped.id()];
+    for id in ids {
+        assert_eq!(of(&mut here, id), None);
+    }
+    copied.run(|_| Ok(())).unwrap();
+    assert!(refused.run(|_| Err::<(), _>(JobError::Failed("The disk is full.".into()))).is_err());
+    JobRegistry::cancel(&here.registry, ids[2]);
+    assert!(stopped.run(|job| job.check()).is_err());
+    here.told();
+    let ended = ids.map(|id| of(&mut here, id));
+    let wanted = [Ended::Done, Ended::Failed("The disk is full.".into()), Ended::Cancelled];
+    assert_eq!(ended, wanted.map(Some));
+
+    let left = here.begin("Copy letters");
+    let one = left.id();
+    assert_eq!(of(&mut here, one), None);
+    here.seen.jobs(Jobs::begin_anew);
+    let main = here.seen.main.upgrade().unwrap();
+    let ended = here.seen.cx.read(|cx| main.read(cx).one.as_ref().unwrap().read(cx).ended(cx));
+    assert!(matches!(ended, Some(Ended::Unknown(_))), "{ended:?}");
 }

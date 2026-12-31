@@ -9,7 +9,7 @@ mod view;
 mod words;
 
 pub use paddock_jobs::{EventSink, JobId, JobRegistry, JobSnapshot};
-pub use view::{List, One, Status};
+pub use view::{Ended, List, One, Status};
 
 use crate::notices::{self, NewNotice, NoticeScope, NoticeSeverity};
 use futures::StreamExt;

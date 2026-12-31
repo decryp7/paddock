@@ -220,6 +220,17 @@ impl Render for List {
     }
 }
 
+/// How a job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    Done,
+    /// It didn't work, and why.
+    Failed(SharedString),
+    Cancelled,
+    /// Nobody can say how it ended, and why.
+    Unknown(SharedString),
+}
+
 /// One job, in the page that began it. Drop it when the person leaves the page: the job goes on, and a message says when it ended.
 pub struct One {
     jobs: Entity<Jobs>,
@@ -234,6 +245,20 @@ impl One {
         Self {
             jobs: jobs.clone(),
             key: Key { run, id },
+        }
+    }
+    /// How it ended, for a page that goes on with what the job made. `None`: it is still at work, or nothing is known of it yet. The page
+    /// observes the jobs to hear of the end.
+    pub fn ended(&self, cx: &App) -> Option<Ended> {
+        let known = self.jobs.read(cx).known.get(&self.key)?;
+        if let Some(lost) = known.lost {
+            return Some(Ended::Unknown(words::why(lost)));
+        }
+        match &known.job.state {
+            JobState::Queued | JobState::Running { .. } => None,
+            JobState::Done => Some(Ended::Done),
+            JobState::Failed { message, .. } => Some(Ended::Failed(message.clone().into())),
+            JobState::Cancelled { .. } => Some(Ended::Cancelled),
         }
     }
 }
