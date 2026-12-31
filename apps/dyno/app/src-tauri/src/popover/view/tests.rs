@@ -140,7 +140,10 @@ fn long_lists_scroll_in_the_popup(cx: &mut TestAppContext) {
 fn a_widget_that_failed_is_asked_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shown = Shown::new(&stage);
+    shown.gives("disk-space", volumes(2));
+    assert!(shown.page.shows("2\u{a0}volumes"));
     shown.gives("disk-space", failed("disk-space"));
+    assert!(!shown.page.shows("2\u{a0}volumes"));
     assert!(shown.page.shows("Couldn't read this") && shown.page.shows("The agent could not open the file."));
     shown.page.click("Try again");
     stage.until("it has its values", || !shown.page.shows("Couldn't read this"));
