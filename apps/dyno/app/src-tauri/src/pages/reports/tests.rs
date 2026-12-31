@@ -67,6 +67,27 @@ fn every_part_of_the_week_is_there(cx: &mut TestAppContext) {
     assert!(!main.shows("Hardware") && !main.shows("Health score over the week"));
 }
 
+/// The rows, as a person copies them.
+#[gpui::test]
+fn the_apps_and_the_drives_stand_in_their_own_tables(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx);
+    let only = |disks: bool| {
+        let mut week = report();
+        week.issues.clear();
+        if disks {
+            week.top_apps.clear();
+        } else {
+            week.disks.clear();
+        }
+        answers(&stage, Ok(week));
+        main.click("row-0").press("secondary-c");
+        let copied = stage.cx.read(|cx| cx.read_from_clipboard()).and_then(|c| c.text());
+        copied.unwrap().replace('\u{a0}', " ")
+    };
+    assert_eq!(only(false), "Studio\t7.5 %\t2 GB");
+    assert_eq!(only(true), "/Volumes/Archive\t640 GB of 4 TB\tFull in about 12 days");
+}
+
 /// The columns stay where they are and inside the page, whatever the length of a path.
 #[gpui::test]
 fn a_long_path_moves_no_column(cx: &mut TestAppContext) {
@@ -183,11 +204,25 @@ fn the_week_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
         stage.until("it is said where it is", || main.shows("file-saved"));
         assert!(std::fs::read_to_string(&wanted).unwrap().contains(has), "{name}");
     }
+    // The week that is saved is the one that is read.
+    main.click("week").click("entry-2");
+    stage.until("another week is read", || !asks(&stage));
+    let earlier = tmp.path().join("earlier.md");
+    main.click("export").click("Markdown…");
+    stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
+    stage.cx.simulate_new_path_selection(|_| Some(earlier.clone()));
+    stage.until("it is there", || main.shows("Export…") && earlier.exists());
+    let days = |name| {
+        let text = std::fs::read_to_string(tmp.path().join(name)).unwrap();
+        text.lines().find(|line| line.contains(" to ")).unwrap().to_owned()
+    };
+    assert_ne!(days("earlier.md"), days("week.md"));
+
     main.click("export").click("Markdown…");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
     let nowhere = tmp.path().join("no-folder").join("week.md");
     stage.cx.simulate_new_path_selection(|_| Some(nowhere));
     stage.until("it is said why not", || main.shows("file-refused"));
     let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names.len(), 2, "nothing else is written: {names:?}");
+    assert_eq!(names.len(), 3, "nothing else is written: {names:?}");
 }
