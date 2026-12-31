@@ -1062,7 +1062,7 @@ fn the_agent_records_and_logs_the_first_sighting_at_start_without_a_baselines_re
     let records = captured();
     assert!(
         records.iter().any(|r| r.contains("Baselines learning at start")
-            && r.contains("DataFolder=caller's folder")
+            && r.contains("DataFolder=named folder")
             && r.contains("Store=file")
             && r.contains("FirstSeenMs=")
             && r.contains("ReadyAtMs=")

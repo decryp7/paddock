@@ -306,7 +306,7 @@ fn the_agents_report_files_hold_no_logs() {
     let h = Harness::start(None);
     let own = h.shared().dirs.logs();
     std::fs::create_dir_all(&own).unwrap();
-    std::fs::write(own.join("dyno-agent.2026-10-31.log"), "harness line\n").unwrap();
+    std::fs::write(own.join("paddock-dyno-agent.2026-10-31.log"), "harness line\n").unwrap();
     let bundle = dyno_agent::diagnostics::collect(&h.shared());
     assert!(bundle
         .files
