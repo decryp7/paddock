@@ -1435,3 +1435,16 @@ fn the_line_about_unread_alarms_takes_no_click_away(cx: &mut TestAppContext) {
     assert!(main.shows("alarms-unread"));
     assert_eq!(main.bounds("title-severity"), at);
 }
+
+/// The same line above the person's own rules.
+#[gpui::test]
+fn the_line_about_unread_alarms_moves_no_button_of_the_rules(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    main.click("tab-rules");
+    stage.until("the rules are there", || main.shows("add-rule"));
+    let at = main.bounds("add-rule");
+    main.hold("add-rule", 0.0, 0.0);
+    unread_alarms(&stage);
+    assert!(main.shows("alarms-unread"));
+    assert_eq!(main.bounds("add-rule"), at);
+}
