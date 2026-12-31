@@ -236,7 +236,7 @@ removes a program because of this list.
 What is built into this computer: memory with its slots, processor and drives. The page also says what could be better, for example
 free memory slots or memory that runs slower than it could. **Slots** draws the slots, **Table** lists them.
 
-On Linux the details of the memory modules need [Administrator readings](#administrator-readings). The software that is installed
+On Linux the details of the memory modules need [Administrator readings](#administrator-readings), which only the `.deb` has. The software that is installed
 stands elsewhere: under [Extras](#extras), on the tab Inventory.
 
 ### Disk map
@@ -310,7 +310,7 @@ a rule and never switches the firewall.
 | --- | --- |
 | Windows | Windows Defender Firewall |
 | macOS | The Application Firewall. The rules of the packet filter (pf) need [Administrator readings](#administrator-readings) |
-| Linux | nftables; its rules need [Administrator readings](#administrator-readings) |
+| Linux | nftables; its rules need [Administrator readings](#administrator-readings), which only the `.deb` has |
 
 ### Counters
 
