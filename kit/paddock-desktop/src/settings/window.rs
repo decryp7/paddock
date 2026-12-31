@@ -632,11 +632,11 @@ impl View {
                 .flex()
                 .flex_col()
                 .gap(t.space.s4)
-                .child(
-                    div()
-                        .child(title)
-                        .children(about.map(|a| div().text_color(t.colors.text_muted).child(a))),
-                )
+                .child(div().child(title).children(about.map(|a| {
+                    // A test finds it by its words.
+                    let seen = a.clone();
+                    div().debug_selector(move || seen.clone()).text_color(t.colors.text_muted).child(a)
+                })))
                 .children(state)
                 .children(fields)
                 .children(
