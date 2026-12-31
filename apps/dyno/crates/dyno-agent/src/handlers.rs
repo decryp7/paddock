@@ -1051,6 +1051,12 @@ mod tests {
             let files = crate::diagnostics::collect(&shared);
             (files.files.iter().any(|f| f.name.contains("alarms/history")), files.notes)
         };
+        let health_unread = || {
+            lock(&shared.core).recent.push_back(dyno_platform::fake::quiet_sample(now()));
+            let report = health(&shared, Wants::WhatIsKept).unwrap();
+            format!("{report:?}")
+        };
+        assert!(!health_unread().contains("Open alarms"));
         let about_alarms = |notes: Vec<String>| notes.into_iter().filter(|n| n.contains("alarms")).collect::<Vec<_>>();
         assert_eq!(about_alarms(has_history().1), Vec::<String>::new());
         {
@@ -1061,6 +1067,10 @@ mod tests {
             core.alarms.reload(&core.store);
         }
         assert!(!popup().contains("All clear.") && popup().contains("read alarms"), "{}", popup());
+        assert!(
+            health_unread().contains("Open alarms"),
+            "health says that alarms are missing from its judgement"
+        );
         let (there, notes) = has_history();
         assert!(
             !there && notes.iter().any(|n| n.contains("changes of the alarms could not be read")),

@@ -1370,6 +1370,24 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     assert_eq!(of("baseline:appcpu"), (AlarmState::ClearedUnacknowledged, false));
     assert_eq!(of("baseline:gpu"), (AlarmState::Active, true), "nobody could tell that it is over");
     assert_eq!(of("baseline:cpu"), (AlarmState::Active, false));
+    // For a while nobody could tell how the CPU stands. It is still far above its usual, so one look settles it: the streak is only for a
+    // new alarm, and this one had its streak long ago.
+    let unknown = dyno_core::alarms::feed::Observation {
+        condition: dyno_core::alarms::feed::Condition::NotKnown,
+        ..dyno_core::alarms::feed::from_baseline("System", BaselineMetric::Cpu, 0.0, &j, false)
+    };
+    {
+        let mut core = dyno_agent::agent::lock(&s.core);
+        let core = &mut *core;
+        core.alarms.observe(&core.store, unknown, dyno_agent::agent::now());
+    }
+    assert_eq!(of("baseline:cpu"), (AlarmState::Active, true));
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(
+        of("baseline:cpu"),
+        (AlarmState::Active, false),
+        "one look says that the value still stands"
+    );
     // An app that runs, is at its usual and isn't among the biggest: its alarm ends too.
     let mut running = None;
     for _ in 0..100 {
