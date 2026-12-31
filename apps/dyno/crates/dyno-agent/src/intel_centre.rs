@@ -39,23 +39,95 @@ pub(crate) const MAX_FILE: u64 = (MAX_TEXT_BYTES as u64) * 4;
 /// The job phase of the index build.
 pub const INDEX_PHASE: &str = "index";
 
-/// Reads the user's lists; a missing, oversized, corrupt or newer file gives the defaults.
-pub fn load_lists(dirs: &Dirs) -> UserLists {
-    let path = dirs.intel_lists();
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return UserLists::default();
+/// How the file with the lists was found at the start.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Found {
+    /// There, or not there yet.
+    #[default]
+    Good,
+    /// It holds no lists that this Dyno understands. It was put aside under another name, so nothing writes over it.
+    SetAside(String),
+    /// It is there, and could be neither read nor put aside. Nothing is written over it.
+    InTheWay(String),
+}
+
+/// Reads the user's lists. Typed lists exist nowhere else, so a file that can't be used stays on the disk.
+fn find_lists(path: &std::path::Path, now_ms: i64) -> (UserLists, Found) {
+    let (why, may_move) = match read_lists(path) {
+        Ok(lists) => return (lists.unwrap_or_default(), Found::Good),
+        Err(e) => e,
+    };
+    log::warn!(target: "dyno::intel", "the lists file is not used: {why}");
+    let blocked = |why: String| {
+        Found::InTheWay(format!(
+            "{why} Dyno changes no list until it can read {}. Then start Dyno again.",
+            path.display()
+        ))
+    };
+    if !may_move {
+        return (UserLists::default(), blocked(why));
+    }
+    let aside = path.with_extension(format!("damaged-{now_ms}.json"));
+    let found = match std::fs::rename(path, &aside) {
+        Ok(()) => Found::SetAside(format!("{why} Dyno has kept it as {} and begins without lists.", aside.display())),
+        Err(e) => blocked(format!("{why} It could not be put aside: {e}.")),
+    };
+    (UserLists::default(), found)
+}
+
+/// The lists in the file, `None` when there is no file, or why they can't be had, and whether the file itself is the reason.
+fn read_lists(path: &std::path::Path) -> Result<Option<UserLists>, (String, bool)> {
+    let unread = |e: std::io::Error| (format!("The file with your IP lists could not be read: {e}."), false);
+    let meta = match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        meta => meta.map_err(unread)?,
     };
     if meta.len() > MAX_FILE {
-        log::warn!(target: "dyno::intel", "lists file ignored: too large");
-        return UserLists::default();
+        return Err(("The file with your IP lists is too large.".into(), true));
     }
-    match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<UserLists>(&b).ok()) {
-        Some(l) if l.version <= 1 => l,
-        _ => {
-            log::warn!(target: "dyno::intel", "lists file ignored: unreadable or from a newer version");
-            UserLists::default()
+    let bytes = std::fs::read(path).map_err(unread)?;
+    match serde_json::from_slice::<UserLists>(&bytes) {
+        Ok(lists) if lists.version <= 1 => Ok(Some(lists)),
+        Ok(_) => Err(("The file with your IP lists is from a newer Dyno.".into(), true)),
+        // The reason names a place in the file and may name what stands there, so it stays out of the log and the page.
+        Err(e) => {
+            log::debug!(target: "dyno::intel", "the lists file is no list at line {}", e.line());
+            Err(("The file with your IP lists is damaged.".into(), true))
         }
     }
+}
+
+/// The lists as the program would start with them.
+#[cfg(test)]
+pub fn load_lists(dirs: &Dirs) -> UserLists {
+    find_lists(&dirs.intel_lists(), 0).0
+}
+
+/// The text of a file that the user picked, and its name.
+fn read_picked(path: &std::path::Path) -> Result<(String, String), EditError> {
+    use std::io::Read;
+    let not = |e: std::io::Error| EditError::File(format!("The file could not be read: {e}."));
+    let file = std::fs::File::open(path).map_err(not)?;
+    let meta = file.metadata().map_err(not)?;
+    if !meta.is_file() {
+        return Err(EditError::File("That is no file. Choose a text file.".into()));
+    }
+    let mut bytes = Vec::new();
+    // One more than fits shows that it is too large, also when it grows meanwhile.
+    file.take(MAX_TEXT_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(not)?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        return Err(EditError::File(format!(
+            "The file has {:.1} MB, and a list can have at most {} MB. Split it into several files.",
+            meta.len().max(bytes.len() as u64) as f64 / f64::from(1 << 20),
+            MAX_TEXT_BYTES >> 20
+        )));
+    }
+    // A byte that is no text makes its line one that is not taken, and those are counted.
+    let text = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned();
+    let name = path
+        .file_name()
+        .map_or_else(|| "list.txt".into(), |n| n.to_string_lossy().into_owned());
+    Ok((name, text))
 }
 
 fn save_lists(dirs: &Dirs, lists: &UserLists) -> std::io::Result<()> {
@@ -157,6 +229,7 @@ pub struct IntelCentre {
     dirs: Dirs,
     clock: Arc<dyn Clock>,
     lists: Mutex<UserLists>,
+    found: Found,
     fetch: Mutex<FetchStore>,
     /// The installed index, with the revision of the lists it was built from (Dyno ADR 0034).
     index: NewerSlot<Arc<IntelIndex>>,
@@ -186,8 +259,10 @@ impl IntelCentre {
     /// As [`new`](Self::new) with given network objects (tests).
     pub fn with_net(dirs: Dirs, clock: Arc<dyn Clock>, net: Net) -> IntelCentre {
         let now_secs = u64::try_from(clock.wall_ms() / 1000).unwrap_or(0);
+        let (lists, found) = find_lists(&dirs.intel_lists(), clock.wall_ms());
         IntelCentre {
-            lists: Mutex::new(load_lists(&dirs)),
+            lists: Mutex::new(lists),
+            found,
             fetch: Mutex::new(FetchStore::load(&dirs)),
             geo: RwLock::new(Arc::new(geo_fetch::load_reader(&dirs, now_secs))),
             index: NewerSlot::new(),
@@ -237,20 +312,51 @@ impl IntelCentre {
     /// Applies a user's edit, saves, and removes the cached text of a removed list. The caller then starts a rebuild job when
     /// [`needs_rebuild`] says so.
     pub fn edit(&self, edit: IntelEdit) -> Result<EditOutcome, EditError> {
+        if let Found::InTheWay(why) = &self.found {
+            return Err(EditError::NotRead(why.clone()));
+        }
         let mut lists = lock(&self.lists);
         let mut next = lists.clone();
         let outcome = apply_edit(&mut next, edit)?;
-        if let EditOutcome::Removed { id } = &outcome {
-            let _ = std::fs::remove_dir_all(self.dirs.intel_cache(id));
-            lock(&self.fetch).lists.remove(id);
-            let _ = lock(&self.fetch).save(&self.dirs);
+        if matches!(outcome, EditOutcome::Preview(_)) {
+            return Ok(outcome);
         }
+        next.revision += 1;
+        // First on the disk: what is not saved is not done.
+        save_lists(&self.dirs, &next).map_err(|e| {
+            log::warn!(target: "dyno::intel", "lists not saved: {e}");
+            EditError::NotSaved(e.to_string())
+        })?;
         *lists = next;
-        lists.revision += 1;
-        if let Err(e) = save_lists(&self.dirs, &lists) {
-            log::warn!(target: "dyno::intel", "lists not saved: {}", e.kind());
+        if let EditOutcome::Removed { id } = &outcome {
+            self.forget_fetched(id);
         }
         Ok(outcome)
+    }
+
+    /// The text that was fetched for a list that is gone. What stays there is only read for a list with this id, and ids are never reused.
+    fn forget_fetched(&self, id: &str) {
+        let folder = self.dirs.intel_cache(id);
+        match std::fs::remove_dir_all(&folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                log::warn!(target: "dyno::intel", "the fetched text of a removed list stays in {}: {e}", folder.display());
+            }
+            _ => {}
+        }
+        let mut fetch = lock(&self.fetch);
+        fetch.lists.remove(id);
+        if let Err(e) = fetch.save(&self.dirs) {
+            log::warn!(target: "dyno::intel", "when lists were fetched is not saved: {e}");
+        }
+    }
+
+    /// Adds a list from the file at `path`, which the user picked.
+    pub fn import(&self, name: String, path: &std::path::Path) -> Result<(IntelEdit, EditOutcome), EditError> {
+        let (file_name, text) = read_picked(path)?;
+        let source = dyno_core::intel_lists::NewSource::File { file_name, text };
+        let edit = IntelEdit::AddList { name, source };
+        let outcome = self.edit(edit.clone())?;
+        Ok((edit, outcome))
     }
 
     /// The text of what a subscription's fetch tells the page.
@@ -309,6 +415,10 @@ impl IntelCentre {
             index_ranges: u32::try_from(index.stored_ranges()).unwrap_or(u32::MAX),
             index_bytes: index.approx_bytes() as u64,
             index_error: lock(&self.index_error).clone(),
+            lists_error: match &self.found {
+                Found::Good => None,
+                Found::SetAside(why) | Found::InTheWay(why) => Some(why.clone()),
+            },
             geo: GeoStatus {
                 switches: lists.switches,
                 database_on: geo.is_on(),
@@ -721,14 +831,102 @@ mod tests {
         assert!(!st.first_run_note.is_empty() && st.geo.attribution.contains("DB-IP"));
     }
 
+    /// The lists files in the data folder, with what they hold.
+    fn on_disk(dirs: &Dirs) -> Vec<(String, String)> {
+        let folder = dirs.intel_lists().parent().unwrap().to_owned();
+        let files = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path());
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut all: Vec<_> = files
+            .filter(|p| name(p).starts_with("intel-lists"))
+            .map(|p| (name(&p), std::fs::read_to_string(&p).unwrap_or_default()))
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// Typed lists exist nowhere else, so the next edit may not write over what could not be read.
     #[test]
-    fn a_corrupt_or_newer_lists_file_gives_the_defaults() {
-        let tmp = paddock_testkit::private_tempdir().unwrap();
-        let dirs = Dirs::at(tmp.path());
-        std::fs::write(dirs.intel_lists(), b"{ nope").unwrap();
-        assert_eq!(load_lists(&dirs), UserLists::default());
-        std::fs::write(dirs.intel_lists(), br#"{"version": 7}"#).unwrap();
-        assert_eq!(load_lists(&dirs), UserLists::default());
+    fn a_damaged_lists_file_is_kept_beside_and_reported() {
+        for (damaged, why) in [("{ nope", "damaged"), (r#"{"version": 7}"#, "from a newer Dyno")] {
+            let r = rig(vec![]);
+            std::fs::write(r.dirs.intel_lists(), damaged).unwrap();
+            let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()));
+            let says = centre.status().lists_error.unwrap();
+            assert!(says.contains(why) && says.contains("intel-lists.damaged-"), "{says}");
+            add_manual(&centre, "Work", "8.8.8.8");
+            let files = on_disk(&r.dirs);
+            assert_eq!(files.len(), 2, "{files:?}");
+            assert_eq!(files[0].1, damaged);
+            assert!(files[0].0.starts_with("intel-lists.damaged-") && files[1].1.contains("8.8.8.8"));
+            let next = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone())).status();
+            assert_eq!((next.lists_error, next.lists.len()), (None, 1));
+        }
+    }
+
+    /// A file that is there and can't be read may be whole, so nothing is changed until it can.
+    #[test]
+    fn a_lists_file_that_cannot_be_read_stops_every_edit() {
+        let r = rig(vec![]);
+        // A folder in its place can't be read as a file on any system.
+        std::fs::create_dir(r.dirs.intel_lists()).unwrap();
+        let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()));
+        let says = centre.status().lists_error.unwrap();
+        assert!(says.contains("could not be read") && says.contains("start Dyno again"), "{says}");
+        let refused = centre.edit(IntelEdit::SetAllow { text: "9.9.9.9".into() });
+        assert_eq!(refused, Err(EditError::NotRead(says)));
+        assert_eq!(centre.status().allow, "");
+        assert!(r.dirs.intel_lists().is_dir());
+    }
+
+    #[test]
+    fn an_edit_that_cannot_be_saved_is_refused_and_changes_nothing() {
+        let r = rig(vec![]);
+        let id = add_manual(&r.centre, "Work", "8.8.8.8");
+        std::fs::remove_file(r.dirs.intel_lists()).unwrap();
+        std::fs::create_dir(r.dirs.intel_lists()).unwrap();
+        let fetched = r.dirs.intel_cache(&id);
+        std::fs::create_dir_all(&fetched).unwrap();
+        for edit in [IntelEdit::SetAllow { text: "9.9.9.9".into() }, IntelEdit::RemoveList { id }] {
+            let refused = r.centre.edit(edit).unwrap_err();
+            assert!(matches!(&refused, EditError::NotSaved(_)), "{refused:?}");
+            assert!(refused
+                .to_string()
+                .starts_with("The lists could not be saved, so nothing was changed: "));
+        }
+        let status = r.centre.status();
+        assert_eq!((status.allow.as_str(), status.lists.len()), ("", 1));
+        assert!(fetched.is_dir(), "a list that stays keeps what was fetched for it");
+    }
+
+    #[test]
+    fn a_picked_file_becomes_a_list_and_one_that_is_too_large_is_refused_with_its_size() {
+        let r = rig(vec![]);
+        let file = r.dirs.root().join("bad.txt");
+        // Larger than a message between the window and the agent.
+        let line = "# made up\n";
+        let mut text = String::from("\u{feff}8.8.8.8\n");
+        text.push_str(&line.repeat(dyno_core::protocol::MAX_FRAME / line.len() + 1));
+        std::fs::write(&file, &text).unwrap();
+        let (_, added) = r.centre.import("Bad".into(), &file).unwrap();
+        assert!(matches!(added, EditOutcome::Added { .. }));
+        let status = r.centre.status();
+        assert_eq!(status.lists[0].counts.entries, 1, "the mark at the start of the file is not text");
+        assert_eq!(status.lists[0].source, ListSource::File { name: "bad.txt".into() });
+        let large = std::fs::File::create(&file).unwrap();
+        large.set_len(20 << 20).unwrap();
+        let refused = r.centre.import("Large".into(), &file).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "The file has 20.0 MB, and a list can have at most 16 MB. Split it into several files."
+        );
+        for (path, why) in [
+            (r.dirs.root().join("gone.txt"), "The file could not be read"),
+            (r.dirs.root().to_owned(), "file"),
+        ] {
+            let refused = r.centre.import("Other".into(), &path).unwrap_err().to_string();
+            assert!(refused.contains(why), "{refused}");
+        }
+        assert_eq!(r.centre.status().lists.len(), 1);
     }
 
     #[test]

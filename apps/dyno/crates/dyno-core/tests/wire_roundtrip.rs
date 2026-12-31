@@ -270,6 +270,7 @@ fn tag_request(v: &Request) -> &'static str {
         Request::PowerWakes => "PowerWakes",
         Request::OldHistory => "OldHistory",
         Request::OldHistorySeen => "OldHistorySeen",
+        Request::ImportList { .. } => "ImportList",
         Request::PowerSetWake { .. } => "PowerSetWake",
         Request::PowerCancelWake { .. } => "PowerCancelWake",
         Request::WolDevices => "WolDevices",
@@ -711,6 +712,10 @@ fn request_samples() -> Vec<Request> {
         Request::PowerWakes,
         Request::OldHistory,
         Request::OldHistorySeen,
+        Request::ImportList {
+            name: "Made up".into(),
+            path: "/made/up/list.txt".into(),
+        },
         Request::PowerSetWake { entry: zero() },
         Request::PowerCancelWake { id: 2 },
         Request::WolDevices,

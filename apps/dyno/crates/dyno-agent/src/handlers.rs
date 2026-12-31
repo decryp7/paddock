@@ -9,6 +9,8 @@ use dyno_core::facts::SystemFacts;
 use dyno_core::forecast::{disk_full, DiskTrend};
 use dyno_core::health::{assess, HealthInput};
 use dyno_core::history::{downsample, top_consumers, window, Tier};
+use dyno_core::intel_lists::{EditError, EditOutcome, IntelEdit, NewSource};
+use dyno_core::jobs::JobSpec;
 use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::protocol::{AgentError, ErrorCode, History, LiveDetail, Message, PluginInfo, PluginState, Reply, Request};
 use dyno_core::read_at::{ReadAt, Wants};
@@ -22,8 +24,36 @@ use std::sync::Arc;
 
 type Answer = Result<Reply, AgentError>;
 
-fn bad_edit(e: dyno_core::intel_lists::EditError) -> AgentError {
-    bad(e.to_string())
+fn bad_edit(e: EditError) -> AgentError {
+    match e {
+        EditError::NotSaved(_) | EditError::NotRead(_) => internal(e),
+        e => bad(e.to_string()),
+    }
+}
+
+/// Starts what has to follow a change of the lists.
+fn edited(shared: &Arc<Shared>, edit: &IntelEdit, outcome: EditOutcome) -> Reply {
+    let begins = |spec: JobSpec| {
+        if let Err(e) = shared.jobs.start(shared, spec) {
+            log::warn!(target: "dyno::intel", "the lists were changed, and the work after it did not begin: {}", e.message);
+        }
+    };
+    if crate::intel_centre::needs_rebuild(edit, &outcome) {
+        // A rebuild already running covers a second edit shortly after (the job reads the lists when it starts).
+        begins(JobSpec::RebuildIntel);
+    }
+    let subscribes = matches!(
+        edit,
+        IntelEdit::AddList {
+            source: NewSource::Url { .. },
+            ..
+        }
+    );
+    if let (true, EditOutcome::Added { id }) = (subscribes, &outcome) {
+        // A new subscription fetches at once (the user just asked for it).
+        begins(JobSpec::UpdateList { id: id.clone() });
+    }
+    Reply::IntelEdited(Box::new(outcome))
 }
 
 fn bad(msg: impl Into<String>) -> AgentError {
@@ -161,21 +191,11 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::IntelStatus => Ok(Reply::Intel(Box::new(shared.intel.status()))),
         Request::IntelEdit { edit } => {
             let outcome = shared.intel.edit(edit.clone()).map_err(bad_edit)?;
-            if crate::intel_centre::needs_rebuild(&edit, &outcome) {
-                // A rebuild already running covers a second edit shortly after (the job reads the lists when it starts).
-                let _ = shared.jobs.start(shared, dyno_core::jobs::JobSpec::RebuildIntel);
-            }
-            if let dyno_core::intel_lists::IntelEdit::AddList {
-                source: dyno_core::intel_lists::NewSource::Url { .. },
-                ..
-            } = &edit
-            {
-                if let dyno_core::intel_lists::EditOutcome::Added { id } = &outcome {
-                    // A new subscription fetches at once (the user just asked for it).
-                    let _ = shared.jobs.start(shared, dyno_core::jobs::JobSpec::UpdateList { id: id.clone() });
-                }
-            }
-            Ok(Reply::IntelEdited(Box::new(outcome)))
+            Ok(edited(shared, &edit, outcome))
+        }
+        Request::ImportList { name, path } => {
+            let (edit, outcome) = shared.intel.import(name, std::path::Path::new(&path)).map_err(bad_edit)?;
+            Ok(edited(shared, &edit, outcome))
         }
         Request::GeoSummary => {
             if shared.intel.wants_geo() {

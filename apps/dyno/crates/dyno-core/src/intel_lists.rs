@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 /// Largest text of one typed or imported list, in bytes.
 pub const MAX_TEXT_BYTES: usize = 16 << 20;
+/// Largest text that a person types or pastes, in bytes: it travels between the window and the agent in one message
+/// ([`crate::protocol::MAX_FRAME`]), and the allow list comes back with every answer. A longer list is imported from its file.
+pub const MAX_TYPED_BYTES: usize = 1 << 20;
 /// Longest list name, in characters.
 pub const MAX_NAME: usize = 60;
 /// Largest text of a list the page edits in place (the status carries it).
@@ -126,7 +129,8 @@ pub enum NewSource {
         /// The text.
         text: String,
     },
-    /// The text of a file the user picked.
+    /// The text of a file the user picked. The agent reads it itself ([`crate::protocol::Request::ImportList`]): a file may be larger
+    /// than a message.
     File {
         /// Its name.
         file_name: String,
@@ -262,27 +266,41 @@ pub enum EditError {
     /// Text too large.
     #[error("The text is larger than {} MB. Split it into several lists.", MAX_TEXT_BYTES >> 20)]
     TooLarge,
+    /// Typed or pasted text too large.
+    #[error("That is more than {} MB of text. Save it as a text file, and add that as a list.", MAX_TYPED_BYTES >> 20)]
+    TooLong,
+    /// The lists could not be written, so nothing was changed.
+    #[error("The lists could not be saved, so nothing was changed: {0}")]
+    NotSaved(String),
+    /// The file with the lists is there and could not be read. Nothing is written over it.
+    #[error("{0}")]
+    NotRead(String),
     /// The edit does not fit this kind of list.
     #[error("That cannot be done to this kind of list.")]
     WrongKind,
+    /// The picked file can't be a list.
+    #[error("{0}")]
+    File(String),
     /// Bad address.
     #[error("{0}")]
     Url(String),
 }
 
-fn check_name(lists: &UserLists, name: &str, except: Option<&str>) -> Result<String, EditError> {
+/// The name as it is kept, or why it can't be one. `others` are the names of the other lists.
+pub fn good_name<'a>(name: &str, mut others: impl Iterator<Item = &'a str>) -> Result<String, EditError> {
     let n = name.trim();
     if n.is_empty() || n.chars().count() > MAX_NAME || n.chars().any(char::is_control) {
         return Err(EditError::Name);
     }
-    let taken = lists
-        .lists
-        .iter()
-        .any(|l| Some(l.id.as_str()) != except && l.name.eq_ignore_ascii_case(n));
-    if taken {
+    if others.any(|other| other.eq_ignore_ascii_case(n)) {
         return Err(EditError::NameTaken);
     }
     Ok(n.to_string())
+}
+
+fn check_name(lists: &UserLists, name: &str, except: Option<&str>) -> Result<String, EditError> {
+    let others = lists.lists.iter().filter(|l| Some(l.id.as_str()) != except);
+    good_name(name, others.map(|l| l.name.as_str()))
 }
 
 fn find<'a>(lists: &'a mut UserLists, id: &str) -> Result<&'a mut UserList, EditError> {
@@ -292,6 +310,13 @@ fn find<'a>(lists: &'a mut UserLists, id: &str) -> Result<&'a mut UserList, Edit
 fn text_ok(text: &str) -> Result<(), EditError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(EditError::TooLarge);
+    }
+    Ok(())
+}
+
+fn typed_ok(text: &str) -> Result<(), EditError> {
+    if text.len() > MAX_TYPED_BYTES {
+        return Err(EditError::TooLong);
     }
     Ok(())
 }
@@ -317,7 +342,10 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
             }
             let name = check_name(lists, &name, None)?;
             let (source, text) = match source {
-                NewSource::Manual { text } => (ListSource::Manual, text),
+                NewSource::Manual { text } => {
+                    typed_ok(&text)?;
+                    (ListSource::Manual, text)
+                }
                 NewSource::File { file_name, text } => (
                     ListSource::File {
                         name: file_name.chars().filter(|c| !c.is_control()).take(120).collect(),
@@ -362,7 +390,7 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
             Ok(EditOutcome::Done)
         }
         IntelEdit::SetText { id, text } => {
-            text_ok(&text)?;
+            typed_ok(&text)?;
             let l = find(lists, &id)?;
             if matches!(l.source, ListSource::Url { .. }) {
                 return Err(EditError::WrongKind);
@@ -408,7 +436,7 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
             Ok(EditOutcome::Done)
         }
         IntelEdit::SetAllow { text } => {
-            text_ok(&text)?;
+            typed_ok(&text)?;
             lists.allow = text;
             Ok(EditOutcome::Done)
         }
@@ -509,6 +537,8 @@ pub struct IntelStatus {
     pub index_bytes: u64,
     /// Why the index could not be built, in words (a limit reached).
     pub index_error: Option<String>,
+    /// Why the lists of before are not here, and where their file is: it was damaged or could not be read.
+    pub lists_error: Option<String>,
     /// The location features.
     pub geo: GeoStatus,
     /// The first-run note.
@@ -597,6 +627,31 @@ mod tests {
         assert_eq!(add(&mut l, "New", ""), "list-3", "ids are never reused");
     }
 
+    /// The allow list comes back with every answer of the agent, and an answer has a largest size.
+    #[test]
+    fn typed_text_has_a_limit_that_fits_a_message() {
+        let mut l = UserLists::default();
+        let id = add(&mut l, "Work", "8.8.8.8");
+        let (most, over) = ("a".repeat(MAX_TYPED_BYTES), "a".repeat(MAX_TYPED_BYTES + 1));
+        for text in [most, over] {
+            let refused = (text.len() > MAX_TYPED_BYTES).then_some(EditError::TooLong);
+            for edit in [
+                IntelEdit::SetAllow { text: text.clone() },
+                IntelEdit::SetText {
+                    id: id.clone(),
+                    text: text.clone(),
+                },
+                IntelEdit::AddList {
+                    name: "Home".into(),
+                    source: NewSource::Manual { text: text.clone() },
+                },
+            ] {
+                assert_eq!(apply_edit(&mut l.clone(), edit).err(), refused);
+            }
+        }
+        const { assert!(MAX_TYPED_BYTES + MAX_LISTS * EDITABLE_TEXT_BYTES < crate::protocol::MAX_FRAME * 4 / 5) };
+    }
+
     #[test]
     fn subscriptions_need_an_https_address_and_default_to_daily() {
         let mut l = UserLists::default();
@@ -678,17 +733,15 @@ mod tests {
         );
         assert_eq!(e, Err(EditError::TooManyLists));
         assert!(e.unwrap_err().to_string().contains("32"));
-        let id = l.lists[0].id.clone();
-        assert_eq!(
-            apply_edit(
-                &mut l,
-                IntelEdit::SetText {
-                    id,
-                    text: "x".repeat(MAX_TEXT_BYTES + 1)
-                }
-            ),
-            Err(EditError::TooLarge)
-        );
+        let file = NewSource::File {
+            file_name: "made-up.txt".into(),
+            text: "x".repeat(MAX_TEXT_BYTES + 1),
+        };
+        let large = IntelEdit::AddList {
+            name: "x".into(),
+            source: file,
+        };
+        assert_eq!(apply_edit(&mut UserLists::default(), large), Err(EditError::TooLarge));
         assert_eq!(l.lists[0].text, "", "a refused edit changes nothing");
     }
 

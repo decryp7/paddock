@@ -696,6 +696,14 @@ pub enum Request {
     /// The user has seen what stayed behind or is switched off. Answers [`Reply::OldHistory`], or `BadRequest` when nothing was copied.
     /// Appended.
     OldHistorySeen,
+    /// Adds a list from a text file that the user picked (answers [`Reply::IntelEdited`]). The agent reads the file, because it may be
+    /// larger than [`MAX_FRAME`]. Appended.
+    ImportList {
+        /// The list's name.
+        name: String,
+        /// The file's whole path.
+        path: String,
+    },
 }
 
 /// Dyno's own cost.
