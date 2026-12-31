@@ -10,7 +10,8 @@ use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, point, px, relative,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, canvas, div, linear_color_stop, linear_gradient,
+    point, px, relative,
 };
 use jiff::Timestamp;
 use paddock_widgets::{PlacementId, Progress, WidgetAction, WidgetState};
@@ -37,6 +38,36 @@ fn far(progress: &Progress, region: &Region) -> (String, Option<f32>) {
 
 /// How far one press of an arrow key goes.
 const LINE: Pixels = px(40.0);
+/// How high the fade of [`more_below`] is.
+const FADE: Pixels = px(32.0);
+
+/// Over the lower edge of what scrolls: it fades into `ground`, the colour behind it, while there is more below. macOS shows its scroll bar
+/// only while one scrolls. It goes into the same [`moves_first`], after what scrolls.
+pub fn more_below(id: impl Into<SharedString>, scroll: &ScrollHandle, ground: Hsla) -> Div {
+    let (id, scroll) = (id.into(), scroll.clone());
+    let fade = canvas(
+        // How much there is, is known only now, not while the window is put together.
+        move |edge, window, cx| {
+            let more = scroll.offset().y > px(1.0) - scroll.max_offset().y;
+            let to = linear_gradient(180.0, linear_color_stop(ground.opacity(0.0), 0.0), linear_color_stop(ground, 1.0));
+            more.then(|| {
+                let mut fade = div()
+                    .debug_selector(|| format!("more-below-{id}"))
+                    .size_full()
+                    .bg(to)
+                    .into_any_element();
+                fade.prepaint_as_root(edge.origin, edge.size.into(), window, cx);
+                fade
+            })
+        },
+        |_, fade, window, cx| {
+            if let Some(mut fade) = fade {
+                fade.paint(window, cx);
+            }
+        },
+    );
+    div().absolute().bottom_0().left_0().right_0().h(FADE).child(fade.size_full())
+}
 
 /// A place around something that scrolls: the wheel moves that first, and what lies behind it, such as the board, when it is at its end. While
 /// there is more than fits, the keyboard comes here as well and moves it with the arrow keys, Page Up, Page Down, Home and End. The board has
@@ -234,6 +265,7 @@ impl<T: Tiles> Board<T> {
                     .when(self.editing, |d| d.opacity(0.7))
                     .child(content),
             )
+            .child(more_below(id.to_string(), scroll, c.surface_1))
             .when(!self.editing, |d| d.vertical_scrollbar(scroll))
             .into_any_element()
     }

@@ -14,7 +14,7 @@ mod pointer;
 mod tile;
 mod words;
 
-pub use inside::moves_first;
+pub use inside::{more_below, moves_first};
 pub use keeper::Keeper;
 
 use crate::state::Instead;

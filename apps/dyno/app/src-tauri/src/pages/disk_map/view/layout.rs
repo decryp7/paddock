@@ -153,36 +153,23 @@ impl DiskMap {
         let line = words::full(self.model.volume_now(), &when, &zone, region);
         let when = self.model.shown().map(|s| words::from_when(s, standing.time(), &zone, region));
         let parts = [
-            ("Counted", Some(space.counted), draw::fill(What::Loose(0), t.accent.control, t)),
-            (
-                space.rest,
-                Some(space.pending).filter(|b| *b > 0),
-                draw::fill(What::Pending, c.surface_2, t),
-            ),
-            (
-                words::HIDDEN,
-                Some(space.hidden).filter(|b| *b > 0),
-                draw::fill(What::Hidden, c.surface_2, t),
-            ),
-            ("Free", space.free, c.surface_1.into()),
+            ("Counted", Some(space.counted), Some(What::Loose(0))),
+            (space.rest, Some(space.pending).filter(|b| *b > 0), Some(What::Pending)),
+            (words::HIDDEN, Some(space.hidden).filter(|b| *b > 0), Some(What::Hidden)),
+            ("Free", space.free, None),
         ];
-        let parts = parts.into_iter().filter_map(|(name, bytes, fill)| Some((name, bytes?, fill)));
-        let bar = parts.clone().map(|(_, bytes, fill)| {
+        let parts = parts.into_iter().filter_map(|(name, bytes, what)| Some((name, bytes?, what)));
+        let bar = parts.clone().map(|(_, bytes, what)| {
             let part = (bytes as f64 / space.capacity as f64).min(1.0) as f32;
-            div().h_full().flex_shrink(1.0).w(relative(part)).bg(fill)
+            draw::looks(div().h_full().flex_shrink(1.0).w(relative(part)), what, "bar", t)
         });
-        let legend = parts.map(|(name, bytes, fill)| {
-            let square = div()
-                .size(px(10.0))
-                .rounded(t.radius.tag)
-                .border_1()
-                .border_color(c.border_control)
-                .bg(fill);
+        let legend = parts.map(|(name, bytes, what)| {
+            let square = div().size(px(10.0)).rounded(t.radius.tag).border_1().border_color(c.border_control);
             div()
                 .flex()
                 .items_center()
                 .gap(t.space.s1)
-                .child(square)
+                .child(draw::looks(square, what, "legend", t))
                 .child(format!("{name} {}", size(bytes)))
         });
         let whole = div()

@@ -209,6 +209,22 @@ fn an_app_stands_for_its_processes() {
 }
 
 #[test]
+fn the_largest_memory_is_that_of_the_rows_in_the_list() {
+    let sized = |pid, name, memory| ProcessSample {
+        memory: Measured::Value(memory),
+        ..below(1, pid, name, 1.0)
+    };
+    let mut unread = sized(30, "locked", 0);
+    unread.memory = Measured::unavailable(LOCKED);
+    let mut list = model(vec![sized(10, "studio", 5_000), sized(20, "mail", 800), unread], Shape::All);
+    assert_eq!(list.most_memory(), 5_000.0);
+    list.search("mail");
+    assert_eq!(list.most_memory(), 800.0);
+    list.search("nobody");
+    assert_eq!(list.most_memory(), 0.0);
+}
+
+#[test]
 fn a_search_opens_what_it_finds() {
     let mut list = model(some(), Shape::Tree);
     list.fold_all();
@@ -577,6 +593,19 @@ mod page {
             main.resize(width, 800.0);
             assert_eq!(high(), one, "at {width}");
         }
+    }
+
+    #[gpui::test]
+    fn the_bar_of_the_memory_is_as_long_as_its_part_of_the_largest(cx: &mut TestAppContext) {
+        let sized = |pid, name, memory| ProcessSample {
+            memory: Measured::Value(memory),
+            ..process(pid, name, 30.0)
+        };
+        let (stage, main) = stage(cx, vec![sized(10, "editor", 8_000_000_000), sized(11, "player", 4_000_000_000)]);
+        let long = |name| main.bounds(&format!("bar memory {name}")).map(|bar| f32::from(bar.size.width));
+        stage.until("the list is there", || long("editor").is_some() && long("player").is_some());
+        let part = long("player").unwrap() / long("editor").unwrap();
+        assert!((0.45..0.55).contains(&part), "{part}");
     }
 
     /// An app of several processes is none itself, and "Other users" has nothing to choose.

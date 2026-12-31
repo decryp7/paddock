@@ -10,12 +10,13 @@ use gpui::table::{Branch, Column, Order, Rows, Sort, Width};
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
-    div, px, relative, AnyElement, App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, WeakEntity, Window,
+    div, px, relative, AnyElement, App, Global, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window,
 };
 
-/// So much fills the bar behind a number: percent of the processor, bytes, and bytes each second.
-const FULL: [(&str, f64); 3] = [("cpu", 40.0), ("memory", 2_147_483_648.0), ("disk", 52_428_800.0)];
+/// So much fills the bar behind a number: percent of the processor, and bytes each second.
+const FULL_CPU: f64 = 40.0;
+const FULL_DISK: f64 = 52_428_800.0;
 /// A smaller part looks like a line between two columns.
 const LEAST: f64 = 0.03;
 
@@ -80,12 +81,25 @@ fn number(row: &Row, column: &str) -> Option<(Cell, bool)> {
     }
 }
 
-/// How much of the cell the bar behind this number fills. `None`: it has no bar.
-fn filled(column: &str, value: f64) -> Option<f32> {
-    let full = FULL.iter().find(|(c, _)| *c == column)?.1;
-    let part = value / full;
+/// How much of the cell the bar behind this number fills: of the memory as part of `most`, the largest in the list. `None`: it has no bar.
+fn filled(column: &str, value: f64, most: f64) -> Option<f32> {
+    let part = match column {
+        "cpu" => value / FULL_CPU,
+        "memory" => value / most,
+        "disk" => value / FULL_DISK,
+        _ => return None,
+    };
     // This leaves out a value that is no number, too.
     (part >= LEAST).then_some(part.min(1.0) as f32)
+}
+
+/// The colour of a bar behind a number. It has no edge, so it stands out more than the ground of a badge.
+fn behind(sorted: bool, t: &Theme) -> Hsla {
+    if sorted {
+        t.accent.tint
+    } else {
+        t.colors.neutral.opacity(0.24)
+    }
 }
 
 fn written(column: &str, value: f64, partial: bool, region: &Region) -> String {
@@ -211,14 +225,18 @@ impl List {
         match value {
             Err(why) => frame.child(Short::NotKnown(why.into()).draw("not-known", cx)).into_any_element(),
             Ok(value) => {
-                let color = if self.model.look().sort.column == column {
-                    t.accent.tint
-                } else {
-                    t.colors.neutral_tint
-                };
-                let bar = div().absolute().left_0().top_0().bottom_0().rounded(t.radius.tag).bg(color);
+                let color = behind(self.model.look().sort.column == column, t);
+                let is = format!("bar {column} {}", r.name);
+                let bar = div()
+                    .debug_selector(move || is)
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .rounded(t.radius.tag)
+                    .bg(color);
                 let frame = frame
-                    .children(filled(column, value).map(|part| bar.w(relative(part))))
+                    .children(filled(column, value, self.model.most_memory()).map(|part| bar.w(relative(part))))
                     .child(div().relative().px(t.space.s1).child(words));
                 if partial {
                     frame.tooltip(tip(PARTIAL)).into_any_element()
@@ -254,6 +272,8 @@ fn name_cell(r: &Row, place: u64, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::paint::contrast;
+    use gpui::theme::{Accent, Look, Scheme};
 
     #[test]
     fn a_narrow_table_loses_the_disk_before_the_account() {
@@ -284,8 +304,27 @@ mod tests {
             (-1.0, None),
             (f64::NAN, None),
         ] {
-            assert_eq!(filled("cpu", value), wanted, "{value}");
+            assert_eq!(filled("cpu", value, 0.0), wanted, "{value}");
         }
-        assert_eq!(filled("pid", 5.0), None);
+        assert_eq!(filled("pid", 5.0, 9.0), None);
+        // Above 2 GB all of them looked alike.
+        let most = 5.0e9;
+        for (value, wanted) in [(5.0e9, Some(1.0)), (2.5e9, Some(0.5)), (1.0e8, None)] {
+            assert_eq!(filled("memory", value, most), wanted, "{value}");
+        }
+        assert_eq!(filled("memory", 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_bar_can_be_seen_and_its_number_read() {
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let t = Theme::of(Look {
+                scheme,
+                ..Look::new(Accent::MAGENTA)
+            });
+            let bar = t.colors.surface_1.blend(behind(false, &t));
+            let (seen, read) = (contrast(bar, t.colors.surface_1), contrast(bar, t.colors.text));
+            assert!(seen >= 1.4 && read >= 4.5, "{scheme:?}: {seen} and {read}");
+        }
     }
 }

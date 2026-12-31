@@ -17,11 +17,11 @@ use gpui::menu::{self, At, Entry};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    canvas, div, fill, linear_color_stop, linear_gradient, px, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use jiff::tz::TimeZone;
-use paddock_desktop::board::moves_first;
+use paddock_desktop::board::{more_below, moves_first};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity};
 use paddock_desktop::{tray, windows};
 use std::rc::Rc;
@@ -33,9 +33,6 @@ pub const WIDTH: f64 = 360.0;
 
 /// So much of the popup's height the head, the foot and the space around them take. They stay when the widgets scroll.
 const AROUND: Pixels = px(112.0);
-
-/// How high the fade over the lower edge is.
-const FADE: Pixels = px(32.0);
 
 /// The health score. It is asked for once when the popup opens, and leaves one that stays open for longer.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,25 +172,6 @@ fn act(action: &WidgetActionId, cx: &mut App) {
     .detach();
 }
 
-/// Over the lower edge of what scrolls: a fade while there is more below. macOS shows its scroll bar only while one scrolls.
-fn more_below(place: ScrollHandle, cx: &App) -> Div {
-    let ground = Theme::get(cx).colors.bg;
-    let fade = canvas(
-        |_, _, _| {},
-        move |edge, (), window, _| {
-            if is_more_below(&place) {
-                let to = linear_gradient(180.0, linear_color_stop(ground.opacity(0.0), 0.0), linear_color_stop(ground, 1.0));
-                window.paint_quad(fill(edge, to));
-            }
-        },
-    );
-    div().absolute().bottom_0().left_0().right_0().h(FADE).child(fade.size_full())
-}
-
-fn is_more_below(place: &ScrollHandle) -> bool {
-    place.offset().y > px(1.0) - place.max_offset().y
-}
-
 impl Render for Popup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
@@ -224,7 +202,7 @@ impl Render for Popup {
                             .child(all),
                     )
                     .vertical_scrollbar(&self.place)
-                    .child(more_below(self.place.clone(), cx)),
+                    .child(more_below("popup", &self.place, t.colors.surface_1)),
             )
             .child(row(t.space.s2).child(div().flex_1().min_w(px(0.0))).child(open).child(more))
             .children(menu::shown(&self.menu))

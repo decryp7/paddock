@@ -5,7 +5,10 @@ use super::words;
 use crate::pages::paint::{ink, mix, word};
 use gpui::number::Region;
 use gpui::theme::Theme;
-use gpui::{pattern_slash, point, px, App, Background, Bounds, Hsla, PathBuilder, Pixels, Point, TextAlign, Window};
+use gpui::{
+    canvas, pattern_slash, point, px, App, Background, Bounds, ContentMask, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, Pixels, Point, Styled, TextAlign, Window,
+};
 use std::f64::consts::TAU;
 
 /// The colour of a branch in a ring. Further out it goes towards the background, so that the inner folders count most.
@@ -23,6 +26,39 @@ pub(super) fn fill(what: What, color: Hsla, t: &Theme) -> Background {
         What::Pending => t.colors.surface_2.into(),
         What::Node(_) | What::Small(_) | What::Loose(_) => color.into(),
     }
+}
+
+/// How far apart the lines of [`leaning`] stand, and how thick they are.
+const APART: f32 = 5.0;
+const THICK: f32 = 1.5;
+
+/// Looks in the bar and in its legend: like the part, and `None` is free space. `id` says which of the two it is. What nobody counted yet is
+/// used all the same, so it is hatched, the other way than hidden space.
+pub(super) fn looks(div: Div, what: Option<What>, id: &'static str, t: &Theme) -> Div {
+    match what {
+        None => div.bg(t.colors.surface_1),
+        Some(What::Pending) => div
+            .overflow_hidden()
+            .debug_selector(move || format!("not-counted-{id}"))
+            .child(leaning(t.colors.meter_neutral)),
+        Some(what) => div.bg(fill(what, t.accent.control, t)),
+    }
+}
+
+/// Lines from the upper left to the lower right. GPUI's own pattern leans only the other way.
+fn leaning(color: Hsla) -> impl IntoElement {
+    let lines = move |all: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let (wide, high) = (f32::from(all.size.width), f32::from(all.size.height));
+        let mut path = PathBuilder::stroke(px(THICK));
+        let mut left = -high;
+        while left < wide {
+            path.move_to(all.origin + point(px(left), px(0.0)));
+            path.line_to(all.origin + point(px(left + high), px(high)));
+            left += APART * std::f32::consts::SQRT_2;
+        }
+        window.with_content_mask(Some(ContentMask { bounds: all }), |window| paint(path, color, window));
+    };
+    canvas(|_, _, _| (), lines).size_full()
 }
 
 fn on_circle(middle: Point<Pixels>, radius: f32, turn: f64) -> Point<Pixels> {
@@ -141,6 +177,9 @@ mod tests {
                 scheme,
                 ..Look::new(Accent::MAGENTA)
             });
+            // The bar and the legend tell what is used from what is free.
+            let seen = contrast(t.colors.meter_neutral, t.colors.surface_1);
+            assert!(seen >= 3.0, "{scheme:?}: {seen}");
             for branch in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
                 for (ring, second) in (1..=4).flat_map(|ring| [(ring, false), (ring, true)]) {
                     let back = color(branch, ring, second, &t);

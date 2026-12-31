@@ -294,6 +294,8 @@ pub(super) struct Model {
     lists_others: bool,
     look: Look,
     rows: Vec<Row>,
+    /// The memory of the largest of them, 0 without any.
+    most_memory: f64,
     places: HashMap<Key, usize>,
 }
 
@@ -308,6 +310,10 @@ impl Model {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn most_memory(&self) -> f64 {
+        self.most_memory
     }
 
     pub fn place(&self, key: &Key) -> Option<usize> {
@@ -463,6 +469,7 @@ impl Model {
         let others = self.others.as_ref().map(Row::others);
         rows.extend(others.filter(|r| r.lower.contains(&needle)));
         self.places = rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)).collect();
+        self.most_memory = rows.iter().filter_map(|r| r.memory.as_ref().ok()).fold(0.0, |most, m| m.max(most));
         self.rows = rows;
     }
 

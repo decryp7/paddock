@@ -661,6 +661,27 @@ fn the_wheel_moves_what_is_in_a_widget_first(cx: &mut TestAppContext) {
     assert!(app.at("load").top() < board, "at its end the board goes on");
 }
 
+/// Without the wheel nothing else shows that a widget has more: its scroll bar may be hidden.
+#[gpui::test]
+fn a_widget_shows_that_more_follows_until_its_end(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.say("load", ready("text"));
+    let fades = || app.page.bounds("more-below-load");
+    assert_eq!(fades(), None, "all of it is in view");
+    app.known.high.set(900.0);
+    app.with(|_, cx| cx.notify());
+    app.cx.run_until_parked();
+    let (fade, inside) = (fades().unwrap(), app.page.bounds("board-inside-load").unwrap());
+    assert_eq!(
+        (fade.left(), fade.right(), fade.bottom()),
+        (inside.left(), inside.right(), inside.bottom())
+    );
+    app.page.scroll("board-inside-load", 0.0, -40.0);
+    assert!(fades().is_some(), "in the middle");
+    app.page.scroll("board-inside-load", 0.0, -5000.0);
+    assert_eq!(fades(), None, "at its end");
+}
+
 /// Whoever has no wheel reaches the end of it too. Only a widget with more than it shows is a stop.
 #[gpui::test(iterations = 20)]
 fn the_keys_move_what_is_in_a_widget(cx: &mut TestAppContext) {

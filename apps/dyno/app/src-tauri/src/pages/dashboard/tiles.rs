@@ -24,7 +24,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
 };
 use jiff::tz::TimeZone;
-use paddock_desktop::board::{moves_first, Board, Tiles};
+use paddock_desktop::board::{more_below, moves_first, Board, Tiles};
 use paddock_desktop::layout;
 use paddock_widgets::{PlacementId, WidgetState};
 use std::cell::RefCell;
@@ -646,13 +646,14 @@ impl Place<'_> {
             };
             range.map(one).collect::<Vec<_>>()
         });
-        let t = Theme::get(cx);
+        let t = *Theme::get(cx);
         let (gap, note) = (t.space.s1, full.then(|| muted(format!("The latest {count} events."), cx)));
         let moved = place.0.borrow().base_handle.clone();
         let list = moves_first(self.name("keys"), "Recent events", &moved, window, cx)
             .flex_1()
             .min_h(px(EVENT))
             .child(list.size_full().track_scroll(&place))
+            .child(more_below("recent-events", &moved, t.colors.surface_1))
             .vertical_scrollbar(&place);
         column(gap).size_full().child(list).children(note).into_any_element()
     }
