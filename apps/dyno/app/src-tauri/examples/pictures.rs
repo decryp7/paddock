@@ -471,6 +471,7 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
             full: 6_960 + week as u32 * 14,
             cycles: Some(412 - week as u32 * 5),
             rated_cycles: Some(1_000),
+            place: None,
         };
         store.put_hardware_reading("battery", &battery.id, at, &battery).unwrap();
     }
@@ -501,6 +502,7 @@ fn too_little_wear(store: &Store, end: i64) {
             full: 5_950,
             cycles: Some(21 - day as u32),
             rated_cycles: Some(1_000),
+            place: None,
         };
         store.put_hardware_reading("battery", &battery.id, at, &battery).unwrap();
     }

@@ -433,6 +433,8 @@ How long your drive (SSD) and your battery are likely to last, as a range: soone
 weeks for a drive and about a month for a battery. If it can't read a drive, it says what to install; see
 [Disk health tool](#settings).
 
+With two batteries the forecast follows one of them and says which ("battery 1 of 2").
+
 ## The icon, its menu and the popup
 
 **The icon** shows a live value, for example the load of the processor. You can have several icons, one for each value. Choose them in
