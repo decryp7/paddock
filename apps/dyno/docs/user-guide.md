@@ -1,273 +1,519 @@
 # User guide
 
-Dyno measures your PC and explains why it is slow. When you set it up, it also keeps the computer awake and wakes other computers. It can also sleep, hibernate (Windows and Linux) or shut down the computer after idle or at a set time ([ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). This guide covers what works today; screens
-marked *placeholder* are described in [features.md](features.md) and [roadmap.md](roadmap.md).
+Dyno watches your computer and tells you in plain words why it is slow. It keeps a history of processor, memory, disk and network,
+warns you when something goes wrong, and changes nothing by itself. If you ask for it, it also keeps the computer awake, puts it to
+sleep, shuts it down, and wakes it or other computers.
 
-## Glossary
+**Where to begin:**
 
-| Term | Meaning |
+- You are new here: [Install](#install), then [The first ten minutes](#the-first-ten-minutes).
+- You had Dyno 1.1.0: [Coming from Dyno 1.1.0](#coming-from-dyno-110).
+- Something doesn't work: [When something goes wrong](#when-something-goes-wrong).
+
+## Words in this guide
+
+| Word | What it means |
 | --- | --- |
-| Agent | `paddock-dyno-agent`, the background program that measures and keeps your history, also when the window is closed |
-| App | The Dyno window and tray icon |
-| Application (group) | All processes of one program (Chrome and its 40 helpers) shown as one |
-| Own data | What Dyno writes: history, settings, alarm notes |
+| Agent | The background program `paddock-dyno-agent`. It measures and keeps the history, also while no window is open |
+| Icon | Dyno's icon in the menu bar (macOS), beside the clock on the taskbar (Windows) or in the panel (Linux) |
+| Popup | The small window that opens when you click the icon (macOS and Windows) |
+| Helper | An optional small program with administrator rights. It reads what the system shows only to administrators |
+| App | All processes of one program together, for example a browser and its 40 helpers |
+
+Two signs mean different things. A grey `?` means "not known": rest the mouse on it and Dyno says why. A `–` means "there is none".
+Dyno never shows 0 for something that it could not read.
 
 ## Install
 
-Per OS in the [README](../README.md#quick-start); macOS in [macos.md](macos.md), Linux in [linux.md](linux.md). After
-installing, open Dyno. The window starts with a short splash and then the dashboard. If no agent is running, the app starts
-one; **Start Dyno at login** is off until you turn it on under **Settings > Start Dyno at login**: then Dyno registers itself (on macOS it registers the agent with
-`SMAppService`, on Linux a systemd user unit; on Windows a per-user Run value `Paddock Dyno` starts the app, which starts the agent), starts in the tray at login and keeps measuring.
+The steps for Windows, macOS and Linux are in the [README](../README.md#quick-start). More about each system:
+[macOS](macos.md), [Linux](linux.md).
 
-## First run
+This version doesn't look for updates. To update, install the newer package over the old one. Your history and settings stay.
 
-1. Open **Dashboard**. Tiles show CPU, memory, disk, network and, where your machine has them, GPU, battery, temperatures and
-   fans. A tile that cannot be read says why (for example "no battery") instead of showing zero.
-2. Press **Check now** to get the diagnosis: the likeliest cause of slowness, with evidence and suggestions in words.
-3. Look at **Processes** to see which applications use the most.
-4. In **Settings**, choose what the tray icon shows and how long history is kept.
+## The first ten minutes
 
-## Everyday use
+1. **Open Dyno.** The window shows the **Dashboard**. If the agent isn't running, Dyno starts it. The first values come after a few
+   seconds.
+2. **Ask why the computer is slow.** On the Dashboard, choose **Check now** on the card "Why slow".
+3. **See who uses the most.** Open **Processes** in the list on the left.
+4. **Decide whether Dyno starts with the computer.** Open the settings (`Cmd+,` on macOS, `Ctrl+,` on Windows and Linux), choose
+   **Start at login** and turn on **Open Paddock Dyno when you log in**. It is off until you do that.
+5. **Choose what the icon shows,** in the settings under **Menu bar** (macOS), **Taskbar icons** (Windows) or **Panel icons**
+   (Linux).
 
-- **Dashboard.** Live tiles with sparklines, the history chart (hover for min, average and max; short spikes stay visible),
-  the top applications, the health score and "Dyno: x % CPU, y MB" at the bottom, which is what Dyno itself costs.
-- **Processes.** Applications are grouped; expand one to see its processes. Select a row for details (command line, working
-  directory, modules, connections, signer), what is locking a file, and **Open location**. Take a snapshot and compare it with a
-  later one. Dyno cannot end, suspend or change a process; use your system's own task manager for that.
-- **Tray.** The icon shows the metric you chose; its dropdown is a compact dashboard. Closing the window keeps Dyno in the
-  tray and the agent measuring. **Quit Dyno** closes the app. On macOS and Linux with Launch at login on, the menu says
-  **Quit Dyno (keeps measuring)**, because the background agent keeps running. Otherwise, and always on Windows, it ends the agent too. **Quit and stop measuring** closes the app and stops the agent until you open Dyno
-  again or log in next time; it does not turn off Launch at login, and it leaves the administrator helper alone.
-- **Windows 11: new tray icons start under the ^ arrow** until you drag them onto the taskbar. Windows remembers where you put them.
-- **Why slow** explains the likeliest cause of a slow PC: what was measured, which apps are behind it, where to look closer.
-  **Run again** checks anew; **Copy as text** puts the result on the clipboard.
-- **Reports** shows a summary of the week (pick the week at the top): health score and trend, the busiest apps, disk space and
-  how soon a disk fills, what needed attention and what changed. **Export** saves it as Markdown or a web page wherever you
-  choose; nothing is sent anywhere. A week without history says "Nothing to report".
-- **Throttling** says whether the processor is running slower than it could while it is busy, and why (heat, a power limit,
-  battery saver, or unknown), how much speed it costs and how sure Dyno is. Below it are the episodes of the last 30 days and a list of
-  what your machine does and does not report; when it reports too little, the page says "cannot tell" rather than guess.
-- **Lifespan** shows how long your SSD and battery should last as a range ("about 23 months, 17 to 31"), what the estimate stands on
-  and how sure it is. A new install needs a couple of weeks of readings first. If Dyno cannot read your SSD's wear it says what to
-  install (smartmontools). A replaced disk or battery starts a new forecast.
-- **Is this normal?** appears on the dashboard once Dyno has learned your usual week (7 days by default). It lists only what is out
-  of the ordinary right now, in words ("CPU: higher than usual for Tuesday mornings, 71% against about 14%"). Change the learning
-  period or switch alarms on in **Settings, Hardware and baselines**. While it learns, the card says which day of the period it
-  is, counted in calendar days from the day Dyno first ran on this computer ("day 2 of 7, since 2 Nov"), whether or not the
-  computer was on in between. It also waits for the full hours of the period: on the last day the card says when it will be
-  ready ("day 7 of 7 · ready Mon 20:00"). The period is calendar time, not data: a computer that sleeps most of the week is
-  ready after the same week with only a few hours of history, so its first comparisons are rougher until more weeks are
-  recorded.
+Give Dyno a week. Then it knows what is usual for this computer, and says so when something isn't.
 
-## Disk map and saved maps
+## Close, quit and start at login
 
-**Disk map** shows where the space on a volume or a folder went, one folder level at a time (ring chart or table). Pick a
-volume or choose a folder and the scan runs as a job with progress and Cancel.
+What goes on measuring depends on how you leave Dyno.
 
-A finished scan is **kept** on this computer, in the system cache folder (it never leaves the computer; on macOS it is marked out of Time Machine backups, on Windows and Linux the cache folder is not backed up by the usual tools but Dyno does not enforce it), so
-after a restart, an update or a login the page opens on the last map at once. The line under the title says how old it is and
-that it is saved ("scanned 3 days ago (saved)"), and for a whole volume how the used space changed since: "Net change in used
-space since: +12.4 GB". It is a **net** figure: files deleted and files written add up, so equal amounts show as no change.
-Folders show their age only.
+| What you do | What happens |
+| --- | --- |
+| Close the window | Nothing stops. The icon stays, and Dyno goes on measuring |
+| Choose **Quit** on macOS or Linux, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes |
+| Choose **Quit** on macOS or Linux, with "Start at login" off | Everything stops until you open Dyno again |
+| Choose **Quit** on Windows | Everything stops until you open Dyno again, whether "Start at login" is on or off |
+| Choose **Quit and stop measuring** | Everything stops, on every system, until you open Dyno again or, if it starts at login, until you log in |
 
-- **Rescan** reads everything again. The map you were looking at **stays on screen** and stays usable while the new pass runs;
-  a strip above it shows the progress, with **Show progress** to watch the growing tree instead and **Cancel rescan**. When the
-  pass is done the page swaps to the new map. If you cancel, or the rescan fails, the earlier map is still there.
-- Dyno never rescans by itself unless you ask: in **Settings > Saved disk maps**, "Refresh when opened" can refresh a map older
-  than a day or a week, at the first time you open the page (never in the background).
-- **Forget this map** (on the page) and **Forget saved maps** (in Settings) delete them; switching **Keep disk maps** off
-  forgets them all, and the saved counter and software lists with them. They share a limit (1,024 MB by default, 64 to 8,192 MB), at most 16 maps, one per volume or folder; the
-  least recently shown go first. A map too big for the limit says "Too big to keep; raise the limit in Settings".
-- If a different disk is mounted under the same name, its old map is not shown.
-- The list of performance counters and the list of installed software are kept the same way: they show at once as "Last
-  known list", with their age, while Dyno reads them again; **Refresh** loads the new one.
+The menu of the icon says in its own words what Quit does: "Quit Dyno (keeps measuring)" or "Quit Dyno (stops measuring)".
 
-## Issues and new programs
+- **On Linux without panel icons** (and whenever no icon can be shown) there is nowhere for Dyno to stay. Closing the last window then
+  quits Dyno. On a Mac, Dyno also stays in the Dock.
+- **If you switched the start off in the system's own settings,** Dyno leaves it off and says so. On Windows switch it on again in the
+  Task Manager, under Startup apps. On macOS allow it in the login items; **Open the system's settings** takes you there.
 
-Open **Issues** to see what your system itself recorded going wrong: crashes, apps that stopped responding, unexpected
-shutdowns, disk and memory errors, failing services. The big number is today's stability score out of 100; the bars are the days
-before. Click an app or kind to filter, click a row for the system's own words, and use **Export for Debrief...** to save the
-period as a file you can open in Debrief. If a log could not be read, the page says which one and why.
+## Coming from Dyno 1.1.0
 
-**New and unusual** lists programs Dyno has not seen on this PC. For the first week (Settings, New programs) it only learns.
-Each program says why it is listed; a program that runs from a temporary folder or is not signed is "unusual because it...",
-which is a reason to look, not a verdict. **Hide** removes it from the list,
-and **Forget** in the menu starts learning again. Dyno never ends or removes a program because of this list.
+The new Dyno is a separate program with its own name, **Paddock Dyno**, and its own folders. At its first start it copies the history
+of the earlier Dyno. It only reads the earlier files and changes nothing in them.
 
-## Searching and hashes
+**On Debian and Ubuntu,** remove the earlier package first (`sudo apt remove dyno`). Both packages bring the command `dyno`, so the
+system allows only one of them. Your history stays in your home folder.
 
-Right-click a process, a connection, an issue or a program and choose **Search the web…**: the text is shown with private details
-removed; edit it, then **Search** opens your browser. **Search file hash on VirusTotal…** shows the file's SHA-256 (computed on your
-computer) and opens VirusTotal's page for it; the file is never uploaded.
+**On macOS and Windows** both can be installed, and both can run. They then both measure, which costs twice. What the earlier Dyno
+measures after the copy stays with the earlier Dyno. When you are happy with the new one, quit the earlier Dyno, switch off its start
+at login and uninstall it.
 
-## Extras
+| What | What becomes of it | What you do |
+| --- | --- | --- |
+| Measurements, notes on alarms, reports, results of benchmarks | Come along | Nothing |
+| Settings, your alarm rules, the Dashboard | Come along | Nothing |
+| Alarms that you silenced | Stay silent | Nothing |
+| Your lists of internet addresses | Come along | Nothing, but see the next line |
+| A list that is fetched from an address that may hold a key | Is switched off and can't be fetched any more | On **IP lists**, add the list again with its whole address, and remove the one that is off |
+| Start at login | Is off | Turn it on in the settings, under **Start at login** |
+| Sleep when idle, sleep or shut down at a time of day | Come along, switched off | Switch them on under **Power > Sleep and shut down** |
+| Planned wakes | Come along, switched off, without the other computers that they woke | Switch them on under **Power > Schedule** and choose the computers again |
+| Computers for Wake-on-LAN and their passwords | Stay behind | Add them again under **Power > Wake devices** |
+| Keys of AI programs | Stay behind | Make new ones in the settings, under **AI access** |
+| Plugins | Stay behind | Copy them into the new [plugin folder](plugins.md#build-and-install) |
+| Administrator readings (the helper) | Is not turned on | Turn it on in the settings, under **Administrator readings** |
 
-**Extras** (one page, eight tabs) answers small questions without changing anything: *What changed* before things got slow, *Sleep*
-(why the computer will not sleep and what woke it), *Boot* (how long start-up took and what slowed it), *Apps* (network and energy
-per app), *GPU*, *Files* (large and duplicate files in a folder you choose), *Inventory* (installed software, with an export) and
-*Maintenance* (when Dyno's heavier background work may run). If your system does not tell Dyno something, the tab says what and
-why. In *Files*, Dyno lists duplicates and where they are; it removes nothing.
+These things are off so that two Dynos never put the computer to sleep, or wake it, at the same time.
 
-## Benchmarks
+**Health** shows what came along and what didn't, until you choose **Close** there. If the copy didn't work, Health says why and what
+to do. A common case is that the earlier Dyno was ended before it had saved everything: start the earlier Dyno once, quit it, and then
+start the new one. Dyno tries again at each start.
 
-Open Benchmarks, pick what to run and click Run benchmarks; nothing runs before that. **Quick** measures the processor, memory and the
-system drive with a small test file, **Full** adds the graphics adapter and the drives you tick, **Sustained processor** runs every
-core flat out for 2 to 20 minutes and shows whether the speed holds, and **Custom** lets you choose everything. Under the buttons the
-page says about how long the run takes and the most it writes to each drive.
+**What else is different:**
 
-- **The disk test** writes one temporary file on each drive you choose, with the system's cache bypassed so the numbers are the
-  drive's, and deletes it afterwards, also after Cancel or a crash. It never touches your files. A drive that is read-only, full,
-  disconnected or a network drive (unless you tick the box) is reported with the reason and the other drives still run. If a drive
-  does not let Dyno write at its top, the result offers "Choose a folder on this drive and run again". The optional sustained write
-  names the amount before it runs.
-- **Cancel** works at any moment. A run is never ended by a timer: "Still working" or "Not responding" only tell you; you decide.
-  The sustained processor run stops by itself, with the reason, if the processor stays close to its critical temperature.
-- **Reading the results:** each number is the median of the repetitions with their range, and a number whose repetitions differ by
-  more than 10 % is marked "Unsteady". There is no single score. Runs are compared only when measured the same way on the same drive.
-  On battery Dyno asks first; leave the computer otherwise idle while a run is going.
+- The window is drawn by the program itself. It has no web page inside any more.
+- "Hide signed apps" for start-up programs is gone.
+- Critical alarms get through in quiet hours too. There is no switch for that any more.
+- The command in a terminal is still called `dyno`. On macOS and Windows an old link or an old entry in your `PATH` still starts the
+  earlier one; [cli.md](cli.md#installing-and-putting-it-on-your-path) says how to change it.
 
-## Power (Dyno 1.1)
+## The window
 
-The **Power** page and the tray menu hold these. Each starts only when you use it or turn it on.
+- **The list on the left** holds the 20 pages. The button at the top left folds it up.
+- **`Cmd+P`** (`Ctrl+P` on Windows and Linux) opens "Go to page...". Type a part of the name.
+- **`Cmd+Shift+P`** (`Ctrl+Shift+P`) opens "All commands...", for example "Run again" or "Add rule...".
+- **At the bottom right** you see the running jobs. A long read, such as a scan of the disk map, is a job: it shows how far it is and has
+  **Cancel**. When a part of Dyno itself has a fault, that stands beside it. Click it to see why and what helps.
+- **Read again** asks the system once more. Next to it stands when the values were read.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/power-dark.png">
-  <img alt="The Power page, keep awake on for one hour" src="screenshots/power-light.png">
-</picture>
+## The pages
 
-1. To keep the computer awake, open the Power page, choose how long (30 minutes, 1, 2 or 4 hours, Until I stop it, a time of day,
-   while a program runs or while the computer is busy; up to 7 days only with `dyno awake on --for 168h`) and start the hold. From a terminal, `dyno awake on --for 2h`
-   starts it and `dyno awake off` ends it. The hold ends if Dyno restarts, and the page says so.
-2. To sleep, hibernate or shut down the computer, set a rule on the **Sleep and shut down** tab under **When the computer is idle** or **At a
-   time of day**. Hibernate works on Windows and Linux; macOS decides by itself when to hibernate. Dyno uses the OS's normal
-   path and never forces it. A countdown with Cancel comes first. Cancel ends a timed action for today (a one-time action for good); `dyno idle snooze 30` delays the action, and the countdown shows again; `dyno idle cancel` cancels from a terminal.
-3. To wake this computer at a set time, turn on scheduled wakes in Settings, then add one on the **Schedule** tab or run
-   `dyno wake-schedule add NAME --at 07:30`. On macOS and Linux the administrator helper sets the wake. A missed wake is shown
-   as missed and never run late, and nothing can wake a computer that is shut down.
-4. To wake another computer, save it on the **Wake devices** tab and wake it there, from the tray menu or with `dyno wake NAME`.
-   The check under **This computer** says whether this computer can be woken over the network and what to change.
+### Dashboard
+
+The Dashboard shows the present state at a glance: health, processor, memory, disk, network and, where your computer has them,
+graphics, battery, temperatures and fans. A card that has nothing to show says why, for example "No battery".
+
+- **Is this normal?** appears when Dyno knows your usual week. It lists only what is out of the ordinary for this weekday and hour.
+  Dyno learns for seven days first; the line under the title says which day it is. The days are calendar days: they count also when
+  the computer is off. You change the period in the settings, under **Hardware and what is normal**.
+- **The history chart** covers 1 hour, 24 hours, 7 days or 30 days, and marks when the computer was started. Point at it to read its
+  numbers.
+- **"Dyno: x % CPU, …"** under the title is what Dyno itself uses.
+
+**Arrange it your way.** Choose **Edit layout**. Then drag a card to move it, or drag its edge to change its size. With the keyboard:
+the arrow keys move the chosen card, and Shift with an arrow key changes its size. **Add widget** adds a card. **Presets** has ready
+layouts (Overview, Developer, Gaming, Battery), and **Save as preset…** keeps your own. **Options of …** on a card sets what it shows
+and from which value it warns. **Undo** takes back a step, and **Reset to the original layout** starts over. Choose **Done** at the
+end.
+
+### Processor
+
+There is no entry for it in the list. Click the arrow on the CPU card of the Dashboard. The page shows the load of each core now, the
+load per core over an hour, a day, a week or a month, and the hottest apps. **Back to the dashboard** takes you back.
+
+### Processes
+
+All running programs, with processor, memory, disk and network. Dyno can't end, pause or change a program; use your system's own
+task manager for that.
+
+- **Apps** puts the processes of one program together, **Tree** shows who started whom, and **All** lists each process.
+- **To find one,** type its name, account or process number into the field at the top.
+- **Choose a row** to see its details: the tabs **Overview**, **Parents**, **Files**, **Network** and **Libraries**. On
+  Windows Dyno can't read many of these yet, and says so.
+- **What is locking this file?** Enter the path of a file or a folder and choose **Find**. Dyno names the programs that have it open.
+  Not on Windows yet.
+- **Right-click a row** for **Open file location**, **Search the web...** and **Search file hash on VirusTotal...**
+  ([what these send](#searching-the-web-and-virustotal)).
+
+Programs of other people's accounts stand in one row, **Other users**. [Administrator readings](#administrator-readings) show them one
+by one.
+
+### Why slow
+
+Names the likeliest cause when the computer is slow. You see how sure Dyno is, what was measured, which apps are behind it and where to
+look closer. **Run again** checks anew. **Copy as text** puts the result on the clipboard. **Earlier in this session** lists the results
+since you opened Dyno.
+
+### Throttling
+
+A processor slows itself down when it is too hot or gets too little power. This page says whether that is so right now, why, how much
+speed it costs and how sure Dyno is. Below stand the slowdowns of the last 30 days, and what your computer reports about it and what it
+doesn't. If it reports too little, the page says so instead of guessing.
+
+### Issues
+
+What your system wrote into its logs when something went wrong: crashes, programs that stopped responding, unexpected shutdowns, disk
+and memory errors, services that failed.
+
+- **Stability today** is a number out of 100. The bars are the days before. A day whose logs Dyno has not read has no bar and no
+  number.
+- **Choose a program or a kind** to see only those. **Clear filter** shows all again.
+- **Choose an issue** to read what the system said, word for word.
+- **Read the system logs now** reads them at once. Otherwise Dyno reads them by itself.
+- **Export for Debrief...** saves the issues as a file that Debrief can open.
+
+If a log couldn't be read, the page says which one and why. The number is then "at most" that good.
+
+**The tab New and unusual** lists programs that Dyno has not seen on this computer before. For the first week it only learns which
+programs belong here; the switch is **Learn quietly first**, in the settings under **New programs**. Each entry says why it is there,
+for example that the program isn't signed or runs from a temporary folder. That is a reason to look at it, not a verdict. A program
+that is only new goes away by itself after 14 days. **Forget the programs Dyno knows…** starts the learning again. Dyno never ends or
+removes a program because of this list.
+
+### Inventory
+
+![The page Inventory: a drawing of the memory slots, two of four in use](screenshots/window/inventory.png)
+
+What is built into this computer: memory with its slots, processor and drives. The page also says what could be better, for example
+free memory slots or memory that runs slower than it could. **Slots** draws the slots, **Table** lists them.
+
+On Linux the details of the memory modules need [Administrator readings](#administrator-readings). The software that is installed
+stands elsewhere: under [Extras](#extras), on the tab Inventory.
+
+### Disk map
+
+Shows where the space on a drive went, one folder level at a time, as **Rings** or as a **Table**.
+
+1. Choose a volume, or **Choose a folder…**, and start the scan. It shows its progress and has **Cancel**.
+2. Click a part to go into that folder. **Go up** takes you back out (`Option+Up` on macOS, `Alt+Up` elsewhere).
+3. Right-click a part to show it in the file manager or to copy its path or size.
+
+Dyno deletes and moves nothing.
+
+**The map is kept on this computer,** so it is there at once the next time. The page says how old it is and how much more or less is
+used now: "This map was saved. 12.4 GB more was used when Dyno opened it than at the scan, all in all." Files that came and files that
+went are added up in that number.
+
+- **Scan again** reads everything anew. The old map stays until the new one is done, and also when you cancel.
+- Dyno scans by itself only if you want that: in the settings under **Disk map**, "Refresh when opened".
+- **Forget this map** deletes the one that you see. **Forget saved maps** in the settings deletes all.
+- All maps together may use 1 GB. "This map is too big to keep for the next time" means that you can raise **Space for saved maps** in
+  the settings.
+- On macOS, Dyno sees more after you give it Full Disk Access. **Open Full Disk Access** on the page takes you to the right place.
+- **Hidden space** is what the drive counts as used but Dyno couldn't find in files.
+
+### Network
+
+![The page Network: connections grouped by program](screenshots/window/network.png)
+
+Which programs are connected to what, and which ports can be reached from outside. Dyno only looks; it never closes a connection.
+
+- **Connections** lists who your programs talk to. **Listening** lists the programs that wait for others; **Exposed only** leaves those
+  that other computers can reach.
+- **Group by** program, by remote host or not at all. The search field takes a port, an address or a program.
+- **Host names** asks your name server for the names behind the addresses. It is off at every start, because your name server then
+  sees the addresses.
+- **Right-click a connection** to look up its address in the browser, search the web for it, copy it or go to its process.
+- **Traffic of each program:** on macOS and Linux Dyno reads it with your own rights. On Windows it needs
+  [Administrator readings](#administrator-readings).
+- **Flagged by** means that the address stands in one of your [IP lists](#ip-lists).
+
+### Connections map
+
+The countries that your programs are connected to, as **Map** or as **Table** with the same numbers. Click a country on the map, or
+choose **Show connections** in the table, to see its connections.
+
+The page needs a location database. Allow the download in the settings, under **Online data**. The country is where an address is
+registered. Big networks answer from a place near you but stand under one country.
+
+### IP lists
+
+![The page IP lists with a typed list, a list from a file, a list from an address, and the allow list](screenshots/window/ip-lists.png)
+
+Lists of internet addresses that you don't trust. When a program connects to one, the page Network marks it. A mark is a hint, not a
+proof, and nothing is blocked. Dyno comes without any list.
+
+1. Choose **Add a list**.
+2. Type the entries, take a text file, or enter an address on the internet. A file may have up to 16 MB.
+3. For an address, choose how often Dyno fetches it: at most every hour, or only when you ask.
+
+- **The switch** beside a list turns it off without deleting it.
+- **Remove duplicates** says first what would go. Your notes (behind a `#`) stay.
+- **The allow list** holds addresses that are never marked, whatever a list says. A host name there only cancels host names in your own
+  lists.
+
+### Firewall
+
+![The page Firewall: the state of the macOS Application Firewall and its rules](screenshots/window/firewall.png)
+
+How the firewall of your system is set: on or off, what it does with connections that no rule covers, and its rules. Dyno never changes
+a rule and never switches the firewall.
+
+| System | What you see |
+| --- | --- |
+| Windows | Windows Defender Firewall |
+| macOS | The Application Firewall. The rules of the packet filter (pf) need [Administrator readings](#administrator-readings) |
+| Linux | nftables; its rules need [Administrator readings](#administrator-readings) |
+
+### Counters
+
+The raw measurements that your system offers, hundreds of them.
+
+1. Search with words, for example `disk queue`, or open an object and choose an instance.
+2. Choose **+** to draw the counter in the chart. The chart covers 5 minutes, 15 minutes or 1 hour, and marks alarms and issues.
+3. **Pin** a counter that you want to keep. Dyno then reads it also while the page is closed.
+
+A counter can also go to the Dashboard: **Add to the dashboard**. **Sets** keeps several counters under one name. A value per second
+needs two readings, so its line starts a moment later.
+
+### Benchmarks
+
+Measures how fast the computer is. Nothing runs before you click.
+
+1. Choose what to measure: **Quick** (processor, memory and the system drive), **Full** (also the graphics and the drives that you
+   tick), **Sustained processor** (all cores for 2 to 20 minutes, to see whether the speed holds) or **Custom**.
+2. Read how long it takes and how much it writes. Both stand below the choice.
+3. Leave the computer alone and choose **Run benchmarks**.
+
+- **The drive test** writes one file of its own and removes it at the end. It never touches your files. If Dyno isn't allowed to
+  write at the top of a drive, it offers to use a folder that you choose.
+- **Cancel works at any moment.** No clock ends a run. "Still working" and "Not responding" only tell you how it is going.
+- **Before and after a change** measures twice, for example before and after you changed a power setting, and compares.
+- **Reading the results:** each number is the middle one of several measurements, with the range beside it. "Unsteady" means that they
+  were far apart. Tick two runs and choose **Compare**.
+- **On battery** Dyno asks first, because the numbers are lower then.
+
+### Alarms
+
+![The page Alarms with four open alarms](screenshots/window/alarms.png)
+
+Dyno raises an alarm when something needs attention, for example a disk that is nearly full or an app that keeps restarting. The page
+has three tabs.
+
+**Active** lists the open alarms. For each one you can:
+
+- **Acknowledge** it: you have seen it. An alarm that is over stays in the list until you do that. **Acknowledge all** does it
+  for all of them.
+- **Shelve** it for an hour, until tomorrow or until the computer restarts: it stays in the list, but sends no notification.
+- **Mute this rule**: alarms of this rule are listed, but never send a notification.
+- **Add a note**, for example what you did about it. Choose the alarm to see its notes and what happened to it.
+
+**History** lists what happened to the alarms, the newest first.
+
+**Rules** has the rules of your own and says when alarms are heard:
+
+1. Choose **Add rule**.
+2. Give it a name, choose what to **Watch** (for example Memory), whether **Above** or **Below** raises the alarm, the **Limit**, and
+   for how long it has to stay so.
+3. Choose how serious it is: Info, Warning or Critical. Then choose **Add rule**.
+
+- **Show desktop notifications** switches all notifications of alarms on or off.
+- **Quiet hours** holds them back between two times. Critical alarms get through all the same.
+- **Network alarms** are off until you turn them on: one for a program that begins to listen for other computers, one for a program that
+  talks to a new computer.
+- **Noisiest rules** shows which rules fire the most, and **Muted rules** which ones you silenced.
+
+The limits of the built-in alarms (free space, temperature, long high CPU) are in the settings, under **Alerts**.
+
+### Reports
+
+A summary of a week: health, load, the busiest apps, how soon a drive is full, issues and alarms. Choose one of the last 12 weeks.
+**Export…** saves it as Markdown (a text file) or as a web page, where you choose and nowhere else. If Dyno didn't measure in a week, the
+report says so.
+
+### Flight recorder
+
+Keeps the last ten minutes, second by second: processor, memory, disk, network and the busiest programs. It answers "what was that
+just now?".
+
+- **When a warning or a critical alarm is raised,** Dyno saves these ten minutes by itself, at most once in two minutes.
+- **Capture now** saves them at once.
+- **Record continuously** turns the recorder off and on. While it is off, nothing can be saved, also not for an alarm.
+- **Choose a saved capture,** then click in a chart to see that second and who was busiest. Dyno keeps the last 20.
+
+### Health
+
+One number out of 100, with every reason that took points away: a drive that is failing or nearly full, a worn battery, too little
+memory, heat, crashes, waiting updates or a restart that is due. What Dyno couldn't check stands there too, so that a good number
+doesn't hide it.
+
+Below is the list of what starts when you log in. **Hide system entries** leaves out those of the system. Dyno shows them and changes
+nothing. On macOS the login items and background items need [Administrator readings](#administrator-readings). On Windows Dyno reads the
+Run entries of the registry and the Startup folders, but neither planned tasks nor apps from the Store.
+
+### Power
+
+Keeps the computer awake, puts it to sleep, wakes it. [Its own chapter](#power-keep-awake-sleep-and-wake) says how.
+
+### Extras
+
+Eight small tools. They change nothing.
+
+| Tab | What it answers |
+| --- | --- |
+| What changed | What was installed, updated or removed in the last days, and which start-up programs are new |
+| Sleep | What keeps the computer awake, and what woke it. On Windows only an administrator can see what keeps it awake |
+| Boot | How long the start took, and on Windows and Linux what slowed it |
+| Apps | Network traffic and energy of each app. macOS shows the energy; Windows and Linux say why there is none |
+| GPU | Which programs use the graphics processor |
+| Files | Large files and copies of files in a folder that you choose. Dyno only lists them |
+| Inventory | The installed software. **Export report…** saves the list |
+| Maintenance | When Dyno may do its heavier work, such as reading the logs. What you click yourself always runs |
+
+### Lifespan
+
+![The page Lifespan: how long the drive and the battery are likely to last](screenshots/window/lifespan.png)
+
+How long your drive (SSD) and your battery are likely to last, as a range: soonest, expected, latest. Dyno needs readings of about two
+weeks for a drive and about a month for a battery. If it can't read a drive, it says what to install; see
+[Disk health tool](#settings).
+
+## The icon, its menu and the popup
+
+**The icon** shows a live value, for example the load of the processor. You can have several icons, one for each value. Choose them in
+the settings, under **Menu bar**, **Taskbar icons** or **Panel icons**. **Style** draws the value as a number, a graph, bars or a ring.
+When a value is over its limit, the icon shows an alert.
+
+- **Windows puts new icons behind the arrow ^.** Drag them from there onto the taskbar once. Windows remembers it.
+- **On Linux** the desktop has to show such icons. GNOME needs the extension AppIndicator; [linux.md](linux.md#panel-icons) says more.
+
+**The popup** opens when you click the icon, on macOS and Windows. On Linux a click opens Dyno's window instead, because a panel there
+doesn't say where the icon is. The popup shows Dyno's health and the widgets that you chose: Active alarms, Disk space, CPU and
+memory, Network, Last issue, Pinned counters, Top apps. **Customize widgets…** behind the three dots changes them, or the settings under
+**Popup**. **Open Dyno** opens the window.
+
+**The menu** opens with a right-click on the icon. It has "Open Dyno", the computers that you can wake, a running countdown with its
+"Cancel", and the ways to [quit](#close-quit-and-start-at-login). It can also have a submenu **Keep awake**: turn on "Show Keep awake in
+the icon's menu" in the settings, under **Keep awake**.
+
+## Power: keep awake, sleep and wake
+
+Nothing here happens until you set it up. All of it is done by the agent, so it has to run:
+
+- **On macOS and Linux** turn on "Start at login". Then it works also after you quit Dyno.
+- **On Windows** Dyno has to be open. Its window may be closed.
+
+### Keep the computer awake
+
+1. Open **Power**, tab **Keep awake**.
+2. Choose how long: 30 minutes, 1, 2 or 4 hours, until a time of the day, while the computer is busy, while a program runs, or until you
+   stop it.
+3. **Stop keeping awake** ends it.
+
+It also ends when the agent ends or the computer restarts. **Keep the display on too** leaves the screen on.
+
+In a terminal: `dyno awake on --for 2h`, and `dyno awake off`. The command can also hold longer, up to 7 days (`--for 168h`).
+
+### Sleep, hibernate and shut down
+
+On the tab **Sleep and shut down** there are two ways:
+
+- **When nobody uses the computer:** turn on **Act when idle**, choose after how long and what to do, and choose **Save rule**. Under
+  "Not while" you say when Dyno shall wait, for example while sound plays or the processor is busy.
+- **At a time of day:** turn on **Run timed actions** and choose **Add timed action**.
+
+Hibernate is there on Windows and Linux. macOS decides by itself when to hibernate.
+
+**Dyno warns you first.** A countdown runs, and you can stop it: with "Cancel" in the window or the menu of the icon, "Don't do it" in
+the notification, or `dyno idle cancel` in a terminal. "Snooze" puts it off for a while. Moving the mouse also stops it when the rule
+is the one for an idle computer.
+
+> **Save your work before you leave.** When the time is up, Dyno goes ahead, also when the screen is dark or locked or another window
+> covers the countdown. It uses the system's normal way and never forces it, so a program with unsaved work may stop a shutdown. Not
+> every program does that. What isn't saved can be lost.
+
+- **To shut down, and to hibernate on Linux, Dyno itself has to be running,** not only the agent, because it opens a window with the
+  countdown. If Dyno isn't running or can't open a window, nothing happens, and the page says that the action was missed and why.
+- **An action never comes late.** If its time passed while the computer slept or was off, Dyno leaves it out and says so. When Dyno runs
+  and is only busy, it may begin up to 10 minutes late.
+- **"Once" at 06:00, set in the afternoon,** means the next morning.
+
+### Wake this computer at a time
+
+1. On the tab **Schedule**, turn on **Turn on scheduled wake**. The same switch is in the settings, under **Waking computers**.
+2. On macOS and Linux turn on [Administrator readings](#administrator-readings) too: there only the helper may set a wake.
+3. Choose **Add schedule**. Set **Wake at** and **How often**. If you like, Dyno keeps the computer awake for a while afterwards, wakes
+   other computers or lists the installed software.
+
+A computer that is shut down is not woken. A wake that didn't happen is shown as missed and never made up for. After you quit Dyno, the
+next wake may still come on macOS and Linux, because the system has it already.
+
+### Wake another computer
+
+1. On the tab **Wake devices**, choose **Look for computers** or **Add by hand**.
+2. Choose **Test** once while that computer sleeps. Dyno says whether it answered.
+3. Wake it there, from the menu of the icon or with `dyno wake NAME`.
+
+The other computer has to allow this. **This computer** on the same tab says whether this one can be woken, and what to change.
+
+### Energy
+
+The tab **Energy** estimates what the computer uses: how long it was on and asleep in the last 7, 30 or 90 days, times the watts and the
+price that you enter in the settings, under **Energy**. Dyno counts only while it runs; the rest is "Not seen".
 
 ## Settings
 
-| Setting | Meaning |
+Open them with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. Changes are saved as you make them. The field at the top searches.
+**Show advanced settings** at the bottom shows the rare ones.
+
+| Section | What you set there |
 | --- | --- |
-| Theme | System, dark or light |
-| Launch at login | Off until you turn it on; start the app in the tray and register the agent with the OS |
-| Tray metric and style | What the tray icon shows |
-| Sampling | System and process intervals (Dyno slows itself down when nobody is watching or on battery) |
-| History retention | How long raw points and each rollup tier are kept |
-| Alarms | Which conditions raise an alarm, quiet hours |
-| Hardware and baselines | Whether and how long Dyno learns what is normal, and which hardware findings (throttling, disk and battery life, far-above-usual values) may raise an alarm |
+| Appearance | Light or dark, contrast, how close things stand |
+| Start at login | Whether Dyno starts when you log in |
+| AI access | Whether an AI program may ask Dyno; [its own chapter](#ai-access) |
+| Administrator readings | The helper; [its own chapter](#administrator-readings) |
+| Disk health tool | Installs smartmontools, which reads the wear of drives, on Windows and macOS. On Linux install it with your package manager |
+| Menu bar, Taskbar icons or Panel icons | What the icons show |
+| Popup | What the popup shows, and in which order |
+| Measuring and history | How often Dyno measures, and how long it keeps what. If you shorten the time, Dyno asks before it deletes older history |
+| Online data | What Dyno fetches from the internet for the connections map |
+| Address lookup | The web page that opens when you look up an address |
+| Disk map | What a scan keeps, and whether maps are saved |
+| Parallelism and cost | How much of the computer Dyno's long reads may use |
+| Alerts | The limits for free space, temperature and long high CPU, and from when an icon shows an alert |
+| Hardware and what is normal | How long Dyno learns, and what may raise an alarm |
+| New programs | Whether Dyno watches for new programs |
+| Keep awake | What counts as busy, and whether the screen stays on |
+| Energy | Watts, price and currency |
+| Waking computers | Whether Dyno may wake this computer and others |
+| Plugins | Which [plugins](plugins.md) there are, and how each one is |
 
-Settings are versioned and saved with a backup; a damaged file falls back to the backup and then to the defaults.
-
-## AI access (Dyno 1.1)
-
-**Settings > AI access** lets a program on this computer that speaks MCP (the Model Context Protocol), such as an AI client
-(planned for Pitwall 1.1), ask Dyno about this computer. It is off until you turn it on, it listens only on this computer, and a client needs a
-key that you issue there and can revoke. Once it is on, every reading tool is on until you switch it off, and every tool has its own switch, and the page lists every call a client made (the time,
-the client, the tool, the choices it passed and how big the answer was, never the answer itself).
-
-The reading tools only read. They ask Dyno's agent the same questions the pages ask, so a reading Dyno cannot get comes back with
-its reason ("Turn on administrator readings in Settings so the helper can read this", "Not on this operating system") and never as
-an empty answer.
-
-| Tool | What the client gets |
-| --- | --- |
-| System summary | Operating system, uptime, CPU load, memory use and swap |
-| CPU and memory | CPU load (and each core if asked), frequency, memory total, used and available, swap, commit and memory pressure |
-| Disks | Each volume's size, free and used space, the disk read and write speed, and each solid-state drive's health forecast |
-| Top processes | The busiest programs by CPU or memory (1 to 50): name, main process id, process count, CPU percent and memory bytes |
-| Network summary | Bytes per second received and sent in total and per interface, and how many ports listen and connections are open |
-| Alarms | The active alarms and the latest changes (1 to 50 of each) |
-| History | One metric over the last hour, day, week or month, as at most 120 points |
-| Sensors | Temperatures, fan speeds, the battery and the graphics card, where the computer has them |
-| Power state, Wake-on-LAN computers | Whether Dyno is keeping the computer awake, and the computers saved for Wake-on-LAN |
-
-What a client never gets from these tools: command lines, user names, program paths, the computer's name, network addresses, port
-numbers or the details of an alarm. Text you wrote yourself (a volume label, the name of a custom alarm rule) is passed on as it is. Programs are given by name and process id with numbers only, and every answer is cut to a fixed
-number of rows and bytes.
-
-Two more tools change something, and each stays hidden and refused until you allow it by name on the same page: **Wake a
-computer** (one saved computer, by its name) and **Keep the computer awake** (1 minute to 12 hours). There is no tool to sleep,
-shut down or end a program.
-
-### How to connect
-
-1. Turn on **AI access** and choose **Add client**: give it a name and copy the key (it is shown once; Dyno keeps only a fingerprint).
-2. The page's **Connection** section says whether Dyno is listening and on which port. Dyno listens on this computer only, and only
-   while AI access is on and an unrevoked key exists. Turning AI access off, or revoking the last key, closes it at once.
-3. A program that starts commands, such as Claude Desktop, runs `dyno mcp` with the key in the environment variable `DYNO_MCP_KEY`
-   (for example `{ "command": "dyno", "args": ["mcp"], "env": { "DYNO_MCP_KEY": "pmk_..." } }` in its MCP settings). A program that
-   connects itself finds the port in `mcp-listener.json` in Dyno's settings folder and sends `{"key": "pmk_..."}` as its first line.
-
-Limits, honestly: **Dyno must be running** for a client to connect. It can stay in the tray with its window closed, but when you quit
-Dyno the listener is gone (the background agent keeps measuring) and a client is told Dyno isn't open. Readings come from the agent:
-when the agent is not connected, or its newest readings are more than 30 seconds old, the tools say so instead of giving old numbers.
-There is no network access to this: nothing outside this computer can connect.
-
-## Command line
-
-`paddock-dyno-agent` ships with the app (next to it, or in `Paddock Dyno.app/Contents/MacOS` on macOS):
-
-```sh
-paddock-dyno-agent status                      # is an agent running? prints pid, version, protocol
-paddock-dyno-agent stop                        # ask the running agent to exit
-paddock-dyno-agent once                        # one measurement as JSON; changes nothing
-paddock-dyno-agent bench 25 processes          # Dyno's own CPU and memory for 25 s: none | summary | processes
-paddock-dyno-agent service install|uninstall|status|ensure   # register it to start at login
-paddock-dyno-agent run                         # run in the foreground (what the service starts)
-```
-
-`dyno` reads Dyno's status from a terminal or a script (full reference: [cli.md](cli.md)):
-
-```sh
-dyno status --json                 # how the PC is doing, as JSON
-dyno top --by memory -n 5          # the busiest apps
-dyno why-slow                      # the diagnosis in words
-dyno counters search disk queue    # find a performance counter
-```
-
-## Counters
-
-Open **Counters** in the sidebar. Search for a counter by words, or open an object and pick an instance, then choose **+** to chart
-it. The chart marks Dyno's alarms and issues so you can see whether a spike followed one. Pin a counter to
-keep it listed (Dyno then reads it every 15 seconds in the background, so its line already has history when you open the page), save the charted ones as a **set**, or use the row's **...** menu to add one to the dashboard. A counter that has
-disappeared shows *Unavailable* with the reason. Rates (per second) need two readings, so a new line starts a moment later.
-
-## Files and logs
-
-- Data folder: `%LOCALAPPDATA%\Paddock Dyno\agent`, `~/Library/Application Support/Paddock Dyno/agent` or `~/.local/share/paddock-dyno/agent`: `dyno.db` (history),
-  `settings.json`, `agent.json`, `logs/`.
-- Logs: the app's `logs/app.log` (small, rotating); the agent writes to its standard error, which the service keeps:
-  `~/Library/Logs/Paddock Dyno/agent/agent.log` on macOS, `journalctl --user -u paddock-dyno-agent` on Linux. Logs never contain file contents or
-  command lines.
-- Deleting `dyno.db` is safe: history starts again.
+**How long the history is kept, if you change nothing:** every reading for 1 day, averages of a minute for 14 days, of 15 minutes for 90
+days, of an hour for 2 years.
 
 ## Running with your own rights
 
-Installing Dyno needs one administrator step: on Windows a User Account Control prompt (Dyno installs once for every user, in Program Files); on Linux `apt` asks for root for the `.deb` (the AppImage needs none); on macOS the first open may ask for an administrator under Privacy & Security. After that the app and the agent run with your own rights. The optional administrator helper is a system service that you turn on in Settings ([Administrator readings](#administrator-readings-dyno-11)); without it, what the OS shows only to administrators, or only to the account that owns a
-process, is never guessed and never shown as zero: the figure says *Unavailable* with a plain reason (for example "Windows
-shows this only to administrators").
+Dyno runs with the rights of your account. It needs an administrator only to install: on Windows and for the Linux `.deb`, and on macOS
+for the first start. What the system shows only to administrators says "Unavailable" with the reason.
 
-Processes are grouped three ways. Yours and the system's are listed one by one. Other people's accounts form one **Other
-users** row with whatever totals the OS allows. On Linux, a system that hides other accounts' processes (`hidepid`) says so
-in one line above the list.
+### Administrator readings
 
-### Administrator readings (Dyno 1.1)
+The helper is a small program with administrator rights. It reads what your account can't. It is off until you turn it on.
 
-Out of the box Dyno still runs only with your own rights. **Settings > Dyno > Administrator readings** can turn on a small helper that gives the readings your account cannot take. Turning it on asks the operating system once: a password
-or Touch ID on macOS, the polkit prompt on Linux, and on Windows the User Account Control prompt, which names an unknown
-publisher because the Windows build is not signed; that is expected. The helper reads what needs administrator rights, sets or cancels Dyno's own scheduled wakes (macOS, Linux) and installs the pinned disk-health tool when you ask (Windows), with an audit log; the card's Turn off removes it.
+1. Open the settings, **Administrator readings**.
+2. Choose **Turn on administrator readings**.
+3. The system asks for your permission: a password or Touch ID on macOS, a password on Linux, User Account Control on Windows. Windows
+   says "unknown publisher", because Dyno isn't signed for Windows. That is expected.
 
-What it adds: every account's processes in detail; on Windows, per-program network traffic, disk health (SMART) and what keeps
-the computer awake; on macOS, login items and background tasks, the firewall (pf) rules, and temperatures, fan speeds and CPU energy; on
-Linux, the program that holds a socket or a file, the firewall (nft) rules, disk health (SMART) and memory modules. Who sees what: the account that turned it on and administrators see everything; any other
-account sees its own and the system's programs, and the rest as one **Other users** total (or not at all), never another
-person's program folder. Every change request is recorded in the helper's audit log, which the card shows. The helper's log never
-holds file contents or command lines.
+**Turn off administrator readings** removes it again. The AppImage for Linux has no helper; the `.deb` has it.
 
-The card lists these readings (each on the systems named above; a test compares this list with what the helper offers):
+What it can add (each only on some systems; the settings show those of yours):
 
 <!-- helper-readings:start -->
 - Every process of every account
@@ -282,20 +528,109 @@ The card lists these readings (each on the systems named above; a test compares 
 - Memory modules
 <!-- helper-readings:end -->
 
-## Troubleshooting
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/diagnostics-bundle-dark.png">
-  <img alt="The Report a problem window listing every file of the diagnostics bundle with its size" src="screenshots/diagnostics-bundle-light.png">
-</picture>
-
-| Symptom | What to do |
+| System | What it adds |
 | --- | --- |
-| The window shows an error with **Retry** | The agent did not answer in 15 s. Retry; if it persists run `paddock-dyno-agent status`, then `paddock-dyno-agent run` in a terminal to see why |
-| No history after a reboot | The agent was not registered to start at login: turn on Launch at login |
-| A tile or column says "Unavailable" | Read the reason: the OS or hardware does not provide it (no battery, no sensor), or shows it only to administrators or to the owner of a process. |
-| macOS: the agent does not start after an update | Dyno registers it again by itself; or `paddock-dyno-agent service ensure`; see macos.md |
-| Linux: no tray icon | Install a status-notifier host (GNOME: the AppIndicator extension) |
-| `dyno` says "the data folder is not safe to use" or cannot find the agent after `sudo` | Dyno trusts a data folder only when it belongs to the account that runs it and nobody else can change it. Run `dyno` as that account, not with `sudo`; if the folder is writable by others, run `chmod go-w` on it |
-| macOS: the data folder is on a disk where "Ignore ownership on this volume" is on | Every file there shows an owner (uid 99) that is not you, so Dyno refuses the folder. Keep the data folder on a disk that keeps ownership, or turn that option off; `PADDOCK_DYNO_DATA_DIR` can name another folder |
-| Windows: details, locks and startup are empty | Those adapters are not built yet (roadmap G8) |
+| Windows | All accounts' processes, network traffic of each program, disk health, what keeps the computer awake. It also installs the disk health tool when you ask |
+| macOS | All accounts' processes, login items and background tasks, the rules of the packet filter, temperatures, fans and the energy of the processor. It also sets your scheduled wakes |
+| Linux | All accounts' processes, which program holds a socket or a file, the nftables rules, disk health, memory modules. It also sets your scheduled wakes |
+
+**Who sees what:** the account that turned it on and administrators see everything. Any other account sees its own programs and those of
+the system, and the rest as "Other users". The helper writes down every change that somebody asks for; **Show** in the
+settings lists what it did. File contents and command lines never stand there.
+
+## AI access
+
+An AI program on this computer can ask Dyno how the computer is doing. It does that with MCP, the Model Context Protocol. This is off
+until you turn it on, and nothing outside this computer can connect.
+
+1. Open the settings, **AI access**, and turn it on.
+2. Write the program's name under **New key for** and choose **Make key**.
+3. Choose **Copy key**. The key is shown only this once.
+4. In the AI program's settings, enter the command `dyno` with the argument `mcp`, and the key as the variable `DYNO_MCP_KEY`:
+
+   ```json
+   { "command": "dyno", "args": ["mcp"], "env": { "DYNO_MCP_KEY": "<your key>" } }
+   ```
+
+   If the program doesn't find `dyno`, enter its full path; [cli.md](cli.md#installing-and-putting-it-on-your-path) says where it is.
+
+Dyno has to be running, and its window may be closed. The line under the switch says the port on which Dyno listens and the file in
+which a program can find that port.
+
+**What a program may ask.** Each question has a switch of its own, and all of them are on:
+
+| Question | What the program gets |
+| --- | --- |
+| System summary | The system, how long it has been on, processor, memory |
+| CPU and memory | The load, on request of each core, and the use of memory |
+| Disks | Size and free space, speed, and the health of drives |
+| Top processes | The busiest programs, with name and number |
+| Network summary | How much is received and sent, and how many connections there are |
+| Alarms | The open alarms and the latest changes |
+| History | One value over an hour, a day, a week or a month |
+| Sensors | Temperatures, fans, battery, graphics |
+| Power state | Whether Dyno keeps the computer awake |
+| Wake-on-LAN computers | The computers that you saved |
+
+It never gets command lines, the names of accounts, the paths of programs, the computer's name or network addresses. Names that you gave
+yourself, for example to a drive or a rule, are passed on.
+
+**What a program may change.** Two things, and only after you allow each: **Wake a computer** and **Keep the computer awake** (at most 12
+hours). It can never put the computer to sleep, shut it down or end a program.
+
+**What was asked** lists the last 500 questions since Dyno was opened: when, who and what, but not the answer. **Revoke...** ends a key
+at once.
+
+## Searching the web and VirusTotal
+
+- **Search the web** shows you the text first, without private details. Change it if you like. Nothing leaves the computer until you
+  choose **Search**; then your browser opens.
+- **Search file hash on VirusTotal** computes a fingerprint of the file on your computer (SHA-256). **Open VirusTotal** opens the page
+  for that fingerprint in your browser. The file itself is never sent.
+
+## In a terminal
+
+`dyno` answers the same questions in a terminal or a script. Dyno, or at least its agent, has to be running.
+
+```sh
+dyno status                        # how the computer is doing
+dyno why-slow                      # what slows it down
+dyno top --by memory -n 5          # the five apps with the most memory
+dyno alarms                        # what needs attention
+dyno snapshot > now.json           # everything measured now, with every process
+```
+
+Two snapshots are the way to compare the processes of two moments: the window has no page for that. All commands, and how to make
+`dyno` known to your terminal: [cli.md](cli.md).
+
+## When something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| A page says that it couldn't read something | Read the reason, then choose **Try again** |
+| "Agent stopped", or no page has values | Wait a minute: Dyno starts the agent again by itself. If it doesn't come back, click the fault at the bottom right: it says why and offers **Try again** |
+| There is a gap in the history after a restart | Dyno didn't run in that time. Turn on [Start at login](#close-quit-and-start-at-login) |
+| A value says "Unavailable" or `?` | Rest the mouse on it. The reason is often that the computer has no such part, or that only an administrator may see it |
+| Windows: a process shows no details, or Dyno can't say who locks a file | Dyno can't read these on Windows yet |
+| Windows: I can't find the icon | It is behind the arrow ^ of the taskbar. Drag it out |
+| Linux: there is no icon | The desktop has to show such icons; see [linux.md](linux.md#panel-icons) |
+| macOS: the agent doesn't come back after an update | See [macos.md](macos.md#after-an-update) |
+| A planned sleep didn't come | Look at **Power > Sleep and shut down**: it says why. Often Dyno wasn't running; see [Power](#power-keep-awake-sleep-and-wake) |
+| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept |
+| `dyno` says "Dyno is not running" | Open Dyno |
+| `dyno` refuses the data folder, or doesn't find the agent with `sudo` | Run it as yourself, without `sudo`. If the message says that others can write in the folder, take that right away: `chmod go-w <folder>` |
+| macOS: Dyno refuses a data folder on another drive | "Ignore ownership on this volume" is on for that drive. Turn it off in the Finder's information window, or name another folder with `PADDOCK_DYNO_DATA_DIR` |
+
+**To report a problem,** choose **Help > Report a problem...**, look at what the report contains and choose **Save report...**. Dyno sends
+nothing; you decide who gets the file.
+
+## Files and logs
+
+| | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| History and settings | `~/Library/Application Support/Paddock Dyno/agent` | `%LOCALAPPDATA%\Paddock Dyno\agent` | `~/.local/share/paddock-dyno/agent` |
+| Logs of the window | `~/Library/Logs/Paddock Dyno` | `%LOCALAPPDATA%\Paddock Dyno\logs` | `~/.local/state/paddock-dyno/logs` |
+| Logs of the agent | `~/Library/Logs/Paddock Dyno/agent` | `%LOCALAPPDATA%\Paddock Dyno\logs\agent` | `~/.local/state/paddock-dyno/logs/agent` |
+
+The history is `dyno.db`, the settings are `settings.json`. There is one log file for each day. The logs hold no file contents and no
+command lines.
