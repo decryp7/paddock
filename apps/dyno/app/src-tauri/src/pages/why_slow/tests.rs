@@ -2,8 +2,6 @@ use super::checks;
 use crate::app::tests::Stage;
 use crate::data::Shows;
 use dyno_core::diagnosis::NOT_MEASURED_YET;
-use dyno_core::metrics::Reading;
-use dyno_core::protocol::{Reply, Request};
 use gpui::TestAppContext;
 
 /// It checks once by itself, keeps the results while the program runs, and leads to the pages that show more.
@@ -61,7 +59,7 @@ fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
     let main = stage.main();
     stage.agent_goes();
     let held = stage.agent.fake.hold_samples();
-    stage.next_agent();
+    stage.next_agent_without_a_sample();
     main.click("why-slow");
     stage.until("it checks", || main.shows("Checking..."));
     assert!(!main.shows("why-again") && !main.shows(NOT_MEASURED_YET) && !main.shows(NOTHING_FOUND));
@@ -79,9 +77,7 @@ fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
     main.click("why-again");
     stage.until("it checks again", || main.shows("Checking..."));
     drop(held);
-    stage.until("the agent has a sample", || {
-        matches!(stage.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
-    });
+    stage.has_measured();
     stage.until("the result came", || {
         stage.cx.executor().advance_clock(checks::SOON);
         main.shows(NOTHING_FOUND)
