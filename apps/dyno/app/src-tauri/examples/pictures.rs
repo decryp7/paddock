@@ -24,6 +24,8 @@ use dyno_agent::store::Store;
 use dyno_app_lib::agent_start::{Paces, Parts};
 use dyno_app_lib::shell::NoPixels;
 use dyno_app_lib::{app, pages, VERSION};
+use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+use dyno_core::alarms::{AlarmConfig, AlarmEngine, AlarmEvent, ShelveFor};
 use dyno_core::alerts::{Alert, AlertKind};
 use dyno_core::bench::cpu::TracePoint;
 use dyno_core::bench::gpu::{AdapterKind, GpuAdapter};
@@ -41,6 +43,7 @@ use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
 use dyno_core::read_via::ReadVia;
+use dyno_core::settings::Settings;
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use dyno_platform::counters::Entry;
 use dyno_platform::fake::{process, quiet_sample, Fake};
@@ -196,6 +199,124 @@ fn cores(at: i64) -> CoreBucket {
     }
 }
 
+/// The rules of the person who has this computer.
+fn own_rules() -> Vec<CustomAlertRule> {
+    let rule = |id: &str, name: &str, metric, op, limit, severity, enabled| CustomAlertRule {
+        id: id.into(),
+        name: name.into(),
+        metric,
+        op,
+        limit,
+        for_secs: 60,
+        severity,
+        enabled,
+    };
+    vec![
+        // It holds for this computer all the time, so its alarm stays open.
+        rule(
+            "memory",
+            "Memory of the evenings",
+            CustomMetric::MemoryUsed,
+            CustomOp::Above,
+            40.0,
+            Severity::Warning,
+            true,
+        ),
+        rule(
+            "graphics",
+            "Graphics at work",
+            CustomMetric::GpuLoad,
+            CustomOp::Above,
+            90.0,
+            Severity::Info,
+            false,
+        ),
+    ]
+}
+
+/// Alarms of the last days: open, waiting, put off, with a note, and over.
+fn alarms(store: &Store, end: i64) {
+    let ago = |back| Timestamp(end - back);
+    let raise = |rule: &str, severity, title: &str, detail: &str, back| AlarmEvent::Raise {
+        rule: rule.into(),
+        key: rule.into(),
+        severity,
+        title: title.into(),
+        detail: detail.into(),
+        value: None,
+        metric: None,
+        ttl_ms: None,
+        at: ago(back),
+    };
+    let memory = |back| {
+        raise(
+            "threshold:memory",
+            Severity::Warning,
+            "Memory of the evenings is above its limit",
+            "The value is 51.4; the limit is 40.0.",
+            back,
+        )
+    };
+    let returned = |key: &str, back| AlarmEvent::Return {
+        key: key.into(),
+        at: ago(back),
+    };
+    let (hot, full) = ("alert:highTemperature", "alert:lowDisk");
+    let mut events = Vec::new();
+    for day in 1..7 {
+        events.extend([memory(day * DAY + HOUR), returned("threshold:memory", day * DAY)]);
+    }
+    events.extend([
+        raise(hot, Severity::Warning, "The processor is hot", "It has 96 °C.", 7 * HOUR),
+        returned(hot, 6 * HOUR),
+        raise(
+            full,
+            Severity::Critical,
+            "System is nearly full",
+            "11 GB of 1000 GB are free.",
+            5 * HOUR,
+        ),
+        memory(3 * HOUR),
+        raise(
+            "baseline:network",
+            Severity::Info,
+            "Network traffic is far above its usual",
+            "82 MiB/s, usually below 4 MiB/s at this hour.",
+            2 * HOUR,
+        ),
+    ]);
+    events.sort_by_key(|e| match e {
+        AlarmEvent::Raise { at, .. } | AlarmEvent::Return { at, .. } => *at,
+        _ => Timestamp(0),
+    });
+    let zone = dyno_core::time::FixedZone::shared(0);
+    let mut engine = AlarmEngine::new(AlarmConfig::default(), zone);
+    let mut say = |event| {
+        let changes = engine.apply(event);
+        for c in &changes {
+            store.put_alarm(&c.alarm).unwrap();
+            store.put_alarm_event(c).unwrap();
+        }
+        changes.last().map(|c| c.alarm.id)
+    };
+    let ids: Vec<_> = events.into_iter().map(|e| say(e).unwrap()).collect();
+    let [.., full, memory, network] = ids[..] else { unreachable!() };
+    say(AlarmEvent::Note {
+        id: full,
+        text: "Moved the old videos to the archive.".into(),
+        at: ago(4 * HOUR),
+    });
+    say(AlarmEvent::Acknowledge {
+        ids: vec![memory],
+        at: ago(2 * HOUR),
+    });
+    say(AlarmEvent::Shelve {
+        id: network,
+        how: ShelveFor::Custom(Timestamp(end + 20 * HOUR)),
+        at: ago(HOUR),
+    });
+}
+
 /// What the agent has kept from the days before.
 fn past(store: &Store, machine: Machine, now: Timestamp) {
     let end = now.millis() / MINUTE * MINUTE;
@@ -248,6 +369,7 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
         detail: "Above 90 % for 10 minutes".into(),
     };
     store.put_alert(&alert).unwrap();
+    alarms(store, end);
     let event = |back, kind, label: &str| TimelineEvent {
         at: Timestamp(end - back),
         kind,
@@ -665,6 +787,11 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
     assert_eq!(trouble, None);
     past(&store, machine, now);
     drop(store);
+    let settings = Settings {
+        custom_alerts: own_rules(),
+        ..Settings::default()
+    };
+    dyno_agent::files::save(&dirs.settings(), &settings).unwrap();
     std::fs::write(dirs.benchmarks(), serde_json::to_string(&benchmarks(machine, now)).unwrap()).unwrap();
 
     let agent = testrig::InProcess::new(dirs.clone(), testrig::Log::default());
