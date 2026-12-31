@@ -27,8 +27,11 @@
   The reason why each program survives a forced end stands here, and no longer in `survivesForcedEnd` of a `per-machine.json`. Dyno's window saves
   every change at once, except in a form that waits for Save. Its agent writes into a database that survives a crash whole. A benchmark leaves its folder, and the next start of the
   agent removes it. The helper is not in the list: it stops as a service.
-- **Amendment 2 holds in the code** since the helper has its new names: `remove_data_folder` looks at the folder and the one above it before it
+- **Amendment 2 holds in the code** since the helper has its new names: `remove_data_folder` looks at the folder and the ones above it before it
   deletes anything. PowerShell, which the helper runs with all rights, is the one in Windows' own folder and takes its modules only from there.
+- **Amendment 2, point 3, and §2: which check stands where.** Before a removal, `verify_chain` on the helper's data folder is enough: it asks each
+  folder above for its owner and its rights too, also for the right to delete what is in it, and refuses a link. Before a folder is made,
+  `verify_container` asks the folder that it is made in.
 - **`paddock-setup.exe` takes its libraries only from Windows' own folder** (`/DEPENDENTLOADFLAG:0x800`, and `SetDefaultDllDirectories` for those that
   come later). The bundler refuses a package with one that doesn't.
 - **`nsis.txt`** lies in the app's folder: the licences of NSIS, whose parts are in every installer.
@@ -43,4 +46,5 @@ its service. Its helper runs from a protected copy in a folder of its own and ke
 - **Uninstall:** the program is called with `uninstall` before the app's files go, whether the service is there or not. An uninstall that stopped
   after the service was gone is finished that way. A code other than 0 stops the uninstall, and the app that can remove the helper stays.
 - **When the program can't be started** (damaged, missing, or in a folder that others can change), Windows' `sc` takes the service away, and the
-  uninstall says that files of the helper may be left.
+  uninstall says that files of the helper may be left. It says so without a program and without a service too, because nobody knows how far an
+  uninstall before it got.

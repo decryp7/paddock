@@ -881,8 +881,6 @@ enum Does {
     FailsWithTheService,
     /// There is no service, and it says that files may be left.
     SaysIt,
-    /// Nothing is there of the helper.
-    Nothing,
 }
 
 /// Every case of an uninstall with a helper, and the next uninstall after one that stopped. By then the service can be gone, because the
@@ -903,7 +901,7 @@ fn an_uninstall_leaves_no_helper_behind_without_saying_so() {
         (false, Damaged, 0, 0, SaysIt),
         (true, Missing, 0, 0, TakesTheService),
         (true, Missing, 0, 5, FailsWithTheService),
-        (false, Missing, 0, 0, Nothing),
+        (false, Missing, 0, 0, SaysIt),
         (true, InAnOpenFolder, 0, 0, TakesTheService),
         (true, InAnOpenFolder, 0, 5, FailsWithTheService),
         (false, InAnOpenFolder, 0, 0, SaysIt),
@@ -934,8 +932,7 @@ fn an_uninstall_leaves_no_helper_behind_without_saying_so() {
             pc.uninstall();
             let then = match helper {
                 Starts => Asks,
-                Missing => Nothing,
-                Damaged | InAnOpenFolder => SaysIt,
+                Damaged | Missing | InAnOpenFolder => SaysIt,
             };
             assert_eq!(did(&pc), then, "again after {case:?}: {:?}", pc.log());
         }
@@ -964,7 +961,6 @@ fn did(pc: &Pc) -> Does {
         (false, true, true, false) => Does::TakesTheService,
         (false, true, false, true) => Does::FailsWithTheService,
         (false, false, true, false) => Does::SaysIt,
-        (false, false, false, false) => Does::Nothing,
         other => panic!("{other:?}: {:?}", pc.log()),
     }
 }

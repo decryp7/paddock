@@ -375,25 +375,19 @@ Var FolderIsSafe
   ; Nobody could ask it: nothing of the folder may run, or the program is gone, or Windows can't start it.
   ${If} $1 == "error"
     !insertmacro HELPER_SERVICE_IN $0
-    ${If} $0 == ""
-    ${AndIfNot} ${FileExists} "$INSTDIR\${HELPER}"
-      ; An uninstall before this one got further.
-      DetailPrint "NOTE neither the helper's program nor its service is there"
-      StrCpy $1 0
-    ${Else}
-      StrCpy $1 0
-      ${If} $0 != ""
-        ; Windows' own tool can take the service away. A service that doesn't stop is gone after the next restart, so only the second
-        ; answer counts.
-        !insertmacro HELPER_CALL "${SC}" "stop ${HELPER_SERVICE}"
-        !insertmacro HELPER_CALL "${SC}" "delete ${HELPER_SERVICE}"
-        StrCpy $1 $0
-      ${EndIf}
-      ${If} $1 == 0
-        DetailPrint "NOTE the helper could not be asked: its files may still be there"
-        !insertmacro _PADDOCK_TEST_LOG "NOTE the helper could not be asked: its files may still be there"
-        MessageBox MB_ICONEXCLAMATION|MB_OK "The helper of ${PRODUCTNAME} could not be started, so it did not remove its own files. It has no service any more and does nothing. After a restart of Windows you can delete what is left: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
-      ${EndIf}
+    StrCpy $1 0
+    ${If} $0 != ""
+      ; Windows' own tool can take the service away. A service that doesn't stop is gone after the next restart, so only the second
+      ; answer counts.
+      !insertmacro HELPER_CALL "${SC}" "stop ${HELPER_SERVICE}"
+      !insertmacro HELPER_CALL "${SC}" "delete ${HELPER_SERVICE}"
+      StrCpy $1 $0
+    ${EndIf}
+    ; Also without a program and without a service: an uninstall before this one may have stopped in between.
+    ${If} $1 == 0
+      DetailPrint "NOTE the helper could not be asked: its files may still be there"
+      !insertmacro _PADDOCK_TEST_LOG "NOTE the helper could not be asked: its files may still be there"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "The helper of ${PRODUCTNAME} could not be asked to remove its own files, so some may be left. It has no service any more and does nothing. After a restart of Windows you can delete what you find: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
     ${EndIf}
   ${EndIf}
   ${If} $1 != 0
