@@ -338,8 +338,9 @@ impl PowerCentre {
         )
     }
 
-    /// Releases the hold and removes the marker: a clean stop of the agent.
+    /// Releases the hold, removes the marker and notes that a warning which runs goes no further: a clean stop of the agent.
     fn shutdown(&self, shared: &Shared) {
+        self.idle_apply(shared, IdleEvent::Stops);
         self.apply(shared, Event::Stop, now());
         self.note(shared, PowerLogKind::AgentStopped);
     }
@@ -880,6 +881,39 @@ mod tests {
             assert!(locked(&shared.power.at_zero).is_none(), "{what}: the countdown came to its end");
             assert_eq!(actions.requests().len(), asked, "{what}");
             assert_eq!(entry().last_run.unwrap().end, end, "{what}");
+        }
+    }
+
+    /// Somebody planned a shutdown and quits or updates Dyno while the warning runs. Nothing goes on with it, so it is told.
+    #[test]
+    fn a_warning_that_the_agents_end_cuts_off_is_told() {
+        for (what, snoozed) in [("the warning runs", false), ("it is snoozed", true)] {
+            let (_tmp, shared, actions) = without_threads();
+            let entry = || lock(&shared.core).settings.power.timed.entries[0].clone();
+            shared.power.skew_clock(entry().next_at.unwrap().since(now()));
+            shared.power.idle_tick(&shared);
+            assert!(matches!(shared.power.view().idle, IdleView::Countdown { .. }), "{what}");
+            if snoozed {
+                shared.power.idle_snooze(&shared, 5);
+            }
+            shared.request_stop();
+            run(&shared);
+            let last = entry().last_run.unwrap();
+            assert_eq!(
+                (last.end, last.words.as_str()),
+                (TimedEnd::Missed, "Dyno was closed or updated meanwhile."),
+                "{what}"
+            );
+            let kept: dyno_core::settings::Settings =
+                serde_json::from_str(&std::fs::read_to_string(shared.dirs.settings()).unwrap()).unwrap();
+            assert_eq!(kept.power.timed.entries[0].last_run, Some(last), "{what}: the next agent reads it");
+            let told = lock(&shared.core).store.activity(10).unwrap();
+            assert!(
+                told.iter()
+                    .any(|e| e.title.ends_with("was not carried out") && e.detail.contains("updated meanwhile")),
+                "{what}: {told:?}"
+            );
+            assert!(actions.requests().is_empty(), "{what}");
         }
     }
 
