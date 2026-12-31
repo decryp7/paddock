@@ -446,7 +446,7 @@ impl PowerCentre {
             }
             if let Some((id, action)) = accepted {
                 core.settings.power.timed.mark_run(id, at, zone.as_ref());
-                core.save_settings(&shared.dirs);
+                core.note_in_settings(&shared.dirs);
                 log::info!(target: "dyno_agent::power", "timed entry {id} is due: the {} countdown started and the entry is noted as run", action.verb());
             }
             accepted.is_some()

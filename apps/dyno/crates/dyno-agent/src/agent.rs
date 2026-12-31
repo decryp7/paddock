@@ -15,7 +15,7 @@ use dyno_core::metrics::SystemSample;
 use dyno_core::newer::{Generation, NewerSlot};
 use dyno_core::ports::{FactsSource, FileLocks, PlatformError, ProcessSource, StartupItems, SystemSensors, UserActivity};
 use dyno_core::process::ProcessSample;
-use dyno_core::protocol::{LiveDetail, LiveUpdate, Message};
+use dyno_core::protocol::{AgentError, ErrorCode, LiveDetail, LiveUpdate, Message};
 use dyno_core::settings::Settings;
 use dyno_core::time::Timestamp;
 use dyno_platform::Platform;
@@ -372,8 +372,29 @@ impl Core {
         format!("{}-{}", at.millis(), self.counter)
     }
 
-    /// Saves settings to disk (best effort: a read-only data folder must not stop the agent).
-    pub fn save_settings(&self, dirs: &Dirs) {
+    /// Changes the settings: first on disk, then here. When `change` or the disk refuses, everything stays as it was, and whoever asked
+    /// hears why.
+    pub fn change_settings<R>(
+        &mut self,
+        dirs: &Dirs,
+        change: impl FnOnce(&mut Settings) -> Result<R, AgentError>,
+    ) -> Result<R, AgentError> {
+        let mut settings = self.settings.clone();
+        let done = change(&mut settings)?;
+        files::save(&dirs.settings(), &settings).map_err(|e| {
+            log::error!("dyno-agent: a change of the settings was refused, because it could not be written: {e}");
+            AgentError::new(
+                ErrorCode::Internal,
+                format!("Dyno could not save the change, so nothing was changed: {e}"),
+            )
+        })?;
+        self.settings = settings;
+        Ok(done)
+    }
+
+    /// Notes in the settings file what the agent did by itself. Nobody waits for that, and a data folder that can't be written must not stop
+    /// it. A change that somebody asked for goes through [`Self::change_settings`].
+    pub fn note_in_settings(&self, dirs: &Dirs) {
         if let Err(e) = files::save(&dirs.settings(), &self.settings) {
             log::error!("dyno-agent: could not save settings: {e}");
         }
@@ -724,7 +745,7 @@ impl Shared {
         }
         if let Some(detail) = upgraded {
             core.log(t, ActivityKind::System, "Dashboard layout upgraded".into(), detail);
-            core.save_settings(&dirs);
+            core.note_in_settings(&dirs);
         }
         let (bench, bench_note) = crate::bench::BenchCentre::load(
             dirs.benchmarks(),
