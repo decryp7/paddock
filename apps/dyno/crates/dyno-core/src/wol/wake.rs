@@ -367,6 +367,7 @@ pub fn outcome_message(o: &WolOutcome) -> String {
 mod tests {
     use super::super::fake::*;
     use super::*;
+    use crate::metrics::Reading;
 
     const MAC: Mac = Mac([2, 0, 0x5e, 0x10, 0, 1]);
 
@@ -398,7 +399,7 @@ mod tests {
 
     fn neighbour(state: NeighbourState, ip: &str) -> Neighbour {
         Neighbour {
-            name: None,
+            name: Reading::Available(None),
             mac: MAC,
             ip: ip.into(),
             interface: "en0".into(),

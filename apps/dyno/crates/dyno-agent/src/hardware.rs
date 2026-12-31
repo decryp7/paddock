@@ -44,6 +44,27 @@ struct State {
     power_saver: Option<bool>,
 }
 
+impl State {
+    /// The system's own speed limit as last read, or nothing known when that reading is older than [`OS_SIGNAL_FRESH`].
+    fn fresh_limit(&self) -> OsThrottle {
+        match (&self.os, self.os_at) {
+            (Reading::Available(o), Some(t)) if t.elapsed() < OS_SIGNAL_FRESH => *o,
+            _ => OsThrottle::default(),
+        }
+    }
+
+    /// The same for the page, which says why nothing is known.
+    fn limit_said(&self) -> Reading<OsThrottle> {
+        match (&self.os, self.os_at) {
+            (Reading::Available(_), at) if at.is_none_or(|t| t.elapsed() >= OS_SIGNAL_FRESH) => Reading::unavailable(LIMIT_NOT_READ),
+            (said, _) => said.clone(),
+        }
+    }
+}
+
+/// Said instead of a speed limit that was read a while ago.
+const LIMIT_NOT_READ: &str = "Not known right now: Dyno reads it only while the processor is busy.";
+
 /// The hardware readers and what they last said.
 pub struct HardwareCentre {
     signals: Mutex<Box<dyn ThrottleSignals>>,
@@ -180,7 +201,7 @@ impl HardwareCentre {
     pub fn context(&self) -> ThrottleContext {
         let s = lock(&self.state);
         ThrottleContext {
-            os: s.os.value().copied().unwrap_or_default(),
+            os: s.fresh_limit(),
             power_saver: s.power_saver,
         }
     }
@@ -201,10 +222,7 @@ impl HardwareCentre {
             s.os_at = Some(Instant::now());
         }
         let mut s = lock(&self.state);
-        let os = match (&s.os, s.os_at) {
-            (Reading::Available(o), Some(t)) if t.elapsed() < OS_SIGNAL_FRESH => *o,
-            _ => OsThrottle::default(),
-        };
+        let os = s.fresh_limit();
         let events = s.tracker.push(ThrottleInput::from_sample(sample, power_saver, os));
         let confidence = s.tracker.reading().map(|r| r.confidence);
         (events, confidence)
@@ -214,7 +232,7 @@ impl HardwareCentre {
     pub fn throttle_overview(&self, store: &Store, sample: Option<&SystemSample>, t: Timestamp) -> ThrottleOverview {
         let (reading, current, os, power_saver) = {
             let s = lock(&self.state);
-            (s.tracker.reading().cloned(), s.tracker.current(), s.os.clone(), s.power_saver)
+            (s.tracker.reading().cloned(), s.tracker.current(), s.limit_said(), s.power_saver)
         };
         let episodes = store
             .throttle_episodes(t.minus(EPISODE_DAYS * DAY), MAX_EPISODES as u32)
@@ -495,8 +513,11 @@ pub fn run_background(shared: &Arc<Shared>) {
         let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if last_facts.is_none_or(|t| t.elapsed() >= crate::agent::FACTS_TTL) && started.elapsed() >= Duration::from_secs(5) {
                 last_facts = Some(Instant::now());
-                let f = crate::handlers::facts(shared);
-                shared.hardware.set_power_saver(f.power_plan.value().map(|p| p.power_saver));
+                let facts = crate::handlers::facts(shared, dyno_core::read_at::Wants::WhatIsKept)
+                    .inspect_err(|e| log::warn!("dyno-agent: the facts about this computer could not be read: {}", e.message));
+                // Not known when they could not be read.
+                let plan = facts.ok().and_then(|f| f.into_value().power_plan.value().cloned());
+                shared.hardware.set_power_saver(plan.map(|p| p.power_saver));
             }
             let slow_due = match last_slow {
                 None => started.elapsed() >= SLOW_FIRST_AFTER,
@@ -618,7 +639,7 @@ mod tests {
 
     fn sample(at_s: i64, load: f32, mhz: u32) -> SystemSample {
         let mut platform = dyno_platform::fake::Fake::new().platform();
-        let mut s = platform.sensors.sample(Timestamp(at_s * SECOND));
+        let mut s = platform.sensors.sample(Timestamp(at_s * SECOND)).unwrap();
         s.at = Timestamp(at_s * SECOND);
         s.cpu.total = load;
         s.cpu.frequency_mhz = mhz;
@@ -679,6 +700,20 @@ mod tests {
         );
         assert!(o.inputs[2].detail.contains("55%") && o.inputs.iter().take(3).all(|i| i.available));
         assert!(!o.inputs[3].available);
+    }
+
+    #[test]
+    fn a_speed_limit_from_a_while_ago_is_not_one_of_now() {
+        let c = centre(Reading::Available(OsThrottle {
+            speed_limit_percent: Some(55),
+            ..OsThrottle::default()
+        }));
+        c.on_sample(&sample(0, 95.0, 1_650));
+        let said = |c: &HardwareCentre| c.throttle_overview(&Store::memory().unwrap(), None, Timestamp(0)).inputs[2].clone();
+        assert!(said(&c).available && c.context().os.speed_limit_percent == Some(55));
+        lock(&c.state).os_at = Instant::now().checked_sub(OS_SIGNAL_FRESH);
+        assert_eq!(c.context().os, OsThrottle::default(), "a diagnosis doesn't name it as the cause");
+        assert_eq!((said(&c).available, said(&c).detail.as_str()), (false, LIMIT_NOT_READ));
     }
 
     #[test]

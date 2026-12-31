@@ -7,6 +7,7 @@ use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble::trouble;
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::time::Timestamp;
 use gpui::button::{Button, Kind};
 use gpui::number::Region;
@@ -52,6 +53,19 @@ pub enum From {
     Then(Timestamp),
     /// From an earlier time, and the agent is reading a newer one.
     ReadsAnother(Timestamp),
+    /// From an earlier time, and a newer one could not be read, and why.
+    NotAgain(Timestamp, String),
+}
+
+impl From {
+    /// Of a value that the agent hands out with the time of its reading.
+    pub fn of<T>(read: &ReadAt<T>) -> From {
+        match read.newer() {
+            Newer::None => From::Then(read.at()),
+            Newer::IsRead => From::ReadsAnother(read.at()),
+            Newer::Failed(why) => From::NotAgain(read.at(), why.clone()),
+        }
+    }
 }
 
 /// How often it is asked whether the newer one is there, and how long.
@@ -82,6 +96,10 @@ pub struct Asked<Q: Question> {
     another: bool,
     /// The person asked while nobody answered. It is asked again when somebody does.
     wished: bool,
+    /// What the next question that begins is to bring.
+    wants: Wants,
+    /// What the question that waits was begun for.
+    brings: Wants,
     /// Since when a newer one is waited for.
     since: Option<Instant>,
 }
@@ -108,6 +126,8 @@ impl<Q: Question> Asked<Q> {
             is_job: false,
             another: false,
             wished: false,
+            wants: Wants::WhatIsKept,
+            brings: Wants::WhatIsKept,
             since: None,
         }
     }
@@ -133,7 +153,12 @@ impl<Q: Question> Asked<Q> {
 
     /// This is the question from now on. The answer to an earlier one is not waited for, and an earlier job is cancelled.
     pub fn ask(&mut self, question: Q, cx: &mut Context<Self>) {
+        self.asks_for(question, Wants::WhatIsKept, cx);
+    }
+
+    fn asks_for(&mut self, question: Q, wants: Wants, cx: &mut Context<Self>) {
         self.chosen = Some(question);
+        self.wants = wants;
         self.since = None;
         self.wished = standing(cx).away().is_some();
         self.live.asks();
@@ -147,12 +172,12 @@ impl<Q: Question> Asked<Q> {
         cx.notify();
     }
 
-    /// Asks the same once more, because the person wants it.
+    /// Asks the same once more, because the person wants it. They get what is there now, not what the agent has kept.
     pub fn again(&mut self, cx: &mut Context<Self>) {
-        // What is on its way already brings it.
         let Some(chosen) = self.chosen.clone() else { return };
-        if self.waits.is_none() {
-            self.ask(chosen, cx);
+        // What is on its way brings it only when it was begun for that.
+        if self.waits.is_none() || self.brings == Wants::WhatIsKept {
+            self.asks_for(chosen, Wants::Anew, cx);
         } else {
             self.live.asks();
             cx.notify();
@@ -204,9 +229,11 @@ impl<Q: Question> Asked<Q> {
     fn begins(&mut self, cx: &mut Context<Self>) {
         let Some(chosen) = &self.chosen else { return };
         self.is_job = false;
+        self.brings = std::mem::take(&mut self.wants);
+        let brings = self.brings;
         self.waits = Some(match chosen.how() {
             How::Ask(request, read) => {
-                let answer = self.asker.ask(request, read, cx);
+                let answer = self.asker.ask_as(request, brings, read, cx);
                 cx.spawn(async move |this, cx| {
                     let answer = answer.await;
                     // conformance: dropped-error — nobody waits for the answer any more
@@ -220,7 +247,7 @@ impl<Q: Question> Asked<Q> {
                 } else {
                     job::Told::HowItEnded
                 };
-                let begun = job::run(spec, read, told, cx);
+                let begun = job::run_as(spec, brings, read, told, cx);
                 cx.spawn(async move |this, cx| {
                     let answer = match begun.await {
                         Ok(begun) => {
@@ -281,6 +308,9 @@ impl<Q: Question> Asked<Q> {
             Err(e) => unheard(e),
         };
         let wished = std::mem::take(&mut self.wished) && unheard;
+        if wished {
+            self.wants = self.brings;
+        }
         match answer {
             Ok(Some(answer)) => self.takes_answer(answer, cx),
             Ok(None) => {
@@ -319,6 +349,10 @@ impl<Q: Question> Asked<Q> {
                 self.live.came(answer.dated(at));
                 return self.looks_again(cx);
             }
+            Some(From::NotAgain(at, why)) => {
+                self.live.came(answer.dated(at));
+                self.live.troubled(Trouble::Failed(why.into()));
+            }
         }
         self.since = None;
     }
@@ -331,6 +365,7 @@ impl<Q: Question> Asked<Q> {
             return self.live.troubled(Trouble::Failed(TOO_LONG.into()));
         }
         self.live.asks();
+        self.brings = Wants::WhatIsKept;
         let is_job = self.chosen.as_ref().is_some_and(|q| matches!(q.how(), How::Job(..)));
         let pause = if is_job { LOOKS_BY_JOB } else { LOOKS };
         self.waits = Some(cx.spawn(async move |this, cx| {
@@ -563,6 +598,127 @@ mod tests {
         page.vanish();
     }
 
+    /// Only a person who reads again makes the agent read. Whoever comes to a page, and Dyno itself, get what is kept.
+    #[gpui::test]
+    fn what_the_agent_is_asked_to_bring_follows_from_who_asks(cx: &mut TestAppContext) {
+        type Act = fn(&mut Asked<Alerts>, &mut Context<Asked<Alerts>>);
+        let rows: [(&str, Act, Wants); 8] = [
+            ("the page is opened", |a, cx| a.first(Alerts(5), cx), Wants::WhatIsKept),
+            ("another one is chosen", |a, cx| a.ask(Alerts(5), cx), Wants::WhatIsKept),
+            (
+                "the page is opened again",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.answer(Ok(1), cx);
+                    a.again_quietly(cx);
+                },
+                Wants::WhatIsKept,
+            ),
+            (
+                "another agent came",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.answer(Ok(1), cx);
+                    a.anew(cx);
+                },
+                Wants::WhatIsKept,
+            ),
+            (
+                "the person reads again",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.answer(Ok(1), cx);
+                    a.again(cx);
+                },
+                Wants::Anew,
+            ),
+            (
+                "while what is kept is on its way",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.again(cx);
+                },
+                Wants::Anew,
+            ),
+            (
+                "twice",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.again(cx);
+                    a.again(cx);
+                },
+                Wants::Anew,
+            ),
+            (
+                "and then chooses another one",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.again(cx);
+                    a.ask(Alerts(7), cx);
+                },
+                Wants::WhatIsKept,
+            ),
+        ];
+        let stage = Stage::new(cx);
+        for (who, act, brings) in rows {
+            let asked = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
+            assert_eq!(
+                change(&stage, &asked, |a, cx| {
+                    act(a, cx);
+                    a.brings
+                }),
+                brings,
+                "{who}"
+            );
+        }
+    }
+
+    /// The person reads again while nobody answers. The next agent reads for them, and doesn't give what it has kept.
+    #[gpui::test]
+    fn a_wish_to_read_again_outlives_the_connection(cx: &mut TestAppContext) {
+        fn check<Q: Question>(stage: &Stage, question: Q) -> Entity<Asked<Q>> {
+            let asked = stage.cx.update(|cx| cx.new(Asked::<Q>::new));
+            change(stage, &asked, |a, cx| {
+                a.chosen = Some(question);
+                a.again(cx);
+                a.answer(Err(CommandError::unavailable()), cx);
+            });
+            assert!(matches!(state(stage, &asked), Shows::Unknown(Trouble::Away(_))));
+            asked
+        }
+        let stage = Stage::new(cx);
+        stage.agent.tools("linux", Tools::new([("systemd-inhibit", BLOCKER)]));
+        let hold = crate::data::tests::silence(&stage);
+        stage.link().reconnect();
+        stage.until("nobody answers", || stage.cx.read(|cx| standing(cx).away().is_some()));
+        let (alerts, awake) = (check(&stage, Alerts(5)), check(&stage, Awake("A")));
+        drop(hold);
+        stage.until("both are read", || {
+            matches!(state(&stage, &alerts), Shows::Then(..)) && matches!(state(&stage, &awake), Shows::Then(..))
+        });
+        assert_eq!(change(&stage, &alerts, |a, _| a.brings), Wants::Anew);
+        assert_eq!(change(&stage, &awake, |a, _| a.brings), Wants::Anew);
+    }
+
+    /// The agent does one job of a kind at a time: a click on "Read again" ends the one that brings what is kept, a second click ends
+    /// nothing.
+    #[gpui::test]
+    fn a_second_click_on_read_again_does_not_begin_the_job_again(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let (tools, goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+        stage.agent.tools("linux", tools);
+        let asked = stage.cx.update(|cx| cx.new(Asked::<Awake>::new));
+        let gives_way = || change(&stage, &asked, |a, _| a.another);
+        change(&stage, &asked, |a, cx| a.ask(Awake("A"), cx));
+        change(&stage, &asked, |a, cx| a.again(cx));
+        assert!(gives_way());
+        drop(goes_on);
+        stage.until("the reading for the person began", || !gives_way());
+        change(&stage, &asked, |a, cx| a.again(cx));
+        assert!(!gives_way());
+        stage.until("it is read", || matches!(state(&stage, &asked), Shows::Then(..)));
+    }
+
     /// The person chooses another folder while the first is searched, and then cancels.
     #[gpui::test]
     fn a_job_gives_way_to_the_newer_question_and_its_cancel_is_told(cx: &mut TestAppContext) {
@@ -638,7 +794,7 @@ mod tests {
                 reason: String::new(),
                 held_for: None,
             }],
-            ..SleepReport::default()
+            ..SleepReport::at(Timestamp(1))
         };
         type End<'a> = &'a dyn Fn(&mut Asked<Awake>, &mut Context<Asked<Awake>>);
         let ends: [(&str, End); 3] = [
@@ -693,7 +849,7 @@ mod tests {
         let (tools, goes_on) = holds();
         change(&stage, &asked, |a, cx| {
             a.chosen = Some(Awake("A"));
-            a.answer(Ok(SleepReport::default()), cx);
+            a.answer(Ok(SleepReport::at(Timestamp(1))), cx);
         });
         assert!(matches!(state(&stage, &asked), Shows::Renews(..)));
         stage.cx.executor().advance_clock(LOOKS_BY_JOB);

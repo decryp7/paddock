@@ -3,6 +3,7 @@
 //! Impact uses the thresholds Windows Task Manager documents for "Startup impact" (CPU time and disk bytes in the
 //! first minutes after login): High above 1 s CPU or 3 MB of disk I/O, Medium above 300 ms or 300 KB, else Low.
 
+use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Where a startup entry is registered.
@@ -115,8 +116,6 @@ pub struct StartupEntry {
     pub location: StartupLocation,
     /// Whether it runs.
     pub state: StartupState,
-    /// The executable's publisher (signer), when known.
-    pub publisher: Option<String>,
     /// Its measured cost.
     pub impact: StartupImpact,
 }
@@ -141,18 +140,6 @@ pub fn source_of<'a>(exe: &str, entries: &'a [StartupEntry]) -> Option<&'a Start
     entries
         .iter()
         .find(|e| e.exe.as_deref().map(norm).as_deref() == Some(target.as_str()))
-}
-
-/// Who an entry belongs to, for the startup manager's filter (WP-34).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum StartupOrigin {
-    /// Part of the operating system (Apple's agents, Windows' own tasks, system services).
-    Os,
-    /// Not the OS's, but the program names a publisher (signed).
-    Signed,
-    /// Everything else: unsigned or unknown.
-    Other,
 }
 
 fn norm_path(s: &str) -> String {
@@ -184,23 +171,8 @@ pub fn is_os_owned(entry: &StartupEntry, os: crate::os::Os) -> bool {
             in_windows
                 || (entry.id.starts_with("task:") && name.starts_with("/microsoft/windows/"))
                 || (entry.id.starts_with("task:") && norm_path(&entry.id).contains(":/microsoft/windows/"))
-                || entry
-                    .publisher
-                    .as_deref()
-                    .is_some_and(|p| p.eq_ignore_ascii_case("Microsoft Windows"))
         }
         Os::Linux => under(&["/usr/lib/", "/usr/lib64/", "/usr/libexec/", "/usr/sbin/", "/lib/", "/sbin/"]),
-    }
-}
-
-/// Classifies an entry: the OS's own first, then signed (a publisher is known), else other.
-pub fn origin(entry: &StartupEntry, os: crate::os::Os) -> StartupOrigin {
-    if is_os_owned(entry, os) {
-        StartupOrigin::Os
-    } else if entry.publisher.as_deref().is_some_and(|p| !p.trim().is_empty()) {
-        StartupOrigin::Signed
-    } else {
-        StartupOrigin::Other
     }
 }
 
@@ -210,8 +182,6 @@ pub fn origin(entry: &StartupEntry, os: crate::os::Os) -> StartupOrigin {
 pub struct StartupFilter {
     /// Hide the operating system's own entries.
     pub hide_os: bool,
-    /// Hide entries with a known publisher (the OS's are counted separately).
-    pub hide_signed: bool,
 }
 
 /// The startup list after the filter, with the counts the toggles show.
@@ -224,8 +194,6 @@ pub struct StartupOverview {
     pub total: u32,
     /// How many are the operating system's.
     pub os_count: u32,
-    /// How many are signed and not the OS's.
-    pub signed_count: u32,
     /// What could not be read (a source the OS refused or that failed), one sentence each: the list is then partial and the page
     /// says so instead of presenting it as everything.
     #[serde(default)]
@@ -233,30 +201,21 @@ pub struct StartupOverview {
     /// Who read the login items and background tasks (macOS).
     #[serde(default)]
     pub btm_via: crate::read_via::ReadVia,
-    /// Whether this system's reader reads publishers. `false` (Windows in 1.1.1, ADR 0033 D8) means no entry has one, so the
-    /// "Hide signed apps" filter cannot work and the page says so; it is the engine's answer, never decided from the OS name.
-    #[serde(default = "signer_read_default")]
-    pub signer_read: bool,
+    /// When they were read (macOS; they are kept for up to five minutes, and a refusal until somebody reads again). `None`: together
+    /// with the rest of the list.
+    #[serde(default)]
+    pub btm_at: Option<Timestamp>,
     /// What the list covers and does not, once, under the list (Windows: Run and RunOnce keys and Startup folders; ADR 0033 §4.1).
     /// Coverage is not a failure, so it is not in `unavailable`.
     #[serde(default)]
     pub coverage: Option<String>,
 }
 
-fn signer_read_default() -> bool {
-    true
-}
-
 impl StartupOverview {
-    /// The same overview with the login items read by `via`.
-    pub fn with_btm_via(mut self, via: crate::read_via::ReadVia) -> StartupOverview {
+    /// The same overview with the login items read by `via`, at `at` when that was earlier than the rest of the list.
+    pub fn with_btm(mut self, via: crate::read_via::ReadVia, at: Option<Timestamp>) -> StartupOverview {
         self.btm_via = via;
-        self
-    }
-
-    /// The same overview with `signer_read` set.
-    pub fn with_signer_read(mut self, read: bool) -> StartupOverview {
-        self.signer_read = read;
+        self.btm_at = at;
         self
     }
 
@@ -270,29 +229,22 @@ impl StartupOverview {
 /// Applies `filter` to `entries`.
 pub fn overview(entries: Vec<StartupEntry>, filter: StartupFilter, os: crate::os::Os) -> StartupOverview {
     let total = entries.len() as u32;
-    let (mut os_count, mut signed_count) = (0, 0);
+    let mut os_count = 0;
     let kept = entries
         .into_iter()
-        .filter(|e| match origin(e, os) {
-            StartupOrigin::Os => {
-                os_count += 1;
-                !filter.hide_os
-            }
-            StartupOrigin::Signed => {
-                signed_count += 1;
-                !filter.hide_signed
-            }
-            StartupOrigin::Other => true,
+        .filter(|e| {
+            let of_the_system = is_os_owned(e, os);
+            os_count += u32::from(of_the_system);
+            !(of_the_system && filter.hide_os)
         })
         .collect();
     StartupOverview {
         entries: kept,
         total,
         os_count,
-        signed_count,
         unavailable: Vec::new(),
         btm_via: crate::read_via::ReadVia::Local,
-        signer_read: true,
+        btm_at: None,
         coverage: None,
     }
 }
@@ -310,7 +262,6 @@ pub(crate) mod fixtures {
             exe: Some(exe.into()),
             location: StartupLocation::UserRunKey,
             state: StartupState::Enabled,
-            publisher: None,
             impact: StartupImpact {
                 cpu_secs: 2.0,
                 disk_bytes: 0,
@@ -395,12 +346,6 @@ mod filter_tests {
     use super::*;
     use crate::os::Os;
 
-    fn signed(name: &str, exe: &str, publisher: &str) -> StartupEntry {
-        let mut e = entry(name, exe, ImpactRating::Low);
-        e.publisher = Some(publisher.into());
-        e
-    }
-
     #[test]
     fn the_os_owns_its_labels_and_folders() {
         let apple = entry("com.apple.Spotlight", "/System/Library/CoreServices/x", ImpactRating::Low);
@@ -427,7 +372,6 @@ mod filter_tests {
         task.exe = None;
         task.id = "task:\\Microsoft\\Windows\\Defrag\\ScheduledDefrag".into();
         assert!(is_os_owned(&task, Os::Windows));
-        assert!(is_os_owned(&signed("x", "D:\\a.exe", "Microsoft Windows"), Os::Windows));
         assert!(is_os_owned(
             &entry("gnome-keyring", "/usr/libexec/gnome-keyring-daemon", ImpactRating::Low),
             Os::Linux
@@ -492,56 +436,24 @@ mod filter_tests {
     }
 
     #[test]
-    fn the_overview_says_whether_signers_were_read_and_what_is_covered() {
+    fn the_overview_says_what_is_covered() {
         let o = overview(vec![], StartupFilter::default(), Os::Windows);
-        assert!(o.signer_read, "an engine that reads publishers says so by default");
         assert_eq!(o.coverage, None);
-        let o = o.with_signer_read(false).with_coverage(Some("Lists X.".into()));
-        assert!(!o.signer_read);
+        let o = o.with_coverage(Some("Lists X.".into()));
         assert_eq!(o.coverage.as_deref(), Some("Lists X."));
     }
 
     #[test]
-    fn origin_puts_the_os_before_signed() {
-        assert_eq!(origin(&signed("a", "/Applications/a", "Acme"), Os::Macos), StartupOrigin::Signed);
-        assert_eq!(origin(&signed("b", "/usr/bin/b", "Apple"), Os::Macos), StartupOrigin::Os);
-        assert_eq!(origin(&entry("c", "/opt/c", ImpactRating::Low), Os::Macos), StartupOrigin::Other);
-        assert_eq!(origin(&signed("d", "/opt/d", "  "), Os::Macos), StartupOrigin::Other);
-    }
-
-    #[test]
     fn the_filter_hides_and_counts() {
-        let list = vec![
+        let list = [
             entry("com.apple.a", "/System/a", ImpactRating::Low),
-            signed("Slack", "/Applications/Slack", "Slack Technologies"),
+            entry("Slack", "/Applications/Slack", ImpactRating::Low),
             entry("mystery", "/tmp/mystery", ImpactRating::High),
         ];
-        let all = overview(list.clone(), StartupFilter::default(), Os::Macos);
-        assert_eq!((all.entries.len(), all.total, all.os_count, all.signed_count), (3, 3, 1, 1));
-        let no_os = overview(
-            list.clone(),
-            StartupFilter {
-                hide_os: true,
-                hide_signed: false,
-            },
-            Os::Macos,
-        );
-        assert_eq!(
-            no_os.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-            ["Slack", "mystery"]
-        );
-        let both = overview(
-            list.clone(),
-            StartupFilter {
-                hide_os: true,
-                hide_signed: true,
-            },
-            Os::Macos,
-        );
-        assert_eq!(both.entries.len(), 1);
-        assert_eq!(both.entries[0].name, "mystery");
-        // The counts do not depend on the filter, so the toggles can always show them.
-        assert_eq!((both.total, both.os_count, both.signed_count), (3, 1, 1));
-        assert!(overview(vec![], StartupFilter::default(), Os::Linux).entries.is_empty());
+        for (hide_os, left) in [(false, &["com.apple.a", "Slack", "mystery"][..]), (true, &["Slack", "mystery"])] {
+            let o = overview(list.to_vec(), StartupFilter { hide_os }, Os::Macos);
+            assert_eq!(o.entries.iter().map(|e| &*e.name).collect::<Vec<_>>(), left);
+            assert_eq!((o.total, o.os_count), (3, 1), "counted either way");
+        }
     }
 }

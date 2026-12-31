@@ -11,6 +11,7 @@ use dyno_core::activity::ActivityEntry;
 use dyno_core::alerts::Alert;
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_platform::fake::{process, Fake};
 use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
 use std::path::{Path, PathBuf};
@@ -397,7 +398,7 @@ impl crate::link::Agent for Scripted {
         self.asked.lock().unwrap().push(request);
         answer.ok_or_else(|| CommandError::new(ErrorCode::Timeout, "The script has no answer."))
     }
-    fn call_only(&self, request: Request, _: &crate::link::AgentRun) -> Result<Reply, CommandError> {
+    fn call_as(&self, request: Request, _: Wants, _: Option<&crate::link::AgentRun>) -> Result<Reply, CommandError> {
         self.call(request)
     }
     fn call_within(&self, request: Request, _: Duration) -> Result<Reply, CommandError> {

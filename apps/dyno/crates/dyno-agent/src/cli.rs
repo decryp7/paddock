@@ -10,6 +10,7 @@ use crate::wire;
 use crate::{Running, StartError};
 use dyno_core::names;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
+use dyno_core::read_at::Wants;
 use paddock_ipc::{BodyOptions, BodyPeer};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -186,14 +187,28 @@ pub fn connect(dirs: &Dirs) -> Result<(BodyPeer<Message>, Discovery), String> {
     Ok((peer, d))
 }
 
+/// So long an ordinary answer may take.
+const ASK: Duration = Duration::from_secs(15);
+
 /// Sends one request and unwraps the reply.
 pub fn ask(peer: &BodyPeer<Message>, request: Request) -> Result<Reply, String> {
-    ask_within(peer, request, Duration::from_secs(15))
+    ask_within(peer, request, ASK)
 }
 
 /// Like [`ask`] with an explicit deadline, for requests that read slow system sources (hardware inventory, diagnostics).
 pub fn ask_within(peer: &BodyPeer<Message>, request: Request, within: Duration) -> Result<Reply, String> {
-    match peer.call(Message::Request(Box::new(request)), within) {
+    ask_as(peer, request, Wants::WhatIsKept, within)
+}
+
+/// The same for somebody who may want it read anew.
+pub fn ask_as(peer: &BodyPeer<Message>, request: Request, wants: Wants, within: Duration) -> Result<Reply, String> {
+    match peer.call(
+        Message::Request {
+            request: Box::new(request),
+            wants,
+        },
+        within,
+    ) {
         Ok(Message::Reply(r)) => (*r).map_err(|e| e.message),
         Ok(_) => Err("The agent sent something unexpected.".into()),
         Err(e) => Err(e.to_string()),
@@ -203,9 +218,19 @@ pub fn ask_within(peer: &BodyPeer<Message>, request: Request, within: Duration) 
 /// Starts the job `spec`, waits until it ends and returns what it produced, or the message it ended with. For callers that
 /// want the answer and have nothing to show meanwhile (the CLI, the tests); the app shows the progress instead.
 pub fn run_job(peer: &BodyPeer<Message>, spec: dyno_core::jobs::JobSpec, within: Duration) -> Result<dyno_core::jobs::JobOutput, String> {
+    run_job_as(peer, spec, Wants::WhatIsKept, within)
+}
+
+/// The same for somebody who may want it read anew.
+pub fn run_job_as(
+    peer: &BodyPeer<Message>,
+    spec: dyno_core::jobs::JobSpec,
+    wants: Wants,
+    within: Duration,
+) -> Result<dyno_core::jobs::JobOutput, String> {
     use paddock_jobs::wire::WireState;
     let started = std::time::Instant::now();
-    let Reply::Job(job) = ask(peer, Request::StartJob { spec })? else {
+    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, ASK)? else {
         return Err("The agent sent something unexpected.".into());
     };
     loop {
@@ -395,9 +420,9 @@ fn view() -> Result<(), String> {
 fn once() -> Result<(), String> {
     let mut p = dyno_platform::platform(&std::env::temp_dir());
     let t = crate::agent::now();
-    p.sensors.sample(t);
+    p.sensors.sample(t).map_err(|e| e.to_string())?;
     std::thread::sleep(Duration::from_millis(1_000));
-    let sample = p.sensors.sample(crate::agent::now());
+    let sample = p.sensors.sample(crate::agent::now()).map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&sample).map_err(|e| e.to_string())?);
     Ok(())
 }

@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub use mac::{Mac, MacError, SecureOn};
-pub use neighbours::{Neighbour, NeighbourState};
+pub use neighbours::{Neighbour, NeighbourState, NAME_NOT_ASKED};
 pub use plan::{NetIf, SendPlan};
 pub use readiness::{ItemState, ReadinessItem, ReadinessKind, ThisPcWol};
 pub use wake::{Answer, AnswerHow, WolOutcome};
@@ -283,6 +283,7 @@ pub struct WolView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics::Reading;
 
     fn dev(id: u64, name: &str, mac: [u8; 6]) -> WolDevice {
         WolDevice {
@@ -357,7 +358,7 @@ mod tests {
 
     fn nb(mac: [u8; 6], ip: &str, state: NeighbourState) -> Neighbour {
         Neighbour {
-            name: None,
+            name: Reading::Available(None),
             mac: Mac(mac),
             ip: ip.into(),
             interface: "en0".into(),

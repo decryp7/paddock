@@ -100,6 +100,7 @@ fn sample(at: Timestamp) -> SystemSample {
         total: total * GB,
         free: free * GB,
         removable,
+        read_at: Timestamp(0),
     };
     s.disks = vec![
         disk("System", "/", 1_000, 312, false),

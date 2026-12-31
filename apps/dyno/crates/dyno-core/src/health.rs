@@ -4,8 +4,10 @@ use crate::alarms::{Alarm, AlarmState};
 use crate::anomaly::Anomaly;
 use crate::facts::{DiskHealthStatus, FactKind, SystemFacts};
 use crate::forecast::Forecast;
-use crate::metrics::{derive_pressure, percent, MemoryPressure, SystemSample};
+use crate::issues::Counted;
+use crate::metrics::{derive_pressure, percent, MemoryPressure, Reading, SystemSample};
 use crate::ports::PlatformError;
+use crate::read_at::ReadAt;
 use crate::startup::{ImpactRating, StartupEntry};
 use crate::time::Timestamp;
 use crate::units::{bytes, duration, storage};
@@ -93,8 +95,10 @@ pub struct NotChecked {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthReport {
-    /// When.
+    /// When the measurements were made that it is about.
     pub at: Timestamp,
+    /// When the state of the disks, the updates and the pending restart were read. Dyno reads them less often.
+    pub facts_at: Timestamp,
     /// 0–100.
     pub score: u32,
     /// In a word.
@@ -156,8 +160,8 @@ pub struct HealthInput<'a> {
     pub now: Timestamp,
     /// The latest sample.
     pub sample: &'a SystemSample,
-    /// Slow facts.
-    pub facts: &'a SystemFacts,
+    /// Slow facts, and when they were read.
+    pub facts: &'a ReadAt<SystemFacts>,
     /// The system volume's id.
     pub system_disk: &'a str,
     /// Disk forecasts (disk id, forecast).
@@ -167,13 +171,15 @@ pub struct HealthInput<'a> {
     /// Current anomalies.
     pub anomalies: &'a [Anomaly],
     /// App crashes in the last 7 days.
-    pub crashes_7d: u32,
+    pub crashes_7d: Reading<Counted<u32>>,
     /// Disk and battery life forecasts (only ones that need attention cost points).
     pub lifespans: &'a [crate::lifespan::LifeForecast],
     /// The alarm list; those in [`AlarmState::Active`] (condition holds, not acknowledged, not shelved) cap the score.
     pub alarms: &'a [Alarm],
     /// Why the startup list could not be read (so `startup` is empty for that reason, not because nothing starts).
     pub startup_unread: Option<&'a PlatformError>,
+    /// What else could not be read: a noun phrase ("Free space over the last days") and why.
+    pub unread: Vec<(&'static str, String)>,
 }
 
 /// The band an active alarm of `severity` caps the score at, if any (Info does not cap).
@@ -197,6 +203,7 @@ pub fn grade(score: u32) -> Grade {
 /// Scores the machine.
 pub fn assess(i: &HealthInput<'_>) -> HealthReport {
     let mut r: Vec<HealthReason> = Vec::new();
+    let facts = i.facts.value();
     let mut add = |id: &str, title: String, detail: String, impact: u32, severity: Severity| {
         r.push(HealthReason {
             id: id.into(),
@@ -208,7 +215,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         });
     };
 
-    if let Some(disks) = i.facts.disks.value() {
+    if let Some(disks) = facts.disks.value() {
         for d in disks {
             let (impact, severity, word) = match d.status {
                 DiskHealthStatus::Unhealthy => (40, Severity::Critical, "is failing"),
@@ -329,7 +336,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         );
     }
 
-    let restart = i.facts.restart_pending.value() == Some(&true);
+    let restart = facts.restart_pending.value() == Some(&true);
     if restart {
         add(
             "restartPending",
@@ -339,7 +346,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
             Severity::Warning,
         );
     }
-    if let Some(n) = i.facts.pending_updates.value().filter(|n| **n > 0) {
+    if let Some(n) = facts.pending_updates.value().filter(|n| **n > 0) {
         add(
             "updates",
             format!("{n} update{} waiting", if *n == 1 { "" } else { "s" }),
@@ -377,10 +384,12 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         );
     }
 
-    if i.crashes_7d >= 5 {
+    if let Some(crashes) = i.crashes_7d.value().filter(|c| c.seen >= 5) {
+        let mut words = crashes.words();
+        words[..1].make_ascii_uppercase();
         add(
             "crashes",
-            format!("{} app crashes this week", i.crashes_7d),
+            format!("{words} app crashes this week"),
             "Frequent crashes point at a broken update, a driver or failing hardware.".into(),
             10,
             Severity::Warning,
@@ -429,14 +438,15 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         .collect();
     reasons.extend(r);
     HealthReport {
-        at: i.now,
+        at: i.sample.at,
+        facts_at: i.facts.at(),
         score,
         grade: grade(score),
         performance_score,
         capped_by,
         reasons,
         not_checked: {
-            let mut gaps = not_checked(i.facts);
+            let mut gaps = not_checked(facts);
             if let Some(e) = i.startup_unread {
                 let kind = match e {
                     PlatformError::Unsupported(_) => NotCheckedKind::NotReadYet,
@@ -446,6 +456,17 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
                     what: vec!["Startup items".into()],
                     why: e.to_string(),
                     kind,
+                });
+            }
+            let missing_crashes = match &i.crashes_7d {
+                Reading::Available(c) => c.left_out.clone().map(|why| ("Some app crashes", why)),
+                Reading::Unavailable(why) => Some(("App crashes", why.clone())),
+            };
+            for (what, why) in missing_crashes.into_iter().chain(i.unread.iter().cloned()) {
+                gaps.push(NotChecked {
+                    what: vec![what.into()],
+                    why,
+                    kind: NotCheckedKind::CouldNotRead,
                 });
             }
             gaps
@@ -462,6 +483,15 @@ mod tests {
     use crate::metrics::{BatterySample, PowerSource, Reading, Temperature};
     use crate::startup::fixtures::entry;
 
+    /// Facts that were read at the time 0.
+    fn dated(facts: &SystemFacts) -> ReadAt<SystemFacts> {
+        ReadAt::new(facts.clone(), Timestamp(0))
+    }
+
+    fn all_seen(crashes: u32) -> Reading<Counted<u32>> {
+        Reading::Available(Counted::all(crashes))
+    }
+
     fn run(
         sample: &SystemSample,
         facts: &SystemFacts,
@@ -473,12 +503,13 @@ mod tests {
         assess(&HealthInput {
             now: Timestamp(1),
             sample,
-            facts,
+            facts: &dated(facts),
             system_disk: "C:",
             forecasts,
             startup,
             anomalies,
-            crashes_7d: crashes,
+            crashes_7d: all_seen(crashes),
+            unread: Vec::new(),
             lifespans: &[],
             alarms: &[],
             startup_unread: None,
@@ -530,12 +561,13 @@ mod tests {
             assess(&HealthInput {
                 now: Timestamp(1),
                 sample: &s,
-                facts: &facts,
+                facts: &dated(&facts),
                 system_disk: "C:",
                 forecasts: &[],
                 startup: &[],
                 anomalies: &[],
-                crashes_7d: 0,
+                crashes_7d: all_seen(0),
+                unread: Vec::new(),
                 lifespans: &[],
                 alarms: &[],
                 startup_unread: Some(e),
@@ -712,12 +744,13 @@ mod tests {
             assess(&HealthInput {
                 now: Timestamp(1),
                 sample: &s,
-                facts: &facts,
+                facts: &dated(&facts),
                 system_disk: "C:",
                 forecasts: &[],
                 startup: &[],
                 anomalies: &[],
-                crashes_7d: 0,
+                crashes_7d: all_seen(0),
+                unread: Vec::new(),
                 lifespans: l,
                 alarms: &[],
                 startup_unread: None,
@@ -772,12 +805,13 @@ mod tests {
         assess(&HealthInput {
             now: Timestamp(1_000),
             sample,
-            facts: &facts,
+            facts: &dated(&facts),
             system_disk: "C:",
             forecasts: &[],
             startup: &[],
             anomalies: &[],
-            crashes_7d: 0,
+            crashes_7d: all_seen(0),
+            unread: Vec::new(),
             lifespans: &[],
             alarms,
             startup_unread: None,

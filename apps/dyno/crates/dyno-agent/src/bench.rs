@@ -72,8 +72,11 @@ pub trait BenchEnv: Send + Sync {
     /// Whether the machine runs on battery now (`None` when unknown or no battery).
     fn on_battery(&self) -> Option<bool>;
     /// The volumes mounted now (the disk map's list); empty where the agent has none.
-    fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-        Vec::new()
+    ///
+    /// # Errors
+    /// The system did not give its list, and why.
+    fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+        Ok(Vec::new())
     }
     /// Memory available to start new work now, bytes (`None` when the agent has no reading).
     fn available_memory(&self) -> Option<u64> {
@@ -900,10 +903,13 @@ impl BenchCentre {
             // The disk test is one measurement per drive; every other kind runs once.
             let targets: Vec<Option<disk_target::Target>> = if *kind == BenchKind::Disk {
                 let env = lock(&self.inner.env).clone();
-                disk_target::resolve(plan, &env.volumes(), &self.inner.scratch_root)
-                    .into_iter()
-                    .map(Some)
-                    .collect()
+                match env.volumes() {
+                    Ok(volumes) => disk_target::resolve(plan, &volumes, &self.inner.scratch_root),
+                    Err(why) => vec![disk_target::not_listed(&why, &self.inner.scratch_root)],
+                }
+                .into_iter()
+                .map(Some)
+                .collect()
             } else {
                 vec![None]
             };
@@ -1238,8 +1244,8 @@ mod tests {
             None
         }
 
-        fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-            self.volumes.clone()
+        fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+            Ok(self.volumes.clone())
         }
 
         fn space(&self, _: &str) -> Option<(u64, u64)> {

@@ -4,14 +4,17 @@ use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::lines::{answered, fixed, hears, list, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, row, said, title};
 use crate::pages::source::source;
-use crate::pages::words::{count, duration, Short};
-use dyno_core::extras::sleep::{Prevents, SleepBlocker, SleepReport, WakeEvent};
+use crate::pages::words::{count, duration, moment, Short};
+use dyno_core::extras::sleep::{Prevents, SleepBlocker, SleepReport, WakeEvent, WakeLog};
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::metrics::Reading;
 use dyno_core::read_via::ReadVia;
+use dyno_core::time::Timestamp;
 use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{div, AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use jiff::tz::TimeZone;
 use paddock_desktop::state::Instead;
 
 /// The tab.
@@ -70,7 +73,12 @@ impl Sleep {
     fn sees(&mut self, cx: &mut Context<Self>) {
         let report = answered(&self.read, cx);
         let blockers = report.map(|r| r.blockers.iter().map(blocker).collect());
-        let wakes = report.map(|r| r.wakes.iter().map(|w| wake(w, Region::get(cx))).collect());
+        let wakes = report.and_then(|r| {
+            r.wakes.value().map(|log| {
+                let (zone, region) = (TimeZone::system(), Region::get(cx));
+                log.events.iter().map(|w| wake(w, r.at, &zone, region)).collect()
+            })
+        });
         self.blockers.holds_lines(blockers.unwrap_or_default(), cx);
         self.wakes.holds_lines(wakes.unwrap_or_default(), cx);
         cx.notify();
@@ -113,32 +121,34 @@ impl Sleep {
             .into_any_element(),
             None => whole(&self.blockers),
         };
-        let wakes = match &report.wakes_unavailable {
-            Some(why) => Instead::away("no-wakes", "Could not read the recent wakes", why.clone()).into_any_element(),
-            None if report.wakes.is_empty() => Instead::nothing(
+        let wakes = match &report.wakes {
+            Reading::Unavailable(why) => Instead::away("no-wakes", "Could not read the recent wakes", why.clone()).into_any_element(),
+            Reading::Available(log) if log.events.is_empty() => Instead::nothing(
                 "no-wakes",
                 "No wakes recorded",
-                "The system log holds no wake events for the recent past.",
+                reaches(log, report.at, &TimeZone::system(), region),
             )
             .into_any_element(),
-            None => whole(&self.wakes),
+            Reading::Available(log) => column(t.space.s2)
+                .child(said(t.text.body, reaches(log, report.at, &TimeZone::system(), region)).text_color(t.colors.text_muted))
+                .child(whole(&self.wakes))
+                .into_any_element(),
         };
-        let many = |none: &Option<String>, n: usize, one, more| none.is_none().then(|| count(n as u64, one, more, region));
+        let many = |n: usize, one, more| count(n as u64, one, more, region);
+        let blocking = report
+            .blockers_unavailable
+            .is_none()
+            .then(|| many(report.blockers.len(), "program", "programs"));
+        let woken = report.wakes.value().map(|log| many(log.events.len(), "wake", "wakes"));
         let inside = column(t.space.s3)
             .child(
-                heading(
-                    "Keeping this computer awake",
-                    many(&report.blockers_unavailable, report.blockers.len(), "program", "programs"),
-                )
-                .child(div().flex_1())
-                .child(self.read.read(cx).refresh("read-sleep")),
+                heading("Keeping this computer awake", blocking)
+                    .child(div().flex_1())
+                    .child(self.read.read(cx).refresh("read-sleep")),
             )
             .children(via)
             .child(blockers)
-            .child(heading(
-                "Recent wakes",
-                many(&report.wakes_unavailable, report.wakes.len(), "wake", "wakes"),
-            ))
+            .child(heading("Recent wakes", woken))
             .child(wakes);
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
     }
@@ -184,17 +194,20 @@ fn held(printed: &str) -> String {
     }
 }
 
-fn wake(wake: &WakeEvent, region: &Region) -> Line {
-    let when = wake.when.as_deref().map(|when| woke(when, region));
+fn wake(wake: &WakeEvent, now: Timestamp, zone: &TimeZone, region: &Region) -> Line {
+    let when = wake.at.map(|at| moment(at, now, zone, region));
     vec![short(Short::or(when, "The system does not say when.")), words(wake.reason.clone())]
 }
 
-/// The time as the system's log has it, "2026-10-22 08:01:12 +0800", in the person's way. Another text stays as it is.
-fn woke(printed: &str, region: &Region) -> String {
-    let time = printed.get(..19).map(|front| front.parse::<jiff::civil::DateTime>());
-    match time {
-        Some(Ok(at)) => region.date_time(at),
-        _ => printed.into(),
+/// How far the record goes: "From 22 Oct 2026, 08:01 to 14:20."
+fn reaches(log: &WakeLog, read: Timestamp, zone: &TimeZone, region: &Region) -> String {
+    match log.since {
+        Some(since) => format!(
+            "From {} to {}.",
+            moment(since, read, zone, region),
+            moment(read, read, zone, region)
+        ),
+        None => "The system keeps only the last wake.".into(),
     }
 }
 
@@ -210,16 +223,28 @@ mod tests {
             all.map(|t| plain(&held(t))),
             ["42 min 17 s", "1 d 2 h", "9 s", "since Monday", "1:2", "00:61:00", ""]
         );
-        let all = [
-            "2026-10-22 08:01:12 +0800",
-            "2026-10-22T08:01:12",
-            "Last wake: 0",
-            "é2026-10-22 08:01:1",
-        ];
-        assert_eq!(
-            all.map(|t| plain(&woke(t, &british()))),
-            ["22 Oct 2026, 08:01", "22 Oct 2026, 08:01", "Last wake: 0", "é2026-10-22 08:01:1"]
-        );
+    }
+
+    /// The time of a wake is its own, and the record says from when to when it goes.
+    #[test]
+    fn a_wake_has_its_own_time_and_the_record_its_span() {
+        let (at, now) = (Timestamp(1_792_656_072_000), Timestamp(1_792_678_800_000));
+        let line = |at| {
+            let event = WakeEvent {
+                at,
+                reason: "The lid".into(),
+            };
+            super::super::tests::line(&wake(&event, now, &TimeZone::UTC, &british()))
+        };
+        assert_eq!(line(Some(at)), "08:01 | The lid");
+        assert_eq!(line(None), "not known | The lid");
+        let span = |since| {
+            let log = WakeLog { events: Vec::new(), since };
+            plain(&reaches(&log, now, &TimeZone::UTC, &british()))
+        };
+        assert_eq!(span(Some(at)), "From 08:01 to 14:20.");
+        assert_eq!(span(Some(Timestamp(at.0 - 86_400_000))), "From 21 Oct 2026, 08:01 to 14:20.");
+        assert_eq!(span(None), "The system keeps only the last wake.");
     }
 
     #[test]

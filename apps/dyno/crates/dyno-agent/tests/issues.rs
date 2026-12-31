@@ -215,7 +215,11 @@ fn crashes_fill_the_history_chart_the_health_reason_and_the_weekly_report() {
     .unwrap() else {
         panic!("history")
     };
-    assert!(hist.crashes.iter().map(|d| d.crashes).sum::<u32>() >= 6, "{:?}", hist.crashes);
+    assert!(
+        hist.crashes.value().unwrap().seen.iter().map(|d| d.crashes).sum::<u32>() >= 6,
+        "{:?}",
+        hist.crashes
+    );
     // Health: wait for the first sample, then the "crashing apps" reason is there.
     let mut report = None;
     for _ in 0..100 {
@@ -238,7 +242,7 @@ fn crashes_fill_the_history_chart_the_health_reason_and_the_weekly_report() {
     let Reply::Report(w) = ask(&peer, Request::WeeklyReport { weeks_ago: 0 }).unwrap() else {
         panic!("report")
     };
-    assert_eq!(w.crashes, 6);
+    assert_eq!(w.crashes.value().map(|c| c.seen), Some(6), "{:?}", w.crashes);
 }
 
 #[test]

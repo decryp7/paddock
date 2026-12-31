@@ -4,6 +4,8 @@ use crate::disk::volume::is_plumbing_mount;
 use crate::forecast::Forecast;
 use crate::health::Severity;
 use crate::history::{Consumer, HistoryPoint};
+use crate::issues::Counted;
+use crate::metrics::Reading;
 use crate::time::{offset_label, to_local, LocalZone, Timestamp};
 use crate::units::{bytes, storage};
 use serde::{Deserialize, Serialize};
@@ -29,7 +31,7 @@ pub struct WeeklyReport {
     /// Biggest consumers.
     pub top_apps: Vec<Consumer>,
     /// App crashes.
-    pub crashes: u32,
+    pub crashes: Reading<Counted<u32>>,
     /// Alerts raised.
     pub alerts: u32,
     /// A few sentences.
@@ -104,7 +106,7 @@ pub struct ReportInput<'a> {
     /// Score a week ago, if recorded.
     pub score_before: Option<u32>,
     /// Crashes.
-    pub crashes: u32,
+    pub crashes: Reading<Counted<u32>>,
     /// Alerts.
     pub alerts: u32,
     /// Recorded scores this week.
@@ -162,11 +164,12 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
         c if c < 0 => highlights.push(format!("The health score fell by {} points to {score_now}.", -c)),
         _ => {}
     }
-    if i.crashes > 0 {
-        let one = i.crashes == 1;
+    if let Some(crashes) = i.crashes.value().filter(|c| c.seen > 0) {
+        let one = *crashes == Counted { seen: 1, left_out: None };
+        let mut words = crashes.words();
+        words[..1].make_ascii_uppercase();
         highlights.push(format!(
-            "{} app crash{} {} recorded.",
-            i.crashes,
+            "{words} app crash{} {} recorded.",
             if one { "" } else { "es" },
             if one { "was" } else { "were" }
         ));
@@ -185,7 +188,9 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
     for h in i.hardware.iter().take(3) {
         highlights.push(h.clone());
     }
-    let nothing_to_report = i.points.is_empty() && i.issues.is_empty() && i.crashes == 0 && i.alerts == 0 && i.top_apps.is_empty();
+    // What isn't known of the crashes stands in the report beside the sentence.
+    let no_crash = i.crashes.value().is_none_or(|c| c.seen == 0);
+    let nothing_to_report = i.points.is_empty() && i.issues.is_empty() && no_crash && i.alerts == 0 && i.top_apps.is_empty();
     let mut issues = i.issues;
     issues.truncate(MAX_LISTED);
     WeeklyReport {
@@ -205,6 +210,23 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
         issues,
         hardware: i.hardware,
         nothing_to_report,
+    }
+}
+
+fn nothing(r: &WeeklyReport) -> String {
+    const NOTHING: &str = "Nothing to report for this week: Dyno recorded no history or issues.";
+    match r.crashes.value() {
+        Some(Counted { left_out: None, .. }) => NOTHING.into(),
+        _ => format!("{NOTHING} App crashes: {}.", crashes_words(&r.crashes)),
+    }
+}
+
+/// "3", "at least 3 (Core dumps: ...)", "not known (Core dumps: ...)".
+fn crashes_words(crashes: &Reading<Counted<u32>>) -> String {
+    match crashes {
+        Reading::Available(Counted { seen, left_out: None }) => seen.to_string(),
+        Reading::Available(some @ Counted { left_out: Some(why), .. }) => format!("{} ({why})", some.words()),
+        Reading::Unavailable(why) => format!("not known ({why})"),
     }
 }
 
@@ -320,7 +342,7 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         offset_label(r.to, zone)
     );
     if r.nothing_to_report {
-        o.push_str("Nothing to report for this week: Dyno recorded no history or issues.\n");
+        o.push_str(&format!("{}\n", nothing(r)));
         return o;
     }
     o.push_str("## Highlights\n\n");
@@ -334,7 +356,11 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
     }
     o.push_str(&format!(
         "\n## Resource use\n\n- CPU: {:.0}% on average, peak {:.0}%\n- Memory: {:.0}% in use on average\n- App crashes: {}\n- Alerts: {}\n",
-        r.avg_cpu, r.peak_cpu, r.avg_memory, r.crashes, r.alerts
+        r.avg_cpu,
+        r.peak_cpu,
+        r.avg_memory,
+        crashes_words(&r.crashes),
+        r.alerts
     ));
     if !r.top_apps.is_empty() {
         o.push_str("\n## Busiest apps\n\n| App | CPU (average) | Memory (average) |\n| --- | ---: | ---: |\n");
@@ -412,7 +438,7 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         offset_label(r.to, zone)
     ));
     if r.nothing_to_report {
-        o.push_str("<p>Nothing to report for this week: Dyno recorded no history or issues.</p>\n</body>\n</html>\n");
+        o.push_str(&format!("<p>{}</p>\n</body>\n</html>\n", e(&nothing(r))));
         return o;
     }
     o.push_str("<h2>Highlights</h2>\n<ul>\n");
@@ -429,7 +455,7 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
     }
     o.push_str(&format!(
         "<h2>Resource use</h2>\n<ul>\n<li>CPU: {:.0}% on average, peak {:.0}%</li>\n<li>Memory: {:.0}% in use on average</li>\n<li>App crashes: {}</li>\n<li>Alerts: {}</li>\n</ul>\n",
-        r.avg_cpu, r.peak_cpu, r.avg_memory, r.crashes, r.alerts
+        r.avg_cpu, r.peak_cpu, r.avg_memory, crashes_words(&r.crashes), r.alerts
     ));
     if !r.top_apps.is_empty() {
         o.push_str("<h2>Busiest apps</h2>\n<table>\n<tr><th>App</th><th class=\"n\">CPU (average)</th><th class=\"n\">Memory (average)</th></tr>\n");
@@ -545,6 +571,10 @@ mod tests {
 
     const UTC: &FixedZone = &FixedZone::UTC;
 
+    fn seen(crashes: u32) -> Reading<Counted<u32>> {
+        Reading::Available(Counted::all(crashes))
+    }
+
     fn input(points: &[HistoryPoint]) -> ReportInput<'_> {
         ReportInput {
             from: Timestamp(0),
@@ -553,7 +583,7 @@ mod tests {
             top_apps: vec![],
             score: Some(80),
             score_before: None,
-            crashes: 0,
+            crashes: seen(0),
             alerts: 0,
             score_trend: vec![],
             disks: vec![],
@@ -629,9 +659,18 @@ mod tests {
         assert!(md.contains("Nothing to report"));
         assert!(!md.contains("## Highlights"));
         assert!(to_html(&r, UTC).contains("Nothing to report"));
+        assert!(!to_markdown(&r, UTC).contains("App crashes"));
+        // Not known is said, and it is no crash either.
+        let mut i = input(&[]);
+        i.crashes = Reading::unavailable("Not allowed");
+        let r = weekly(i);
+        assert!(r.nothing_to_report);
+        for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
+            assert!(text.contains("App crashes: not known (Not allowed)."), "{text}");
+        }
         // Any one thing makes it a report.
         let mut i = input(&[]);
-        i.crashes = 1;
+        i.crashes = seen(1);
         assert!(!weekly(i).nothing_to_report);
     }
 
@@ -645,7 +684,7 @@ mod tests {
             forecast,
         };
         let mut i = input(&[]);
-        i.crashes = 1; // a week with something in it, so the exports have their sections
+        i.crashes = seen(1); // a week with something in it, so the exports have their sections
         i.disks = vec![
             disk("/", 500 << 30, 20 << 30, Forecast::FullInDays(12.0)),
             disk("/private/var/folders/ab/cdef0123/T/tmpXYZ", 0, 0, Forecast::NotEnoughData),
@@ -787,7 +826,7 @@ mod tests {
             memory_avg: 0,
         }];
         i.score_before = Some(70);
-        i.crashes = 2;
+        i.crashes = seen(2);
         let r = weekly(i);
         assert_eq!((r.avg_cpu, r.peak_cpu, r.avg_memory, r.score_change), (20.0, 90.0, 50.0, 10));
         assert_eq!(r.highlights.len(), 4);
@@ -795,7 +834,7 @@ mod tests {
         assert!(r.highlights[3].contains("2 app crashes"));
         let mut i = input(&pts);
         i.score_before = Some(90);
-        i.crashes = 1;
+        i.crashes = seen(1);
         let r = weekly(i);
         assert!(r.highlights.iter().any(|h| h.contains("fell by 10")));
         assert!(r.highlights.iter().any(|h| h.contains("1 app crash was")));
@@ -853,7 +892,7 @@ mod tests {
 
         let mut i = input(&[]);
         i.hardware = lines.clone();
-        i.crashes = 1;
+        i.crashes = seen(1);
         let r = weekly(i);
         assert!(r.highlights.iter().any(|h| h.starts_with("The CPU ran slower")));
         assert!(to_markdown(&r, UTC).contains("## Hardware\n\n- The CPU ran slower"));

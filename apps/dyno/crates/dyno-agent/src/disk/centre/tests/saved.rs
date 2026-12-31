@@ -430,7 +430,7 @@ fn a_map_of_a_different_disk_is_not_offered_and_comes_back_with_its_disk() {
     let mut a = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
     a.identity = Some("DISK-A".into());
     *lock(&r.lister.0) = vec![a];
-    r.centre.refresh();
+    r.centre.refresh().unwrap();
     assert!(!r.centre.hidden(&lock(&r.centre.scans)[0].clone()));
     assert_eq!(r.centre.scans().len(), 1);
 }

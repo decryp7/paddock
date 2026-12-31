@@ -11,9 +11,12 @@
 ### Changed
 
 - Critical alarms are always announced, in quiet hours too. The setting that could silence them is gone; if you had switched it off, critical alarms are heard again.
+- What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state of the Windows firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
+- Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
 
 ### Removed
 
+- The switch "Hide signed apps" for startup entries, and their publisher. No system ever filled it in, so the switch hid nothing.
 - The web window (roadmap 1706). From this source there is no app to install or start until the GPUI version. The agent, the command line and the administrator helper are unchanged. Version 1.1.0 stays on the releases page.
 
 ### Fixed

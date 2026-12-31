@@ -1,6 +1,7 @@
 //! What the list decides, over made-up processes.
 
 use super::model::*;
+use crate::pages::words::Short;
 use dyno_core::others::OtherUsers;
 use dyno_core::process::{Measured, Owner, ProcessRef, ProcessSample, RunState, UnavailableReason};
 use dyno_core::protocol::LiveUpdate;
@@ -150,6 +151,10 @@ fn what_is_not_known_stands_last_in_both_orders() {
     assert_eq!(pids, [40, 20, 11, 12, 10], "the same names stand by their numbers");
     list.sort(by("pid", Order::Down));
     assert_eq!(names(&list), "quiet player helper helper editor");
+    for order in [Order::Up, Order::Down] {
+        list.sort(by("user", order));
+        assert_eq!(list.rows().last().unwrap().name, "quiet", "whose account is not known");
+    }
 }
 
 #[test]
@@ -157,7 +162,7 @@ fn what_was_not_read_is_never_a_zero() {
     let list = model(some(), Shape::All);
     let quiet = list.rows().last().unwrap();
     assert_eq!(quiet.cpu, Err("The system does not let Dyno read this process"));
-    assert_eq!(quiet.user, None);
+    assert_eq!(quiet.user, Short::NotKnown("The system does not let Dyno read this process".into()));
     let mut half = process(1, "half", 0.0);
     half.disk_read_bps = Measured::unavailable(LOCKED);
     half.disk_write_bps = Measured::Value(5.0);
@@ -174,14 +179,17 @@ fn an_app_stands_for_its_processes() {
     let app = |all: &[ProcessSample]| {
         let list = model(all.to_vec(), Shape::Apps);
         let app = list.rows().iter().find(|r| r.count == 2).unwrap();
-        (app.user.clone(), app.pid, app.suspended)
+        (app.user.text(), app.pid, app.suspended)
     };
-    assert_eq!(app(&all), (Some("Several".into()), None, false));
+    assert_eq!(app(&all), ("Several".into(), None, false));
     all[1].state = RunState::Suspended;
     assert!(!app(&all).2);
     all[2].state = RunState::Suspended;
     all[2].user = Measured::Value("tester".into());
-    assert_eq!(app(&all), (Some("tester".into()), None, true));
+    assert_eq!(app(&all), ("tester".into(), None, true));
+    all[1].user = Measured::unavailable(LOCKED);
+    assert_eq!(app(&all).0, "not known", "it could be another one");
+    all[1].user = Measured::Value("tester".into());
     let list = model(all, Shape::Apps);
     let player = list.rows().iter().find(|r| r.name.to_lowercase() == "player").unwrap();
     assert_eq!((player.pid, player.open), (Some(20), None));
@@ -337,7 +345,7 @@ mod page {
     use crate::app::tests::Stage;
     use dyno_core::network::{Proto, SocketRow, SocketState};
     use dyno_core::ports::PlatformError;
-    use dyno_core::process::{ParentLink, SignatureInfo};
+    use dyno_core::process::{ListOrReason, ParentLink, SignatureInfo};
     use dyno_platform::fake::{details_of, FakeOp};
     use gpui::test_support::Page;
     use gpui::TestAppContext;
@@ -362,12 +370,12 @@ mod page {
         assert!(main.shows("2\u{a0}processes, 5\u{a0}% CPU, 4\u{a0}GB memory in use"));
         stage.agent.fake.with(|s| {
             let mut d = details_of(process(10, "editor", 30.0));
-            d.command_line = vec!["editor".into(), "x".repeat(200)];
+            d.command_line = ListOrReason::capped(vec!["editor".into(), "x".repeat(200)]);
             d.signature = SignatureInfo::Unsigned;
-            d.parents = vec![ParentLink {
+            d.parents = ListOrReason::capped(vec![ParentLink {
                 pid: 5,
                 name: "player".into(),
-            }];
+            }]);
             s.details.insert(d.process.reference(), d);
             s.sockets = vec![SocketRow {
                 pid: Some(10),
@@ -425,8 +433,10 @@ mod page {
     fn unavailable_shows_its_reason_never_zero(cx: &mut TestAppContext) {
         let mut hidden = process(10, "hidden", 0.0);
         hidden.cpu = Measured::unavailable(LOCKED);
+        hidden.user = Measured::unavailable(LOCKED);
         let (stage, main) = stage(cx, vec![hidden]);
-        stage.until("the list is there", || main.shows("cpu Hidden: Unavailable"));
+        stage.until("the list is there", || main.shows("cpu Hidden: not known"));
+        assert!(main.shows("not-known"), "the sign that has the reason under the pointer");
         assert!(!main.shows(&row("Hidden", "0")) && main.shows("memory Hidden: 100\u{a0}MB"));
     }
 

@@ -131,23 +131,39 @@ fn same_device(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What stands for the drives when the system gives no list of them.
+pub fn not_listed(why: &str, scratch_root: &Path) -> Target {
+    Target {
+        refusal: Some(format!("The drives are not known. {why}")),
+        ..unlisted("Drives".into(), scratch_root, scratch_root)
+    }
+}
+
+/// A drive of which nothing is known but its place.
+fn unlisted(name: String, mount: &Path, scratch_root: &Path) -> Target {
+    Target {
+        name,
+        mount: mount.to_path_buf(),
+        is_system: false,
+        scratch_root: scratch_root.to_path_buf(),
+        rotational: None,
+        fs: String::new(),
+        bus: None,
+        network: false,
+        capacity: None,
+        free: None,
+        folder_root: None,
+        refusal: None,
+    }
+}
+
 fn resolve_drives(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<Target> {
     if plan.drives.is_empty() {
         return vec![match volumes.iter().find(|v| is_system_mount(&v.mount)) {
             Some(v) => target_of(v, plan.allow_network, scratch_root),
             None => Target {
-                name: "System drive".into(),
-                mount: scratch_root.to_path_buf(),
                 is_system: true,
-                scratch_root: scratch_root.to_path_buf(),
-                rotational: None,
-                fs: String::new(),
-                bus: None,
-                network: false,
-                capacity: None,
-                free: None,
-                folder_root: None,
-                refusal: None,
+                ..unlisted("System drive".into(), scratch_root, scratch_root)
             },
         }];
     }
@@ -156,18 +172,8 @@ fn resolve_drives(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Ve
         .map(|id| match volumes.iter().find(|v| &v.id == id || &v.mount == id) {
             Some(v) => target_of(v, plan.allow_network, scratch_root),
             None => Target {
-                name: id.clone(),
-                mount: PathBuf::from(id),
-                is_system: false,
-                scratch_root: scratch_root.to_path_buf(),
-                rotational: None,
-                fs: String::new(),
-                bus: None,
-                network: false,
-                capacity: None,
-                free: None,
-                folder_root: None,
                 refusal: Some(format!("{id} is not connected any more.")),
+                ..unlisted(id.clone(), Path::new(id), scratch_root)
             },
         })
         .collect()

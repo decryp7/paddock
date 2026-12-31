@@ -421,6 +421,7 @@ mod tests {
             total,
             free: 1,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         };
         let mut s = base_sample();
         s.disks = vec![

@@ -26,11 +26,11 @@ pub struct EnergySample {
 pub struct AppUsageRow {
     /// The app.
     pub app: String,
-    /// Bytes received since its processes started.
+    /// Bytes received since its processes started. `None`: not measured, for none of its processes or not at all.
     pub bytes_in: Option<u64>,
-    /// Bytes sent since its processes started.
+    /// Bytes sent since its processes started. `None`: as `bytes_in`.
     pub bytes_out: Option<u64>,
-    /// Energy impact right now, summed over its processes.
+    /// Energy impact right now, summed over its processes. `None`: not measured. macOS tells it only for the busiest programs.
     pub energy_impact: Option<f32>,
 }
 

@@ -12,9 +12,11 @@ use crate::forecast::DiskTrend;
 use crate::grouping::AppGroup;
 use crate::health::HealthReport;
 use crate::history::{Consumer, HistoryPoint, HistoryRange};
+use crate::issues::Counted;
 use crate::metrics::{MemoryPressure, Reading, SystemSample};
 use crate::others::OtherUsers;
 use crate::process::{ProcessDetails, ProcessRef, ProcessSample};
+use crate::read_at::{ReadAt, Wants};
 use crate::report::WeeklyReport;
 use crate::settings::Settings;
 use crate::snapshot::{SnapshotDiff, SnapshotInfo};
@@ -80,13 +82,20 @@ use serde::{Deserialize, Serialize};
 /// Also in version 8 (still unreleased, so no further bump; Dyno ADR 0034): `Settings` gained `revision` (last field) and
 /// `Request::SaveSettings` gained `base_revision`; a save that names an older revision is refused as `ErrorCode::Stale`.
 ///
-/// Also in version 8 (still unreleased, so no further bump; ADR 0033, WP-4): `StartupOverview` gained `signer_read` and `coverage`, and
+/// Also in version 8 (still unreleased, so no further bump; ADR 0033, WP-4): `StartupOverview` gained `coverage`, and
 /// `StartupLocation` gained `UserRunOnceKey`, `MachineRunOnceKey` and `PackagedApp` appended after `LoginItem`. `tests/wire/startup.rs` pins both.
 ///
 /// Also in version 8 (still unreleased, so no further bump): `Reply::Diagnosis` holds a `Reading`, and `LockerList` gained `out_of_sight`.
 ///
 /// Also in version 8 (still unreleased, so no further bump; roadmap 937): fields where nothing had more than one meaning say which. They are
-/// `Reading<T>`, or `Reading<Option<T>>` where "there is none" is an answer too, and lists are `ListOrReason`: the firewall's types.
+/// `Reading<T>`, or `Reading<Option<T>>` where "there is none" is an answer too, and lists are `ListOrReason`: the firewall's types,
+/// `ProcessDetails`, `History.crashes`, `WeeklyReport.crashes`, `HostName`, `Neighbour`, `SystemInventory`, `SleepReport.wakes` and
+/// `DiskVolumes`. `UnusualItem.signing` and `SoftwareInventory.left_out` take the place of a bare "none". What nobody ever filled is gone:
+/// `StartupEntry.publisher` with `hide_signed`, `signed_count` and `signer_read`.
+///
+/// Also there: what the agent keeps for a while goes out as a [`ReadAt`], with its time. `Message::Request` carries what the asker wants
+/// ([`Wants`]) beside the request, `NetworkQuery.retry_helper` is gone, and `NetworkSnapshot.traffic` holds rows, source and time in one.
+/// `HealthReport.facts_at`, `SleepReport.at`, `WakeLog.since`, `WakeEvent.at` and `BootReport.started` are times that were missing.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -719,8 +728,7 @@ pub struct LiveUpdate {
     pub processes: Option<Vec<ProcessSample>>,
     /// Every group, likewise.
     pub groups: Option<Vec<AppGroup>>,
-    /// Other users' processes folded into one row; `processes` and `groups` leave them out. `None` when there are none
-    /// or the grouping is off.
+    /// Other users' processes folded into one row; `processes` and `groups` leave them out. `None` when there are none.
     pub other_users: Option<OtherUsers>,
     /// Who read the processes, the "Other users" total and the temperatures. Appended to protocol 4 (unreleased: no bump).
     #[serde(default)]
@@ -759,7 +767,7 @@ pub struct BootRecord {
     pub at: Timestamp,
     /// Boot to the login session starting, seconds.
     pub boot_secs: Option<f32>,
-    /// Login to the desktop settling, seconds.
+    /// Login to the desktop settling, seconds. `None`: it has not settled yet, it never did while Dyno looked, or the agent was ended before.
     pub ready_secs: Option<f32>,
 }
 
@@ -797,8 +805,8 @@ pub struct History {
     pub disk_trends: Vec<DiskTrend>,
     /// Boots.
     pub boots: Vec<BootRecord>,
-    /// Crashes per day.
-    pub crashes: Vec<DayCount>,
+    /// Crashes per day, one entry for each day.
+    pub crashes: Reading<Counted<Vec<DayCount>>>,
     /// Per-core load per bucket (same tier and resolution as `points`); empty when the range has none.
     #[serde(default)]
     pub core_points: Vec<crate::history::CoreBucket>,
@@ -908,11 +916,11 @@ pub enum Reply {
 
     // ---- performance counters browser (WP-12) ----
     /// The counter objects. Appended.
-    CounterObjects(Box<crate::counters::CounterObjectList>),
+    CounterObjects(Box<ReadAt<crate::counters::CounterObjectList>>),
     /// One counter object. Appended.
-    CounterObject(Box<crate::counters::CounterObject>),
+    CounterObject(Box<ReadAt<crate::counters::CounterObject>>),
     /// Counters found by search. Appended.
-    CounterHits(Vec<crate::counters::CounterHit>),
+    CounterHits(ReadAt<Vec<crate::counters::CounterHit>>),
     /// Counter readings. Appended.
     CounterValues(Vec<crate::counters::CounterReading>),
     /// Counter history with events. Appended.
@@ -948,7 +956,7 @@ pub enum Reply {
     /// The maintenance windows' state. Appended.
     Maintenance(crate::extras::maintenance::MaintenanceStatus),
     /// The volumes. Appended.
-    DiskVolumes(Vec<crate::disk::volume::Volume>),
+    DiskVolumes(crate::process::ListOrReason<crate::disk::volume::Volume>),
     /// One scan's status. Appended.
     DiskScan(Box<crate::disk::scan::DiskScanStatus>),
     /// Every kept scan's status. Appended.
@@ -986,7 +994,7 @@ pub enum Reply {
     /// The map's data.
     Geo(Box<crate::geo::GeoSummary>),
     /// The firewall view.
-    Firewall(Box<crate::firewall::FirewallView>),
+    Firewall(Box<ReadAt<crate::firewall::FirewallView>>),
     /// The disk-health tool as offered.
     ToolOffer(Box<crate::tool_offer::ToolOffer>),
     // ---- benchmarks ----
@@ -1186,7 +1194,12 @@ pub struct LostEvents {
 #[serde(rename_all = "camelCase")]
 pub enum Message {
     /// App → agent.
-    Request(Box<Request>),
+    Request {
+        /// What is asked. Rights, limits and the log look at this, whatever the asker wants.
+        request: Box<Request>,
+        /// Whether a kept answer is good enough.
+        wants: Wants,
+    },
     /// Agent → app: the answer.
     Reply(Box<Result<Reply, AgentError>>),
     /// Agent → app: a live update.
@@ -1200,7 +1213,7 @@ pub enum Message {
     /// Agent → app: a disk scan's status changed (at most four per second per scan, a final one at the end). Appended.
     DiskScan(Box<crate::disk::scan::DiskScanStatus>),
     /// Agent → app: the volumes mounted now changed (one came, one went, one stopped answering). Appended.
-    DiskVolumes(Vec<crate::disk::volume::Volume>),
+    DiskVolumes(crate::process::ListOrReason<crate::disk::volume::Volume>),
     /// Agent → app: a job's status changed (the newest of each job wins; a final state is never dropped). Appended.
     Job(Box<paddock_jobs::wire::WireSnapshot>),
     /// Agent -> app: a surface's layout changed (an edit from any window). Appended.
@@ -1214,6 +1227,16 @@ pub enum Message {
     /// Agent -> app: events the agent gave up for this connection because the app read too slowly (its queues are bounded). The app
     /// re-reads the activity log, the alerts and the alarms and logs how many were lost. Appended.
     EventsLost(LostEvents),
+}
+
+impl Message {
+    /// The request of somebody for whom a kept answer is good enough.
+    pub fn request(request: Request) -> Message {
+        Message::Request {
+            request: Box::new(request),
+            wants: Wants::WhatIsKept,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1302,7 +1325,7 @@ mod tests {
             },
         ];
         for u in untils {
-            let m = Message::Request(Box::new(Request::PowerKeepAwake { spec: spec(u.clone()) }));
+            let m = Message::request(Request::PowerKeepAwake { spec: spec(u.clone()) });
             assert_eq!(round(&m), m);
             let view = |awake| PowerView {
                 awake,
@@ -1349,7 +1372,7 @@ mod tests {
         }));
         assert_eq!(round(&cant), cant);
         for r in [Request::PowerState, Request::PowerStopKeepAwake, Request::EnergyReport { days: 30 }] {
-            let m = Message::Request(Box::new(r));
+            let m = Message::request(r);
             assert_eq!(round(&m), m);
         }
     }
@@ -1384,7 +1407,7 @@ mod tests {
             },
         ];
         for r in requests {
-            let m = Message::Request(Box::new(r));
+            let m = Message::request(r);
             assert_eq!(round(&m), m);
         }
         let replies = [
@@ -1394,7 +1417,7 @@ mod tests {
                 can_send: crate::power::Capability::Known,
             })),
             Reply::WolCandidates(vec![Neighbour {
-                name: None,
+                name: Reading::Available(None),
                 mac: Mac([2, 0, 0x5e, 0x10, 0, 1]),
                 ip: "192.0.2.40".into(),
                 interface: "en0".into(),
@@ -1438,7 +1461,7 @@ mod tests {
                 Request::PowerCancelWake { id: 2 },
                 Request::PowerSetWake { entry },
             ] {
-                let m = Message::Request(Box::new(r));
+                let m = Message::request(r);
                 assert_eq!(round(&m), m);
             }
             for state in [
@@ -1481,9 +1504,9 @@ mod tests {
             can_send: crate::power::Capability::Known,
         }));
         assert_eq!(round(&push), push);
-        let job = Message::Request(Box::new(Request::StartJob {
+        let job = Message::request(Request::StartJob {
             spec: crate::jobs::JobSpec::WolWake { id: 1, test: false },
-        }));
+        });
         assert_eq!(round(&job), job);
     }
 
@@ -1526,10 +1549,10 @@ mod tests {
             via: Default::default(),
         };
         for m in [
-            Message::Request(Box::new(Request::SaveSettings {
+            Message::request(Request::SaveSettings {
                 settings: Box::default(),
                 base_revision: Some(3),
-            })),
+            }),
             Message::Live(Box::new(live)),
             Message::Reply(Box::new(Ok(Reply::Settings(Box::default())))),
             Message::Reply(Box::new(Err(AgentError::new(ErrorCode::Busy, "no")))),
@@ -1554,9 +1577,9 @@ mod tests {
             Reply::Inventory(Box::new(crate::inventory::SystemInventory::new(
                 String::new(),
                 None,
-                Default::default(),
-                crate::inventory::MemoryLayout::unified(1, Default::default(), None),
-                vec![],
+                crate::metrics::Reading::unavailable("no"),
+                crate::metrics::Reading::Available(crate::inventory::MemoryLayout::unified(1, Default::default(), None)),
+                crate::process::ListOrReason::capped(vec![]),
             ))),
             Reply::Alarms(vec![]),
             Reply::AlarmStats(Box::default()),
@@ -1588,16 +1611,19 @@ mod tests {
             Reply::Maintenance(
                 crate::extras::maintenance::MaintenanceSettings::default().status(Timestamp(0), &crate::time::FixedZone::UTC),
             ),
-            Reply::CounterObjects(Box::default()),
-            Reply::CounterHits(vec![]),
+            Reply::CounterObjects(Box::new(ReadAt::new(Default::default(), Timestamp(1)))),
+            Reply::CounterHits(ReadAt::new(vec![], Timestamp(1))),
             Reply::CounterValues(vec![]),
             Reply::CounterHistory(Box::default()),
-            Reply::CounterObject(Box::new(crate::counters::CounterObject {
-                name: "Memory".into(),
-                counters: vec![],
-                instances: vec![],
-                instances_total: 0,
-            })),
+            Reply::CounterObject(Box::new(ReadAt::new(
+                crate::counters::CounterObject {
+                    name: "Memory".into(),
+                    counters: vec![],
+                    instances: vec![],
+                    instances_total: 0,
+                },
+                Timestamp(1),
+            ))),
             Reply::Url("https://example.com/".into()),
             Reply::RecorderSnapshots(vec![]),
             Reply::ReportSaved(crate::report::SavedReport {
@@ -1651,7 +1677,7 @@ mod tests {
         let index = crate::disk::index::DiskIndex::new("r", crate::disk::index::ScanLimits::default());
         let page = index.children(index.root(), 0, 10, 0.0).unwrap();
         let replies = [
-            Reply::DiskVolumes(vec![]),
+            Reply::DiskVolumes(crate::process::ListOrReason::capped(vec![])),
             Reply::DiskScan(Box::new(disk_status())),
             Reply::DiskScans(vec![disk_status()]),
             Reply::DiskChildren(Box::new(page)),
@@ -1716,12 +1742,12 @@ mod tests {
             Request::Firewall,
         ];
         for r in requests {
-            let m = Message::Request(Box::new(r));
+            let m = Message::request(r);
             assert_eq!(round(&m), m);
         }
         let push = Message::DiskScan(Box::new(disk_status()));
         assert_eq!(round(&push), push);
-        let volumes = Message::DiskVolumes(vec![]);
+        let volumes = Message::DiskVolumes(crate::process::ListOrReason::Unavailable("no".into()));
         assert_eq!(round(&volumes), volumes);
         let changed = Message::WidgetLayoutChanged(crate::widgets::DynoSurface::Popover);
         assert_eq!(round(&changed), changed);
@@ -1734,10 +1760,13 @@ mod tests {
             Reply::Intel(Box::default()),
             Reply::IntelEdited(Box::new(crate::intel_lists::EditOutcome::Done)),
             Reply::Geo(Box::default()),
-            Reply::Firewall(Box::new(crate::firewall::FirewallView {
-                os: crate::helper::HelperHost::Macos,
-                sources: vec![crate::firewall::FirewallSource::new(crate::firewall::RuleSource::Pf)],
-            })),
+            Reply::Firewall(Box::new(ReadAt::new(
+                crate::firewall::FirewallView {
+                    os: crate::helper::HelperHost::Macos,
+                    sources: vec![crate::firewall::FirewallSource::new(crate::firewall::RuleSource::Pf)],
+                },
+                Timestamp(1),
+            ))),
             Reply::ToolOffer(Box::new(crate::tool_offer::smartmontools_offer(
                 crate::helper::HelperHost::Linux,
                 None,
@@ -1813,8 +1842,8 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_value(&r).unwrap(), name);
             assert_eq!(serde_json::from_value::<Request>(serde_json::json!(name)).unwrap(), r);
-            let bytes = postcard::to_stdvec(&Message::Request(Box::new(r.clone()))).unwrap();
-            assert_eq!(postcard::from_bytes::<Message>(&bytes).unwrap(), Message::Request(Box::new(r)));
+            let bytes = postcard::to_stdvec(&Message::request(r.clone())).unwrap();
+            assert_eq!(postcard::from_bytes::<Message>(&bytes).unwrap(), Message::request(r));
         }
         let life = Reply::Lifespan(Box::new(crate::lifespan::LifespanOverview {
             at: Timestamp(5),
@@ -1874,12 +1903,9 @@ mod search_watch_tests {
         );
         assert_eq!(
             j(Request::StartupOverview {
-                filter: crate::startup::StartupFilter {
-                    hide_os: true,
-                    hide_signed: false
-                }
+                filter: crate::startup::StartupFilter { hide_os: true }
             }),
-            serde_json::json!({"startupOverview": {"filter": {"hideOs": true, "hideSigned": false}}})
+            serde_json::json!({"startupOverview": {"filter": {"hideOs": true}}})
         );
         assert_eq!(serde_json::to_value(TimelineEventKind::Network).unwrap(), "network");
     }

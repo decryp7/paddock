@@ -26,7 +26,10 @@ pub struct ListedVolume {
 /// Lists volumes. The real one asks the OS; tests give a fixed list.
 pub trait VolumeLister: Send + Sync {
     /// The volumes mounted now.
-    fn list(&self) -> Vec<ListedVolume>;
+    ///
+    /// # Errors
+    /// The system did not give its list, and why.
+    fn list(&self) -> Result<Vec<ListedVolume>, String>;
     /// The capacity and free bytes of one local volume right now (a scan's total is the used space as of its start, not as of
     /// the last listing). `None` when the lister cannot say quickly; the listing's numbers are used then.
     fn capacity_now(&self, _volume: &ListedVolume) -> Option<(u64, u64)> {
@@ -166,9 +169,9 @@ impl VolumeLister for OsVolumes {
         rx.recv_timeout(NETWORK_PROBE).ok().flatten()
     }
 
-    fn list(&self) -> Vec<ListedVolume> {
-        list_mounts(
-            dyno_platform::volumes::mounts(),
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
+        Ok(list_mounts(
+            dyno_platform::volumes::mounts()?,
             |m| {
                 let key = (m.mount.clone(), m.source.clone());
                 if let Some(t) = lock(&self.media).get(&key) {
@@ -181,7 +184,7 @@ impl VolumeLister for OsVolumes {
             dyno_platform::volumes::capacity,
             NETWORK_PROBE,
             &self.inflight,
-        )
+        ))
     }
 }
 

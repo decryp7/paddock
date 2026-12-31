@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn current_values_come_from_the_recent_samples() {
         let mut platform = dyno_platform::fake::Fake::new().platform();
-        let mut a = platform.sensors.sample(Timestamp(0));
+        let mut a = platform.sensors.sample(Timestamp(0)).unwrap();
         let mut b = a.clone();
         a.cpu.total = 10.0;
         b.cpu.total = 30.0;

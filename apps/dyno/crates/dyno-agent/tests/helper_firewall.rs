@@ -38,7 +38,7 @@ fn view_as(caller: Caller) -> FirewallSource {
     let c = Arc::new(centre_over(DispatcherTransport::new(d, caller), HelperHost::Linux));
     let centre = FirewallCentre::new(HelperHost::Linux, vec![], vec![RuleSource::Nftables]);
     centre.bind_helper(Arc::new(CentrePort(c)));
-    let v = centre.view().unwrap();
+    let v = centre.view(dyno_core::read_at::Wants::WhatIsKept).unwrap().into_value();
     v.sources.into_iter().next().unwrap()
 }
 

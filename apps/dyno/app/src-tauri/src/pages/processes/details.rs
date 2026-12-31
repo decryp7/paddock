@@ -274,8 +274,9 @@ impl Details {
 
     fn command(&self, d: &ProcessDetails, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
-        let Some(line) = facts::command(d) else {
-            return div().child("Not available").into_any_element();
+        let line = match facts::command(d) {
+            Ok(line) => line,
+            Err(why) => return div().child(why).into_any_element(),
         };
         let is_long = line.chars().nth(LONG).is_some();
         let shown = if is_long && !self.whole_command {
@@ -306,7 +307,8 @@ impl Details {
         let t = Theme::get(cx);
         let muted = t.colors.text_muted;
         let child = d.process.reference();
-        let links = d.parents.iter().map(|p| {
+        let (parents, more) = facts::parents(d);
+        let links = parents.iter().map(|p| {
             let pid = p.pid;
             let open = cx.listener(move |_, _, _, cx| cx.emit(Wants::Starter(pid, child)));
             row(t.space.s2)
@@ -314,11 +316,10 @@ impl Details {
                 .child(Button::new(("parent", pid as usize), Kind::Quiet, p.name.clone()).on_click(open))
                 .child(text(t.text.label).text_color(muted).child(format!("PID {pid}")))
         });
-        let none = d.parents.is_empty().then(|| quiet(facts::no_parents(d), cx));
         column(t.space.s1)
             .child(text(t.text.body).font_weight(FontWeight::SEMIBOLD).child(d.process.name.clone()))
             .children(links)
-            .children(none)
+            .children(more.map(|more| quiet(more, cx)))
             .into_any_element()
     }
 

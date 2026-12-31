@@ -9,6 +9,7 @@ use crate::shell::Shell;
 use dyno_core::bench::export::ExportFormat;
 use dyno_core::extras::software::InventoryFormat;
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::report::ReportFormat;
 use dyno_core::widgets::popover_values::{Navigate, WidgetActionId};
 use dyno_core::widgets::{DynoSurface, SurfaceEdit};
@@ -76,21 +77,21 @@ impl Commands {
     /// # Errors
     /// The request is refused, the agent did not answer, or what the answer asks for did not work.
     pub fn ask(&self, request: Request) -> Result<Reply, CommandError> {
-        self.ask_only(request, None)
+        self.ask_as(request, Wants::WhatIsKept, None)
     }
 
-    /// [`Commands::ask`], but only when it is this agent that would get the request.
+    /// [`Commands::ask`] with what the asker wants. `only`: when it is this agent that would get the request.
     ///
     /// # Errors
     /// As [`Commands::ask`], and when it is another one.
-    pub fn ask_only(&self, request: Request, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+    pub fn ask_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         allowed(&request)?;
         check_picked(&self.picked, &request)?;
         let opens_browser = matches!(
             request,
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
-        let reply = self.logged(request, only)?;
+        let reply = self.logged(request, wants, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {
                 self.open_in_browser(url)?;
@@ -108,11 +109,8 @@ impl Commands {
     }
 
     /// Asks the agent; an action of the person leaves its line in the log.
-    fn logged(&self, request: Request, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
-        let call = |request| match only {
-            Some(agent) => self.agent.call_only(request, agent),
-            None => self.agent.call(request),
-        };
+    fn logged(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        let call = |request| self.agent.call_as(request, wants, only);
         let Some(action) = crate::breadcrumb::describe(&request) else {
             return call(request);
         };
@@ -586,6 +584,27 @@ mod tests {
     }
 
     /// Another name would be another file than the one the person chose.
+    /// "Read again" is a wish beside the request and gives no right.
+    #[test]
+    fn what_a_window_may_not_ask_it_may_not_ask_anew_either() {
+        let d = desktop(FakeDesk::default(), |_| Some(Reply::Ok));
+        for request in [
+            Request::Shutdown,
+            Request::DiagnosticsFiles,
+            Request::SaveInventoryReport {
+                path: "/x".into(),
+                format: InventoryFormat::Json,
+            },
+        ] {
+            let answers = [Wants::WhatIsKept, Wants::Anew].map(|wants| d.commands.ask_as(request.clone(), wants, None));
+            assert!(
+                answers.iter().all(|a| a.as_ref().is_err_and(|e| e.code == ErrorCode::BadRequest)),
+                "{request:?}"
+            );
+        }
+        assert!(d.agent.asked().is_empty());
+    }
+
     #[test]
     fn a_place_that_is_not_unicode_is_refused_not_altered() {
         assert_eq!(utf8_path(Path::new("report.md")).unwrap(), "report.md");

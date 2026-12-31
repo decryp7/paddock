@@ -102,7 +102,6 @@ impl LinuxStartup {
             command,
             location,
             state: if enabled { StartupState::Enabled } else { StartupState::Disabled },
-            publisher: None,
             impact: StartupImpact {
                 cpu_secs: 0.0,
                 disk_bytes: 0,

@@ -32,7 +32,7 @@ pub enum Push {
     /// How a disk scan goes.
     DiskScan(Box<DiskScanStatus>),
     /// The volumes that are mounted now.
-    DiskVolumes(Vec<Volume>),
+    DiskVolumes(dyno_core::process::ListOrReason<Volume>),
     /// How a job of the agent goes (the app's own jobs come from its [`paddock_jobs::JobRegistry`]).
     Job(Box<paddock_jobs::JobSnapshot>),
     /// The values of the tray popup. Only sent while it is open.

@@ -10,6 +10,7 @@ use super::source::source;
 use crate::data::{Asked, Counts, From, How, Question};
 use dyno_core::firewall::{FirewallSource, FirewallView, RuleSource};
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::ReadAt;
 use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
 use gpui::table::{Column, Order};
@@ -40,10 +41,10 @@ pub struct Firewall {
 struct OfThisComputer;
 
 impl Question for OfThisComputer {
-    type Answer = FirewallView;
+    type Answer = ReadAt<FirewallView>;
     const COUNTS: Counts = Counts::Once;
 
-    fn how(&self) -> How<FirewallView> {
+    fn how(&self) -> How<ReadAt<FirewallView>> {
         How::Ask(Request::Firewall, |reply| match reply {
             Reply::Firewall(view) => Some(*view),
             _ => None,
@@ -54,8 +55,8 @@ impl Question for OfThisComputer {
         "the firewall".into()
     }
 
-    fn from(_: &FirewallView) -> From {
-        From::Asked
+    fn from(answer: &ReadAt<FirewallView>) -> From {
+        From::of(answer)
     }
 }
 
@@ -81,7 +82,7 @@ impl Firewall {
         let read = answered(&self.read, cx);
         let rules = read.map(|view| {
             let of = |s: &FirewallSource| (s.source, s.rules.iter().map(model::line).collect::<Vec<_>>());
-            view.sources.iter().map(of).collect::<Vec<_>>()
+            view.value().sources.iter().map(of).collect::<Vec<_>>()
         });
         for (source, lines) in rules.unwrap_or_default() {
             let table = match self.table(source) {
@@ -201,7 +202,7 @@ impl Render for Firewall {
                 column(t.space.s3)
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(read.draw("firewall", |view| self.view(view, most, cx), cx)),
+                    .child(read.draw("firewall", |view| self.view(view.value(), most, cx), cx)),
             )
     }
 }

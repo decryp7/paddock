@@ -86,8 +86,8 @@ mod tests {
     #[test]
     fn the_linux_platform_runs_end_to_end_on_this_machine() {
         let mut p = platform(std::path::Path::new("unused"));
-        let _ = p.sensors.sample(Timestamp(1));
-        let s = p.sensors.sample(Timestamp(2));
+        let _ = p.sensors.sample(Timestamp(1)).unwrap();
+        let s = p.sensors.sample(Timestamp(2)).unwrap();
         assert!(s.memory.total > 0);
         assert!(s.network.iter().all(|n| n.name != "lo"));
         let procs = p.processes.processes();
