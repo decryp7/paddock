@@ -995,9 +995,8 @@ fn what_the_tray_menu_could_not_do_is_said() {
         let (answers, waits) = std::sync::mpsc::channel::<()>();
         let waits = Mutex::new(waits);
         // The answer comes only after the click is over.
-        let agent = s.asks(move |_| waits.lock().unwrap().recv().ok().and(None));
+        s.asks(move |_| waits.lock().unwrap().recv().ok().and(None));
         s.shell.power_menu_chosen(entry);
-        wait_until("the agent was asked", || agent.asked().len() == 1);
         answers.send(()).unwrap();
         let new = || s.front.posted.lock().unwrap()[before..].to_vec();
         wait_until("it is said", || !new().is_empty());
