@@ -9,8 +9,8 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::toggle::{Checkbox, Switch};
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, ParentElement, Render,
-    SharedString, Styled, TestAppContext, VisualTestContext, Window, WindowHandle, div, point, px,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, TestAppContext, Window,
+    WindowHandle, div, point, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
