@@ -1,0 +1,229 @@
+//! Made-up captures, and the page in a window in memory with a real agent on a made-up computer.
+
+use super::{Capture, Captures};
+use crate::app::tests::Stage;
+use crate::data::Asked;
+use dyno_core::protocol::{Reply, Request};
+use dyno_core::recorder::{CaptureReason, RecorderProcess, RecorderSample, RecorderSnapshot, RecorderSnapshotInfo, SCHEMA_VERSION};
+use dyno_core::time::Timestamp;
+use gpui::test_support::Page;
+use gpui::TestAppContext;
+
+/// The milliseconds of a second in the made-up captures.
+pub(super) fn second(n: i64) -> i64 {
+    1_700_000_000_000 + n * 1_000
+}
+
+pub(super) fn sample_at(n: i64, cpu: f32) -> RecorderSample {
+    RecorderSample {
+        at: Timestamp(second(n)),
+        cpu_total: cpu,
+        cpu_cores: vec![cpu, cpu],
+        memory_used: 8 << 30,
+        memory_total: 16 << 30,
+        disk_read_bps: 1_048_576.0,
+        disk_write_bps: 2_097_152.0,
+        net_rx_bps: 3_072.0,
+        net_tx_bps: 4_096.0,
+        top: vec![RecorderProcess {
+            name: format!("program-{n}"),
+            cpu,
+            memory: 1 << 20,
+        }],
+    }
+}
+
+fn info(id: u64) -> RecorderSnapshotInfo {
+    RecorderSnapshotInfo {
+        id,
+        at: Timestamp(second(100 * id as i64)),
+        reason: if id == 1 {
+            CaptureReason::Manual
+        } else {
+            CaptureReason::Alarm {
+                alarm_id: 4,
+                title: "Processor busy".into(),
+            }
+        },
+        bytes: 2_000,
+        samples: 20,
+    }
+}
+
+/// Twenty seconds; the busiest is the sixth, and the eleventh has no programs.
+fn capture() -> RecorderSnapshot {
+    let mut samples: Vec<_> = (0..20).map(|n| sample_at(n, if n == 5 { 90.0 } else { 10.0 })).collect();
+    samples[10].top.clear();
+    RecorderSnapshot {
+        version: SCHEMA_VERSION,
+        at: Timestamp(second(20)),
+        reason: CaptureReason::Manual,
+        samples,
+    }
+}
+
+fn page(cx: &TestAppContext) -> (Stage, Page) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1300.0, 1600.0);
+    main.click("recorder");
+    stage.until("the captures are known", || main.shows("no-captures"));
+    (stage, main)
+}
+
+/// The page with two made-up captures, the newer one open.
+fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
+    let stage = Stage::new(cx);
+    let view = stage.cx.update(|cx| {
+        use gpui::AppContext;
+        cx.new(super::Recorder::new)
+    });
+    let shown = view.clone();
+    let window = stage
+        .cx
+        .update(|cx| paddock_desktop::windows::show("recorder-test", gpui::WindowOptions::default(), cx, move |_, _| shown));
+    drop(window);
+    stage.cx.run_until_parked();
+    let main = stage.window("recorder-test");
+    main.resize(1300.0, 1600.0);
+    stage.until("the captures are known", || main.shows("no-captures"));
+    stage.cx.update(|cx| {
+        let captures = Asked::<Captures>::kept(cx);
+        captures.update(cx, |captures, cx| captures.answer(Ok(vec![info(1), info(2)]), cx));
+    });
+    stage.cx.run_until_parked();
+    let open = view.clone();
+    // The agent of this test has no such capture and has said so; then the made-up one comes.
+    stage.until("the capture was asked for", || {
+        stage.cx.read(|cx| {
+            let capture = open.read(cx).capture.read(cx);
+            capture.chosen() == Some(&Capture(2)) && !capture.is_asking()
+        })
+    });
+    answers(&stage, &view);
+    (stage, main, view)
+}
+
+fn answers(stage: &Stage, view: &gpui::Entity<super::Recorder>) {
+    stage.cx.update(|cx| {
+        let read = view.read(cx).capture.clone();
+        read.update(cx, |read, cx| read.answer(Ok(capture()), cx));
+    });
+    stage.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_capture_opens_at_its_busiest_second(cx: &mut TestAppContext) {
+    let (_stage, main, _) = filled(cx);
+    assert!(main.shows("captured-1") && main.shows("captured-2"));
+    assert!(main.shows("Captured by you") && main.shows("Alarm: Processor busy"));
+    assert!(main.shows("program-5"), "who was busiest then");
+}
+
+/// A moment is chosen by a click and stays when the pointer goes; one button leads back.
+#[gpui::test]
+fn the_moment_stays_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    let chosen = || stage.cx.read(|cx| view.read(cx).axis.read(cx).chosen());
+    main.click_at(stage_point(&main));
+    let at = chosen().unwrap();
+    assert_ne!(at, second(5));
+    main.point_at("Who was busiest", 0.0, 0.0);
+    assert_eq!(chosen(), Some(at));
+    let n = (at - second(0)) / 1_000;
+    assert!(n == 10 || main.shows(&format!("program-{n}")), "{n}");
+    main.click("to-peak");
+    assert_eq!(chosen(), Some(second(5)));
+    assert!(main.shows("program-5"));
+}
+
+/// A place in the first chart, right of its middle. The charts have one name, so the head of the first one leads to it.
+fn stage_point(main: &Page) -> gpui::Point<gpui::Pixels> {
+    let head = main.bounds("Processor").unwrap();
+    head.center() + gpui::point(gpui::px(600.0), gpui::px(70.0))
+}
+
+#[gpui::test]
+fn a_second_without_programs_says_so(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    let chooses = |at: i64| {
+        stage.cx.update(|cx| {
+            let axis = view.read(cx).axis.clone();
+            axis.update(cx, |axis, cx| {
+                axis.choose(Some(at));
+                cx.notify();
+            });
+        });
+        stage.cx.run_until_parked();
+    };
+    chooses(second(10));
+    assert!(main.shows("No program was recorded for this second."));
+    chooses(second(11));
+    assert!(main.shows("program-11"));
+}
+
+/// The chosen moment goes along when another part is shown.
+#[gpui::test]
+fn another_part_takes_the_moment_along(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    stage.cx.update(|cx| {
+        let axis = view.read(cx).axis.clone();
+        axis.update(cx, |axis, cx| {
+            axis.show(second(8) as f64, second(18) as f64);
+            cx.notify();
+        });
+    });
+    stage.cx.run_until_parked();
+    assert_eq!(stage.cx.read(|cx| view.read(cx).axis.read(cx).chosen()), Some(second(8)));
+    assert!(main.shows("program-8"));
+}
+
+/// The person's choice stays when the list comes again, and another capture opens at its own busiest second.
+#[gpui::test]
+fn another_capture_is_chosen_and_stays_chosen(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    main.click("captured-1");
+    let open = || stage.cx.read(|cx| view.read(cx).capture.read(cx).chosen().cloned());
+    assert_eq!(open(), Some(Capture(1)));
+    stage.cx.update(|cx| {
+        let captures = Asked::<Captures>::kept(cx);
+        captures.update(cx, |captures, cx| captures.answer(Ok(vec![info(1), info(2), info(3)]), cx));
+    });
+    stage.cx.run_until_parked();
+    assert_eq!(open(), Some(Capture(1)));
+}
+
+/// The agent of a test has recorded nothing yet or a few seconds, and either answer is right on the page.
+#[gpui::test]
+fn capture_now_opens_what_it_saved_or_says_why_not(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx);
+    main.click("capture");
+    stage.until("it is saved or the reason is there", || {
+        main.shows("capture-problem") || main.shows("Who was busiest")
+    });
+    let saved = match stage.link().call(Request::RecorderSnapshots).unwrap() {
+        Reply::RecorderSnapshots(list) => list,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(saved.is_empty(), main.shows("capture-problem"));
+    if let Some(info) = saved.first() {
+        assert!(main.shows(&format!("captured-{}", info.id)));
+    }
+}
+
+#[gpui::test]
+fn recording_is_turned_off_and_the_page_says_what_that_means(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx);
+    stage.until("the settings are known", || main.shows("record"));
+    assert!(!main.shows("not-recording"));
+    main.click("record");
+    stage.until("it says so", || main.shows("not-recording"));
+    let on = || match stage.link().call(Request::Settings).unwrap() {
+        Reply::Settings(settings) => settings.flight_recorder,
+        other => panic!("{other:?}"),
+    };
+    assert!(!on());
+    main.click("record");
+    stage.until("it records again", || !main.shows("not-recording"));
+    assert!(on());
+}

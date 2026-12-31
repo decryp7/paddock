@@ -9,6 +9,7 @@ pub mod extras;
 pub(crate) mod lines;
 pub(crate) mod parts;
 pub mod power;
+pub mod recorder;
 pub(crate) mod saved;
 pub(crate) mod source;
 pub(crate) mod tabs;
@@ -125,12 +126,13 @@ pub const PLACES: [Place; 21] = [
     ),
     later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
     later("reports", "Reports", IconName::FileText, "The past week in one page."),
-    later(
-        "recorder",
-        "Flight recorder",
-        IconName::GalleryVerticalEnd,
-        "What happened in the last ten minutes.",
-    ),
+    Place {
+        id: "recorder",
+        name: "Flight recorder",
+        icon: IconName::GalleryVerticalEnd,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(recorder::Recorder::new).into()),
+    },
     later(
         "health",
         "Health",
