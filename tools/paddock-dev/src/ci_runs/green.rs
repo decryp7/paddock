@@ -33,6 +33,7 @@ use super::results;
 use super::verdict::{self, Earlier, Mode};
 use crate::git::Git;
 use crate::git_ask::Ancestry;
+use crate::job_end::{self, End};
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::workflow_file;
 use crate::run_scope::{ExpectedMap, lookup};
@@ -440,6 +441,8 @@ pub struct FailedJob {
     pub url: String,
     /// The names of its failed steps (the jobs API's step conclusions).
     pub failed_steps: Vec<String>,
+    /// The names of its steps that did not run.
+    pub skipped_steps: Vec<String>,
     /// Its log, `None` when it could not be read.
     pub log: Option<String>,
     /// Its test results ([`results::fetch`], user decision 398): the reading of its tests; the log is read only for a tool with none.
@@ -463,7 +466,7 @@ pub fn grade_failures(
     expected: &ExpectedMap,
     touched: &mut dyn FnMut() -> Option<Touched>,
 ) -> GradedResult {
-    use crate::plan_since::{StepProblem, failure_is_tests, job_key};
+    use crate::plan_since::{StepProblem, failure_is_tests, job_key, only_first_tests_ran};
     let mut red = Vec::new();
     let mut unread = Vec::new();
     let mut items = Vec::new();
@@ -472,6 +475,7 @@ pub fn grade_failures(
         let FailedJob {
             name,
             failed_steps,
+            skipped_steps,
             log,
             results,
             ..
@@ -514,6 +518,27 @@ pub fn grade_failures(
                 continue;
             }
             (Ok(()), None) => {}
+        }
+        // A job that left out its later steps shows nothing of them, whatever ended it early and whatever failed before.
+        if job_key(log).is_some_and(|key| only_first_tests_ran(workflow, &key, failed_steps, skipped_steps)) {
+            unread.push(format!("job {name:?} ran only the tests that failed last time, not its own"));
+            continue;
+        }
+        let says_end = crate::run_scope::lookup_entry(expected, name).is_some_and(|e| e.says_end);
+        match job_end::read(log) {
+            End::Early => {
+                unread.push(format!("job {name:?} was ended early: its later steps did not run"));
+                continue;
+            }
+            End::NotSaid if says_end => {
+                unread.push(format!("job {name:?} does not say whether it did all its steps"));
+                continue;
+            }
+            // A run from before the jobs said it: graded as it was then, and the reader hears what rests on that.
+            End::NotSaid => notice(&format!(
+                "job {name:?}: its run is from before the jobs said whether they did all their steps, so its log does not tell"
+            )),
+            End::Whole => {}
         }
         // Only after the tests' summary does the step say which of them could not look.
         if !step_ended(log) {
@@ -633,6 +658,7 @@ pub fn read_failures(
                             id: j.id,
                             url: j.html_url.clone(),
                             failed_steps: j.failed_steps.clone(),
+                            skipped_steps: j.skipped_steps.clone(),
                             log,
                             // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
                             results: results::fetch(client, run.id, attempt, &j.name),
@@ -660,7 +686,7 @@ pub fn read_failures(
 
 /// Whether every job of a run the server marks success finished ([`job_record::finished`]): the first job that did not decides, red when
 /// its record shows a failure, not measured when its log is cut or missing and nothing else shows it finished (ER-33, ER-49).
-fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result<(), GradedResult> {
+pub(super) fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result<(), GradedResult> {
     let attempt = run.run_attempt.max(1);
     for j in jobs
         .iter()

@@ -318,7 +318,14 @@ fn expected_json(expected: &ExpectedMap) -> Value {
     Value::Object(
         expected
             .iter()
-            .map(|(name, e)| (name.clone(), json!({"job": e.job, "leg": e.leg, "projects": e.projects})))
+            .map(|(name, e)| {
+                let mut of = json!({"job": e.job, "leg": e.leg, "projects": e.projects});
+                // Left out when it is not so: a line from before it was written has no such key.
+                if e.says_end {
+                    of["says_end"] = true.into();
+                }
+                (name.clone(), of)
+            })
             .collect(),
     )
 }
@@ -336,6 +343,15 @@ fn parse_expected(v: &Value) -> Result<ExpectedMap, String> {
             let projects: Option<BTreeSet<String>> = e["projects"]
                 .as_array()
                 .and_then(|p| p.iter().map(|v| v.as_str().map(str::to_string)).collect());
+            let says_end = match &e["says_end"] {
+                Value::Null => false,
+                Value::Bool(says) => *says,
+                other => {
+                    return Err(format!(
+                        "the scope line's expected.{name:?} has a says_end that is {other}, not true or false"
+                    ));
+                }
+            };
             match (job, leg, projects) {
                 (Some(job), Some(leg), Some(projects)) => Ok((
                     name.clone(),
@@ -343,6 +359,7 @@ fn parse_expected(v: &Value) -> Result<ExpectedMap, String> {
                         job: job.to_string(),
                         leg,
                         projects,
+                        says_end,
                     },
                 )),
                 _ => Err(format!(
@@ -784,6 +801,7 @@ mod tests {
                 job: "crate".into(),
                 leg: BTreeMap::from([("os".to_string(), os.to_string()), ("part_label".to_string(), label.to_string())]),
                 projects: BTreeSet::from(["crates".to_string()]),
+                says_end: true,
             },
         )
     }

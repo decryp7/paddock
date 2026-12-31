@@ -121,3 +121,23 @@ fn a_run_that_says_nothing_of_its_tests_puts_nothing_first() {
         "{said:?}"
     );
 }
+
+/// A list that no command line takes puts nothing first, and the plan says so; the leg runs everything as always.
+#[test]
+fn a_list_that_is_too_long_for_a_command_puts_nothing_first() {
+    let linux = |filter: String| red("crate", "ubuntu-latest", Some(", 1/2"), None, tests(&filter));
+    let of = |lists: Vec<String>| {
+        let mut out = outputs();
+        let said = add(&mut out, &plan(lists.into_iter().map(linux).collect(), None));
+        (firsts(&out, "crate_legs")[0].len(), said)
+    };
+    assert_eq!(of(vec!["x".repeat(MAX_FILTER)]).0, MAX_FILTER);
+    let (left, said) = of(vec!["x".repeat(MAX_FILTER + 1)]);
+    assert_eq!(left, 1, "only the - of no list");
+    assert!(
+        said.iter().any(|l| l.starts_with("::warning::") && l.contains("24001 characters")),
+        "{said:?}"
+    );
+    // Two jobs of the run give to one leg: what the first gave stays.
+    assert_eq!(of(vec!["x".repeat(MAX_FILTER - 2), "y".into()]).0, MAX_FILTER - 2);
+}

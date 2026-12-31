@@ -33,6 +33,7 @@ modules = [
     "http",
     "input_hash",
     "js_value",
+    "job_end",
     "job_outcome",
     "kept_names",
     "log_text",

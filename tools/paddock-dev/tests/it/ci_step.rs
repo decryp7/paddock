@@ -943,12 +943,33 @@ echo "$*" >> "$ASKED"
 case "$*" in
   *--no-run*) exit 0 ;;
   *"nextest list"*) echo '{"test-count":1,"rust-suites":{"a::it":{"binary-id":"a::it","status":"listed","testcases":{"x":{"ignored":false,"filter-match":{"status":"matches"}}}}}}' ;;
-  *) echo "running x"; exit "$ENDS" ;;
+  *) echo "running x"; case "$REPORT" in *none*) ;; *) echo "$REPORT" > target/nextest/ci/junit.xml ;; esac; exit "$ENDS" ;;
 esac
 "#;
     for recorded in [true, false] {
-        for (ends, code) in [("100", 5), ("0", 0)] {
+        // The second one passed at its second try: red, but the job goes on (roadmap 1994, review 960).
+        // The third left no report of its own.
+        for (ends, code, how, stops) in [
+            ("100", 5, "failure", true),
+            ("100", 5, "flakyFailure", false),
+            ("100", 5, "none", false),
+            ("0", 0, "", false),
+        ] {
             let job = Job::new();
+            // An earlier run's report says nothing of this one.
+            let old = job.repo().join("target/nextest/ci");
+            std::fs::create_dir_all(&old).unwrap();
+            let report = |how: &str| {
+                let inside = if how.is_empty() {
+                    String::new()
+                } else {
+                    format!("<{how} message=\"m\" type=\"t\"/>")
+                };
+                format!(
+                    "<testsuites><testsuite name=\"a::it\"><testcase name=\"x\" classname=\"a::it\">{inside}</testcase></testsuite></testsuites>"
+                )
+            };
+            std::fs::write(old.join("junit.xml"), report("failure")).unwrap();
             let (bin, asked, later) = (job.dir.path().join("bin"), job.dir.path().join("asked"), job.dir.path().join("env"));
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
@@ -963,13 +984,15 @@ esac
                 .env("PATH", path)
                 .env("ASKED", &asked)
                 .env("ENDS", ends)
+                .env("REPORT", report(how))
+                .env("PADDOCK_BUILD_FOLDER", "")
                 .env("GITHUB_ENV", &later);
             let out = c.output().unwrap();
             let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
             assert_eq!(shell_code(out.status), code, "recorded {recorded}: {said}");
             let red = code == 5;
             let told = std::fs::read_to_string(&later).unwrap_or_default();
-            assert_eq!(told.contains("PADDOCK_JOB_ABORTED=1"), red, "{told:?}: {said}");
+            assert_eq!(told.contains("PADDOCK_JOB_ABORTED=1"), stops, "{how}, {told:?}: {said}");
             assert_eq!(said.contains("::error::failed (exit 100): cargo nextest run"), red, "{said}");
             assert!(said.contains("gone y failed last time and is not in this leg"), "{said}");
             // nextest refuses a filter that names a program that is not there, so the tests of the earlier run never reach it unread.

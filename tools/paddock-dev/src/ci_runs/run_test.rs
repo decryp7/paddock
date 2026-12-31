@@ -81,8 +81,7 @@ pub const TESTS_STEP: &str = "Tests (stress)";
 /// test proves nothing about a race; its cause is planted instead.
 pub const NEW_STRESS_DEFAULT: u32 = 1;
 
-/// The longest filterset accepted. It reaches nextest in one command line, and Windows takes 32,767 characters for the whole of that.
-pub const MAX_FILTER: usize = 24_000;
+pub use crate::plan_since::MAX_FILTER;
 /// The longest filterset that a log line shows whole.
 const SHOWN_FILTER: usize = 200;
 

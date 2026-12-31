@@ -2137,6 +2137,7 @@ fn a_flaky_test_is_a_fix_item_in_untouched_code_and_red_in_reached_code_and_not_
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()
@@ -2206,6 +2207,7 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()
@@ -2283,6 +2285,7 @@ fn a_flaky_test_on_train_als_real_plan_is_a_fix_item_and_a_change_to_its_package
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()
@@ -2363,6 +2366,7 @@ fn recorded_failed_job(shape: &str, run: u64) -> (super::green::FailedJob, crate
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()

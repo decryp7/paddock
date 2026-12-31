@@ -86,7 +86,8 @@ runs:
         "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci failed-first --workspace "$CARGO_DIR" --first "$FIRST" --filter "$filter" --packages "$packages" ${display[@]+"${display[@]}"}
 
     - name: Checks (${{ inputs.app }})
-      if: inputs.checks != ''
+      # Also when "Failed last time" was red without ending the job: the leg then runs whole.
+      if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.prepare.outcome != 'failure' && inputs.checks != '' }}
       shell: bash
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:

@@ -1262,6 +1262,7 @@ mod tests {
             status: "failure".into(),
             steps: vec![],
             ended: "2026-11-29T10:00:00Z".into(),
+            ended_early: None,
             metrics: Some(serde_json::json!({"oom_kill": oom, "memory_peak_mb": 900})),
         };
         for (oom, noted) in [(2, true), (0, false)] {

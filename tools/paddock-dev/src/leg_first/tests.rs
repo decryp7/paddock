@@ -34,6 +34,7 @@ struct Fake {
     codes: Vec<i32>,
     text: Result<String, String>,
     ran: Vec<String>,
+    failed: Result<bool, String>,
 }
 
 impl Runs for Fake {
@@ -47,13 +48,21 @@ impl Runs for Fake {
         self.ran.push(words.join(" "));
         self.text.clone()
     }
+    fn failed(&mut self) -> Result<bool, String> {
+        self.failed.clone()
+    }
 }
 
 fn play(a: &FirstArgs, codes: &[i32], text: Result<String, String>) -> (First, Vec<String>) {
+    play_with(a, codes, text, Ok(true))
+}
+
+fn play_with(a: &FirstArgs, codes: &[i32], text: Result<String, String>, failed: Result<bool, String>) -> (First, Vec<String>) {
     let mut fake = Fake {
         codes: codes.to_vec(),
         text,
         ran: Vec::new(),
+        failed,
     };
     let ended = first(a, &["--all-features".to_string()], &mut fake);
     (ended, fake.ran)
@@ -83,6 +92,48 @@ fn only_a_test_that_ran_and_failed_ends_the_job() {
 }
 
 #[test]
+fn only_a_test_that_failed_at_both_tries_ends_the_job() {
+    let a = args("", "");
+    for (failed, why) in [
+        (Ok(false), "passed at its second try"),
+        (Err("no report".to_string()), "is not known: no report"),
+    ] {
+        let (ended, _) = play_with(&a, &[0, 100], Ok(listing(&ALL)), failed);
+        assert!(matches!(&ended, First::RedGoesOn(100, _, w) if w.contains(why)), "{ended:?}");
+    }
+    // A pass needs no report.
+    assert!(matches!(
+        play_with(&a, &[0, 0], Ok(listing(&ALL)), Err("no report".into())).0,
+        First::GoOn(_)
+    ));
+
+    let d = tempfile::tempdir().unwrap();
+    let report = |name: &str, body: &str| {
+        let file = d.path().join(name);
+        std::fs::write(
+            &file,
+            format!("<testsuites><testsuite name=\"a::it\">{body}</testsuite></testsuites>"),
+        )
+        .unwrap();
+        file.display().to_string()
+    };
+    let passed = r#"<testcase name="x" classname="a::it"/>"#;
+    let flaky = r#"<testcase name="y" classname="a::it"><flakyFailure message="m" type="t"/></testcase>"#;
+    let red = r#"<testcase name="z" classname="a::it"><failure message="m" type="t"/></testcase>"#;
+    let (only_flaky, both) = (
+        report("flaky.xml", &format!("{passed}{flaky}")),
+        report("both.xml", &format!("{flaky}{red}")),
+    );
+    assert_eq!(failed_in(&json!([&only_flaky])), Ok(false));
+    assert_eq!(failed_in(&json!([&only_flaky, &both])), Ok(true));
+    let cut = d.path().join("cut.xml");
+    std::fs::write(&cut, "<testsuites><testsuite name=\"a").unwrap();
+    for not_known in [json!([]), json!(null), json!([cut]), json!([d.path().join("gone.xml")])] {
+        assert!(failed_in(&not_known).is_err(), "{not_known}");
+    }
+}
+
+#[test]
 fn the_leg_runs_its_own_tests_of_those_that_are_still_there() {
     let (ended, ran) = play(
         &args("package(=a)", "a b"),
@@ -109,6 +160,10 @@ fn a_red_job_tells_its_later_steps_to_do_nothing_and_no_other_does() {
     let later = d.path().join("env");
     assert_eq!(say(&First::GoOn("fine".into()), Some(&later)), 0);
     assert_eq!(say(&First::NotKnown("no list".into()), Some(&later)), 0);
+    assert_eq!(
+        say(&First::RedGoesOn(100, "cargo nextest run".into(), "flaky".into()), Some(&later)),
+        5
+    );
     assert!(!later.try_exists().unwrap());
     assert_eq!(say(&First::Red(100, "cargo nextest run".into()), Some(&later)), 5);
     assert_eq!(std::fs::read_to_string(&later).unwrap(), "PADDOCK_JOB_ABORTED=1\n");

@@ -2,24 +2,25 @@
 //! names them ([`crate::plan_first`]). When one fails again the job ends here; after a pass the leg does all that it does anyway, these tests
 //! included, so this step proves nothing that the leg doesn't.
 //!
-//! Only a test that ran and failed ends the job. What can't be asked (the tests don't compile, the list can't be read) is said, and the leg goes
-//! on: its own steps meet the same fault and name it.
+//! Only a test that failed at both tries ends the job. With one that passed at its second try, or when nextest's report doesn't tell, this step
+//! is red (ER-12) and the leg goes on whole: a grade of a flaky test rests on all that the leg does. What can't be asked (the tests don't
+//! compile, the list can't be read) is said, and the leg goes on too: its own steps meet the same fault and name it.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_nextest_exit::TEST_RUN_FAILED;
 use crate::ci_run::contract;
-use crate::ci_runs::results_adapt::{KeepArgs, keep};
+use crate::ci_runs::results::{Line, Outcome, Tool};
+use crate::ci_runs::results_adapt::{KeepArgs, adapt, keep};
 use crate::ci_runs::step::{self, StepArgs};
 use crate::ci_tool::{Output, ToolCall};
+use crate::job_end::ABORTED;
 use crate::log_text::oline;
 use crate::nextest_list::Listing;
-use crate::plan_since::{FIRST_STEP, FilterAtom, filterset_atoms};
+use crate::plan_since::{FIRST_STEP, FailedTest, FilterAtom, filterset, filterset_atoms};
+use paddock_cli::Report;
 use paddock_run::programs::Work;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-
-/// The variable that the later steps of a job ask: a job that has it set does nothing more (conformance C117).
-const ABORTED: &str = "PADDOCK_JOB_ABORTED=1";
 
 /// What starts the tests of an app that opens windows, as in `.gitea/actions/app-gates`.
 const DISPLAY: [&str; 5] = [
@@ -83,11 +84,13 @@ fn there(first: &str, listing: &Listing) -> Result<(Option<String>, Vec<FilterAt
         Some(test) => tests.contains(&(atom.binary.as_str(), test.as_str())),
         None => tests.iter().any(|(binary, _)| *binary == atom.binary),
     });
-    let one = |atom: &FilterAtom| match &atom.test {
-        Some(test) => format!("(binary_id(={}) & test(={test}))", atom.binary),
-        None => format!("binary_id(={})", atom.binary),
-    };
-    let here: Vec<String> = here.iter().map(one).collect();
+    let (named, whole): (Vec<_>, Vec<_>) = here.into_iter().partition(|atom| atom.test.is_some());
+    let named: Vec<FailedTest> = named
+        .into_iter()
+        .filter_map(|FilterAtom { binary, test }| Some(FailedTest { binary, test: test? }))
+        .collect();
+    let whole = whole.iter().map(|atom| format!("binary_id(={})", atom.binary));
+    let here: Vec<String> = filterset(&named).into_iter().chain(whole).collect();
     Ok(((!here.is_empty()).then(|| here.join(" | ")), gone))
 }
 
@@ -97,14 +100,40 @@ pub trait Runs {
     fn step(&mut self, args: &StepArgs) -> i32;
     /// What `words` print.
     fn text(&mut self, words: &[String]) -> Result<String, String>;
+    /// Whether nextest's report of the step that just ended has a test that failed at every try.
+    fn failed(&mut self) -> Result<bool, String>;
 }
 
 /// The programs of the job.
 pub struct Real;
 
+/// Gives nextest's report a name of its own: the leg's own tests write theirs to the same place.
+fn put_aside() -> Result<Report, String> {
+    let label = "first".into();
+    let profile = "ci".into();
+    keep(&KeepArgs {
+        label,
+        profile,
+        dirs: Vec::new(),
+    })
+    .map_err(|e| e.text())
+}
+
 impl Runs for Real {
     fn step(&mut self, args: &StepArgs) -> i32 {
+        if args.kind == Work::Test {
+            // An earlier run's report must not speak for this one.
+            if let Err(why) = put_aside() {
+                oline(&format!("::warning::failed-first: {why}"));
+            }
+        }
         step::run_and_return(args)
+    }
+
+    fn failed(&mut self) -> Result<bool, String> {
+        let kept = put_aside()?;
+        oline(kept.text.trim_end());
+        failed_in(&kept.data["kept"])
     }
 
     fn text(&mut self, words: &[String]) -> Result<String, String> {
@@ -133,6 +162,23 @@ impl Runs for Real {
     }
 }
 
+/// Whether one of the nextest reports `kept` has a test that failed at every try.
+fn failed_in(kept: &serde_json::Value) -> Result<bool, String> {
+    let files = kept.as_array().filter(|k| !k.is_empty()).ok_or("nextest left no report")?;
+    let mut failed = false;
+    for file in files.iter().filter_map(serde_json::Value::as_str) {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        for line in adapt(Tool::Nextest, &text) {
+            match line {
+                Line::Problem { why, .. } => return Err(format!("{file}: {why}")),
+                Line::Test { outcome, .. } => failed |= outcome == Outcome::Failed,
+                Line::Step { .. } | Line::Plan { .. } | Line::End { .. } => {}
+            }
+        }
+    }
+    Ok(failed)
+}
+
 /// What the step came to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum First {
@@ -140,8 +186,10 @@ pub enum First {
     GoOn(String),
     /// They could not be asked (why): the leg goes on.
     NotKnown(String),
-    /// One failed again: this command and its code. The job ends.
+    /// One failed again, at both tries: this command and its code. The job ends.
     Red(i32, String),
+    /// Red as well, but the leg goes on (why): one passed at its second try, or how they ended is not known.
+    RedGoesOn(i32, String, String),
 }
 
 /// Runs the tests that failed last.
@@ -186,15 +234,26 @@ pub fn first(a: &FirstArgs, flags: &[String], runs: &mut dyn Runs) -> First {
     };
     command.extend(nextest(a, flags, &["run", "--profile", "ci", "--no-fail-fast"], Some(&here)));
     let shown = command.join(" ");
-    match runs.step(&step(FIRST_STEP, Work::Test, command, true)) {
+    let code = runs.step(&step(FIRST_STEP, Work::Test, command, true));
+    // Asked after a pass too: the report gets out of the way of the leg's own. Its answer counts only when a test failed.
+    let failed = runs.failed();
+    match code {
         0 => First::GoOn("the tests that failed last time pass; now everything".into()),
         6 => First::NotKnown("a test that failed last time could not look at what it checks".into()),
-        TEST_RUN_FAILED => First::Red(TEST_RUN_FAILED, shown),
+        TEST_RUN_FAILED => match failed {
+            Ok(true) => First::Red(code, shown),
+            Ok(false) => First::RedGoesOn(
+                code,
+                shown,
+                "a test that failed last time is flaky: it passed at its second try".into(),
+            ),
+            Err(why) => First::RedGoesOn(code, shown, format!("whether a test failed at both tries is not known: {why}")),
+        },
         code => First::NotKnown(format!("the tests that failed last time could not be run (exit {code}, see above)")),
     }
 }
 
-/// `dev ci failed-first`: 0 when the leg goes on, 5 when the job ends here.
+/// `dev ci failed-first`: 0 when the leg goes on, 5 when a test failed; whether the job then ends here is in [`ABORTED`].
 pub fn run(a: &FirstArgs, root: &Path) -> i32 {
     let flags = match contract::nextest_args(root, &a.workspace) {
         Ok(flags) => flags,
@@ -207,16 +266,6 @@ pub fn run(a: &FirstArgs, root: &Path) -> i32 {
         }
     };
     let ended = first(a, &flags, &mut Real);
-    // The leg's own tests write their report over this one.
-    let kept = keep(&KeepArgs {
-        label: "first".into(),
-        profile: "ci".into(),
-        dirs: Vec::new(),
-    });
-    match kept {
-        Ok(report) => oline(report.text.trim_end()),
-        Err(e) => oline(&format!("::warning::failed-first: {}", e.text())),
-    }
     let later = crate::process_env::var("GITHUB_ENV").filter(|p| !p.is_empty()).map(PathBuf::from);
     say(&ended, later.as_deref())
 }
@@ -228,7 +277,7 @@ fn say(ended: &First, later: Option<&Path>) -> i32 {
         First::NotKnown(why) => oline(&format!("::warning::failed-first: {why}. The leg goes on and runs everything")),
         First::Red(code, command) => {
             oline(&format!("::error::failed (exit {code}): {command}"));
-            let told = later.map(|file| paddock_env::append_line(file, ABORTED));
+            let told = later.map(|file| paddock_env::append_line(file, format!("{ABORTED}=1")));
             match told {
                 Some(Ok(())) => {
                     oline("failed-first: a test that failed last time fails again, so this job ends here; its other steps do not run")
@@ -238,6 +287,13 @@ fn say(ended: &First, later: Option<&Path>) -> i32 {
                 )),
                 None => {}
             }
+            return 5;
+        }
+        First::RedGoesOn(code, command, why) => {
+            oline(&format!("::error::failed (exit {code}): {command}"));
+            oline(&format!(
+                "::warning::failed-first: {why}. This step is red, and the leg goes on and runs everything"
+            ));
             return 5;
         }
     }

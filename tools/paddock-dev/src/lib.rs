@@ -98,6 +98,7 @@ pub mod host_tests;
 pub mod http;
 pub mod input_hash;
 pub mod ipc_endpoints;
+pub mod job_end;
 pub mod job_outcome;
 pub mod js_value;
 pub mod kept_names;

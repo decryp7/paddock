@@ -635,6 +635,15 @@ fn first_step_problems(read: impl Fn(&str) -> String) -> Vec<String> {
         if steps[..first].iter().any(|s| check(s) && !run(s).contains("kit fmt")) {
             p.push(format!("{job}: a check stands before it"));
         }
+        // It can be red and let the job go on (a flaky test): without these words the server leaves the steps after it out.
+        for step in &steps[first + 1..] {
+            let when = step["if"].as_str().unwrap_or_default();
+            let says_on = ["!cancelled()", "always()", "failure()"].iter().any(|w| when.contains(w));
+            if !says_on {
+                let name = step["name"].as_str().or(step["uses"].as_str()).unwrap_or_default();
+                p.push(format!("{job}: the step {name:?} does not run after a red that ends nothing"));
+            }
+        }
         for (_, step) in steps.iter().enumerate().filter(|(i, _)| *i != first) {
             let mut all = Vec::new();
             strings(step, &mut all);
@@ -680,6 +689,12 @@ fn what_failed_last_runs_first_in_each_job_that_tests_and_nothing_else_asks_for_
             "ci failed-first --workspace",
             "ci rerun --workspace",
             "app-gates: 0 steps run what failed last",
+        ),
+        (
+            gates,
+            "if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.prepare.outcome != 'failure' && inputs.checks",
+            "if: ${{ inputs.checks",
+            "app-gates: the step \"Checks (${{ inputs.app }})\" does not run after a red that ends nothing",
         ),
     ] {
         let real = read_real(file);

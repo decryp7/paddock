@@ -5,7 +5,7 @@
 //! the leg's `filter`, which stands for a leg that runs only those tests and leaves its other steps out.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use crate::plan_since::{Rerun, Scope, SincePlan};
+use crate::plan_since::{MAX_FILTER, Rerun, Scope, SincePlan};
 use paddock_ci_config::jobs::WORKSPACE_JOBS;
 use serde_json::Value;
 
@@ -49,16 +49,19 @@ pub fn add(outputs: &mut [(String, String)], red: &SincePlan) -> Vec<String> {
                 "::notice::{}: {count} test(s) that failed in run {} go first",
                 job.name, red.run
             )),
-            Some(Err(why)) => said.push(format!("::warning::plan: the legs of \"{}\" can't be read: {why}", job.name)),
+            Some(Err(why)) => said.push(format!(
+                "::warning::plan: nothing of \"{}\" (run {}) goes first: {why}",
+                job.name, red.run
+            )),
         }
     }
     said
 }
 
 /// Puts `filter` into the legs of `text` that `job` was; how many. A job that is split another way now gives it to all its parts on that machine:
-/// a part leaves out what it does not hold.
+/// which part holds a test is known only once it is built, so each of them runs these tests first. A list that no command line takes is refused.
 fn put(text: &mut String, job: &Rerun, filter: &str) -> Result<usize, String> {
-    let mut legs: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut legs: Vec<Value> = serde_json::from_str(text).map_err(|e| format!("its legs can't be read: {e}"))?;
     let part = legs.iter().any(|l| same(l, job, true));
     let mut n = 0;
     // A leg with `test_skip` tests nothing in this run.
@@ -67,7 +70,11 @@ fn put(text: &mut String, job: &Rerun, filter: &str) -> Result<usize, String> {
         .filter(|l| same(l, job, part) && l["test_skip"].as_str() != Some("true"))
     {
         let had = leg[FIELD].as_str().filter(|f| !f.is_empty());
-        leg[FIELD] = had.map_or_else(|| filter.to_string(), |had| format!("{had} | {filter}")).into();
+        let all = had.map_or_else(|| filter.to_string(), |had| format!("{had} | {filter}"));
+        if all.len() > MAX_FILTER {
+            return Err(format!("their list has {} characters, and a command takes {MAX_FILTER}", all.len()));
+        }
+        leg[FIELD] = all.into();
         n += 1;
     }
     *text = serde_json::json!(legs).to_string();
