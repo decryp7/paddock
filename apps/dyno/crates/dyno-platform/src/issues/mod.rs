@@ -6,6 +6,7 @@
 
 pub mod linux;
 pub mod macos;
+mod macos_log_files;
 pub mod windows;
 
 pub use dyno_core::issues::parse_timestamp;

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 /// Unreachable folders in a row (no folder read well between them) after which the volume counts as lost although its root answers.
 pub const MAX_UNREACHABLE_IN_A_ROW: u32 = 8;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -54,10 +55,22 @@ pub enum RetryError {
 }
 
 /// Counts the walk's threads still alive, so a host with threads stuck in dead calls can be refused more work.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LiveWorkers {
     count: Mutex<usize>,
     zero: Condvar,
+    /// When one last began or ended, or was told to stop.
+    moved: Mutex<Instant>,
+}
+
+impl Default for LiveWorkers {
+    fn default() -> Self {
+        LiveWorkers {
+            count: Mutex::default(),
+            zero: Condvar::new(),
+            moved: Mutex::new(Instant::now()),
+        }
+    }
 }
 
 impl LiveWorkers {
@@ -74,8 +87,35 @@ impl LiveWorkers {
         }
     }
 
+    /// How long nothing has moved: no thread has begun, ended or been told to stop.
+    pub fn quiet_for(&self) -> Duration {
+        lock(&self.moved).elapsed()
+    }
+
+    /// Tests: nothing has moved for this long.
+    #[cfg(test)]
+    pub fn still_for(&self, time: Duration) {
+        *lock(&self.moved) = Instant::now().checked_sub(time).expect("this computer has been on for longer");
+    }
+
+    /// Threads were told to stop: from now on they have time to end.
+    pub fn stopping(&self) {
+        *lock(&self.moved) = Instant::now();
+    }
+
+    /// Takes a first look at a folder on a thread of its own and waits for it at most `limit`; `None` when it did not answer in time. The
+    /// thread counts until it ends. Whoever waits is a person: live work (rule 52).
+    pub fn look<T: Send + 'static>(self: &Arc<Self>, limit: Duration, look: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let alive = self.enter();
+        super::volumes::within(limit, dyno_platform::priority::ThreadRole::Live, move || {
+            let _alive = alive;
+            look()
+        })
+    }
+
     /// Counts one more live thread until the guard is dropped.
     pub fn enter(self: &Arc<Self>) -> LiveGuard {
+        *lock(&self.moved) = Instant::now();
         *lock(&self.count) += 1;
         LiveGuard(self.clone())
     }
@@ -86,6 +126,7 @@ pub struct LiveGuard(Arc<LiveWorkers>);
 
 impl Drop for LiveGuard {
     fn drop(&mut self) {
+        *lock(&self.0.moved) = Instant::now();
         let mut c = lock(&self.0.count);
         *c -= 1;
         if *c == 0 {
@@ -549,6 +590,7 @@ impl Walk {
             self.stopped.store(true, Ordering::SeqCst);
             self.restore_reopened();
         }
+        self.cfg.live.stopping();
         // The hook first, then the outcome: whoever sees the outcome can rely on the final event having been sent.
         self.hooks.ended(self, &end);
         *lock(&self.end.0) = Some(end);
@@ -2023,7 +2065,10 @@ mod tests {
         let w = Walk::start(Arc::new(fs), r, "vol", c, rec.clone()).unwrap();
         entered_rx.recv().unwrap();
         assert_eq!(live.count(), 1, "one worker, stuck in the read of a");
+        let moved = || *lock(&live.moved);
+        let before = moved();
         w.cancel();
+        assert!(moved() > before, "from the cancel on, its worker has time to end");
         assert_eq!(w.outcome(), Some(End::Cancelled), "cancelled while the read is still blocked");
         let frozen = w.snapshot();
         assert_eq!(frozen.progress.bytes, 7, "the root was committed before the block");
@@ -2033,6 +2078,29 @@ mod tests {
         assert_eq!(w.snapshot(), frozen, "the late answer was discarded");
         assert_eq!(*lock(&rec.ended), vec![End::Cancelled], "ended once however often cancel is called");
         assert_eq!(live.count(), 0);
+    }
+
+    /// A look at a share that is gone may never come back.
+    #[test]
+    fn a_first_look_counts_until_it_comes_back() {
+        let live = Arc::new(LiveWorkers::default());
+        let (answer, waits) = mpsc::channel::<()>();
+        assert!(live.look(Duration::ZERO, move || waits.recv().is_ok()).is_none());
+        assert_eq!(live.count(), 1);
+        answer.send(()).unwrap();
+        live.wait_zero();
+    }
+
+    #[test]
+    fn a_thread_that_begins_or_ends_is_a_sign_of_life() {
+        let live = Arc::new(LiveWorkers::default());
+        let moved = || *lock(&live.moved);
+        let new = moved();
+        let thread = live.enter();
+        let begun = moved();
+        assert!(begun > new);
+        drop(thread);
+        assert!(moved() > begun);
     }
 
     #[test]

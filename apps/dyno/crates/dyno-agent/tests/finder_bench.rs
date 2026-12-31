@@ -77,7 +77,7 @@ fn the_finder_on_a_generated_tree() {
                             "bench",
                             Limits::default(),
                             Workers::new(threads),
-                            Linger::counting(std::sync::Arc::new(LiveWorkers::default()), 0, 4, threads),
+                            Linger::counting(std::sync::Arc::new(LiveWorkers::default()), threads),
                         )
                     })
                     .unwrap();
