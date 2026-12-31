@@ -244,6 +244,29 @@ fn the_keys_reach_what_grew_below_the_edge(cx: &mut TestAppContext) {
     assert!(top() < before);
 }
 
+/// Each long list takes the keyboard itself, so that its end can be read without a mouse.
+#[gpui::test]
+fn the_keys_reach_the_end_of_each_list(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shown = Shown::new(&stage);
+    shown.gives("active-alarms", alarms(200, 0));
+    shown.gives("disk-space", volumes(30));
+    let page = &shown.page;
+    let edge = |name: &str| page.bounds(name).unwrap().bottom();
+    let ends = || (page.shows("Alarm 199"), edge("Volume 29") < edge("popup-disk-space"));
+    assert_eq!(ends(), (false, false));
+    let mut was = Vec::new();
+    // As many as a person would press: the rows in sight take the keyboard too.
+    for _ in 0..60 {
+        page.press("tab end");
+        was.push(ends());
+        if ends() == (true, true) {
+            return;
+        }
+    }
+    panic!("{was:?}");
+}
+
 /// An agent that is there and says nothing is not called stopped.
 #[gpui::test]
 fn a_widget_without_values_says_what_the_agent_does(cx: &mut TestAppContext) {

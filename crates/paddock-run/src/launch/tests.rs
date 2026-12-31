@@ -3754,10 +3754,11 @@ fn a_disk_hangs(asked: disk::tests::Asked) {
         };
         of.lines.iter().filter_map(open).collect()
     };
-    // Stopped once two readings say that there is no answer yet.
+    // Stopped once the disk was asked and two readings say that there is no answer yet. A reading can come just before the question.
     let mut stop = || {
         let seen = steps_so_far(dir.path(), "hangs");
-        (seen.first().is_some_and(|s| samples(s).len() >= 2)).then_some(15)
+        let two = seen.first().is_some_and(|s| samples(s).len() >= 2);
+        (two && disk::tests::is_met(dir.path())).then_some(15)
     };
     let Ok(ended) = run(step, Some(record), &mut stop) else {
         panic!("it did not run")

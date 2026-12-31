@@ -165,8 +165,10 @@ fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
         connected = dyno_agent::cli::connect(dirs);
         connected.is_ok()
     };
-    let ready = wait_ready(&mut agent, connects, HANG_GUARD);
-    let (peer, _) = connected.unwrap_or_else(|last| panic!("{ready:?}; the last try to connect: {last}{}", evidence(dirs)));
+    if let Err(why) = wait_ready(&mut agent, connects, HANG_GUARD) {
+        panic!("{why}; the last try to connect: {:?}{}", connected.err(), evidence(dirs));
+    }
+    let (peer, _) = connected.unwrap();
     // Its answer can get lost, because it ends; how it ended says the rest.
     let answer = dyno_agent::cli::ask_within(&peer, Request::Shutdown, HANG_GUARD);
     peer.close();
