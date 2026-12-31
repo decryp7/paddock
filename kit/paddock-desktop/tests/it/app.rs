@@ -758,6 +758,7 @@ fn only_a_program_with_an_icon_starts_hidden(cx: &mut TestAppContext) {
         quit: Box::new(windows::quit),
         act: Box::new(|_, _| {}),
         popover: None,
+        seen: Box::new(|_, _| {}),
     };
     let view = TrayView::new("Idle", vec![item(QUIT_ID, "Quit")], "idle");
     cx.update(|cx| tray::start(&view, vec![], program, cx, icon.give()));
