@@ -28,11 +28,13 @@ pub struct Places<'a> {
 /// A program isn't there, a workspace lacks the profile for shipped programs, or something doesn't compile.
 /// Cargo's own words are on the screen then.
 pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, BundleError> {
-    let given = match std::env::var(KEY) {
-        Ok(text) => Some(text),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(why) => return Err(BundleError::Refused(format!("{KEY}: {why}"))),
+    let given = |name: &str| match std::env::var(name) {
+        Ok(text) => Ok(Some(text)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(why) => Err(BundleError::Refused(format!("{name}: {why}"))),
     };
+    knows_its_commit(purpose, given(COMMIT)?.as_deref())?;
+    let given = given(KEY)?;
     let key = key_for(purpose, given.as_deref())?;
     let mut source = Source::open(
         &places.app.join("bundle.toml"),
@@ -86,6 +88,20 @@ pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, 
         take(&folder, SETUP, to)?;
     }
     Ok(source)
+}
+
+/// The variable with the commit that the programs are built from. They read it while they are built, and name it in a problem report.
+const COMMIT: &str = "PADDOCK_BUILD_COMMIT";
+
+/// Refuses a release when `given`, what the variable [`COMMIT`] holds, is no whole commit: people send reports about a release.
+fn knows_its_commit(purpose: Purpose, given: Option<&str>) -> Result<(), BundleError> {
+    let whole = |text: &str| text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if purpose == Purpose::Try || given.is_some_and(whole) {
+        return Ok(());
+    }
+    Err(BundleError::Refused(format!(
+        "A release needs the commit that it is built from in {COMMIT}, with all its 40 digits. Next: `git rev-parse HEAD` prints it."
+    )))
 }
 
 /// The variable with the public key that updates are checked with. The app and `paddock-setup` read it while they are built.
@@ -329,6 +345,28 @@ mod tests {
             let why = key_for(Purpose::Release, none).unwrap_err().to_string();
             assert!(why.contains(says) && why.contains(KEY), "{why}");
         }
+    }
+
+    /// The build asks before it opens or makes anything, so it can be asked here with folders that aren't there.
+    #[test]
+    fn a_release_that_does_not_know_its_commit_is_not_built() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert!(knows_its_commit(Purpose::Release, Some(commit)).is_ok());
+        assert!(knows_its_commit(Purpose::Try, None).is_ok());
+        for wrong in [None, Some(""), Some("main"), Some(&commit[..12])] {
+            assert!(
+                knows_its_commit(Purpose::Release, wrong).is_err(),
+                "{wrong:?}"
+            );
+        }
+        let away = Path::new("not there");
+        let places = Places {
+            app: away,
+            setup: away,
+            build: away,
+        };
+        let why = build(places, Purpose::Release, away).err().unwrap();
+        assert!(why.to_string().contains(COMMIT), "{why}");
     }
 
     #[test]
