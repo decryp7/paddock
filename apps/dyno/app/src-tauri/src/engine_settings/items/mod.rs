@@ -26,7 +26,7 @@ use gpui::{
     SharedString, Styled, Subscription, Task, Window,
 };
 use menu_bar::MenuBar;
-use model::{Change, Face, Field, Room, Shelf, View};
+use model::{Change, Face, Field, Room, Shelf, Step, View};
 use paddock_desktop::dialogs::{self, Choice as Answer, Question as Asks};
 use paddock_desktop::settings::{self, Part};
 use paddock_widgets::{Edit, KindSize, Placement, PlacementId, Widget};
@@ -124,19 +124,27 @@ fn view<S: Shelf>(reply: Reply) -> Option<View<S>> {
 fn change_with<S: Shelf>(
     commands: &Commands,
     edit: impl Fn(&View<S>) -> Result<Option<Edit<S::Widget>>, String>,
-) -> Result<View<S>, CommandError> {
+) -> Result<(View<S>, Step), CommandError> {
     let read = |reply| view::<S>(reply).ok_or_else(|| CommandError::internal("The agent gave another list. Restart Dyno."));
     let mut tries = 0;
     loop {
         // per-item: again only when somebody else changed it in between, and twice at most
         let now = read(commands.layout(S::SURFACE)?)?;
         let Some(edit) = edit(&now).map_err(CommandError::bad)? else {
-            return Ok(now);
+            let (before, after) = (now.revision, now.revision);
+            return Ok((now, Step { before, after }));
         };
         tries += 1;
         match commands.edit_layout(S::edit(edit), Some(now.revision)) {
             Err(e) if e.code == ErrorCode::Stale && tries < TRIES => {}
-            done => return read(done?),
+            done => {
+                let after = read(done?)?;
+                let step = Step {
+                    before: now.revision,
+                    after: after.revision,
+                };
+                return Ok((after, step));
+            }
         }
     }
 }
@@ -281,7 +289,7 @@ impl<S: Look> Editor<S> {
         }));
     }
 
-    fn ended(&mut self, change: &Change<S::Widget>, done: data::Outcome<View<S>>, cx: &mut Context<Self>) {
+    fn ended(&mut self, change: &Change<S::Widget>, done: data::Outcome<(View<S>, Step)>, cx: &mut Context<Self>) {
         if let Change::Type { id, field, value, .. } = change {
             if let Some(Control::Text(typed)) = self.controls.get_mut(&(id.clone(), *field)) {
                 typed.sent.take_if(|sent| sent == value);
@@ -300,6 +308,10 @@ impl<S: Look> Editor<S> {
             self.reads_once_more(cx);
         } else {
             self.was_added = matches!(change, Change::Edit(Edit::Add { .. }));
+            let (done, step) = done.apart();
+            if let Some(step) = step {
+                self.waits.iter_mut().for_each(|change| change.follows_own(step));
+            }
             let taken = self.asked.update(cx, |asked, cx| {
                 cx.notify();
                 asked.takes_whole(done)

@@ -59,6 +59,25 @@ pub(super) enum Change<W> {
     },
 }
 
+/// The revisions between which the agent made one change of the person.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Step {
+    pub before: u64,
+    pub after: u64,
+}
+
+impl<W> Change<W> {
+    /// The person's own change that this one waited for was made. An undo means that change, unless somebody else had changed something
+    /// before it.
+    pub(super) fn follows_own(&mut self, own: Step) {
+        if let Self::Undo { seen } = self {
+            if *seen == own.before {
+                *seen = own.after;
+            }
+        }
+    }
+}
+
 /// The edit that does it, or `None` when it is so already.
 ///
 /// # Errors

@@ -174,6 +174,18 @@ impl<T> Outcome<T> {
     }
 }
 
+impl<T, B> Outcome<(T, B)> {
+    /// What it brought, and what the asker wanted to know beside it.
+    pub fn apart(self) -> (Outcome<T>, Option<B>) {
+        let Answer { said, from, at } = self.0;
+        let (said, beside) = match said {
+            Ok((value, beside)) => (Ok(value), Some(beside)),
+            Err(e) => (Err(e), None),
+        };
+        (Outcome(Answer { said, from, at }), beside)
+    }
+}
+
 /// A number that the agent gave to something, together with that agent. The next agent gives the same number to something else.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Of<I> {

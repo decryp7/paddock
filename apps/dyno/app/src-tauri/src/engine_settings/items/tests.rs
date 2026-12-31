@@ -79,7 +79,7 @@ fn an_edit_on_an_old_arrangement_is_made_once_more(cx: &mut TestAppContext) {
         let last = now.layout.placements.last().unwrap().id.clone();
         Ok(Some(Edit::Remove { id: last }))
     };
-    let after = change_with::<MenuBar>(&commands, change).unwrap();
+    let (after, _) = change_with::<MenuBar>(&commands, change).unwrap();
     // The second time it was the ring of the other program that was the last one.
     assert_eq!((times.get(), after.layout.placements.len()), (2, 4));
     times.set(0);
@@ -268,6 +268,22 @@ fn the_click_that_leaves_a_field_arrives(cx: &mut TestAppContext) {
     page.release();
     stage.until("the click arrived", || page.shows("item-ring"));
     assert!(page.shows(&wrong));
+}
+
+/// The click stores the text first. That is the person's own change, so "Undo" takes it back.
+#[gpui::test]
+fn undo_takes_back_what_was_typed_just_before(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<MenuBar>(&stage);
+    let (id, before) = (names::<MenuBar>(&stage).remove(0), label(&stage, 0));
+    page.click("add-ring");
+    stage.until("it is there", || page.shows("item-ring"));
+    let there = at_the_agent::<MenuBar>(&stage).revision;
+    page.click(&format!("label-{id}")).press("secondary-a").type_text("Mine");
+    page.click("undo-items");
+    stage.until("both are done", || at_the_agent::<MenuBar>(&stage).revision == there + 2);
+    assert_eq!(label(&stage, 0), before);
+    assert!(page.shows("item-ring"));
 }
 
 /// So does a line above the list, which may come at any moment.
@@ -475,6 +491,14 @@ fn an_undo_takes_back_only_what_the_person_sees() {
     let undo = |seen| edit::<MenuBar>(&Change::Undo { seen }, &now);
     assert_eq!(undo(now.revision), Ok(Some(Edit::Undo)));
     assert!(undo(now.revision + 1).unwrap_err().contains("nothing was undone"));
+    // One that waited behind an own change means that one, but not when somebody else had been faster than that.
+    let waited = |seen| {
+        let mut undo = Change::<MenuBarItem>::Undo { seen };
+        undo.follows_own(Step { before: 5, after: 6 });
+        undo
+    };
+    assert_eq!(waited(5), Change::Undo { seen: 6 });
+    assert_eq!(waited(4), Change::Undo { seen: 4 });
 }
 
 #[test]
