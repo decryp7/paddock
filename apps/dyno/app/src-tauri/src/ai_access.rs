@@ -428,7 +428,7 @@ impl Page {
                 .border_color(look.colors.hairline)
                 .bg(look.colors.surface_1)
                 .child(heard("ai-key-title", format!("The key of \u{201c}{}\u{201d}", issued.client)).font_weight(FontWeight::MEDIUM))
-                .child("It is shown only now. Copy it, because Dyno keeps no copy that it could show again.")
+                .child("It is shown only this once. Copy it, because Dyno keeps no copy that it could show again.")
                 .child(
                     div()
                         .w_full()
