@@ -3,7 +3,7 @@
 //! wait for it to exit; the wait is the family's hang guard, which only keeps a broken agent from hanging the test.
 //!
 //! After TERM the agent has 10 s, by the clock; then it ends itself with 143. A computer that stands still for so long therefore changes how
-//! it ends. So TERM is sent only where TERM is the subject, and that 143 is "not measured" there ([`stopped_by_term`]). Every other test asks
+//! it ends. So TERM is sent only where TERM is the subject, and a stop that had begun by then is "not measured" there ([`stopped_by_term`]). Every other test asks
 //! the agent to stop as the app does ([`ends`]), which has no such limit: a stop that hangs is red there.
 
 #![cfg(unix)]
@@ -168,9 +168,16 @@ fn exits(agent: Agent) -> std::process::ExitStatus {
 }
 
 /// Asks the agent that runs to stop, as the app does, and sees it end cleanly, however long that takes.
-fn ends(agent: Agent, dirs: &dyno_agent::paths::Dirs) {
+fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     use dyno_core::protocol::Request;
-    let (peer, _) = dyno_agent::cli::connect(dirs).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
+    // One try to connect has 10 s, which a computer that stands still can use up.
+    let mut connected = Err("not tried".to_string());
+    let connects = || {
+        connected = dyno_agent::cli::connect(dirs);
+        connected.is_ok()
+    };
+    wait_ready(&mut agent, connects, HANG_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
+    let (peer, _) = connected.unwrap();
     // Its answer can get lost, because it ends; how it ended says the rest.
     let answer = dyno_agent::cli::ask_within(&peer, Request::Shutdown, HANG_GUARD);
     peer.close();
@@ -178,13 +185,15 @@ fn ends(agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     assert_eq!(status.code(), Some(0), "{status:?}, {answer:?}{}", evidence(dirs));
 }
 
-/// Sends TERM and sees the agent end cleanly. `Some`: its 10 s ran out, which a test can't judge.
+/// Sends TERM to the agent that runs and sees it end cleanly. `Some`: its stop had begun when the 10 s ran out, which a test can't judge.
+/// "Waiting on nothing" is an agent that never began to stop: red.
 #[must_use]
 fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) -> Option<String> {
     term(&agent);
     let status = exits(agent);
     let said = evidence(dirs);
-    if status.code() == Some(143) && said.contains("did not finish in time") {
+    let began = said.contains("the stop did not finish in time") && !said.contains("waiting on nothing");
+    if status.code() == Some(143) && began {
         return Some(format!("the agent's stop took longer than its 10 s{said}"));
     }
     assert_eq!(status.code(), Some(0), "{status:?}{said}");
@@ -409,9 +418,9 @@ fn term_ends_an_agent_that_waits() {
     ready(&mut apps, &dirs);
     let mut services = start_as_the_service(dirs.root());
     waits(&mut services, &dirs);
-    if let Some(why) = stopped_by_term(services, &dirs) {
-        paddock_testkit::not_measured!(&why, "run it on a computer with less to do");
-    }
+    term(&services);
+    let status = exits(services);
+    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
     assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
     ends(apps, &dirs);
 }
