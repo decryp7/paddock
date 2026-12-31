@@ -176,7 +176,9 @@ fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
         connected = dyno_agent::cli::connect(dirs);
         connected.is_ok()
     };
-    wait_ready(&mut agent, connects, HANG_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
+    if let Err(why) = wait_ready(&mut agent, connects, HANG_GUARD) {
+        panic!("{why}; the last try to connect: {:?}{}", connected.err(), evidence(dirs));
+    }
     let (peer, _) = connected.unwrap();
     // Its answer can get lost, because it ends; how it ended says the rest.
     let answer = dyno_agent::cli::ask_within(&peer, Request::Shutdown, HANG_GUARD);
@@ -186,7 +188,8 @@ fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
 }
 
 /// Sends TERM to the agent that runs and sees it end cleanly. `Some`: its stop had begun when the 10 s ran out, which a test can't judge.
-/// "Waiting on nothing" is an agent that never began to stop: red.
+/// "Waiting on nothing" is an agent that had not begun to stop after 10 s: red. Nearly always it didn't notice the signal; a computer
+/// that stands still for 10 s right after TERM can give the same words.
 #[must_use]
 fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) -> Option<String> {
     term(&agent);
@@ -420,6 +423,7 @@ fn term_ends_an_agent_that_waits() {
     waits(&mut services, &dirs);
     term(&services);
     let status = exits(services);
+    // It looks for the signal twice a second. Red with 143 also when the computer stood still for 10 s right after TERM.
     assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
     assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
     ends(apps, &dirs);
