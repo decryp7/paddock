@@ -275,6 +275,24 @@ pub enum Faults {
     Unreadable(String),
 }
 
+/// How a wait for a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunWait {
+    /// The run has ended.
+    Ended,
+    /// The run goes on, and one of its jobs is really red ([`crate::ci_runs::first_red`]), judged again after the wait.
+    FirstRed(crate::ci_runs::first_red::Red),
+}
+
+/// What a wait for a run waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// The run's end, or its first real red before that.
+    FirstRed,
+    /// The run's end only.
+    End,
+}
+
 /// What `ci landing-held` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
@@ -416,8 +434,8 @@ pub trait Ports {
     fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, NoRun>;
     /// Cancels `run`, which this landing started: what the server answered.
     fn cancel(&mut self, run: u64) -> Result<String, String>;
-    /// Waits for `run` to end (one wait, ended at `budget` at the latest).
-    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String>;
+    /// Waits for `run` (one wait, ended at `budget` at the latest).
+    fn wait(&mut self, run: u64, until: Until, budget: Duration) -> Result<RunWait, String>;
     /// The whole time the landing may spend waiting on one run, all its waits together (its `--max`).
     fn wait_budget(&self) -> Duration;
     /// A monotonic time, from any start: two readings tell how long something took (a fake moves it by the waits it makes).
@@ -1501,7 +1519,9 @@ fn cancel_started(ports: &mut dyn Ports, ev: &mut Events, branch: &str, beside: 
         branch,
         &format!("cancel run {run}, which this landing started"),
         |p| {
+            // An answer that got lost is asked for once more: the cancel looks first, and one that has ended already is not sent another.
             p.cancel(run)
+                .or_else(|_| p.cancel(run))
                 .map(|said| (said.clone(), said))
                 .map_err(not_measured(Step::CancelRun))
         },
@@ -1924,7 +1944,7 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         format!("read run {run} by hand"),
                     ));
                 }
-                wait(ports, ev, branch, run)?;
+                wait(ports, ev, branch, run, dispatched == Some(run))?;
                 waited.push(run);
             }
             CiState::NoRun(why) => {
@@ -1942,7 +1962,7 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                 failed_only_round(ports, ev, branch, head)?;
                 let run = dispatch_full(ports, ev, branch, head, &why)?;
                 dispatched = Some(run);
-                wait(ports, ev, branch, run)?;
+                wait(ports, ev, branch, run, true)?;
                 waited.push(run);
             }
             CiState::Red { run, reason } => match ports.faults(run) {
@@ -1960,7 +1980,7 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         |p| p.rerun(run).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
                     )?;
                     reran = true;
-                    wait(ports, ev, branch, run)?;
+                    wait(ports, ev, branch, run, dispatched == Some(run))?;
                     waited.push(run);
                 }
                 Faults::Infra(seen) => {
@@ -2032,7 +2052,7 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
     ev.ci_run(branch);
     let mut reran = false;
     loop {
-        wait(ports, ev, branch, round)?;
+        wait(ports, ev, branch, round, true)?;
         if ports.run_green(round).map_err(not_measured(Step::Round))? {
             ev.note(&format!("failed-only round {round} is green: the full run follows"));
             return Ok(());
@@ -2137,19 +2157,75 @@ fn round_due(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -
     Ok(Some(due.run))
 }
 
-fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
+/// Waits for `run` to end. At its first real red the landing stops at once, and with it the run when this landing started it (`mine`).
+fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64, mine: bool) -> Result<(), Stop> {
     // The run id as a field of its own: `./dev runs open` finds the landing that waited on a run by it.
     ev.run(branch, run, &format!("waits on run {run}"));
     let next = format!(
-        "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --max <duration>`"
+        "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --to-end --max <duration>`"
     );
     // How long that may take is the landing's own `--max`: a server that is away is waited out until then.
     let left = ports.wait_budget();
-    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
-        p.wait(run, left)
-            .map(|()| ((), format!("run {run} ended")))
+    let waited = traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+        p.wait(run, Until::FirstRed, left)
+            .map(|w| {
+                let said = match &w {
+                    RunWait::Ended => format!("run {run} ended"),
+                    RunWait::FirstRed(red) => red.line(),
+                };
+                (w, said)
+            })
             .map_err(|e| stop(Step::Wait, StopKind::NotMeasured, e, next.clone()))
-    })
+    })?;
+    match waited {
+        RunWait::Ended => Ok(()),
+        RunWait::FirstRed(red) => {
+            let red = stop(
+                Step::Wait,
+                StopKind::Red,
+                red.line(),
+                format!(
+                    "the branch's author fixes it locally and pushes once; nothing was pushed to main. When the code was not at fault: `./dev land {branch}` starts a new run of the same commit"
+                ),
+            );
+            Err(stop_run(ports, ev, branch, run, mine, red))
+        }
+    }
+}
+
+/// How long a cancelled run may take to end: its running jobs are ended in seconds, and the run's page comes after them.
+// clock: matter — the landing has stopped already; this only says whether the run has too
+const AFTER_CANCEL: Duration = Duration::from_secs(300);
+
+/// Stops the run of a landing that stops at a real red, and says what became of it. A run that somebody else started is left alone and named.
+fn stop_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64, mine: bool, red: Stop) -> Stop {
+    if !mine {
+        return Stop {
+            why: format!("{}\nrun {run} goes on: this landing did not start it", red.why),
+            ..red
+        };
+    }
+    let stopped = cancel_started(ports, ev, branch, Beside::Ours(run), red);
+    let ended = traced(
+        ports,
+        ev,
+        Step::Wait,
+        branch,
+        &format!("wait for the end of the cancelled run {run}"),
+        |p| {
+            p.wait(run, Until::End, AFTER_CANCEL)
+                .map(|_| ((), format!("run {run} ended")))
+                .map_err(not_measured(Step::Wait))
+        },
+    );
+    match ended {
+        Ok(()) => stopped,
+        Err(why) => Stop {
+            why: format!("{}\nwhether run {run} has ended is not known: {}", stopped.why, why.why),
+            next: format!("look with `./dev wait --ci-run {run} --to-end --max 10m`; {}", stopped.next),
+            ..stopped
+        },
+    }
 }
 
 /// Step 4: rule 54 once, with its gates decided first.

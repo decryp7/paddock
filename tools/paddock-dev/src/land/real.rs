@@ -14,8 +14,10 @@
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, preflight};
-use crate::ci_runs::client::Client;
+use super::{
+    CiState, Due, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, RunWait, Until, preflight,
+};
+use crate::ci_runs::client::{Client, RunInfo};
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::ci_tool::build_limits;
 use crate::git_ask;
@@ -671,6 +673,23 @@ impl Real {
         crate::ci_runs::token().map_err(|e| e.text().to_string())
     }
 
+    /// The first real red of `run` as the server shows it now; `None`: there is none, or the run has ended (its verdict is read then).
+    fn first_red(&self, run: u64) -> Result<Option<crate::ci_runs::first_red::Red>, String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
+        if info.finished() {
+            return Ok(None);
+        }
+        let touched = |client: &mut Client, run: &RunInfo| crate::ci_runs::first_red::trial_touched(&self.root, client, run);
+        let look = crate::ci_runs::first_red::Watch::default().look(&mut client, &info, &touched);
+        for note in &look.notes {
+            eprintln!("land: {note}");
+        }
+        Ok(look.red)
+    }
+
     /// MAIN's tool binary: the cached build of `origin/main`'s tool inputs (this binary when it is that build), recorded with its hash.
     /// `Err` names the next step.
     fn main_tool(&mut self) -> Result<PathBuf, String> {
@@ -701,6 +720,12 @@ fn warnings_shown(run: u64, said: Result<String, String>) -> String {
         Ok(text) => text.trim_end().into(),
         Err(why) => format!("land: not measured: the warnings of run {run} cannot be shown: {why}"),
     }
+}
+
+/// Whether one of the runs of a head can count for its landing. One that was cancelled can't, and it holds nothing up either: a landing that
+/// stopped at a red is started again on the same commit. Its red is not hidden: that landing said it, and the new run shows it again.
+fn one_can_count(runs: &[RunInfo]) -> bool {
+    runs.iter().any(|r| r.workflow() == "ci.yml" && r.conclusion != "cancelled")
 }
 
 impl Ports for Real {
@@ -1176,7 +1201,7 @@ impl Ports for Real {
         {
             return CiState::Running { run: r.id };
         }
-        let any_ci = page.runs.iter().any(|r| r.workflow() == "ci.yml");
+        let any_ci = one_can_count(&page.runs);
         let root = self.worktree.clone().unwrap_or_else(|| self.root.clone());
         match verdict::verdict_landing_at(&mut client, "ci.yml", head, &root) {
             verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => CiState::Green { run },
@@ -1219,14 +1244,33 @@ impl Ports for Real {
         START.get_or_init(std::time::Instant::now).elapsed()
     }
 
-    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
+    fn wait(&mut self, run: u64, until: Until, budget: Duration) -> Result<RunWait, String> {
         let wt = self.wt()?.to_path_buf();
-        let ran = self.own(
-            &format!("wait-{run}"),
-            &wt,
-            &["wait", "--ci-run", &run.to_string()],
-            Time::Told(budget),
-        )?;
+        let id = run.to_string();
+        let began = std::time::Instant::now();
+        let mut ran = match until {
+            Until::FirstRed => self.own(&format!("wait-{run}"), &wt, &["wait", "--ci-run", &id], Time::Told(budget))?,
+            Until::End => self.own(
+                &format!("wait-{run}-end"),
+                &wt,
+                &["wait", "--ci-run", &id, "--to-end"],
+                Time::Told(budget),
+            )?,
+        };
+        if until == Until::FirstRed && ran.code == Some(paddock_cli::Exit::Findings as i32) {
+            // It is judged here once more, from the server and not from the words of the wait: a run may be stopped for the answer.
+            if let Some(red) = self.first_red(run)? {
+                return Ok(RunWait::FirstRed(red));
+            }
+            eprintln!("land: run {run} was told to be red, and a second look finds no real red: it goes on to its end");
+            let left = budget.saturating_sub(began.elapsed());
+            ran = self.own(
+                &format!("wait-{run}-end"),
+                &wt,
+                &["wait", "--ci-run", &id, "--to-end"],
+                Time::Told(left),
+            )?;
+        }
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.whole()?.contains(&format!("run {run} finished:")) {
             let args = ["runs", "log", &run.to_string(), "--warnings"];
@@ -1240,7 +1284,7 @@ impl Ports for Real {
                 }
             });
             eprintln!("{}", warnings_shown(run, said));
-            Ok(())
+            Ok(RunWait::Ended)
         } else {
             Err(ran.why("wait --ci-run"))
         }
@@ -1821,7 +1865,10 @@ mod tests {
         p.on_main = Some("abc1234".into());
         assert_eq!(p.dispatch("fix/x", "head"), Ok(7));
         assert_eq!(p.dispatch_round("fix/x", "head", 41), Ok(7));
-        assert!(p.wait(7, Duration::from_secs(60)).is_err(), "it says nothing of an end");
+        assert!(
+            p.wait(7, Until::FirstRed, Duration::from_secs(60)).is_err(),
+            "it says nothing of an end"
+        );
         p.tree = Some((git_in(d.path(), &["rev-parse", "HEAD"]), p.tool.clone(), "hash".into()));
         assert!(matches!(p.rule54("fix/x", "head", Gates::On), Rule54::Held(_)));
         let start = "ci dispatch ci.yml --ref fix/x --landing --main abc1234";
@@ -1935,6 +1982,20 @@ mod tests {
         assert_eq!(git_in(origin.path(), &["rev-parse", "refs/heads/fix/x"]), head);
     }
 
+    #[test]
+    fn a_landing_that_stopped_its_run_can_start_again_on_the_same_commit() {
+        let run = |path: &str, conclusion: &str| RunInfo::from_json(&serde_json::json!({"id": 1, "path": path, "conclusion": conclusion}));
+        assert!(!one_can_count(&[
+            run("ci.yml@refs/heads/x", "cancelled"),
+            run("other.yml@refs/heads/x", "success")
+        ]));
+        assert!(!one_can_count(&[]));
+        assert!(one_can_count(&[
+            run("ci.yml@refs/heads/x", "cancelled"),
+            run("ci.yml@refs/heads/x", "failure")
+        ]));
+    }
+
     /// The run ended; its warnings cannot be shown, because the command fails, or because it is not there any more.
     #[cfg(unix)]
     #[test]
@@ -1945,7 +2006,7 @@ mod tests {
             p.tool = d.path().join("tool");
             let text = format!("#!/bin/sh\n[ \"$1\" = wait ] || exit 3\necho \"run 7 finished: success\"\n{then}\n");
             paddock_testkit::exe::write_program(&p.tool, text).unwrap();
-            assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
+            assert_eq!(p.wait(7, Until::FirstRed, Duration::from_secs(60)), Ok(RunWait::Ended), "{then}");
             assert_eq!(
                 p.tool.try_exists().unwrap(),
                 then == "exit 0",

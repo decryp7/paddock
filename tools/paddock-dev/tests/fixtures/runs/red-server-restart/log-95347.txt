@@ -1,0 +1,158 @@
+2026-12-30T00:33:29.4932656Z ::group::Runner Information
+2026-12-30T00:33:29.4932743Z Job: app
+2026-12-30T00:33:29.4932789Z ::group::Inputs
+2026-12-30T00:33:29.4932905Z ::group::Operating System
+2026-12-30T00:33:29.5421772Z ::group::Starting job container
+2026-12-30T00:33:32.7111196Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:33:33.3536807Z ::group::Getting Git version info
+2026-12-30T00:33:33.4050558Z ::group::Initializing the repository
+2026-12-30T00:33:33.4492793Z ::group::Disabling automatic garbage collection
+2026-12-30T00:33:33.4493038Z ::group::Setting up auth
+2026-12-30T00:33:33.7261579Z ::group::Fetching the repository
+2026-12-30T00:33:34.0420218Z ::group::Determining the checkout info
+2026-12-30T00:33:34.0420314Z ::group::Setting up sparse checkout
+2026-12-30T00:33:34.0657980Z ::group::Checking out the ref
+2026-12-30T00:33:40.6960627Z ::group::Removing auth
+2026-12-30T00:33:41.1518284Z ::group::Run ./.gitea/actions/git-private
+2026-12-30T00:33:41.2844301Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-30T00:33:41.3205948Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:33:41.3385691Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-30T00:33:41.7287412Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-30T00:33:42.7625504Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "361ae47fe3fc75d2978edff04310eb2ac3ed5b50"
+2026-12-30T00:33:43.1536960Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-361ae47fe3fc75d2978edff04310eb2ac3ed5b50"
+2026-12-30T00:33:43.8573087Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-361ae47fe3fc75d2978edff04310eb2ac3ed5b50"
+2026-12-30T00:33:44.1022138Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-30T00:33:44.7095050Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:33:44.7242775Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:33:44.8716342Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-30T00:33:44.8914863Z ::group::Run set -euo pipefail
+2026-12-30T00:33:45.1584687Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:33:45.2212236Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-30T00:33:45.4506328Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-30T00:33:45.8363369Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-30T00:33:46.3405949Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-30T00:33:48.4650410Z ::group::Run ./.gitea/actions/node-caches
+2026-12-30T00:33:48.4817430Z ::group::Run case "$REF" in
+2026-12-30T00:33:48.5889091Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:33:48.6459579Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../dev" ci node-caches --angular-dir "$ANGULAR_DIR" --name "$NAME"
+2026-12-30T00:33:48.9276892Z ::group::Run # probe-quiet: no node answers `none`, which the cache key records
+2026-12-30T00:33:49.3394484Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-30T00:33:52.6481571Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-30T00:33:53.8723278Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-30T00:33:54.7722163Z ::group::Run ./dev ci step --name "Install" --kind setup -- npm ci
+2026-12-30T00:34:13.8709023Z ::group::Run ./.gitea/actions/app-gates
+2026-12-30T00:34:13.8955148Z ::group::Run ./dev ci run "$APP" prepare
+2026-12-30T00:34:14.2135841Z ::group::cargo fetch --locked --target aarch64-apple-darwin
+2026-12-30T00:34:16.9100252Z ::group::cargo fetch --locked --target x86_64-apple-darwin
+2026-12-30T00:34:17.7779957Z ::group::cargo fetch --locked --target x86_64-pc-windows-msvc
+2026-12-30T00:34:19.5809466Z ::group::Run ./dev ci run "$APP" checks
+2026-12-30T00:34:19.9617164Z ::group::node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .
+2026-12-30T00:34:20.2803619Z ::group::node --test scripts/check-capabilities.test.mjs
+2026-12-30T00:34:20.4709694Z ::group::node --test scripts/check-wording.test.mjs
+2026-12-30T00:34:21.0113079Z ::group::node --test scripts/check-shipped.test.mjs
+2026-12-30T00:34:28.6799716Z ::group::node --test scripts/check-release-notes.test.mjs
+2026-12-30T00:34:28.9320507Z ::group::node --test scripts/check-pe-subsystem.test.mjs
+2026-12-30T00:34:29.2691768Z ::group::node --test docs/diagrams/src/*.test.mjs
+2026-12-30T00:34:29.9280951Z ::group::node scripts/check-capabilities.mjs
+2026-12-30T00:34:30.0740561Z ::group::node scripts/check-wording.mjs
+2026-12-30T00:34:30.3872440Z ::group::node scripts/check-shipped.mjs
+2026-12-30T00:34:36.9339366Z ::group::node scripts/check-release-notes.mjs
+2026-12-30T00:34:37.0745333Z ::group::cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring
+2026-12-30T00:34:38.4342472Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-30T00:35:39.7415918Z [32;1m    Starting[0m [1m10[0m tests across [1m1[0m binary
+2026-12-30T00:35:42.6219772Z [32;1m     Summary[0m [   2.880s] [1m10[0m tests run: [1m10[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:35:42.8867094Z ::group::Run taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+2026-12-30T00:35:44.0892096Z ::group::Run bail() {
+2026-12-30T00:35:46.8118422Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/app-gates/../../../scripts/notices.sh" "$APP" --check
+2026-12-30T00:37:04.7633786Z ::group::Run ./dev ci run "$APP" rustChecks
+2026-12-30T00:37:05.1568069Z ::group::echo "Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+2026-12-30T00:37:05.1871250Z ::group::cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+2026-12-30T00:37:05.8707861Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-30T00:38:11.9999439Z ::group::cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles
+2026-12-30T00:38:12.8238924Z [1m[92m   Compiling[0m darling_core v0.20.11
+2026-12-30T00:38:29.8189506Z [32;1m    Starting[0m [1m13[0m tests across [1m1[0m binary
+2026-12-30T00:38:31.0581125Z [32;1m     Summary[0m [   1.237s] [1m13[0m tests run: [1m13[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:38:31.8908706Z ::group::Run set -uo pipefail
+2026-12-30T00:38:32.3472203Z ::group::cargo fmt --all --check
+2026-12-30T00:38:32.3473249Z nextest-args: apps/dyno: no build flags
+2026-12-30T00:38:41.4248863Z ::group::cargo clippy --workspace --all-targets -- -D warnings
+2026-12-30T00:38:45.0020841Z run: Clippy waits for room: every processor is in use (1 % idle); it starts after 596 s at the latest. Running now: no step of this folder
+2026-12-30T00:39:09.0163173Z run: Clippy waited 27 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
+2026-12-30T00:39:10.0148950Z [1m[92m   Compiling[0m libm v0.2.16
+2026-12-30T00:40:07.9662618Z ::group::cargo nextest run --workspace --profile ci
+2026-12-30T00:40:09.5069473Z [1m[92m   Compiling[0m heck v0.5.0
+2026-12-30T00:44:00.7275981Z [32;1m    Starting[0m [1m3069[0m tests across [1m70[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-30T00:44:50.4648966Z [32;1m     Summary[0m [  49.740s] [1m3069[0m tests run: [1m3069[0m [32;1mpassed[0m, [1m16[0m [33;1mskipped[0m
+2026-12-30T00:44:50.6561771Z ::group::cargo deny --all-features --workspace check --hide-inclusion-graph licenses bans sources
+2026-12-30T00:44:55.4126403Z ::group::Run ./dev ci run "$APP" ui
+2026-12-30T00:44:55.6766997Z ::group::npm run build -w ui
+2026-12-30T00:45:36.6001393Z ::group::../../../dev audit npm
+2026-12-30T00:45:37.5956028Z ::group::npx ng build
+2026-12-30T00:46:01.3659646Z ::group::node ../../../conformance/ci/check-index.mjs dist/dyno-app/browser/index.html
+2026-12-30T00:46:01.5629046Z ::group::npx ng test --watch=false
+2026-12-30T00:46:27.0518015Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/apps/dyno/app[39m
+2026-12-30T00:46:35.5989229Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m76 tests[22m[2m)[22m[33m 305[2mms[22m[39m
+2026-12-30T00:46:36.6037487Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/dashboard-states.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 259[2mms[22m[39m
+2026-12-30T00:46:37.1948741Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/power.contract.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 89[2mms[22m[39m
+2026-12-30T00:46:38.0932956Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/rebase-draft.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 253[2mms[22m[39m
+2026-12-30T00:46:38.7884827Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/wake.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 84[2mms[22m[39m
+2026-12-30T00:46:39.1517453Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/jobs.contract.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 323[2mms[22m[39m
+2026-12-30T00:46:39.2020730Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/disk-map.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 639[2mms[22m[39m
+2026-12-30T00:46:39.4539378Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/metric-readings.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 899[2mms[22m[39m
+2026-12-30T00:46:39.5163856Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/bench.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 896[2mms[22m[39m
+2026-12-30T00:46:39.7528689Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/lookup.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 525[2mms[22m[39m
+2026-12-30T00:46:39.7806122Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/benchmarks/bench-model.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 147[2mms[22m[39m
+2026-12-30T00:46:39.9189931Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/counters/counters-model.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 48[2mms[22m[39m
+2026-12-30T00:46:40.0051410Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/wol.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+2026-12-30T00:46:40.0495307Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/read-via.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 52[2mms[22m[39m
+2026-12-30T00:46:40.1825874Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/disk-map.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 47[2mms[22m[39m
+2026-12-30T00:46:40.4141793Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/widget-icons.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 84[2mms[22m[39m
+2026-12-30T00:46:40.4944383Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/extras.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+2026-12-30T00:46:40.5210380Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/measured.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 63[2mms[22m[39m
+2026-12-30T00:46:40.6388972Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/style-support-golden.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 51[2mms[22m[39m
+2026-12-30T00:46:40.6448896Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/settings.store.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 517[2mms[22m[39m
+2026-12-30T00:46:40.6672808Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/counters.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+2026-12-30T00:46:40.7327546Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/number-support-golden.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+2026-12-30T00:46:40.7870031Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/health.contract.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 18[2mms[22m[39m
+2026-12-30T00:46:40.7870426Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/widgets/popover-meta.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 59[2mms[22m[39m
+2026-12-30T00:46:40.8043061Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/startup.contract.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 21[2mms[22m[39m
+2026-12-30T00:46:40.8105183Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/tray-host.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+2026-12-30T00:46:40.8132883Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/network.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 629[2mms[22m[39m
+2026-12-30T00:46:40.9719210Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/option-label.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 30[2mms[22m[39m
+2026-12-30T00:46:41.2680722Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/engines.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 616[2mms[22m[39m
+2026-12-30T00:46:41.6992341Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/counters.store.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 1034[2mms[22m[39m
+2026-12-30T00:46:41.8143495Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/extras.store.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 1730[2mms[22m[39m
+2026-12-30T00:46:42.0869422Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/tool-card.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 1957[2mms[22m[39m
+2026-12-30T00:46:42.5546833Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/contributions.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 1122[2mms[22m[39m
+2026-12-30T00:46:43.0019291Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/settings-dialog-commands.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 1038[2mms[22m[39m
+2026-12-30T00:46:43.7134964Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/sleep-tab.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 2834[2mms[22m[39m
+2026-12-30T00:46:44.3928323Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lookup/lookup-dialogs.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 3525[2mms[22m[39m
+2026-12-30T00:46:45.2359926Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/helper-card.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 5073[2mms[22m[39m
+2026-12-30T00:46:46.0913139Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/map/map-page.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 5936[2mms[22m[39m
+2026-12-30T00:46:47.3468867Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/lists-page.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 6859[2mms[22m[39m
+2026-12-30T00:46:47.8298600Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/dialogs.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 5906[2mms[22m[39m
+2026-12-30T00:46:47.9721931Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/wake-devices.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 6810[2mms[22m[39m
+2026-12-30T00:46:48.5619568Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/widgets-ui.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 6189[2mms[22m[39m
+2026-12-30T00:46:51.8320570Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/widget-choosers.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 10094[2mms[22m[39m
+2026-12-30T00:46:52.8129985Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/issues/issues-page.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 11279[2mms[22m[39m
+2026-12-30T00:46:55.0257745Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 12475[2mms[22m[39m
+2026-12-30T00:47:01.8735391Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/extras-page.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 19561[2mms[22m[39m
+2026-12-30T00:47:05.6254585Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/alarms-page.spec.ts [2m([22m[2m34 tests[22m[2m)[22m[33m 22834[2mms[22m[39m
+2026-12-30T00:47:05.6319633Z [2m Test Files [22m [1m[32m47 passed[39m[22m[90m (47)[39m
+2026-12-30T00:47:06.0179832Z ::group::Run echo "::notice::$APP: browser tests removed 23 December (decision 938): this run does not test the UI in a browser"
+2026-12-30T00:47:06.2275987Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-30T00:47:06.2510626Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-30T00:47:06.8546068Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-30T00:47:07.2872686Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:47:07.3059048Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:47:07.5298175Z ::group::Run ./.gitea/actions/job-record
+2026-12-30T00:47:07.5471399Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-30T00:47:07.8410658Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:47:09.1929495Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-30T00:47:09.6225989Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:47:11.4558528Z Success - Post Angular build cache
+2026-12-30T00:47:11.7688158Z Success - Post npm download cache
+2026-12-30T00:47:11.8408982Z Success - Post ./.gitea/actions/node-caches
+2026-12-30T00:47:12.2877545Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:47:12.6909479Z Cleaning up container for job app dyno (ubuntu-latest)
+2026-12-30T00:47:17.7367126Z Job succeeded

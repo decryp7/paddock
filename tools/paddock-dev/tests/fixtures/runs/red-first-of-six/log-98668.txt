@@ -1,0 +1,26 @@
+2026-12-31T00:46:09.3870636Z ::group::Runner Information
+2026-12-31T00:46:09.3870689Z Job: run-page
+2026-12-31T00:46:09.3870716Z ::group::Inputs
+2026-12-31T00:46:09.3870795Z ::group::Operating System
+2026-12-31T00:46:09.3929109Z ::group::Starting job container
+2026-12-31T00:46:10.7063535Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:46:10.8399258Z ::group::Getting Git version info
+2026-12-31T00:46:10.8481761Z ::group::Initializing the repository
+2026-12-31T00:46:10.8524325Z ::group::Disabling automatic garbage collection
+2026-12-31T00:46:10.8542109Z ::group::Setting up auth
+2026-12-31T00:46:10.9074777Z ::group::Fetching the repository
+2026-12-31T00:46:11.1146055Z ::group::Determining the checkout info
+2026-12-31T00:46:11.1148026Z ::group::Setting up sparse checkout
+2026-12-31T00:46:11.1184705Z ::group::Checking out the ref
+2026-12-31T00:46:14.4087778Z ::group::Removing auth
+2026-12-31T00:46:14.5172693Z ::group::Run ./.gitea/actions/run-page
+2026-12-31T00:46:14.5249955Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-31T00:46:14.5352632Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-31T00:46:14.5989517Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-31T00:46:14.9152713Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:46:15.0578625Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:46:15.4923364Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:46:15.5566353Z ::group::Run cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-31T00:46:35.4579980Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:46:35.4580542Z Cleaning up container for job run page
+2026-12-31T00:46:35.8108363Z Job succeeded

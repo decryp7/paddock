@@ -83,6 +83,7 @@ fn wait(queue: &Queue, ticket: &mut Ticket, runs: Vec<Value>, limit: Duration) -
         &target(),
         queue,
         ticket,
+        ("ci.yml", "trial/fix/mine"),
         &mut clock,
         limit,
         Duration::from_secs(15),
@@ -347,5 +348,35 @@ fn a_queue_folder_that_cannot_be_derived_names_both_ways_out() {
     assert!(
         e.starts_with("The current folder is gone. Change to one that is there. Or set PADDOCK_CI_QUEUE_ROOT"),
         "{e}"
+    );
+}
+
+/// A red trial is repaired and sent again. Its own old run is cancelled by the new one, so it holds no place; one of another branch, of another
+/// workflow or a run by schedule does.
+#[test]
+fn a_repaired_trial_does_not_wait_behind_the_run_that_it_replaces() {
+    let turn = |runs: &[(u64, &str, &str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = Queue::new(dir.path().to_path_buf());
+        let mut ticket = queue.join("fix/mine", 5, me()).unwrap();
+        wait(&queue, &mut ticket, vec![list(runs)], Duration::from_secs(60))
+            .0
+            .unwrap()
+            .is_ok()
+    };
+    let theirs = (1, "ci.yml", "trial/fix/a", "in_progress");
+    assert!(turn(&[theirs, (2, "ci.yml", "trial/fix/mine", "in_progress")]));
+    for held in [
+        (2, "ci.yml", "trial/fix/mine-too", "in_progress"),
+        (2, "debrief.yml", "trial/fix/mine", "in_progress"),
+    ] {
+        assert!(!turn(&[theirs, held]), "{held:?}");
+    }
+    assert!(
+        !turn(&[
+            (3, "ci.yml", "ci/land", "in_progress"),
+            (2, "ci.yml", "trial/fix/mine", "in_progress")
+        ]),
+        "a landing goes first"
     );
 }

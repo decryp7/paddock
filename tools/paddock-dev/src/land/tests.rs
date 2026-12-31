@@ -73,6 +73,12 @@ struct Fake {
     ci: VecDeque<CiState>,
     /// What the next waits fail with, one per call (an empty queue: the wait succeeds).
     wait_errors: VecDeque<String>,
+    /// The first real red each wait is told of (`None` or an empty queue: the run ends).
+    first_red: VecDeque<Option<crate::ci_runs::first_red::Red>>,
+    /// Whether a cancelled run is seen to end.
+    end_after_cancel: Result<(), String>,
+    /// What the server answers to the first cancels, before `cancel`.
+    cancels: VecDeque<Result<String, String>>,
     /// The whole waiting time the landing may spend on a run ([`Ports::wait_budget`]) and how long each fake wait takes.
     wait_total: Duration,
     wait_takes: Duration,
@@ -152,6 +158,9 @@ impl Default for Fake {
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             wait_errors: VecDeque::new(),
+            first_red: VecDeque::new(),
+            end_after_cancel: Ok(()),
+            cancels: VecDeque::new(),
             wait_total: Duration::from_secs(3 * 3600),
             wait_takes: Duration::ZERO,
             clock: std::cell::Cell::new(0),
@@ -322,7 +331,7 @@ impl Ports for Fake {
     }
     fn cancel(&mut self, run: u64) -> Result<String, String> {
         self.log(format!("cancel {run}"));
-        self.cancel.clone()
+        self.cancels.pop_front().unwrap_or_else(|| self.cancel.clone())
     }
     fn wait_budget(&self) -> Duration {
         self.wait_total
@@ -330,7 +339,11 @@ impl Ports for Fake {
     fn now(&self) -> Duration {
         Duration::from_millis(self.clock.get())
     }
-    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
+    fn wait(&mut self, run: u64, until: Until, budget: Duration) -> Result<RunWait, String> {
+        if until == Until::End {
+            self.log(format!("wait-end {run}"));
+            return self.end_after_cancel.clone().map(|()| RunWait::Ended);
+        }
         self.log(format!("wait {run}"));
         self.budgets.push(budget);
         self.clock.set(self.clock.get() + self.wait_takes.as_millis() as u64);
@@ -341,8 +354,11 @@ impl Ports for Fake {
             // The shared hang detector (no clock of its own, ER-12): it ends at once when the other world has run its push check.
             paddock_testkit::wait::wait_until("the preparation's push check", || self.trace().iter().any(|c| c == self.await_call));
         }
+        if let Some(red) = self.first_red.pop_front().flatten() {
+            return Ok(RunWait::FirstRed(red));
+        }
         self.log(format!("waited {run}"));
-        Ok(())
+        Ok(RunWait::Ended)
     }
     fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<Due>, String> {
         self.log(format!("failed-first {branch}"));
@@ -1554,6 +1570,98 @@ fn a_run_that_somebody_started_is_used_and_never_cancelled() {
             f.calls
         );
     }
+}
+
+fn a_red(run: u64) -> crate::ci_runs::first_red::Red {
+    crate::ci_runs::first_red::Red {
+        run,
+        job: "crate".into(),
+        job_id: 77,
+        url: "https://ci.example/77".into(),
+        what: "failed both tries: bin a::t; first error: panicked".into(),
+        stops: true,
+    }
+}
+
+/// Decision 933: the landing stops the run that it started at the first real red, waits until it has ended, and says job, test and error.
+#[test]
+fn the_first_real_red_stops_the_run_that_the_landing_started() {
+    let mut f = unchecked(&[no_run(), CiState::Running { run: 9 }]);
+    f.first_red = VecDeque::from([Some(a_red(9))]);
+    let e = land(&mut f);
+    let Ended::Stopped {
+        step: Step::Wait,
+        kind: StopKind::Red,
+        why,
+        ..
+    } = &e
+    else {
+        panic!("{e:?}")
+    };
+    assert!(
+        why.contains("bin a::t") && why.contains("\"crate\"") && why.contains("run 9: cancel sent"),
+        "{why}"
+    );
+    assert!(place(&f, "wait 9") < place(&f, "cancel 9") && place(&f, "cancel 9") < place(&f, "wait-end 9"));
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("cancel")).count(), 1);
+    assert!(f.pushed.is_none());
+
+    // The run is dispatched after the push check: the same.
+    let mut f = Fake {
+        ci: VecDeque::from([no_run()]),
+        first_red: VecDeque::from([Some(a_red(9))]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::Red)), "{e:?}");
+    assert!(has(&f, "cancel 9") && f.pushed.is_none());
+}
+
+#[test]
+fn a_red_run_that_somebody_else_started_is_named_and_goes_on() {
+    let mut f = unchecked(&[CiState::Running { run: 5 }, CiState::Running { run: 5 }]);
+    f.first_red = VecDeque::from([Some(a_red(5))]);
+    let e = land(&mut f);
+    let Ended::Stopped {
+        kind: StopKind::Red, why, ..
+    } = &e
+    else {
+        panic!("{e:?}")
+    };
+    assert!(why.contains("run 5 goes on: this landing did not start it"), "{why}");
+    assert!(!f.calls.iter().any(|c| c.starts_with("cancel")), "{:?}", f.calls);
+    assert!(f.pushed.is_none());
+}
+
+/// The answer to the cancel got lost: it is asked for once more. When that is lost too, or the run is not seen to end, that is said.
+#[test]
+fn a_stop_that_is_not_known_to_have_worked_is_never_called_done() {
+    let start = || {
+        let mut f = unchecked(&[no_run(), CiState::Running { run: 9 }]);
+        f.first_red = VecDeque::from([Some(a_red(9))]);
+        f
+    };
+    let why_of = |f: &mut Fake| match land(f) {
+        Ended::Stopped {
+            kind: StopKind::Red, why, ..
+        } => why,
+        e => panic!("{e:?}"),
+    };
+    let mut f = start();
+    f.cancels = VecDeque::from([Err("timed out".into())]);
+    let why = why_of(&mut f);
+    assert!(why.contains("run 9: cancel sent") && !why.contains("may still go on"), "{why}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "cancel 9").count(), 2);
+
+    let mut f = start();
+    f.cancel = Err("timed out".into());
+    f.end_after_cancel = Err("no answer".into());
+    let why = why_of(&mut f);
+    assert!(
+        why.contains("may still go on") && why.contains("whether run 9 has ended is not known"),
+        "{why}"
+    );
+    assert_eq!(f.calls.iter().filter(|c| *c == "cancel 9").count(), 2, "asked twice, not for ever");
 }
 
 /// The run that was started beside the push check is the only one, also when the reader doesn't find it afterwards.

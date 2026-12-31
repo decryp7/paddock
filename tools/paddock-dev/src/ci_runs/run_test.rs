@@ -1515,14 +1515,14 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
             end("not measured");
             return Err(
                 CliError::failure(format!("run {run} did not finish within --max: {last}.")).with_hint(format!(
-                    "Wait on it with `./dev wait --ci-run {run} --max <duration>`, then read it on the server."
+                    "Wait on it with `./dev wait --ci-run {run} --to-end --max <duration>`, then read it on the server."
                 )),
             );
         }
-        crate::wait::Outcome::Broken { error, .. } => {
+        crate::wait::Outcome::Broken { error, .. } | crate::wait::Outcome::Told { detail: error, .. } => {
             end("not measured");
             return Err(CliError::failure(format!("run {run} could not be watched: {error}."))
-                .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --max <duration>`.")));
+                .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --to-end --max <duration>`.")));
         }
     }
     let read = if req.rehearsal { read_rehearsal } else { read };

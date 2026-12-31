@@ -1,0 +1,59 @@
+2026-12-30T00:51:04.4902254Z ::group::Runner Information
+2026-12-30T00:51:04.4902254Z Job: app
+2026-12-30T00:51:04.4902254Z ::group::Inputs
+2026-12-30T00:51:04.4902254Z ::group::Operating System
+2026-12-30T00:51:04.8454963Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:51:06.6677393Z ::group::Getting Git version info
+2026-12-30T00:51:07.0409511Z ::group::Initializing the repository
+2026-12-30T00:51:07.3669373Z ::group::Disabling automatic garbage collection
+2026-12-30T00:51:07.4473678Z ::group::Setting up auth
+2026-12-30T00:51:12.6552845Z ::group::Fetching the repository
+2026-12-30T00:51:13.1852914Z ::group::Determining the checkout info
+2026-12-30T00:51:13.1852914Z ::group::Setting up sparse checkout
+2026-12-30T00:51:13.3014402Z ::group::Checking out the ref
+2026-12-30T00:51:26.0101966Z ::group::Removing auth
+2026-12-30T00:51:30.4140948Z ::group::Run ./.gitea/actions/git-private
+2026-12-30T00:51:30.4271058Z ::group::Run call "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/git-private/git-private.cmd"
+2026-12-30T00:51:32.5505549Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-30T00:51:32.5553367Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-30T00:51:32.5565935Z ::group::Run bash "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-30T00:51:32.9188579Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:51:33.2235582Z ::group::Run bash "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-30T00:51:36.9633003Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:51:36.9678484Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:51:39.7910528Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-30T00:51:39.7977340Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-30T00:52:00.7410480Z ::group::Run ./.gitea/actions/build-folder
+2026-12-30T00:52:00.7430258Z ::group::Run bash "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-30T00:52:00.9543563Z ::group::Run bash "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-30T00:52:03.2218032Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-30T00:52:03.2242997Z ::group::Run set -euo pipefail
+2026-12-30T00:52:08.0021225Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:52:08.0082877Z ::group::Run bash "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-30T00:52:08.1656540Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-30T00:52:08.2154525Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-30T00:52:11.8289071Z ::group::Run ./.gitea/actions/host-tools
+2026-12-30T00:52:11.8307808Z ::group::Run bash "C:\gitea-runner\work\4ca6e30671a4a335\hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-30T00:52:12.0141096Z ::group::Run ./.gitea/actions/app-gates
+2026-12-30T00:52:12.5399019Z ::group::Run set -uo pipefail
+2026-12-30T00:52:14.7058925Z nextest-args: apps/pitcrew: no build flags
+2026-12-30T00:52:14.7174214Z ::group::cargo clippy -p pitcrew-app -p pitcrew-core -p pitcrew-service --all-targets -- -D warnings
+2026-12-30T00:52:22.4464908Z [1m[92m   Compiling[0m pitcrew-app v1.0.2 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s3\apps\pitcrew\app\src-tauri)
+2026-12-30T00:52:32.1708569Z ::group::cargo nextest run -p pitcrew-app -p pitcrew-core -p pitcrew-service --profile ci
+2026-12-30T00:52:35.0306615Z [1m[92m   Compiling[0m paddock-proc v0.2.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s3\crates\paddock-proc)
+2026-12-30T00:52:55.3981588Z [32;1m    Starting[0m [1m446[0m tests across [1m9[0m binaries
+2026-12-30T00:53:08.4790480Z [32;1m     Summary[0m [  13.083s] [1m446[0m tests run: [1m446[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:53:08.6372107Z ::group::Run ./.gitea/actions/host-cleanup
+2026-12-30T00:53:08.6399934Z ::group::Run args=(--id "$APP_ID")
+2026-12-30T00:53:08.8754721Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-30T00:53:08.8841816Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-30T00:53:11.1875800Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:53:11.1893467Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:53:16.2653222Z ::group::Run ./.gitea/actions/job-record
+2026-12-30T00:53:16.2672088Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-30T00:53:18.5691190Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:53:19.2838044Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-30T00:53:21.3596143Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:53:25.6601832Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:53:25.6601832Z Cleaning up container for job app pitcrew (windows-latest)
+2026-12-30T00:53:28.9584448Z Job succeeded

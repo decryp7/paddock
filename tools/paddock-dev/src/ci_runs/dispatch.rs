@@ -630,7 +630,7 @@ pub fn yield_to_landings(
             Ok(Err(Dispatched::StillBusy { last }))
         }
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
-        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
     }
 }
 
@@ -1043,7 +1043,7 @@ pub fn find_runs(
         // What was found is not lost with the end of the search; who still misses one asks again and gets the error.
         Outcome::Broken { .. } if !probe.found.is_empty() => Ok(probe.found),
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
-        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
     }
 }
 

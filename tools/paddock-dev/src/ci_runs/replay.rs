@@ -1078,6 +1078,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(AUDIT_SHAPE.to_string()))
+        .chain(FIRST_RED_SHAPES.map(str::to_string))
         .collect();
     named.sort();
     named.dedup();
@@ -1086,6 +1087,9 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
 }
+
+/// Two trials that `ci_runs/first_red/tests.rs` plays back as they went (roadmap 1994): six real reds, and a server that was restarted.
+pub(super) const FIRST_RED_SHAPES: [&str; 2] = ["red-first-of-six", "red-server-restart"];
 
 /// Train bu's `ci.yml` run (10475) and the two release runs of its rule 54 throwaway (10478, 10479), recorded after they finished. They
 /// ran one after the other: the last Windows job of 10475 ended at 01:11:20Z and the first rule 54 run was created at 01:11:32Z.

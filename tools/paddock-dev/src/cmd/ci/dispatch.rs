@@ -365,6 +365,7 @@ fn wait_for_turn(
         &target,
         &queue,
         &mut ticket,
+        (&req.workflow, &req.git_ref),
         &mut dispatch::system_clock(),
         limit,
         req.interval,

@@ -700,7 +700,7 @@ pub fn failed_steps_are_tests(workflow: &str, key: &str, failed_steps: &[String]
 }
 
 /// Why [`failed_steps_are_tests`] refuses.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepProblem {
     /// A failed step that is not a test step.
     Other(String),

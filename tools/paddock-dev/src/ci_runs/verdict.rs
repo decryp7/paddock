@@ -781,6 +781,13 @@ fn graded_failures(
     }
 }
 
+/// Whether a job of `run` failed; a list that can't be read shows none.
+fn any_failed(client: &mut Client, run: &RunInfo) -> bool {
+    let jobs = crate::log_text::or_warn(client.all_jobs(run.id), "whether a job of the cancelled run failed is not known");
+    jobs.flatten()
+        .is_some_and(|jobs| jobs.iter().any(|j| j.outcome == JobOutcome::Failed && !j.is_caller()))
+}
+
 fn state_of(
     client: &mut Client,
     run: &RunInfo,
@@ -800,6 +807,13 @@ fn state_of(
             Ok(()) => green_trial(client, run, needs),
             Err(t) => t,
         },
+        // A cancelled run is never a pass. A red that one of its jobs had shown before stays a red (the next push of a trial cancels the old run).
+        "cancelled"
+            if any_failed(client, run)
+                && let Err(red @ Trial::Red { .. }) = graded_failures(client, run, touched) =>
+        {
+            red
+        }
         other => Trial::NotMeasured(format!(
             "run {} ended {:?}: a cancelled or skipped run proves nothing",
             run.id, other
@@ -2610,6 +2624,40 @@ mod tests {
             );
         }
         f
+    }
+
+    /// Run 14602 as if the repaired trial had cancelled it: its red jobs had proven the red before. A cancelled run without one proves nothing.
+    #[test]
+    fn a_cancelled_trial_with_a_real_red_job_is_red() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/red-first-of-six");
+        let mut run: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("run-14602.json")).unwrap()).unwrap();
+        run["conclusion"] = "cancelled".into();
+        let state = |f: &mut Fake| {
+            let mut c = Client::new(f, "https://gitea.invalid", "example/paddock", "t");
+            state_of(&mut c, &RunInfo::from_json(&run), &[], &mut |_, _| None)
+        };
+        let red = state(&mut Fake::from_dir(&dir, "example/paddock"));
+        assert!(
+            matches!(&red, Trial::Red { run: 14602, reason } if reason.contains("a test failed both tries")),
+            "{red:?}"
+        );
+
+        let mut jobs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("jobs-14602.json")).unwrap()).unwrap();
+        for j in jobs["jobs"].as_array_mut().unwrap() {
+            if j["conclusion"] == "failure" {
+                j["conclusion"] = "cancelled".into();
+            }
+        }
+        let mut f = Fake::from_dir(&dir, "example/paddock");
+        f.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602/jobs?limit=50&page=1",
+            jobs,
+        );
+        let none = state(&mut f);
+        assert!(
+            matches!(&none, Trial::NotMeasured(why) if why.contains("proves nothing")),
+            "{none:?}"
+        );
     }
 
     fn ask_trial(f: &mut Fake) -> Trial {

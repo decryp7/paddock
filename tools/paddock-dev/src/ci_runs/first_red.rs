@@ -1,0 +1,388 @@
+// ci-runs-reader: reads the ended jobs of one run that still goes; it says "red" only of a job whose own log proves it, and never "green"
+//! The first real red of a run that still goes on (decision 933, roadmap 1994).
+//!
+//! A run goes on for up to half an hour after its first job failed. Whoever waits for it wants to know at once, and a landing wants to stop then.
+//! [`judge`] says of one failed job whether it is a real red, and [`act`] what follows from that for a run of this role. Both are pure: a job's
+//! facts go in, a typed answer comes out. [`Watch`] is the reader around them: it looks at a run's jobs and reads each newly failed job once.
+//!
+//! A real red needs proof. The job's log must be there and read to its end, with a test that failed both tries or a step that says what failed.
+//! A fault of the server or a runner ends nothing. What can't be read is "not known": it is looked at again for a while, and the run goes on.
+
+use super::client::{Client, RunInfo, TimedJob};
+use super::green::{Reach, Touched};
+use super::infra::{self, Fault};
+use super::job_record::{LogShows, log_shows};
+use super::logfind::Findings;
+use super::role::{self, Role};
+use super::step_log::{self, FirstError};
+use super::{results, step};
+use crate::job_outcome::JobOutcome;
+use crate::plan_since::{StepProblem, failure_is_tests, job_key};
+use std::collections::BTreeMap;
+
+/// What is known of one failed job, read before it is judged.
+#[derive(Debug, Clone)]
+pub struct Facts {
+    /// What its log shows about its end.
+    pub shows: LogShows,
+    /// Whether the infrastructure was at fault ([`infra::Classifier`]).
+    pub fault: Fault,
+    /// Whether it only reports another job's failure ([`infra::follows`]).
+    pub follows: bool,
+    /// Whether its first failed step had no action to run, because the server did not give it ([`infra::action_not_fetched_first`]).
+    pub began_without_action: bool,
+    /// Its tests.
+    pub findings: Findings,
+    /// Why it could not look, when it says so.
+    pub blind: Option<String>,
+    /// Whether only test steps failed; asked when no test failed both tries.
+    pub only_tests: Result<(), StepProblem>,
+    /// The first error of its first failed step.
+    pub error: FirstError,
+}
+
+/// What one failed job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judgement {
+    /// The code is at fault. Tests that failed both tries, or none when another step failed.
+    Real {
+        /// The tests that failed both tries.
+        tests: Vec<String>,
+        /// The first error.
+        error: String,
+        /// Whether the log says why. `false`: a step without tests failed, and only that is known.
+        cause_known: bool,
+    },
+    /// Every failed test passed at its second try. Whether that blocks depends on what the change reaches.
+    Flaky(Vec<String>),
+    /// The infrastructure was at fault, or another job's failure is only reported.
+    Infra(String),
+    /// It can't be told from what is there.
+    NotKnown {
+        /// Why.
+        why: String,
+        /// Whether a later look can tell more (a log that isn't there yet).
+        again: bool,
+    },
+}
+
+/// What follows for the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// The run goes on, and nothing ends.
+    Go,
+    /// Whoever waits is told; the run goes on.
+    Tell,
+    /// Whoever waits is told, and the one that started the run stops it.
+    Stop,
+}
+
+/// Judges one failed job.
+pub fn judge(f: &Facts) -> Judgement {
+    let unknown = |why: &str, again| Judgement::NotKnown { why: why.into(), again };
+    match &f.fault {
+        Fault::Infra(_) | Fault::RunnerLost(_) => return Judgement::Infra(f.fault.to_string()),
+        Fault::RunnerNotKnown(_) | Fault::LogNotRead => return unknown(&f.fault.to_string(), true),
+        Fault::Real => {}
+    }
+    match &f.shows {
+        LogShows::Missing => return unknown("it has no log yet", true),
+        LogShows::Unfinished(why) => return unknown(why, true),
+        LogShows::Passed => return unknown("the server calls it failed and its log shows no failure", false),
+        LogShows::Failure(_) => {}
+    }
+    if f.follows {
+        return Judgement::Infra("it only reports the failure of another job".into());
+    }
+    if f.began_without_action {
+        return unknown(
+            "the server did not give its first failed step the action to run, so what failed after that says nothing about the code",
+            false,
+        );
+    }
+    if let Some(why) = &f.findings.broken {
+        return unknown(&format!("its test report can't be read: {why}"), true);
+    }
+    let failed: Vec<String> = f.findings.failed.iter().chain(&f.findings.vitest_failed).cloned().collect();
+    if !failed.is_empty() {
+        return Judgement::Real {
+            tests: failed,
+            error: f.error.to_string(),
+            cause_known: true,
+        };
+    }
+    if let Some(why) = &f.blind {
+        return unknown(why, false);
+    }
+    if !f.findings.flaky.is_empty() {
+        match &f.only_tests {
+            Ok(()) => return Judgement::Flaky(f.findings.flaky.iter().cloned().collect()),
+            Err(StepProblem::Unknown(why)) => return unknown(why, false),
+            Err(StepProblem::Other(_)) => {}
+        }
+    }
+    match &f.error {
+        FirstError::Cause(error) | FirstError::Failed(error) => Judgement::Real {
+            tests: Vec::new(),
+            error: error.clone(),
+            cause_known: matches!(f.error, FirstError::Cause(_)),
+        },
+        FirstError::NotFound(why) => unknown(why, false),
+    }
+}
+
+/// What a judged job means for a run of this role. `reached`: whether the change reaches a flaky test; `None` when that is not known.
+///
+/// A landing is stopped only for a red whose reason is known: a step that failed without saying why could have met a server that was gone.
+pub fn act(role: Role, judged: &Judgement, reached: Option<bool>) -> Act {
+    match (role, judged) {
+        // These runs are there to find everything, and nobody repairs them while they go.
+        (Role::Main | Role::Scheduled | Role::Rule54, _) => Act::Go,
+        (Role::Landing, Judgement::Real { cause_known: true, .. }) => Act::Stop,
+        (Role::Landing, _) => Act::Go,
+        (Role::Trial | Role::Other, Judgement::Real { .. }) => Act::Tell,
+        (Role::Trial | Role::Other, Judgement::Flaky(_)) if reached == Some(true) => Act::Tell,
+        (Role::Trial | Role::Other, _) => Act::Go,
+    }
+}
+
+/// A red that is told, with where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Red {
+    /// The run.
+    pub run: u64,
+    /// The job.
+    pub job: String,
+    /// The job's id.
+    pub job_id: u64,
+    /// The job's page.
+    pub url: String,
+    /// What failed, in one line: the tests and the first error.
+    pub what: String,
+    /// Whether the one that started the run stops it.
+    pub stops: bool,
+}
+
+impl Red {
+    /// The sentence that a wait and a landing print.
+    pub fn line(&self) -> String {
+        format!(
+            "run {} has its first real red: job {:?}: {} ({})",
+            self.run, self.job, self.what, self.url
+        )
+    }
+}
+
+/// How many tests a line names; the count says how many more there are.
+const TESTS_NAMED: usize = 3;
+
+fn what(judged: &Judgement) -> String {
+    let named = |tests: &[String]| {
+        let more = tests.len().saturating_sub(TESTS_NAMED);
+        let first = tests[..tests.len().min(TESTS_NAMED)].join(", ");
+        if more > 0 { format!("{first} and {more} more") } else { first }
+    };
+    match judged {
+        Judgement::Real { tests, error, .. } if tests.is_empty() => error.clone(),
+        Judgement::Real { tests, error, .. } => format!("failed both tries: {}; first error: {error}", named(tests)),
+        Judgement::Flaky(tests) => format!("passed only at the second try, and the change reaches it: {}", named(tests)),
+        Judgement::Infra(why) => why.clone(),
+        Judgement::NotKnown { why, .. } => why.clone(),
+    }
+}
+
+/// How often a job that can't be judged yet is looked at again: 20 looks are 5 minutes at the 15 seconds of `wait --ci-run`.
+const LOOKS: u32 = 20;
+
+/// What one look at a run found.
+#[derive(Debug, Default)]
+pub struct Look {
+    /// The first real red, by the time the jobs ended.
+    pub red: Option<Red>,
+    /// What was seen and ends nothing, one line each; every line comes once.
+    pub notes: Vec<String>,
+}
+
+/// What a change touched, asked for only when a flaky test needs it. `None`: not known.
+pub type Reaches<'a> = &'a dyn Fn(&mut Client, &RunInfo) -> Option<Touched>;
+
+/// The reader: it remembers which failed jobs of a run it has judged, so each log is read once.
+#[derive(Default)]
+pub struct Watch {
+    /// Looks at each failed job so far; `None` when it is settled.
+    seen: BTreeMap<u64, Option<u32>>,
+    classifier: infra::Classifier,
+    said_unread: bool,
+}
+
+impl Watch {
+    /// Looks at the ended jobs of `run`. An unread job list is a note and no answer: it must not end a wait that works without it.
+    pub fn look(&mut self, client: &mut Client, run: &RunInfo, reaches: Reaches<'_>) -> Look {
+        let mut found = Look::default();
+        let role = role::of_run(run);
+        if matches!(role, Role::Main | Role::Scheduled | Role::Rule54) {
+            return found;
+        }
+        let jobs = match client
+            .all_jobs(run.id)
+            .and_then(|j| j.ok_or_else(|| "the server has no list of them".to_string()))
+        {
+            Ok(jobs) => jobs,
+            Err(why) => {
+                if !std::mem::replace(&mut self.said_unread, true) {
+                    found.notes.push(format!(
+                        "the jobs of run {} can't be read ({why}), so whether one is red is not known; they are looked at again",
+                        run.id
+                    ));
+                }
+                return found;
+            }
+        };
+        self.said_unread = false;
+        let mut failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
+        failed.sort_by(|a, b| a.end.unwrap_or(f64::MAX).total_cmp(&b.end.unwrap_or(f64::MAX)));
+        for job in failed {
+            let looks = match self.seen.get(&job.id) {
+                Some(None) => continue,
+                Some(Some(n)) => *n + 1,
+                None => 1,
+            };
+            // per-item: the server has no bulk log call, and a failed job is read once, or a few times until its log is there
+            let judged = judge(&facts(client, &mut self.classifier, run, job));
+            if let Judgement::NotKnown { again: true, why } = &judged {
+                self.seen.insert(job.id, (looks < LOOKS).then_some(looks));
+                if looks == 1 || looks == LOOKS {
+                    let then = if looks == 1 {
+                        "it is looked at again"
+                    } else {
+                        "it is not looked at any more"
+                    };
+                    found.notes.push(format!(
+                        "job {:?} failed; whether the code is at fault is not known: {why}; {then}, and the run goes on",
+                        job.name
+                    ));
+                }
+                continue;
+            }
+            self.seen.insert(job.id, None);
+            let reached = match &judged {
+                Judgement::Flaky(tests) if role == Role::Trial => reaches_one(client, run, &jobs, job, tests, reaches),
+                _ => None,
+            };
+            let act = act(role, &judged, reached);
+            let what = what(&judged);
+            if act == Act::Go {
+                found.notes.push(match &judged {
+                    Judgement::Flaky(tests) => format!(
+                        "job {:?} failed only on tests that passed at their second try ({}); {}; the run goes on",
+                        job.name,
+                        tests.join(", "),
+                        match reached {
+                            Some(false) => "the change does not reach them",
+                            _ => "whether they block is judged at the run's end",
+                        }
+                    ),
+                    Judgement::NotKnown { .. } => {
+                        format!(
+                            "job {:?} failed; whether the code is at fault is not known: {what}; the run goes on",
+                            job.name
+                        )
+                    }
+                    Judgement::Infra(_) => format!("job {:?} failed, and not because of the code: {what}; the run goes on", job.name),
+                    Judgement::Real { .. } => {
+                        format!(
+                            "job {:?} failed and does not say why: {what}; the landing is not stopped for that",
+                            job.name
+                        )
+                    }
+                });
+                continue;
+            }
+            found.red = Some(Red {
+                run: run.id,
+                job: job.name.clone(),
+                job_id: job.id,
+                url: job.html_url.clone(),
+                what,
+                stops: act == Act::Stop,
+            });
+            break;
+        }
+        found
+    }
+}
+
+/// Whether the change of a trial reaches one of the flaky `tests` of `job`; a test that can't be placed counts as reached, as at the run's end.
+fn reaches_one(
+    client: &mut Client,
+    run: &RunInfo,
+    jobs: &[TimedJob],
+    job: &TimedJob,
+    tests: &[String],
+    reaches: Reaches<'_>,
+) -> Option<bool> {
+    let touched = reaches(client, run)?;
+    let touched = Touched {
+        expected: super::verdict::run_expected(client, jobs),
+        ..touched
+    };
+    Some(
+        tests
+            .iter()
+            .any(|t| !matches!(touched.reaches_test(&job.name, t), Reach::Untouched(_))),
+    )
+}
+
+/// Reads what [`judge`] needs of one failed job.
+fn facts(client: &mut Client, classifier: &mut infra::Classifier, run: &RunInfo, job: &TimedJob) -> Facts {
+    // A log that could not be read this time says nothing about the runner, so only one that is not there is asked about.
+    let (log, fault) = match client.log(job.id) {
+        Ok(log) => {
+            let fault = classifier.classify(client, job, log.as_deref());
+            (log, fault)
+        }
+        // conformance: dropped-error — the job is then "not known", which the wait says, and its log is asked for again
+        Err(_) => (None, Fault::LogNotRead),
+    };
+    let shows = log_shows(log.as_deref());
+    let whole = log
+        .as_deref()
+        .filter(|_| matches!(shows, LogShows::Failure(_)) && fault == Fault::Real);
+    let (findings, blind, only_tests) = match whole {
+        None => (
+            Findings::default(),
+            None,
+            Err(StepProblem::Unknown("its log was not read to its end".into())),
+        ),
+        Some(log) => (
+            results::of_job(client, run.id, run.run_attempt.max(1), &job.name, log).findings,
+            step::looks::said_in(log).or_else(|| {
+                let step = job.failed_spans.first()?;
+                step_log::not_measured(log, step).then(|| format!("step {:?} could not look", step.name))
+            }),
+            job_key(log)
+                .ok_or_else(|| StepProblem::Unknown(format!("the log of job {:?} names no workflow job", job.name)))
+                .and_then(|key| failure_is_tests(run.workflow(), &key, &job.failed_steps, log)),
+        ),
+    };
+    Facts {
+        shows,
+        fault,
+        follows: infra::follows(job, log.as_deref()),
+        began_without_action: infra::action_not_fetched_first(job, log.as_deref()),
+        findings,
+        blind,
+        only_tests,
+        error: step_log::first_error(log.as_deref(), job.failed_spans.first()),
+    }
+}
+
+/// What a trial's change touched: the plan of its merge commit against its first parent, read in the clone at `root`.
+pub fn trial_touched(root: &std::path::Path, client: &mut Client, run: &RunInfo) -> Option<Touched> {
+    let not_known = format!("the parents of {} are not known", crate::git::short(&run.head_sha));
+    let parents = crate::log_text::or_warn(client.commit_parents(&run.head_sha), &not_known).flatten()?;
+    super::green::plan_touched_range(root, parents.first()?, &run.head_sha)
+}
+
+#[cfg(test)]
+mod tests;

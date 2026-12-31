@@ -1,0 +1,64 @@
+2026-12-30T00:35:01.5361930Z ::group::Runner Information
+2026-12-30T00:35:01.5361960Z Job: app
+2026-12-30T00:35:01.5361980Z ::group::Inputs
+2026-12-30T00:35:01.5362040Z ::group::Operating System
+2026-12-30T00:35:01.8136400Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:35:01.9600270Z ::group::Getting Git version info
+2026-12-30T00:35:01.9891160Z ::group::Initializing the repository
+2026-12-30T00:35:02.0507540Z ::group::Disabling automatic garbage collection
+2026-12-30T00:35:02.0644200Z ::group::Setting up auth
+2026-12-30T00:35:02.5076280Z ::group::Fetching the repository
+2026-12-30T00:35:02.7308040Z ::group::Determining the checkout info
+2026-12-30T00:35:02.7309090Z ::group::Setting up sparse checkout
+2026-12-30T00:35:02.7425710Z ::group::Checking out the ref
+2026-12-30T00:35:06.5634860Z ::group::Removing auth
+2026-12-30T00:35:07.2639830Z ::group::Run ./.gitea/actions/git-private
+2026-12-30T00:35:07.2670300Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-30T00:35:07.2675860Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-30T00:35:07.2678710Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/64c46fd82b69e0b3/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-30T00:35:07.7619120Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:35:07.9403860Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/64c46fd82b69e0b3/hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-30T00:35:08.9869180Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:35:08.9872150Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:35:10.3891030Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-30T00:35:10.3894060Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-30T00:35:20.4639550Z ::group::Run ./.gitea/actions/build-folder
+2026-12-30T00:35:20.4642160Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/64c46fd82b69e0b3/hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-30T00:35:20.5449150Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/64c46fd82b69e0b3/hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-30T00:35:22.4721930Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-30T00:35:22.4730320Z ::group::Run set -euo pipefail
+2026-12-30T00:35:24.7644680Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:35:24.7657190Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/64c46fd82b69e0b3/hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-30T00:35:24.8242510Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-30T00:35:24.8360100Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-30T00:35:26.7909600Z ::group::Run ./.gitea/actions/host-tools
+2026-12-30T00:35:26.7917140Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/64c46fd82b69e0b3/hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-30T00:35:26.8711770Z ::group::Run ./.gitea/actions/app-gates
+2026-12-30T00:35:26.9919010Z ::group::Run set -uo pipefail
+2026-12-30T00:35:28.1411870Z nextest-args: apps/pitwall: no build flags
+2026-12-30T00:35:28.1426310Z ::group::cargo clippy -p pitwall-cli -p pitwall-core -p pitwall-loopback -p pitwall-server -p pitwall-service --all-targets -- -D warnings
+2026-12-30T00:35:31.4787190Z run: Clippy waits for room: every processor is in use (0 % idle); it starts after 596 s at the latest. Running now: no step of this folder
+2026-12-30T00:35:40.5808490Z run: Clippy waited 12 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
+2026-12-30T00:35:48.3882480Z ::group::cargo nextest run -p pitwall-cli -p pitwall-core -p pitwall-loopback -p pitwall-server -p pitwall-service --profile ci
+2026-12-30T00:35:49.8829120Z [1m[92m   Compiling[0m paddock-env v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s2/crates/paddock-env)
+2026-12-30T00:36:20.3479910Z [32;1m    Starting[0m [1m668[0m tests across [1m10[0m binaries
+2026-12-30T00:36:40.8584110Z [32;1m     Summary[0m [  20.514s] [1m668[0m tests run: [1m668[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:36:40.9415660Z ::group::Run ./.gitea/actions/host-cleanup
+2026-12-30T00:36:40.9418340Z ::group::Run args=(--id "$APP_ID")
+2026-12-30T00:36:41.1782320Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-30T00:36:41.1800390Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-30T00:36:41.6636360Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:36:41.6640270Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:36:42.3582680Z ::group::Run ./.gitea/actions/job-record
+2026-12-30T00:36:42.3586790Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-30T00:36:44.0832710Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:36:45.0878400Z ::error::
+2026-12-30T00:36:45.0984970Z ##[error]Process completed with exit code 1.
+2026-12-30T00:36:45.0987890Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-30T00:36:46.4587290Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:36:47.6173590Z ::error::
+2026-12-30T00:36:47.6218900Z ##[error]Process completed with exit code 1.
+2026-12-30T00:36:47.6222000Z ::group::Run # A cancelled job's first step here has printed its steps already.
+2026-12-30T00:36:49.0685380Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:36:49.0686940Z Cleaning up container for job app pitwall (macos-latest)
+2026-12-30T00:36:49.0951350Z Job succeeded
