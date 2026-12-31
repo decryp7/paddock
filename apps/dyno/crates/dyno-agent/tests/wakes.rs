@@ -358,6 +358,36 @@ fn a_due_schedule_acts_stays_awake_wakes_the_computers_runs_its_job_and_arms_the
     assert_eq!(e.next_at.unwrap().since(due), 24 * 3_600_000, "armed for the next day");
 }
 
+/// Seven o'clock at home, and seven o'clock at the place where the computer is now.
+#[test]
+fn after_a_journey_a_wake_comes_at_the_chosen_time_of_the_new_place() {
+    use dyno_agent::agent::now;
+    use dyno_core::time::{local_minute, FixedZone};
+    let h = Harness::start();
+    let c = h.client();
+    h.allow(&c, true);
+    let shared = h.shared();
+    let goes_to = |minutes| shared.core.lock().unwrap().zone = Arc::new(FixedZone(minutes));
+    let entry = || view(ask(&c, Request::PowerWakes).unwrap()).rows[0].entry.clone();
+    goes_to(480);
+    let at_home = set(&c, input("Morning")).unwrap().rows[0].entry.next_at.unwrap();
+    shared.wakes.tick(&shared, now());
+    assert_eq!(entry().next_at, Some(at_home), "nothing moves without a journey");
+
+    goes_to(60);
+    shared.wakes.tick(&shared, now());
+    let next = entry().next_at.unwrap();
+    assert_eq!(local_minute(next, &FixedZone(60)), 7 * 60);
+    assert!(entry().last_run.is_none(), "nothing was missed");
+    let planned: Vec<i64> = h.timer.list().unwrap().iter().map(|w| w.at_utc).collect();
+    assert_eq!(planned, [next.0 / 1000], "the system wakes it at the new time only");
+
+    // Also when Dyno starts at the new place.
+    goes_to(480);
+    shared.wakes.sync_all(&shared);
+    assert_eq!(local_minute(entry().next_at.unwrap(), &FixedZone(480)), 7 * 60);
+}
+
 /// The store refuses the note that the schedule ran. It would act at every look, because it stays due.
 #[test]
 fn a_due_schedule_that_cannot_be_saved_does_not_act_and_says_why() {

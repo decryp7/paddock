@@ -142,7 +142,7 @@
       }
     },
     {
-      "powerCountdownSeen": {
+      "powerCountdownShown": {
         "deadline": 1700000060000
       }
     },
@@ -283,7 +283,7 @@
         "id": 3,
         "lastRun": {
           "at": 1700000000000,
-          "end": "notSeen",
+          "end": "notShown",
           "words": "Nobody could see the warning."
         },
         "nextAt": 1700100000000,
@@ -292,7 +292,7 @@
     ],
     "idleMissed": {
       "at": 1700000000000,
-      "end": "notSeen",
+      "end": "notShown",
       "words": "Nobody could see the warning."
     },
     "snoozed": {

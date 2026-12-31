@@ -11,7 +11,7 @@ use crate::parse::launchd::{parse_launch_agent, parse_print_disabled, LaunchAgen
 use dyno_core::btm::LoginItemsLink;
 use dyno_core::ports::{PlatformError, StartupItems};
 use dyno_core::read_via::ReadVia;
-use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use dyno_core::time::Timestamp;
 use paddock_jobs::time::{Clock, SystemClock};
 use std::path::{Path, PathBuf};
@@ -288,11 +288,6 @@ fn btm_entry(item: &BtmItem) -> StartupEntry {
         } else {
             StartupState::Disabled
         },
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 
@@ -315,11 +310,6 @@ fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String,
             StartupState::Disabled
         } else {
             StartupState::Enabled
-        },
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
         },
     }
 }

@@ -166,6 +166,29 @@ fn the_words_of_a_module() {
     assert_eq!(facts(&all.0[1], &british()), "DIMM_B1\nNothing is installed in this slot.");
 }
 
+#[test]
+fn a_slot_says_what_is_wrong_with_it() {
+    let of = |kind, paired| Slot {
+        name: "DIMM_A1".into(),
+        channel: Some('A'),
+        module: Some(stick("DIMM_A1", 16)),
+        hint: Some(Hint {
+            kind,
+            message: String::new(),
+            slot: Some("DIMM_A1".into()),
+        }),
+        paired,
+    };
+    for (kind, says) in [
+        (HintKind::MismatchedSpeed, "Speed mismatch"),
+        (HintKind::MismatchedSize, "Size mismatch"),
+        (HintKind::BelowRated, "Below rated speed"),
+    ] {
+        assert_eq!(tags(&of(kind, false)), [(says, Tone::Warning)]);
+    }
+    assert_eq!(tags(&of(HintKind::Unknown, true)), [("Dual channel", Tone::Good)]);
+}
+
 /// What the system doesn't say is left out, and nothing says "0 cores".
 #[test]
 fn cores_that_are_not_known_are_left_out() {
@@ -346,6 +369,53 @@ fn the_legend_says_what_the_drawing_shows() {
     }
 }
 
+/// The rectangles of a drawing.
+fn rects(art: &Art) -> Vec<Rect> {
+    let value = |shape: &str, name: &str| {
+        let from = shape.split_once(&format!(" {name}=\"")).unwrap().1;
+        from.split('"').next().unwrap().parse::<f32>().unwrap()
+    };
+    let shapes = art.inside.split("<rect").skip(1);
+    shapes
+        .map(|s| Rect::new(value(s, "x"), value(s, "y"), value(s, "width"), value(s, "height")))
+        .collect()
+}
+
+#[test]
+fn a_chip_is_drawn_with_its_cores_and_its_memory() {
+    let of = |name: &str, cores| apple_package(name, Some(cores), "1", MemoryKind::Lpddr5).art;
+    let count = |art: &Art, class: &str| art.inside.matches(&format!("class=\"{class}\"")).count();
+    let parts = ["cell-cpu", "cell-eff", "cell-gpu", "cell-npu", "memlid", "region-gpu", "bridge"];
+    for (name, cores, has) in [
+        ("Apple M4 Pro", 14, [10, 4, 20, 16, 2, 1, 0]),
+        ("Apple M4 Max", 16, [12, 4, 32, 16, 4, 1, 0]),
+        // Two dies that are joined share the cores.
+        ("Apple M3 Ultra", 32, [24, 8, 64, 32, 8, 2, 1]),
+        // How its cores are split isn't known, so they are all drawn alike.
+        ("Apple", 12, [12, 0, 10, 16, 2, 1, 0]),
+    ] {
+        let art = of(name, cores);
+        assert_eq!(parts.map(|class| count(&art, class)), has, "{name}");
+        let inside = |r: &Rect| r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= art.width && r.y + r.h <= art.height;
+        assert!(rects(&art).iter().all(inside), "{name}");
+    }
+    // Each package of memory and the processor stand on their balls.
+    assert_eq!(count(&soldered(16 * GIB, "1", MemoryKind::Lpddr5).art, "balls"), 4 + 1);
+}
+
+/// Where the contacts have their key, there is no room for a chip above it.
+#[test]
+fn no_memory_chip_is_drawn_over_the_notch() {
+    for kind in [MemoryKind::Ddr2, MemoryKind::Ddr3, MemoryKind::Ddr4, MemoryKind::Ddr5] {
+        for (small, gib) in [(false, 16), (true, 16), (true, 32)] {
+            let m = module(kind, small, gib * GIB);
+            assert_eq!(m.chips.len(), if small && gib == 16 { 4 } else { 8 });
+            let away = |c: &super::art::Span| c.x + c.w <= m.notch.x - 8.0 || c.x >= m.notch.x + 8.0;
+            assert!(m.chips.iter().all(away), "{kind:?}, small: {small}: {m:?}");
+        }
+    }
+}
+
 /// Every drawing is an SVG that the renderer reads, with a colour for each name in its style, and it isn't empty.
 #[test]
 fn every_drawing_can_be_shown() {
@@ -434,9 +504,14 @@ fn a_board_is_shown_as_slots_or_as_a_table(cx: &mut TestAppContext) {
     let shared = stage.agent.shared();
     let has = |array: MemoryArray, via: ReadVia| dyno_agent::inventory::has(&shared, a_cpu("Example"), MemoryLayout::Slots(array), via);
     let main = stage.main();
-    has(board(4, vec![stick("DIMM_A2", 16), stick("DIMM_B2", 16)]), ReadVia::Helper);
+    let array = MemoryArray {
+        max_capacity_bytes: Some(128 * GIB),
+        ..board(4, vec![stick("DIMM_A2", 16), stick("DIMM_B2", 16)])
+    };
+    has(array, ReadVia::Helper);
     main.click("inventory");
     stage.until("the slots came", || main.shows("Slots in use: 2 of 4"));
+    assert!(main.shows("Board maximum: 128\u{a0}GB"));
     assert!(main.shows("inventory-source-helper") && main.shows("Free slots: 2") && main.shows("slot DIMM_A2"));
     main.click("inventory-table");
     assert!(main.shows("row-0") && !main.shows("slot DIMM_A2"));
@@ -452,6 +527,7 @@ fn a_board_is_shown_as_slots_or_as_a_table(cx: &mut TestAppContext) {
     );
     main.click("lifespan").click("inventory");
     stage.until("the reason came", || main.shows(why));
+    assert!(main.shows("Board maximum: Not reported"));
     assert!(main.shows("Slots in use: 1 of 1") && main.shows("inventory-source-step"));
 }
 
@@ -460,13 +536,22 @@ fn a_board_is_shown_as_slots_or_as_a_table(cx: &mut TestAppContext) {
 fn soldered_memory_is_part_of_the_chip(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shared = stage.agent.shared();
-    let layout = MemoryLayout::unified(48 * GIB, MemoryKind::Lpddr5, None);
-    let hint = layout.hints()[0].message.clone();
-    dyno_agent::inventory::has(&shared, a_cpu("Apple M4 Pro"), layout, ReadVia::Local);
+    let has = |name| {
+        let layout = MemoryLayout::unified(48 * GIB, MemoryKind::Lpddr5, None);
+        let hint = layout.hints()[0].message.clone();
+        dyno_agent::inventory::has(&shared, a_cpu(name), layout, ReadVia::Local);
+        hint
+    };
     let main = stage.main();
+    // Only an Apple chip has its memory in its own package.
+    let beside = "Memory soldered to the mainboard";
+    has("Made-up 5");
     main.click("inventory");
+    stage.until("the board came", || main.shows(beside));
+    let hint = has("Apple M4 Pro");
+    main.click("lifespan").click("inventory");
     stage.until("the chip came", || main.shows("Unified memory"));
-    assert!(main.shows(&hint) && !main.shows("inventory-table"));
+    assert!(main.shows(&hint) && !main.shows("inventory-table") && !main.shows(beside));
     stage.link().quit();
     main.click("lifespan").click("inventory");
     stage.until("it can be asked again", || main.shows("inventory-again"));

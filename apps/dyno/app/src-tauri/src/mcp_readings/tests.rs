@@ -119,6 +119,7 @@ fn group(name: &str, pid: u32, cpu: f32, memory: u64) -> AppGroup {
         name: name.into(),
         exe: Some(format!("/Users/alice/Secret Project/{name} --token=hunter2")),
         pids: vec![pid, pid + 1, pid + 2],
+        started: None,
         cpu: Measured::Value(cpu),
         memory: Measured::Value(memory),
         disk_bps: Measured::Value(0.0),

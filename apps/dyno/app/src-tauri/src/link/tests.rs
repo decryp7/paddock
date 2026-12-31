@@ -871,8 +871,8 @@ fn quitting_while_the_agent_is_still_starting_ends_it() {
 }
 
 /// The OS service manager (launchd, systemd) over the fake platform: what it reports, and its agent, which it starts
-/// itself (never through the app's launcher) and starts again while another agent holds the data folder, as
-/// `KeepAlive` and `Restart=always` do with an agent that exits with code 3.
+/// itself (never through the app's launcher) and which tries again while another agent holds the data folder, as the
+/// service's agent does (`run --wait`).
 struct FakeServiceManager {
     dirs: Dirs,
     state: Mutex<ServiceState>,

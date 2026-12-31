@@ -9,14 +9,18 @@
 //! - When the agent is lost the model freezes the last values as stale and the surface carries the "Agent stopped"
 //!   notice with Restart agent; nothing is drawn as if it were still live.
 
+pub mod view;
+pub(crate) mod widgets;
+mod words;
+
 use dyno_core::protocol::LiveUpdate;
 use dyno_core::time::{LocalZone, Timestamp};
 use dyno_core::widgets::popover_values::{
-    agent_stopped, is_live_push, mark_stale, state, surface_values, Inputs, Minute, PopoverNoticeKind, PopoverState, PopoverSurfaceValues,
-    Source,
+    agent_stopped, is_live_push, mark_stale, not_answered, state, surface_values, Inputs, Minute, PopoverNoticeKind, PopoverState,
+    PopoverSurfaceValues, Source,
 };
 use dyno_core::widgets::{PopoverCatalogue, PopoverWidget};
-use paddock_widgets::{Catalogue, Placement, PlacementId, Refresh, Widget};
+use paddock_widgets::{Catalogue, Placement, PlacementId, Refresh, Widget, WidgetState};
 use std::collections::HashMap;
 
 /// A kind that refreshes live is asked of the agent at most this often (seconds): it is read from the agent's caches, but
@@ -57,6 +61,8 @@ pub struct PopoverModel {
     force: bool,
     visible: bool,
     link: Link,
+    /// A reading came since the agent is there. Before that the last one is of another time.
+    fresh: bool,
 }
 
 impl Default for PopoverModel {
@@ -78,6 +84,7 @@ impl PopoverModel {
             force: true,
             visible: false,
             link: Link::Up,
+            fresh: false,
         }
     }
 
@@ -108,6 +115,10 @@ impl PopoverModel {
     /// A live update arrived.
     pub fn on_live(&mut self, update: &LiveUpdate) {
         if matches!(self.link, Link::Up) {
+            if !std::mem::replace(&mut self.fresh, true) {
+                // Between the two nobody measured.
+                self.minute = Minute::default();
+            }
             self.minute.push(update);
             self.live = Some(update.clone());
         }
@@ -127,6 +138,23 @@ impl PopoverModel {
         true
     }
 
+    /// The agent did not answer for these, and why. A value stays and is old; where there is none, the person reads why.
+    pub fn slow_failed(&mut self, ask: &Ask, why: &str) {
+        self.force = true;
+        if ask.generation != self.generation {
+            return;
+        }
+        for id in &ask.ids {
+            match self.slow.get_mut(id) {
+                Some(known) if matches!(known.state, WidgetState::Ready { .. }) => mark_stale(std::slice::from_mut(known)),
+                _ => {
+                    let state = not_answered(id, why);
+                    self.slow.insert(id.clone(), PopoverState { id: id.clone(), state });
+                }
+            }
+        }
+    }
+
     /// Something the slow kinds show may have changed (an alarm, a job, the volumes): ask for all of them at the next tick.
     pub fn force_refresh(&mut self) {
         self.force = true;
@@ -138,9 +166,19 @@ impl PopoverModel {
         let opened = visible && !self.visible;
         self.visible = visible;
         if opened {
-            self.force = true;
+            self.slow_is_old();
         }
         opened
+    }
+
+    /// The agent's answers are of another time: a value is shown as old until the new answer is there, and "all clear" is not said again
+    /// without asking.
+    fn slow_is_old(&mut self) {
+        self.force = true;
+        self.slow.retain(|_, s| matches!(s.state, WidgetState::Ready { .. }));
+        for s in self.slow.values_mut() {
+            mark_stale(std::slice::from_mut(s));
+        }
     }
 
     /// The slow placements, for a preview that is not the popup: nothing is marked visible, nothing is stamped as asked.
@@ -173,18 +211,23 @@ impl PopoverModel {
             return;
         }
         let mut frozen = self.states(now);
+        // "All clear" and "offline" were said about now. Without the agent nobody knows it.
+        frozen.retain(|s| matches!(s.state, WidgetState::Ready { .. }));
         mark_stale(&mut frozen);
         self.link = Link::Down {
             since: self.last_reading(),
             frozen,
         };
+        self.fresh = false;
+        // What it answered before is not the answer of the one that comes next.
+        self.generation += 1;
     }
 
     /// The agent is back: live values resume and everything is asked again.
     pub fn agent_back(&mut self) {
         if !matches!(self.link, Link::Up) {
             self.link = Link::Up;
-            self.force = true;
+            self.slow_is_old();
         }
     }
 
@@ -243,10 +286,12 @@ impl PopoverModel {
             .iter()
             .filter_map(|p| {
                 if is_live_push(p.widget.kind()) {
-                    state(&p.widget, &p.id, &inputs).map(|s| PopoverState {
-                        id: p.id.clone(),
-                        state: s,
-                    })
+                    let state = state(&p.widget, &p.id, &inputs)?;
+                    let mut state = PopoverState { id: p.id.clone(), state };
+                    if !self.fresh {
+                        mark_stale(std::slice::from_mut(&mut state));
+                    }
+                    Some(state)
                 } else {
                     self.slow.get(&p.id).cloned()
                 }

@@ -12,7 +12,7 @@ use dyno_core::netchange::{Link, LinkKind, NetState};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request, TimelineEventKind};
 use dyno_core::read_at::Wants;
-use dyno_core::startup::{ImpactRating, StartupEntry, StartupFilter, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{StartupEntry, StartupFilter, StartupLocation, StartupState};
 use dyno_core::time::Timestamp;
 use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, Fake};
@@ -193,11 +193,6 @@ fn startup(name: &str, exe: &str) -> StartupEntry {
         exe: Some(exe.into()),
         location: StartupLocation::UserLaunchAgent,
         state: StartupState::Enabled,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 
@@ -258,14 +253,17 @@ fn the_startup_list_is_read_anew_only_for_a_person_who_reads_again() {
     let overview = || Request::StartupOverview {
         filter: StartupFilter::default(),
     };
-    for request in [overview(), Request::Health] {
-        let refreshes = |wants| {
-            let before = h.fake.with(|s| s.startup_refreshes);
-            ask_as(&peer, request.clone(), wants, Duration::from_secs(30)).unwrap();
-            h.fake.with(|s| s.startup_refreshes) - before
-        };
-        assert_eq!((refreshes(Wants::WhatIsKept), refreshes(Wants::Anew)), (0, 1), "{request:?}");
-    }
+    let refreshes = |request, wants| {
+        let before = h.fake.with(|s| s.startup_refreshes);
+        ask_as(&peer, request, wants, Duration::from_secs(30)).unwrap();
+        h.fake.with(|s| s.startup_refreshes) - before
+    };
+    assert_eq!(
+        (refreshes(overview(), Wants::WhatIsKept), refreshes(overview(), Wants::Anew)),
+        (0, 1)
+    );
+    // The score looks at no start-up item.
+    assert_eq!(refreshes(Request::Health, Wants::Anew), 0);
 }
 
 #[test]

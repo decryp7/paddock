@@ -756,7 +756,7 @@ mod tests {
         let d = desktop(FakeDesk::default(), |_| {
             Some(Reply::PopoverValues(dyno_core::widgets::JsonOnLink(vec![])))
         });
-        let _ = d.stage.shell.popover_opened();
+        d.stage.shell.popover_shown(true);
         assert!(!d.stage.shell.popover_refresh_wanted(), "everything was asked for");
         d.commands
             .run_widget_action(&WidgetActionId::Retry(paddock_widgets::PlacementId::new("cpu-memory").unwrap()))

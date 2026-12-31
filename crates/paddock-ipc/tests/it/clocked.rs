@@ -188,6 +188,32 @@ fn a_silent_client_delays_nobody_and_its_handshake_runs_out() {
         .expect("the handshake ran out and was recorded");
 }
 
+/// The silent one is never timed out here: its clock stands still.
+#[test]
+fn one_more_check_than_the_cap_is_refused_as_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.json");
+    let clock = FakeClock::new();
+    let mut config = ServerConfig::new(&path, "1");
+    config.clock = Arc::new(clock.clone());
+    config.max_handshakes = 1;
+    let _server = LinkServer::start(config, echo()).unwrap();
+    let d = live(&path);
+    let _silent = Stream::connect(&d.endpoint, HANG_GUARD).unwrap();
+    assert!(clock.wait_for_started(1, HANG_GUARD));
+    let next = Client::connect(
+        &d.endpoint,
+        &d.token().unwrap(),
+        FrameLimit::default(),
+        ProtocolVersion::UNVERSIONED,
+    )
+    .map(drop);
+    assert!(
+        matches!(&next, Err(IpcError::Remote(r)) if r.code == codes::BUSY),
+        "{next:?}"
+    );
+}
+
 #[test]
 fn connections_beyond_the_cap_are_refused_as_busy() {
     let dir = tempfile::tempdir().unwrap();

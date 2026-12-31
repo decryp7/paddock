@@ -250,8 +250,11 @@ fn the_keyboard_moves_the_selection_and_the_view_follows(cx: &mut TestAppContext
         assert_eq!(s.selected(), Some(place), "{key}");
         assert!(s.page.shows(&format!("row-{place}")), "{key}");
     }
-    s.page.press("enter");
-    assert_eq!(s.said.borrow().last(), Some(&Event::Opened(0)));
+    for key in ["enter", "space"] {
+        s.said.borrow_mut().clear();
+        s.page.press(key);
+        assert_eq!(s.said.borrow()[..], [Event::Opened(0)], "{key}");
+    }
     // Without ranges Shift selects one row too.
     s.page.press("shift-down").press("shift-down");
     assert_eq!(s.read(Table::range), Some(2..=2));
@@ -673,6 +676,12 @@ fn a_text_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
     };
     assert!(!whole(&s, "row-3"));
     // Row 8 holds a long text.
+    assert!(whole(&s, "row-8"));
+    // It doesn't cover an open menu.
+    s.page.click_other("row-3");
+    assert!(s.page.shows("menu-0"));
+    assert!(!whole(&s, "row-8"));
+    s.page.press("escape");
     assert!(whole(&s, "row-8"));
 }
 

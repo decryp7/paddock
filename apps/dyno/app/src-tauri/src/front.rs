@@ -59,8 +59,6 @@ pub enum Push {
 pub trait Front: Send + Sync {
     /// Whether any window is open. With none, nobody is told about readings.
     fn window_open(&self) -> bool;
-    /// Whether the tray popup is open.
-    fn popover_open(&self) -> bool;
     /// Shows a change. The window layer logs it when that doesn't work.
     fn tell(&self, push: Push);
     /// Puts a message into the app's own list of notices.
@@ -111,7 +109,6 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub(crate) struct FakeFront {
         pub window: AtomicBool,
-        pub popover: AtomicBool,
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
         pub over: Mutex<Vec<String>>,
@@ -122,10 +119,6 @@ pub(crate) mod fake {
         pub(crate) fn take(&self) -> Vec<Push> {
             std::mem::take(&mut *self.told.lock().unwrap())
         }
-        /// Opens or closes the popup.
-        pub(crate) fn show_popover(&self, open: bool) {
-            self.popover.store(open, Ordering::SeqCst);
-        }
         /// Opens or closes the one window.
         pub(crate) fn show_window(&self, open: bool) {
             self.window.store(open, Ordering::SeqCst);
@@ -135,9 +128,6 @@ pub(crate) mod fake {
     impl Front for FakeFront {
         fn window_open(&self) -> bool {
             self.window.load(Ordering::SeqCst)
-        }
-        fn popover_open(&self) -> bool {
-            self.popover.load(Ordering::SeqCst)
         }
         fn tell(&self, push: Push) {
             self.told.lock().unwrap().push(push);

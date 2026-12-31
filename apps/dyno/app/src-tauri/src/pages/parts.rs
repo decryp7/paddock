@@ -65,7 +65,7 @@ pub(crate) enum Tone {
 
 impl Tone {
     /// Its icon, its colour and what is behind it.
-    fn look(self, cx: &App) -> (IconName, Hsla, Hsla) {
+    pub fn look(self, cx: &App) -> (IconName, Hsla, Hsla) {
         let c = Theme::get(cx).colors;
         match self {
             Tone::Info => (IconName::Info, c.text_muted, c.surface_2),

@@ -173,9 +173,6 @@ impl Front for Bridge {
     fn window_open(&self) -> bool {
         self.watching.load(Ordering::Relaxed) > 0
     }
-    fn popover_open(&self) -> bool {
-        false
-    }
     fn tell(&self, push: Push) {
         // A connection ends before the next one is made, and with it the thread that tells its news.
         let from = self.agent.get().and_then(|link| link.connection()).map(|c| c.agent);

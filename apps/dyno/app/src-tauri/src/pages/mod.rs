@@ -3,13 +3,16 @@
 pub mod benchmarks;
 pub(crate) mod causes;
 pub(crate) mod clock;
+pub(crate) mod commands;
 pub(crate) mod cores;
 pub mod counters;
 pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
+pub(crate) mod exports;
 pub mod extras;
 pub mod firewall;
+pub mod health;
 pub mod inventory;
 pub mod lifespan;
 pub(crate) mod lines;
@@ -17,14 +20,18 @@ mod lists;
 mod map;
 mod marks;
 pub mod network;
+#[cfg(test)]
+mod opened_again;
 mod paint;
 pub(crate) mod parts;
 pub mod power;
 pub mod processes;
 pub mod recorder;
+pub mod reports;
 pub(crate) mod saved;
 pub(crate) mod source;
 pub(crate) mod tabs;
+pub mod throttling;
 pub(crate) mod told;
 pub(crate) mod trouble;
 pub(crate) mod why_slow;
@@ -95,12 +102,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|_, cx| cx.new(why_slow::WhySlow::new).into()),
     },
-    later(
-        "throttling",
-        "Throttling",
-        IconName::Sun,
-        "When the processor had to slow down, and why.",
-    ),
+    Place {
+        id: "throttling",
+        name: "Throttling",
+        icon: IconName::Sun,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(throttling::Throttling::new).into()),
+    },
     later(
         "issues",
         "Issues",
@@ -164,7 +172,13 @@ pub const PLACES: [Place; 21] = [
         shows: Shows::Page(|window, cx| cx.new(|cx| benchmarks::Benchmarks::new(window, cx)).into()),
     },
     later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
-    later("reports", "Reports", IconName::FileText, "The past week in one page."),
+    Place {
+        id: "reports",
+        name: "Reports",
+        icon: IconName::FileText,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(reports::Reports::new).into()),
+    },
     Place {
         id: "recorder",
         name: "Flight recorder",
@@ -172,12 +186,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|_, cx| cx.new(recorder::Recorder::new).into()),
     },
-    later(
-        "health",
-        "Health",
-        IconName::Heart,
-        "How well the computer is, with the reasons, and what starts at sign-in.",
-    ),
+    Place {
+        id: "health",
+        name: "Health",
+        icon: IconName::Heart,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(health::Health::new).into()),
+    },
     Place {
         id: "power",
         name: "Power",

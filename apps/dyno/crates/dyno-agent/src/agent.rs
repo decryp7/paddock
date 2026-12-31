@@ -958,7 +958,7 @@ impl Shared {
         shared.disk.set_space_refresh(space_refresh);
         shared.disk.attach_cache(saved_maps.clone());
         shared.counters.attach_cache(saved_maps);
-        shared.disk.apply_saved_maps(saved_maps_settings);
+        crate::handlers::follow_saved_maps(&shared, saved_maps_settings);
         shared.bench.attach(Arc::new(AgentBenchEnv(Arc::downgrade(&shared))));
         let sensors: Box<dyn SystemSensors> = if shared.climate.active() {
             Box::new(crate::helper_readers::counters::HelperSensors::new(sensors, shared.climate.clone()))

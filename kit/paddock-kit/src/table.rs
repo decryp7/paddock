@@ -341,7 +341,7 @@ impl<R: Rows> Table<R> {
             ("pageup", now) => now.unwrap_or(first).saturating_sub(page),
             ("home", _) => 0,
             ("end", _) => last,
-            ("enter", Some(place)) => {
+            ("enter" | "space", Some(place)) => {
                 if let Some(key) = self.rows.key(place) {
                     cx.emit(Event::Opened(key));
                 }

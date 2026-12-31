@@ -213,14 +213,14 @@ fn the_software_is_searched_and_its_report_is_saved_only_where_the_person_says(c
     assert!(main.shows("Saving…"));
     stage.cx.simulate_new_path_selection(|_| None);
     stage.until("nothing was saved", || main.shows("Export report…"));
-    assert!(!main.shows("report-saved") && !main.shows("report-refused"));
+    assert!(!main.shows("file-saved") && !main.shows("file-refused"));
 
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let wanted = tmp.path().join("software.md");
     main.click("export").click("Markdown (readable)");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
     stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
-    stage.until("it is said where it is", || main.shows("report-saved"));
+    stage.until("it is said where it is", || main.shows("file-saved"));
     assert!(std::fs::read_to_string(&wanted).unwrap().contains("plotter"));
     let there: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(there, [wanted], "nothing else is written");

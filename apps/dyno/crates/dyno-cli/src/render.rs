@@ -459,6 +459,7 @@ mod tests {
                 name: "Compiler".into(),
                 exe: None,
                 pids: vec![1, 2],
+                started: None,
                 cpu: dyno_core::process::Measured::Value(40.0),
                 memory: dyno_core::process::Measured::Value(1 << 30),
                 disk_bps: dyno_core::process::Measured::Value(0.0),
@@ -564,8 +565,8 @@ mod tests {
         assert_eq!(timed_text(&TimedView::default(), now), "");
         let not_seen = TimedRun {
             at: now,
-            end: TimedEnd::NotSeen,
-            words: "Nobody could see it.".into(),
+            end: TimedEnd::NotShown,
+            words: "The warning was not shown.".into(),
         };
         let view = TimedView {
             entries: vec![TimedAction {
@@ -592,8 +593,8 @@ mod tests {
                 "Snoozed: sleep. The warning comes back in 12m. Stop it with: dyno idle cancel",
                 "Not begun: shut down. The disk is full. Dyno tries for 5m more.",
                 "Shut down at 23:30: next in 2h.",
-                "Shut down at 23:30 was not carried out the last time. Nobody could see it.",
-                "The idle rule did not act the last time. Nobody could see it.",
+                "Shut down at 23:30 was not carried out the last time. The warning was not shown.",
+                "The idle rule did not act the last time. The warning was not shown.",
             ]
         );
     }

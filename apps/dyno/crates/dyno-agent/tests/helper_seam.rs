@@ -864,22 +864,15 @@ fn a_stop_while_the_next_wake_is_being_set_does_not_wait_and_what_happened_is_sa
         rig.served.lock().unwrap().iter().any(|k| k == "ListWakes")
     });
     let shared = rig.running.as_ref().unwrap().shared.clone();
-    let due = dyno_core::time::Timestamp(
-        i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap()
-            - 1_000,
-    );
+    // The minute that runs, so it is the time that the schedule names.
+    let due = dyno_core::time::Timestamp(dyno_agent::agent::now().millis().div_euclid(60_000) * 60_000);
     let id = {
         let mut core = shared.core.lock().unwrap();
         core.settings.power.wake.enabled = true;
         core.settings.power.keep_awake.enabled = true;
         let mut s = WakeSchedule {
             name: "morning".into(),
+            minute_of_day: dyno_core::time::local_minute(due, core.zone.as_ref()),
             repeat: Repeat::Daily,
             stay_awake_minutes: Some(5),
             job: Some(DynoJob::SoftwareInventory),

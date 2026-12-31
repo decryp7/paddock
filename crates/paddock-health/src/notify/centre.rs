@@ -516,12 +516,28 @@ impl Centre {
         before - self.notices.len()
     }
 
-    /// Removes every message whose id is at or below `up_to` (the newest one the user saw); returns how many went. A
-    /// message that arrived later has a higher id and stays.
-    pub fn clear_up_to(&mut self, up_to: NoticeId) -> usize {
+    /// Removes every message whose id is at or below `up_to` (the newest one the user saw); returns them. A message that
+    /// arrived later has a higher id and stays.
+    pub fn clear_up_to(&mut self, up_to: NoticeId) -> Vec<Notice> {
+        let (gone, stay) = std::mem::take(&mut self.notices)
+            .into_iter()
+            .partition(|n| n.id <= up_to);
+        self.notices = stay;
+        gone
+    }
+
+    /// Takes removed messages back, as they were; returns how many. One whose cause has a message again stays away: that
+    /// one is newer.
+    pub fn put_back(&mut self, gone: Vec<Notice>) -> usize {
         let before = self.notices.len();
-        self.notices.retain(|n| n.id > up_to);
-        before - self.notices.len()
+        for n in gone {
+            if self.notices.iter().all(|there| there.cause != n.cause) {
+                self.notices.push(n);
+            }
+        }
+        self.notices.sort_by_key(|n| n.at);
+        self.trim();
+        self.notices.len().saturating_sub(before)
     }
 
     /// How many are unread.
@@ -575,9 +591,13 @@ mod tests {
             "unknown and repeated ids are ignored"
         );
         assert_eq!(c.notices().len(), 2);
-        assert_eq!(c.clear_up_to(NoticeId(2)), 1, "the newer message stays");
-        assert_eq!(c.clear_up_to(NoticeId(9)), 1);
-        assert_eq!(c.clear_up_to(NoticeId(9)), 0);
+        assert_eq!(
+            c.clear_up_to(NoticeId(2)).len(),
+            1,
+            "the newer message stays"
+        );
+        assert_eq!(c.clear_up_to(NoticeId(9)).len(), 1);
+        assert_eq!(c.clear_up_to(NoticeId(9)).len(), 0);
         assert!(c.notices().is_empty());
     }
 

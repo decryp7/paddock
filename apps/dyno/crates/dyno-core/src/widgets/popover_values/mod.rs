@@ -13,7 +13,7 @@ use crate::disk::volume::{Volume, VolumeLocation};
 use crate::health::Severity;
 use crate::issues::Issue;
 use crate::protocol::LiveUpdate;
-use crate::time::{Timestamp, DAY};
+use crate::time::{Timestamp, DAY, MINUTE};
 use paddock_widgets::{PlacementId, PlacementState, Progress, SurfaceNotice, SurfaceValues, Tone, WidgetAction, WidgetState};
 use serde::{Deserialize, Serialize};
 
@@ -381,14 +381,21 @@ impl<T> Source<Vec<T>> {
 /// The last minute of live samples, oldest first, for the sparklines. The app pushes every live tick.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Minute {
+    at: std::collections::VecDeque<Timestamp>,
     cpu: std::collections::VecDeque<f32>,
     rx: std::collections::VecDeque<f32>,
     tx: std::collections::VecDeque<f32>,
 }
 
 impl Minute {
-    /// Adds one live sample, dropping what is more than [`MINUTE_SAMPLES`] old.
+    /// Adds one live sample, dropping what is older than a minute, and the oldest above [`MINUTE_SAMPLES`]. With no window open the samples
+    /// come further apart.
     pub fn push(&mut self, update: &LiveUpdate) {
+        let now = update.system.at;
+        self.at.push_back(now);
+        let old = self.at.iter().take_while(|at| now.since(**at) >= MINUTE).count();
+        let many = self.at.len().saturating_sub(MINUTE_SAMPLES);
+        self.at.drain(..old.max(many));
         let (rx, tx) = update.system.network_totals();
         for (q, v) in [
             (&mut self.cpu, update.system.cpu.total),
@@ -396,20 +403,18 @@ impl Minute {
             (&mut self.tx, tx as f32),
         ] {
             q.push_back(if v.is_finite() { v.max(0.0) } else { 0.0 });
-            while q.len() > MINUTE_SAMPLES {
-                q.pop_front();
-            }
+            q.drain(..q.len().saturating_sub(self.at.len()));
         }
     }
 
     /// Samples held.
     pub fn len(&self) -> usize {
-        self.cpu.len()
+        self.at.len()
     }
 
     /// Whether no sample was pushed.
     pub fn is_empty(&self) -> bool {
-        self.cpu.is_empty()
+        self.at.is_empty()
     }
 }
 
@@ -503,8 +508,17 @@ fn error(title: &str, cause: &str, id: &PlacementId) -> Option<State> {
     Some(WidgetState::Error {
         title: title.into(),
         cause: (!cause.is_empty()).then(|| cause.to_string()),
-        next: action(WidgetActionId::Retry(id.clone()), "Retry"),
+        next: action(WidgetActionId::Retry(id.clone()), "Try again"),
     })
+}
+
+/// The state of a widget about which the agent said nothing, and why.
+pub fn not_answered(id: &PlacementId, why: &str) -> WidgetState<PopoverValue, WidgetActionId> {
+    WidgetState::Error {
+        title: "Not known".into(),
+        cause: Some(why.into()),
+        next: action(WidgetActionId::Retry(id.clone()), "Try again"),
+    }
 }
 
 /// The state of one popup widget, or `None` while its source has not answered (the UI shows it loading).

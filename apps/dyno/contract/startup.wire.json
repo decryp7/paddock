@@ -7,11 +7,6 @@
       "command": "\"C:\\Tools\\a.exe\" --x",
       "exe": "C:\\Tools\\a.exe",
       "id": "reg:HKCU:runonce:64:a",
-      "impact": {
-        "cpuSecs": 0.0,
-        "diskBytes": 0,
-        "rating": "notMeasured"
-      },
       "location": "userRunOnceKey",
       "name": "a",
       "state": "enabled"
@@ -20,11 +15,6 @@
       "command": "\"C:\\Tools\\a.exe\" --x",
       "exe": "C:\\Tools\\a.exe",
       "id": "reg:HKLM:runonce:64:b",
-      "impact": {
-        "cpuSecs": 0.0,
-        "diskBytes": 0,
-        "rating": "notMeasured"
-      },
       "location": "machineRunOnceKey",
       "name": "b",
       "state": "enabled"
@@ -33,11 +23,6 @@
       "command": "\"C:\\Tools\\a.exe\" --x",
       "exe": "C:\\Tools\\a.exe",
       "id": "appx:Fam!Task",
-      "impact": {
-        "cpuSecs": 0.0,
-        "diskBytes": 0,
-        "rating": "notMeasured"
-      },
       "location": "packagedApp",
       "name": "c",
       "state": "enabled"

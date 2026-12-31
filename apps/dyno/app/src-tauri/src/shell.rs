@@ -12,6 +12,7 @@ use crate::pages::saved::change_with;
 use crate::popover::{Ask, PopoverModel};
 use crate::tray_model::{items_from_settings, parse_items, Throttle, TrayItems};
 use dyno_core::activity::ActivityEntry;
+use dyno_core::alarms::AlarmState;
 use dyno_core::alerts::Alert;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Reply, Request};
 use dyno_core::settings::Settings;
@@ -39,6 +40,8 @@ fn now_millis() -> i64 {
 const TRAY_INTERVAL: Duration = Duration::from_millis(500);
 /// The menu bar's own voice in the link's live-detail votes (beside the windows').
 pub const MENU_BAR_VOTER: &str = "menu-bar";
+/// The popup's: it shows the busiest apps, which come slowly while nobody looks.
+const POPUP_VOTER: &str = "popup";
 /// One line in the log per this many live updates (the log shows that data flows, without filling up).
 const LOG_EVERY: u64 = 60;
 
@@ -126,13 +129,9 @@ fn not_carried_out(
 
 /// When it happens, as a time of day: the message stays as it is while the seconds run, and may be read much later.
 pub(crate) fn countdown_text(verb: &str, deadline: Timestamp, zone: &jiff::tz::TimeZone) -> String {
-    match jiff::Timestamp::from_millisecond(deadline.millis()) {
-        Ok(at) => format!(
-            "Dyno will {verb} this computer at {}.",
-            at.to_zoned(zone.clone()).strftime("%H:%M:%S")
-        ),
-        // conformance: dropped-error — the message says that the time is not known
-        Err(_) => format!("Dyno will {verb} this computer. The time is not known."),
+    match crate::power_menu::clock_time(deadline, zone) {
+        Some(at) => format!("Dyno will {verb} this computer at {at}."),
+        None => format!("Dyno will {verb} this computer. The time is not known."),
     }
 }
 
@@ -141,6 +140,17 @@ fn may_still_count(deadline: Timestamp, why: &str) -> paddock_health::notify::ce
     let text = format!("It is not known whether it was stopped. {why}");
     countdown_notice(may_go_on_cause(deadline), "The countdown may go on", text)
 }
+
+/// What the message is known by that an entry of the tray menu did not work. There is one, because the last click is what counts.
+const MENU_CAUSE: &str = "dy.tray-menu.failed";
+
+/// The person chose this in the tray menu, and nothing happened.
+fn menu_failed(title: &str, why: &str) -> paddock_health::notify::centre::NewNotice {
+    use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
+    NewNotice::new(MENU_CAUSE, "dy.tray-menu", NoticeSeverity::Error, title, NoticeScope::App).body(why.to_string())
+}
+
+const NOT_CONNECTED: &str = "Dyno is not connected to its agent. Try again in a moment.";
 
 /// The tray items in the agent's saved settings file: the layout the person made. A missing, unreadable or damaged file gives the
 /// defaults, so a start never waits for the agent and a custom layout never flashes the default items first.
@@ -160,14 +170,10 @@ pub fn initial_items(placements: &[Placement<MenuBarItem>]) -> Vec<crate::tray_m
     }
 }
 
-/// What the shell draws in the tray: the system's icons in the app, nothing in a test ([`NoPixels`]). Every function may be called from
-/// any thread; whoever draws brings the work to the thread the system asks for.
+/// What the shell draws in the tray ([`crate::tray_edge::Edge`]). Every function may be called from any thread; whoever draws brings the work to the thread the system asks for.
 pub trait TrayPixels: Send + Sync {
     /// The tray items changed. `initial` is what each new icon shows until its first reading.
-    ///
-    /// # Errors
-    /// The icons could not be made, and why.
-    fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) -> Result<(), String>;
+    fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]);
     /// Draws one item's frame.
     fn paint(&self, item: &str, frame: &crate::tray_model::Frame);
     /// Shows that the agent is not connected.
@@ -178,20 +184,6 @@ pub trait TrayPixels: Send + Sync {
     fn set_wol_menu(&self, menu: Option<&crate::wol_menu::Menu>);
     /// The tray menus' Quit says whether the agent keeps measuring after it.
     fn set_keeps_measuring(&self, keeps: bool);
-}
-
-/// Draws nothing (a test: no icon reaches the desktop).
-pub struct NoPixels;
-
-impl TrayPixels for NoPixels {
-    fn sync_items(&self, _: &[crate::tray_model::ItemSpec], _: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
-        Ok(())
-    }
-    fn paint(&self, _: &str, _: &crate::tray_model::Frame) {}
-    fn show_disconnected(&self, _: &[(String, crate::tray_model::Frame)]) {}
-    fn set_power_menu(&self, _: Option<&crate::power_menu::Menu>) {}
-    fn set_wol_menu(&self, _: Option<&crate::wol_menu::Menu>) {}
-    fn set_keeps_measuring(&self, _: bool) {}
 }
 
 /// The first id of the app's own jobs (the Start-at-login switch). The agent's jobs, which the Jobs view lists with them,
@@ -253,13 +245,18 @@ pub struct Shell {
     /// The delay before the tray items show the agent is away (on the injected clock).
     away: crate::tray_away::AwayTimer,
     /// The agent's last power view (the tray's Keep awake entries follow it).
-    power: Mutex<Option<dyno_core::power::PowerView>>,
+    power: Arc<Mutex<Option<dyno_core::power::PowerView>>>,
     /// `power.keepAwake.trayItem` and `.display` as last read from the settings.
     power_tray: AtomicBool,
     power_display: AtomicBool,
     power_keep: Mutex<dyno_core::power::settings::KeepAwakeSettings>,
-    /// When the tray menu's time left was last drawn (it is drawn again after a minute, while a hold runs).
-    power_drawn_at: std::sync::atomic::AtomicI64,
+    /// The programs that the tray menu offers to stay awake for.
+    programs: Mutex<crate::power_menu::Programs>,
+    /// The list of the alarms is being read; a second reading waits.
+    reads_alarms: Mutex<()>,
+    /// It could not be read, so it is not known which alarms hold. The next reading of the agent tries it again.
+    alarms_due: AtomicBool,
+    keeps_measuring: AtomicBool,
 }
 
 /// The oldest live update an MCP client may be given: three times the slowest pace the agent keeps with no window open (the
@@ -345,11 +342,14 @@ impl Shell {
             last_live: Mutex::new(None),
             navigation: Mutex::new(None),
             first_data: crate::first_data::FirstData::default(),
-            power: Mutex::new(None),
+            power: Arc::default(),
             power_tray: AtomicBool::new(false),
             power_display: AtomicBool::new(false),
             power_keep: Mutex::new(Default::default()),
-            power_drawn_at: std::sync::atomic::AtomicI64::new(0),
+            programs: Mutex::default(),
+            reads_alarms: Mutex::default(),
+            alarms_due: AtomicBool::new(false),
+            keeps_measuring: AtomicBool::new(false),
         })
     }
 
@@ -366,15 +366,13 @@ impl Shell {
     /// Makes the icons of the saved items, with the pictures for "nothing is known yet"; the first live update replaces them. The start
     /// calls this once: later the icons follow only a change ([`Shell::set_items`]), and at a normal start nothing has changed.
     pub fn make_first_icons(&self) {
-        let specs = lock(&self.tray).specs().to_vec();
-        self.sync_icons(&specs);
+        self.sync_icons(&mut lock(&self.tray));
     }
 
-    fn sync_icons(&self, specs: &[crate::tray_model::ItemSpec]) {
-        let initial = lock(&self.tray).unavailable_frames(crate::tray::dark_taskbar());
-        if let Err(e) = self.pixels.sync_items(specs, &initial) {
-            logging::warn(&format!("could not update the tray items: {e}"));
-        }
+    /// Whoever changes what the tray shows holds `tray` until it is handed over, so an older state never comes after a newer one.
+    fn sync_icons(&self, tray: &mut TrayItems) {
+        let initial = tray.unavailable_frames(crate::tray_edge::dark_taskbar());
+        self.pixels.sync_items(tray.specs(), &initial);
     }
 
     /// The tray items changed (settings, or the development override): the icons follow.
@@ -385,20 +383,20 @@ impl Shell {
             let wish = crate::tray_model::shows_apps(&specs).then_some(LiveDetail::Summary);
             votes.vote(MENU_BAR_VOTER, wish);
         }
-        let changed = self.tray.lock().unwrap_or_else(|e| e.into_inner()).set_specs(specs.clone());
-        if changed {
-            self.sync_icons(&specs);
+        let mut tray = lock(&self.tray);
+        if tray.set_specs(specs) {
+            self.sync_icons(&mut tray);
         }
     }
 
     /// Draws the tray menu's Keep awake entries from the last power view (none when the setting is off).
     fn draw_power_menu(&self) {
-        let now = now_millis();
-        self.power_drawn_at.store(now, Ordering::Relaxed);
         let show_keep_awake = self.power_tray.load(Ordering::Relaxed);
-        let menu = lock(&self.power).as_ref().and_then(|v| {
-            let programs = if show_keep_awake { self.busiest_programs() } else { Vec::new() };
-            let mut m = crate::power_menu::menu(v, now, &programs, self.power_display.load(Ordering::Relaxed));
+        let display = self.power_display.load(Ordering::Relaxed);
+        // Held until it is handed over: an older menu never comes after a newer one.
+        let power = lock(&self.power);
+        let menu = power.as_ref().and_then(|v| {
+            let mut m = crate::power_menu::menu(v, lock(&self.programs).shown(), display, &jiff::tz::TimeZone::system());
             if show_keep_awake {
                 return Some(m);
             }
@@ -410,17 +408,54 @@ impl Shell {
         self.pixels.set_power_menu(menu.as_ref());
     }
 
-    /// The busiest programs in the newest live update (root process of each app), for the "until a program quits" entries.
-    fn busiest_programs(&self) -> Vec<(u32, String)> {
-        lock(&self.last_live)
-            .as_ref()
-            .map(|l| {
-                l.top_cpu
-                    .iter()
-                    .filter_map(|g| g.pids.first().map(|p| (*p, g.name.clone())))
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// The tray menu follows which programs are the busiest, see [`crate::power_menu::Programs`].
+    fn renew_programs(&self, update: &LiveUpdate) {
+        if !self.power_tray.load(Ordering::Relaxed) {
+            return;
+        }
+        let counting = lock(&self.power).as_ref().is_some_and(|v| countdown_end(v).is_some());
+        let changed = lock(&self.programs).renew(&update.top_cpu, now_millis(), counting);
+        if changed {
+            self.draw_power_menu();
+        }
+    }
+
+    /// Asks the agent for what was chosen in the tray menu. The person sees nothing of an answer, so a failure is a message: `failed` makes it
+    /// from the reason, or none when it no longer matters.
+    fn ask_from_the_menu(
+        &self,
+        what: String,
+        request: Request,
+        failed: impl FnOnce(&Shell, &str) -> Option<paddock_health::notify::centre::NewNotice> + Send + 'static,
+    ) {
+        let asked = what.clone();
+        let say = move |me: &Shell, why: &str| {
+            logging::warn(&format!("from the tray menu: {asked} failed: {why}"));
+            if let Some(notice) = failed(me, why) {
+                me.front.post(notice);
+            }
+        };
+        let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) else {
+            return say(self, NOT_CONNECTED);
+        };
+        logging::info(&format!("from the tray menu: {what}"));
+        let asks = Arc::new(Mutex::new(Some(say)));
+        let left = asks.clone();
+        let started = background::run("dyno-tray-menu", move || {
+            let answer = link.call(request);
+            let Some(say) = lock(&asks).take() else { return };
+            match answer {
+                Ok(_) => me.front.over(MENU_CAUSE.into()),
+                Err(e) => say(&me, &e.message),
+            }
+        });
+        if started {
+            return;
+        }
+        let unsaid = lock(&left).take();
+        if let Some(say) = unsaid {
+            say(self, "The computer has no room for one more thread.");
+        }
     }
 
     /// Asks the agent for an MCP tool: its answer, or the words to give the client.
@@ -453,21 +488,21 @@ impl Shell {
             }
             crate::wol_menu::Action::Wake(device) => device,
         };
-        let Some(link) = lock(&self.agent).clone() else {
-            logging::info("wake from the tray: the agent is not connected");
-            return;
-        };
-        background::run("dyno-wol-menu", move || {
-            match link.call(Request::WolWake { id: device, test: false }) {
-                Ok(_) => logging::info(&format!("wake from the tray: device {device} started")),
-                Err(e) => logging::warn(&format!("wake from the tray: device {device} failed: {}", e.message)),
-            }
+        let request = Request::WolWake { id: device, test: false };
+        self.ask_from_the_menu(format!("wake device {device}"), request, |_, why| {
+            Some(menu_failed("The computer was not woken", why))
         });
     }
 
     /// Whether the agent keeps measuring after a plain Quit changed: the tray menus' Quit says so.
     pub fn set_keeps_measuring(&self, keeps: bool) {
+        self.keeps_measuring.store(keeps, Ordering::SeqCst);
         self.pixels.set_keeps_measuring(keeps);
+    }
+
+    /// Whether the agent goes on measuring after a plain Quit, as far as is known.
+    pub fn keeps_measuring(&self) -> bool {
+        self.keeps_measuring.load(Ordering::SeqCst)
     }
 
     /// A Keep awake entry of the tray menu was chosen: ask the agent (it answers with the new view, which is pushed back).
@@ -481,21 +516,27 @@ impl Shell {
             self.draw_power_menu();
             return;
         }
-        let Some(link) = lock(&self.agent).clone() else {
-            logging::info("keep awake from the tray: the agent is not connected");
-            return;
+        use crate::power_menu::Action;
+        let title = match action {
+            Action::Start(_) => "The computer is not kept awake",
+            Action::Stop => "Keep awake was not turned off",
+            // What happens to the countdown is another question than whether the click worked.
+            Action::CancelIdle | Action::SnoozeIdle | Action::ToggleDisplay => "",
         };
         let request = match action {
-            crate::power_menu::Action::Start(spec) => Request::PowerKeepAwake { spec },
-            crate::power_menu::Action::Stop => Request::PowerStopKeepAwake,
-            crate::power_menu::Action::ToggleDisplay => return,
-            crate::power_menu::Action::CancelIdle => Request::PowerIdleCancel,
-            crate::power_menu::Action::SnoozeIdle => Request::PowerIdleSnooze { minutes: 30 },
+            Action::Start(spec) => Request::PowerKeepAwake { spec },
+            Action::Stop => Request::PowerStopKeepAwake,
+            Action::ToggleDisplay => return,
+            Action::CancelIdle => Request::PowerIdleCancel,
+            Action::SnoozeIdle => Request::PowerIdleSnooze { minutes: 30 },
         };
-        let id = id.to_string();
-        background::run("dyno-power-menu", move || match link.call(request) {
-            Ok(_) => logging::info(&format!("keep awake from the tray: {id} done")),
-            Err(e) => logging::warn(&format!("keep awake from the tray: {id} failed: {}", e.message)),
+        self.ask_from_the_menu(id.to_string(), request, move |me, why| {
+            if title.is_empty() {
+                let snoozed = || menu_failed("The snoozed action was not cancelled", why);
+                me.countdown_not_stopped(why).or_else(|| me.has_snoozed().then(snoozed))
+            } else {
+                Some(menu_failed(title, why))
+            }
         });
     }
 
@@ -589,6 +630,11 @@ impl Shell {
         countdown_end(lock(&self.power).as_ref()?).map(|deadline| may_still_count(deadline, why))
     }
 
+    /// Whether the agent said last that a planned action is snoozed.
+    fn has_snoozed(&self) -> bool {
+        lock(&self.power).as_ref().is_some_and(|view| view.timed.snoozed.is_some())
+    }
+
     /// Whether the agent's first answers were heard: power, Wake-on-LAN, settings, and what follows from them at a start.
     #[cfg(test)]
     pub(crate) fn knows_the_agent(&self) -> bool {
@@ -636,19 +682,24 @@ impl Shell {
         lock(&self.popover).values(Timestamp(now_millis()), &dyno_platform::zone::SystemZone)
     }
 
-    /// The popup has opened and asks for its first paint: it counts as visible from now (the next tick need not notice
-    /// first), the slow widgets are asked for at once, and the values known now are returned.
-    pub fn popover_opened(&self) -> PopoverSurfaceValues {
-        let now = Timestamp(now_millis());
+    /// The popup opened or closed. When it opens, its slow widgets are asked for at once; after it closed nothing is asked and sent any more.
+    pub fn popover_shown(&self, open: bool) {
+        if let Some(votes) = lock(&self.votes).clone() {
+            votes.vote(POPUP_VOTER, open.then_some(LiveDetail::Summary));
+        }
         let ask = {
             let mut m = lock(&self.popover);
-            m.set_visible(true);
-            m.due(now)
+            m.set_visible(open);
+            m.due(Timestamp(now_millis()))
         };
         if let Some(ask) = ask {
             self.ask_slow(ask);
         }
-        self.popover_snapshot()
+    }
+
+    /// The popup's widgets, in the person's order.
+    pub fn popover_placements(&self) -> Vec<paddock_widgets::Placement<dyno_core::widgets::PopoverWidget>> {
+        lock(&self.popover).placements().to_vec()
     }
 
     /// Whether the popup's model wants values (it was opened or seen visible). A preview's snapshot never sets this.
@@ -713,15 +764,12 @@ impl Shell {
         }
     }
 
-    /// The live tick of the popup: remember the sample, notice a show or hide, ask the agent for the slow kinds that are due
-    /// and send the values.
+    /// The live tick of the popup: remember the sample, ask the agent for the slow kinds that are due and send the values.
     fn popover_tick(&self, update: &LiveUpdate) {
         let now = update.system.at;
-        let visible = self.front.popover_open();
         let ask = {
             let mut m = lock(&self.popover);
             m.on_live(update);
-            m.set_visible(visible);
             m.due(now)
         };
         if let Some(ask) = ask {
@@ -743,15 +791,14 @@ impl Shell {
             return;
         }
         let started = background::run("dyno-popover", move || {
-            let answer = link.call(Request::PopoverValues { placements: ask.ids });
+            let answer = link.call(Request::PopoverValues {
+                placements: ask.ids.clone(),
+            });
             me.asking.store(false, Ordering::SeqCst);
             match answer {
                 Ok(Reply::PopoverValues(values)) => me.popover_answered(ask.generation, values.0),
-                Ok(_) => lock(&me.popover).force_refresh(),
-                Err(e) => {
-                    logging::warn(&format!("could not read the popup values: {}", e.message));
-                    lock(&me.popover).force_refresh();
-                }
+                Ok(_) => me.popover_failed(&ask, "The agent answered something else."),
+                Err(e) => me.popover_failed(&ask, &e.message),
             }
         });
         if !started {
@@ -763,6 +810,12 @@ impl Shell {
         if lock(&self.popover).on_slow(generation, values) {
             self.emit_popover(Timestamp(now_millis()));
         }
+    }
+
+    fn popover_failed(&self, ask: &Ask, why: &str) {
+        logging::warn(&format!("could not read the popup values: {why}"));
+        lock(&self.popover).slow_failed(ask, why);
+        self.emit_popover(Timestamp(now_millis()));
     }
 
     /// A surface's layout changed in the agent (an edit from any window): the app reads what it draws itself (the menu bar
@@ -792,16 +845,40 @@ impl Shell {
         }
     }
 
+    /// Reads which alarms hold now, for the icons that they mark. News only tells what changes, and one that began before is not in it.
+    fn read_alarms(&self, link: &dyn Agent) {
+        let _one = lock(&self.reads_alarms);
+        lock(&self.open_alarms).begins();
+        let filter = dyno_core::alarms::AlarmFilter {
+            states: vec![AlarmState::Active, AlarmState::Acknowledged],
+            include_shelved: true,
+            limit: 500,
+            ..Default::default()
+        };
+        let read = match link.call(Request::Alarms { filter }) {
+            Ok(Reply::Alarms(all)) => Some(all),
+            Ok(_) => {
+                logging::warn("could not read the open alarms: the agent answered something else");
+                None
+            }
+            Err(e) => {
+                logging::warn(&format!("could not read the open alarms: {}", e.message));
+                None
+            }
+        };
+        self.alarms_due.store(read.is_none(), Ordering::SeqCst);
+        let mut open = lock(&self.open_alarms);
+        let metrics = open.ends(read.as_deref());
+        lock(&self.tray).set_alarmed(metrics);
+    }
+
     /// The agent is not running: after [`crate::tray_away::AWAY_DELAY`], if it is still away, every item shows its unavailable frame.
     fn agent_away(&self) {
         let me = self.me.clone();
         self.away.lost(move || {
             let Some(shell) = me.upgrade() else { return };
-            let frames = shell
-                .tray
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .unavailable_frames(crate::tray::dark_taskbar());
+            let mut tray = lock(&shell.tray);
+            let frames = tray.unavailable_frames(crate::tray_edge::dark_taskbar());
             logging::info(&format!(
                 "tray: the agent is still away after {} s, showing {} item(s) as unavailable",
                 crate::tray_away::AWAY_DELAY.as_secs(),
@@ -812,24 +889,8 @@ impl Shell {
     }
 }
 
-/// Which lists a lost-events notice makes the shell read again: the activity log and the alerts (lost alarm changes are only logged).
-fn rereads(lost: &dyno_core::protocol::LostEvents) -> (bool, bool) {
-    (lost.activity > 0, lost.alerts > 0)
-}
-
 impl Sink for Shell {
     fn live(&self, update: LiveUpdate) {
-        // The tray's "N min left" is drawn again after a minute while a hold with an end runs.
-        let (counting, holding) = lock(&self.power).as_ref().map_or((false, false), |v| {
-            (
-                matches!(v.idle, dyno_core::power::idle::IdleView::Countdown { .. }),
-                matches!(v.awake, dyno_core::power::awake::AwakeView::Holding { ends: Some(_), .. }),
-            )
-        });
-        // A countdown's seconds are drawn again every ten.
-        if now_millis() - self.power_drawn_at.load(Ordering::Relaxed) >= if counting { 10_000 } else { 60_000 } && (counting || holding) {
-            self.draw_power_menu();
-        }
         let n = self.updates.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(ms) = self.first_data.first_update(Instant::now()) {
             logging::info(&format!("first data {ms} ms after the connection"));
@@ -844,16 +905,21 @@ impl Sink for Shell {
             ));
         }
         if self.throttle.lock().unwrap_or_else(|e| e.into_inner()).allow(Instant::now()) {
-            let mut tray = self.tray.lock().unwrap_or_else(|e| e.into_inner());
-            // The taskbar's DPI may have changed: every item is drawn again at the new size.
+            let mut tray = lock(&self.tray);
+            // The taskbar's scale may have changed: every item is drawn again at the new size.
             #[cfg(not(target_os = "macos"))]
-            if tray.set_px(crate::tray::native_icon_px()) {
+            if tray.set_px(crate::tray_edge::icon_px()) {
                 logging::info("tray: the icon size changed, drawing every item again");
             }
-            let frames = tray.frames(&update, crate::tray::dark_taskbar());
-            drop(tray);
-            for (id, frame) in frames {
+            for (id, frame) in tray.frames(&update, crate::tray_edge::dark_taskbar()) {
                 self.pixels.paint(&id, &frame);
+            }
+        }
+        self.renew_programs(&update);
+        if self.alarms_due.swap(false, Ordering::SeqCst) {
+            if let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) {
+                let begun = background::run("dyno-alarms", move || me.read_alarms(&*link));
+                self.alarms_due.store(!begun, Ordering::SeqCst);
             }
         }
         *lock(&self.last_live) = Some(update.clone());
@@ -877,8 +943,9 @@ impl Sink for Shell {
         {
             // The tray items whose metric an alarm rule covers show their alert while the condition of an alarm for it holds now (an alarm
             // that cleared and was not acknowledged stays in the list, not on the tray).
-            let metrics = lock(&self.open_alarms).update(change.alarm.id, change.alarm.metric.as_ref(), change.alarm.state);
-            self.tray.lock().unwrap_or_else(|e| e.into_inner()).set_alarmed(metrics);
+            let mut open = lock(&self.open_alarms);
+            let metrics = open.update(&change.alarm);
+            lock(&self.tray).set_alarmed(metrics);
         }
         if change.notify {
             // One message per alarm, updated in place while it repeats. The kit decides whether the system shows it too.
@@ -896,11 +963,16 @@ impl Sink for Shell {
             "the agent gave up events this window was too slow to take: {} activity rows, {} alerts, {} alarm changes; reading them again",
             lost.activity, lost.alerts, lost.alarms
         ));
-        let (activity, alerts) = rereads(&lost);
-        let Some(link) = lock(&self.agent).clone() else { return };
+        let (activity, alerts, alarms) = (lost.activity > 0, lost.alerts > 0, lost.alarms > 0);
+        let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) else {
+            return;
+        };
         let front = self.front.clone();
         // On its own thread: this runs on the link's push thread, which a request would wait on.
         background::run("dyno-events-resync", move || {
+            if alarms {
+                me.read_alarms(&*link);
+            }
             // Both lists are merged by id on the page, so showing a row again changes nothing.
             if activity {
                 match link.call(Request::Activity { limit: 100 }) {
@@ -983,8 +1055,8 @@ impl Sink for Shell {
         } else {
             self.agent_away();
             lock(&self.popover).agent_lost(Timestamp(now_millis()));
-            self.emit_popover(Timestamp(now_millis()));
         }
+        self.emit_popover(Timestamp(now_millis()));
         self.front.tell(Push::Agent(status));
     }
 
@@ -1027,6 +1099,7 @@ impl Sink for Shell {
             Ok(_) => {}
             Err(e) => logging::warn(&format!("could not read the settings: {}", e.message)),
         }
+        self.read_alarms(&**link);
         #[cfg(test)]
         self.knows_the_agent.store(true, Ordering::SeqCst);
     }
@@ -1104,21 +1177,5 @@ mod saved_items_tests {
         assert_eq!(saved_items(&dir.path().join("missing.json")), defaults);
         let path = write(dir.path(), "{ not json");
         assert_eq!(saved_items(&path), defaults);
-    }
-}
-
-#[cfg(test)]
-mod lost_events_tests {
-    use super::rereads;
-    use dyno_core::protocol::LostEvents;
-
-    #[test]
-    fn a_lost_events_notice_rereads_only_the_lists_that_lost_something() {
-        let lost = |activity, alerts, alarms| LostEvents { activity, alerts, alarms };
-        assert_eq!(rereads(&lost(0, 0, 0)), (false, false));
-        assert_eq!(rereads(&lost(1, 0, 0)), (true, false));
-        assert_eq!(rereads(&lost(0, 1, 0)), (false, true));
-        assert_eq!(rereads(&lost(5, 7, 3)), (true, true));
-        assert_eq!(rereads(&lost(0, 0, 9)), (false, false), "alarm changes are only logged");
     }
 }

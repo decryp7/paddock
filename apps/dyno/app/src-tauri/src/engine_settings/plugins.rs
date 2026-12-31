@@ -57,6 +57,12 @@ pub(super) fn start(cx: &mut App) {
     settings::add_part(SECTION, "plugins, extensions, sensors", cx, |_, cx| cx.new(Page::new));
 }
 
+/// The engine of a test has no plugins.
+#[cfg(test)]
+pub(super) fn answers(all: Result<Vec<PluginInfo>, crate::dto::CommandError>, cx: &mut App) {
+    kept(Asked::<Plugins>::new, cx).update(cx, |asked, cx| asked.answer(all, cx));
+}
+
 impl Part for Page {}
 
 impl Page {

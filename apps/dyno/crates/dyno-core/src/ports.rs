@@ -182,7 +182,7 @@ pub trait StartupItems: Send {
     fn adapter(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
-    /// Everything that starts at login (impact is filled in by the agent from its measurements).
+    /// Everything that starts at login.
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError>;
     /// Forgets anything cached, so the next [`StartupItems::list`] reads the OS again (an explicit refresh; sources that are slow
     /// to read keep their answer between refreshes).
@@ -220,15 +220,17 @@ pub trait FactsSource: Send {
 
 // ---- throttling and hardware life (WP-23, WP-24) ----
 
-/// What the OS itself says about limits on the CPU's speed. Cheap enough to call every few seconds; a system that does
-/// not say answers an unavailable reading with the reason.
+/// What the OS itself says about limits on the CPU's speed. Cheap enough to call every few seconds.
 pub trait ThrottleSignals: Send {
     /// The concrete adapter behind this port (for the wiring test and the agent's start log). Nobody overrides it.
     fn adapter(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
     /// The OS's current speed limit and its reasons.
-    fn read(&mut self) -> crate::metrics::Reading<crate::hardware::OsThrottle>;
+    ///
+    /// # Errors
+    /// The OS does not say, or it could not be read this time.
+    fn read(&mut self) -> Result<crate::hardware::OsThrottle, crate::hardware::NoLimit>;
 }
 
 /// SSD wear counters (SMART / NVMe health log). Slow and possibly privileged: called every few hours off the sampling

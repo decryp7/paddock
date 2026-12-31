@@ -4,7 +4,7 @@
 //! machine that warns and acts is [`super::idle::IdleMachine`]; it gets an [`Order`], which knows the entry it is from.
 
 use super::idle::IdleAction;
-use super::planned::{due, next_time, Days, Due};
+use super::planned::{due, next_time, still_stands, Days, Due};
 use crate::time::{LocalZone, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -49,8 +49,8 @@ pub enum TimedEnd {
     Cancelled,
     /// It was not carried out.
     Missed,
-    /// It was not carried out, because nobody could see the warning.
-    NotSeen,
+    /// It was not carried out, because the warning stood in no window.
+    NotShown,
 }
 
 /// An action at a time of day.
@@ -109,21 +109,20 @@ impl TimedAction {
         (self.at_minute, self.repeat) == (other.at_minute, other.repeat)
     }
 
-    fn after(&self, at: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
-        let days = match self.repeat {
+    fn days(&self) -> Days {
+        match self.repeat {
             Repeat::Once | Repeat::Daily => Days::Every,
             Repeat::Weekdays(mask) => Days::Of(mask),
-        };
-        next_time(self.at_minute, days, at, zone)
+        }
     }
 
-    /// Whether the clock of this zone still shows the planned time then, and it is no further away than the time after the next. Otherwise
-    /// the zone was changed, or the clock was set back by days.
+    fn after(&self, at: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
+        next_time(self.at_minute, self.days(), at, zone)
+    }
+
     fn is_armed_well(&self, now: Timestamp, zone: &dyn LocalZone) -> bool {
-        let Some(at) = self.next_at else { return false };
-        let next = self.after(now, zone);
-        let far = next.and_then(|next| self.after(next, zone)).is_some_and(|second| at > second);
-        !far && self.after(at.minus(1), zone) == Some(at)
+        self.next_at
+            .is_some_and(|at| still_stands(at, self.at_minute, self.days(), now, zone))
     }
 }
 
@@ -149,7 +148,7 @@ pub struct Order {
 impl TimedEnd {
     /// Whether the person expected something that did not happen.
     pub fn is_news(self) -> bool {
-        matches!(self, TimedEnd::Failed | TimedEnd::Missed | TimedEnd::NotSeen)
+        matches!(self, TimedEnd::Failed | TimedEnd::Missed | TimedEnd::NotShown)
     }
 }
 
@@ -207,14 +206,19 @@ impl TimedSettings {
         changed
     }
 
-    /// The first entry whose time came, with whether it is still in time.
-    pub fn look(&self, now: Timestamp) -> Option<(Order, Due)> {
+    /// The first entry whose time came, with whether it is still in time. A time before `awake_since` is over: the computer was off or asleep
+    /// then, or Dyno did not run ([`super::idle::IdleMachine::awake_since`]).
+    pub fn look(&self, awake_since: Option<Timestamp>, now: Timestamp) -> Option<(Order, Due)> {
         if !self.enabled {
             return None;
         }
         self.entries.iter().filter(|e| !e.done).find_map(|entry| {
             let planned = entry.next_at?;
-            let due = due(entry.next_at, now);
+            let slept = awake_since.is_none_or(|since| planned < since);
+            let due = match due(entry.next_at, now) {
+                Due::Now if slept => Due::Missed,
+                due => due,
+            };
             (due != Due::NotYet).then(|| {
                 (
                     Order {
@@ -282,7 +286,7 @@ pub struct TimedView {
     pub snoozed: Option<TimedSnooze>,
     /// The one that can't begin.
     pub waiting: Option<TimedWait>,
-    /// How the idle rule's last countdown ended, when nobody could see it. It is known until the agent stops.
+    /// How the idle rule's last countdown ended, when it stood in no window. It is known until the agent stops.
     pub idle_missed: Option<TimedRun>,
 }
 
@@ -298,6 +302,8 @@ mod tests {
     const MIDNIGHT: Timestamp = Timestamp(1_699_977_600_000);
     const ZONE: FixedZone = FixedZone(480);
     const SIX: u16 = 6 * 60;
+    /// Awake with Dyno running since then.
+    const LONG_AGO: Option<Timestamp> = Some(Timestamp(0));
 
     fn entry(id: u32, at_minute: u16, repeat: Repeat) -> TimedAction {
         TimedAction::new(id, IdleAction::ShutDown, at_minute, repeat)
@@ -323,7 +329,7 @@ mod tests {
     }
 
     fn due_now(s: &TimedSettings, now: Timestamp) -> Option<(u32, Due)> {
-        s.look(now).map(|(order, due)| (order.entry.id, due))
+        s.look(LONG_AGO, now).map(|(order, due)| (order.entry.id, due))
     }
 
     #[test]
@@ -359,18 +365,37 @@ mod tests {
         let mut read: TimedSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         let late = planned.plus(5 * HOUR);
         read.arm(late, &ZONE);
-        let (order, due) = read.look(late).unwrap();
+        let (order, due) = read.look(LONG_AGO, late).unwrap();
         assert_eq!((order.planned, due), (planned, Due::Missed));
         read.over(&order, run(late, TimedEnd::Missed), &ZONE);
         assert_eq!(read.entries[0].next_at, Some(at(2, SIX)));
         assert_eq!(due_now(&read, late), None);
     }
 
+    /// The ten minutes are for a Dyno that was busy. A computer that was off, asleep or without Dyno at the time missed it.
+    #[test]
+    fn a_time_that_nobody_was_awake_for_is_missed() {
+        let s = armed(vec![entry(1, SIX, Repeat::Daily)], NOW);
+        let planned = at(1, SIX);
+        for (what, awake_since, late, expected) in [
+            ("awake since the evening", Some(planned.minus(9 * HOUR)), MINUTE, Due::Now),
+            ("awake just before", Some(planned.minus(1)), MINUTE, Due::Now),
+            ("awake at the moment itself", Some(planned), 0, Due::Now),
+            ("awake a moment after", Some(planned.plus(1)), 1, Due::Missed),
+            ("awake five minutes after", Some(planned.plus(5 * MINUTE)), 5 * MINUTE, Due::Missed),
+            ("not known", None, 0, Due::Missed),
+        ] {
+            let (_, due) = s.look(awake_since, planned.plus(late)).unwrap();
+            assert_eq!(due, expected, "{what}");
+        }
+        assert!(s.look(None, planned.minus(1)).is_none(), "it still waits");
+    }
+
     #[test]
     fn a_once_entry_is_done_after_its_time_whether_it_ran_or_was_missed() {
         for end in [TimedEnd::Began, TimedEnd::Missed] {
             let mut s = armed(vec![entry(1, SIX, Repeat::Once)], NOW);
-            let (order, _) = s.look(at(1, SIX)).unwrap();
+            let (order, _) = s.look(LONG_AGO, at(1, SIX)).unwrap();
             s.over(&order, run(at(1, SIX), end), &ZONE);
             s.arm(at(1, SIX), &ZONE);
             assert!(s.entries[0].done);
@@ -440,7 +465,7 @@ mod tests {
     #[test]
     fn an_order_belongs_to_the_entry_as_it_was() {
         let s = armed(vec![entry(1, SIX, Repeat::Daily)], NOW);
-        let (order, _) = s.look(at(1, SIX)).unwrap();
+        let (order, _) = s.look(LONG_AGO, at(1, SIX)).unwrap();
         let with = |change: &dyn Fn(&mut TimedSettings)| {
             let mut s = s.clone();
             change(&mut s);

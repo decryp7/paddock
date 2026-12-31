@@ -22,7 +22,6 @@ use dyno_agent::bench_child::{ChildEvents, ChildRequest};
 use dyno_agent::paths::Dirs;
 use dyno_agent::store::Store;
 use dyno_app_lib::agent_start::{Paces, Parts};
-use dyno_app_lib::shell::NoPixels;
 use dyno_app_lib::{app, pages, VERSION};
 use dyno_core::alerts::{Alert, AlertKind};
 use dyno_core::bench::cpu::TracePoint;
@@ -32,6 +31,7 @@ use dyno_core::bench::{BenchHistory, BenchKind, BenchMetric, BenchPhase, BenchRu
 use dyno_core::counters::{CounterKind, CounterUnit};
 use dyno_core::disk::volume::{Freshness, NetworkProtocol, Volume, VolumeLocation};
 use dyno_core::extras::changes::{Change, ChangeKind};
+use dyno_core::facts::SystemFacts;
 use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
@@ -39,18 +39,26 @@ use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryL
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
+use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
 use dyno_core::read_via::ReadVia;
+use dyno_core::startup::{StartupEntry, StartupLocation, StartupState};
+use dyno_core::throttle::{ThrottleCause, ThrottleEpisode};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
+use dyno_core::widgets::Metric;
+use dyno_core::widgets::{PopoverWidget, SurfaceEdit};
 use dyno_platform::counters::Entry;
 use dyno_platform::fake::{process, quiet_sample, Fake};
 use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
 use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
 use paddock_proc::Leftover;
+use paddock_widgets::Edit;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -168,9 +176,37 @@ fn computer(fake: &Fake, now: Timestamp) {
         bytes_in: mib * mib * 90,
         bytes_out: mib * 21_000,
     });
-    fake.with(|f| f.traffic = Some(traffic.collect()));
+    let mut facts = SystemFacts::unknown("Picture OS");
+    facts.restart_pending = Reading::Available(true);
+    facts.pending_updates = Reading::Available(3);
+    facts.disks = Reading::unavailable("Only an administrator may read it.");
+    fake.with(|f| {
+        f.traffic = Some(traffic.collect());
+        f.facts = Some(facts);
+        f.startup = STARTS.map(starts).into();
+    });
     for n in 0..600 {
         fake.push_sample(sample(Timestamp(now.millis() + n * 7_000)));
+    }
+}
+
+/// What starts when the person signs in: its name and where that is set.
+const STARTS: [(&str, StartupLocation); 5] = [
+    ("Cloud drive", StartupLocation::LoginItem),
+    ("Music helper", StartupLocation::UserLaunchAgent),
+    ("Updater", StartupLocation::SystemLaunchAgent),
+    ("Printer watcher", StartupLocation::SystemLaunchAgent),
+    ("Notes", StartupLocation::LoginItem),
+];
+
+fn starts((name, location): (&str, StartupLocation)) -> StartupEntry {
+    StartupEntry {
+        id: name.into(),
+        name: name.into(),
+        command: name.into(),
+        exe: None,
+        location,
+        state: StartupState::Enabled,
     }
 }
 
@@ -237,6 +273,23 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
             ready_secs: None,
         };
         store.put_boot(&boot).unwrap();
+    }
+    for (n, days, minutes, cause, lost) in [
+        (1, 1, 4, ThrottleCause::Thermal, 35.0),
+        (2, 6, 11, ThrottleCause::Power, 22.0),
+        (3, 19, 2, ThrottleCause::Thermal, 41.0),
+    ] {
+        let start = Timestamp(end - days * DAY - 3 * HOUR);
+        let slowed = ThrottleEpisode {
+            id: format!("slowed-{n}"),
+            start,
+            end: Some(start.plus(minutes * MINUTE)),
+            cause,
+            avg_lost_percent: lost * 0.7,
+            peak_lost_percent: lost,
+            peak_temperature_c: Some(96.0),
+        };
+        store.put_throttle_episode(&slowed).unwrap();
     }
     store.set_meta("changes.since", &(end - 30 * DAY).to_string()).unwrap();
     let alert = Alert {
@@ -656,7 +709,7 @@ fn hardware(agent: &testrig::InProcess, machine: Machine, now: Timestamp) {
 }
 
 /// Dyno with this history on this computer; then `take` with a program that shows it.
-fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
+fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &Memory, &testrig::InProcess)) {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
     paddock_env::create_private_dir_all(dirs.root()).unwrap();
@@ -677,13 +730,13 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
     };
     let mut studio = Studio::new(look, gpui::assets::Assets);
     let runs = agent.clone();
-    let parts = |front, hub, jobs| Parts {
+    let parts = |front, pixels, hub, jobs| Parts {
         dirs,
         launcher: Box::new(runs),
         wanted: Arc::new(|| VERSION.to_string()),
         login: Arc::new(login),
         front,
-        pixels: Arc::new(NoPixels),
+        pixels,
         hub,
         jobs,
         clock: Arc::new(paddock_jobs::SystemClock),
@@ -692,8 +745,10 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
         #[cfg(windows)]
         setup_dir: None,
     };
-    drop(studio.update(|cx| app::start(parts, Arc::new(FakeToaster::default()), cx)).unwrap());
+    let icon = Rc::new(Memory::default());
     studio.update(|cx| {
+        app::start(parts, Arc::new(FakeToaster::default()), icon.give(), cx).unwrap();
+        drop(app::show(cx));
         settings::change_look(look, cx);
         cx.set_reduce_motion(true);
     });
@@ -703,7 +758,7 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
     }
     hardware(&agent, machine, Timestamp(jiff::Timestamp::now().as_millisecond()));
     agent.tools("linux", testrig::Tools::new(TOOLS));
-    take(&mut studio);
+    take(&mut studio, &icon, &agent);
     let link = studio.update(|cx| app::link(cx));
     drop(studio);
     link.quit();
@@ -715,6 +770,72 @@ fn lives(studio: &mut Studio, seconds: u64) {
         studio.update(|_| ());
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The popup of the menu bar with every widget there is, `-default` ones, or with the agent `-away`.
+fn popup(studio: &mut Studio, icon: &Memory, agent: &testrig::InProcess, what: &str, file: &Path) {
+    let link = studio.update(|cx| app::link(cx));
+    if what != "-default" {
+        for widget in [
+            PopoverWidget::Network,
+            PopoverWidget::LastIssue,
+            PopoverWidget::PinnedCounters,
+            PopoverWidget::TopApps,
+        ] {
+            let edit = SurfaceEdit::Popover(Edit::Add {
+                widget,
+                span: None,
+                at: None,
+            });
+            // One that is there already is refused.
+            drop(link.call(Request::EditWidgetLayout { edit, base_revision: None }));
+        }
+    }
+    if what != "-default" {
+        let shared = agent.shared();
+        let at = jiff::Timestamp::now().as_millisecond() - 4 * MINUTE;
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        let core = &mut *core;
+        for (name, side, metric, severity, value, limit) in [
+            ("Memory", "over", Metric::Memory, Severity::Critical, 96.0, 90.0),
+            (
+                "The free space of the archive disk",
+                "under",
+                Metric::DiskFree,
+                Severity::Warning,
+                88.0,
+                80.0,
+            ),
+        ] {
+            let crossed = dyno_core::alarms::feed::from_threshold(name, metric, severity, value, limit, true);
+            let crossed = crossed.titled(format!("{name} is {side} its limit"));
+            drop(core.alarms.observe(&core.store, crossed, Timestamp(at)));
+        }
+    }
+    // The next click would close the one that is open.
+    studio.update(tray::close_popover);
+    lives(studio, 1);
+    let display = studio.update(|cx| cx.displays()[0].id());
+    let rect = Rect {
+        x: 700.0,
+        y: 0.0,
+        w: 40.0,
+        h: 24.0,
+    };
+    icon.place.set(Some(Place { rect, display }));
+    lives(studio, 2);
+    icon.send(Event::Click);
+    lives(studio, 3);
+    if what == "-away" {
+        agent.refuses.store(true, std::sync::atomic::Ordering::SeqCst);
+        dyno_app_lib::link::ports::Launcher::finish(agent, Duration::ZERO);
+        lives(studio, 3);
+    }
+    let window = studio.update(|cx| windows::get("tray", cx).expect("the popup is open"));
+    drop(studio.picture(window));
+    lives(studio, 1);
+    studio.picture(window).expect("it can be drawn").save(file).unwrap();
+    println!("{}", file.display());
 }
 
 fn main() {
@@ -729,8 +850,13 @@ fn main() {
     }
     std::fs::create_dir_all(&out).unwrap();
     for (look, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
-        with_dyno(machine, scheme, |studio| {
+        with_dyno(machine, scheme, |studio, icon, agent| {
             for id in &ids {
+                if let Some(what) = id.strip_prefix("popup") {
+                    let file = Path::new(&out).join(format!("popup{what}-{look}.png"));
+                    popup(studio, icon, agent, what, &file);
+                    continue;
+                }
                 let mut said = id.split('@');
                 let id = said.next().unwrap_or_default();
                 let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();

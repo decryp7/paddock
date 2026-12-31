@@ -152,9 +152,6 @@ pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
 /// Starts Dyno's own part and returns at once: the shell, the first tray icons, the link (which finds the agent or starts one), and
 /// beside them the words of Quit, the repeated status and one look at the service's registration.
 ///
-/// On Linux the window layer calls [`crate::tray_host::start`] after this, because it looks whether the desktop shows the icons that are
-/// made here. Without that call a hidden start on a desktop without a tray stays invisible.
-///
 /// # Errors
 /// The data folder is refused ([`StartGate::open`]; then nothing was read, written or started), or the link's thread could not start.
 pub fn start(parts: Parts) -> std::io::Result<Started> {
@@ -298,7 +295,7 @@ mod tests {
     struct Words(std::sync::Mutex<Vec<bool>>, crate::testrig::Log);
 
     impl TrayPixels for Words {
-        fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
+        fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) {
             let ids: Vec<_> = specs.iter().map(|s| s.id.as_str()).collect();
             assert_eq!(
                 ids,
@@ -306,7 +303,6 @@ mod tests {
                 "a first picture for each"
             );
             crate::testrig::note(&self.1, format!("make {}", ids.join(" ")));
-            Ok(())
         }
         fn paint(&self, item: &str, _: &crate::tray_model::Frame) {
             crate::testrig::note(&self.1, format!("paint {item}"));

@@ -89,7 +89,7 @@ impl Shelf for MenuBar {
 }
 
 fn choices() -> WidgetChoices {
-    widget_choices(TrayPlatform::current(), crate::tray::native_icon_px())
+    widget_choices(TrayPlatform::current(), crate::tray_edge::icon_px())
 }
 
 fn with_metric(item: &MenuBarItem, new: Metric) -> MenuBarItem {

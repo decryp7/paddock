@@ -215,6 +215,14 @@ async fn begins(spec: JobSpec, wants: Wants, cx: &mut AsyncApp) -> Result<(JobSn
         Reply::Job(job) => Some(JobSnapshot::from(*job)),
         _ => None,
     };
+    #[cfg(test)]
+    if let Some(()) = cx.update(|cx| {
+        super::link(cx)
+            .clone()
+            .update(cx, |link, _| link.caught.as_mut().map(|all| all.push(spec.clone())))
+    }) {
+        return Err(CommandError::internal("A test keeps the jobs from the agent."));
+    }
     let ask = |cx: &mut AsyncApp| cx.update(|cx| super::answer_to(Request::StartJob { spec: spec.clone() }, wants, None, read, cx));
     let mut answer = ask(cx).await;
     loop {

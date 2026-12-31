@@ -1,6 +1,8 @@
 //! How the pages write what the agent tells.
 
 use crate::dto::ErrorCode;
+use dyno_core::forecast::Forecast;
+use dyno_core::health::Severity;
 use dyno_core::metrics::Reading;
 use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
@@ -171,6 +173,32 @@ pub(crate) fn moment(at: Timestamp, now: Timestamp, zone: &TimeZone, region: &Re
     }
 }
 
+/// The day of a moment: "30 Dec 2026".
+pub(crate) fn day(at: Timestamp, zone: &TimeZone, region: &Region) -> String {
+    // conformance: dropped-error — a time beyond all calendars has no date
+    let at = jiff::Timestamp::from_millisecond(at.millis()).ok();
+    at.map_or(NOTHING.into(), |at| region.date(at.to_zoned(zone.clone()).date()))
+}
+
+/// How bad something is.
+pub(crate) fn severity(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "Info",
+        Severity::Warning => "Warning",
+        Severity::Critical => "Critical",
+    }
+}
+
+/// When a drive will be full.
+pub(crate) fn forecast(forecast: Forecast, region: &Region) -> String {
+    match forecast {
+        Forecast::FullInDays(days) if days < 1.0 => "Full within a day".into(),
+        Forecast::FullInDays(days) => format!("Full in about {}", count(days.round() as u64, "day", "days", region)),
+        Forecast::NotFilling => "Not filling up".into(),
+        Forecast::NotEnoughData => "Not enough history yet".into(),
+    }
+}
+
 /// Two units at most: "3 min 20 s", "12 d 3 h".
 pub(crate) fn duration(seconds: u64) -> String {
     let two = |a: u64, first: &str, b: u64, second: &str| match b {
@@ -222,14 +250,40 @@ pub(crate) fn hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::Timeout => Some("It took too long. Try again."),
         ErrorCode::Busy => Some("Dyno is busy with another task. Try again when it is done."),
         ErrorCode::Stale => Some("It was changed in another window. Try again."),
-        ErrorCode::NotFound => Some("It is no longer there. The process may have ended."),
-        ErrorCode::Unsupported | ErrorCode::BadRequest | ErrorCode::Internal | ErrorCode::NeedsConsent => None,
+        // Each of these messages says what is gone.
+        ErrorCode::NotFound | ErrorCode::Unsupported | ErrorCode::BadRequest | ErrorCode::Internal | ErrorCode::NeedsConsent => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_that_the_person_can_do_something_about_has_a_hint() {
+        use ErrorCode as E;
+        let all = [
+            (
+                E::AgentUnavailable,
+                Some("The Dyno agent is not running. It starts again by itself. Try again in a moment."),
+            ),
+            (
+                E::AccessDenied,
+                Some("The system refused. This reading needs administrator rights."),
+            ),
+            (E::Timeout, Some("It took too long. Try again.")),
+            (E::Busy, Some("Dyno is busy with another task. Try again when it is done.")),
+            (E::Stale, Some("It was changed in another window. Try again.")),
+            (E::NotFound, None),
+            (E::Unsupported, None),
+            (E::BadRequest, None),
+            (E::Internal, None),
+            (E::NeedsConsent, None),
+        ];
+        for (code, words) in all {
+            assert_eq!(hint(code), words, "{code:?}");
+        }
+    }
 
     #[test]
     fn not_known_and_none_never_look_alike() {
@@ -294,6 +348,11 @@ mod tests {
         assert_eq!(when(HOUR), "09:00");
         assert_eq!(when(DAY), "10 Apr 1970, 10:00");
         assert_eq!(moment(Timestamp(i64::MAX), now, &TimeZone::UTC, &british), NOTHING);
+        let day = |at| day(Timestamp(at), &TimeZone::UTC, &british);
+        assert_eq!([day(DAY), day(i64::MAX)], ["2 Jan 1970", NOTHING]);
+        let full = [Forecast::FullInDays(0.4), Forecast::FullInDays(1.2), Forecast::FullInDays(11.6)];
+        let full = full.map(|f| forecast(f, &british).replace('\u{a0}', " "));
+        assert_eq!(full, ["Full within a day", "Full in about 1 day", "Full in about 12 days"]);
     }
 
     #[test]

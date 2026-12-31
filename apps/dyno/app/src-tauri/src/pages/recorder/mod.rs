@@ -224,7 +224,8 @@ impl Recorder {
         cx.notify();
     }
 
-    fn captures(&mut self, cx: &mut Context<Self>) {
+    /// Saves the last ten minutes, unless that is on its way.
+    pub(super) fn captures(&mut self, cx: &mut Context<Self>) {
         if self.captures_now.begins() {
             let read = |reply| match reply {
                 Reply::Captured(info) => Some(info.id),

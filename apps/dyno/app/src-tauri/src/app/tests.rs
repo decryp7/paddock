@@ -5,13 +5,15 @@ use crate::link::Sink;
 use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
+use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
-use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::notices::{self, FakeToaster};
+use paddock_desktop::tray::Memory;
 use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -26,9 +28,6 @@ struct Door {
 impl Front for Door {
     fn window_open(&self) -> bool {
         self.front.window_open()
-    }
-    fn popover_open(&self) -> bool {
-        self.front.popover_open()
     }
     fn tell(&self, push: Push) {
         // Held while it goes through, so nothing comes after the door is shut.
@@ -81,6 +80,8 @@ pub(crate) struct Stage {
     pub cx: TestAppContext,
     pub agent: InProcess,
     toaster: Arc<FakeToaster>,
+    /// What the menu bar or the taskbar shows of it.
+    pub icon: Rc<Memory>,
     /// So many messages the system showed before the test began: a slow start says that it is slow.
     earlier: usize,
     /// Whether the agent's own readings reach the windows.
@@ -93,20 +94,25 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::made(cx, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {})
+    }
+
+    /// On a desktop that has no place for icons.
+    pub(super) fn without_icons(cx: &TestAppContext) -> Self {
+        Self::made(cx, false, &serde_json::json!({}), |_, _| {})
     }
 
     /// A start with what an earlier run left in the data folder and with the system.
     fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
-        Self::made(cx, &serde_json::json!({}), earlier)
+        Self::made(cx, true, &serde_json::json!({}), earlier)
     }
 
     /// These settings are there from an earlier run.
     pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
-        Self::made(cx, settings, |_, _| {})
+        Self::made(cx, true, settings, |_, _| {})
     }
 
-    fn made(cx: &TestAppContext, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+    fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -123,13 +129,13 @@ impl Stage {
         let open = readings.clone();
         let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
         let sees = newest.clone();
-        let parts = |front, hub, jobs| Parts {
+        let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
             front: Arc::new(Door { front, open, newest: sees }),
-            pixels: Arc::new(NoPixels),
+            pixels,
             hub,
             jobs,
             clock: Arc::new(paddock_jobs::SystemClock),
@@ -139,11 +145,17 @@ impl Stage {
             setup_dir: None,
         };
         let shows = toaster.clone();
-        drop(cx.update(|cx| start(parts, shows, cx)).unwrap());
+        let icon = Rc::new(Memory::default());
+        icon.refused.set(!has_icons);
+        cx.update(|cx| {
+            start(parts, shows, icon.give(), cx).unwrap();
+            drop(show(cx));
+        });
         let mut stage = Self {
             cx,
             agent,
             toaster,
+            icon,
             earlier: 0,
             readings,
             newest,
@@ -160,8 +172,26 @@ impl Stage {
         stage.until("the agent answers", || stage.link().connected());
         // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
         stage.has_measured();
+        if cfg!(windows) && has_icons {
+            // The first start says where the icons are, and that would cover a corner. The person has read it.
+            stage.until("the hint about the icons came", || {
+                stage.cx.read(|cx| !tray_hint::told_of(cx).is_empty())
+            });
+            stage.cx.update(|cx| notices::resolve(tray_hint::CAUSE, cx));
+        }
         stage.earlier = stage.toaster.shown().len();
         stage
+    }
+
+    /// No change of the settings can be saved until the answer is called: a folder with something in it stands where the file belongs, and no
+    /// system writes a file over that.
+    pub fn settings_cannot_be_written(&self) -> impl FnOnce() {
+        let file = Dirs::at(self.tmp.path().join("data")).settings();
+        // The agent may not have written it yet.
+        drop(std::fs::remove_file(&file));
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("in the way"), "").unwrap();
+        move || std::fs::remove_dir_all(&file).unwrap()
     }
 
     /// The titles of what the system has shown since the test began.
@@ -399,18 +429,24 @@ fn quit_ends_the_agent(cx: &mut TestAppContext) {
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
-/// Dyno goes on without a window where somebody can find it again: on a Mac in the Dock, elsewhere by its tray icon. Without an icon the last
-/// window ends it, with the agent that it started. Here is none.
+/// Dyno goes on without a window where somebody can find it again: by its icon, and on a Mac also in the Dock.
 #[gpui::test]
-fn the_last_window_ends_dyno_only_where_nobody_could_find_it_again(cx: &mut TestAppContext) {
+fn with_an_icon_the_last_window_leaves_dyno_running(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
+    let ends = ends(&stage);
     stage.main().vanish();
-    if cfg!(target_os = "macos") {
-        assert!(stage.agent.runs());
-        stage.show();
-    } else {
-        stage.until("the agent has ended", || !stage.agent.runs());
-    }
+    assert_eq!(*ends.lock().unwrap(), 0);
+    assert!(stage.agent.runs());
+    stage.icon.choose("Open Dyno");
+    stage.main();
+}
+
+/// Without an icon nobody could find it, so the last window ends it, with the agent that it started.
+#[gpui::test]
+fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
+    let stage = Stage::without_icons(cx);
+    stage.main().vanish();
+    stage.until("the agent has ended", || !stage.agent.runs());
 }
 
 /// Counts how often Dyno begins to end.
@@ -534,11 +570,12 @@ fn a_program_that_stays_says_whether_something_still_measures() {
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
 }
 
-/// The person sees what is in it before it is saved, and the running agent has its part.
+/// It is opened by its command in the Help menu. The person sees what is in it before it is saved, and the running agent has its part.
 #[gpui::test]
 fn a_problem_report_holds_what_the_agent_says(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.cx.update(|cx| drop(report::show(cx)));
+    let main = stage.main();
+    pages::commands::tests::runs(&stage, &main, "report a problem");
     stage.until("it is put together", || stage.window("report").shows("agent.txt"));
     assert!(stage.window("report").shows("It answers."));
 }
@@ -598,7 +635,6 @@ pub(crate) fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -
 }
 
 /// Lets a minute pass for the agent.
-#[cfg(target_os = "macos")]
 fn a_minute_passes(shared: &Arc<dyno_agent::agent::Shared>) {
     for _ in 0..13 {
         shared.power.skew_clock(5_000);
@@ -610,9 +646,7 @@ pub(crate) fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::pow
     shared.power.view().timed.entries[0].last_run.as_ref().map(|run| run.end)
 }
 
-/// With every window closed the warning of a shutdown could not be seen, so a window opens for it. Only then the agent goes on.
-// Elsewhere Dyno ends with its last window, as long as it has no tray icon.
-#[cfg(target_os = "macos")]
+/// With every window closed a window opens for the warning of a shutdown. Only then the agent goes on.
 #[gpui::test]
 fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
     use dyno_core::power::idle::IdleAction;
@@ -623,9 +657,9 @@ fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
     stage.until("a window shows the warning", || {
         stage.cx.read(|cx| windows::get("main", cx).is_some()) && stage.main().shows("Dyno is about to shut down")
     });
-    stage.until("the agent knows that it is seen", || {
+    stage.until("the agent knows that it stands there", || {
         stage.cx.executor().advance_clock(Duration::from_millis(500));
-        shared.power.countdown_is_seen()
+        shared.power.countdown_is_shown()
     });
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
@@ -645,9 +679,55 @@ fn the_window_comes_to_the_front_for_the_warning_of_a_shutdown(cx: &mut TestAppC
     stage.until("it is in front", is_in_front);
 }
 
+/// Without a window nobody could be warned, and the agent doesn't shut down. The other window has no room for messages, and keeps Dyno going.
+#[gpui::test]
+fn without_a_window_there_is_no_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    drop(
+        stage
+            .cx
+            .update(|cx| windows::show("bare", WindowOptions::default(), cx, |_, cx| cx.new(|_| Bare))),
+    );
+    stage.cx.run_until_parked();
+    stage.main().vanish();
+    stage.cx.update(warning::no_window_opens);
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("the system shows it", || stage.toasts() == ["Dyno is about to shut down"]);
+    stage.cx.executor().advance_clock(Duration::from_secs(5));
+    stage.cx.run_until_parked();
+    assert_eq!(stage.cx.read(warning::said), 0, "the agent is not told");
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::NotShown));
+}
+
+struct Bare;
+
+impl Render for Bare {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The screen is off or locked, or another window covers Dyno: the countdown stands there all the same.
+#[gpui::test]
+fn a_window_that_the_system_calls_hidden_is_enough_for_a_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    gpui::VisualTestContext::from_window(stage.main().window(), &stage.cx).simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("the agent knows that it stands there", || {
+        stage.cx.executor().advance_clock(Duration::from_millis(500));
+        shared.power.countdown_is_shown()
+    });
+    assert!(stage.cx.read(warning::said) > 0);
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
 /// Sleep keeps the open work: the system's message is enough, and no window jumps up.
-// Elsewhere Dyno ends with its last window, as long as it has no tray icon.
-#[cfg(target_os = "macos")]
 #[gpui::test]
 fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     use dyno_core::power::idle::IdleAction;
@@ -659,7 +739,7 @@ fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     stage.cx.executor().advance_clock(Duration::from_secs(1));
     stage.cx.run_until_parked();
     assert!(stage.cx.read(|cx| windows::get("main", cx).is_none()));
-    assert!(!shared.power.countdown_is_seen());
+    assert!(!shared.power.countdown_is_shown());
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
 }
@@ -798,6 +878,28 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
     });
     assert!(!says_it_starts_at_login(&stage));
     assert_eq!(changes(&stage)[before + 2..], ["service uninstall", "app item false"]);
+}
+
+/// A person learns here what goes on after Quit: a planned sleep comes only while something of Dyno runs.
+#[gpui::test]
+fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
+    for os in ["macos", "linux"] {
+        let says = super::what_quitting_ends(os);
+        assert!(
+            says.contains("goes on measuring after you quit it, and planned sleep still comes"),
+            "{says}"
+        );
+        assert!(says.contains("Without it, both stop"), "{says}");
+    }
+    let says = super::what_quitting_ends("windows");
+    assert!(
+        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+        "{says}"
+    );
+    let stage = Stage::new(cx);
+    let page = at_login_settings(&stage);
+    let says = super::what_quitting_ends(std::env::consts::OS);
+    assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
 }
 
 /// The next start, with Dyno's setting on. What the Task Manager switched off stays off, and the page says so. An entry that is gone comes back

@@ -9,10 +9,8 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::InputState;
 use gpui::field::Field;
 use gpui::theme::Theme;
-use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Subscription, Task, Window,
-};
-use paddock_desktop::dialogs::Confirm;
+use gpui::{App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Subscription, Task, Window};
+use paddock_desktop::dialogs::{Confirm, OwnButtons};
 
 pub(super) struct WebSearch {
     about: SharedString,
@@ -137,8 +135,8 @@ fn is_long(query: &str) -> bool {
     query.chars().nth(MAX_QUERY_CHARS).is_some()
 }
 
-impl Render for WebSearch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for WebSearch {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
         let long = is_long(self.query.read(cx).value().trim()).then(|| format!("Use at most {MAX_QUERY_CHARS} characters."));
@@ -155,9 +153,6 @@ impl Render for WebSearch {
                 .on_click(cx.listener(|view, _, window, cx| view.again(window, cx)))
                 .into_any_element(),
         };
-        let search = Button::new("search-go", Kind::Main, "Search")
-            .off(self.wanted(cx).is_none())
-            .on_click(cx.listener(|view, _, window, cx| view.search(window, cx)));
         let hint = "Edit the text if you like. Nothing leaves your computer until you click Search; then your browser opens a search for \
                     exactly this text.";
         column(t.space.s3)
@@ -166,7 +161,13 @@ impl Render for WebSearch {
             .child(quiet(hint, cx))
             .children(self.failed.as_ref().map(|e| failed(trouble::said(e).into(), cx)))
             .child(what)
-            .child(buttons(cx).child(close("search-cancel", "Cancel")).child(search))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search = Button::new("search-go", Kind::Main, "Search")
+            .off(self.wanted(cx).is_none())
+            .on_click(cx.listener(|view, _, window, cx| view.search(window, cx)));
+        buttons(cx).child(close("search-cancel", "Cancel")).child(search)
     }
 }
 

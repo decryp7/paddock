@@ -33,8 +33,6 @@ paddock-widgets = { path = "../../../../crates/paddock-widgets" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The name-based GUID of a tray item (tray_identity).
-sha2 = "0.10"
 # The shared crates (path dependencies inside the monorepo).
 paddock-health = { path = "../../../../crates/paddock-health" }
 paddock-jobs = { path = "../../../../crates/paddock-jobs" }
@@ -64,30 +62,20 @@ log = { version = "0.4", features = ["kv"] }
 [target.'cfg(windows)'.dependencies]
 # The taskbar's light/dark setting (tray icon), read only.
 winreg = "0.56"
-# The taskbar window's DPI (the notification-area icon size).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# The session bus: whether a StatusNotifier host shows the tray icons (tray_host.rs). The blocking API with a call timeout; the
-# same crate paddock-power uses for logind.
-zbus = { version = "5", features = ["blocking-api"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Registering the bundled launch agent with SMAppService (macOS 13+).
-objc2 = "0.6"
-# ControlCenter's and Dyno's process start time from the kernel (tray_platform).
-libc = "0.2"
-# NSStatusItem.autosaveName of the menu-bar items (tray_identity).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSGraphics", "NSFont", "NSFontDescriptor", "NSRunningApplication", "libc", "objc2-core-foundation"] }
 # The CoreText adapter of the tray text port (tray_text.rs): the system font, drawn by the system into an alpha bitmap.
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow"] }
 objc2-core-text = { version = "0.3.2", features = ["CTLine", "CTFont", "CTStringAttributes", "CTFontDescriptor", "CTFontTraits"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSUserDefaults", "NSObject", "NSArray", "NSDictionary", "NSValue"] }
-objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService"] }
 
 [build-dependencies]
 paddock-bundle = { path = "../../../../crates/paddock-bundle" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# AppKit's own font, beside which the tests of tray_text.rs lay theirs.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSFontDescriptor", "objc2-core-foundation"] }
 
 [dev-dependencies]
 paddock-bundle = { path = "../../../../crates/paddock-bundle" }

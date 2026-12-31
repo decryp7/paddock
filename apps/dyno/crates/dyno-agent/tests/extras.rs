@@ -438,7 +438,8 @@ fn a_kept_software_list_has_its_time_and_is_not_for_a_person_who_reads_again() {
     assert!(again.0 == 1 && again.1 >= first.1, "one was removed meanwhile");
 }
 
-/// A saved list whose newer reading failed says why, once; whoever asks again starts a new reading (382).
+/// A saved list whose newer reading failed says why (382). The questions of the next minute don't start the system's tool again (1977);
+/// who reads again does.
 #[test]
 fn a_saved_software_list_says_why_it_was_not_read_again() {
     let mut h = Harness::start();
@@ -462,13 +463,17 @@ fn a_saved_software_list_says_why_it_was_not_read_again() {
     let s = uses(&h, vec![Err(PlatformError::Failed("no list".into())), ok("bash\t5.2\n")]);
     assert_eq!(*ask(&h).newer(), Newer::IsRead, "it is being read");
     s.extras.wait_background_software();
-    let failed = ask(&h);
-    assert!(
-        failed.value().items.len() == 2 && matches!(failed.newer(), Newer::Failed(_)),
-        "{failed:?}"
-    );
-    assert_eq!(*ask(&h).newer(), Newer::IsRead, "read once more");
-    s.extras.wait_background_software();
+    for _ in 0..3 {
+        let failed = ask(&h);
+        assert!(
+            failed.value().items.len() == 2 && matches!(failed.newer(), Newer::Failed(_)),
+            "{failed:?}"
+        );
+        s.extras.wait_background_software();
+    }
+    let again = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap();
+    let JobOutput::Software(again) = again else { panic!("software") };
+    assert_eq!((again.value().items.len(), again.newer()), (1, &Newer::None));
     assert_eq!(ask(&h).value().items.len(), 1);
     drop(s);
 

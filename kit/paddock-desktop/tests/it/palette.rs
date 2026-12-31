@@ -10,7 +10,7 @@ use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::sidebar::{self, Sidebar};
 use paddock_desktop::{dialogs, layout, palette, windows};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -154,6 +154,47 @@ fn a_command_that_is_off_is_seen_and_does_nothing(cx: &mut TestAppContext) {
         .click("palette-import");
     assert_eq!(app.ran(), [""; 0]);
     assert!(app.page.shows("palette-import"));
+}
+
+/// Commands whose own place is a page: the menu bar would only get longer.
+#[gpui::test]
+fn a_menu_can_stand_in_the_palette_alone(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    let (ran, busy) = (app.ran.clone(), Rc::new(Cell::new(false)));
+    let now = busy.clone();
+    let check = Command::new("check", "Run again", move |_| ran.borrow_mut().push("check")).off_while(move |_| now.get());
+    let menus = |entry: Command| {
+        let [all, _] = palette::commands();
+        let pages = Entry::Submenu("Why slow".into(), vec![entry.into()]);
+        vec![
+            Menu::new("view", "View", [Entry::from(all)]),
+            Menu::new("pages", "Pages", [pages]).in_palette(),
+        ]
+    };
+    app.cx.update(|cx| menus::set("Sample", menus(check), cx)).unwrap();
+    app.cx.run_until_parked();
+    let bar: Vec<_> = app
+        .cx
+        .read(|cx| cx.get_menus())
+        .unwrap()
+        .iter()
+        .map(|m| m.name.to_string())
+        .collect();
+    assert!(bar.contains(&"View".into()) && !bar.contains(&"Pages".into()), "{bar:?}");
+    // It is found by the name of its page.
+    app.page.press("secondary-shift-p").type_text("slow").press("enter");
+    assert_eq!(app.ran(), ["check"]);
+    // Off is asked anew each time: when the palette opens, and once more when the command is to run.
+    app.page.press("secondary-shift-p").type_text("slow");
+    busy.set(true);
+    app.page.press("enter");
+    assert_eq!((app.ran(), app.page.shows("palette")), (vec![], false));
+    app.page.press("secondary-shift-p").type_text("slow").press("enter");
+    assert_eq!((app.ran(), app.page.shows("palette-check")), (vec![], true));
+    // One name for two commands is refused across both parts.
+    let mut both = menus(Command::new("same", "Two", |_| ()));
+    both.push(Menu::new("help", "Help", [Entry::from(Command::new("same", "Two too", |_| ()))]));
+    assert!(app.cx.update(|cx| menus::set("Sample", both, cx)).is_err());
 }
 
 #[gpui::test]

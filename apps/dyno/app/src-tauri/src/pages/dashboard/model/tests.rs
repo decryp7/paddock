@@ -111,6 +111,37 @@ fn a_question_without_an_answer_says_so_and_asks_again() {
     ));
 }
 
+/// Health and a check have an answer of their own, so each says itself why there is none.
+#[test]
+fn a_health_or_a_check_without_an_answer_says_why() {
+    for (kind, topic) in [(DashboardKind::Health, Topic::Health), (DashboardKind::Diagnosis, Topic::Diagnosis)] {
+        let mut known = known(|_| {});
+        known.came(topic, HistoryRange::Day, made::answer(1, Err(CommandError::internal("No answer."))));
+        let state = stands(kind, Metric::CpuTotal, &known);
+        let Some(WidgetState::Error {
+            title, next: Some(next), ..
+        }) = state
+        else {
+            panic!("{topic:?} says what is wrong")
+        };
+        assert_eq!(title, "No answer.");
+        assert!(matches!(next.action, Act::Ask(topics) if topics.contains(&topic)), "{topic:?}");
+    }
+}
+
+/// The traffic of a network can be any number, so its line has no fixed top.
+#[test]
+fn only_a_percentage_is_held_to_a_hundred() {
+    let held = |metric| matches!(scale(&metric, None), Scale::Zero(Some(top)) if top == 100.0);
+    assert_eq!(
+        [Metric::CpuTotal, Metric::CpuPerCore, Metric::NetworkDown, Metric::NetworkBoth].map(held),
+        [true, true, false, false]
+    );
+    let counter = |unit| scale(&Metric::PerfCounter("x".into()), Some(unit));
+    assert!(matches!(counter(CounterUnit::Percent), Scale::Zero(Some(_))));
+    assert!(matches!(counter(CounterUnit::Count), Scale::Zero(None)));
+}
+
 #[test]
 fn a_value_stands_with_its_unit_its_part_and_its_warning() {
     let known = known(|u| u.system.cpu.total = 91.4);
@@ -154,6 +185,14 @@ fn a_counter_is_shown_in_its_unit_or_says_why_not() {
     assert_eq!(text(CounterUnit::Percent, 12.5), "12.5 %");
     assert_eq!(text(CounterUnit::BytesPerSec, 1_500_000.0), "1.5 MB/s");
     assert_eq!(text(CounterUnit::Count, 3.0), "3 ");
+    let full = CounterReading {
+        percent: Some(92.0),
+        tone: ValueTone::Bad,
+        ..counter(CounterUnit::Percent, Reading::Available(92.0))
+    };
+    let number = counted(&full, "x".into(), &region()).unwrap();
+    assert!((number.part.unwrap() - 0.92).abs() < 0.001);
+    assert_eq!(number.tone, Some((Tone::Danger, "Critical")));
     let why = |value| counted(&counter(CounterUnit::Count, value), "x".into(), &region()).unwrap_err();
     assert_eq!(why(Reading::unavailable("It is gone.")), "It is gone.");
     assert_eq!(why(Reading::Available(f64::NAN)), "The counter gave no number.");
@@ -168,6 +207,7 @@ fn a_ranked_app_without_a_value_says_why() {
         name: name.into(),
         exe: None,
         pids: vec![1],
+        started: None,
         cpu,
         memory: Measured::Value(3 << 30),
         disk_bps: Measured::Value(0.0),
@@ -221,16 +261,15 @@ fn report() -> HealthReport {
     }
 }
 
-fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
+fn week(score_change: Reading<i32>) -> WeeklyReport {
     WeeklyReport {
         from: Timestamp(0),
         to: Timestamp(NOW),
-        score,
+        score: Reading::Available(70),
         score_change,
-        avg_cpu: 0.0,
-        peak_cpu: 0.0,
-        avg_memory: 0.0,
+        load: Reading::unavailable("Nothing was measured."),
         top_apps: Vec::new(),
+        apps_left_out: None,
         crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
         alerts: 0,
         highlights: Vec::new(),
@@ -246,9 +285,10 @@ fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
 fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
     let of = |report: &HealthReport, week: Option<&WeeklyReport>| {
         let week = week.map_or(Shows::Unasked, Shows::Now);
-        score(report, week, Timestamp(NOW), &region())
+        score(report, week, Timestamp(NOW), &region(), 3)
     };
-    let score = of(&report(), Some(&week(Some(70), -4)));
+    // The week was read when the number was 70, which was 6 more than the week before. Since then an alarm took it to 60.
+    let score = of(&report(), Some(&week(Reading::Available(6))));
     assert_eq!(plain(&score.said), "Health score 60 of 100, Fair, 2 facts not checked");
     let trend = "−4 vs last week. Held at fair by an active warning alarm. Performance alone: 88.";
     assert_eq!(score.trend.as_deref(), Some(trend));
@@ -260,13 +300,19 @@ fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
     assert_eq!(score.reasons[1].costs, Some(("−9".into(), "Costs 9\u{a0}points".into())));
     assert_eq!(score.gaps, [("Disk health and battery".into(), "They did not answer.".into())]);
     assert_eq!(score.cover.as_deref(), Some("Dyno does not check fans on this system."));
-    // Without a score of last week there is nothing to compare with.
+    // Without a score of last week nobody knows the change. 1.1.0 wrote ±0.
     let mut good = report();
     good.capped_by = None;
     good.reasons.clear();
-    let score = of(&good, Some(&week(None, -4)));
+    let score = of(&good, Some(&week(Reading::unavailable("No score."))));
     let calm = (Tone::Info, "Nothing found in what Dyno could check.");
-    assert_eq!((score.trend, score.calm), (None, Some(calm)));
+    let trend = "The change since last week is not known: No score";
+    assert_eq!((score.trend.as_deref(), score.calm), (Some(trend), Some(calm)));
+    // What Dyno never checks here takes nothing from the good words, and is said below them.
+    good.not_checked.retain(|n| n.kind == NotCheckedKind::NotReadHere);
+    let score = of(&good, None);
+    assert_eq!(score.calm, Some((Tone::Good, "Nothing needs your attention.")));
+    assert_eq!(score.cover.as_deref(), Some("Dyno does not check fans on this system."));
     good.not_checked.clear();
     assert_eq!(of(&good, None).calm, Some((Tone::Good, "Nothing needs your attention.")));
 }
@@ -413,6 +459,16 @@ fn the_history_says_what_happened_and_which_drive_fills_up() {
     // The chosen drive was taken away.
     assert_eq!(shown(Some("C")), ("Not filling up".into(), Tone::Good, free.into()));
     assert_eq!(shown(None).1, Tone::Good);
+    for (forecast, words, tone) in [
+        (Forecast::NotEnoughData, "Not enough history yet", Tone::Quiet),
+        (Forecast::FullInDays(0.4), "Full within a day", Tone::Warning),
+    ] {
+        let drive = drive(&one("A", forecast), &region());
+        assert_eq!((drive.forecast.as_str(), drive.tone), (words, tone));
+    }
+    let mut nothing = one("A", Forecast::NotEnoughData);
+    nothing.points.clear();
+    assert_eq!(plain(drive(&nothing, &region()).free), "Free space not known, of 2 GB");
 }
 
 #[test]
@@ -594,11 +650,16 @@ fn a_battery_says_how_it_is_used() {
 /// A computer that doesn't tell the load of each core.
 #[test]
 fn a_processor_without_cores_says_nothing_of_them() {
-    let known = known(|u| u.system.cpu.per_core.clear());
+    let known = known(|u| {
+        u.system.cpu.per_core.clear();
+        u.system.cpu.frequency_mhz = 0;
+        u.system.cpu.base_frequency_mhz = 0;
+    });
     let Shown::Cpu(cpu) = shown(DashboardKind::Cpu, &known) else {
         panic!("the processor")
     };
     assert_eq!(cpu.heat, None);
+    assert_eq!(cpu.speed, Short::NotKnown("The system did not give it.".into()));
     let heat = words_of(stands(DashboardKind::Heatmap, Metric::CpuPerCore, &known));
     assert_eq!(heat.0, "Not available on this computer");
 }
@@ -660,19 +721,24 @@ fn what_is_unusual_stands_with_the_strong_ones_first() {
         panic!("four")
     };
     assert_eq!((found.len(), found[0].title.as_str()), (4, "Late CPU: Higher than usual"));
-    let learning = |day| {
+    let learns = |day, since: Option<i64>, ready_at: Option<i64>| {
         let learning = Learning::Learning {
             day,
             days_needed: 14,
-            since: None,
-            ready_at: Some(Timestamp(NOW)),
+            since: since.map(Timestamp),
+            ready_at: ready_at.map(Timestamp),
         };
         match of(learning, Vec::new()) {
             Some(Usual::Line(line)) => line,
             _ => panic!("a line"),
         }
     };
+    let learning = |day| learns(day, None, Some(NOW));
     let begin = "Learning what is normal for this computer: ";
+    let hour = words::moment(Timestamp(NOW - 3_600_000), Timestamp(NOW), &TimeZone::UTC, &region());
+    let with_both = learns(3, Some(NOW - 3_600_000), Some(NOW));
+    assert_eq!(with_both, format!("{begin}day 3 of 14, since {hour}"));
+    assert_eq!(learns(15, None, None), format!("{begin}day 15 of 14"));
     assert_eq!(learning(3), format!("{begin}day 3 of 14"));
     assert!(learning(14).starts_with(&format!("{begin}day 14 of 14, ready ")));
     assert!(learning(15).starts_with(&format!("{begin}almost done, ready ")));
@@ -732,7 +798,7 @@ fn a_fact_that_is_not_read_yet_is_a_gap() {
         why: "Not on Windows yet.".into(),
         kind: NotCheckedKind::NotReadYet,
     }];
-    let score = score(&known, Shows::Unasked, Timestamp(NOW), &region());
+    let score = score(&known, Shows::Unasked, Timestamp(NOW), &region(), usize::MAX);
     let gap = "Disk health, restart needed and pending updates";
     assert_eq!(score.gaps, [(gap.into(), "Not on Windows yet.".into())]);
     assert_eq!(score.calm, Some((Tone::Info, "Nothing found in what Dyno could check.")));

@@ -3,7 +3,7 @@
 use super::facts::{measures, Known, Topic};
 use crate::data::{all, Shows, Standing};
 use crate::pages::cores::{self, Cores};
-use crate::pages::words;
+use crate::pages::words::{self, Short};
 use dyno_core::activity::{ActivityEntry, ActivityKind};
 use dyno_core::alerts::{Alert, AlertKind};
 use dyno_core::anomaly::AnomalyKind;
@@ -14,7 +14,7 @@ use dyno_core::forecast::{DiskTrend, Forecast};
 use dyno_core::grouping::AppGroup;
 use dyno_core::health::{Grade, HealthReport, NotCheckedKind, Severity};
 use dyno_core::history::HistoryRange;
-use dyno_core::metrics::PowerSource;
+use dyno_core::metrics::{PowerSource, Reading};
 use dyno_core::protocol::{History, LiveUpdate, TimelineEventKind};
 use dyno_core::read_via::ReadVia;
 use dyno_core::report::WeeklyReport;
@@ -48,7 +48,7 @@ pub(super) const EVENTS: u32 = 200;
 
 /// How a value or a message is meant. It never stands alone: its word is beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tone {
+pub(crate) enum Tone {
     Good,
     Quiet,
     Info,
@@ -134,7 +134,7 @@ pub(super) struct Entry {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Score {
+pub(crate) struct Score {
     pub score: u32,
     pub grade: &'static str,
     pub tone: Tone,
@@ -150,7 +150,7 @@ pub(super) struct Score {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Reason {
+pub(crate) struct Reason {
     pub tone: Tone,
     pub severity: &'static str,
     pub title: String,
@@ -166,7 +166,7 @@ pub(super) struct Processor {
     /// `None`: the system doesn't tell the load of each core.
     pub heat: Option<Heat>,
     pub kinds: Vec<Cores>,
-    pub speed: String,
+    pub speed: Short,
     pub each: bool,
 }
 
@@ -276,7 +276,7 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing
         }),
         DashboardKind::Health => answered(all(&known.health).shows(standing), known, &[Topic::Health, Topic::Week], |report| {
             let week = all(&known.week).shows(standing).map(|v| &**v);
-            Ok(Shown::Health(Box::new(score(report, week, update.system.at, region))))
+            Ok(Shown::Health(Box::new(score(report, week, update.system.at, region, REASONS))))
         }),
         DashboardKind::Cpu => {
             let cpu = &update.system.cpu;
@@ -291,11 +291,7 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing
                 line: known.line(&Metric::CpuTotal, PROCESSOR, PARTS),
                 heat: heat(&cpu.per_core, region),
                 kinds: cores::kinds(&cpu.core_kinds, cpu.per_core.len()),
-                speed: if speeds.is_empty() {
-                    words::NOTHING.into()
-                } else {
-                    speeds.join(", ")
-                },
+                speed: Short::or((!speeds.is_empty()).then(|| speeds.join(", ")), "The system did not give it."),
                 each: known.chosen.each_core,
             })))
         }
@@ -574,14 +570,15 @@ fn busiest(update: &LiveUpdate, memory: bool, most: usize, region: &Region) -> V
 }
 
 fn severity(severity: Severity) -> (Tone, &'static str) {
-    match severity {
-        Severity::Info => (Tone::Info, "Info"),
-        Severity::Warning => (Tone::Warning, "Warning"),
-        Severity::Critical => (Tone::Danger, "Critical"),
-    }
+    let tone = match severity {
+        Severity::Info => Tone::Info,
+        Severity::Warning => Tone::Warning,
+        Severity::Critical => Tone::Danger,
+    };
+    (tone, words::severity(severity))
 }
 
-fn grade(grade: Grade) -> (Tone, &'static str) {
+pub(super) fn grade(grade: Grade) -> (Tone, &'static str) {
     match grade {
         Grade::Good => (Tone::Good, "Good"),
         Grade::Fair => (Tone::Warning, "Fair"),
@@ -595,7 +592,14 @@ fn within(names: impl IntoIterator<Item = String>) -> Vec<String> {
     names.into_iter().enumerate().map(small).collect()
 }
 
-fn score(report: &HealthReport, week: Shows<&WeeklyReport>, now: dyno_core::time::Timestamp, region: &Region) -> Score {
+/// The number with its reasons: each active alarm, and so many of those that cost the most.
+pub(crate) fn score(
+    report: &HealthReport,
+    week: Shows<&WeeklyReport>,
+    now: dyno_core::time::Timestamp,
+    region: &Region,
+    most: usize,
+) -> Score {
     let (tone, word) = grade(report.grade);
     let points = |n: u32| words::count(n.into(), "point", "points", region);
     let reason = |r: &dyno_core::health::HealthReason| {
@@ -618,7 +622,7 @@ fn score(report: &HealthReport, week: Shows<&WeeklyReport>, now: dyno_core::time
     let alarms = report.reasons.iter().filter(|r| r.since.is_some());
     let mut costs: Vec<_> = report.reasons.iter().filter(|r| r.since.is_none()).collect();
     costs.sort_by_key(|r| Reverse(r.impact));
-    let reasons: Vec<_> = alarms.chain(costs.into_iter().take(REASONS)).map(reason).collect();
+    let reasons: Vec<_> = alarms.chain(costs.into_iter().take(most)).map(reason).collect();
     let here = |n: &&dyno_core::health::NotChecked| n.kind == NotCheckedKind::NotReadHere;
     let gaps: Vec<_> = report.not_checked.iter().filter(|n| !here(n)).collect();
     let never: Vec<_> = report
@@ -633,13 +637,17 @@ fn score(report: &HealthReport, week: Shows<&WeeklyReport>, now: dyno_core::time
         0 => String::new(),
         n => format!(", {} not checked", words::count(n as u64, "fact", "facts", region)),
     };
+    let not_known = |why: &str| format!("The change since last week is not known: {}", why.trim_end_matches('.'));
     let change = match week {
-        Shows::Now(week) | Shows::Then(week, _) | Shows::Renews(week, _) => week
-            .score
-            .map(|_| format!("{} vs last week", words::signed(week.score_change.into()))),
-        Shows::Unknown(Trouble::Failed(why)) | Shows::Old(_, _, Trouble::Failed(why)) => {
-            Some(format!("The change since last week is not known: {}", why.trim_end_matches('.')))
-        }
+        // From the number that stands here to the one of last week, so that the two belong together whenever each was asked for.
+        Shows::Now(week) | Shows::Then(week, _) | Shows::Renews(week, _) => Some(match (&week.score, &week.score_change) {
+            (Reading::Available(then), Reading::Available(change)) => {
+                let before = i64::from(*then) - i64::from(*change);
+                format!("{} vs last week", words::signed(i64::from(report.score) - before))
+            }
+            (Reading::Unavailable(why), _) | (_, Reading::Unavailable(why)) => not_known(why),
+        }),
+        Shows::Unknown(Trouble::Failed(why)) | Shows::Old(_, _, Trouble::Failed(why)) => Some(not_known(&why)),
         Shows::Unasked | Shows::Waiting | Shows::Unknown(_) | Shows::Old(..) | Shows::Earlier(..) => None,
     };
     let held = report.capped_by.map(|by| {
@@ -803,20 +811,18 @@ pub(super) fn chosen_drive<'a>(history: &'a History, chosen: Option<&str>) -> Op
 
 pub(super) fn drive(trend: &DiskTrend, region: &Region) -> Drive {
     let size = |bytes| region.size(bytes, Thousand::Storage);
-    let free = trend.points.last().map_or(words::NOTHING.into(), |p| size(p.free));
-    let (tone, forecast) = match trend.forecast {
-        Forecast::FullInDays(days) if days < 1.0 => (Tone::Warning, "Full within a day".into()),
-        Forecast::FullInDays(days) => {
-            let days = words::count(days.round() as u64, "day", "days", region);
-            (Tone::Warning, format!("Full in about {days}"))
-        }
-        Forecast::NotFilling => (Tone::Good, "Not filling up".into()),
-        Forecast::NotEnoughData => (Tone::Quiet, "Not enough history yet".into()),
+    let tone = match trend.forecast {
+        Forecast::FullInDays(_) => Tone::Warning,
+        Forecast::NotFilling => Tone::Good,
+        Forecast::NotEnoughData => Tone::Quiet,
     };
     Drive {
         tone,
-        forecast,
-        free: format!("{free} free of {}", size(trend.total)),
+        forecast: words::forecast(trend.forecast, region),
+        free: match trend.points.last() {
+            Some(point) => format!("{} free of {}", size(point.free), size(trend.total)),
+            None => format!("Free space not known, of {}", size(trend.total)),
+        },
     }
 }
 

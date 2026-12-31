@@ -105,12 +105,16 @@ fn usage() -> String {
     let agent = names::AGENT;
     format!(
         "{agent} — measures your computer and keeps its history\n\n\
-usage:\n  {agent} run                 run in the foreground (what the service starts)\n  {agent} status              is an agent running?\n  \
+usage:\n  {agent} run                 run in the foreground; with {WAIT} (what the service starts) it waits while another one runs\n  {agent} status              is an agent running?\n  \
 {agent} stop                ask the running agent to exit\n  {agent} once                print one measurement as JSON (changes nothing)\n  \
 {agent} bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
 {agent} service install|uninstall|status|ensure   register it to start at login\n"
     )
 }
+
+/// The word behind `run` in the login service's definition: while another agent holds the data folder this one waits for its turn.
+/// Without it the service manager would start one after another, each ending with [`EXIT_ALREADY_RUNNING`], for as long as the other runs.
+pub const WAIT: &str = "--wait";
 
 /// The exit code of `run` when another agent already runs for the data folder: this one started nothing and changed
 /// nothing (the app then connects to the running one).
@@ -134,7 +138,8 @@ pub fn program() -> ! {
 pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match args.as_slice() {
-        ["run"] => return run_exit_code(run()),
+        ["run"] => return run_exit_code(run(Taken::Refuses)),
+        ["run", WAIT] => return run_exit_code(run(Taken::Waits)),
         ["status"] => status(),
         ["stop"] => stop(),
         ["once"] => once(),
@@ -305,7 +310,41 @@ fn run_exit_code(out: Result<(), StartError>) -> i32 {
     }
 }
 
-fn run() -> Result<(), StartError> {
+/// What `run` does while another agent holds the data folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Refuses,
+    Waits,
+}
+
+/// Waits until nobody holds the data folder. `false`: a signal came first, or the program's file was replaced, and the service manager starts
+/// the new one. It has no other end: the service manager ends it when it isn't wanted any more.
+fn waits_its_turn(dirs: &Dirs) -> bool {
+    let held = || crate::instance::is_held_now(dirs);
+    if !held() {
+        return true;
+    }
+    let holder = Discovery::read(&dirs.discovery()).map_or(0, |d| d.pid);
+    log::info!(HolderPid = holder, ElapsedMs = crate::logging::elapsed_ms(); "Agent waits: another agent holds the data folder");
+    let is_old = || crate::build_id::own_file().is_some_and(crate::build_id::OwnFile::has_changed);
+    // Asked once more when the other one has ended: it often ends because the files were replaced.
+    while held() || is_old() {
+        if is_old() {
+            log::info!(Reason = "the program's file was replaced", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
+        if SIGNALLED.load(Ordering::SeqCst) {
+            log::info!(Reason = "signal", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
+        // pace: how soon it takes over once the other one has ended.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    log::info!(ElapsedMs = crate::logging::elapsed_ms(); "Agent's turn: the data folder is free");
+    true
+}
+
+fn run(taken: Taken) -> Result<(), StartError> {
     let dirs = Dirs::current();
     // Before the log, the lock and the markers: each of them writes into the data folder, and a refused one is never written to.
     if let Err(text) = crate::paths::check_root(&dirs) {
@@ -323,12 +362,23 @@ fn run() -> Result<(), StartError> {
         Version = env!("CARGO_PKG_VERSION");
         "Agent starting"
     );
+    crate::build_id::own_file();
     install_signal_handlers();
     spawn_signal_watch();
-    let (platform, details) = platforms(&dirs);
-    // Takes the data folder's agent lock first: a second agent exits here, before it opens or writes anything.
     let root = dirs.root().to_path_buf();
-    let running = Running::start_os(dirs, platform, details, reveal())?;
+    let running = loop {
+        if taken == Taken::Waits && !waits_its_turn(&dirs) {
+            STOPPED.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        let (platform, details) = platforms(&dirs);
+        // Takes the data folder's agent lock first: a second agent ends here, before it opens or writes anything.
+        match Running::start_os(dirs.clone(), platform, details, reveal()) {
+            // Another one was quicker.
+            Err(StartError::AlreadyRunning(_)) if taken == Taken::Waits => {}
+            started => break started?,
+        }
+    };
     // The lock is held, so this is the one agent: say whether the last one died, and leave this run's marker.
     let (run_marker, _previous) =
         paddock_startup::run_marker::begin(&root, "agent", std::process::id(), &paddock_startup::lifecycle::os_probe);

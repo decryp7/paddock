@@ -96,6 +96,10 @@ fn an_item_moves_with_a_button_and_with_the_keys(cx: &mut TestAppContext) {
     let swapped = vec![before[1].clone(), before[0].clone(), before[2].clone(), before[3].clone()];
     page.click(&format!("down-{}", before[0]));
     stage.until("it moved", || names::<MenuBar>(&stage) == swapped);
+    page.click(&format!("up-{}", before[0]));
+    stage.until("it moved back", || names::<MenuBar>(&stage) == before);
+    page.click(&format!("label-{}", before[0])).press("alt-down");
+    stage.until("it moved again", || names::<MenuBar>(&stage) == swapped);
     // From the label back over the style, the value and "Remove" to "Move down", which is off when the row has come to the end.
     page.click(&format!("label-{}", before[0]));
     for _ in 0..4 {
@@ -415,6 +419,36 @@ fn a_style_is_chosen_for_one_item(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_value_is_chosen_for_one_item(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<MenuBar>(&stage);
+    let ids = names::<MenuBar>(&stage);
+    let metric = |at: usize| at_the_agent::<MenuBar>(&stage).layout.placements[at].widget.metric().clone();
+    let (first, second) = (metric(0), metric(1));
+    assert_ne!(first, Metric::Swap);
+    page.click(&format!("metric-{}", ids[0]));
+    page.click(&format!("entry-{}", Metric::Swap.title()));
+    stage.until("it shows the other one", || metric(0) == Metric::Swap);
+    assert_eq!((names::<MenuBar>(&stage), metric(1)), (ids, second));
+}
+
+#[gpui::test]
+fn a_volume_is_chosen_for_the_popup(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<Popup>(&stage);
+    let disk = || {
+        let all = at_the_agent::<Popup>(&stage).layout.placements;
+        all.into_iter().find(|p| p.widget.kind() == PopoverKind::DiskSpace).unwrap()
+    };
+    let id = disk().id;
+    for (entry, volume) in [("system", VolumeChoice::System), ("all", VolumeChoice::All)] {
+        page.click(&format!("volume-{id}"));
+        page.click(&format!("entry-{entry}"));
+        stage.until("it shows the other one", || disk().widget == PopoverWidget::disk(volume.clone()));
+    }
+}
+
+#[gpui::test]
 fn no_more_than_the_catalogue_allows(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = list::<MenuBar>(&stage);
@@ -490,7 +524,7 @@ fn an_undo_takes_back_only_what_the_person_sees() {
     let now: View<MenuBar> = MenuBar::view(layout_view(&Default::default(), DynoSurface::MenuBar)).unwrap();
     let undo = |seen| edit::<MenuBar>(&Change::Undo { seen }, &now);
     assert_eq!(undo(now.revision), Ok(Some(Edit::Undo)));
-    assert!(undo(now.revision + 1).unwrap_err().contains("nothing was undone"));
+    assert!(undo(now.revision + 1).unwrap_err().contains("nothing was put back"));
     // One that waited behind an own change means that one, but not when somebody else had been faster than that.
     let waited = |seen| {
         let mut undo = Change::<MenuBarItem>::Undo { seen };

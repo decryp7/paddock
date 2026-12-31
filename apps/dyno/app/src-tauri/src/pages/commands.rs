@@ -1,0 +1,206 @@
+//! What the command palette offers of the pages. Each command shows its page and does what a button there does, with the same refusals.
+
+use super::{dashboard, place, recorder, reports, why_slow, Place, Shows};
+use crate::data;
+use gpui::{AnyView, App, Context, EventEmitter, Render};
+use paddock_desktop::menus::{self, Entry};
+
+/// A button of a page that the palette can press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    RefreshHistory,
+    RunWhySlow,
+    ReadSystemLogs,
+    ExportIssues,
+    AddAlarmRule,
+    ExportReport,
+    Capture,
+}
+
+impl Act {
+    pub const ALL: [Act; 7] = [
+        Act::RefreshHistory,
+        Act::RunWhySlow,
+        Act::ReadSystemLogs,
+        Act::ExportIssues,
+        Act::AddAlarmRule,
+        Act::ExportReport,
+        Act::Capture,
+    ];
+
+    /// The id of its page, its own id and its words.
+    const fn facts(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Act::RefreshHistory => ("dashboard", "refresh-history", "Refresh history"),
+            Act::RunWhySlow => ("why-slow", "run-why-slow", "Run again"),
+            // now: what the command does.
+            Act::ReadSystemLogs => ("issues", "rescan-issues", "Read the system logs now"),
+            Act::ExportIssues => ("issues", "export-issues", "Export for Debrief..."),
+            Act::AddAlarmRule => ("alarms", "add-alarm-rule", "Add rule..."),
+            Act::ExportReport => ("reports", "export-report", "Export Markdown..."),
+            Act::Capture => ("recorder", "capture", "Capture the last ten minutes"),
+        }
+    }
+
+    /// Its page. `None`: that isn't built yet, so the palette doesn't offer it.
+    pub fn place(self) -> Option<&'static Place> {
+        place(self.facts().0).filter(|place| matches!(place.shows, Shows::Page(_)))
+    }
+
+    fn command(self) -> menus::Command {
+        let (_, id, label) = self.facts();
+        let command = menus::Command::new(id, label, move |cx| tell(self, cx));
+        match self {
+            Act::RunWhySlow => command.off_while(why_slow::checks::is_asking),
+            _ => command,
+        }
+    }
+
+    /// Does it on its page.
+    pub fn on(self, page: &AnyView, cx: &mut App) {
+        match self {
+            Act::RefreshHistory => with(page, cx, dashboard::Dashboard::renews_the_history),
+            Act::RunWhySlow => why_slow::checks(cx).update(cx, why_slow::checks::Checks::run),
+            Act::Capture => with(page, cx, recorder::Recorder::captures),
+            Act::ExportReport => with(page, cx, reports::Reports::exports),
+            // Their pages take the line away that says so when they come.
+            Act::ReadSystemLogs | Act::ExportIssues | Act::AddAlarmRule => log::error!("no page does {self:?}"),
+        }
+    }
+
+    /// Whether [`Act::on`] does it.
+    #[cfg(test)]
+    fn is_done(self) -> bool {
+        matches!(self, Act::RefreshHistory | Act::RunWhySlow | Act::Capture | Act::ExportReport)
+    }
+}
+
+fn with<P: Render>(page: &AnyView, cx: &mut App, act: impl FnOnce(&mut P, &mut Context<P>)) {
+    match page.clone().downcast::<P>() {
+        Ok(page) => page.update(cx, act),
+        Err(_) => log::error!("another page is open"),
+    }
+}
+
+/// Tells it to the main window.
+fn tell(act: Act, cx: &mut App) {
+    data::link(cx).clone().update(cx, |_, cx| cx.emit(act));
+}
+
+impl EventEmitter<Act> for data::Link {}
+
+/// The commands, each under the name of its page.
+pub fn menu() -> menus::Menu {
+    let one = |act: Act| Some(Entry::Submenu(act.place()?.name.into(), vec![act.command().into()]));
+    menus::Menu::new("pages", "Pages", Act::ALL.into_iter().filter_map(one)).in_palette()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::app::tests::Stage;
+    use dyno_core::protocol::{Reply, Request};
+    use gpui::test_support::Page;
+    use gpui::TestAppContext;
+
+    /// The three that are missing today wait for "Issues" and "Alarms". When such a page comes, this asks for its command.
+    #[test]
+    fn a_page_that_is_there_has_its_commands() {
+        for act in Act::ALL {
+            assert!(place(act.facts().0).is_some(), "{act:?}");
+            assert_eq!(act.place().is_some(), act.is_done(), "{act:?}");
+            // Only names keep their capital behind the first word.
+            let mut words = act.facts().2.split(' ');
+            let capital = |word: &str| word.starts_with(char::is_uppercase);
+            assert!(words.next().is_some_and(capital), "{act:?}");
+            assert!(
+                words.all(|word| !capital(word) || ["Debrief...", "Markdown..."].contains(&word)),
+                "{act:?}"
+            );
+        }
+    }
+
+    pub(crate) fn runs(stage: &Stage, main: &Page, words: &str) {
+        stage
+            .cx
+            .update(|cx| main.window().update(cx, |_, w, _| w.activate_window()))
+            .unwrap();
+        stage.cx.run_until_parked();
+        // The palette opens in the window in front.
+        main.press("secondary-shift-p");
+        assert!(main.shows("palette"));
+        main.type_text(words).press("enter");
+    }
+
+    fn checks(stage: &Stage) -> (usize, bool) {
+        stage.cx.update(|cx| {
+            let checks = why_slow::checks(cx).read(cx);
+            (checks.count(), checks.is_asking())
+        })
+    }
+
+    #[gpui::test]
+    fn a_check_runs_again_from_any_page(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        // The page checks by itself when it comes, and one check at a time is enough.
+        runs(&stage, &main, "why slow");
+        assert!(main.shows("page-why-slow"));
+        stage.until("the first check ended", || checks(&stage) == (1, false));
+        main.click("dashboard");
+        runs(&stage, &main, "why slow");
+        assert!(main.shows("page-why-slow"));
+        stage.until("the second ended", || checks(&stage) == (2, false));
+        // The keyboard stands on the page: the next Tab leads to its first button.
+        main.press("tab");
+        let (ring, page) = (main.bounds("focus-ring").unwrap(), main.bounds("page-why-slow").unwrap());
+        assert!(page.contains(&ring.center()), "{ring:?} {page:?}");
+        // While one runs the command is off. The agent can't answer as long as somebody else has its readings.
+        let shared = stage.agent.shared();
+        let held = shared.core.lock().unwrap();
+        stage.cx.update(|cx| why_slow::checks(cx).update(cx, why_slow::checks::Checks::run));
+        main.click("dashboard");
+        assert!(stage.cx.read(why_slow::checks::is_asking), "it still runs");
+        runs(&stage, &main, "why slow");
+        assert!(main.shows("page-dashboard"));
+        drop(held);
+    }
+
+    #[gpui::test]
+    fn the_week_is_exported_from_any_page_once_it_is_read(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        // The agent can't answer as long as somebody else has its readings.
+        let shared = stage.agent.shared();
+        let held = shared.core.lock().unwrap();
+        runs(&stage, &main, "export markdown");
+        assert!(main.shows("page-reports") && !main.shows("report-time"));
+        assert!(!stage.cx.did_prompt_for_new_path(), "nothing is exported that is not there");
+        drop(held);
+        stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let wanted = tmp.path().join("week.md");
+        stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
+        stage.until("it is said where it is", || main.shows("file-saved"));
+        assert!(std::fs::read_to_string(&wanted).unwrap().starts_with("# "));
+        // A later look at the page exports nothing by itself.
+        main.click("dashboard").click("reports").click("read-report");
+        stage.until("the week is read again", || main.shows("report-time"));
+        assert!(!stage.cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn a_capture_is_saved_from_any_page(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        stage.until("something is recorded", || stage.link().call(Request::Capture).is_ok());
+        let saved = || match stage.link().call(Request::RecorderSnapshots).unwrap() {
+            Reply::RecorderSnapshots(list) => list.len(),
+            other => panic!("{other:?}"),
+        };
+        let before = saved();
+        runs(&stage, &main, "capture");
+        assert!(main.shows("page-recorder"));
+        stage.until("it is saved", || saved() == before + 1);
+    }
+}

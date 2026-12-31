@@ -32,6 +32,8 @@ pub fn start(cx: &mut App, icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>) {
             width: 300.0,
             build: Box::new(|_, cx| cx.new(|_| Summary).into()),
         }),
+        // Without an icon the program shows its window by itself.
+        seen: Box::new(|_, _| {}),
     };
     let menu = vec![
         disabled("Nothing is running"),

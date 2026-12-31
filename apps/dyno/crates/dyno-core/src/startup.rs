@@ -1,7 +1,4 @@
-//! What starts at login, how much it costs, and the startup manager's decisions.
-//!
-//! Impact uses the thresholds Windows Task Manager documents for "Startup impact" (CPU time and disk bytes in the
-//! first minutes after login): High above 1 s CPU or 3 MB of disk I/O, Medium above 300 ms or 300 KB, else Low.
+//! What starts at login.
 
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -63,43 +60,6 @@ pub enum StartupState {
     Disabled,
 }
 
-/// Measured startup cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ImpactRating {
-    /// Not measured yet (it didn't run since Dyno started watching logins).
-    NotMeasured,
-    /// Under 300 ms CPU and 300 KB disk.
-    Low,
-    /// Under 1 s CPU and 3 MB disk.
-    Medium,
-    /// More.
-    High,
-}
-
-/// What a startup entry cost at the last login.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StartupImpact {
-    /// CPU seconds used in the first minutes after login.
-    pub cpu_secs: f32,
-    /// Bytes read and written in that time.
-    pub disk_bytes: u64,
-    /// The rating.
-    pub rating: ImpactRating,
-}
-
-/// Rates measured CPU time and disk bytes.
-pub fn rate(cpu_secs: f32, disk_bytes: u64) -> ImpactRating {
-    if cpu_secs > 1.0 || disk_bytes > 3_000_000 {
-        ImpactRating::High
-    } else if cpu_secs > 0.3 || disk_bytes > 300_000 {
-        ImpactRating::Medium
-    } else {
-        ImpactRating::Low
-    }
-}
-
 /// One thing that starts at login.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,8 +76,6 @@ pub struct StartupEntry {
     pub location: StartupLocation,
     /// Whether it runs.
     pub state: StartupState,
-    /// Its measured cost.
-    pub impact: StartupImpact,
 }
 
 /// The executable a startup command line starts: the quoted first token, or everything up to the first `.exe`.
@@ -258,7 +216,7 @@ pub(crate) mod fixtures {
     use super::*;
 
     /// An enabled user Run-key entry.
-    pub fn entry(name: &str, exe: &str, rating: ImpactRating) -> StartupEntry {
+    pub fn entry(name: &str, exe: &str) -> StartupEntry {
         StartupEntry {
             id: format!("userRunKey:{name}"),
             name: name.into(),
@@ -266,11 +224,6 @@ pub(crate) mod fixtures {
             exe: Some(exe.into()),
             location: StartupLocation::UserRunKey,
             state: StartupState::Enabled,
-            impact: StartupImpact {
-                cpu_secs: 2.0,
-                disk_bytes: 0,
-                rating,
-            },
         }
     }
 }
@@ -279,15 +232,6 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::entry;
     use super::*;
-
-    #[test]
-    fn rating_thresholds() {
-        assert_eq!(rate(0.1, 1000), ImpactRating::Low);
-        assert_eq!(rate(0.5, 0), ImpactRating::Medium);
-        assert_eq!(rate(0.0, 400_000), ImpactRating::Medium);
-        assert_eq!(rate(1.5, 0), ImpactRating::High);
-        assert_eq!(rate(0.0, 4_000_000), ImpactRating::High);
-    }
 
     #[test]
     fn commands_yield_executables() {
@@ -300,7 +244,7 @@ mod tests {
 
     #[test]
     fn sources_and_locations() {
-        let es = vec![entry("Slack", "C:\\Users\\me\\Slack\\slack.exe", ImpactRating::High)];
+        let es = vec![entry("Slack", "C:\\Users\\me\\Slack\\slack.exe")];
         assert_eq!(
             source_of("c:/users/me/slack/SLACK.exe", &es).map(|e| e.name.as_str()),
             Some("Slack")
@@ -352,44 +296,28 @@ mod filter_tests {
 
     #[test]
     fn the_os_owns_its_labels_and_folders() {
-        let apple = entry("com.apple.Spotlight", "/System/Library/CoreServices/x", ImpactRating::Low);
+        let apple = entry("com.apple.Spotlight", "/System/Library/CoreServices/x");
         assert!(is_os_owned(&apple, Os::Macos));
-        assert!(is_os_owned(&entry("Other", "/usr/libexec/foo", ImpactRating::Low), Os::Macos));
-        assert!(!is_os_owned(
-            &entry("com.slack", "/Applications/Slack.app/x", ImpactRating::Low),
-            Os::Macos
-        ));
+        assert!(is_os_owned(&entry("Other", "/usr/libexec/foo"), Os::Macos));
+        assert!(!is_os_owned(&entry("com.slack", "/Applications/Slack.app/x"), Os::Macos));
         // Windows paths use either separator and any case; only the drive's Windows folder counts.
         assert!(is_os_owned(
-            &entry(
-                "SecurityHealth",
-                "C:\\WINDOWS\\system32\\SecurityHealthSystray.exe",
-                ImpactRating::Low
-            ),
+            &entry("SecurityHealth", "C:\\WINDOWS\\system32\\SecurityHealthSystray.exe"),
             Os::Windows
         ));
-        assert!(!is_os_owned(
-            &entry("Slack", "C:\\Users\\me\\windows\\slack.exe", ImpactRating::Low),
-            Os::Windows
-        ));
-        let mut task = entry("\\Microsoft\\Windows\\Defrag\\ScheduledDefrag", "", ImpactRating::Low);
+        assert!(!is_os_owned(&entry("Slack", "C:\\Users\\me\\windows\\slack.exe"), Os::Windows));
+        let mut task = entry("\\Microsoft\\Windows\\Defrag\\ScheduledDefrag", "");
         task.exe = None;
         task.id = "task:\\Microsoft\\Windows\\Defrag\\ScheduledDefrag".into();
         assert!(is_os_owned(&task, Os::Windows));
-        assert!(is_os_owned(
-            &entry("gnome-keyring", "/usr/libexec/gnome-keyring-daemon", ImpactRating::Low),
-            Os::Linux
-        ));
-        assert!(!is_os_owned(
-            &entry("syncthing", "/home/me/bin/syncthing", ImpactRating::Low),
-            Os::Linux
-        ));
+        assert!(is_os_owned(&entry("gnome-keyring", "/usr/libexec/gnome-keyring-daemon"), Os::Linux));
+        assert!(!is_os_owned(&entry("syncthing", "/home/me/bin/syncthing"), Os::Linux));
     }
 
     #[test]
     fn windows_ids_say_whose_entry_it_is_by_their_kind_not_by_a_name_that_mimics_a_task() {
         let with_id = |id: &str, name: &str, exe: &str| {
-            let mut e = entry(name, exe, ImpactRating::Low);
+            let mut e = entry(name, exe);
             e.id = id.into();
             e
         };
@@ -441,7 +369,7 @@ mod filter_tests {
 
     #[test]
     fn dynos_own_programs_are_no_part_of_linux() {
-        let linux = |exe| is_os_owned(&entry("x", exe, ImpactRating::Low), Os::Linux);
+        let linux = |exe| is_os_owned(&entry("x", exe), Os::Linux);
         assert!(!linux("/usr/lib/paddock-dyno/paddock-dyno-agent"));
         assert!(linux("/usr/lib/paddock-dyno-2/agent") && linux("/usr/lib/systemd/systemd"));
     }
@@ -457,9 +385,9 @@ mod filter_tests {
     #[test]
     fn the_filter_hides_and_counts() {
         let list = [
-            entry("com.apple.a", "/System/a", ImpactRating::Low),
-            entry("Slack", "/Applications/Slack", ImpactRating::Low),
-            entry("mystery", "/tmp/mystery", ImpactRating::High),
+            entry("com.apple.a", "/System/a"),
+            entry("Slack", "/Applications/Slack"),
+            entry("mystery", "/tmp/mystery"),
         ];
         for (hide_os, left) in [(false, &["com.apple.a", "Slack", "mystery"][..]), (true, &["Slack", "mystery"])] {
             let o = overview(list.to_vec(), StartupFilter { hide_os }, Os::Macos);

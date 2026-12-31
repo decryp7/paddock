@@ -86,7 +86,7 @@ pub(super) fn unit_word(unit: CounterUnit) -> &'static str {
 }
 
 /// "1.2 MB/s", "35 %", "12.5 ms".
-pub(super) fn value(value: f64, unit: CounterUnit, region: &Region) -> String {
+pub(crate) fn value(value: f64, unit: CounterUnit, region: &Region) -> String {
     let plain = |after: &str| {
         let large = value.abs() >= 100.0 || value.fract() == 0.0;
         let digits = if large {

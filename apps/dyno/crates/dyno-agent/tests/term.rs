@@ -70,11 +70,24 @@ fn wait_ready(agent: &mut Agent, mut ready: impl FnMut() -> bool, guard: Duratio
 }
 
 fn start(dir: &std::path::Path) -> Agent {
+    start_as(dir, &["run"])
+}
+
+/// As the login service starts it.
+fn start_as_the_service(dir: &std::path::Path) -> Agent {
+    start_as(dir, &["run", dyno_agent::cli::WAIT])
+}
+
+fn start_as(dir: &std::path::Path, words: &[&str]) -> Agent {
+    start_program(env!("CARGO_BIN_EXE_paddock-dyno-agent").as_ref(), dir, words)
+}
+
+fn start_program(program: &std::path::Path, dir: &std::path::Path, words: &[&str]) -> Agent {
     // Its standard error goes to a file beside the data folder, one per agent, for `evidence` (the line a forced end writes).
     let stderr = std::fs::File::create(stderr_file(dir, &format!("{}", next_agent()))).expect("the stderr file");
     Agent(Some(
-        TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
-            .arg("run")
+        TestCommand::new(program)
+            .args(words)
             .env(dyno_core::names::DATA_VARIABLE, dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -296,6 +309,129 @@ fn a_refused_second_agent_logs_why_who_holds_the_folder_and_exit_code_3() {
     assert_eq!(refused["ExitCode"], 3);
     assert_eq!(refused["HolderPid"], u64::from(first_pid));
     assert!(refused["Reason"].is_string() && refused["ParentName"].is_string(), "{refused}");
+}
+
+fn waits(agent: &mut Agent, dirs: &dyno_agent::paths::Dirs) {
+    let said = || evidence(dirs).contains("Agent waits: another agent holds the data folder");
+    wait_ready(agent, said, READY_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
+}
+
+fn is_the_agent(agent: &Agent, dirs: &dyno_agent::paths::Dirs) -> bool {
+    dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some_and(|d| d.pid == agent.id())
+}
+
+/// One start, not one every 10 seconds, and no gap when the first one ends.
+#[test]
+fn the_services_agent_waits_while_another_runs_and_then_takes_over() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
+    let mut apps = start(dirs.root());
+    ready(&mut apps, &dirs);
+    let mut services = start_as_the_service(dirs.root());
+    waits(&mut services, &dirs);
+    assert!(is_the_agent(&apps, &dirs) && services.exited().is_none());
+    term(&apps);
+    assert_eq!(exits(apps).code(), Some(0));
+    let took_over = wait_ready(
+        &mut services,
+        || dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some(),
+        READY_GUARD,
+    );
+    assert!(
+        took_over.is_ok() && is_the_agent(&services, &dirs),
+        "{took_over:?}{}",
+        evidence(&dirs)
+    );
+    term(&services);
+    assert_eq!(exits(services).code(), Some(0));
+}
+
+/// An update replaced the files while it waited. It never runs the old code under the name of the new one: it ends, and the service manager
+/// starts the new one.
+#[test]
+fn an_agent_whose_file_is_replaced_while_it_waits_ends() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
+    let program = tmp.path().join("agent-of-the-service");
+    let source = env!("CARGO_BIN_EXE_paddock-dyno-agent");
+    std::fs::copy(source, &program).unwrap();
+    let mut apps = start(dirs.root());
+    ready(&mut apps, &dirs);
+    let mut services = start_program(&program, dirs.root(), &["run", dyno_agent::cli::WAIT]);
+    waits(&mut services, &dirs);
+    let new = tmp.path().join("new");
+    std::fs::copy(source, &new).unwrap();
+    std::fs::rename(&new, &program).unwrap();
+    let status = exits(services);
+    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
+    assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
+    term(&apps);
+    exits(apps);
+}
+
+/// Turned off or at the end of the session, the service manager ends an agent that never had its turn.
+#[test]
+fn term_ends_an_agent_that_waits() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
+    let mut apps = start(dirs.root());
+    ready(&mut apps, &dirs);
+    let mut services = start_as_the_service(dirs.root());
+    waits(&mut services, &dirs);
+    term(&services);
+    let status = exits(services);
+    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
+    assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
+    term(&apps);
+    exits(apps);
+}
+
+/// The app and the login service start together. Either may be first; in the end one agent runs, and it is the service's.
+#[test]
+fn app_and_service_starting_together_end_with_one_agent() {
+    for app_first in [true, false] {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
+        let start_app = || start(dirs.root());
+        let start_service = || start_as_the_service(dirs.root());
+        let (mut apps, mut services) = if app_first {
+            let apps = start_app();
+            (apps, start_service())
+        } else {
+            let services = start_service();
+            (start_app(), services)
+        };
+        // Either the app's has the folder, or it was refused because the service's has it.
+        let mut refused = None;
+        wait_ready(
+            &mut services,
+            || {
+                refused = apps.exited();
+                refused.is_some() || is_the_agent(&apps, &dirs)
+            },
+            READY_GUARD,
+        )
+        .unwrap_or_else(|why| panic!("{why}{}", evidence(&dirs)));
+        match refused {
+            Some(status) => assert_eq!(status.code(), Some(dyno_agent::cli::EXIT_ALREADY_RUNNING), "{}", evidence(&dirs)),
+            None => {
+                term(&apps);
+                assert_eq!(exits(apps).code(), Some(0));
+            }
+        }
+        let took_over = wait_ready(
+            &mut services,
+            || dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some(),
+            READY_GUARD,
+        );
+        assert!(
+            took_over.is_ok() && is_the_agent(&services, &dirs),
+            "{took_over:?}{}",
+            evidence(&dirs)
+        );
+        term(&services);
+        assert_eq!(exits(services).code(), Some(0));
+    }
 }
 
 /// ER-14: an agent on a data folder of its own (`PADDOCK_DYNO_DATA_DIR`, as every test and development agent runs) never talks to this

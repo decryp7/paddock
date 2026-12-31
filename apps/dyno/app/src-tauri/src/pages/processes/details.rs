@@ -2,8 +2,8 @@
 
 use super::facts::{self, Network};
 use crate::data::{self, Asked, Counts, From, How, Question};
+use crate::pages;
 use crate::pages::parts::{badge, column, row, said, text};
-use crate::pages::{self, words};
 use dyno_core::network::{NetworkQuery, NetworkSnapshot};
 use dyno_core::process::{ListOrReason, Pid, ProcessDetails, ProcessRef, ProcessSample};
 use dyno_core::protocol::{Reply, Request};
@@ -333,9 +333,10 @@ impl Details {
                 listens,
                 connected,
             } = facts::network(all, pid);
-            let traffic = traffic.map(|(received, sent)| {
-                let rate = |v| words::rate(v, region);
-                text(t.text.body).child(format!("↓ {}   ↑ {}", rate(received), rate(sent)))
+            let traffic = traffic.map(|both| {
+                text(t.text.body)
+                    .debug_selector(|| "process-traffic".into())
+                    .child(facts::traffic(both, region))
             });
             // What could not be read may be more than nothing.
             let all_read = all.note.is_none() && all.unknown_owners == 0 && all.truncated == 0;

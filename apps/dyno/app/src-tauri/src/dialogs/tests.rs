@@ -1,16 +1,18 @@
 //! Each dialog over the real agent. Its programs, files and addresses are made up, and nothing opens a browser.
 
 use crate::app::tests::{path, Stage};
-#[cfg(unix)]
-use dyno_core::jobs::JobKind;
+use crate::data;
+use crate::front::fake::FakeDesk;
+use dyno_core::jobs::{JobKind, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::process::{Locker, ProcessRef};
+use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, FakeOp};
 use gpui::test_support::Page;
 use gpui::{SharedString, TestAppContext};
 use paddock_desktop::dialogs;
-#[cfg(unix)]
 use paddock_jobs::wire::WireState;
+use std::sync::Arc;
 
 type Opens = fn(SharedString, ProcessRef, &mut gpui::Window, &mut gpui::App);
 
@@ -142,6 +144,47 @@ fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
     assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
 }
 
+/// The dialog stays with the reason, and works again when the browser opens.
+#[gpui::test]
+fn a_browser_that_does_not_open_is_said_and_the_dialog_stays(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("editor");
+    std::fs::write(&file, "abc").unwrap();
+    runs(&stage, &file);
+    let opens = |refuses: Option<&str>| {
+        let desk = Arc::new(FakeDesk {
+            refuses: refuses.map(Into::into),
+            ..Default::default()
+        });
+        stage
+            .cx
+            .update(|cx| data::link(cx).clone().update(cx, |link, _| link.has_desk(desk.clone())));
+        desk
+    };
+    let cases: [(Opens, &str, &str); 2] = [
+        (
+            |name, _, window, cx| super::search_the_web(name, window, cx),
+            "search-for",
+            "search-go",
+        ),
+        (super::search_the_hash, "hash-copy", "hash-open"),
+    ];
+    for (what, ready, go) in cases {
+        let desk = opens(Some("no browser is installed"));
+        let page = open(&stage, what);
+        stage.until("it is ready", || page.shows(ready));
+        page.click(go);
+        let why = "Dyno could not open the browser (no browser is installed). Copy the address instead.";
+        stage.until("the reason is there", || page.shows("dialog-failed") && page.shows(why));
+        assert!(page.shows(ready) && desk.take().len() == 1, "{go}");
+        let desk = opens(None);
+        page.click(go);
+        stage.until("it is closed", || dialog(&stage).is_none());
+        assert_eq!(desk.take().len(), 1, "{go}");
+    }
+}
+
 /// Without the agent "Try again" asks for a connection. The next agent does by itself what was asked for.
 #[gpui::test]
 fn try_again_brings_the_agent(cx: &mut TestAppContext) {
@@ -174,6 +217,22 @@ fn try_again_brings_the_agent(cx: &mut TestAppContext) {
     page.click("hash-close");
 }
 
+/// The field comes while the mouse button is down on Cancel, which stands below it.
+#[gpui::test]
+fn a_click_on_cancel_arrives_while_the_text_comes(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.agent_goes();
+    let page = open(&stage, |name, _, window, cx| super::search_the_web(name, window, cx));
+    stage.until("nobody cleans it", || page.shows("search-again"));
+    let before = page.bounds("search-cancel");
+    let held = page.hold("search-cancel", 0.0, 0.0);
+    stage.next_agent();
+    stage.until("the text is there", || page.shows("search-for"));
+    assert_eq!(page.bounds("search-cancel"), before);
+    held.release();
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
 /// Has the agent see the made-up editor, whose program is this file.
 fn runs(stage: &Stage, file: &std::path::Path) {
     let mut editor = process(10, "editor", 1.0);
@@ -183,31 +242,45 @@ fn runs(stage: &Stage, file: &std::path::Path) {
     stage.until("the agent knows it", || stage.main().shows("cpu Editor: 1\u{a0}%"));
 }
 
-/// The file has no contents on the disk, and reading its zeros takes seconds; the cancel needs a moment. On Windows such a file would
-/// take its whole size.
-#[cfg(unix)]
+/// No file is read before the test says so. So the reading can't be over before the dialog closes, however fast the computer is.
 #[gpui::test]
 fn who_closes_the_dialog_or_quits_ends_the_reading(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("editor");
-    std::fs::File::create(&file).unwrap().set_len(2 << 30).unwrap();
+    std::fs::write(&file, "abc").unwrap();
     runs(&stage, &file);
-    let state = || {
-        let all = stage.agent.shared().jobs.statuses();
-        all.into_iter().rfind(|j| j.kind == JobKind::FileHash.slug()).map(|j| j.state)
+    let shared = stage.agent.shared();
+    let goes = || {
+        let all = shared.jobs.statuses();
+        let mut goes = all
+            .into_iter()
+            .filter(|j| j.kind == JobKind::FileHash.slug() && matches!(j.state, WireState::Queued | WireState::Running(_)));
+        goes.next().map(|j| j.id)
     };
-    let page = open(&stage, |name, process, window, cx| {
-        super::search_the_hash(name, process, window, cx)
-    });
-    stage.until("the agent reads", || matches!(state(), Some(WireState::Running { .. })));
+    let opens = || {
+        open(&stage, |name, process, window, cx| {
+            super::search_the_hash(name, process, window, cx)
+        })
+    };
+    let held = shared.hasher.holds();
+    let page = opens();
+    stage.until("the agent reads", || goes().is_some());
+    let first = goes().unwrap();
     page.click("hash-close");
-    stage.until("the reading was cancelled", || matches!(state(), Some(WireState::Cancelled(_))));
+    // The agent begins another one for the same file only when the first is cancelled.
+    let source = HashSource::Process(editor());
+    let begins = || shared.jobs.start(&shared, JobSpec::FileHash { source: source.clone() }).unwrap().id;
+    stage.until("the first one is cancelled", || begins() != first);
+    drop(held);
+    stage.until("both ended", || goes().is_none());
 
-    let page = open(&stage, |name, process, window, cx| {
-        super::search_the_hash(name, process, window, cx)
-    });
-    stage.until("the agent reads again", || matches!(state(), Some(WireState::Running { .. })));
+    // The dialog is still open when Dyno quits.
+    std::fs::write(&file, "abcd").unwrap();
+    let held = shared.hasher.holds();
+    let page = opens();
+    stage.until("the agent reads again", || goes().is_some());
+    drop(held);
     stage.link().quit();
     assert!(!stage.agent.runs());
     page.click("hash-close");

@@ -190,13 +190,16 @@ impl Processes {
 
     fn chose(&mut self, _: Entity<Table<List>>, event: &Event<Key>, cx: &mut Context<Self>) {
         match event {
-            Event::Selected(key) => {
+            Event::Selected(key) | Event::Opened(key) => {
                 let row = self.table.read(cx).rows().model.row(key);
-                if let Some((process, name)) = row.and_then(|r| Some((r.process?, r.name.clone()))) {
-                    self.show(process, name.into(), cx);
+                let process = row.and_then(|r| Some((r.process?, r.name.clone())));
+                match (process, event) {
+                    // Also when it was closed: the row is still selected.
+                    (Some((process, name)), _) => self.show(process, name.into(), cx),
+                    (None, Event::Opened(_)) => self.look(cx, |m| m.toggle(key)),
+                    (None, _) => {}
                 }
             }
-            Event::Opened(key) => self.look(cx, |m| m.toggle(key)),
             Event::Sorted(_) | Event::Columns | Event::Retry => {}
         }
     }

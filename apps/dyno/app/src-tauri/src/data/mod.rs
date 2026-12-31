@@ -4,7 +4,7 @@
 //! does something ([`act`]). It keeps what comes in a [`Live`]. That another agent came or that news was lost is heard only in here: then
 //! everything is asked for again. Nothing here waits on the window's thread.
 
-mod asked;
+pub(crate) mod asked;
 mod bridge;
 pub mod job;
 mod live;
@@ -88,6 +88,9 @@ pub struct Link {
     /// Somebody looks each second.
     looks: bool,
     watchers: u64,
+    /// The jobs that a test keeps from the agent.
+    #[cfg(test)]
+    caught: Option<Vec<dyno_core::jobs::JobSpec>>,
 }
 
 /// Tells what the agent sends by itself, to [`news`] and to this module.
@@ -147,6 +150,8 @@ pub(crate) fn start(bridge: Arc<Bridge>, mut called: UnboundedReceiver<()>, star
         waits: job::Waits::default(),
         looks: false,
         watchers: 0,
+        #[cfg(test)]
+        caught: None,
     });
     cx.set_global(ThisLink(link.clone()));
     let link = link.downgrade();
@@ -195,6 +200,19 @@ impl Link {
     #[cfg(test)]
     pub(crate) fn commands(&self) -> &Arc<Commands> {
         &self.commands
+    }
+
+    /// From now on this desktop opens addresses and asks for files.
+    #[cfg(test)]
+    pub(crate) fn has_desk(&mut self, desk: Arc<dyn Desk>) {
+        self.commands = Arc::new(Commands::new(self.started.link.clone(), self.started.shell.clone(), desk));
+    }
+
+    /// The jobs that were asked for since the last call. From the first one on none goes to the agent, so a test can press what would
+    /// change this computer or fetch something.
+    #[cfg(test)]
+    pub(crate) fn catches_jobs(&mut self) -> Vec<dyno_core::jobs::JobSpec> {
+        self.caught.replace(Vec::new()).unwrap_or_default()
     }
 
     /// Some news was lost.

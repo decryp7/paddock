@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 /// - benchmarks B3-B8: `Request::{SaveBenchmarks, BenchGpuAdapters, BenchEstimate}` and `Reply::{GpuAdapters, BenchEstimate}` are new,
 ///   `StartBenchmark` also gained `disk_folders` and `gpu_adapter`;
 /// - power (ADR 0032): `Request::{PowerState, PowerKeepAwake, PowerStopKeepAwake, PowerIdleCancel, PowerIdleSnooze, EnergyReport}`,
-///   `Reply::{Power, Energy}` and `Message::PowerChanged` are new; later (unreleased, so no bump) `Request::PowerCountdownSeen` and
+///   `Reply::{Power, Energy}` and `Message::PowerChanged` are new; later (unreleased, so no bump) `Request::PowerCountdownShown` and
 ///   `PowerView.timed`;
 /// - Wake-on-LAN (ADR 0032): `Request::{WolDevices, WolCandidates, WolSave, WolRemove, WolWake, WolReadiness}`,
 ///   `Reply::{Wol, WolCandidates, WolReadiness}`, `Message::WolChanged`, `JobSpec::WolWake` and `JobOutput::Wol` are new;
@@ -90,9 +90,11 @@ use serde::{Deserialize, Serialize};
 ///
 /// Also in version 8 (still unreleased, so no further bump): `Reply::Diagnosis` holds a `Reading`, and `LockerList` gained `out_of_sight`.
 ///
+/// Also in version 8 (still unreleased, so no further bump): `AppGroup` gained `started`, inside `Message::Live`.
+///
 /// Also in version 8 (still unreleased, so no further bump; roadmap 937): fields where nothing had more than one meaning say which. They are
 /// `Reading<T>`, or `Reading<Option<T>>` where "there is none" is an answer too, and lists are `ListOrReason`: the firewall's types,
-/// `ProcessDetails`, `History.crashes`, `WeeklyReport.crashes`, `HostName`, `Neighbour`, `SystemInventory`, `SleepReport.wakes` and
+/// `ProcessDetails`, `History.crashes`, `HostName`, `Neighbour`, `SystemInventory`, `SleepReport.wakes` and
 /// `DiskVolumes`. `UnusualItem.signing` and `SoftwareInventory.left_out` take the place of a bare "none". What nobody ever filled is gone:
 /// `StartupEntry.publisher` with `hide_signed`, `signed_count` and `signer_read`.
 ///
@@ -101,6 +103,10 @@ use serde::{Deserialize, Serialize};
 /// `HealthReport.facts_at`, `SleepReport.at`, `WakeLog.since`, `WakeEvent.at` and `BootReport.started` are times that were missing.
 /// `SystemSample.battery` tells "no battery" from "could not be read", `PowerSource` gained `NotKnown`, and `SleepReport.blockers` holds the
 /// list or why there is none.
+///
+/// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
+/// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
+/// `StartupEntry.impact` is gone: nothing ever measured what a start costs.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -699,10 +705,10 @@ pub enum Request {
     /// The user has seen what stayed behind or is switched off. Answers [`Reply::OldHistory`], or `BadRequest` when nothing was copied.
     /// Appended.
     OldHistorySeen,
-    /// A person can see the countdown that ends at `deadline`: in an open window, or in a message that the system took. Without this no
-    /// action is carried out by which open work can be lost. Answers [`Reply::Power`]. Appended.
-    PowerCountdownSeen {
-        /// The end of the countdown that is seen.
+    /// The countdown that ends at `deadline` stands in an open window of Dyno. Without this no action is carried out by which open work can
+    /// be lost. Answers [`Reply::Power`]. Appended.
+    PowerCountdownShown {
+        /// The end of the countdown that is shown.
         deadline: Timestamp,
     },
     /// Adds a list from a text file that the user picked (answers [`Reply::IntelEdited`]). The agent reads the file, because it may be

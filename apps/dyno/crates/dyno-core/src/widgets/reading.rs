@@ -238,6 +238,7 @@ mod tests {
                 name: "Chrome".into(),
                 exe: None,
                 pids: vec![],
+                started: None,
                 cpu: Measured::Value(33.0),
                 memory: Measured::Value(1),
                 disk_bps: Measured::Value(0.0),

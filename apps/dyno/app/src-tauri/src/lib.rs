@@ -2,7 +2,7 @@
 //!
 //! [`gate`] checks the data folder before anything else, then [`agent_start::start`] makes the link to the agent and the work beside it.
 //! What the agent pushes reaches the windows through [`front::Front`] and the tray icons through [`shell::TrayPixels`]. A window layer
-//! implements those two, [`front::Desk`] and [`tray::IconOps`], and asks through [`commands::Commands`].
+//! implements those two and [`front::Desk`], and asks through [`commands::Commands`].
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 // The kit gives GPUI under its own name; its macros write `gpui::`.
@@ -44,18 +44,12 @@ mod shell_tests;
 pub mod supervise;
 #[cfg(test)]
 mod testrig;
-pub mod tray;
 pub mod tray_away;
-pub mod tray_host;
-pub mod tray_identity;
+pub mod tray_edge;
+pub mod tray_hint;
 pub mod tray_look;
 pub mod tray_menu;
 pub mod tray_model;
-pub mod tray_platform;
-#[cfg(target_os = "macos")]
-pub mod tray_position;
-pub mod tray_shown;
-pub mod tray_start;
 #[cfg(target_os = "macos")]
 pub mod tray_text;
 pub mod window;

@@ -18,16 +18,28 @@ pub(crate) fn clock(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
-/// "22:00" as 1320.
+/// "22:00" as 1320. Also as others write it: "22.00", "10:00 pm", "10:00 p.m.".
 pub(crate) fn minute(text: &str) -> Option<u16> {
-    let (hour, minute) = text.trim().split_once(':')?;
+    let text = text.trim().to_ascii_lowercase();
+    let half = |ends: [&str; 2]| ends.iter().find_map(|end| text.strip_suffix(end));
+    let (clock, afternoon) = match (half(["am", "a.m."]), half(["pm", "p.m."])) {
+        (Some(clock), _) => (clock, Some(false)),
+        (_, Some(clock)) => (clock, Some(true)),
+        _ => (text.as_str(), None),
+    };
+    let (hour, minute) = clock.trim_end().split_once([':', '.'])?;
     let number = |text: &str, digits: std::ops::RangeInclusive<usize>| {
         let good = digits.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
         // conformance: dropped-error — it is no time, and the page says so
         good.then(|| text.parse::<u16>().ok()).flatten()
     };
     let (hour, minute) = (number(hour, 1..=2)?, number(minute, 2..=2)?);
-    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+    let hour = match afternoon {
+        None => (hour < 24).then_some(hour)?,
+        // 12 am is midnight, and 12 pm is noon.
+        Some(afternoon) => (1..=12).contains(&hour).then_some(hour % 12 + if afternoon { 12 } else { 0 })?,
+    };
+    (minute < 60).then_some(hour * 60 + minute)
 }
 
 /// "Mon to Fri", "Sat, Sun", "Every day".
@@ -66,11 +78,41 @@ mod tests {
 
     #[test]
     fn times_are_read_and_written_as_a_clock_shows_them() {
-        let good = [("22:00", 1320), ("2:05", 125), (" 00:00 ", 0), ("23:59", 1439)];
+        let good = [
+            ("22:00", 1320),
+            ("2:05", 125),
+            (" 00:00 ", 0),
+            ("23:59", 1439),
+            ("6.30", 390),
+            ("6:30 pm", 1110),
+            ("6:30PM", 1110),
+            ("6:30\u{202f}p.m.", 1110),
+            ("6.30 am", 390),
+            ("12:00 am", 0),
+            ("12:00 pm", 720),
+            ("11:59 PM", 1439),
+        ];
         for (text, wanted) in good {
             assert_eq!(minute(text), Some(wanted), "{text:?}");
         }
-        for text in ["", "22", "24:00", "12:60", "1:5", "+1:00", "12:00:00", "１２:00", "123:00"] {
+        for text in [
+            "",
+            "22",
+            "24:00",
+            "12:60",
+            "1:5",
+            "+1:00",
+            "12:00:00",
+            "１２:00",
+            "123:00",
+            "0:30 am",
+            "13:00 pm",
+            "18:30 pm",
+            "6:30 m",
+            "pm",
+            "6 pm",
+            "6:30 pm am",
+        ] {
             assert_eq!(minute(text), None, "{text:?}");
         }
         assert_eq!([0, 125, 1320, 1439].map(clock), ["00:00", "02:05", "22:00", "23:59"]);
