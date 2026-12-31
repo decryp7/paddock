@@ -447,7 +447,8 @@ mod tests {
             }
             // A new picture doesn't try by itself: there can be two of them a second.
             icon.show(&TrayView::new("new", vec![], ""), &[], false).unwrap();
-            assert!(heard.try_recv().is_err() && icon.forget_refused());
+            assert_eq!(icon.shown.borrow().len(), 1);
+            assert!(icon.forget_refused());
         }
     }
 }
