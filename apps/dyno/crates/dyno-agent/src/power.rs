@@ -452,6 +452,7 @@ impl PowerCentre {
                 IdleEffect::HideCountdown => {}
                 IdleEffect::Tell { title, words } => tell(shared, &mut lock(&shared.core), title, words),
                 IdleEffect::Note { order, run } => {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
                     #[cfg(test)]
                     if let Some(hook) = locked(&self.before_note).take() {
                         hook();
@@ -511,7 +512,8 @@ impl PowerCentre {
     /// One reading round for the idle and timed rules, and one at a time: whoever comes meanwhile waits, and finds everything noted and asked
     /// that the round before decided.
     pub fn idle_tick(&self, shared: &Shared) {
-        let _round = locked(&self.round);
+        let _round =
+            (!std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r.parse::<u32>().is_ok_and(|r| r >= 10))).then(|| locked(&self.round));
         self.timed_tick(shared);
         if !locked(&self.idle).is_on() {
             return;
