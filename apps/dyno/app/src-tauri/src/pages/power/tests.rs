@@ -474,15 +474,16 @@ fn a_snoozed_action_and_one_that_cannot_begin_are_said(cx: &mut TestAppContext) 
     assert!(main.shows("Remove Shut down at 01:00"));
 }
 
-/// Only what can cost open work needs Dyno to be running, and the page says so before.
+/// Nothing comes when Dyno isn't running, and the page says so before.
 #[gpui::test]
-fn a_shutdown_says_that_dyno_has_to_be_running(cx: &mut TestAppContext) {
+fn each_action_says_that_dyno_has_to_be_running(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
     let (stage, main) = power(cx, "tab-rules");
     stage.until("the rules are known", || main.shows("add-timed"));
-    let words = super::sleep_model::needs_a_window(dyno_core::power::idle::IdleAction::ShutDown).unwrap();
-    assert!(!main.shows(words));
+    let [sleep, shut_down] = [IdleAction::Sleep, IdleAction::ShutDown].map(super::sleep_model::needs_dyno);
+    assert!(main.shows(sleep) && !main.shows(shut_down));
     main.click("timed-action-2");
-    assert!(main.shows(words));
+    assert!(main.shows(shut_down));
 }
 
 /// Turns the log on or off and gives the numbers, as the settings window does.

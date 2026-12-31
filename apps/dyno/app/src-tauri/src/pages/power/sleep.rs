@@ -2,8 +2,8 @@
 
 use super::awake_model::capital;
 use super::sleep_model::{
-    add, cannot, comes, name, needs_a_window, put, remove, repeats, state, timed_state, typed, under_way, warning, went, Can, RuleField,
-    State, ACTIONS, REPEATS, TYPED,
+    add, cannot, comes, name, needs_dyno, put, remove, repeats, state, timed_state, typed, under_way, warning, went, Can, RuleField, State,
+    ACTIONS, REPEATS, TYPED,
 };
 use super::{last_sent, switch, ticks, Does, Newer, Told};
 use crate::data;
@@ -302,7 +302,7 @@ impl Sleep {
             .child(turn("act-when-idle", "Act when idle", "", self.draft.enabled, |r| &mut r.enabled))
             .child(self.actions("idle-action", self.draft.action, caps, |tab, action| tab.draft.action = action, cx))
             .child(said(t.text.label, warning(self.draft.action)).text_color(t.colors.text_muted))
-            .children(needs_a_window(self.draft.action).map(|words| said(t.text.label, words)))
+            .child(said(t.text.label, needs_dyno(self.draft.action)))
             .child(
                 fields()
                     .child(line(after, "idle-after", "After", "min", "Without keyboard and mouse."))
@@ -438,7 +438,7 @@ impl Sleep {
             ))
             .child(lines)
             .child(self.actions("timed-action", self.action, caps, |tab, action| tab.action = action, cx))
-            .children(needs_a_window(self.action).map(|words| said(t.text.label, words)))
+            .child(said(t.text.label, needs_dyno(self.action)))
             .child(
                 row(t.space.s3)
                     .items_start()

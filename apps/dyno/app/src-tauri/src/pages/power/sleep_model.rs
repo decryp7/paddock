@@ -46,11 +46,14 @@ pub(super) fn warning(action: IdleAction) -> &'static str {
     }
 }
 
-/// What an action needs that can cost open work: a window for its warning.
-pub(super) fn needs_a_window(action: IdleAction) -> Option<&'static str> {
-    loses_open_work(action, std::env::consts::OS).then_some(
-        "Dyno has to be running then, because it opens a window with a warning first. \"Start at login\" in the settings sees to that.",
-    )
+/// That nothing comes without Dyno. An action that can cost open work needs its window as well.
+pub(super) fn needs_dyno(action: IdleAction) -> &'static str {
+    match loses_open_work(action, std::env::consts::OS) {
+        true => {
+            "Dyno has to be running then, because it opens a window with a warning first. \"Start at login\" in the settings sees to that."
+        }
+        false => "Dyno has to be running then. \"Start at login\" in the settings sees to that.",
+    }
 }
 
 /// Why this computer can't do an action. `None`: it can.
@@ -637,7 +640,7 @@ mod tests {
         assert_eq!(ACTIONS.map(|(a, _)| cannot(&caps, a)), [None, Some("no swap"), None]);
         assert_eq!(ACTIONS.map(|(a, _)| name(a)), ["Sleep", "Hibernate", "Shut down"]);
         assert!(warning(IdleAction::ShutDown).contains("unsaved work"));
-        assert!(needs_a_window(IdleAction::ShutDown).is_some_and(|t| t.contains("Start at login")));
-        assert_eq!(needs_a_window(IdleAction::Sleep), None);
+        assert!(ACTIONS.iter().all(|(a, _)| needs_dyno(*a).contains("Start at login")));
+        assert!(needs_dyno(IdleAction::ShutDown).contains("window") && !needs_dyno(IdleAction::Sleep).contains("window"));
     }
 }

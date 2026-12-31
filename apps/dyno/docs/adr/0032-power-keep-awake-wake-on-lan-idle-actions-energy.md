@@ -368,7 +368,10 @@ beside it. This comes on top of ADR 0027 (43 to 65) and ADR 0031 (20 to 28) for 
 It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
 
 Power is the agent's, so nothing of it changes: keep awake, idle actions, wakes and
-Wake-on-LAN run as set up, also without the app. An action that can cost open work needs the app, see the next amendment.
+Wake-on-LAN run as set up for as long as the agent runs. With "Start at login" on, it goes on after "Quit" on macOS and Linux. Otherwise, and
+always on Windows, "Quit" ends it too, and nothing planned happens until Dyno runs again. Of the scheduled wakes at most the next one still comes
+on macOS and Linux, because the system has it already; what should follow it doesn't happen. An action that can cost open work needs the app as well,
+see the next amendment.
 
 - **Gone with Tauri:** the pages and the submenus as Tauri menu entries. The menus are data now (`power_menu.rs`, `wol_menu.rs`,
   `tray_menu.rs`); a click comes back as the entry's id (`Shell::power_menu_chosen`, `Shell::wol_menu_chosen`).
@@ -396,6 +399,6 @@ Proposed. It changes parts 4 and 5 for the agent of the GPUI version.
   window: macOS calls it hidden in all these cases without saying which, Windows and X11 mostly say nothing. The price: work that isn't saved in
   another program can be lost, and the page says so beside the choice. When the system refuses the notification, the window is enough.
   The agent doesn't notice when the app ends during the rest of the countdown, and goes on: `dyno idle cancel` in the terminal still stops it.
-  Sleeping, and hibernating on Windows, keep open work and go on without the app.
+  Sleeping, and hibernating on Windows, keep open work and need only the agent.
 - **A due wake is saved first,** then its actions start, and the system's next wake is set last. After a crash in between nothing runs twice.
 - **The flight recorder** forgets its seconds when it is switched off or the clock is set back, and saves no capture from old readings.

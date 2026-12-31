@@ -360,6 +360,10 @@ Dyno's own Copy menu, no browser keys.
 **Built** (1.1.0, [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). The Power page (tabs Keep awake, Sleep and shut down, Schedule, Wake devices), the tray menu and the commands `dyno awake`, `dyno idle`, `dyno wake`
 and `dyno wake-schedule`.
 
+Everything here works while Dyno runs. With "Start at login" on, planned sleep, wakes and keep awake go on after "Quit" on macOS and Linux.
+Otherwise, and always on Windows, "Quit" stops them until Dyno runs again. Of the scheduled wakes at most the next one still comes on macOS and
+Linux, because the system has it already.
+
 - **Keep awake:** hold the computer awake for 30 minutes, 1, 2 or 4 hours, until a time of day, until you stop it,
   while a program runs, or while the computer is busy (up to 7 days with `dyno awake on --for`). The hold ends if Dyno restarts.
 - **Idle and timed actions:** sleep, hibernate (Windows and Linux) or shut down after the computer has been truly idle for a
@@ -370,7 +374,8 @@ and `dyno wake-schedule`.
 - **Scheduled wakes:** wake this computer at a time you choose, keep it awake for a while, wake chosen computers and run one
   fixed task. Off until you turn it on in Settings; on macOS and Linux the administrator helper sets the wake.
 - **Wake-on-LAN:** save other computers and wake them, or test whether one wakes; a check of this computer says whether it can
-  be woken. Their passwords are kept by your system's credential store.
+  be woken. Their passwords are kept by the credential store on Windows and Linux,
+  and on macOS in files that only you can read.
 
 ## AI access
 
