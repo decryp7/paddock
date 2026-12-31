@@ -54,7 +54,7 @@ pub(super) fn needs_dyno(action: IdleAction, goes_on: Option<bool>) -> &'static 
             "Dyno has to be running then, because it opens a window with a warning first. After you quit it, nothing happens. \
              \"Start at login\" in the settings opens it when you log in."
         }
-        (false, Some(true)) => "This happens also after you quit Dyno, because \"Start at login\" is on.",
+        (false, Some(true)) => "This happens also after you quit Dyno, because \"Start at login\" is on. Quitting calls off only a warning that has already begun.",
         (false, Some(false) | None) => {
             "Dyno has to be running then. After you quit it, nothing happens. \"Start at login\" in the settings opens it when you log in."
         }

@@ -146,6 +146,7 @@
         "deadline": 1700000060000
       }
     },
+    "powerCountdownEnds",
     {
       "energyReport": {
         "days": 7

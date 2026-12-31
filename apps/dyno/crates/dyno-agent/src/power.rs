@@ -428,6 +428,14 @@ impl PowerCentre {
         self.view()
     }
 
+    /// The person quits Dyno while this agent runs on. A countdown that runs ends as it does with the agent; a snoozed action stays planned.
+    pub fn countdown_ends(&self, shared: &Shared) -> PowerView {
+        if matches!(self.view().idle, IdleView::Countdown { .. }) {
+            self.idle_apply(shared, IdleEvent::Stops);
+        }
+        self.view()
+    }
+
     /// Dyno says that the countdown that ends at `deadline` stands in a window.
     pub fn countdown_shown(&self, shared: &Shared, deadline: Timestamp) -> PowerView {
         self.idle_apply(shared, IdleEvent::Shown { deadline });
@@ -913,6 +921,33 @@ mod tests {
                     .any(|e| e.title.ends_with("was not carried out") && e.detail.contains("updated meanwhile")),
                 "{what}: {told:?}"
             );
+            assert!(actions.requests().is_empty(), "{what}");
+        }
+    }
+
+    /// The person quits Dyno, and a service keeps the agent: nobody could cancel the countdown any more. What only waits stays planned.
+    #[test]
+    fn a_quit_ends_the_countdown_and_nothing_that_waits() {
+        for (what, counts, snoozed, end) in [
+            ("nothing has begun", false, false, None),
+            ("the warning runs", true, false, Some(TimedEnd::Missed)),
+            ("it is snoozed", true, true, Some(TimedEnd::Began)),
+        ] {
+            let (_tmp, shared, actions) = without_threads();
+            let entry = || lock(&shared.core).settings.power.timed.entries[0].clone();
+            let next = entry().next_at;
+            if counts {
+                shared.power.skew_clock(next.unwrap().since(now()));
+                shared.power.idle_tick(&shared);
+            }
+            if snoozed {
+                shared.power.idle_snooze(&shared, 5);
+            }
+            let view = shared.power.countdown_ends(&shared);
+            assert!(!matches!(view.idle, IdleView::Countdown { .. }), "{what}");
+            assert_eq!(entry().last_run.map(|run| run.end), end, "{what}");
+            assert_eq!(view.timed.snoozed.is_some(), snoozed, "{what}");
+            assert_eq!(entry().next_at == next, !counts, "{what}");
             assert!(actions.requests().is_empty(), "{what}");
         }
     }

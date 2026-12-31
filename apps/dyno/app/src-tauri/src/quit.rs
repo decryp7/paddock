@@ -181,6 +181,25 @@ pub fn resume_at_start(
     location: Result<(), String>,
     service: &mut dyn crate::login::AgentService,
 ) -> StartOutcome {
+    start_again(root, state, location, service, Files::AsBefore)
+}
+
+/// Whether an update has replaced Dyno's files since the service was stopped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Files {
+    /// They are the same.
+    AsBefore,
+    /// They may be new ones, and this process is still the Dyno of before.
+    Replaced,
+}
+
+fn start_again(
+    root: &Path,
+    state: &dyn Fn() -> Result<ServiceState, String>,
+    location: Result<(), String>,
+    service: &mut dyn crate::login::AgentService,
+    files: Files,
+) -> StartOutcome {
     let Some(at) = peek_marker(root) else {
         return StartOutcome::NoMarker;
     };
@@ -207,7 +226,10 @@ pub fn resume_at_start(
         }
         Resume::StartService => {
             let began = std::time::Instant::now();
-            let result = service.resume();
+            let result = match files {
+                Files::AsBefore => service.resume(),
+                Files::Replaced => service.resume_replaced(),
+            };
             // A resume that did not fail is done; one that failed keeps the marker, so the next start tries again (the repair
             // is bounded by its attempts).
             if result.is_ok() {
@@ -415,7 +437,7 @@ pub fn longest_quit(timings: StopTimings) -> Duration {
 /// An agent may still run, and why. The app ends all the same.
 pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, String> {
     let timings = StopTimings {
-        gone_wait: timings.gone_wait.saturating_sub(end_the_benchmark(&steps.link)),
+        gone_wait: timings.gone_wait.saturating_sub(end_what_needs_dyno(&steps.link)),
         ..timings
     };
     let ((), work_ended) = close(steps, |_| ());
@@ -437,21 +459,28 @@ pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, 
 /// agent without a service doesn't come back. When the service can't be started, the marker stays for the next start. It waits for the
 /// system, so call it on a thread of its own. `work` is from [`crate::service_ops::ServiceOps::begin_again`]. Whether a service keeps
 /// measuring now.
-pub fn bring_back(steps: &ThisDyno, work: &crate::service_ops::Operation) -> bool {
+pub fn bring_back(steps: &ThisDyno, work: &crate::service_ops::Operation, files: Files) -> bool {
     let state = || steps.login.service(crate::service_ops::OpCancel::only_to_look()).state();
     let mut service = steps.login.service(work.cancel());
-    let outcome = resume_at_start(steps.link.dirs.root(), &state, steps.login.location(), service.as_mut());
+    let outcome = start_again(steps.link.dirs.root(), &state, steps.login.location(), service.as_mut(), files);
     log::info!("After an update that this Dyno prepared: {outcome:?}");
     matches!(outcome, StartOutcome::Resumed(Ok(true))) || state().is_ok_and(keeps_measuring)
 }
 
-/// Nobody could cancel a benchmark any more when a service keeps its agent, and it loads the computer for minutes. The link ends after
-/// this, so the agent is asked first. Tells how long that took.
-fn end_the_benchmark(link: &crate::link::AgentLink) -> Duration {
+/// Nobody could cancel a benchmark or a countdown any more when a service keeps its agent. The link ends after this, so the agent is asked
+/// first. Tells how long that took.
+fn end_what_needs_dyno(link: &crate::link::AgentLink) -> Duration {
     let begun = Instant::now();
     if !link.connected() {
-        log::info!("Quit: no agent answers, so no benchmark is cancelled");
+        log::info!("Quit: no agent answers, so no benchmark and no countdown is cancelled");
         return begun.elapsed();
+    }
+    // The countdown first: it can cost open work.
+    match link.call_within(dyno_core::protocol::Request::PowerCountdownEnds, CANCEL_WAIT) {
+        Ok(_) => log::info!("Quit: a countdown that runs is called off"),
+        Err(e) => {
+            log::warn!(Error = e.message.as_str(); "Quit: the agent didn't say whether it called off the countdown, so one may still run")
+        }
     }
     match link.call_within(dyno_core::protocol::Request::CancelBenchmark, CANCEL_WAIT) {
         Ok(_) => log::info!("Quit: a benchmark that runs is cancelled"),

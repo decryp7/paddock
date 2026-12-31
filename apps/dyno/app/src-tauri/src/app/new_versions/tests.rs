@@ -205,8 +205,26 @@ fn the_service_goes_on_after_an_install_at_quit(cx: &mut TestAppContext) {
         !ran.lock().unwrap().is_empty() && stage.agent.runs() && stage.login.supervises()
     });
     assert_eq!(*ran.lock().unwrap(), [false], "it had ended before");
+    assert!(
+        crate::testrig::noted(&stage.login.log).iter().any(|l| l.contains("replaced files")),
+        "macOS has to hear of the new files"
+    );
     let root = stage.link().dirs.root().to_path_buf();
     stage.until("nothing is left to do for the next start", || quit::peek_marker(&root).is_none());
+}
+
+/// The system may refuse the new files until the new Dyno registers them. Then its next start brings the service back.
+#[gpui::test]
+fn a_service_that_the_system_refuses_after_an_install_at_quit_waits_for_the_next_start(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
+    *stage.login.fails.lock().unwrap() = Some("spawn failed".into());
+    page.click("updates-on-quit");
+    stage.cx.update(paddock_desktop::windows::quit);
+    stage.until("the system was asked", || stage.login.fails.lock().unwrap().is_none());
+    assert_eq!(*ran.lock().unwrap(), [false], "it is installed");
+    assert!(!stage.agent.runs());
+    assert!(quit::peek_marker(stage.link().dirs.root()).is_some());
 }
 
 /// Something else of Dyno's may still run, so nothing is installed and Dyno stays. The service comes back at once, and the message says so.

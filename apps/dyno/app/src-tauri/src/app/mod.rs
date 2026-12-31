@@ -427,7 +427,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
             if !updates {
                 return has_stayed(&worked, left, cx);
             }
-            let back = service_comes_back(cx);
+            let back = service_comes_back(quit::Files::AsBefore, cx);
             cx.spawn(async move |cx| {
                 let left = if back.await { Some(Left::TheService) } else { left };
                 cx.update(|cx| has_stayed(&worked, left, cx));
@@ -436,7 +436,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
         })),
         if_ends: updates.then(|| -> windows::IfEnds {
             Box::new(|cx| {
-                let back = service_comes_back(cx);
+                let back = service_comes_back(quit::Files::Replaced, cx);
                 cx.background_spawn(back.map(drop))
             })
         }),
@@ -444,14 +444,14 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
 }
 
 /// Starts the service again that was stopped for an update. True: it measures.
-fn service_comes_back(cx: &App) -> impl std::future::Future<Output = bool> + Send + use<> {
+fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<Output = bool> + Send + use<> {
     let steps = cx.global::<Dyno>().started.stop_steps();
     // Before anybody can quit again: the next quit has to wait for it.
     let work = steps.ops.begin_again();
     let (tell, told) = futures::channel::oneshot::channel();
     let runs = crate::background::run("dyno-service-back", move || {
         // Nobody listens any more when the program has gone.
-        let _ = tell.send(quit::bring_back(&steps, &work));
+        let _ = tell.send(quit::bring_back(&steps, &work, files));
     });
     if !runs {
         log::error!("the computer has no room for one more thread, so the service comes back at the next start");

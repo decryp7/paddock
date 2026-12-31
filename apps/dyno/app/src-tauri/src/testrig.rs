@@ -660,6 +660,11 @@ impl AgentService for Item {
         }
         Ok(true)
     }
+    fn resume_replaced(&mut self) -> Result<bool, String> {
+        self.did("replaced files");
+        self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)?;
+        self.resume()
+    }
 }
 
 impl Autostart for Item {

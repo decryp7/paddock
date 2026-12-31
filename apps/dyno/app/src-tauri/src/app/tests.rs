@@ -927,6 +927,22 @@ fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
 }
 
+/// A service goes on measuring after Quit, but nobody could cancel the countdown any more. So it ends, and is told as not carried out.
+#[gpui::test]
+fn a_quit_calls_off_the_countdown_that_a_service_would_carry_out(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    for action in [IdleAction::Sleep, IdleAction::ShutDown] {
+        let serves = |_: &std::path::Path, login: &FakeLogin| *login.state.lock().unwrap() = Ok(SUPERVISED);
+        let stage = Stage::made(cx, true, &serde_json::json!({}), serves, None);
+        let shared = plans(&stage, action);
+        stage.until("the countdown runs", || ended(&shared) == Some(TimedEnd::Began));
+        stage.cx.update(windows::quit);
+        stage.until("it is called off", || ended(&shared) == Some(TimedEnd::Missed));
+        assert!(stage.agent.runs(), "the service goes on");
+    }
+}
+
 /// The button of the message ends the countdown in the agent, not only on the screen.
 #[gpui::test]
 fn the_button_of_the_warning_stops_the_shutdown(cx: &mut TestAppContext) {
