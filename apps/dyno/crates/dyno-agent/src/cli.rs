@@ -548,6 +548,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     drop((peer, listener));
     running.stop();
     paddock_proc::cleanup::remove_dir_all_warn(&tmp);
+    let cores = dyno_core::threads::logical_cores().inspect_err(|why| eprintln!("{why}")).ok();
     let report = serde_json::json!({
         "subscriber": who,
         "seconds": started.elapsed().as_secs_f32(),
@@ -556,7 +557,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
         "residentMegabytes": rss as f64 / 1_048_576.0,
         "agentReportedCpuPercentOfOneCore": reported.and_then(|own| own.agent_cpu()),
         "agentReportedMegabytes": reported.and_then(|own| own.agent_memory()).map(|bytes| bytes as f64 / 1_048_576.0),
-        "logicalCores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+        "logicalCores": cores,
         "note": "in-process agent + one subscriber asking for the full process list; the sampling loop adapts to the load",
     });
     println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);

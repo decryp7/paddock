@@ -135,9 +135,10 @@ pub struct Memory {
     pub available: Option<u64>,
 }
 
-/// The memory metrics, each from every repetition. Refused with the reason when the machine has too little free memory.
+/// The memory metrics on one thread and on `threads`, each from every repetition. Refused with the reason when the machine has too little free memory.
 pub fn run(
     m: Memory,
+    threads: usize,
     budget: Duration,
     repeats: Repeats,
     clock: &dyn Clock,
@@ -146,7 +147,6 @@ pub fn run(
 ) -> Result<Vec<BenchMetric>, String> {
     let bytes = array_bytes(m.caches, m.available)?;
     let mut arrays = Arrays::new(bytes);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(256);
     // The latency chain's top size stays within the same eighth of the free memory.
     let top = m.available.map_or(256 * 1024 * 1024, |a| a / 8);
     let points: Vec<u64> = sweep().into_iter().filter(|p| *p <= top).collect();
@@ -315,6 +315,7 @@ mod tests {
         };
         let out = run(
             m,
+            2,
             Duration::from_millis(5),
             r,
             &paddock_bench::SystemClock::new(),
@@ -334,6 +335,7 @@ mod tests {
         };
         let e = run(
             tight,
+            2,
             Duration::from_millis(5),
             r,
             &paddock_bench::SystemClock::new(),

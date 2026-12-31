@@ -5,7 +5,7 @@ use crate::agent::{lock, now, Shared, RECENT_SAMPLES};
 use dyno_core::grouping::{group, AppGroup};
 use dyno_core::metrics::{derive_pressure, MemoryPressure, SystemSample};
 use dyno_core::ports::{PlatformError, ProcessSource, SystemSensors};
-use dyno_core::process::ProcessSample;
+use dyno_core::process::{Measured, ProcessSample, UnavailableReason};
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, OwnCost, TimelineEvent, TimelineEventKind};
 use dyno_core::recorder::system_interval_ms;
 use dyno_core::sampling::{intervals, Intervals, Load};
@@ -200,9 +200,13 @@ impl Sampler {
     }
 
     /// What the agent itself needs, from the process table.
-    fn measure_self(&mut self, procs: &[ProcessSample], cores: usize) {
+    fn measure_self(&mut self, procs: &[ProcessSample], cores: Option<usize>) {
         self.own = procs.iter().find(|p| p.pid == std::process::id()).map(|me| OwnCost {
-            cpu: me.cpu.map(|share| share * cores as f32),
+            // The table counts in shares of the whole computer.
+            cpu: match cores {
+                Some(cores) => me.cpu.map(|share| share * cores as f32),
+                None => Measured::unavailable(UnavailableReason::NotSupported),
+            },
             memory: me.memory,
         });
     }
@@ -754,15 +758,19 @@ mod tests {
         let (_shared, mut sampler, _pending, _rx, _tmp) = refused_alerts_rig();
         assert_eq!(sampler.own, None);
         let me = process(std::process::id(), "dyno-agent", 0.5);
-        sampler.measure_self(&[process(100, "busy", 60.0), me.clone()], 4);
+        sampler.measure_self(&[process(100, "busy", 60.0), me.clone()], Some(4));
         let own = sampler.own.unwrap();
         assert_eq!((own.cpu, own.memory), (Measured::Value(2.0), me.memory));
         let reason = UnavailableReason::NotPermitted;
         let (cpu, memory) = (Measured::Unavailable { reason }, Measured::Unavailable { reason });
-        sampler.measure_self(&[ProcessSample { cpu, memory, ..me }], 4);
+        sampler.measure_self(&[ProcessSample { cpu, memory, ..me.clone() }], Some(4));
         assert_eq!(sampler.own, Some(OwnCost { cpu, memory }));
-        sampler.measure_self(&[process(100, "busy", 60.0)], 4);
+        sampler.measure_self(&[process(100, "busy", 60.0)], Some(4));
         assert_eq!(sampler.own, None, "the last value isn't one of now");
+        // Without the number of processors its share of all of them says nothing about one.
+        sampler.measure_self(std::slice::from_ref(&me), None);
+        let own = sampler.own.unwrap();
+        assert_eq!((own.cpu.value(), own.memory), (None, me.memory));
     }
 
     fn full_disk(t: Timestamp) -> SystemSample {

@@ -139,6 +139,7 @@ fn main() -> ExitCode {
         sustained_secs: parsed.sustained_secs,
         sustained_write_mib: parsed.sustained_write_mib,
         free_margin_mib: parsed.free_margin_mib,
+        cores: dyno_core::threads::logical_cores(),
         available_memory: parsed.avail_mib.map(|m| m.saturating_mul(1024 * 1024)),
     };
     let status = match run(parsed.kind, &settings, &*emitter) {

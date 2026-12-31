@@ -159,7 +159,7 @@ fn key_of(e: &ProcessEntry) -> Option<(Pid, i64)> {
 
 /// The rates of `now` since `before` over `dt`, on a machine with `cores` cores. `None` when the two are not the same process
 /// or no time passed. A counter that went backwards (a reused handle) is not a rate.
-pub fn rates_between(before: &ProcessEntry, now: &ProcessEntry, dt: Duration, cores: usize) -> Option<Rates> {
+pub fn rates_between(before: &ProcessEntry, now: &ProcessEntry, dt: Duration, cores: Option<usize>) -> Option<Rates> {
     let (a, b) = (key_of(before)?, key_of(now)?);
     if a != b || dt.is_zero() {
         return None;
@@ -173,7 +173,8 @@ pub fn rates_between(before: &ProcessEntry, now: &ProcessEntry, dt: Duration, co
         Some(rate)
     };
     let cpu = rate(before.cpu_time_ms, now.cpu_time_ms)
-        .map(|ms_per_s| (ms_per_s / 1_000.0 / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32);
+        .zip(cores)
+        .map(|(ms_per_s, cores)| (ms_per_s / 1_000.0 / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32);
     Some(Rates {
         cpu,
         read_bps: rate(before.disk_read_bytes, now.disk_read_bytes),
@@ -245,10 +246,10 @@ pub fn sample_of(e: &ProcessEntry, rates: Option<Rates>) -> ProcessSample {
 pub fn others_of(
     total: &dyno_core::helper_processes::OthersTotal,
     before: Option<(&dyno_core::helper_processes::OthersTotal, Duration)>,
-    cores: usize,
+    cores: Option<usize>,
 ) -> OtherUsers {
-    let cpu = before
-        .and_then(|(b, dt)| {
+    let rate = |cores: usize| {
+        before.and_then(|(b, dt)| {
             // All other accounts together are always the same thing.
             let look = |ms: u64| Look {
                 of: &(),
@@ -257,7 +258,11 @@ pub fn others_of(
             let [ms_per_s] = per_second(Some(look(b.cpu_time_ms)), look(total.cpu_time_ms), dt).ok()?;
             Some((ms_per_s / 1_000.0 / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32)
         })
-        .map_or(Measured::unavailable(UnavailableReason::NotYet), Measured::Value);
+    };
+    let cpu = match cores {
+        Some(cores) => rate(cores).map_or(Measured::unavailable(UnavailableReason::NotYet), Measured::Value),
+        None => Measured::unavailable(UnavailableReason::NotSupported),
+    };
     OtherUsers {
         count: total.processes,
         cpu,
@@ -279,8 +284,8 @@ pub struct SweepView {
     pub lists_others: bool,
 }
 
-/// Turns `now` into a view, with rates from `before` (the previous sweep).
-pub fn view_of(now: &RawSweep, before: Option<&RawSweep>, cores: usize) -> SweepView {
+/// Turns `now` into a view, with rates from `before` (the previous sweep). Without the number of `cores` no program's share of the CPU is known.
+pub fn view_of(now: &RawSweep, before: Option<&RawSweep>, cores: Option<usize>) -> SweepView {
     let index: HashMap<(Pid, i64), &ProcessEntry> = before
         .map(|b| b.entries.iter().filter_map(|e| key_of(e).map(|k| (k, e))).collect())
         .unwrap_or_default();
@@ -292,7 +297,11 @@ pub fn view_of(now: &RawSweep, before: Option<&RawSweep>, cores: usize) -> Sweep
             let rates = key_of(e)
                 .and_then(|k| index.get(&k))
                 .and_then(|old| rates_between(old, e, dt, cores));
-            sample_of(e, rates)
+            let mut sample = sample_of(e, rates);
+            if cores.is_none() {
+                sample.cpu = Measured::unavailable(UnavailableReason::NotSupported);
+            }
+            sample
         })
         .collect();
     let others = now
@@ -441,7 +450,7 @@ impl SweepStore {
 pub struct SweepWorker {
     first: HelperFirst<Sweeper>,
     store: SweepStore,
-    cores: usize,
+    cores: Option<usize>,
     before: Option<RawSweep>,
     /// The helper epoch of the last sweep: a flip (turned on or off, repaired) drops what was kept.
     epoch: u64,
@@ -450,7 +459,7 @@ pub struct SweepWorker {
 
 impl SweepWorker {
     /// A worker that reads through `port` into `store`.
-    pub fn new(port: Box<dyn HelperPort>, store: SweepStore, cores: usize) -> SweepWorker {
+    pub fn new(port: Box<dyn HelperPort>, store: SweepStore, cores: Option<usize>) -> SweepWorker {
         let reading = Sweeper::new(store.clock.clone());
         SweepWorker {
             first: HelperFirst::new(reading, port),
@@ -539,7 +548,7 @@ impl HelperFirstProcesses {
         local: Box<dyn ProcessSource>,
         port: Box<dyn HelperPort>,
         clock: Arc<dyn Clock>,
-        cores: usize,
+        cores: Option<usize>,
         period: SweepPeriod,
         cancel: CancelToken,
     ) -> HelperFirstProcesses {
@@ -674,7 +683,7 @@ mod tests {
         let clock = FakeClock::new();
         let c = centre(&Net::new(up, script), &clock);
         let store = SweepStore::new(Arc::new(clock.clone()));
-        (SweepWorker::new(port(&c), store.clone(), 4), store, clock)
+        (SweepWorker::new(port(&c), store.clone(), Some(4)), store, clock)
     }
 
     /// A local table that sees the caller's process and cannot read another account's.
@@ -801,15 +810,38 @@ mod tests {
     }
 
     #[test]
+    fn without_the_number_of_processors_no_share_of_the_cpu_is_made_up() {
+        let sweep = |ms, at| RawSweep {
+            at: Duration::from_secs(at),
+            entries: vec![entry(9, OwnerKind::OtherUser, Some("sam"), ms)],
+            others: Some(OthersTotal {
+                processes: 3,
+                memory_bytes: 3 << 30,
+                cpu_time_ms: ms,
+            }),
+            truncated: false,
+            pages: 1,
+        };
+        let view = view_of(&sweep(3_000, 5), Some(&sweep(1_000, 0)), None);
+        let not_known = Measured::unavailable(UnavailableReason::NotSupported);
+        assert_eq!((view.samples[0].cpu, view.others.unwrap().cpu), (not_known, not_known));
+        assert_eq!(
+            view.samples[0].disk_read_bps,
+            Measured::Value(40_000.0),
+            "the disk needs no processors"
+        );
+    }
+
+    #[test]
     fn rates_need_the_same_process_not_just_the_same_pid() {
         let (a, mut b) = (entry(9, OwnerKind::Caller, None, 100), entry(9, OwnerKind::Caller, None, 900));
         b.started = Some(99);
-        assert_eq!(rates_between(&a, &b, Duration::from_secs(1), 1), None);
+        assert_eq!(rates_between(&a, &b, Duration::from_secs(1), Some(1)), None);
         b.started = None;
-        assert_eq!(rates_between(&a, &b, Duration::from_secs(1), 1), None);
+        assert_eq!(rates_between(&a, &b, Duration::from_secs(1), Some(1)), None);
         let mut back = entry(9, OwnerKind::Caller, None, 50);
         back.disk_read_bytes = Some(0);
-        let r = rates_between(&a, &back, Duration::from_secs(1), 1).unwrap();
+        let r = rates_between(&a, &back, Duration::from_secs(1), Some(1)).unwrap();
         assert_eq!((r.cpu, r.read_bps), (None, None), "a counter that went backwards is not a rate");
     }
 
@@ -915,7 +947,7 @@ mod tests {
         let clock = FakeClock::new();
         let c = centre(&net, &clock);
         let store = SweepStore::new(Arc::new(clock.clone()));
-        let mut w = SweepWorker::new(port(&c), store.clone(), 1);
+        let mut w = SweepWorker::new(port(&c), store.clone(), Some(1));
         w.sweep_once();
         net.set(crate::helper_first::testkit::Mode::Absent);
         c.forget_ready();
@@ -977,7 +1009,7 @@ mod tests {
         );
         let c = centre(&net, &clock);
         let store = SweepStore::new(Arc::new(clock.clone()));
-        let mut w = SweepWorker::new(port(&c), store.clone(), 1);
+        let mut w = SweepWorker::new(port(&c), store.clone(), Some(1));
         w.sweep_once();
         let mut src = HelperFirstProcesses::new(Box::new(Local(vec![])), store.clone());
         assert!(src.processes().is_empty(), "the call hung");
@@ -1016,10 +1048,10 @@ mod tests {
             helper_sweep_ms: Some(12_000),
             ..Default::default()
         };
-        let w = SweepWorker::new(port(&c), store, 1).with_period(Arc::new(move || sampling.helper_sweep()));
+        let w = SweepWorker::new(port(&c), store, Some(1)).with_period(Arc::new(move || sampling.helper_sweep()));
         w.run(&CancelToken::new());
         assert_eq!(*clock.1.lock().unwrap(), [Duration::from_secs(12)]);
-        let auto = SweepWorker::new(port(&c), SweepStore::new(clock.clone()), 1);
+        let auto = SweepWorker::new(port(&c), SweepStore::new(clock.clone()), Some(1));
         auto.run(&CancelToken::new());
         assert_eq!(clock.1.lock().unwrap()[1], SWEEP_PERIOD, "without a setting the default stands");
     }
@@ -1044,7 +1076,7 @@ mod tests {
         };
         let (a, b) = (mk(0), mk(1_000));
         let t = std::time::Instant::now();
-        let view = view_of(&b, Some(&a), 8);
+        let view = view_of(&b, Some(&a), Some(8));
         let rates = t.elapsed();
         let local: Vec<ProcessSample> = (1..=n / 2).map(|p| proc(p, None, "x", 1.0, 1)).collect();
         let t = std::time::Instant::now();
