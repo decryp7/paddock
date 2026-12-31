@@ -993,6 +993,9 @@ fn the_icons_mark_the_alarms_of_the_real_list(cx: &mut gpui::TestAppContext) {
     let stage = crate::app::tests::Stage::new(cx);
     let shell = stage.shell();
     assert_eq!(shell.alarmed(), []);
+    // At its next sample the agent would end the alarm again, because no rule of the settings has this name.
+    let held = stage.agent.fake.hold_samples();
+    assert!(held.wait_parked(paddock_testkit::HANG_GUARD), "the agent waits for the sensors");
     {
         let shared = stage.agent.shared();
         let mut core = dyno_agent::agent::lock(&shared.core);
@@ -1011,6 +1014,11 @@ fn the_icons_mark_the_alarms_of_the_real_list(cx: &mut gpui::TestAppContext) {
         alarms: 1,
     });
     stage.until("the icon marks it", || shell.alarmed() == [Metric::Memory]);
+    let said = "alarms that hold, read from the agent: 1; the icons mark Memory";
+    assert!(crate::logging::testlog::lines().iter().any(|line| line.contains(said)));
+    // The agent ends it now, and that is newer than the list.
+    drop(held);
+    stage.until("the mark is gone", || shell.alarmed().is_empty());
 }
 
 /// "Keep awake" is in the tray menu while its setting is on.
