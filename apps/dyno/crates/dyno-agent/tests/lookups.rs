@@ -3,7 +3,7 @@
 //! Right-click search, hash search, startup filter and network change events end to end over the fake
 //! platform: a real IPC connection and a real SQLite file in a temp folder. Files are created only in temp folders.
 
-use dyno_agent::cli::{ask, connect, run_job};
+use dyno_agent::cli::{ask, ask_as, connect, run_job};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::history::HistoryRange;
@@ -11,6 +11,7 @@ use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::netchange::{Link, LinkKind, NetState};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request, TimelineEventKind};
+use dyno_core::read_at::Wants;
 use dyno_core::startup::{ImpactRating, StartupEntry, StartupFilter, StartupImpact, StartupLocation, StartupState};
 use dyno_core::time::Timestamp;
 use dyno_core::weblinks::HashSource;
@@ -246,6 +247,25 @@ fn the_startup_list_is_filtered_by_the_engine_with_counts() {
         }
     )
     .is_err());
+}
+
+/// The Mac's login items are kept for five minutes. Only a person who reads again waits for the system.
+#[test]
+fn the_startup_list_is_read_anew_only_for_a_person_who_reads_again() {
+    let h = Harness::start(|f| f.with(|s| s.startup = vec![startup("a", "/tmp/a")]));
+    h.wait_for_process(100);
+    let peer = h.client();
+    let overview = || Request::StartupOverview {
+        filter: StartupFilter::default(),
+    };
+    for request in [overview(), Request::Health] {
+        let refreshes = |wants| {
+            let before = h.fake.with(|s| s.startup_refreshes);
+            ask_as(&peer, request.clone(), wants, Duration::from_secs(30)).unwrap();
+            h.fake.with(|s| s.startup_refreshes) - before
+        };
+        assert_eq!((refreshes(Wants::WhatIsKept), refreshes(Wants::Anew)), (0, 1), "{request:?}");
+    }
 }
 
 #[test]

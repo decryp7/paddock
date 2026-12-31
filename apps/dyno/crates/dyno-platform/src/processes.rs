@@ -470,6 +470,21 @@ fn parents_known(known: Vec<ParentLink>, complete: bool) -> ListOrReason<ParentL
     }
 }
 
+#[cfg(test)]
+mod parents_tests {
+    use super::*;
+
+    #[test]
+    fn a_chain_that_ends_too_early_says_so() {
+        let link = |pid| ParentLink { pid, name: "x".into() };
+        let items = |items, truncated| ListOrReason::Items { items, truncated };
+        assert_eq!(parents_known(vec![], true), items(vec![], false), "the system started it");
+        assert!(matches!(parents_known(vec![], false), ListOrReason::Unavailable(_)));
+        assert_eq!(parents_known(vec![link(1)], true), items(vec![link(1)], false));
+        assert_eq!(parents_known(vec![link(9)], false), items(vec![link(9)], true));
+    }
+}
+
 /// Why a detail is missing that the system tells for some processes only.
 const NOT_TOLD: &str = "The system does not tell it for this process. It may belong to another account, or it has just ended.";
 

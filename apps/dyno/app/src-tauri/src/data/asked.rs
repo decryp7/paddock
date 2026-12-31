@@ -598,6 +598,127 @@ mod tests {
         page.vanish();
     }
 
+    /// Only a person who reads again makes the agent read. Whoever comes to a page, and Dyno itself, get what is kept.
+    #[gpui::test]
+    fn what_the_agent_is_asked_to_bring_follows_from_who_asks(cx: &mut TestAppContext) {
+        type Act = fn(&mut Asked<Alerts>, &mut Context<Asked<Alerts>>);
+        let rows: [(&str, Act, Wants); 8] = [
+            ("the page is opened", |a, cx| a.first(Alerts(5), cx), Wants::WhatIsKept),
+            ("another one is chosen", |a, cx| a.ask(Alerts(5), cx), Wants::WhatIsKept),
+            (
+                "the page is opened again",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.answer(Ok(1), cx);
+                    a.again_quietly(cx);
+                },
+                Wants::WhatIsKept,
+            ),
+            (
+                "another agent came",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.answer(Ok(1), cx);
+                    a.anew(cx);
+                },
+                Wants::WhatIsKept,
+            ),
+            (
+                "the person reads again",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.answer(Ok(1), cx);
+                    a.again(cx);
+                },
+                Wants::Anew,
+            ),
+            (
+                "while what is kept is on its way",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.again(cx);
+                },
+                Wants::Anew,
+            ),
+            (
+                "twice",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.again(cx);
+                    a.again(cx);
+                },
+                Wants::Anew,
+            ),
+            (
+                "and then chooses another one",
+                |a, cx| {
+                    a.ask(Alerts(5), cx);
+                    a.again(cx);
+                    a.ask(Alerts(7), cx);
+                },
+                Wants::WhatIsKept,
+            ),
+        ];
+        let stage = Stage::new(cx);
+        for (who, act, brings) in rows {
+            let asked = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
+            assert_eq!(
+                change(&stage, &asked, |a, cx| {
+                    act(a, cx);
+                    a.brings
+                }),
+                brings,
+                "{who}"
+            );
+        }
+    }
+
+    /// The person reads again while nobody answers. The next agent reads for them, and doesn't give what it has kept.
+    #[gpui::test]
+    fn a_wish_to_read_again_outlives_the_connection(cx: &mut TestAppContext) {
+        fn check<Q: Question>(stage: &Stage, question: Q) -> Entity<Asked<Q>> {
+            let asked = stage.cx.update(|cx| cx.new(Asked::<Q>::new));
+            change(stage, &asked, |a, cx| {
+                a.chosen = Some(question);
+                a.again(cx);
+                a.answer(Err(CommandError::unavailable()), cx);
+            });
+            assert!(matches!(state(stage, &asked), Shows::Unknown(Trouble::Away(_))));
+            asked
+        }
+        let stage = Stage::new(cx);
+        stage.agent.tools("linux", Tools::new([("systemd-inhibit", BLOCKER)]));
+        let hold = crate::data::tests::silence(&stage);
+        stage.link().reconnect();
+        stage.until("nobody answers", || stage.cx.read(|cx| standing(cx).away().is_some()));
+        let (alerts, awake) = (check(&stage, Alerts(5)), check(&stage, Awake("A")));
+        drop(hold);
+        stage.until("both are read", || {
+            matches!(state(&stage, &alerts), Shows::Then(..)) && matches!(state(&stage, &awake), Shows::Then(..))
+        });
+        assert_eq!(change(&stage, &alerts, |a, _| a.brings), Wants::Anew);
+        assert_eq!(change(&stage, &awake, |a, _| a.brings), Wants::Anew);
+    }
+
+    /// The agent does one job of a kind at a time: a click on "Read again" ends the one that brings what is kept, a second click ends
+    /// nothing.
+    #[gpui::test]
+    fn a_second_click_on_read_again_does_not_begin_the_job_again(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let (tools, goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+        stage.agent.tools("linux", tools);
+        let asked = stage.cx.update(|cx| cx.new(Asked::<Awake>::new));
+        let gives_way = || change(&stage, &asked, |a, _| a.another);
+        change(&stage, &asked, |a, cx| a.ask(Awake("A"), cx));
+        change(&stage, &asked, |a, cx| a.again(cx));
+        assert!(gives_way());
+        drop(goes_on);
+        stage.until("the reading for the person began", || !gives_way());
+        change(&stage, &asked, |a, cx| a.again(cx));
+        assert!(!gives_way());
+        stage.until("it is read", || matches!(state(&stage, &asked), Shows::Then(..)));
+    }
+
     /// The person chooses another folder while the first is searched, and then cancels.
     #[gpui::test]
     fn a_job_gives_way_to_the_newer_question_and_its_cancel_is_told(cx: &mut TestAppContext) {

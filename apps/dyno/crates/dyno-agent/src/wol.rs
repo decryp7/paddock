@@ -8,6 +8,7 @@
 
 use crate::agent::{lock, now, Shared};
 use dyno_core::metrics::Reading;
+use dyno_core::network_names::HostName;
 use dyno_core::power::Capability;
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::wol::plan::plan_sends;
@@ -174,16 +175,7 @@ impl WolCentre {
             .map(|n| n.ip.clone())
             .take(dyno_core::network_names::MAX_RESOLVE)
             .collect();
-        let names = shared.network.resolve(&ips);
-        for n in out.iter_mut() {
-            n.name = match &names {
-                Err(e) => Reading::unavailable(e.message.clone()),
-                Ok(names) => names.iter().find(|h| h.address == n.ip).map_or_else(
-                    || Reading::unavailable("Dyno asks for the names of the first ones only: the list is long."),
-                    |h| h.name.clone(),
-                ),
-            };
-        }
+        name(&mut out, &shared.network.resolve(&ips));
         log::info!(target: "dyno_agent::wol", "neighbour table read: {found} entries, {} unsaved, in {} ms", out.len(), t.elapsed().as_millis());
         Ok(out)
     }
@@ -431,5 +423,53 @@ impl WolCentre {
             }
             Err(e) => log::warn!(target: "dyno_agent::wol", "could not save how the wake of device {id} ended: {e}"),
         }
+    }
+}
+
+/// Gives each neighbour its name, or why it has none.
+fn name(neighbours: &mut [Neighbour], names: &Result<Vec<HostName>, AgentError>) {
+    for n in neighbours {
+        n.name = match names {
+            Err(e) => Reading::unavailable(e.message.clone()),
+            Ok(names) => names.iter().find(|h| h.address == n.ip).map_or_else(
+                || Reading::unavailable("Dyno asks for the names of the first ones only: the list is long."),
+                |h| h.name.clone(),
+            ),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_neighbour_without_a_name_says_why() {
+        let of = |ip: &str| Neighbour {
+            name: Reading::unavailable(dyno_core::wol::NAME_NOT_ASKED),
+            mac: dyno_core::wol::Mac([2, 0, 0, 0, 0, 1]),
+            ip: ip.into(),
+            interface: "en0".into(),
+            state: dyno_core::wol::NeighbourState::Reachable,
+        };
+        let named = |address: &str, name| HostName {
+            address: address.into(),
+            name,
+        };
+        let mut list = [of("192.0.2.1"), of("192.0.2.2"), of("192.0.2.3"), of("192.0.2.4")];
+        name(
+            &mut list,
+            &Ok(vec![
+                named("192.0.2.1", Reading::Available(Some("nas".into()))),
+                named("192.0.2.2", Reading::Available(None)),
+                named("192.0.2.3", Reading::unavailable("no answer")),
+            ]),
+        );
+        assert_eq!(list[0].name, Reading::Available(Some("nas".into())));
+        assert_eq!(list[1].name, Reading::Available(None), "the name server knows none");
+        assert_eq!(list[2].name, Reading::unavailable("no answer"));
+        assert!(list[3].name.unavailable_reason().is_some_and(|why| why.contains("first ones only")));
+        name(&mut list, &Err(internal("no resolver")));
+        assert!(list.iter().all(|n| n.name.unavailable_reason() == Some("no resolver")));
     }
 }

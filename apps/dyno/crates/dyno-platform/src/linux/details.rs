@@ -336,11 +336,11 @@ mod tests {
             Some(Path::new("/usr/bin/app")),
             &mut det,
         );
-        assert_eq!(det.priority, Some(Priority::BelowNormal));
-        assert_eq!(det.efficiency_mode, Some(true));
-        assert_eq!(det.affinity, Some(0xf));
-        assert_eq!(det.threads, Some(7));
-        assert_eq!(det.handles, Some(6));
+        assert_eq!(det.priority, Reading::Available(Priority::BelowNormal));
+        assert_eq!(det.efficiency_mode, Reading::Available(true));
+        assert_eq!(det.affinity, Reading::Available(0xf));
+        assert_eq!(det.threads, Reading::Available(7));
+        assert_eq!(det.handles, Reading::Available(6));
         assert_eq!(
             det.open_files,
             ListOrReason::Items {
@@ -370,7 +370,10 @@ mod tests {
             }
         );
         assert!(matches!(&det.signature, SignatureInfo::Signed(m) if m.contains("package app")));
-        assert_eq!(det.startup_source.as_deref(), Some("systemd user service app.service"));
+        assert_eq!(
+            det.startup_source,
+            Reading::Available(Some("systemd user service app.service".into()))
+        );
     }
 
     /// Review P2-5: a signature probe that answers nothing gives Unknown, never a panic under the details lock.
@@ -412,7 +415,17 @@ mod tests {
         );
         assert_eq!(det.open_files, ListOrReason::Unavailable("The process has exited".into()));
         assert_eq!(det.modules, ListOrReason::Unavailable(NEEDS_OWNER.into()));
-        assert!(det.priority.is_none() && det.affinity.is_none());
+        for why in [
+            det.priority.unavailable_reason(),
+            det.efficiency_mode.unavailable_reason(),
+            det.affinity.unavailable_reason(),
+            det.threads.unavailable_reason(),
+        ] {
+            assert_eq!(why, Some("Linux does not tell it for this process."));
+        }
+        assert_eq!(det.handles, Reading::unavailable("The process has exited"));
+        assert_eq!(det.startup_source, Reading::unavailable("The program file is not known."));
+        assert!(matches!(&det.command_line, ListOrReason::Unavailable(why) if why.starts_with("Linux does not give it:")));
         assert!(matches!(det.signature, SignatureInfo::Unknown(_)));
         // A readable fd directory that denies access.
         use std::os::unix::fs::PermissionsExt;
@@ -472,21 +485,64 @@ mod tests {
         w(&auto, "short.desktop", "[Desktop Entry]\nName=Short\nExec=env A=1 shortprog %U\n");
         w(&auto, "notes.txt", "x");
         let p = probe(d.path(), vec![auto, d.path().join("missing")], Arc::new(FakeTools::default()));
-        let base = d.path().join("proc/1");
-        assert_eq!(
-            p.startup_source(&base, Some(Path::new("/opt/sync/bin/tray"))).as_deref(),
-            Some("Autostart entry \"Sync Tray\"")
+        w(d.path(), "proc/1/cgroup", "0::/init.scope\n");
+        let of = |exe: &str| p.startup_source(&d.path().join("proc/1"), Some(Path::new(exe)));
+        assert_eq!(of("/opt/sync/bin/tray"), Ok(Some("Autostart entry \"Sync Tray\"".into())));
+        assert_eq!(of("/usr/bin/shortprog"), Ok(Some("Autostart entry \"Short\"".into())));
+        assert_eq!(of("/usr/bin/other"), Ok(None), "a disabled entry did not start it");
+    }
+
+    /// "Nothing starts it" is said only when everything that could was read.
+    #[test]
+    fn what_starts_a_program_is_not_known_while_something_was_not_read() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let auto = d.path().join("autostart");
+        w(&auto, "tray.desktop", "[Desktop Entry]\nName=Tray\nExec=/opt/tray\n");
+        w(d.path(), "proc/1/cgroup", "0::/init.scope\n");
+        w(
+            d.path(),
+            "proc/2/cgroup",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app.service\n",
         );
+        // A file where the folder should be, and an entry that is a folder: neither can be read, by root either.
+        let no_folder = d.path().join("proc/1/cgroup");
+        std::fs::create_dir_all(auto.join("odd.desktop")).unwrap();
+        let of = |dirs: Vec<PathBuf>, pid: u32, exe: Option<&str>| {
+            let p = probe(d.path(), dirs, Arc::new(FakeTools::default()));
+            p.startup_source(&d.path().join(format!("proc/{pid}")), exe.map(Path::new))
+        };
+        let service = || Ok(Some("systemd user service app.service".into()));
+        for (dirs, pid, exe, says) in [
+            (vec![no_folder.clone()], 1, Some("/opt/x"), Err("could not be read")),
+            (vec![auto.clone()], 1, Some("/opt/x"), Err("odd.desktop could not be read.")),
+            (vec![], 1, None, Err("The program file is not known.")),
+            (vec![], 3, Some("/opt/x"), Err("Linux does not tell which service it belongs to.")),
+            // What does name it is an answer all the same.
+            (vec![auto], 1, Some("/opt/tray"), Ok(Some("Autostart entry \"Tray\"".to_string()))),
+            (vec![no_folder], 2, None, service()),
+            (vec![], 1, Some("/opt/x"), Ok(None)),
+        ] {
+            match (of(dirs, pid, exe), says) {
+                (Err(why), Err(words)) => assert!(why.contains(words), "{why}"),
+                (answer, says) => assert_eq!(answer, says.map_err(String::from), "{pid} {exe:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_list_of_the_kernel_the_connections_are_not_none() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let p = probe(d.path(), vec![], Arc::new(FakeTools::default()));
+        let base = d.path().join("proc/5");
+        assert_eq!(p.connections(&base, &["/a/file".into()]), Ok(vec![]), "it has no socket");
+        let why = p.connections(&base, &["socket:[7]".into()]).unwrap_err();
+        assert_eq!(why, "Linux does not give its lists of connections (/proc/net).");
+        w(d.path(), "proc/net/tcp", "  sl  local_address\n");
         assert_eq!(
-            p.startup_source(&base, Some(Path::new("/usr/bin/shortprog"))).as_deref(),
-            Some("Autostart entry \"Short\"")
+            p.connections(&base, &["socket:[7]".into()]),
+            Ok(vec![]),
+            "a system without IPv6 has fewer lists"
         );
-        assert_eq!(
-            p.startup_source(&base, Some(Path::new("/usr/bin/other"))),
-            None,
-            "a disabled entry did not start it"
-        );
-        assert_eq!(p.startup_source(&base, None), None);
     }
 
     #[test]

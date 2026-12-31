@@ -56,6 +56,8 @@ pub struct FakeState {
     pub startup: Vec<StartupEntry>,
     /// The coverage sentence the startup list gives (default: none).
     pub startup_coverage: Option<String>,
+    /// How often the startup list was to be read anew.
+    pub startup_refreshes: usize,
     /// Facts (default: nothing known).
     pub facts: Option<SystemFacts>,
     /// Seconds since input.
@@ -368,6 +370,10 @@ impl StartupItems for Fake {
         let mut st = self.lock();
         st.failure(FakeOp::StartupList)?;
         Ok(st.startup.clone())
+    }
+
+    fn refresh(&mut self) {
+        self.lock().startup_refreshes += 1;
     }
 
     fn coverage(&self) -> Option<String> {

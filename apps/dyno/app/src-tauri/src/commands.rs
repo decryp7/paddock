@@ -584,6 +584,27 @@ mod tests {
     }
 
     /// Another name would be another file than the one the person chose.
+    /// "Read again" is a wish beside the request and gives no right.
+    #[test]
+    fn what_a_window_may_not_ask_it_may_not_ask_anew_either() {
+        let d = desktop(FakeDesk::default(), |_| Some(Reply::Ok));
+        for request in [
+            Request::Shutdown,
+            Request::DiagnosticsFiles,
+            Request::SaveInventoryReport {
+                path: "/x".into(),
+                format: InventoryFormat::Json,
+            },
+        ] {
+            let answers = [Wants::WhatIsKept, Wants::Anew].map(|wants| d.commands.ask_as(request.clone(), wants, None));
+            assert!(
+                answers.iter().all(|a| a.as_ref().is_err_and(|e| e.code == ErrorCode::BadRequest)),
+                "{request:?}"
+            );
+        }
+        assert!(d.agent.asked().is_empty());
+    }
+
     #[test]
     fn a_place_that_is_not_unicode_is_refused_not_altered() {
         assert_eq!(utf8_path(Path::new("report.md")).unwrap(), "report.md");

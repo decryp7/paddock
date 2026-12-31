@@ -106,6 +106,14 @@ mod tests {
     use dyno_core::ports::ProcessSource;
 
     #[test]
+    fn a_process_without_a_mapped_file_was_not_read() {
+        assert!(matches!(libraries(vec![]), ListOrReason::Unavailable(_)));
+        assert_eq!(libraries(vec!["/bin/x".into()]).items(), Some(&[][..]), "only its own program");
+        let two = vec!["/bin/x".into(), "/usr/lib/liby.dylib".into()];
+        assert_eq!(libraries(two).items(), Some(&["/usr/lib/liby.dylib".to_string()][..]));
+    }
+
+    #[test]
     fn describes_the_test_process_itself() {
         let mut src = SysinfoProcesses::new(Box::new(MacDetails::new()));
         let me = std::process::id();

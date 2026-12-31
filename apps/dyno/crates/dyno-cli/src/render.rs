@@ -395,6 +395,14 @@ mod tests {
     use dyno_core::protocol::Overhead;
     use dyno_platform::fake::quiet_sample as sample;
 
+    #[test]
+    fn a_kept_list_says_how_old_it_is() {
+        let ago = |secs: i64| read_ago(Timestamp(10_000_000), Timestamp(10_000_000 + secs * SECOND));
+        assert_eq!((ago(0), ago(59)), (String::new(), String::new()));
+        assert_eq!(ago(12 * 60), "(Dyno read this 12m ago.)\n");
+        assert_eq!(ago(-5), "", "the clock was set back");
+    }
+
     fn live() -> LiveUpdate {
         let mut system = sample(dyno_core::time::Timestamp(1));
         system.cpu.total = 34.4;
