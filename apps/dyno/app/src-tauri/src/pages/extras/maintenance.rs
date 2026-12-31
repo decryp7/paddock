@@ -291,6 +291,15 @@ fn save(commands: &Commands, seen: &MaintenanceSettings, windows: MaintenanceSet
     commands.ask(Request::SaveSettings { settings, base_revision }).map(drop)
 }
 
+/// Why the windows were not saved. When they were changed elsewhere, the note above says what to do: "Try again" would take back what
+/// somebody else did (407).
+fn refusal(e: &CommandError) -> String {
+    match e.code {
+        ErrorCode::Stale => e.message.clone(),
+        _ => trouble::said(e),
+    }
+}
+
 impl Maintenance {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (settings, status) = (cx.new(Asked::<Windows>::new), cx.new(Asked::<IsOpen>::new));
@@ -407,7 +416,7 @@ impl Maintenance {
             // conformance: dropped-error — the person left the page; the agent has the windows or has refused them
             let _ = tab.update(cx, |tab, cx| {
                 tab.saving = false;
-                tab.refused = answer.problem().map(trouble::said);
+                tab.refused = answer.problem().map(refusal);
                 tab.asks_quietly(cx);
                 cx.notify();
             });
@@ -544,6 +553,15 @@ mod tests {
             start_minute,
             end_minute,
         }
+    }
+
+    /// The note above says what to do, and "Try again" would take back what somebody else did (407).
+    #[test]
+    fn a_refusal_over_a_change_of_somebody_else_does_not_say_to_try_again() {
+        let words = "The windows were not saved, because they were changed elsewhere.";
+        assert_eq!(refusal(&CommandError::new(ErrorCode::Stale, words)), words);
+        let slow = refusal(&CommandError::new(ErrorCode::Timeout, "The agent did not answer."));
+        assert_eq!(slow, "The agent did not answer. It took too long. Try again.");
     }
 
     #[test]

@@ -161,7 +161,7 @@ saying why, never an empty screen.
 - **Sleep**: what keeps the computer awake (`pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list`) and what woke it
   (`pmset -g log`, `powercfg /lastwake`). Windows lists blockers only to administrators and says so.
 - **Boot**: how long each start-up took until the desktop settled (recorded by the agent from now on), a sentence comparing the last
-  recorded one with the usual, what the system says of its latest one, and on Linux and Windows what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
+  recorded one with the usual, and on Linux and Windows which start-up the system measured last, how long it says it took, and what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
   no breakdown and says so.
 - **Apps**: bytes received and sent per app (the OS's counters; macOS) and energy impact per app (macOS `top`); Windows and Linux say
   why there is no energy number.

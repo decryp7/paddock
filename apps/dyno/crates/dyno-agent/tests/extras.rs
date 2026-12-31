@@ -310,7 +310,7 @@ fn boot_analysis_uses_the_stored_boots_and_says_what_it_cannot_know() {
     };
     assert_eq!(b.boots.len(), 4);
     assert_eq!(b.boots[0].ready_secs, Some(90.0), "newest first");
-    assert!(b.verdict.unwrap().contains("longer than the usual"));
+    assert!(matches!(b.verdict.unwrap().is, dyno_core::extras::boot::Than::Slower { .. }));
     assert!(b.steps_unavailable.unwrap().contains("macOS"));
 }
 

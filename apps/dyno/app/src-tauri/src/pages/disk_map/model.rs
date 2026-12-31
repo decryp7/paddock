@@ -460,12 +460,20 @@ impl Model {
             self.no_level = Some(said(why));
             return self.ends_read();
         }
-        out.level.merges(answer, |level, page| {
-            // The map may have grown between two pages, and a row moved from one to the other.
-            let there: HashSet<u32> = level.children.iter().map(|c| c.id).collect();
-            level.children.extend(page.children.into_iter().filter(|c| !there.contains(&c.id)));
-            level.next_offset = page.next_offset;
-        });
+        if out.level.last_known().is_none() {
+            out.level.came(answer);
+        } else {
+            let added = out.level.changes(answer, |level, page| {
+                // The map may have grown between two pages, and a row moved from one to the other.
+                let there: HashSet<u32> = level.children.iter().map(|c| c.id).collect();
+                level.children.extend(page.children.into_iter().filter(|c| !there.contains(&c.id)));
+                level.next_offset = page.next_offset;
+            });
+            if added.is_none() {
+                // The first page is of an agent that went. Its map is not that of the new one, so the folder is read from the start.
+                return self.read();
+            }
+        }
         let more = out
             .level
             .last_known()
