@@ -223,8 +223,8 @@ pub(crate) fn hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::Timeout => Some("It took too long. Try again."),
         ErrorCode::Busy => Some("Dyno is busy with another task. Try again when it is done."),
         ErrorCode::Stale => Some("It was changed in another window. Try again."),
-        ErrorCode::NotFound => Some("It is no longer there. The process may have ended."),
-        ErrorCode::Unsupported | ErrorCode::BadRequest | ErrorCode::Internal | ErrorCode::NeedsConsent => None,
+        // Each of these messages says what is gone.
+        ErrorCode::NotFound | ErrorCode::Unsupported | ErrorCode::BadRequest | ErrorCode::Internal | ErrorCode::NeedsConsent => None,
     }
 }
 
@@ -247,7 +247,7 @@ mod tests {
             (E::Timeout, Some("It took too long. Try again.")),
             (E::Busy, Some("Dyno is busy with another task. Try again when it is done.")),
             (E::Stale, Some("It was changed in another window. Try again.")),
-            (E::NotFound, Some("It is no longer there. The process may have ended.")),
+            (E::NotFound, None),
             (E::Unsupported, None),
             (E::BadRequest, None),
             (E::Internal, None),
