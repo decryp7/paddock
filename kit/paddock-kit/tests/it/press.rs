@@ -1,6 +1,7 @@
 //! Between press and release nothing moves away under the pointer.
 
 use gpui::button::{Button, Kind};
+use gpui::press::Still;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext};
@@ -122,4 +123,107 @@ fn a_press_that_is_never_let_go_here_ends_too(cx: &mut TestAppContext) {
     mouse.deactivate_window();
     assert!(!app.page.shows("first"));
     assert_eq!(app.did(), ["moved", "left"]);
+}
+
+/// Blocks above a button, each as high as it says. One of them has a button of its own at its lower end.
+#[derive(Default)]
+struct Blocks {
+    high: Vec<Option<f32>>,
+    did: usize,
+}
+
+impl Render for Blocks {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let click = cx.listener(|blocks: &mut Self, _, _, _| blocks.did += 1);
+        let block = |(n, high): (usize, &Option<f32>)| {
+            let part = |high: f32| div().debug_selector(move || format!("part-{n}")).flex_none().h(px(high));
+            Still::new(("block", n), div().flex_none().children(high.map(part)))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(gpui::focus::base(window, cx))
+            .children(self.high.iter().enumerate().map(block))
+            .child(Button::new("go", Kind::Ordinary, "Go").on_click(click))
+    }
+}
+
+#[gpui::test]
+fn a_block_keeps_its_size_until_the_release(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let window = super::open(&cx, |_| Blocks::default());
+    cx.update(|cx| window.update(cx, |_, window, _| window.activate_window())).unwrap();
+    let page = Page::new("blocks", window.into(), &cx);
+    let says = |high: &[Option<f32>]| {
+        let set = |blocks: &mut Blocks, _: &mut Window, cx: &mut Context<Blocks>| {
+            blocks.high = high.to_vec();
+            cx.notify();
+        };
+        cx.update(|cx| window.update(cx, set)).unwrap();
+        cx.run_until_parked();
+    };
+    let clicks = || window.read_with(&cx, |blocks, _| blocks.did).unwrap();
+    let top = || page.bounds("go").unwrap().top();
+    let before: &[_] = &[Some(100.0), None];
+    // One grows, one shrinks, one goes away, one comes, and one is new in the window.
+    let after: [&[_]; 5] = [
+        &[Some(300.0), None],
+        &[Some(20.0), None],
+        &[None, None],
+        &[Some(100.0), Some(40.0)],
+        &[Some(100.0), None, Some(40.0)],
+    ];
+    for (n, after) in after.into_iter().enumerate() {
+        says(before);
+        assert_eq!(top(), px(100.0));
+        page.hold("go", 0.0, 0.0);
+        says(after);
+        assert_eq!(top(), px(100.0), "{after:?}");
+        page.release();
+        assert_eq!(clicks(), n + 1, "{after:?}");
+        assert_eq!(top(), px(after.iter().flatten().sum()), "{after:?}: it has its own size again");
+    }
+    // At once without a press.
+    says(before);
+    assert_eq!(top(), px(100.0));
+}
+
+/// What doesn't fit is cut off: it doesn't lie over the button, which would take no click then.
+#[gpui::test]
+fn a_block_that_grew_is_cut_off_until_the_release(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let window = super::open(&cx, |_| Over { grown: false, did: vec![] });
+    let page = Page::new("over", window.into(), &cx);
+    page.hold("under", 0.0, 0.0);
+    let grows = |over: &mut Over, _: &mut Window, cx: &mut Context<Over>| {
+        over.grown = true;
+        cx.notify();
+    };
+    cx.update(|cx| window.update(cx, grows)).unwrap();
+    cx.run_until_parked();
+    page.release();
+    assert_eq!(window.read_with(&cx, |over, _| over.did.clone()).unwrap(), ["under"]);
+}
+
+/// A button in a block, and one under it that is drawn before the block.
+struct Over {
+    grown: bool,
+    did: Vec<&'static str>,
+}
+
+impl Render for Over {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, cx: &mut Context<Self>| {
+            let click = cx.listener(move |over: &mut Self, _, _, _| over.did.push(id));
+            Button::new(id, Kind::Ordinary, id).on_click(click)
+        };
+        let high = if self.grown { 200.0 } else { 40.0 };
+        let block = div().flex_none().h(px(high)).w(px(200.0)).occlude().child(button("inside", cx));
+        div()
+            .size_full()
+            .child(gpui::focus::base(window, cx))
+            .child(div().absolute().top(px(60.0)).child(button("under", cx)))
+            .child(div().absolute().top_0().child(Still::new("block", block)))
+    }
 }
