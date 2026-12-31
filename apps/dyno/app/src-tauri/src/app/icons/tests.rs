@@ -120,6 +120,26 @@ fn a_button_of_the_popup_leads_to_its_window_and_closes_it(cx: &mut TestAppConte
     assert!(popup(&stage).is_none());
 }
 
+/// On a small screen not all widgets fit. The head and the buttons stay, and the keys lead to the last widget and back.
+#[gpui::test]
+fn on_a_small_screen_the_popup_scrolls_by_keyboard(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = settled(&stage);
+    page.resize(360.0, 400.0);
+    stage.cx.run_until_parked();
+    let foot = page.bounds("popup-more").expect("the buttons are there");
+    assert!(foot.bottom() <= page.frame().size.height);
+    let top = || f32::from(page.bounds("popup-cpu-memory").unwrap().origin.y);
+    let before = top();
+    page.press("tab end");
+    let at_end = top();
+    assert!(at_end < before - 20.0, "{before} and {at_end}");
+    page.press("home");
+    assert_eq!(top(), before);
+    page.press("pagedown");
+    assert!(top() < before);
+}
+
 /// The menu is the system's, so it works without any window.
 #[gpui::test]
 fn the_menu_sends_the_main_window_to_its_page(cx: &mut TestAppContext) {
