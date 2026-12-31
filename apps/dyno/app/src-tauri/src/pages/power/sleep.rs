@@ -2,7 +2,7 @@
 
 use super::awake_model::capital;
 use super::sleep_model::{
-    add, cannot, comes, name, needs_a_window, put, remove, repeats, state, timed_state, typed, warning, went, Can, RuleField, State,
+    add, cannot, comes, name, needs_dyno, put, remove, repeats, state, timed_state, typed, under_way, warning, went, Can, RuleField, State,
     ACTIONS, REPEATS, TYPED,
 };
 use super::{last_sent, switch, ticks, Does, Newer, Told};
@@ -11,7 +11,7 @@ use crate::pages::clock::{clock, minute};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::saved::{self, Draft};
 use dyno_core::power::idle::{IdleAction, IdleSettings};
-use dyno_core::power::timed::{TimedAction, TimedSettings, TimedView, MAX_TIMED};
+use dyno_core::power::timed::{TimedAction, TimedSettings, MAX_TIMED};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::refused::Refused;
@@ -128,6 +128,12 @@ impl Sleep {
         } else {
             Err(wrong)
         }
+    }
+
+    /// What is chosen in the rule and for a new timed action.
+    #[cfg(test)]
+    pub(super) fn chosen(&self) -> [IdleAction; 2] {
+        [self.draft.action, self.action]
     }
 
     /// The settings came. What the person is editing stays, and the page says so.
@@ -296,7 +302,7 @@ impl Sleep {
             .child(turn("act-when-idle", "Act when idle", "", self.draft.enabled, |r| &mut r.enabled))
             .child(self.actions("idle-action", self.draft.action, caps, |tab, action| tab.draft.action = action, cx))
             .child(said(t.text.label, warning(self.draft.action)).text_color(t.colors.text_muted))
-            .children(needs_a_window(self.draft.action).map(|words| said(t.text.label, words)))
+            .child(said(t.text.label, needs_dyno(self.draft.action)))
             .child(
                 fields()
                     .child(line(after, "idle-after", "After", "min", "Without keyboard and mouse."))
@@ -355,7 +361,7 @@ impl Sleep {
         row(Theme::get(cx).space.s2).child(discard).child(save)
     }
 
-    fn timed_line(&self, entry: &TimedAction, cx: &Context<Self>) -> Div {
+    fn timed_line(&self, entry: &TimedAction, under_way: Option<IdleAction>, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let (now, zone, region) = (data::standing(cx).time(), TimeZone::system(), Region::get(cx));
         let words = |words: String, wide: f32| said(t.text.body, words).w(px(wide)).flex_none();
@@ -380,7 +386,7 @@ impl Sleep {
                     .min_w(px(0.0)),
             )
             .child(remove);
-        let last = went(entry, now, &zone, region).map(|(tone, words)| {
+        let last = went(entry, under_way, now, &zone, region).map(|(tone, words)| {
             let color = if tone == Tone::Warning {
                 t.colors.text
             } else {
@@ -391,7 +397,8 @@ impl Sleep {
         column(px(0.0)).child(line).children(last)
     }
 
-    fn timed(&self, enabled: bool, timed: &TimedView, caps: &PowerCaps, cx: &Context<Self>) -> Div {
+    fn timed(&self, enabled: bool, view: &PowerView, cx: &Context<Self>) -> Div {
+        let (timed, caps, under_way) = (&view.timed, &view.caps, under_way(view));
         let t = Theme::get(cx);
         let typed = self.at.read(cx).value();
         let at = minute(&typed);
@@ -417,7 +424,7 @@ impl Sleep {
         let lines = if timed.entries.is_empty() {
             said(t.text.body, "No timed actions yet.").text_color(t.colors.text_muted)
         } else {
-            column(t.space.s1).children(timed.entries.iter().map(|entry| self.timed_line(entry, cx)))
+            column(t.space.s1).children(timed.entries.iter().map(|entry| self.timed_line(entry, under_way, cx)))
         };
         card(cx)
             .child(title("At a time of day", cx))
@@ -431,7 +438,7 @@ impl Sleep {
             ))
             .child(lines)
             .child(self.actions("timed-action", self.action, caps, |tab, action| tab.action = action, cx))
-            .children(needs_a_window(self.action).map(|words| said(t.text.label, words)))
+            .child(said(t.text.label, needs_dyno(self.action)))
             .child(
                 row(t.space.s3)
                     .items_start()
@@ -462,7 +469,7 @@ impl Sleep {
             .max_w(px(760.0))
             .child(self.states(view, &settings.power.idle, cx))
             .child(self.idle(&view.caps, cx))
-            .child(self.timed(settings.power.timed.enabled, &view.timed, &view.caps, cx))
+            .child(self.timed(settings.power.timed.enabled, view, cx))
             .child(said(t.text.label, foot).text_color(t.colors.text_muted));
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
     }

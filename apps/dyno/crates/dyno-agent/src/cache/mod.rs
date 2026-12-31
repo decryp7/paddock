@@ -11,7 +11,7 @@ pub mod db;
 pub(crate) mod testing;
 
 use crate::disk::centre::Clock;
-use db::{CacheDb, CacheError, CacheLimits, FreeSpace, Opened, SaveParams, Saved};
+use db::{CacheDb, CacheLimits, FreeSpace, Opened, SaveParams, Saved};
 use dyno_core::disk::index::DiskIndex;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
-pub use db::{SavedRow, CLEARED_NOTE};
+pub use db::{CacheError, SavedRow, CLEARED_NOTE};
 
 /// The most saves waiting at once; a further one drops the oldest waiting save.
 pub const MAX_PENDING_SAVES: usize = 4;
@@ -93,10 +93,19 @@ pub struct SaveJob {
 
 enum Cmd {
     Save(SaveJob),
-    Forget { id: i64, done: Option<Sender<bool>> },
-    ForgetAll { done: Option<Sender<()>> },
+    Forget {
+        id: i64,
+        done: Option<Sender<Result<(), CacheError>>>,
+    },
+    ForgetAll {
+        done: Sender<Result<(), CacheError>>,
+    },
     Touch(i64),
-    View { key: String, format: u32, data: String },
+    View {
+        key: String,
+        format: u32,
+        data: String,
+    },
     Barrier(Sender<()>),
     Stop,
 }
@@ -299,26 +308,29 @@ impl Cache {
         self.inner.queue.push(Cmd::Forget { id, done: None });
     }
 
-    /// Forgets one saved map and waits until it is gone.
-    pub fn forget_now(&self, id: i64) -> bool {
+    /// Forgets one saved map and waits until it is gone. One that isn't there is gone too.
+    pub fn forget_now(&self, id: i64) -> Result<(), CacheError> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.inner.queue.push(Cmd::Forget { id, done: Some(tx) });
-        rx.recv().unwrap_or(false)
+        rx.recv().unwrap_or(Err(CacheError::Ended))
     }
 
     /// Forgets every saved map: the files are deleted outright and an empty one started, so no path stays in a freed page.
-    pub fn forget_all(&self) {
+    /// An error: at least one of them is still on the disk.
+    pub fn forget_all(&self) -> Result<(), CacheError> {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.inner.queue.push(Cmd::ForgetAll { done: Some(tx) });
-        let _ = rx.recv();
+        self.inner.queue.push(Cmd::ForgetAll { done: tx });
+        rx.recv().unwrap_or(Err(CacheError::Ended))
     }
 
-    /// Follows a change of the Settings; switching saving off forgets everything.
-    pub fn set_settings(&self, s: CacheSettings) {
-        let was = std::mem::replace(&mut *lock(&self.inner.settings), s);
-        if was.enabled && !s.enabled {
-            self.forget_all();
+    /// Follows the Settings. While saving is off nothing is kept, what stayed from before included; the error is
+    /// [`forget_all`](Self::forget_all)'s.
+    pub fn set_settings(&self, s: CacheSettings) -> Result<(), CacheError> {
+        *lock(&self.inner.settings) = s;
+        if s.enabled {
+            return Ok(());
         }
+        self.forget_all()
     }
 
     /// Stores a small "last known" document (the counter catalog, the software list).
@@ -405,31 +417,31 @@ impl Writer {
                 Cmd::Stop => break,
                 Cmd::Save(job) => self.save(job),
                 Cmd::Forget { id, done } => {
-                    let gone = self.db.as_mut().map(|d| d.forget(id));
-                    let existed = matches!(gone, Some(Ok(true)));
-                    if let Some(Err(e)) = &gone {
-                        log::warn!(Row = id, Cause = e.to_string(); "Saved disk map could not be forgotten");
-                    } else {
-                        log::info!(Row = id, Existed = existed; "Saved disk map forgotten");
+                    let gone = self.db.as_mut().map_or(Err(CacheError::Ended), |d| d.forget(id));
+                    match &gone {
+                        Err(e) => log::warn!(Row = id, Cause = e.to_string(); "Saved disk map could not be forgotten"),
+                        Ok(existed) => log::info!(Row = id, Existed = *existed; "Saved disk map forgotten"),
                     }
                     if let Some(tx) = done {
-                        let _ = tx.send(existed);
+                        let _ = tx.send(gone.map(drop));
                     }
                 }
                 Cmd::ForgetAll { done } => {
                     self.db = None;
                     // Say what really happened: deleted, emptied in place (a file another handle holds open cannot be deleted
                     // on Windows), or neither.
+                    let mut gone = Ok(());
                     let how = match db::delete_files(&self.path) {
-                        Ok(()) => "the cache files were deleted",
+                        Ok(()) => "All saved disk maps forgotten: the cache files were deleted",
                         Err(why) => match db::wipe_in_place(&self.path) {
                             Ok(()) => {
                                 log::warn!(Cause = why.to_string(); "Cache files could not be deleted");
-                                "the cache files could not be deleted, so every table was emptied in place"
+                                "All saved disk maps forgotten: the cache files could not be deleted, so every table was emptied in place"
                             }
                             Err(e) => {
                                 log::error!(Cause = e.to_string(); "Cache files could not be deleted or emptied; next step: restart Dyno");
-                                "the saved maps could NOT be removed"
+                                gone = Err(e);
+                                "The saved disk maps are still there"
                             }
                         },
                     };
@@ -437,10 +449,8 @@ impl Writer {
                         Ok(Opened::Ready(d, _)) => Some(d),
                         _ => None,
                     };
-                    log::info!("All saved disk maps forgotten; {how}");
-                    if let Some(tx) = done {
-                        let _ = tx.send(());
-                    }
+                    log::info!("{how}");
+                    let _ = done.send(gone);
                 }
                 Cmd::Touch(id) => {
                     if let Some(d) = &self.db {
@@ -588,7 +598,7 @@ mod tests {
         c.save(job("folder:/a", "1", tx));
         rx.recv().unwrap();
         assert_eq!(c.list().len(), 1);
-        c.forget_all();
+        c.forget_all().unwrap();
         assert!(c.list().is_empty());
         let (tx, rx) = channel();
         c.save(job("folder:/b", "2", tx));
@@ -596,6 +606,28 @@ mod tests {
             matches!(rx.recv().unwrap().1, SaveOutcome::Saved { .. }),
             "caching goes on after a forget"
         );
+    }
+
+    /// The file can be neither deleted nor emptied: a folder stands in its place. Windows lets nobody take an open database away,
+    /// so it isn't tried there.
+    #[cfg(unix)]
+    #[test]
+    fn maps_that_could_not_be_deleted_are_not_called_forgotten() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let c = start(d.path(), Arc::new(FakeClock::new(1)));
+        std::fs::remove_file(c.path()).unwrap();
+        std::fs::create_dir(c.path()).unwrap();
+        assert!(c.forget_all().is_err());
+        // Now there is no database at all.
+        assert!(c.forget_now(1).is_err());
+        let off = CacheSettings {
+            enabled: false,
+            ..CacheSettings::default()
+        };
+        assert!(c.set_settings(off).is_err());
+        std::fs::remove_dir(c.path()).unwrap();
+        c.forget_all().unwrap();
+        c.forget_now(1).unwrap();
     }
 
     #[test]
@@ -608,7 +640,8 @@ mod tests {
         c.set_settings(CacheSettings {
             enabled: false,
             ..CacheSettings::default()
-        });
+        })
+        .unwrap();
         assert!(c.list().is_empty());
         c.save(job("folder:/b", "2", tx));
         assert_eq!(rx.recv().unwrap().1, SaveOutcome::Disabled);
@@ -626,6 +659,7 @@ mod tests {
                 enabled: false,
                 ..CacheSettings::default()
             })
+            .unwrap()
         });
         c.flush();
         assert_eq!(rx.recv().unwrap().1, SaveOutcome::Disabled);
@@ -642,6 +676,7 @@ mod tests {
                 enabled: false,
                 ..CacheSettings::default()
             })
+            .unwrap()
         });
         c.flush();
         assert!(c.view("catalog").is_none());

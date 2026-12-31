@@ -471,6 +471,27 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_was_not_read_says_why_and_what_to_do() {
+        use UnreadableReason as R;
+        let short = [
+            (
+                Some(R::NeedsFullDiskAccess),
+                "Needs Full Disk Access",
+                "Allow Dyno in Full Disk Access",
+            ),
+            (Some(R::NeedsAdmin), "No permission", "Your account may not read this folder."),
+            (Some(R::Protected), "Protected by macOS", "not even with Full Disk Access"),
+            (Some(R::NotAnswering), "Not answering", "Read it again later."),
+            (Some(R::Other), "Could not be read", "The system could not read this folder."),
+            (None, "Could not be read", "The system could not read this folder."),
+        ];
+        for (why, line, tip) in short {
+            let says = unreadable(why);
+            assert!(says.0 == line && says.1.contains(tip), "{why:?}: {says:?}");
+        }
+    }
+
+    #[test]
     fn sizes_counts_and_shares_are_written_for_a_person() {
         let r = &british();
         let all = [size(1_234_000_000, r), count(1, "item", r), count(1204, "item", r)];

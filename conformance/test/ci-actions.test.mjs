@@ -1071,7 +1071,7 @@ test('the temp-prefix scan reads a file item by item: a prefix below a test modu
 test("a kit app's host-cleanup temp sweep is <app>-it- and is a prefix of no temp folder its product creates at run time", () => {
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /uses: \.\/\.gitea\/actions\/host-cleanup\n(?:.*\n)*?\s+temp-prefix: \$\{\{ matrix\.app \}\}-it-\n/, 'ci.yml sweeps <app>-it-');
   const dyno = runtimeTempPrefixes('dyno').map(([, p]) => p);
-  assert.ok(dyno.includes('dyno-bench-'), `the scan finds Dyno's own scratch folders (${dyno})`);
+  assert.ok(dyno.includes('paddock-dyno-bench-'), `the scan finds Dyno's own scratch folders (${dyno})`);
   for (const app of KIT_APPS) {
     const sweep = `${app}-it-`;
     for (const [file, prefix] of runtimeTempPrefixes(app)) {

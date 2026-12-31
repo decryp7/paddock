@@ -3,7 +3,7 @@
 //! ([`DynoJob`]: never a command line). Pure: the zone and the clock are passed in; the OS wake events and the actions are the
 //! agent's. Nothing wakes a computer that is shut down; the page says so.
 
-use super::planned::{due, next_time, Days, Due};
+use super::planned::{due, next_time, still_stands, Days, Due};
 use crate::refused::Refused;
 use crate::time::{LocalZone, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -208,13 +208,24 @@ pub fn validate(input: &WakeInput, saved: &[WakeSchedule], known_devices: &[u64]
     })
 }
 
-/// The first local occurrence of the schedule's time strictly after `after` ([`next_time`]). `None` for a schedule with no day.
-pub fn next_occurrence(s: &WakeSchedule, after: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
-    let days = match s.repeat {
+fn days(s: &WakeSchedule) -> Days {
+    match s.repeat {
         Repeat::Once | Repeat::Daily => Days::Every,
         Repeat::Days { mask } => Days::Of(mask),
-    };
-    next_time(s.minute_of_day, days, after, zone)
+    }
+}
+
+/// The first local occurrence of the schedule's time strictly after `after` ([`next_time`]). `None` for a schedule with no day.
+pub fn next_occurrence(s: &WakeSchedule, after: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
+    next_time(s.minute_of_day, days(s), after, zone)
+}
+
+/// Whether the armed time isn't its time any more, because the computer is in another time zone now ([`still_stands`]). A time that was
+/// missed stays, so that the page can say so.
+pub fn has_moved(s: &WakeSchedule, now: Timestamp, zone: &dyn LocalZone) -> bool {
+    fire(s, now) != Due::Missed
+        && s.next_at
+            .is_some_and(|at| s.enabled && !still_stands(at, s.minute_of_day, days(s), now, zone))
 }
 
 /// Whether `s` is due at `now`, by its armed time. A schedule that is switched off never is.
@@ -391,6 +402,31 @@ mod tests {
         x.enabled = false;
         assert_eq!(fire(&x, T0.plus(1)), Due::NotYet);
         assert_eq!(fire(&s(420, Repeat::Daily), T0), Due::NotYet, "an unarmed schedule never fires");
+    }
+
+    #[test]
+    fn a_time_of_another_zone_has_moved() {
+        let (home, away) = (FixedZone(480), FixedZone(60));
+        let mut x = armed(&s(420, Repeat::Daily), T0, &home);
+        let at = x.next_at.unwrap();
+        for (now, zone, moved) in [
+            (T0, home, false),
+            (at, home, false),
+            (at.plus(GRACE_MS), home, false),
+            // The clocks there show midnight then.
+            (T0, away, true),
+            (at, away, true),
+            (at.plus(GRACE_MS), away, true),
+            // Missed: that is said, and then it is planned anew.
+            (at.plus(GRACE_MS + 1), away, false),
+            // The clock was set back by days.
+            (at.minus(5 * DAY), home, true),
+        ] {
+            assert_eq!(has_moved(&x, now, &zone), moved, "{}", now.since(at));
+        }
+        assert!(!has_moved(&s(420, Repeat::Daily), T0, &away), "it has no time");
+        x.enabled = false;
+        assert!(!has_moved(&x, T0, &away));
     }
 
     #[test]

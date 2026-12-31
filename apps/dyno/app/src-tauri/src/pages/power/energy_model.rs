@@ -248,6 +248,47 @@ pub(super) mod tests {
         assert_eq!(words[1..3], ["Asleep: None seen", "Not seen: 1 s, less than 1 % of the range"]);
     }
 
+    /// Amounts that were worked out by hand: 10 h at 66 W, 5 h at 1.5 W; a kilowatt-hour costs S$ 0.325 and makes 410 g.
+    #[test]
+    fn the_amounts_and_their_sums_are_these() {
+        let mut report = two_days(&own());
+        let one = report.totals.clone();
+        let day = |on: u64, asleep: u64, unknown: u64| EnergyDay {
+            on_secs: on * 3600,
+            sleep_secs: asleep * 3600,
+            unknown_secs: unknown * 3600,
+            ..one.clone()
+        };
+        report.totals = EnergyDay {
+            kwh: Some(0.6675),
+            cost: Some(0.2169),
+            co2_kg: Some(0.2737),
+            ..day(10, 5, 9)
+        };
+        let words = [
+            "On: At least 10 h",
+            "Asleep: At least 5 h",
+            "Not seen: 9 h, 38 % of the range",
+            "Energy: At least 0.67 kWh (estimated)",
+            "Cost: At least S$ 0.22 (estimated)",
+            "CO₂: At least 0.27 kg (estimated)",
+        ];
+        assert_eq!(said(totals(&report, &british())), words);
+        // The share of the time that Dyno didn't see is never rounded to all or nothing of it.
+        for (on, unknown, share) in [(1, 1, "50"), (1, 999, "99"), (0, 24, "100"), (999, 1, "less than 1"), (3, 1, "25")] {
+            let words = not_seen(&day(on, 0, unknown), &british());
+            assert!(
+                plain(&words).ends_with(&format!(", {share} % of the range")),
+                "{on} {unknown}: {words}"
+            );
+        }
+        let amounts = [(0.0, "0.00 kWh"), (9.994, "9.99 kWh"), (10.0, "10.0 kWh"), (1234.56, "1,234.6 kWh")];
+        for (kwh, words) in amounts {
+            assert_eq!(plain(&energy(kwh, &british())), words);
+        }
+        assert_eq!(plain(&cost(1234.5, None, &british())), "1,234.50");
+    }
+
     #[test]
     fn the_numbers_stand_there_as_the_person_wrote_them() {
         let words = own_numbers(&own(), &british()).unwrap();

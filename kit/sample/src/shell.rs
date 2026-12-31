@@ -282,23 +282,25 @@ impl Send {
     }
 }
 
-impl Render for Send {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl dialogs::OwnButtons for Send {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let why = "This sample sends nothing. The dialog stays open and says so.";
         let why = self.failed.then(|| text(t.text.body).text_color(t.colors.danger).child(why));
-        let buttons = row(t.space.s2)
+        column(t.space.s3)
+            .on_action(cx.listener(|v, _: &dialogs::Confirm, _, cx| v.send(cx)))
+            .child(Styled::h(Input::new(&self.to), t.density.control_height).bg(t.colors.surface_1))
+            .children(why.map(|d| d.debug_selector(|| "sent-nothing".into())))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        row(Theme::get(cx).space.s2)
             .justify_end()
             .child(Button::new("close", Kind::Quiet, "Close").on_click(|_, window, _| window.remove_window()))
             .child(
                 Button::new("send", Kind::Main, "Send file")
                     .off(self.is_off(cx))
                     .on_click(cx.listener(|v, _, _, cx| v.send(cx))),
-            );
-        column(t.space.s3)
-            .on_action(cx.listener(|v, _: &dialogs::Confirm, _, cx| v.send(cx)))
-            .child(Styled::h(Input::new(&self.to), t.density.control_height).bg(t.colors.surface_1))
-            .children(why.map(|d| d.debug_selector(|| "sent-nothing".into())))
-            .child(buttons)
+            )
     }
 }

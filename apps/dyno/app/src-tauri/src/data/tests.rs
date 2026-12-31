@@ -66,6 +66,12 @@ pub(super) fn silence(stage: &Stage) -> SampleHold {
     hold
 }
 
+/// See [`Link::catches_jobs`].
+pub(crate) fn catch_jobs(stage: &Stage) -> Vec<dyno_core::jobs::JobSpec> {
+    stage.cx.run_until_parked();
+    stage.cx.update(|cx| link(cx).clone().update(cx, |link, _| link.catches_jobs()))
+}
+
 pub(crate) fn tell(stage: &Stage, push: Push) {
     stage.cx.read(|cx| link(cx).read(cx).front()).tell(push);
     stage.cx.run_until_parked();

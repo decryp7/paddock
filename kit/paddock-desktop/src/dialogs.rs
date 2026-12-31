@@ -15,6 +15,7 @@ use gpui::base::ElementExt;
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
 use gpui::prelude::FluentBuilder;
+use gpui::press::Still;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
 use gpui::{
@@ -161,15 +162,52 @@ pub fn form<V: Render>(
     cx.spawn(async move |_| Ok(asked.await?.map(|(_, view)| view)))
 }
 
+/// A view with its own buttons, for [`own`]. The two are apart so that the dialog can keep a button under the pointer while the inside changes.
+pub trait OwnButtons: Sized + 'static {
+    /// What stands above the buttons.
+    fn inside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement;
+
+    /// The row of buttons.
+    fn buttons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement;
+}
+
+/// Draws a view with its own buttons.
+struct Apart<V> {
+    view: Entity<V>,
+    _changes: Subscription,
+}
+
+impl<V: OwnButtons> Render for Apart<V> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (inside, buttons) = self.view.update(cx, |view, cx| {
+            let inside = view.inside(window, cx).into_any_element();
+            (inside, view.buttons(window, cx).into_any_element())
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::get(cx).space.s3)
+            .child(Still::new("dialog-own", inside))
+            .child(buttons)
+    }
+}
+
 /// Shows a view that draws its own buttons: for work that can fail and then says so in the same window, or a button that isn't always on.
 /// The view closes with `window.remove_window()`, and Escape closes it too. When it goes, it stops what it began, in its `Drop`. The task ends
 /// when the window is closed.
-pub fn own<V: Render>(
+pub fn own<V: OwnButtons>(
     parent: AnyWindowHandle,
     title: impl Into<SharedString>,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Task<Result<(), NotAsked>> {
+    let build = |window: &mut Window, cx: &mut App| {
+        let view = build(window, cx);
+        cx.new(|cx| Apart {
+            _changes: cx.observe(&view, |_, _, cx| cx.notify()),
+            view,
+        })
+    };
     let closed = open(parent, contract::Kind::Form, title.into(), None, cx, build);
     cx.spawn(async move |_| closed.await.map(drop))
 }
@@ -488,7 +526,8 @@ impl Render for Dialog {
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .min_h(px(0.0))
-            .child(self.body.clone());
+            // The window is as high as this, and the buttons stand below: neither moves while a mouse button is down.
+            .child(Still::new("dialog-body", self.body.clone()));
         let content = div()
             .relative()
             .flex()

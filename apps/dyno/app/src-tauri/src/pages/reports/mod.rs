@@ -59,6 +59,8 @@ impl Question for Week {
 pub struct Reports {
     report: Entity<Asked<Week>>,
     exports: Entity<Exports<Self>>,
+    /// The person wants the week as a file, and it is still being read.
+    wants_export: bool,
     week: Entity<Choice>,
     apps: List,
     disks: List,
@@ -106,7 +108,10 @@ impl Reports {
         let issues = list(columns, Some(newest), "", cx);
         let mut page = Self {
             _hears: [
-                cx.observe(&report, |_, _, cx| cx.notify()),
+                cx.observe(&report, |page: &mut Self, _, cx| {
+                    page.goes_on(cx);
+                    cx.notify();
+                }),
                 cx.subscribe(&report, |page: &mut Self, _, _: &Came, cx| page.sees(cx)),
                 cx.observe(&exports, |_, _, cx| cx.notify()),
                 cx.subscribe(&week, |page: &mut Self, _, chosen: &Chosen, cx| {
@@ -119,6 +124,7 @@ impl Reports {
             trend: cx.new(|cx| Chart::new("Health score", axis.clone(), cx).scale(Scale::Zero(Some(100.0)))),
             report,
             exports,
+            wants_export: false,
             week,
             apps,
             disks,
@@ -177,6 +183,24 @@ impl Reports {
         let entries = [entry("Markdown…", ReportFormat::Markdown), entry("Web page…", ReportFormat::Html)];
         let at = At::Point(click.position());
         menu::open(entries, at, None, |page: &mut Self| &mut page.menu, self, window, cx);
+    }
+
+    /// What "Markdown…" does. A page that was just opened reads its week first.
+    pub fn exports(&mut self, cx: &mut Context<Self>) {
+        self.wants_export = true;
+        self.goes_on(cx);
+    }
+
+    /// Begins the export that waits for the week. When the week can't be read, the page says why, and nothing is exported.
+    fn goes_on(&mut self, cx: &mut Context<Self>) {
+        let report = self.report.read(cx);
+        let is_there = report.current(cx).is_ok();
+        if self.wants_export && (is_there || !report.is_asking()) {
+            self.wants_export = false;
+            if is_there {
+                self.saves(ReportFormat::Markdown, cx);
+            }
+        }
     }
 
     fn saves(&mut self, format: ReportFormat, cx: &mut Context<Self>) {

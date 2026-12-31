@@ -18,8 +18,8 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, AppContext, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window,
+    div, px, AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, Task, Window,
 };
 use paddock_desktop::dialogs::{self, Choice};
 use paddock_desktop::jobs::One;
@@ -197,7 +197,7 @@ impl Devices {
         cx.notify();
     }
 
-    fn device(&self, device: &WolDevice, off: bool, cx: &Context<Self>) -> Div {
+    fn device(&self, device: &WolDevice, off: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = Theme::get(cx);
         let id = device.id as usize;
         let quiet = |words: String| said(t.text.label, words).text_color(t.colors.text_muted);
@@ -234,6 +234,8 @@ impl Devices {
                     .on_click(cx.listener(move |_, _, window, cx| Self::removes(&removes, window, cx))),
             );
         column(t.space.s2)
+            // What was brought is drawn under one name for each computer.
+            .id(("device", id))
             .child(words)
             .child(buttons)
             .children(run.map(|run| Self::run(run, cx)))

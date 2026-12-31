@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 /// - benchmarks B3-B8: `Request::{SaveBenchmarks, BenchGpuAdapters, BenchEstimate}` and `Reply::{GpuAdapters, BenchEstimate}` are new,
 ///   `StartBenchmark` also gained `disk_folders` and `gpu_adapter`;
 /// - power (ADR 0032): `Request::{PowerState, PowerKeepAwake, PowerStopKeepAwake, PowerIdleCancel, PowerIdleSnooze, EnergyReport}`,
-///   `Reply::{Power, Energy}` and `Message::PowerChanged` are new; later (unreleased, so no bump) `Request::PowerCountdownSeen` and
+///   `Reply::{Power, Energy}` and `Message::PowerChanged` are new; later (unreleased, so no bump) `Request::PowerCountdownShown` and
 ///   `PowerView.timed`;
 /// - Wake-on-LAN (ADR 0032): `Request::{WolDevices, WolCandidates, WolSave, WolRemove, WolWake, WolReadiness}`,
 ///   `Reply::{Wol, WolCandidates, WolReadiness}`, `Message::WolChanged`, `JobSpec::WolWake` and `JobOutput::Wol` are new;
@@ -705,10 +705,10 @@ pub enum Request {
     /// The user has seen what stayed behind or is switched off. Answers [`Reply::OldHistory`], or `BadRequest` when nothing was copied.
     /// Appended.
     OldHistorySeen,
-    /// A person can see the countdown that ends at `deadline`: in an open window, or in a message that the system took. Without this no
-    /// action is carried out by which open work can be lost. Answers [`Reply::Power`]. Appended.
-    PowerCountdownSeen {
-        /// The end of the countdown that is seen.
+    /// The countdown that ends at `deadline` stands in an open window of Dyno. Without this no action is carried out by which open work can
+    /// be lost. Answers [`Reply::Power`]. Appended.
+    PowerCountdownShown {
+        /// The end of the countdown that is shown.
         deadline: Timestamp,
     },
     /// Adds a list from a text file that the user picked (answers [`Reply::IntelEdited`]). The agent reads the file, because it may be

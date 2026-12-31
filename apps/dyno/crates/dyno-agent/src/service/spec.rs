@@ -1,5 +1,6 @@
 //! The text of the service definitions (pure).
 
+use crate::cli::WAIT;
 use dyno_core::names::LOGIN;
 use std::path::Path;
 
@@ -20,7 +21,7 @@ pub fn launch_agent_plist(exe: &Path, log_dir: &Path) -> String {
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">\n<dict>\n\
 \t<key>Label</key>\n\t<string>{label}</string>\n\
-\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{exe}</string>\n\t\t<string>run</string>\n\t</array>\n\
+\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{exe}</string>\n\t\t<string>run</string>\n\t\t<string>{WAIT}</string>\n\t</array>\n\
 \t<key>RunAtLoad</key>\n\t<true/>\n\
 \t<key>KeepAlive</key>\n\t<true/>\n\
 \t<key>ThrottleInterval</key>\n\t<integer>10</integer>\n\
@@ -81,6 +82,20 @@ mod tests {
                 Some("Standard"),
                 "{name}: the agent answers the app's requests, so it must not be DARWIN_BG"
             );
+        }
+    }
+
+    /// Else launchd starts one after another for as long as the app's own agent runs.
+    #[test]
+    fn launchd_starts_an_agent_that_waits_for_its_turn() {
+        let bundled = include_str!("../../../../app/src-tauri/macos/net.decryptology.paddock.dyno.agent.plist");
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let written = launch_agent_plist(Path::new("/Applications/Dyno.app/agent"), Path::new("/tmp/logs"));
+        for text in [bundled, &written] {
+            let value = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
+            let words = value.as_dictionary().unwrap()["ProgramArguments"].as_array().unwrap();
+            let words: Vec<_> = words.iter().filter_map(|w| w.as_string()).collect();
+            assert_eq!(words[1..], ["run", "--wait"], "{text}");
         }
     }
 

@@ -252,6 +252,22 @@ fn try_again_brings_the_agent(cx: &mut TestAppContext) {
     page.click("hash-close");
 }
 
+/// The field comes while the mouse button is down on Cancel, which stands below it.
+#[gpui::test]
+fn a_click_on_cancel_arrives_while_the_text_comes(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.agent_goes();
+    let page = open(&stage, |name, _, window, cx| super::search_the_web(name, window, cx));
+    stage.until("nobody cleans it", || page.shows("search-again"));
+    let before = page.bounds("search-cancel");
+    let held = page.hold("search-cancel", 0.0, 0.0);
+    stage.next_agent();
+    stage.until("the text is there", || page.shows("search-for"));
+    assert_eq!(page.bounds("search-cancel"), before);
+    held.release();
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
 /// Has the agent see the made-up editor, whose program is this file.
 fn runs(stage: &Stage, file: &std::path::Path) {
     let mut editor = process(10, "editor", 1.0);

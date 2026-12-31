@@ -7,7 +7,7 @@ use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled, Task, TestAppContext, Window,
     div, px,
 };
-use paddock_desktop::dialogs::{self, Choice, NotAsked, Question};
+use paddock_desktop::dialogs::{self, Choice, NotAsked, OwnButtons, Question};
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::windows;
 use std::cell::Cell;
@@ -410,9 +410,8 @@ impl Drop for Send {
     }
 }
 
-impl Render for Send {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let send = Button::new("send", Kind::Main, "Send").on_click(cx.listener(|v, _, window, cx| v.send(window, cx)));
+impl OwnButtons for Send {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .on_action(cx.listener(|v, _: &dialogs::Confirm, window, cx| v.send(window, cx)))
             .child(Input::new(&self.text))
@@ -420,6 +419,11 @@ impl Render for Send {
                 self.failed
                     .then(|| div().debug_selector(|| "why".into()).h(px(100.0)).child("Nobody answers.")),
             )
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let send = Button::new("send", Kind::Main, "Send").on_click(cx.listener(|v, _, window, cx| v.send(window, cx)));
+        div()
             .child(Button::new("close", Kind::Quiet, "Close").on_click(|_, window, _| window.remove_window()))
             .child(send)
     }
@@ -517,4 +521,63 @@ fn a_view_with_its_own_buttons_goes_with_its_parent(cx: &mut TestAppContext) {
     program.cx.run_until_parked();
     assert!(matches!(closed.now_or_never(), Some(Ok(()))));
     assert_eq!((dropped.get(), program.cx.windows().len()), (1, 0));
+}
+
+/// What stands in it comes by itself, after the dialog was opened.
+struct Comes(f32);
+
+impl Comes {
+    fn block(&self) -> impl IntoElement + use<> {
+        div().debug_selector(|| "block".into()).flex_none().h(px(self.0))
+    }
+}
+
+impl Render for Comes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.block()
+    }
+}
+
+impl OwnButtons for Comes {
+    fn inside(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.block()
+    }
+
+    fn buttons(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Button::new("cancel", Kind::Quiet, "Close").on_click(|_, window, _| window.remove_window())
+    }
+}
+
+#[gpui::test(iterations = 20)]
+fn a_click_on_a_button_arrives_while_the_inside_grows_or_shrinks(cx: &mut TestAppContext) {
+    for (own, then) in [(true, 90.0), (true, 5.0), (false, 90.0), (false, 5.0)] {
+        let program = Program::new(cx);
+        let parent = program.main.window();
+        let comes = program.cx.update(|cx| {
+            let comes = cx.new(|_| Comes(20.0));
+            let view = comes.clone();
+            if own {
+                dialogs::own(parent, "Send", cx, |_, _| view).detach();
+            } else {
+                dialogs::form(parent, "Send", "Send file", cx, |_, _| view).detach();
+            }
+            comes
+        });
+        program.cx.run_until_parked();
+        let dialog = program.dialog().unwrap();
+        let before = (dialog.frame().size, dialog.bounds("cancel"));
+        dialog.hold("cancel", 0.0, 0.0);
+        program.cx.clone().update(|cx| {
+            comes.update(cx, |comes, cx| {
+                comes.0 = then;
+                cx.notify();
+            });
+        });
+        program.cx.run_until_parked();
+        assert_eq!(dialog.bounds("block").map(|b| b.size.height), Some(px(then)), "it is drawn");
+        assert_eq!((dialog.frame().size, dialog.bounds("cancel")), before, "own: {own}, {then}");
+        dialog.release();
+        program.cx.run_until_parked();
+        assert!(program.dialog().is_none(), "the click is lost; own: {own}, {then}");
+    }
 }

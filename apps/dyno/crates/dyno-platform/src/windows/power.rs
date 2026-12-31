@@ -20,7 +20,9 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Shutdown::{ExitWindowsEx, EWX_POWEROFF, EWX_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER};
+use windows::Win32::System::Shutdown::{
+    ExitWindowsEx, EWX_POWEROFF, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 
@@ -41,6 +43,9 @@ pub fn request(action: IdleAction) -> Result<(), PlatformError> {
     }
 }
 
+/// How Windows is asked to shut down. Without "force", so that an app with unsaved work can hold it up.
+const NORMAL_SHUTDOWN: EXIT_WINDOWS_FLAGS = EXIT_WINDOWS_FLAGS(EWX_SHUTDOWN.0 | EWX_POWEROFF.0);
+
 fn suspend(hibernate: bool) -> Result<(), PlatformError> {
     // SAFETY: three booleans; `force` is false, so apps are asked and a hibernate needs hibernation to be on.
     let ok = unsafe { SetSuspendState(hibernate, false, false) };
@@ -57,8 +62,8 @@ fn suspend(hibernate: bool) -> Result<(), PlatformError> {
 
 fn shut_down() -> Result<(), PlatformError> {
     enable_shutdown_privilege()?;
-    // SAFETY: plain flags; no EWX_FORCE, so apps with unsaved work can hold the shutdown (the planned reason is logged by Windows).
-    unsafe { ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED) }
+    // SAFETY: plain flags (the planned reason is logged by Windows).
+    unsafe { ExitWindowsEx(NORMAL_SHUTDOWN, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED) }
         .map_err(|e| PlatformError::Failed(format!("Windows did not take the shutdown request: {e}")))
 }
 
@@ -140,5 +145,18 @@ fn read_audio() -> windows::core::Result<bool> {
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Shutdown::{EWX_FORCE, EWX_FORCEIFHUNG};
+
+    /// Only the flags are read; nobody asks Windows.
+    #[test]
+    fn a_shutdown_is_never_forced() {
+        assert_eq!(NORMAL_SHUTDOWN.0 & (EWX_FORCE.0 | EWX_FORCEIFHUNG.0), 0);
+        assert_eq!(NORMAL_SHUTDOWN.0 & EWX_POWEROFF.0, EWX_POWEROFF.0);
     }
 }
