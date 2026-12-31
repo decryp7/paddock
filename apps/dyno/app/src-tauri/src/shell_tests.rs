@@ -981,26 +981,28 @@ fn an_entry_of_the_tray_menu_reaches_the_agent() {
     assert_eq!(agent.asked().len(), 4);
 }
 
-/// The menu closes at the click. A countdown that may still run has to say so somewhere.
+/// The menu closes at the click. What did not work has to say so somewhere, also when the agent's answer takes a while.
 #[test]
-fn a_countdown_that_the_tray_could_not_stop_says_so() {
-    for (entry, said) in [
-        (crate::power_menu::CANCEL_IDLE, 1),
-        (crate::power_menu::SNOOZE_IDLE, 1),
-        (crate::power_menu::STOP, 0),
+fn what_the_tray_menu_could_not_do_is_said() {
+    for (entry, title) in [
+        (crate::power_menu::CANCEL_IDLE, "The countdown may go on"),
+        (crate::power_menu::SNOOZE_IDLE, "The countdown may go on"),
+        (crate::power_menu::STOP, "Keep awake was not turned off"),
     ] {
         let s = stage();
         s.shell.power_changed(countdown());
         let before = s.front.posted.lock().unwrap().len();
-        let agent = s.asks(|_| None);
+        let (answers, waits) = std::sync::mpsc::channel::<()>();
+        let waits = Mutex::new(waits);
+        // The answer comes only after the click is over.
+        let agent = s.asks(move |_| waits.lock().unwrap().recv().ok().and(None));
         s.shell.power_menu_chosen(entry);
         wait_until("the agent was asked", || agent.asked().len() == 1);
+        answers.send(()).unwrap();
         let new = || s.front.posted.lock().unwrap()[before..].to_vec();
-        if said == 1 {
-            wait_until("it is said", || !new().is_empty());
-        }
+        wait_until("it is said", || !new().is_empty());
         let titles: Vec<_> = new().iter().map(|n| n.title.shown().to_string()).collect();
-        assert_eq!(titles, vec!["The countdown may go on"; said], "{entry}");
+        assert_eq!(titles, [title], "{entry}");
     }
 }
 

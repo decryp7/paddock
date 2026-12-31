@@ -449,7 +449,10 @@ impl Shell {
                 Err(e) => say(&me, &e.message),
             }
         });
-        let unsaid = lock(&left).take().filter(|_| !started);
+        if started {
+            return;
+        }
+        let unsaid = lock(&left).take();
         if let Some(say) = unsaid {
             say(self, "The computer has no room for one more thread.");
         }
