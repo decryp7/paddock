@@ -18,6 +18,7 @@ use std::time::Duration;
 
 const TURN_ON: &str = "Turn on administrator readings";
 const REPAIR: &str = "Repair the helper";
+// clock: data — the windows' clock stands still until the test moves it
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 /// A window whose agent has this helper.
@@ -123,6 +124,7 @@ fn after_a_no_to_the_system_it_can_be_tried_again(cx: &mut TestAppContext) {
     assert!(page.shows("Off") && !page.shows("Turning on"));
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// A new look at the same state is no new start: the way to repair it would never come for somebody who looks often.
 #[gpui::test]
 fn a_helper_that_starts_for_long_can_be_repaired_also_after_another_look(cx: &mut TestAppContext) {
@@ -152,6 +154,7 @@ fn a_helper_that_starts_for_long_can_be_repaired_also_after_another_look(cx: &mu
     assert!(page.shows("Starting") && !page.shows(REPAIR));
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// One question without an answer doesn't make the page look seldom, or often.
 #[gpui::test]
 fn an_unanswered_question_keeps_the_pace(cx: &mut TestAppContext) {

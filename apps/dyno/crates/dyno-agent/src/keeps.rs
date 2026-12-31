@@ -409,6 +409,7 @@ mod tests {
         }
     }
 
+    // clock: data — longer than any test runs
     const LONG: Duration = Duration::from_secs(3_600);
 
     fn keeps(counts: Duration) -> Keeps<u32, String> {

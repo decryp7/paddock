@@ -1037,9 +1037,7 @@ mod tests {
         want: impl Fn(&paddock_jobs::JobState) -> bool,
     ) -> paddock_jobs::JobSnapshot {
         loop {
-            let s = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("the job did not reach the state");
+            let s = paddock_testkit::wait::recv("the job's state", rx);
             if want(&s.state) {
                 return s;
             }
@@ -1062,7 +1060,7 @@ mod tests {
         worker
             .start(ops, register_switch(registry), move |cancel| {
                 begun.send(()).unwrap();
-                let _ = paddock_testkit::poll_until_within(std::time::Duration::from_secs(5), || cancel.is_cancelled());
+                paddock_testkit::wait_until("the cancel", || cancel.is_cancelled());
                 Ok(())
             })
             .unwrap();
@@ -1074,7 +1072,7 @@ mod tests {
         let (registry, _rx) = jobs_rig();
         let (begun, wake) = std::sync::mpsc::channel::<()>();
         start_a_waiting_change(&worker, &ops, &registry, begun);
-        wake.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        wake.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         worker.cancel();
         paddock_testkit::wait_until("the cancelled change to end", || {
             !worker.busy.load(std::sync::atomic::Ordering::SeqCst)
@@ -1086,7 +1084,7 @@ mod tests {
             })
             .unwrap();
         assert!(
-            !seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            !seen.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(),
             "the next change starts cancelled"
         );
     }
@@ -1098,7 +1096,7 @@ mod tests {
         let (registry, rx) = jobs_rig();
         let (begun, wake) = std::sync::mpsc::channel::<()>();
         start_a_waiting_change(&worker, &ops, &registry, begun);
-        wake.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        wake.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         ops.quit();
         let end = next_state(&rx, JobState::is_terminal);
         assert_eq!(
@@ -1123,7 +1121,7 @@ mod tests {
         let (registry, rx) = jobs_rig();
         let (begun, wake) = std::sync::mpsc::channel::<()>();
         start_a_waiting_change(&worker, &ops, &registry, begun);
-        wake.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        wake.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         let running = next_state(&rx, |s| matches!(s, JobState::Running { .. }));
         assert!(running.cancellable, "the Jobs view offers Cancel on the switch job");
         // What the Jobs view's Cancel button does (`job_cancel`).
@@ -1148,7 +1146,7 @@ mod tests {
         let (registry, rx) = jobs_rig();
         let (begun, wake) = std::sync::mpsc::channel::<()>();
         start_a_waiting_change(&worker, &ops, &registry, begun);
-        wake.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        wake.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         worker.cancel();
         let end = next_state(&rx, JobState::is_terminal);
         assert_eq!(
@@ -1180,11 +1178,9 @@ mod tests {
         slow.join().unwrap();
         // A repair that does not end within the bound is given up on, and nothing registered is nothing to wait for.
         let _kept = ops.begin().unwrap();
+        // clock: expires — the repair that is kept
         assert!(!ops.wait(std::time::Duration::from_millis(50)));
-        assert!(
-            ops.wait(std::time::Duration::from_millis(50)),
-            "taken once: nothing left to wait for"
-        );
+        assert!(ops.wait(paddock_testkit::HANG_GUARD), "taken once: nothing left to wait for");
     }
 
     #[test]
@@ -1193,17 +1189,13 @@ mod tests {
         let (ops, worker) = (ServiceOps::default(), SwitchWorker::default());
         let (registry, rx) = jobs_rig();
         let (release, blocked) = std::sync::mpsc::channel::<()>();
-        let began = std::time::Instant::now();
-        // The OS step (a registration waiting for a lock) blocks until the test lets it go.
+        // The OS step (a registration waiting for a lock) blocks until the test lets it go, and fails if it never does: a start that waited
+        // for it would come back to a failed job.
         worker
             .start(&ops, register_switch(&registry), move |_| {
-                blocked.recv_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())
+                blocked.recv_timeout(paddock_testkit::HANG_GUARD).map_err(|e| e.to_string())
             })
             .unwrap();
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(2),
-            "the save did not wait for the OS step"
-        );
         next_state(&rx, |s| matches!(s, JobState::Running { .. }));
         worker
             .start(&ops, register_switch(&registry), |_| Ok(()))
@@ -1896,7 +1888,7 @@ mod tests {
         let log = calls.0.clone();
         move |_| {
             if let Some(gate) = gate {
-                gate.recv_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+                gate.recv_timeout(paddock_testkit::HANG_GUARD).map_err(|e| e.to_string())?;
             }
             let mut s = FakeService {
                 calls: log.clone(),
@@ -2152,8 +2144,7 @@ mod tests {
         worker
             .start(&ops, register_switch(&registry), move |_| done.send(()).map_err(|e| e.to_string()))
             .unwrap();
-        seen.recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the next change did not run");
+        seen.recv_timeout(paddock_testkit::HANG_GUARD).expect("the next change did not run");
     }
 
     #[test]
@@ -2171,7 +2162,7 @@ mod tests {
         worker
             .start(&ops, register_switch(&registry), move |_| done.send(()).map_err(|e| e.to_string()))
             .unwrap();
-        seen.recv_timeout(std::time::Duration::from_secs(5))
+        seen.recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the change after the panic did not run");
         idle(&worker);
     }

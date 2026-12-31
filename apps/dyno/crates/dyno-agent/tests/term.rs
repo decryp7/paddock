@@ -2,9 +2,8 @@
 //! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`PADDOCK_DYNO_DATA_DIR`), send TERM and
 //! wait for it to exit; the wait is the family's hang guard, which only keeps a broken agent from hanging the test.
 //!
-//! After TERM the agent has 10 s, by the clock; then it ends itself with 143. A computer that stands still for so long therefore changes how
-//! it ends. So TERM is sent only where TERM is the subject, and a stop that had begun by then is "not measured" there ([`stopped_by_term`]). Every other test asks
-//! the agent to stop as the app does ([`ends`]), which has no such limit: a stop that hangs is red there.
+//! After TERM the agent ends itself with 143 when its stop takes too long: 10 s in the program, the hang guard in the one built for tests
+//! (`dyno_core::limits`), so a busy machine doesn't decide how it ends. The 10 s and the forced end have their own tests in `cli.rs`.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -48,23 +47,14 @@ impl Drop for Agent {
 /// Waits until `ready` holds. It stops at once, saying how, when the agent has exited (it will never be ready), and after `guard`
 /// when it is still running (hung or starved); both messages say which, so a failure explains itself (ER-27).
 fn wait_ready(agent: &mut Agent, mut ready: impl FnMut() -> bool, guard: Duration) -> Result<(), String> {
-    let began = std::time::Instant::now();
-    loop {
+    paddock_testkit::poll_for(guard, || {
         if ready() {
-            return Ok(());
+            return Some(Ok(()));
         }
-        if let Some(status) = agent.exited() {
-            return Err(format!(
-                "the agent exited before it was ready ({status:?}, after {:?})",
-                began.elapsed()
-            ));
-        }
-        if began.elapsed() >= guard {
-            return Err(format!("the agent was still running but not ready after {guard:?}"));
-        }
-        // pace: how often the file and the child are looked at; the guard above is the harness's bound.
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        let status = agent.exited()?;
+        Some(Err(format!("the agent exited before it was ready ({status:?})")))
+    })
+    .unwrap_or_else(|| Err(format!("the agent was still running but not ready after {guard:?}")))
 }
 
 fn start(dir: &std::path::Path) -> Agent {
@@ -170,7 +160,6 @@ fn exits(agent: Agent) -> std::process::ExitStatus {
 /// Asks the agent that runs to stop, as the app does, and sees it end cleanly, however long that takes.
 fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     use dyno_core::protocol::Request;
-    // One try to connect has 10 s, which a computer that stands still can use up.
     let mut connected = Err("not tried".to_string());
     let connects = || {
         connected = dyno_agent::cli::connect(dirs);
@@ -187,20 +176,11 @@ fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     assert_eq!(status.code(), Some(0), "{status:?}, {answer:?}{}", evidence(dirs));
 }
 
-/// Sends TERM to the agent that runs and sees it end cleanly. `Some`: its stop had begun when the 10 s ran out, which a test can't judge.
-/// "Waiting on nothing" is an agent that had not begun to stop after 10 s: red. Nearly always it didn't notice the signal; a computer
-/// that stands still for 10 s right after TERM can give the same words.
-#[must_use]
-fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) -> Option<String> {
+/// Sends TERM to the agent that runs and sees it end cleanly.
+fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     term(&agent);
     let status = exits(agent);
-    let said = evidence(dirs);
-    let began = said.contains("the stop did not finish in time") && !said.contains("waiting on nothing");
-    if status.code() == Some(143) && began {
-        return Some(format!("the agent's stop took longer than its 10 s{said}"));
-    }
-    assert_eq!(status.code(), Some(0), "{status:?}{said}");
-    None
+    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(dirs));
 }
 
 #[test]
@@ -210,9 +190,7 @@ fn term_stops_a_running_agent_cleanly_and_removes_its_discovery_file() {
     let mut child = start(dirs.root());
     // Ready: the agent has written its discovery file (the handshake the app uses). The wait is on the file and on the child.
     ready(&mut child, &dirs);
-    if let Some(why) = stopped_by_term(child, &dirs) {
-        paddock_testkit::not_measured!(&why, "run it on a computer with less to do");
-    }
+    stopped_by_term(child, &dirs);
     assert!(!dirs.discovery().exists(), "the discovery file was left behind");
     paddock_testkit::lock::await_free("the agent lock is released", || dyno_agent::instance::is_held(&dirs));
 }
@@ -423,7 +401,6 @@ fn term_ends_an_agent_that_waits() {
     waits(&mut services, &dirs);
     term(&services);
     let status = exits(services);
-    // It looks for the signal twice a second. Red with 143 also when the computer stood still for 10 s right after TERM.
     assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
     assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
     ends(apps, &dirs);
@@ -525,23 +502,20 @@ fn fake_agent(script: &str) -> Agent {
 #[test]
 fn the_wait_for_ready_reports_an_agent_that_exited_at_once() {
     let mut agent = fake_agent("exit 7");
-    let began = std::time::Instant::now();
-    let why = wait_ready(&mut agent, || false, Duration::from_secs(30)).unwrap_err();
+    let why = wait_ready(&mut agent, || false, HANG_GUARD).unwrap_err();
+    // The message is the one of an exit, so the wait did not go on to the guard.
     assert!(why.contains("exited before it was ready"), "{why}");
     assert!(why.contains('7'), "the exit code is in the message: {why}");
-    assert!(
-        began.elapsed() < Duration::from_secs(20),
-        "an exited agent is not waited for to the guard: {:?}",
-        began.elapsed()
-    );
 }
 
 /// A hung or starved agent that never writes its file is reported after the guard as still running, and ending the wait's owner ends
 /// the agent: no process is left behind (ER-14).
 #[test]
 fn the_wait_for_ready_names_a_hung_agent_and_dropping_it_ends_the_process() {
-    let mut agent = fake_agent("sleep 300");
+    // Longer than nextest lets a test run: only the drop may end it.
+    let mut agent = fake_agent("sleep 3600");
     let pid = agent.id();
+    // clock: expires — the stand-in, which is never ready
     let why = wait_ready(&mut agent, || false, Duration::from_millis(300)).unwrap_err();
     assert!(why.contains("still running but not ready"), "{why}");
     assert!(ProcessId::of(pid).is_some(), "the stand-in is still running before the drop");
@@ -560,7 +534,7 @@ fn the_wait_for_ready_returns_when_the_file_appears() {
             looks += 1;
             looks > 3
         },
-        Duration::from_secs(30),
+        HANG_GUARD,
     )
     .unwrap();
 }

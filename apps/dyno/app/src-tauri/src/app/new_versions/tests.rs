@@ -318,6 +318,7 @@ fn the_service_comes_back_when_the_update_is_refused(cx: &mut TestAppContext) {
     let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
     stage.cx.update(|cx| {
         paddock_desktop::windows::before_end("another part", cx, |_, _| LastWork {
+            // clock: data — the work is over at once, so nothing waits for this limit
             limit: std::time::Duration::from_secs(1),
             task: gpui::Task::ready(Ok(Ended::SomethingRunsOn)),
             must_end: false,

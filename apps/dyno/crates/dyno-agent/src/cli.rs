@@ -8,6 +8,7 @@ use crate::discovery::Discovery;
 use crate::paths::Dirs;
 use crate::wire;
 use crate::{Running, StartError};
+use dyno_core::limits::at_most;
 use dyno_core::names;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
 use dyno_core::read_at::Wants;
@@ -38,7 +39,8 @@ enum OnSignal {
     EndAnyway,
 }
 
-fn on_signal_decision(running: bool, stopped: bool, waited_too_long: bool) -> OnSignal {
+fn on_signal_decision(running: bool, stopped: bool, waited: Duration, grace: Duration) -> OnSignal {
+    let waited_too_long = waited >= grace;
     match (running, stopped) {
         (_, true) => OnSignal::WaitForStop,
         (false, false) if waited_too_long => OnSignal::EndNow,
@@ -78,8 +80,8 @@ fn spawn_signal_watch(grace: Duration) {
         }
         let signalled_at = Instant::now();
         loop {
-            let late = signalled_at.elapsed() >= grace;
-            match on_signal_decision(RUNNING.load(Ordering::SeqCst), STOPPED.load(Ordering::SeqCst), late) {
+            let (running, stopped) = (RUNNING.load(Ordering::SeqCst), STOPPED.load(Ordering::SeqCst));
+            match on_signal_decision(running, stopped, signalled_at.elapsed(), grace) {
                 OnSignal::EndNow => {
                     eprintln!("dyno-agent: ended by a signal; the start did not finish in time");
                     log::error!(GraceMs = grace.as_millis() as u64; "Agent ended by a signal: the start did not finish in time");
@@ -203,7 +205,7 @@ const ASK: Duration = Duration::from_secs(15);
 
 /// Sends one request and unwraps the reply.
 pub fn ask(peer: &BodyPeer<Message>, request: Request) -> Result<Reply, String> {
-    ask_within(peer, request, ASK)
+    ask_within(peer, request, at_most(ASK))
 }
 
 /// Like [`ask`] with an explicit deadline, for requests that read slow system sources (hardware inventory, diagnostics).
@@ -241,11 +243,13 @@ pub fn run_job_as(
 ) -> Result<dyno_core::jobs::JobOutput, String> {
     use paddock_jobs::wire::WireState;
     let started = std::time::Instant::now();
-    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, ASK)? else {
+    // Each question has what is left of the caller's time, and never less than an ordinary answer may take.
+    let left = || within.saturating_sub(started.elapsed()).max(at_most(ASK));
+    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, left())? else {
         return Err("The agent sent something unexpected.".into());
     };
     loop {
-        let Reply::Jobs(all) = ask(peer, Request::Jobs)? else {
+        let Reply::Jobs(all) = ask_within(peer, Request::Jobs, left())? else {
             return Err("The agent sent something unexpected.".into());
         };
         match all.iter().find(|s| s.id == job.id).map(|s| &s.state) {
@@ -260,7 +264,7 @@ pub fn run_job_as(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    match ask(peer, Request::JobResult { id: job.id })? {
+    match ask_within(peer, Request::JobResult { id: job.id }, left())? {
         Reply::JobOutput(o) => Ok(*o),
         _ => Err("The agent sent something unexpected.".into()),
     }
@@ -370,7 +374,7 @@ fn run(taken: Taken) -> Result<(), StartError> {
     );
     crate::build_id::own_file();
     install_signal_handlers();
-    spawn_signal_watch(SIGNAL_STOP_GRACE);
+    spawn_signal_watch(at_most(SIGNAL_STOP_GRACE));
     let root = dirs.root().to_path_buf();
     let running = loop {
         if taken == Taken::Waits && !waits_its_turn(&dirs) {
@@ -598,7 +602,7 @@ mod tests {
         fn flush(&self) {}
     }
 
-    /// A stand-in of the system that prints a line and then runs for 50 s, read as the logs of the system are.
+    /// A stand-in of the system that prints a line and then runs for 10 minutes, read as the logs of the system are.
     fn read_slowly(began: std::sync::mpsc::Sender<()>) {
         struct Never;
         impl dyno_core::issues::ReadControl for Never {
@@ -611,12 +615,13 @@ mod tests {
             }
         }
         let (program, args) = if cfg!(windows) {
-            ("ping", vec!["-n".to_string(), "51".into(), "127.0.0.1".into()])
+            ("ping", vec!["-n".to_string(), "601".into(), "127.0.0.1".into()])
         } else {
-            ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 50; true".into()])
+            ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 600; true".into()])
         };
         use dyno_platform::runner::ToolRunner;
-        let limit = Duration::from_secs(60);
+        // clock: data — longer than any wait here
+        let limit = Duration::from_secs(3600);
         let ended = dyno_platform::runner::SystemRunner.run_lines(program, &args, limit, &Never, &mut |_| began.send(()).unwrap());
         eprintln!("the slow read ended: {ended:?}");
     }
@@ -630,7 +635,7 @@ mod tests {
         if let Ok(when) = std::env::var(WHEN) {
             let (began, begins) = std::sync::mpsc::channel();
             std::thread::spawn(move || read_slowly(began));
-            begins.recv_timeout(Duration::from_secs(40)).unwrap();
+            begins.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
             println!("STARTED");
             // The test has noted who they are when it answers.
             std::io::stdin().read_line(&mut String::new()).unwrap();
@@ -638,7 +643,10 @@ mod tests {
             SIGNALLED.store(true, Ordering::SeqCst);
             spawn_signal_watch(Duration::ZERO);
             let (_never, forced) = std::sync::mpsc::channel::<()>();
-            panic!("the forced end did not come: {:?}", forced.recv_timeout(Duration::from_secs(40)));
+            panic!(
+                "the forced end did not come: {:?}",
+                forced.recv_timeout(paddock_testkit::HANG_GUARD)
+            );
         }
         for when in ["start", "stop"] {
             let mut ends = dyno_platform::process::command(std::env::current_exe().unwrap())
@@ -654,12 +662,10 @@ mod tests {
             assert!(!started.is_empty());
             ends.stdin.take().unwrap().write_all(b"go\n").unwrap();
             assert_eq!(ends.wait().unwrap().code(), Some(143), "{when}");
-            // clock: matter — less than the 50 s after which they end by themselves.
-            let until = Instant::now() + Duration::from_secs(20);
-            while !started.iter().all(|p| p.has_ended()) {
-                assert!(Instant::now() < until, "{when}: a program that only reads outlived the forced end");
-                std::thread::yield_now();
-            }
+            // By themselves they would end long after this wait.
+            paddock_testkit::wait_until(&format!("{when}: the programs that only read to end"), || {
+                started.iter().all(|p| p.has_ended())
+            });
         }
     }
 
@@ -711,18 +717,20 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_lets_a_start_finish_stops_cleanly_and_ends_only_after_the_grace() {
+    fn a_signal_lets_a_start_finish_stops_cleanly_and_ends_only_after_10_seconds() {
         use super::{on_signal_decision, OnSignal};
         // Still starting: the start may already have opened the store and written the discovery file, so the watch lets it
         // finish (the main loop then stops it cleanly, CI job 33005)...
-        assert_eq!(on_signal_decision(false, false, false), OnSignal::WaitForStop);
-        // ...and ends the process only if the start and its stop take longer than the grace.
-        assert_eq!(on_signal_decision(false, false, true), OnSignal::EndNow);
+        let (early, late) = (Duration::from_millis(9_999), Duration::from_secs(10));
+        let decides = |running, stopped, waited| on_signal_decision(running, stopped, waited, SIGNAL_STOP_GRACE);
+        assert_eq!(decides(false, false, early), OnSignal::WaitForStop);
+        // ...and ends the process only if the start and its stop take 10 s.
+        assert_eq!(decides(false, false, late), OnSignal::EndNow);
         // Running: the main loop stops it cleanly; the watch only waits...
-        assert_eq!(on_signal_decision(true, false, false), OnSignal::WaitForStop);
+        assert_eq!(decides(true, false, early), OnSignal::WaitForStop);
         // ...and ends the process if that stop hangs.
-        assert_eq!(on_signal_decision(true, false, true), OnSignal::EndAnyway);
+        assert_eq!(decides(true, false, late), OnSignal::EndAnyway);
         // Stopped: nothing left to do, however late.
-        assert_eq!(on_signal_decision(true, true, true), OnSignal::WaitForStop);
+        assert_eq!(decides(true, true, late), OnSignal::WaitForStop);
     }
 }

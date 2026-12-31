@@ -870,6 +870,7 @@ mod tests {
     fn made(times: &[Timestamp]) -> LogFiles {
         let times: Vec<_> = times
             .iter()
+            // clock: data — times of files
             .map(|at| SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at.millis() as u64))
             .collect();
         Box::new(move || Ok(times.clone()))
@@ -899,6 +900,7 @@ mod tests {
         let (now, asked) = read(made(&[t.minus(3 * HOUR), t.minus(5 * HOUR), t.minus(HOUR)]), end.clone());
         let now = now.unwrap();
         assert_eq!((now.from, now.missing), (t.minus(5 * HOUR), None));
+        // clock: data — an argument of `log show`
         assert_eq!(asked, "5h", "nothing is asked for from before it");
         // 835: the system removes the oldest file while the log is read.
         let there = std::sync::Arc::new(std::sync::Mutex::new(vec![t.minus(5 * HOUR), t.minus(3 * HOUR)]));
@@ -921,6 +923,7 @@ mod tests {
         let nothing = || -> LogFiles { Box::new(|| crate::issues::macos_log_files::made(Path::new("nope"))) };
         let (now, asked) = read(nothing(), event(HOUR));
         let now = now.unwrap();
+        // clock: data — an argument of `log show`
         assert_eq!((now.from, asked.as_str()), (t.minus(HOUR), "48h"));
         assert!(now.missing.unwrap().contains("goes back could not be read"));
         let (now, _) = read(nothing(), end);
@@ -960,11 +963,13 @@ mod tests {
         let (program, args, timeout) = calls.calls.lock().unwrap()[0].clone();
         assert_eq!(program, "/usr/bin/log", "run at lower priority by the runner, not through nice(1)");
         assert!(args.contains(&"show".to_string()) && args.contains(&"ndjson".to_string()));
+        // clock: data — an argument of `log show`
         assert!(args.iter().any(|a| a == "2h"), "{args:?}");
         assert_eq!(timeout, std::time::Duration::from_secs(60));
         let err = log.read(t.minus(3 * 86_400_000), t).unwrap_err();
         assert!(matches!(err, PlatformError::Timeout(_)));
         let (_, args, timeout) = calls.calls.lock().unwrap()[1].clone();
+        // clock: data — an argument of `log show`
         assert!(args.iter().any(|a| a == "72h"), "capped at three days: {args:?}");
         assert_eq!(timeout, std::time::Duration::from_secs(120));
         let quiet = log.read(t.minus(8 * 86_400_000), t).unwrap();

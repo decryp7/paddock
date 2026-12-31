@@ -42,6 +42,7 @@ pub mod ip_lookup;
 pub mod issues;
 pub mod jobs;
 pub mod lifespan;
+pub mod limits;
 pub mod metrics;
 pub mod names;
 pub mod netchange;

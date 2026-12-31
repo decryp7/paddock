@@ -106,7 +106,10 @@ fn a_tools_folder_that_others_can_write_is_refused_before_smartctl_runs() {
     let (g, _m) = guard(windows_machine(|_| inherited_from_program_data()), HelperHost::Windows, None);
     let runs = Runs::default();
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(runs.clone()));
-    let e = runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap_err().to_string();
+    let e = runner
+        .run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("not a protected place") && e.contains("Repair the helper"), "{e}");
     assert!(runs.0.lock().unwrap().is_empty(), "nothing is run from an unprotected folder");
 }
@@ -116,7 +119,7 @@ fn a_protected_tools_folder_runs_the_held_program_by_its_checked_path() {
     let (g, _m) = guard(windows_machine(|_| locked()), HelperHost::Windows, None);
     let runs = Runs::default();
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(runs.clone()));
-    runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap();
+    runner.run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD).unwrap();
     assert_eq!(*runs.0.lock().unwrap(), vec![SMARTCTL.to_string()]);
 }
 
@@ -149,7 +152,10 @@ fn a_junction_in_the_requested_path_is_refused_and_nothing_is_run() {
     let (g, _m) = guard(windows_machine(|_| locked()), HelperHost::Windows, Some(elsewhere));
     let runs = Runs::default();
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(runs.clone()));
-    let e = runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap_err().to_string();
+    let e = runner
+        .run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("leads somewhere else") && e.contains("Repair the helper"), "{e}");
     assert!(runs.0.lock().unwrap().is_empty());
 }
@@ -164,7 +170,10 @@ fn a_planted_program_owned_by_a_user_is_refused_even_in_a_locked_folder() {
     m.put(SMARTCTL, planted);
     let (g, _m) = guard(m, HelperHost::Windows, None);
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(Runs::default()));
-    let e = runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap_err().to_string();
+    let e = runner
+        .run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("owner"), "{e}");
 }
 

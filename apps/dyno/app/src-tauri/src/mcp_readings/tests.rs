@@ -1139,7 +1139,7 @@ fn all_eight_reading_tools_answer_over_a_real_loopback_socket() {
     assert!(addr.ip().is_loopback());
 
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.set_read_timeout(Some(paddock_testkit::HANG_GUARD)).unwrap();
     let calls: Vec<(&str, Value)> = vec![
         ("system_summary", json!({})),
         ("cpu_memory", json!({"per_core": true})),

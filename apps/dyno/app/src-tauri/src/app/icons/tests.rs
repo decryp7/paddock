@@ -198,6 +198,7 @@ fn a_message_moves_nothing_away_under_a_press(cx: &mut TestAppContext) {
     stage.until("the message has its room", || top() > before);
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// It stays connected and says nothing: no window is open, and the icons and the popup don't take the last reading for the present.
 #[gpui::test]
 fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
@@ -352,6 +353,7 @@ fn a_program_in_the_menu_is_known_by_its_start_time(cx: &mut TestAppContext) {
     assert!(process.pid == 100 && process.started.is_some(), "{process:?}");
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// The panel's program can go and come back at any time, and only a desktop on Linux can have none.
 #[cfg(target_os = "linux")]
 #[gpui::test]

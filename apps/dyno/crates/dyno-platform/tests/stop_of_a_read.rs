@@ -22,19 +22,19 @@ impl ReadControl for Never {
 #[test]
 fn a_program_that_is_read_line_by_line_ends_with_the_stop() {
     let agent = MayRunTools::begin();
-    // The test's own stand-in: it prints a line and then runs for 50 s.
+    // The test's own stand-in: it prints a line and then runs for 10 minutes.
     let (program, args) = if cfg!(windows) {
-        ("ping", vec!["-n".to_string(), "51".into(), "127.0.0.1".into()])
+        ("ping", vec!["-n".to_string(), "601".into(), "127.0.0.1".into()])
     } else {
-        ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 50; true".into()])
+        ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 600; true".into()])
     };
     let (began, begins) = std::sync::mpsc::channel();
-    let read = std::thread::spawn(move || {
-        SystemRunner.run_lines(program, &args, Duration::from_secs(60), &Never, &mut |_| began.send(()).unwrap())
-    });
-    begins.recv_timeout(Duration::from_secs(40)).expect("it prints");
-    // clock: matter — less than the 50 s after which it ends by itself.
-    assert!(agent.end(Duration::from_secs(20)).is_empty(), "it ends with the stop");
+    // clock: data — longer than the stand-in runs
+    const LONG: Duration = Duration::from_secs(3600);
+    let read = std::thread::spawn(move || SystemRunner.run_lines(program, &args, LONG, &Never, &mut |_| began.send(()).unwrap()));
+    begins.recv_timeout(paddock_testkit::HANG_GUARD).expect("it prints");
+    // By itself it would end long after this wait.
+    assert!(agent.end(paddock_testkit::HANG_GUARD).is_empty(), "it ends with the stop");
     let why = read.join().unwrap().unwrap_err().to_string();
     assert!(why.contains("Dyno is stopping"), "a part is not taken for the whole answer: {why}");
 }

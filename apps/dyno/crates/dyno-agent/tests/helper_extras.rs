@@ -17,14 +17,13 @@ use dyno_core::process::ListOrReason;
 use dyno_core::read_via::ReadVia;
 use dyno_platform::fake::Fake;
 use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
+use paddock_testkit::HANG_GUARD;
 use std::sync::Arc;
 use std::time::Duration;
 
 #[path = "common/helper_rig.rs"]
 mod helper_rig;
 use helper_rig::{dispatcher, wiring, Caller, DispatcherTransport, Readers};
-
-const WITHIN: Duration = Duration::from_secs(60);
 
 /// Every Windows tool refuses, as for an account that is not an administrator.
 struct Refusing;
@@ -84,7 +83,7 @@ impl Rig {
 
     fn sleep(&self) -> SleepReport {
         let peer = connect(&self.dirs).unwrap().0;
-        let JobOutput::Sleep(s) = run_job(&peer, JobSpec::SleepBlockers, WITHIN).unwrap() else {
+        let JobOutput::Sleep(s) = run_job(&peer, JobSpec::SleepBlockers, HANG_GUARD).unwrap() else {
             panic!("sleep")
         };
         *s

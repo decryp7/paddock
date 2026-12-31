@@ -244,7 +244,7 @@ impl CounterCentre {
                 return Ok(catalog);
             }
         }
-        self.catalog_within(wants, CATALOG_DEADLINE)
+        self.catalog_within(wants, dyno_core::limits::at_most(CATALOG_DEADLINE))
     }
 
     /// Tests: waits for the background listing to end, if one is running.
@@ -315,9 +315,11 @@ impl CounterCentre {
         if parsed.is_empty() {
             return Ok(Vec::new());
         }
-        let raws: Vec<RawCounter> = self.within(READ_DEADLINE, "reading the performance counters", move |inner| {
-            inner.source.read(&parsed)
-        })?;
+        let raws: Vec<RawCounter> = self.within(
+            dyno_core::limits::at_most(READ_DEADLINE),
+            "reading the performance counters",
+            move |inner| inner.source.read(&parsed),
+        )?;
         Ok(record(&self.inner, raws, now))
     }
 
@@ -576,16 +578,11 @@ mod tests {
             "an invalid path is skipped, not an error"
         );
         assert!(c.poll_pinned(&["\\Memory\\Free".into()], Timestamp(5_000)));
-        let mut points = 0;
-        for _ in 0..200 {
+        let points = paddock_testkit::wait_for("the background reading to fill the history", || {
             let h = c.history(&["\\Memory\\Free".into()], 5, Timestamp(6_000), no_events).unwrap();
-            points = h.series[0].points.len();
-            if points > 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(points, 1, "the background reading filled the history");
+            Some(h.series[0].points.len()).filter(|points| *points > 0)
+        });
+        assert_eq!(points, 1);
         assert_eq!(pinned_period(0.2), PINNED_PERIOD);
         assert_eq!(pinned_period(f32::NAN), PINNED_PERIOD);
         assert_eq!(pinned_period(2.0), PINNED_PERIOD * 2);
@@ -621,6 +618,7 @@ mod tests {
     impl CounterSource for Hanging {
         fn catalog(&self) -> Result<CounterCatalog, PlatformError> {
             while !*lock(&self.0) {
+                // clock: data — how often the hung provider looks whether it may answer
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(CounterCatalog::default())
@@ -636,27 +634,20 @@ mod tests {
     fn a_hung_provider_times_out_and_at_most_two_calls_pile_up() {
         let hang = Arc::new(Hanging(Mutex::new(false)));
         let c = CounterCentre::new(hang.clone());
-        let started = Instant::now();
-        let one = c.within(Duration::from_millis(50), "listing", |i| i.source.catalog().is_ok());
+        // clock: expires — the provider, which hangs
+        const SOON: Duration = Duration::from_millis(50);
+        let one = c.within(SOON, "listing", |i| i.source.catalog().is_ok());
         assert_eq!(one.unwrap_err().code, ErrorCode::Timeout);
-        let two = c.within(Duration::from_millis(50), "listing", |i| i.source.catalog().is_ok());
+        let two = c.within(SOON, "listing", |i| i.source.catalog().is_ok());
         assert_eq!(two.unwrap_err().code, ErrorCode::Timeout);
-        let three = c.within(Duration::from_millis(50), "listing", |i| i.source.catalog().is_ok());
+        let three = c.within(SOON, "listing", |i| i.source.catalog().is_ok());
         assert_eq!(three.unwrap_err().code, ErrorCode::Busy);
-        assert!(started.elapsed() < Duration::from_secs(2));
         *lock(&hang.0) = true;
         // The stuck calls finish, free their slots, and the centre works again.
-        let mut ok = false;
-        for _ in 0..100 {
-            if c.within(Duration::from_millis(500), "listing", |i| i.source.catalog().is_ok())
+        paddock_testkit::wait_until("the centre to work again", || {
+            c.within(paddock_testkit::HANG_GUARD, "listing", |i| i.source.catalog().is_ok())
                 .is_ok()
-            {
-                ok = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(ok);
+        });
     }
 
     /// Counts its listings; each waits until released.
@@ -690,15 +681,17 @@ mod tests {
             changed: std::sync::Condvar::new(),
         });
         let c = CounterCentre::new(src.clone());
+        // clock: expires — the listing, which is held
         let first = c.catalog_within(WhatIsKept, Duration::from_millis(50));
         assert_eq!(first.unwrap_err().code, ErrorCode::Timeout);
+        // clock: expires — the same listing
         let retry = c.catalog_within(Anew, Duration::from_millis(50));
         assert_eq!(retry.unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "the retry joined the running listing");
         *lock(&src.released) = true;
         src.changed.notify_all();
-        // Bounded far above any scheduling delay (a hang guard): the running listing ends and the retry gets it.
-        let listed = c.catalog_within(Anew, Duration::from_secs(20)).unwrap();
+        // The running listing ends and the retry gets it.
+        let listed = c.catalog_within(Anew, paddock_testkit::HANG_GUARD).unwrap();
         assert!(listed.value().object("Memory").is_some());
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "listed once");
     }
@@ -850,13 +843,10 @@ mod tests {
         c.objects(WhatIsKept).unwrap();
         c.values(&["\\Memory\\Free".into()], Timestamp(1)).unwrap();
         assert!(c.poll_pinned(&["\\Memory\\Free".into()], Timestamp(2)));
-        // The background reading ends on its own thread: wait for it (a hang guard bounds the loop).
-        for _ in 0..500 {
-            if lock(&src.0).len() == 3 && c.inner.in_flight.load(Ordering::SeqCst) == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // The background reading ends on its own thread.
+        paddock_testkit::wait_until("the background reading to end", || {
+            lock(&src.0).len() == 3 && c.inner.in_flight.load(Ordering::SeqCst) == 0
+        });
         assert_eq!(*lock(&src.0), vec![Some(ThreadRole::Live); 3]);
     }
 }

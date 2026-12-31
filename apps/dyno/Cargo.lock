@@ -1924,6 +1924,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-text",
  "paddock-bench",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-widgets",

@@ -724,6 +724,7 @@ name = "dyno-core"
 version = "1.2.0"
 dependencies = [
  "paddock-bench",
+ "paddock-env",
  "paddock-jobs",
  "paddock-widgets",
  "serde",

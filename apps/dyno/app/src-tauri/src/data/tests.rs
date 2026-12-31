@@ -13,8 +13,6 @@ use std::sync::mpsc::channel;
 /// A page that watches no readings.
 const QUIET: &str = "why-slow";
 
-const HANG: Duration = Duration::from_secs(600);
-
 /// A page with one value.
 struct Probe(Live<f32>);
 
@@ -58,7 +56,7 @@ pub(crate) fn shut(stage: &Stage) {
 /// The agent stays connected and measures nothing more.
 pub(super) fn silence(stage: &Stage) -> SampleHold {
     let hold = stage.agent.fake.hold_samples();
-    assert!(hold.wait_parked(HANG), "the agent waits for the sensors");
+    assert!(hold.wait_parked(paddock_testkit::HANG_GUARD), "the agent waits for the sensors");
     // The last measurement may still be on its way to the windows.
     stage.until("the last reading has come", || {
         *stage.newest.lock().unwrap() == stage.agent.fake.with(|f| f.last_sample.as_ref().map(|s| s.at))
@@ -246,6 +244,7 @@ fn a_slower_agent_is_not_taken_for_a_silent_one(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = probe(&stage);
     shut(&stage);
+    // clock: data — the interval that the agent names
     tell(&stage, reading(7.0, Duration::from_secs(10)));
     pass(&stage, 50);
     assert!(page.shows("used-7") && !page.shows("used-above"));
@@ -378,7 +377,7 @@ fn a_program_that_ends_answers_an_open_question(cx: &mut TestAppContext) {
         cx.did_prompt_for_paths()
     });
     cx.update(gpui::App::shutdown);
-    assert_eq!(told.recv_timeout(HANG).unwrap(), None);
+    assert_eq!(told.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(), None);
 }
 
 /// "In 3 hours" and "Last known" change by themselves, although nothing comes.

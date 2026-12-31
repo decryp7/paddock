@@ -278,12 +278,12 @@ mod tests {
         } else {
             ("/bin/sh", &["-c", "echo hi"], &["-c", "echo oops >&2; exit 3"])
         };
-        let out = r.run_tool(&tool(program, ok_args), Duration::from_secs(10)).unwrap();
+        let out = r.run_tool(&tool(program, ok_args), paddock_testkit::HANG_GUARD).unwrap();
         assert!(out.ok && out.stdout.contains("hi"));
-        let out = r.run_tool(&tool(program, bad_args), Duration::from_secs(10)).unwrap();
+        let out = r.run_tool(&tool(program, bad_args), paddock_testkit::HANG_GUARD).unwrap();
         assert!(!out.ok);
         assert!(matches!(
-            r.run_tool(&tool("/definitely/not/a/tool", &[]), Duration::from_secs(2)),
+            r.run_tool(&tool("/definitely/not/a/tool", &[]), paddock_testkit::HANG_GUARD),
             Err(PlatformError::Unsupported(_))
         ));
     }

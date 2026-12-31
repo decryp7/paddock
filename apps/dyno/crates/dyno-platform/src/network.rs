@@ -295,9 +295,10 @@ mod tests {
         // SAFETY: `dup` of an open descriptor; the copy has no close-on-exec flag, so the child keeps it after exec.
         let inherited = unsafe { libc::dup(listener.as_raw_fd()) };
         assert!(inherited >= 0);
+        // Longer than nextest lets a test run: a child that has ended would leave the parent as the only owner too.
         let child = Child(
             crate::process::command("/bin/sleep")
-                .arg("60")
+                .arg("3600")
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .unwrap(),
@@ -305,7 +306,7 @@ mod tests {
         // SAFETY: our own copy, closed once; the child has its own.
         unsafe { libc::close(inherited) };
         let kid = child.0.id();
-        // The child holds the socket once it runs: wait for the OS to list both holders (a hang guard bounds it).
+        // The child holds the socket once it runs: wait for the OS to list both holders.
         // macOS lists the socket once per holder, Linux once with every holder: either way both must be there.
         let both = || {
             let holders: Vec<u32> = get_sockets_info(AddressFamilyFlags::IPV4, ProtocolFlags::TCP)
@@ -316,16 +317,10 @@ mod tests {
                 .collect();
             holders.contains(&me) && holders.contains(&kid)
         };
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !both() {
-            assert!(std::time::Instant::now() < end, "the OS never listed the child as a holder");
-            // Waits on the condition above; the pause only keeps each poll of the machine's sockets from spinning (the
-            // deadline is a hang guard).
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        paddock_testkit::wait_until("the OS to list the child as a holder", both);
         // The parents of the holders are read from the process table at the moment of the listing; under load that read can miss
         // a process that has only just started, and the child then counts as an owner for that one listing. Wait on the folded
-        // answer (a hang guard bounds it); a fold that never happens still fails with what was listed.
+        // answer; a fold that never happens still fails with what was listed.
         let listed = || {
             OsSockets
                 .sockets()
@@ -334,13 +329,9 @@ mod tests {
                 .filter(|r| r.proto == Proto::Tcp && r.state == SocketState::Listen && r.local_port == port)
                 .collect::<Vec<SocketRow>>()
         };
-        let mut listening = listed();
-        while listening.len() != 1 && std::time::Instant::now() < end {
-            // Paced: each listing runs lsof-like OS calls, so look again a few milliseconds later, not in a spin.
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            listening = listed();
-        }
-        assert_eq!(listening.len(), 1, "{listening:?}");
+        let listening = paddock_testkit::wait_for_seen("one owner of the socket", || {
+            Some(listed()).filter(|rows| rows.len() == 1).ok_or_else(listed)
+        });
         assert_eq!(listening[0].pid, Some(me), "the parent owns it, not child {kid}");
     }
 

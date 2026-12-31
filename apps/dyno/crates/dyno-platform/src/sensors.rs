@@ -435,6 +435,7 @@ mod tests {
             read: u64,
         }
         let pass = |s: &mut Source, secs: u64| {
+            // clock: data — time on the made-up source
             s.now += Duration::from_secs(secs);
             s.came += 100 * secs;
         };
@@ -554,6 +555,7 @@ mod tests {
     fn samples_this_machine() {
         let mut s = SysinfoSensors::new(Box::new(Mark));
         let first = s.sample(Timestamp(1)).unwrap();
+        // clock: data — the time between two readings
         std::thread::sleep(std::time::Duration::from_millis(250));
         let second = s.sample(Timestamp(2)).unwrap();
         assert_eq!(second.at, Timestamp(2));

@@ -126,6 +126,7 @@ struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
 
 impl paddock_jobs::Clock for StageClock {
     fn monotonic(&self) -> Duration {
+        // clock: data — the clock of the windows; it moves only with the test
         self.0.now().saturating_duration_since(self.1)
     }
     fn wall(&self) -> std::time::SystemTime {
@@ -232,6 +233,7 @@ impl Stage {
             clock,
             // A test that wants the status told again asks for it. By itself it would change a page in the middle of a test.
             paces: agent_start::Paces {
+                // clock: data — so long that no look of its own comes into a test; the test asks for each
                 status: Duration::from_secs(60 * 60),
                 ..agent_start::Paces::default()
             },
@@ -268,6 +270,8 @@ impl Stage {
         stage.until("the agent answers", || stage.link().connected());
         // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
         stage.has_measured();
+        // The readings come on a way of their own too. The icons and the popup show only what came there.
+        wait_until("the first reading came", || shell.newest_live().is_ok());
         if cfg!(windows) && has_icons {
             // The first start says where the icons are, and that would cover a corner. The person has read it.
             stage.until("the hint about the icons came", || {
@@ -440,6 +444,7 @@ fn the_folder_is_checked_before_anything_is_read() {
     assert_eq!((code, did_own), (format!("{:?}", ExitCode::SUCCESS), vec!["windows".to_string()]));
 }
 
+// clock: data — the moments are made up; nothing here waits
 /// A wait gives up after minutes, and the start still stands in what it says.
 #[test]
 fn a_long_log_keeps_its_start_and_its_end() {
@@ -1294,6 +1299,7 @@ fn the_messages_come_back_after_a_restart_and_never_in_safe_mode(cx: &mut TestAp
     assert_eq!(shows(&[]), [false, true, false, false, false]);
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// A message goes from its corner after a few seconds. The person can read it later, also when no window was open.
 #[gpui::test]
 fn a_message_that_went_can_be_read_again(cx: &mut TestAppContext) {

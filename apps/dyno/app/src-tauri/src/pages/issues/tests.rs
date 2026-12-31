@@ -1016,6 +1016,7 @@ mod in_a_window {
         assert_eq!(stage.cx.opened_url(), None);
     }
 
+    // clock: data — the windows' clock stands still until the test moves it
     #[gpui::test]
     fn dyno_forgets_the_programs_only_after_a_question(cx: &mut TestAppContext) {
         let (stage, main) = page_with_programs(cx, vec![super::program("tool")]);

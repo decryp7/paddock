@@ -18,6 +18,7 @@ use dyno_core::time::{Timestamp, HOUR};
 use dyno_platform::fake::{process, Fake};
 use dyno_platform::runner::ToolRunner;
 use paddock_ipc::BodyPeer;
+use paddock_testkit::HANG_GUARD;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -126,12 +127,7 @@ fn ok(s: &str) -> Result<String, PlatformError> {
 }
 
 fn real_now() -> Timestamp {
-    Timestamp(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64,
-    )
+    dyno_agent::agent::now()
 }
 
 #[test]
@@ -145,13 +141,13 @@ fn sleep_blockers_come_from_the_scripted_tool_and_a_refusal_is_a_sentence() {
             "WHO UID USER PID COMM WHAT WHY MODE\nFirefox 1000 sam 2210 firefox sleep Playing audio block\n",
         )],
     )]));
-    let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, HANG_GUARD).unwrap() else {
         panic!("sleep")
     };
     assert_eq!(s.blockers.items().unwrap()[0].name, "Firefox");
     assert!(s.wakes.unavailable_reason().is_some());
     x.use_tools(Tools::with(vec![]));
-    let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, HANG_GUARD).unwrap() else {
         panic!("sleep")
     };
     assert!(matches!(s.blockers, ListOrReason::Unavailable(why) if why.contains("not available")));
@@ -255,7 +251,7 @@ fn write(dir: &std::path::Path, name: &str, byte: u8, len: usize) -> std::path::
 
 /// Runs the finder as a job and waits for its result.
 fn find(peer: &BodyPeer<Message>, query: FinderQuery) -> Result<FinderResult, String> {
-    match run_job(peer, JobSpec::FindFiles { query }, Duration::from_secs(60))? {
+    match run_job(peer, JobSpec::FindFiles { query }, HANG_GUARD)? {
         JobOutput::Finder(r) => Ok(*r),
         other => panic!("{other:?}"),
     }
@@ -351,7 +347,7 @@ fn boot_analysis_uses_the_stored_boots_and_says_what_it_cannot_know() {
     for (i, secs) in [40.0f32, 42.0, 41.0, 90.0].iter().enumerate() {
         lock_put_boot(&s, t.minus((10 - i as i64) * 24 * HOUR), *secs);
     }
-    let JobOutput::Boot(b) = run_job(&h.client(), JobSpec::BootAnalysis, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::Boot(b) = run_job(&h.client(), JobSpec::BootAnalysis, HANG_GUARD).unwrap() else {
         panic!("boot")
     };
     assert_eq!(b.boots.len(), 4);
@@ -379,7 +375,7 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
     s.extras
         .use_tools(Tools::with(vec![("dpkg-query -W", vec![ok("bash\t5.2\ncurl\t8.4\n")])]));
     let peer = h.client();
-    let JobOutput::Software(sw) = run_job(&peer, JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::Software(sw) = run_job(&peer, JobSpec::SoftwareInventory, HANG_GUARD).unwrap() else {
         panic!("software")
     };
     assert_eq!(sw.value().items.len(), 2);
@@ -389,7 +385,7 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
         path: p.to_string_lossy().into_owned(),
         format: dyno_core::extras::software::InventoryFormat::Markdown,
     };
-    let Reply::InventorySaved(saved) = ask_within(&peer, req(&path), Duration::from_secs(60)).unwrap() else {
+    let Reply::InventorySaved(saved) = ask_within(&peer, req(&path), HANG_GUARD).unwrap() else {
         panic!("saved")
     };
     assert!(saved.bytes > 0);
@@ -399,20 +395,24 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
     assert!(ask(&peer, req(&dir.path().join("missing/inv.md"))).is_err(), "folder must exist");
 }
 
+/// Longer than the stand-ins below run.
+// clock: data — it runs out in no test
+const LONG: Duration = Duration::from_secs(3600);
+
 /// The agent stops while a program of the system reads for it: the program ends too, and the agent doesn't wait for its answer. The
-/// program is the test's own stand-in and would run for 50 s.
+/// program is the test's own stand-in and would run for 10 minutes.
 #[test]
 fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
     struct Slow(Mutex<std::sync::mpsc::Sender<Option<String>>>);
     impl ToolRunner for Slow {
         fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
             let sleeps = if cfg!(windows) {
-                dyno_platform::runner::tool("ping", &["-n", "51", "127.0.0.1"])
+                dyno_platform::runner::tool("ping", &["-n", "601", "127.0.0.1"])
             } else {
-                dyno_platform::runner::tool("sleep", &["50"])
+                dyno_platform::runner::tool("sleep", &["600"])
             };
             self.0.lock().unwrap().send(None).unwrap();
-            let answer = dyno_platform::runner::SystemRunner.run_tool(&sleeps, Duration::from_secs(60));
+            let answer = dyno_platform::runner::SystemRunner.run_tool(&sleeps, LONG);
             self.0.lock().unwrap().send(Some(format!("{answer:?}"))).unwrap();
             answer
         }
@@ -435,15 +435,11 @@ fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
         },
     )
     .unwrap();
-    starts.recv_timeout(Duration::from_secs(60)).expect("the program is asked");
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    while sleepers().is_empty() {
-        assert!(std::time::Instant::now() < until, "the program has started");
-        std::thread::yield_now();
-    }
+    starts.recv_timeout(HANG_GUARD).expect("the program is asked");
+    paddock_testkit::wait_until("the program to start", || !sleepers().is_empty());
     h.running.take().unwrap().stop();
     assert_eq!(sleepers(), [], "it has ended with the agent");
-    let answer = starts.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+    let answer = starts.recv_timeout(HANG_GUARD).unwrap().unwrap();
     assert!(
         answer.contains("Dyno is stopping"),
         "a program that was ended has said nothing: {answer}"
@@ -458,12 +454,12 @@ fn the_stop_waits_for_a_program_that_changes_something() {
         fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
             let _whole = dyno_platform::running_tools::whole_work("a change")?;
             let runs = if cfg!(windows) {
-                dyno_platform::runner::tool("ping", &["-n", "51", "127.0.0.1"])
+                dyno_platform::runner::tool("ping", &["-n", "601", "127.0.0.1"])
             } else {
-                dyno_platform::runner::tool("sleep", &["50"])
+                dyno_platform::runner::tool("sleep", &["600"])
             };
             self.0.lock().unwrap().send(()).unwrap();
-            dyno_platform::runner::SystemRunner.run_tool(&runs.to_its_end(), Duration::from_secs(60))
+            dyno_platform::runner::SystemRunner.run_tool(&runs.to_its_end(), LONG)
         }
     }
     let mut h = Harness::start();
@@ -472,17 +468,14 @@ fn the_stop_waits_for_a_program_that_changes_something() {
     h.shared().extras.use_tools(Arc::new(Changes(Mutex::new(says))));
     let spec = JobSpec::SoftwareInventory;
     ask(&h.client(), Request::StartJob { spec }).unwrap();
-    starts.recv_timeout(Duration::from_secs(60)).expect("the program is asked");
+    starts.recv_timeout(HANG_GUARD).expect("the program is asked");
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    let mut runs = Vec::new();
-    while runs.is_empty() {
-        assert!(std::time::Instant::now() < until, "the program has started");
-        runs = paddock_proc::descendants_of(me).expect("the system lists the programs");
-    }
-    // clock: matter — the time that the stop gives such a program.
+    let runs = paddock_testkit::wait_for("the program to start", || {
+        Some(paddock_proc::descendants_of(me).expect("the system lists the programs")).filter(|all| !all.is_empty())
+    });
     let stops = std::time::Instant::now();
     h.running.take().unwrap().stop();
+    // clock: absence — a stop that does not wait; a slow machine only makes it longer
     assert!(stops.elapsed() >= Duration::from_secs(2), "the stop waits for it");
     assert!(runs.iter().any(|p| p.confirmed_running()), "and doesn't end it");
     for program in runs {
@@ -499,7 +492,7 @@ fn the_software_list_is_saved_and_shown_at_once_after_a_restart() {
         let s = h.shared();
         s.extras.use_os("linux");
         s.extras.use_tools(tools);
-        let JobOutput::Software(sw) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+        let JobOutput::Software(sw) = run_job(&h.client(), JobSpec::SoftwareInventory, HANG_GUARD).unwrap() else {
             panic!("software")
         };
         (sw, s)
@@ -521,7 +514,7 @@ fn the_software_list_is_saved_and_shown_at_once_after_a_restart() {
     );
     // The background read ends (joined, not polled) and the next ask has the fresh list.
     s.extras.wait_background_software();
-    let JobOutput::Software(fresh) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::Software(fresh) = run_job(&h.client(), JobSpec::SoftwareInventory, HANG_GUARD).unwrap() else {
         panic!("software")
     };
     assert!(
@@ -545,7 +538,7 @@ fn gpu_and_usage_degrade_to_a_reason() {
         panic!("gpu")
     };
     assert!(g.processes.is_empty() && g.unavailable.is_some());
-    let JobOutput::AppUsage(u) = run_job(&peer, JobSpec::AppUsage, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::AppUsage(u) = run_job(&peer, JobSpec::AppUsage, HANG_GUARD).unwrap() else {
         panic!("usage")
     };
     assert!(u.energy_unavailable.is_some());
@@ -560,7 +553,7 @@ fn a_kept_software_list_has_its_time_and_is_not_for_a_person_who_reads_again() {
     let says = ["bash\t5.2\ncurl\t8.4\n", "bash\t5.2\n"].map(ok);
     s.extras.use_tools(Tools::with(vec![("dpkg-query -W", says.into())]));
     let ask = |wants| {
-        let JobOutput::Software(list) = run_job_as(&h.client(), JobSpec::SoftwareInventory, wants, Duration::from_secs(30)).unwrap() else {
+        let JobOutput::Software(list) = run_job_as(&h.client(), JobSpec::SoftwareInventory, wants, HANG_GUARD).unwrap() else {
             panic!("software")
         };
         (list.value().items.len(), list.at())
@@ -580,7 +573,7 @@ fn a_kept_software_list_has_its_time_and_is_not_for_a_person_who_reads_again() {
 fn a_saved_software_list_says_why_it_was_not_read_again() {
     let mut h = Harness::start();
     let ask = |h: &Harness| {
-        let JobOutput::Software(list) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+        let JobOutput::Software(list) = run_job(&h.client(), JobSpec::SoftwareInventory, HANG_GUARD).unwrap() else {
             panic!("software")
         };
         list
@@ -607,7 +600,7 @@ fn a_saved_software_list_says_why_it_was_not_read_again() {
         );
         s.extras.wait_background_software();
     }
-    let again = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap();
+    let again = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, HANG_GUARD).unwrap();
     let JobOutput::Software(again) = again else { panic!("software") };
     assert_eq!((again.value().items.len(), again.newer()), (1, &Newer::None));
     assert_eq!(ask(&h).value().items.len(), 1);
@@ -630,8 +623,7 @@ fn a_saved_software_list_says_why_it_was_not_read_again() {
     s.extras.wait_background_software();
     let names = |list: ReadAt<SoftwareInventory>| list.into_value().items.into_iter().map(|item| item.name).collect::<Vec<_>>();
     assert_eq!(names(*ask(&h)), ["curl"], "read a moment ago");
-    let JobOutput::Software(again) = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap()
-    else {
+    let JobOutput::Software(again) = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, HANG_GUARD).unwrap() else {
         panic!("software")
     };
     assert_eq!(names(*again), ["bash", "player"], "a person who reads again gets the system");

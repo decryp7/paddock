@@ -6,10 +6,10 @@ use super::machine::Phase;
 use super::*;
 use dyno_agent::Running;
 use dyno_platform::fake::{process, Fake};
+use paddock_testkit::HANG_GUARD;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Condvar;
-use std::time::Instant;
 
 #[test]
 fn only_saving_the_inventory_waits_minutes_and_every_job_request_is_quick() {
@@ -130,8 +130,14 @@ fn contract_one_agent_then_quit(l: &dyn Launcher, starts: &dyn Fn() -> usize) {
     assert_eq!(starts(), 1, "a second agent was started while the first runs");
     assert_eq!(l.child(), Child::Running { pid });
     l.close();
+    // clock: expires — the stand-in agent, which ends by itself only after two minutes
     l.finish(Duration::from_millis(200));
-    assert!(matches!(l.child(), Child::Exited { .. }), "ended by the quit: {:?}", l.child());
+    // A stand-in that nobody ends comes to its own end, with 0.
+    assert!(
+        matches!(l.child(), Child::Exited { code } if code != Some(0)),
+        "ended by the quit: {:?}",
+        l.child()
+    );
     assert!(l.launch().is_err(), "a closed launcher starts nothing");
     assert_eq!(starts(), 1);
 }
@@ -142,15 +148,11 @@ fn contract_exit_code_is_reported(l: &dyn Launcher, exits: &dyn Fn(i32)) {
     let code = dyno_agent::cli::EXIT_ALREADY_RUNNING;
     l.launch().unwrap();
     exits(code);
-    let mut state = l.child();
-    // A real child exits on its own; its exit is what is waited on (a condition, not a time). The guard only turns a hang into
-    // a failure with a message (a script that never exits); it is not a timing assertion.
-    let guard = Instant::now() + Duration::from_secs(60);
-    while matches!(state, Child::Running { .. } | Child::None) {
-        assert!(Instant::now() < guard, "hang guard: the agent never exited ({state:?})");
-        std::thread::sleep(Duration::from_millis(10));
-        state = l.child();
-    }
+    // A real child exits on its own; its exit is what is waited on.
+    let state = paddock_testkit::wait::wait_for_seen("the agent's exit", || match l.child() {
+        state @ (Child::Running { .. } | Child::None) => Err(state),
+        state => Ok(state),
+    });
     assert_eq!(state, Child::Exited { code: Some(code) });
     assert_eq!(l.child(), Child::Exited { code: Some(code) }, "the exit is remembered");
 }
@@ -173,7 +175,7 @@ fn the_process_launcher_keeps_the_launcher_contract() {
     let exe = agent(
         dir.path(),
         "slow-agent",
-        paddock_testkit::Actions::new().sleeps(std::time::Duration::from_secs(120)),
+        paddock_testkit::Actions::new().sleeps(paddock_testkit::MAX_SLEEP),
     );
     let starts = Arc::new(AtomicUsize::new(0));
     let counted = starts.clone();
@@ -204,7 +206,7 @@ fn the_process_launcher_gives_the_agent_the_session_and_no_credential() {
     let l = ProcessLauncher::new(move || Ok(exe.clone()));
     l.launch().unwrap();
     let call = paddock_testkit::wait::wait_for("the stand-in agent's record", || agent.invocations().ok()?.into_iter().next());
-    l.finish(std::time::Duration::from_secs(30));
+    l.finish(HANG_GUARD);
     assert_eq!(call.args, ["run"]);
     let seen: Vec<_> = call.env.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
     assert_eq!(seen, [("DYNO_TEST_PLANTED_TOKEN", None), ("DYNO_TEST_SETTING", Some("1"))]);
@@ -348,11 +350,8 @@ fn a_lost_events_notice_from_the_agent_reaches_the_sink() {
 }
 
 /// How fast the tests' links look at the world (the thresholds are counted in ticks, so only the speed changes).
+// clock: data — the pace of the looks
 const FAST: Duration = Duration::from_millis(1);
-
-/// A hang guard for the waits below: well over the slowest wait measured under load and under CI's 60 s test kill
-/// (family hang guard, 40 s). It bounds the harness only; nothing the link does depends on it.
-const HANG_GUARD: Duration = Duration::from_secs(40);
 
 /// Waits on the link's published transitions until `cond` holds.
 fn wait_state(link: &AgentLink, what: &str, cond: impl Fn(&Snapshot) -> bool) -> Snapshot {
@@ -380,16 +379,8 @@ fn refresh_and_wait(link: &AgentLink) {
 }
 
 /// Waits until a fake's own state (a counter, a thread's progress) satisfies `cond`. Only for state the link cannot publish.
-fn until(bound: Duration, cond: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + bound;
-    while !cond() {
-        if Instant::now() >= end {
-            return false;
-        }
-        // pace: how often the fake's state is looked at; the bound is the harness's hang guard.
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    true
+fn until(cond: impl Fn() -> bool) -> bool {
+    paddock_testkit::poll_until_within(HANG_GUARD, cond)
 }
 
 /// Starts an in-process agent over the fake platform when asked (what the real launcher does with a process).
@@ -502,15 +493,7 @@ fn rig_keyed(fail: bool, tuning: super::machine::Tuning, key: &str) -> Rig {
 }
 
 fn wait_for(rx: &Receiver<AgentStatus>, state: AgentState) -> AgentStatus {
-    let end = Instant::now() + HANG_GUARD;
-    while Instant::now() < end {
-        if let Ok(s) = rx.recv_timeout(Duration::from_millis(200)) {
-            if s.state == state {
-                return s;
-            }
-        }
-    }
-    panic!("never reached {state:?}");
+    paddock_testkit::wait::recv_where(&format!("the state {state:?}"), rx, |s| s.state == state)
 }
 
 /// Waits for the Running status and for the link to publish that it is connected (the status goes out through the
@@ -539,10 +522,7 @@ fn it_starts_an_agent_when_none_runs_forwards_requests_and_stops_what_it_started
         other => panic!("{other:?}"),
     }
     // Live updates arrive as pushes without any window asking (the tray needs them).
-    assert!(
-        until(HANG_GUARD, || r.sink.live.load(Ordering::SeqCst) > 0),
-        "no live update arrived"
-    );
+    assert!(until(|| r.sink.live.load(Ordering::SeqCst) > 0), "no live update arrived");
     // The agent's own errors keep their code.
     let err = r
         .link
@@ -569,7 +549,7 @@ fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
     let handle = r.link.spawn().unwrap();
     running(&r.link, &r.statuses);
     let sent = || *lock(&r.link.sent);
-    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    assert!(until(|| sent() == Some(LiveDetail::Tray)), "{:?}", sent());
     let idle = Arc::strong_count(&r.link);
     // The thread looks at this first, so it stands still.
     let still = lock(&r.link.sent);
@@ -585,11 +565,8 @@ fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
         Arc::strong_count(&r.link) - idle
     );
     drop(still);
-    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
-    assert!(
-        until(HANG_GUARD, || !lock(&r.link.detail).runs),
-        "the thread ends when nothing is due"
-    );
+    assert!(until(|| sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(until(|| !lock(&r.link.detail).runs), "the thread ends when nothing is due");
     r.link.quit();
     handle.join().unwrap();
 }
@@ -601,21 +578,21 @@ fn a_subscription_that_failed_on_an_open_connection_is_tried_again() {
     let handle = r.link.spawn().unwrap();
     running(&r.link, &r.statuses);
     let sent = || *lock(&r.link.sent);
-    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    assert!(until(|| sent() == Some(LiveDetail::Tray)), "{:?}", sent());
     let peer = lock(&r.link.peer).take();
     r.link.wish("page", Some(LiveDetail::Processes));
-    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(until(|| lock(&r.link.detail).failures > 0), "the request failed");
     assert!(r.link.connected());
     *lock(&r.link.peer) = peer;
-    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
-    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    assert!(until(|| sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(until(|| !lock(&r.link.detail).runs), "nothing is due");
     // The first request of a new connection fails.
     let peer = lock(&r.link.peer).take();
     r.link.on_connected();
-    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(until(|| lock(&r.link.detail).failures > 0), "the request failed");
     assert_eq!(sent(), None);
     *lock(&r.link.peer) = peer;
-    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(until(|| sent() == Some(LiveDetail::Processes)), "{:?}", sent());
     r.link.quit();
     handle.join().unwrap();
 }
@@ -627,18 +604,15 @@ fn only_somebody_who_tries_again_asks_twice_for_the_same() {
     let handle = r.link.spawn().unwrap();
     running(&r.link, &r.statuses);
     r.link.wish("page", Some(LiveDetail::Processes));
-    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Processes)));
-    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    assert!(until(|| *lock(&r.link.sent) == Some(LiveDetail::Processes)));
+    assert!(until(|| !lock(&r.link.detail).runs), "nothing is due");
     let peer = lock(&r.link.peer).take();
     r.link.wish("another page", Some(LiveDetail::Processes));
-    assert!(
-        until(HANG_GUARD, || !lock(&r.link.detail).runs),
-        "a wish that the agent knows is no request"
-    );
+    assert!(until(|| !lock(&r.link.detail).runs), "a wish that the agent knows is no request");
     r.link.try_again();
-    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(until(|| lock(&r.link.detail).failures > 0), "the request failed");
     *lock(&r.link.peer) = peer;
-    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Processes)));
+    assert!(until(|| *lock(&r.link.sent) == Some(LiveDetail::Processes)));
     r.link.quit();
     handle.join().unwrap();
 }
@@ -647,16 +621,17 @@ fn only_somebody_who_tries_again_asks_twice_for_the_same() {
 #[test]
 fn quit_ends_the_pause_before_the_next_try() {
     let mut r = rig(false);
+    // clock: data — a pause that Quit has to end; nobody waits for it
     Arc::get_mut(&mut r.link).expect("nobody else has the link yet").retry = Duration::from_secs(3600);
     let handle = r.link.spawn().unwrap();
     running(&r.link, &r.statuses);
-    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Tray)));
-    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    assert!(until(|| *lock(&r.link.sent) == Some(LiveDetail::Tray)));
+    assert!(until(|| !lock(&r.link.detail).runs), "nothing is due");
     lock(&r.link.peer).take();
     r.link.wish("page", Some(LiveDetail::Processes));
-    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(until(|| lock(&r.link.detail).failures > 0), "the request failed");
     r.link.quit();
-    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "the thread ended");
+    assert!(until(|| !lock(&r.link.detail).runs), "the thread ended");
     handle.join().unwrap();
 }
 
@@ -868,17 +843,11 @@ fn a_slow_agent_start_is_waited_for_and_never_doubled() {
     assert_eq!(launcher.launches.load(Ordering::SeqCst), 1);
     // The link is connected while the launcher has not recorded the agent yet (held above): that is not a second agent.
     launcher.release_registration();
-    assert!(
-        until(Duration::from_secs(10), || launcher.running_agents() == 1),
-        "exactly one agent runs"
-    );
+    assert!(until(|| launcher.running_agents() == 1), "exactly one agent runs");
     assert!(link.started_by_this_app());
     assert!(link.quit(), "the agent this app started is stopped on quit");
     handle.join().unwrap();
-    assert!(
-        until(Duration::from_secs(10), || launcher.running_agents() == 0),
-        "an agent outlived the quit"
-    );
+    assert!(until(|| launcher.running_agents() == 0), "an agent outlived the quit");
     launcher.stop_all();
 }
 
@@ -992,7 +961,7 @@ impl FakeServiceManager {
                             let _ = tx.send(());
                         }
                         while !me.done.load(Ordering::SeqCst) && me.agent_running() {
-                            // pace: how often the fake looks at its agent.
+                            // clock: data — how often the fake looks at its agent
                             std::thread::sleep(Duration::from_millis(20));
                         }
                         if let Some(r) = lock(&me.agent).take() {
@@ -1005,7 +974,7 @@ impl FakeServiceManager {
                     Err(e) => {
                         lock(&me.refusals).push(e.to_string());
                         me.refused.fetch_add(1, Ordering::SeqCst);
-                        // pace: the service manager's restart interval, shortened for the test.
+                        // clock: data — the service manager's restart interval, shortened
                         std::thread::sleep(Duration::from_millis(20));
                     }
                 }
@@ -1336,17 +1305,14 @@ impl SlowHolder {
 /// Every status up to and including the first with `state`.
 fn collect_until(rx: &Receiver<AgentStatus>, state: AgentState) -> Vec<AgentStatus> {
     let mut seen = Vec::new();
-    let end = Instant::now() + HANG_GUARD;
-    while Instant::now() < end {
-        if let Ok(s) = rx.recv_timeout(Duration::from_millis(200)) {
-            let done = s.state == state;
-            seen.push(s);
-            if done {
-                return seen;
-            }
+    loop {
+        let s = paddock_testkit::wait::recv(&format!("the state {state:?} after {seen:?}"), rx);
+        let done = s.state == state;
+        seen.push(s);
+        if done {
+            return seen;
         }
     }
-    panic!("never reached {state:?}: {seen:?}");
 }
 
 #[test]
@@ -1425,7 +1391,7 @@ fn spawn_and_wait_for_the_silent_agent(r: &StubRig) -> std::thread::JoinHandle<(
         s.stall.is_some_and(|(_, k)| k == Stall::AgentNotAnswering)
     });
     // The wait counts from the moment the launch is asked for, so the note can come before the launcher has run.
-    assert!(until(HANG_GUARD, || r.launcher.launches() == 1), "the agent was not launched");
+    assert!(until(|| r.launcher.launches() == 1), "the agent was not launched");
     handle
 }
 
@@ -1438,10 +1404,7 @@ fn an_agent_that_never_answers_is_reported_with_retry_and_retry_ends_that_proces
     // Retry: the held process is ended through its handle, then launched again.
     r.link.retry();
     wait_state(&r.link, "the second launch", |s| s.child == Some(2));
-    assert!(
-        until(HANG_GUARD, || r.launcher.launches() == 2),
-        "Retry did not launch the agent again"
-    );
+    assert!(until(|| r.launcher.launches() == 2), "Retry did not launch the agent again");
     assert_eq!(
         r.launcher.finished.load(Ordering::SeqCst),
         1,
@@ -1470,7 +1433,7 @@ fn a_look_between_retry_asking_for_a_launch_and_the_launch_does_not_judge_the_ne
         "looks while the launch was held back took the old agent's exit for the new one's: {seen:?}"
     );
     drop(hold);
-    until(HANG_GUARD, || r.launcher.launches() == 2);
+    until(|| r.launcher.launches() == 2);
     assert_eq!(r.launcher.launches(), 2);
     r.link.quit();
     handle.join().unwrap();
@@ -1493,10 +1456,7 @@ fn another_agent_that_holds_the_folder_without_answering_is_reported_with_retry(
     assert_eq!(r.launcher.launches(), 0);
     // Retry launches although the folder is held (the loser of two exits with code 3).
     r.link.retry();
-    assert!(
-        until(HANG_GUARD, || r.launcher.launches() == 1),
-        "Retry did not run the connection steps again"
-    );
+    assert!(until(|| r.launcher.launches() == 1), "Retry did not run the connection steps again");
     let holder = holder.start();
     running(&r.link, &r.statuses);
     r.link.quit();
@@ -1558,7 +1518,7 @@ fn taking_the_agent_back_waits_for_the_former_agent_to_release_the_data_folder_b
     wait_state(&r.link, "the former agent is taken back", |s| {
         matches!(s.phase, Phase::TakingBack { .. })
     });
-    assert!(until(HANG_GUARD, || former.stopped()), "the former agent was not asked to exit");
+    assert!(until(|| former.stopped()), "the former agent was not asked to exit");
     // It has been asked to exit but still holds the folder: the link must wait, looking again, and launch nothing. A look that
     // finds the lock held re-checks it `HELD_CHECKS` times, `HELD_TICK` apart (about 0.4 s), so every look costs wall-clock time:
     // 50 looks took 20 s on an idle machine and more than the hang guard on a loaded CI runner (macOS, 2026-10-31: stuck at 45 looks).
@@ -1772,6 +1732,7 @@ fn the_first_runs_registration_is_done_before_the_first_launch() {
     let hook_log = log.clone();
     link.before_first_launch(Box::new(move || {
         lock(&hook_log).push("register: start");
+        // clock: absence — a launch before the registration is done
         let _ = launched_rx.recv_timeout(GRACE);
         lock(&hook_log).push("register: done");
     }));

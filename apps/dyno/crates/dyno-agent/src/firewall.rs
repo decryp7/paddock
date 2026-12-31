@@ -176,7 +176,7 @@ struct Inner {
 /// worker thread, so a slow one (hundreds of Windows rules) never holds up a request for more than [`WAIT`].
 pub struct FirewallCentre {
     inner: Arc<Inner>,
-    wait: Duration,
+    wait: Mutex<Duration>,
 }
 
 impl Inner {
@@ -249,12 +249,12 @@ impl FirewallCentre {
         let readers = if own_folder { local_readers(host, clock) } else { not_asked(host) };
         let asked = own_folder && cfg!(target_os = "linux") && host == HelperHost::Linux;
         let tools = asked.then(|| Box::new(dyno_platform::runner::SystemRunner) as Box<dyn ToolRunner>);
-        FirewallCentre::with(host, readers, helper_sources, WAIT, tools)
+        FirewallCentre::with(host, readers, helper_sources, dyno_core::limits::at_most(WAIT), tools)
     }
 
     /// Readers given (tests); the helper is off until bound.
     pub fn new(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>) -> FirewallCentre {
-        FirewallCentre::with_wait(os, readers, helper_sources, WAIT)
+        FirewallCentre::with_wait(os, readers, helper_sources, dyno_core::limits::at_most(WAIT))
     }
 
     /// Gives the sources only the helper reads the helper to ask (composition, once the agent exists). The kept view is dropped.
@@ -281,6 +281,12 @@ impl FirewallCentre {
         self.inner.kept.forget();
     }
 
+    /// Who asks from now on waits so long: for a test of what the page does when a read takes longer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_at_most(&self, longest: Duration) {
+        *self.wait.lock().unwrap_or_else(PoisonError::into_inner) = longest;
+    }
+
     /// As [`new`](Self::new) with a given longest wait (tests).
     pub fn with_wait(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>, wait: Duration) -> FirewallCentre {
         FirewallCentre::with(os, readers, helper_sources, wait, None)
@@ -302,9 +308,9 @@ impl FirewallCentre {
                 has_helper_sources: std::sync::atomic::AtomicBool::new(!helper_sources.is_empty()),
                 helper_sources: Mutex::new(helper_sources_over(&helper_sources, &off)),
                 helper_port: Mutex::new(off),
-                kept: Keeps::new(REUSE),
+                kept: Keeps::new(dyno_core::limits::at_most(REUSE)),
             }),
-            wait,
+            wait: Mutex::new(wait),
         }
     }
 
@@ -336,7 +342,8 @@ impl FirewallCentre {
                 joined
             }
         };
-        joined.waits(self.wait).unwrap_or_else(|| {
+        let longest = *self.wait.lock().unwrap_or_else(PoisonError::into_inner);
+        joined.waits(longest).unwrap_or_else(|| {
             Err(AgentError::new(
                 ErrorCode::Busy,
                 "Still reading the firewall. Try again in a moment.",
@@ -349,9 +356,6 @@ impl FirewallCentre {
 mod tests {
     use super::*;
     use Wants::{Anew, WhatIsKept};
-
-    /// How long a test waits before it calls a run hung (a guard, never the expected wait).
-    const HANG_GUARD: Duration = Duration::from_secs(60);
 
     use crate::helper_first::testkit::{centre, Mode, Net};
     use crate::helper_first::CentrePort;
@@ -517,6 +521,7 @@ mod tests {
     /// (`Busy`), not wait for that read to end before it asks the helper's epoch.
     #[test]
     fn a_view_asked_while_a_read_holds_the_helper_sources_still_answers_within_its_bound() {
+        // clock: expires — the read, which is held
         let c = FirewallCentre::with_wait(HelperHost::Linux, vec![], vec![RuleSource::Nftables], Duration::from_millis(100));
         let held = c.inner.helper_sources.lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -524,8 +529,8 @@ mod tests {
             s.spawn(|| {
                 let _ = tx.send(c.view(WhatIsKept));
             });
-            // A guard, never the expected wait: a view that waits for the held lock does not answer at all.
-            let answered = rx.recv_timeout(HANG_GUARD);
+            // A view that waits for the held lock does not answer at all.
+            let answered = rx.recv_timeout(paddock_testkit::HANG_GUARD);
             drop(held);
             let e = answered.expect("view() answered within its bound").unwrap_err();
             assert_eq!(e.code, ErrorCode::Busy);
@@ -546,7 +551,7 @@ mod tests {
             }
         }
         let said = |host, source, tools| {
-            let v = FirewallCentre::with(host, vec![], vec![source], HANG_GUARD, tools)
+            let v = FirewallCentre::with(host, vec![], vec![source], paddock_testkit::HANG_GUARD, tools)
                 .view(WhatIsKept)
                 .unwrap();
             v.into_value().sources[0].note.clone()
@@ -622,6 +627,7 @@ mod tests {
                 HelperHost::Windows,
                 vec![(RuleSource::WindowsFirewall, Box::new(Gate(std::sync::Mutex::new(wait_for))))],
                 vec![],
+                // clock: expires — the read, which is held
                 Duration::from_millis(30),
             );
             assert_eq!(c.view(first).unwrap_err().code, ErrorCode::Busy);
@@ -632,11 +638,8 @@ mod tests {
             );
             go.send(()).unwrap();
             // No second `go`: another read would never end.
-            let got = paddock_testkit::poll_for(Duration::from_secs(60), || c.view(Anew).ok());
-            assert_eq!(
-                got.expect("the finished read is served").value().sources[0].source,
-                RuleSource::WindowsFirewall
-            );
+            let got = paddock_testkit::wait_for("the finished read", || c.view(Anew).ok());
+            assert_eq!(got.value().sources[0].source, RuleSource::WindowsFirewall);
         }
     }
 }

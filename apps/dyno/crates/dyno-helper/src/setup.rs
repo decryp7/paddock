@@ -968,11 +968,7 @@ mod tests {
                 })
             };
             // The thread is writing when the removal starts.
-            let waited = std::time::Instant::now();
-            while !paths.log.exists() {
-                assert!(waited.elapsed().as_secs() < 20, "the logging thread never wrote its file");
-                std::thread::yield_now();
-            }
+            paddock_testkit::wait_until("the logging thread to write its file", || paths.log.exists());
             let note = remove_data_folder_with(&paths, &|| gate.quiesce(), &mut RealTrust).unwrap();
             stop.store(true, Ordering::SeqCst);
             worker.join().unwrap();

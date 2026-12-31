@@ -566,7 +566,7 @@ mod tests {
             || unreachable!("the probe answers at once"),
             deciding,
             recheck,
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         )
         .0
     }
@@ -606,6 +606,7 @@ mod tests {
             },
             true,
             false,
+            // clock: data — how often the world is read again; the third read decides
             Duration::from_millis(1),
         );
         assert!(answer.is_none(), "returned without the service's answer");
@@ -634,7 +635,7 @@ mod tests {
             || world(None, Some(LockSeen::Free)),
             true,
             false,
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         );
         assert!(answer.is_some() && seen.hint.is_none());
     }
