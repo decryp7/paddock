@@ -174,6 +174,7 @@ mod tests {
             title: "Hot".into(),
             level: Level::Info,
             since: 0,
+            not_known_since: None,
             acknowledged: false,
         }
     }

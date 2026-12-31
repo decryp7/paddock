@@ -1087,22 +1087,31 @@ fn the_messages_come_back_after_a_restart_and_never_in_safe_mode(cx: &mut TestAp
         notices::post(told("b", "The second"), cx);
         notices::post(told(&format!("{}.5", crate::shell::COUNTDOWNS[0]), "Dyno will sleep"), cx);
         notices::post(told(STOPS, "Dyno stops measuring..."), cx);
+        notices::post(told(STAYED, "Dyno no longer measures"), cx);
     });
     first.run_until_parked();
     assert!(page.shows("The first") && page.shows("Dyno will sleep"));
     page.click("list-remove-1");
     first.quit();
     first.run_until_parked();
+    // The place of the running program is free again.
+    drop((page, first));
     let shows = |args: &[&str]| {
         let (cx, page) = a_run(cx, home.path(), args);
-        let all = ["The first", "The second", "Dyno will sleep", "Dyno stops measuring..."];
+        let all = [
+            "The first",
+            "The second",
+            "Dyno will sleep",
+            "Dyno stops measuring...",
+            "Dyno no longer measures",
+        ];
         let shown = all.map(|title| page.shows(title));
         cx.quit();
         cx.run_until_parked();
         shown
     };
-    assert_eq!(shows(&["--safe-mode"]), [false; 4]);
-    assert_eq!(shows(&[]), [false, true, false, false]);
+    assert_eq!(shows(&["--safe-mode"]), [false; 5]);
+    assert_eq!(shows(&[]), [false, true, false, false, false]);
 }
 
 /// A message goes from its corner after a few seconds. The person can read it later, also when no window was open.
@@ -1112,16 +1121,15 @@ fn a_message_that_went_can_be_read_again(cx: &mut TestAppContext) {
     let main = stage.main();
     stage.cx.update(|cx| notices::post(told("a", "Saved the report"), cx));
     stage.cx.run_until_parked();
+    assert!(main.shows("mark-messages"), "a message waits for somebody who sees it");
+    stage.cx.update(|cx| windows::to_front("main", cx));
+    stage.cx.run_until_parked();
     assert!(main.shows("Saved the report"));
     stage.later(Duration::from_secs(60));
     stage.cx.run_until_parked();
-    assert!(!main.shows("Saved the report"));
-    assert!(main.shows("1 unread message"), "beside the page's name");
+    assert!(!main.shows("Saved the report") && !main.shows("mark-messages"), "it was seen");
     main.click("messages");
     assert!(main.shows("page-messages") && main.shows("Saved the report"));
-    main.click("dashboard");
-    stage.cx.run_until_parked();
-    assert!(!main.shows("1 unread message"), "it was read there");
     main.vanish();
     let faults = stage.cx.read(|cx| cx.global::<Dyno>().health.clone());
     let list = stage.cx.read(|cx| messages(&faults, cx)).list.expect("a place with the list");
@@ -1152,5 +1160,23 @@ fn the_settings_have_the_log(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     drop(stage.cx.update(|cx| settings::show_at(logging::SECTION, cx)));
     let window = stage.window("settings");
-    assert!(window.shows("Size of one day's log") && window.shows("Older days kept"));
+    for field in ["level", "maxFileMb", "keepFiles"] {
+        assert!(window.shows(&format!("{}.{field}", logging::SECTION)), "{field}");
+    }
+}
+
+/// The agent finds what was chosen in the window's settings.
+#[gpui::test]
+fn the_agent_takes_over_how_much_is_logged(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let (cx, _page) = a_run(cx, home.path(), &[]);
+    let config = cx.update(|cx| {
+        start_settings(cx).unwrap();
+        drop(settings::change(logging::SECTION, serde_json::json!({"level": "debug"}), cx));
+        cx.global::<Program>().dirs.config().to_owned()
+    });
+    cx.run_until_parked();
+    let level = |folder: &str| dyno_agent::logging::chosen(&config.join(folder)).level;
+    assert_eq!(level(names::AGENT_FOLDER), paddock_log::LogLevel::Debug);
+    assert_eq!(level("elsewhere"), paddock_log::LogLevel::Info, "a folder that a variable names");
 }

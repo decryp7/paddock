@@ -17,6 +17,10 @@
 - The new window has the page Reports: one of the last 12 weeks with its score, load, busiest apps, disks, issues and alarms, and the week as Markdown or a web page where you choose.
 - The new window has the page Health: the health score with every reason, what was not checked, and what starts when you sign in. The columns for what each start costs are gone, because Dyno has never measured that.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
+- The new window has the page Past messages: what Dyno told you, also in earlier runs, with the buttons of each message. A message that you remove stays gone after a restart. The sidebar counts the ones that you haven't seen.
+- Settings > Logging says how much Dyno writes to its log, how large a day's file gets and how many days are kept. The level holds at once for the window. The agent takes the settings over when it starts the next time.
+- The app menu has "Restart in safe mode", and in safe mode "Restart as usual".
+- Settings > AI access shows the whole path of the `dyno` command, and settings that you can copy into another program. Before, you had to find the program yourself.
 - With "Start at login" on, macOS and Linux no longer start an agent again and again while the app's own runs. The one that they start waits and takes over as soon as the first one ends.
 
 ### Changed
@@ -44,6 +48,7 @@
 - The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.
 - The weekly report no longer makes up what it does not know. A change of the score that can't be told was shown as "no change", a week without measurements as an average load of 0 %, and a score from months ago stood in for the week before. Each now says that it is not known, and why. Alarms of older weeks are counted fully, and a disk that was last seen before the week is no longer listed.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any. The sum of the last 30 days counts every slowdown, not only the newest 100.
+- The popup says "Not known since" with the time for an alarm that Dyno can't judge at the moment. Before, it looked like one that still holds.
 - Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.
 - An administrator helper that you switched off in the system's settings stays off when Dyno updates or repairs it. Only "Turn on" switches it on again. A helper that is switched off, or whose service is gone, now shows as "Off" with "Turn on" on every system; before, Windows and macOS said "Not running".
 - When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source PaddockDynoHelper. The helper writes it there, without the names of accounts.

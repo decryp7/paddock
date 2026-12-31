@@ -230,6 +230,9 @@ fn what_quitting_ends(os: &str) -> &'static str {
     }
 }
 
+/// The agent reads the same settings, but only when it starts (`dyno_agent::logging::install`).
+const AGENT_LOG: &str = "Dyno's agent, which measures, writes a log of its own. It takes these settings over when it starts the next time.";
+
 fn start_settings(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
@@ -237,7 +240,7 @@ fn start_settings(cx: &mut App) -> Result<()> {
     let about = format!("{} {}", login.description, what_quitting_ends(std::env::consts::OS));
     settings.register(Arc::new(login.describe(about)))?;
     settings.register(Arc::new(ai_access::section()))?;
-    settings.register(logging::section(cx))?;
+    settings.register(logging::section(Some(AGENT_LOG), cx))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }
@@ -272,7 +275,10 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
     for over in crate::shell::COUNTDOWNS {
         notices::resolve_kind(over, None, cx);
     }
-    notices::resolve(STOPS, cx);
+    // Whoever reads these has quit Dyno and opened it again, as the second one asks.
+    for over in [STOPS, STAYED] {
+        notices::resolve(over, cx);
+    }
 }
 
 /// What the messages need of Dyno.
@@ -385,10 +391,13 @@ fn after_the_stop(stop: Stop, cx: &mut App) -> LastWork {
     }
 }
 
+/// What the message is known by that the program stays after all.
+const STAYED: &str = "dy.quit.stayed";
+
 /// Says that the program stays after all.
 fn has_stayed(worked: &Worked, left: Option<Left>, cx: &mut App) {
     let (title, text) = stays(worked, left);
-    let notice = NewNotice::new("dy.quit.stayed", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+    let notice = NewNotice::new(STAYED, "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
     notices::post(notice.body(text), cx);
 }
 

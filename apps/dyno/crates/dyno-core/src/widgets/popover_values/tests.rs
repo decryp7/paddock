@@ -128,6 +128,24 @@ fn alarms_are_listed_most_severe_then_newest_with_nothing_left_out() {
     assert_eq!(rows[0].level, Level::Critical);
 }
 
+/// Nothing says whether it still holds, so the row doesn't look like one that is true at this moment.
+#[test]
+fn an_alarm_that_nobody_can_judge_says_since_when() {
+    let since = Timestamp(NOW.0 - HOUR);
+    let list = vec![
+        alarm(1, "warning", "active", 0),
+        Alarm {
+            not_known_since: Some(since),
+            ..alarm(2, "info", "active", 0)
+        },
+    ];
+    let PopoverValue::ActiveAlarms { rows, .. } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list))) else {
+        panic!()
+    };
+    let says: Vec<_> = rows.iter().map(|r| r.not_known_since).collect();
+    assert_eq!(says, [None, Some(since.0)]);
+}
+
 #[test]
 fn a_long_alarm_list_is_cut_at_the_documented_bound_and_the_rest_is_counted() {
     let list: Vec<Alarm> = (1..=u64::try_from(ALARM_ROWS).unwrap() + 5)
