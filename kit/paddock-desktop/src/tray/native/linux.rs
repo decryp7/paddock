@@ -77,9 +77,7 @@ impl Native {
 
     fn change(&self, shown: &mut Vec<Talk>, face: Face, menu: &[TrayEntry]) -> Result<()> {
         let at = shown.iter().position(|t| t.item == face.item);
-        // One that couldn't show its icon has ended; a new one tries again.
-        let there = at.filter(|at| !shown[*at].thread.is_finished());
-        if there.is_some_and(|at| shown[at].face == face && shown[at].menu == menu) {
+        if at.is_some_and(|at| shown[at].face == face && shown[at].menu == menu) {
             return Ok(());
         }
         let order = Order::Show(Look {
@@ -87,7 +85,7 @@ impl Native {
             menu: menu.to_vec(),
             pictures: self.pictures(&face.look)?,
         });
-        if let Some(at) = there {
+        if let Some(at) = at {
             let talk = &mut shown[at];
             talk.tell(order);
             (talk.face, talk.menu) = (face, menu.to_vec());
@@ -114,10 +112,7 @@ impl Native {
             face,
             menu: menu.to_vec(),
         };
-        match at {
-            Some(at) => shown[at] = talk,
-            None => shown.push(talk),
-        }
+        shown.push(talk);
         Ok(())
     }
 }
@@ -168,6 +163,14 @@ impl Icon for Native {
         shown
             .iter()
             .any(|t| t.item.as_deref() == Some(item) && t.seen.load(Ordering::Relaxed))
+    }
+
+    // One that couldn't show its icon has ended, and hears no order any more.
+    fn forget_refused(&self) -> bool {
+        let mut shown = self.shown.borrow_mut();
+        let before = shown.len();
+        shown.retain(|t| !t.thread.is_finished());
+        shown.len() != before
     }
 
     fn remove(&self) {
@@ -280,6 +283,7 @@ impl ksni::Tray for Shown {
 
     fn watcher_online(&self) {
         self.teller.seen.store(true, Ordering::Relaxed);
+        self.teller.tell(Event::Back);
     }
 
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
@@ -413,7 +417,7 @@ mod tests {
         assert!(!shown.teller.seen.load(Ordering::Relaxed));
         ksni::Tray::watcher_online(&shown);
         assert!(shown.teller.seen.load(Ordering::Relaxed));
-        assert!(heard.try_recv().is_err());
+        assert_eq!(heard.try_recv().ok(), Some(Event::Back));
     }
 
     /// Without a desktop there is no panel. The program hears of it each time, because a later try may meet one.
@@ -441,6 +445,10 @@ mod tests {
             while !icon.shown.borrow()[0].thread.is_finished() {
                 std::thread::yield_now();
             }
+            // A new picture doesn't try by itself: there can be two of them a second.
+            icon.show(&TrayView::new("new", vec![], ""), &[], false).unwrap();
+            assert_eq!(icon.shown.borrow().len(), 1);
+            assert!(icon.forget_refused());
         }
     }
 }

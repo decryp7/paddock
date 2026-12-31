@@ -122,6 +122,24 @@ fn the_person_allows_it_in_the_system(cx: &mut TestAppContext) {
     assert!(!app.page.shows("login-allow"));
 }
 
+/// Windows keeps the Task Manager's "disabled" apart from the entry, so the switch alone changes nothing, and says where it does.
+#[gpui::test]
+fn what_the_task_manager_switched_off_is_said(cx: &mut TestAppContext) {
+    let entry = Memory::default();
+    {
+        let mut now = entry.now();
+        (now.state, now.made) = (Ok(State::SwitchedOff), State::SwitchedOff);
+    }
+    let app = App::login(cx, entry);
+    let says = || app.page.shows(&gpui::text::t("login-switched-off"));
+    assert!(says());
+    app.press("login-switch");
+    assert!(says() && !app.page.shows(&gpui::text::t("login-not-taken")));
+    app.entry.now().state = Ok(State::On);
+    app.come_back();
+    assert!(!says());
+}
+
 #[gpui::test]
 fn prepare_removal_leaves_no_entry(cx: &mut TestAppContext) {
     let entry = Memory::default();
@@ -169,4 +187,95 @@ fn after_the_removal_the_switch_is_off(cx: &mut TestAppContext) {
     app.press(login::SECTION);
     app.press("login-switch");
     assert_eq!(app.entry.now().state, Ok(State::On), "a press on a switch that is off");
+}
+
+/// What the others need stays until they are through, and then it is the only one that is tried again.
+#[gpui::test]
+fn a_step_that_goes_last_waits_for_the_others(cx: &mut TestAppContext) {
+    let (helper, agent) = (Arc::new(Mutex::new(Err("it is busy"))), Arc::new(Mutex::new(Err("it hangs"))));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let step = |what: &'static str, answer: &Arc<Mutex<Result<(), &'static str>>>| {
+        let (answer, asked) = (answer.clone(), asked.clone());
+        Step::new(what, move || {
+            asked.lock().unwrap().push(what);
+            answer.lock().unwrap().map_err(str::to_owned)
+        })
+    };
+    let steps = vec![step("The agent", &agent).goes_last(), step("The helper", &helper)];
+    let app = App::at(cx, removal::SECTION, Memory::default(), steps);
+    let prepare = || {
+        app.press("removal-prepare");
+        app.dialog().unwrap().click("prepare");
+        app.cx.run_until_parked();
+        std::mem::take(&mut *asked.lock().unwrap())
+    };
+    assert_eq!(prepare(), ["The helper"]);
+    let waits = format!("The helper: it is busy\nThe agent: {}", gpui::text::t("removal-waits"));
+    assert!(app.page.shows(&waits));
+    *helper.lock().unwrap() = Ok(());
+    assert_eq!(prepare(), ["The helper", "The agent"]);
+    assert!(app.page.shows("The agent: it hangs") && !app.page.shows("removal-quit"));
+    // Without the agent the helper could no longer say that it is gone.
+    *helper.lock().unwrap() = Err("the agent is not there");
+    *agent.lock().unwrap() = Ok(());
+    assert_eq!(prepare(), ["The agent"]);
+    assert!(app.page.shows("removal-quit"));
+}
+
+/// The agent that the system starts at login has to answer the step of the helper, so it may not end before.
+#[gpui::test]
+fn the_programs_own_steps_come_before_start_at_login(cx: &mut TestAppContext) {
+    let entry = Memory::default();
+    entry.now().state = Ok(State::On);
+    let (seen, looks) = (Arc::new(Mutex::new(None)), entry.clone());
+    let sees = seen.clone();
+    let step = Step::new("The helper", move || {
+        *sees.lock().unwrap() = Some(looks.now().state.clone());
+        Ok(())
+    });
+    let app = App::at(cx, removal::SECTION, entry, vec![step]);
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    assert_eq!(*seen.lock().unwrap(), Some(Ok(State::On)));
+    assert_eq!(app.entry.now().state, Ok(State::Off));
+}
+
+/// What is gone can't be asked again, so the way to the end is still there when the settings were closed.
+#[gpui::test]
+fn how_far_the_removal_is_outlives_the_settings(cx: &mut TestAppContext) {
+    let agent = Arc::new(Mutex::new(Err("it hangs")));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (says, counts) = (agent.clone(), asked.clone());
+    let steps = vec![
+        Step::new("The agent", move || says.lock().unwrap().map_err(str::to_owned)).goes_last(),
+        Step::new("The helper", move || {
+            counts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    ];
+    let mut app = App::at(cx, removal::SECTION, Memory::default(), steps);
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    let opens_anew = |app: &mut App| {
+        app.cx
+            .update(|cx| app.page.window().update(cx, |_, w, _| w.remove_window()))
+            .unwrap();
+        app.cx.run_until_parked();
+        app.cx.update(|cx| drop(settings::show(cx)));
+        app.cx.run_until_parked();
+        let window = app.cx.read(|cx| windows::get("settings", cx)).unwrap();
+        app.page = Page::new("settings", window, &app.cx);
+        app.press(removal::SECTION);
+    };
+    opens_anew(&mut app);
+    assert!(app.page.shows("The agent: it hangs"));
+    *agent.lock().unwrap() = Ok(());
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the helper is gone, and nobody could say so now");
+    opens_anew(&mut app);
+    assert!(app.page.shows("removal-quit"));
 }

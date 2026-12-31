@@ -1,6 +1,6 @@
 //! The folder that goes into Program Files. Nothing here needs Windows: the programs are only read.
 
-use crate::exe::{NUMBERS, numbered, program};
+use crate::exe::{NUMBERS, from_beside, numbered, program};
 use crate::support::{MANIFEST, Try, drawing, ico};
 #[cfg(windows)]
 use crate::support::{Place, broken_in_every_way, without_self_test};
@@ -219,6 +219,22 @@ fn a_library_that_is_not_in_the_folder_is_red() {
     let made = program(&["other.dll"], &[], &[]);
     let found = faults(|app| app.put("NOTICES.md", made));
     assert_eq!(found, [(Fault::Linked, "legal/NOTICES.md".to_string())]);
+}
+
+/// The installer starts `paddock-setup` from a temporary folder. The app's own programs lie in Program Files.
+#[test]
+fn a_setup_that_takes_its_libraries_from_beside_it_is_red() {
+    let made = from_beside(program(&["version.dll"], &[], &[]));
+    for (name, expected) in [
+        ("try-agent", vec![]),
+        (
+            "paddock-setup",
+            vec![(Fault::Linked, "paddock-setup.exe".to_string())],
+        ),
+    ] {
+        let found = faults(|app| std::fs::write(app.built(name), &made).unwrap());
+        assert_eq!(found, expected, "{name}");
+    }
 }
 
 #[test]

@@ -14,6 +14,8 @@ pub struct GpuStats {
 }
 
 /// The number after `"key"=` inside the output (integers only).
+///
+/// `None`: the key is not in it, or no number follows.
 fn number_after(text: &str, key: &str) -> Option<u64> {
     let pat = format!("\"{key}\"=");
     let start = text.find(&pat)? + pat.len();
@@ -22,6 +24,8 @@ fn number_after(text: &str, key: &str) -> Option<u64> {
 }
 
 /// The quoted string after `"model" = ` (ioreg also writes `<"…">` and `<hex>` forms).
+///
+/// `None`: there is no name in it.
 fn model(text: &str) -> Option<String> {
     let start = text.find("\"model\" = ")? + "\"model\" = ".len();
     let rest = text[start..].trim_start_matches('<');

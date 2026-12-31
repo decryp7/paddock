@@ -34,13 +34,11 @@ pub enum OsLevel {
 pub struct OsSettings {
     /// Which severities notify.
     pub level: OsLevel,
-    /// When toasts wait (local time); the messages are still in the notification centre.
+    /// When toasts wait (local time), except those of critical messages; the messages are still in the notification centre.
     pub quiet_hours: Option<QuietHours>,
-    /// Whether a critical failure still notifies inside quiet hours.
-    pub critical_in_quiet_hours: bool,
     /// A cause that notified stays quiet for this long (seconds).
     pub cooldown_secs: u32,
-    /// At most this many toasts...
+    /// At most this many toasts, critical ones aside...
     pub burst: u32,
     /// ...in this many seconds, whatever their causes.
     pub burst_window_secs: u32,
@@ -51,7 +49,6 @@ impl Default for OsSettings {
         OsSettings {
             level: OsLevel::default(),
             quiet_hours: None,
-            critical_in_quiet_hours: true,
             cooldown_secs: 30,
             burst: 5,
             burst_window_secs: 300,
@@ -108,7 +105,7 @@ mod tests {
             (d.level, d.cooldown_secs, d.burst, d.burst_window_secs),
             (OsLevel::Alerts, 30, 5, 300)
         );
-        assert!(d.quiet_hours.is_none() && d.critical_in_quiet_hours);
+        assert!(d.quiet_hours.is_none());
         assert_eq!(d.clamped(), d);
     }
 

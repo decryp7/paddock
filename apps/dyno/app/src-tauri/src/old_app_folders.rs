@@ -1,49 +1,26 @@
 //! Read only. The GPUI app has folders of its own.
 //!
-//! Where the Dyno built with Tauri kept its files, for whoever reads something of it once (the history in `dyno.db`). Nothing here
-//! looks at a file or makes a folder.
+//! Where the window of the Dyno built with Tauri kept its files, for whoever reads something of it once. Nothing here looks at a file or
+//! makes a folder. Its history is the agent's: `dyno_agent::old_history` knows where that lies.
 
-use crate::IDENTIFIER;
 use paddock_env::{tauri_folders, FolderNotKnown, Os, TauriFolders, Vars};
-use std::path::PathBuf;
 
-/// The old app's folders.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OldAppFolders {
-    /// The folders with Tauri's name: a few files of the window.
-    pub tauri: Result<TauriFolders, FolderNotKnown>,
-    /// The folder with the plain name.
-    pub plain: PlainFolders,
-}
+/// The id of the Dyno built with Tauri.
+const OLD_ID: &str = "net.decryptology.dyno";
 
-/// What lies under the name `Dyno`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlainFolders {
-    /// The agent's data folder, with `dyno.db`; `DYNO_DATA_DIR` moves it.
-    pub data: Result<PathBuf, FolderNotKnown>,
-}
-
-/// The folders on this computer; `vars` is [`paddock_env::ProcessVars`] outside tests.
-pub fn old_app_folders(vars: &dyn Vars) -> OldAppFolders {
-    old_app_folders_on(Os::current(), vars)
-}
-
-/// `os` chooses Tauri's folders only: the agent's own rule knows no other system than the one it runs on.
-fn old_app_folders_on(os: Os, vars: &dyn Vars) -> OldAppFolders {
-    let env = |key: &str| vars.get(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let variable = if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" };
-    OldAppFolders {
-        tauri: tauri_folders(IDENTIFIER, os, vars),
-        plain: PlainFolders {
-            data: dyno_agent::paths::data_folder(&env).ok_or(FolderNotKnown { variable }),
-        },
-    }
+/// The folders with Tauri's name on this computer: a few files of the window. `vars` is [`paddock_env::ProcessVars`] outside tests.
+///
+/// # Errors
+/// A variable that names them is missing.
+pub fn old_app_folders(vars: &dyn Vars) -> Result<TauriFolders, FolderNotKnown> {
+    tauri_folders(OLD_ID, Os::current(), vars)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use paddock_env::MapVars;
+    use std::path::PathBuf;
 
     #[test]
     fn each_system_has_its_folder_by_tauris_name() {
@@ -51,7 +28,7 @@ mod tests {
             .with("HOME", "/home/u")
             .with("APPDATA", r"C:\u\Roaming")
             .with("LOCALAPPDATA", r"C:\u\Local")
-            // Moves the agent's folder, not Tauri's.
+            // Moves the agent's folder, not the window's.
             .with("DYNO_DATA_DIR", "/moved");
         for (os, data, log) in [
             (
@@ -70,43 +47,13 @@ mod tests {
                 "/home/u/.local/share/net.decryptology.dyno/logs",
             ),
         ] {
-            let folders = old_app_folders_on(os, &vars).tauri.unwrap();
+            let folders = tauri_folders(OLD_ID, os, &vars).unwrap();
             assert_eq!((folders.data, folders.log), (PathBuf::from(data), PathBuf::from(log)));
         }
     }
 
     #[test]
-    fn the_history_is_in_the_folder_with_the_plain_name() {
-        let home = paddock_testkit::canonical_tempdir();
-        let at = home.path();
-        let vars = MapVars::new().with("HOME", at).with("LOCALAPPDATA", at);
-        let data = if cfg!(windows) {
-            at.join("Dyno")
-        } else if cfg!(target_os = "macos") {
-            at.join("Library/Application Support/Dyno")
-        } else {
-            at.join(".local/share/dyno")
-        };
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("dyno.db"), "").unwrap();
-        let found = old_app_folders(&vars).plain.data.unwrap();
-        assert!(dyno_agent::paths::Dirs::at(found).database().metadata().unwrap().is_file());
-    }
-
-    #[test]
-    fn the_variables_move_the_folder_with_the_plain_name() {
-        let vars = MapVars::new()
-            .with("HOME", "/home/u")
-            .with("LOCALAPPDATA", "/home/u")
-            .with("XDG_DATA_HOME", "/x");
-        let data = |vars: &MapVars| old_app_folders(vars).plain.data.unwrap();
-        assert_eq!(data(&vars) == *"/x/dyno", cfg!(all(unix, not(target_os = "macos"))));
-        assert_eq!(data(&vars.with("DYNO_DATA_DIR", "/moved")), *"/moved");
-    }
-
-    #[test]
     fn a_folder_that_cannot_be_told_is_not_known() {
-        let folders = old_app_folders(&MapVars::new());
-        assert!(folders.tauri.is_err() && folders.plain.data.is_err(), "{folders:?}");
+        assert!(old_app_folders(&MapVars::new()).is_err());
     }
 }

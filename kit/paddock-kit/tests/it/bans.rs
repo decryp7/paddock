@@ -61,3 +61,19 @@ fn kit_select(_: gpui::component::select::SelectState<Vec<gpui::SharedString>>) 
 
 #[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
 fn kit_tooltip(_: gpui::component::tooltip::Tooltip) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_switch(_: gpui::component::switch::Switch) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_checkbox(_: gpui::component::checkbox::Checkbox) {}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn plain_click() -> impl IntoElement {
+    gpui::StatefulInteractiveElement::on_click(gpui::InteractiveElement::id(gpui::div(), "plain"), |_, _, _| {})
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn plain_button_click() -> impl IntoElement {
+    gpui::base::Button::new("plain").on_click(|_, _, _| {})
+}

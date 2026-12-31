@@ -5,12 +5,10 @@
 //! A fact that fails is that fact's `Reading::unavailable` with the reason, never an error for the whole (the `FactsSource`
 //! contract). Facts Dyno does not read on Windows by design say so and are declared in `SystemFacts::not_read_here`.
 
-use crate::dev_folders::{scan, ScanLimits};
 use crate::parse::win_facts::{self, DiskReadError, OsValues, Overlay, RawDisk};
 use dyno_core::facts::{FactKind, SystemFacts};
 use dyno_core::metrics::Reading;
 use dyno_core::ports::FactsSource;
-use std::path::PathBuf;
 use std::time::Instant;
 
 /// What the disks fact says when the storage provider refuses the caller (measured for a standard user in WP-0).
@@ -57,8 +55,6 @@ pub trait WinSystem: Send {
     fn power(&mut self) -> Result<PowerRead, String>;
     /// The physical disks of the storage provider.
     fn physical_disks(&mut self) -> Result<Vec<RawDisk>, DiskReadError>;
-    /// The user's profile folder (`%USERPROFILE%`).
-    fn home(&self) -> Option<PathBuf>;
 }
 
 /// The facts of a Windows machine, read through `S`.
@@ -133,18 +129,6 @@ impl<S: WinSystem> FactsSource for WinFacts<S> {
             Err(why) => Reading::unavailable(format!("Windows did not answer the power plan question ({why}).")),
         });
         f.visual_effects_full = read_fact("visual_effects_full", || win_facts::visual_effects(self.system.visual_fx_setting()));
-        if let Some(home) = self.system.home() {
-            let started = Instant::now();
-            f.dev_folders = scan(&home, ScanLimits::default());
-            log::info!(
-                target: "dyno::facts",
-                "fact dev_folders: {} found in {} ms",
-                f.dev_folders.len(),
-                started.elapsed().as_millis()
-            );
-        } else {
-            log::warn!(target: "dyno::facts", "fact dev_folders: no profile folder, none listed");
-        }
 
         f.declare_not_read_here(FactKind::PendingUpdates, NO_PENDING_UPDATES);
         f.declare_not_read_here(FactKind::LastBoot, NO_BOOT_TIME);
@@ -169,7 +153,6 @@ mod tests {
         fx: Option<Result<Option<u32>, String>>,
         power: Option<Result<PowerRead, String>>,
         disks: Option<Result<Vec<RawDisk>, DiskReadError>>,
-        home: Option<PathBuf>,
     }
 
     impl WinSystem for Recorded {
@@ -197,9 +180,6 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| Err(DiskReadError::Failed("0x00000000".into())))
         }
-        fn home(&self) -> Option<PathBuf> {
-            self.home.clone()
-        }
     }
 
     fn windows_11() -> Recorded {
@@ -225,23 +205,18 @@ mod tests {
                 friendly_name: Some("Model A".into()),
                 health_status: Some(0),
             }])),
-            home: None,
         }
     }
 
     #[test]
     fn every_fact_comes_from_its_reader() {
-        let home = paddock_testkit::private_tempdir().unwrap();
-        let mut sys = windows_11();
-        sys.home = Some(home.path().to_path_buf());
-        let f = WinFacts::new(sys).facts();
+        let f = WinFacts::new(windows_11()).facts();
         assert_eq!(f.os, "Windows 11 Pro 24H2 (build 26100.2314)");
         assert_eq!(f.disks.value().unwrap()[0].status, DiskHealthStatus::Healthy);
         assert_eq!(f.restart_pending, Reading::Available(false));
         let plan = f.power_plan.value().unwrap();
         assert!(plan.power_saver && plan.name == "Balanced (Best power efficiency)");
         assert_eq!(f.visual_effects_full, Reading::Available(false));
-        assert!(f.dev_folders.is_empty(), "an empty profile has none");
     }
 
     #[test]
