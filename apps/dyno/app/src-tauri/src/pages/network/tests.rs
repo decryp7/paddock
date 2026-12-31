@@ -779,7 +779,9 @@ mod in_a_window {
                 middles.iter().all(|y| (y - middles[0]).abs() <= 2.0),
                 "at {width}: {middles:?} {places:?}"
             );
-            assert!(places.iter().all(|b| f32::from(b.size.height) < 40.0), "at {width}: {places:?}");
+            // The field has no words that could wrap, and room around it.
+            let mut words = all.iter().zip(places).filter(|(id, _)| **id != "network-search");
+            assert!(words.all(|(_, b)| f32::from(b.size.height) < 40.0), "at {width}: {places:?}");
         }
     }
 

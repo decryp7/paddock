@@ -572,7 +572,7 @@ mod page {
         main.resize(1920.0, 800.0);
         let high = || main.bounds("page-about").unwrap().size.height;
         let one = high();
-        assert!(f32::from(one) > 10.0, "it says something: {one:?}");
+        assert!((10.0..30.0).contains(&f32::from(one)), "it says something, in one line: {one:?}");
         for width in [1280.0, 1024.0] {
             main.resize(width, 800.0);
             assert_eq!(high(), one, "at {width}");

@@ -123,14 +123,14 @@ fn a_page_that_stays_open_asks_again_or_says_from_when_its_answer_is(cx: &mut Te
     let (mut old, mut without, mut again, mut dated) = (Vec::new(), Vec::new(), 0, 0);
     each_page(&stage, &main, |id, first| {
         for question in first {
+            // The clock was turned on, and until its next reading the agent counts as silent: then each value is an old one, with the reason.
+            stage.until("the agent sends its readings", || {
+                stage.cx.read(|cx| crate::data::standing(cx).away().is_none())
+            });
             let (counts, drawn) = stage.cx.update(|cx| {
                 let heard = cx.global::<Heard>();
                 let drawn = heard.drawn.borrow().get(question).copied();
                 (heard.counts[question], drawn)
-            });
-            // The clock was turned on, and until its next reading the agent counts as silent: then each value is an old one, with the reason.
-            stage.until("the agent sends its readings", || {
-                stage.cx.read(|cx| crate::data::standing(cx).away().is_none())
             });
             match (counts, drawn) {
                 (Counts::For(long), _) => {

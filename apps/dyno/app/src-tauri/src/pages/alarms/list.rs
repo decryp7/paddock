@@ -3,7 +3,7 @@
 use super::active::Active;
 use super::model::{self, also, waits, Clock};
 use crate::data;
-use crate::pages::parts::{row, said};
+use crate::pages::parts::{row, said, text};
 use crate::pages::told::{last_sent, Told};
 use dyno_core::alarms::custom::CustomAlertRule;
 use dyno_core::alarms::names;
@@ -286,7 +286,16 @@ impl List {
             .min_w(px(0.0))
             .tooltip(tip(self.text(place, "alarm", cx)))
             .child(div().flex_none().w(px(8.0)).children(mark))
-            .child(said(t.text.body, alarm.title.clone()).min_w(px(0.0)).truncate())
+            .child(
+                text(t.text.body)
+                    .debug_selector({
+                        let title = alarm.title.clone();
+                        move || format!("title {title}")
+                    })
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(alarm.title.clone()),
+            )
             .children(also)
             .into_any_element()
     }

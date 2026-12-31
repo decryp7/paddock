@@ -924,8 +924,11 @@ fn titles_and_states_stand_whole_in_a_usual_window(cx: &mut TestAppContext) {
         stage.cx.update(|cx| main.window().update(cx, |_, w, cx| of(w, cx))).unwrap()
     };
     let has = |words: &str| f32::from(main.bounds(words).unwrap().size.width);
-    for words in titles.into_iter().chain([returned]) {
-        assert!(has(words) >= needs(words) - 0.6, "{words}: {} of {}", has(words), needs(words));
+    // By a name of its own, because the notice in the corner says the title too.
+    let titles = titles.map(|title| (format!("title {title}"), title));
+    for (place, words) in titles.into_iter().chain([(returned.into(), returned)]) {
+        let (has, needs) = (has(&place), needs(words));
+        assert!(has >= needs - 0.6, "{words}: {has} of {needs}");
     }
     assert!(f32::from(main.bounds("title-state").unwrap().size.width) <= 200.0);
 }
