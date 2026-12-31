@@ -10,17 +10,18 @@ pub use scroll::{Scroll, THUMB};
 use crate::button::{Button, Kind, focus_ring};
 use crate::menu::{self, At, Entry};
 use crate::number::Region;
+use crate::press::Clicks;
 use crate::text::t;
 use crate::theme::{Contrast, TextSize, Theme};
 use crate::tip::{named, tip};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
 use gpui_kit::component::{Icon, IconName, input};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -93,7 +94,7 @@ pub trait Rows: Sized + 'static {
 pub enum Event<K> {
     /// Another row has the selection.
     Selected(K),
-    /// A row was double-clicked, or Enter was pressed on it.
+    /// A row was double-clicked, or Enter or Space was pressed on it.
     Opened(K),
     /// Another order was chosen; the rows know it already.
     Sorted(Sort),
@@ -140,9 +141,41 @@ pub struct Table<R: Rows> {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     menu: menu::Open,
     focus: FocusHandle,
+    /// The rows in view, each with a number that it keeps while it is there, wherever it moves to.
+    known: RefCell<Known<R::Key>>,
 }
 
 impl<R: Rows> EventEmitter<Event<R::Key>> for Table<R> {}
+
+struct Known<K> {
+    rows: Vec<(K, u64)>,
+    next: u64,
+}
+
+impl<K> Default for Known<K> {
+    fn default() -> Self {
+        Self { rows: Vec::new(), next: 0 }
+    }
+}
+
+impl<K: Clone + PartialEq> Known<K> {
+    /// The numbers of the rows in view. What stands in a row is known by them, and so is a press on it.
+    fn number(&mut self, now: impl Iterator<Item = Option<K>>) -> Vec<Option<u64>> {
+        let mut rows = Vec::new();
+        let mut number = |key: K| {
+            let known = self.rows.iter().find(|(k, _)| *k == key).map(|(_, number)| *number);
+            let number = known.unwrap_or_else(|| {
+                self.next += 1;
+                self.next
+            });
+            rows.push((key, number));
+            number
+        };
+        let numbers = now.map(|key| key.map(&mut number)).collect();
+        self.rows = rows;
+        numbers
+    }
+}
 
 impl<R: Rows> Focusable for Table<R> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -172,6 +205,7 @@ impl<R: Rows> Table<R> {
             bounds: Rc::default(),
             menu: None,
             focus: cx.focus_handle().tab_stop(true),
+            known: RefCell::default(),
         }
     }
 
@@ -341,7 +375,7 @@ impl<R: Rows> Table<R> {
             ("pageup", now) => now.unwrap_or(first).saturating_sub(page),
             ("home", _) => 0,
             ("end", _) => last,
-            ("enter", Some(place)) => {
+            ("enter" | "space", Some(place)) => {
                 if let Some(key) = self.rows.key(place) {
                     cx.emit(Event::Opened(key));
                 }
@@ -545,32 +579,37 @@ impl<R: Rows> Table<R> {
                 } else {
                     IconName::ArrowDown
                 };
-                // Room for the arrow stays free, so that a title doesn't move when it is chosen.
+                // Room for the arrow stays free, so that a title doesn't move when it is chosen. In a number column the room is before the
+                // title, which ends where its numbers end.
                 div()
                     .flex_none()
                     .invisible()
                     .when(order.is_some(), |d| d.visible().debug_selector(move || format!("sorted-{id}")))
                     .child(Icon::new(icon).size(px(12.0)))
             });
+            let (before, behind) = if column.number { (arrow, None) } else { (None, arrow) };
             cell(*width, column.number)
                 .id(id)
                 .debug_selector(move || format!("title-{id}"))
                 .h_full()
                 .gap(px(2.0))
                 .when(order.is_some(), |d| d.text_color(c.text))
+                .children(before)
                 .child(div().min_w(px(0.0)).truncate().child(column.title.clone()))
-                .children(arrow)
+                .children(behind)
                 .when_some(first, |d, first| {
+                    let sorts = cx.listener(move |table: &mut Self, _: &ClickEvent, _, cx| table.sort_by(id, first, cx));
                     d.cursor_pointer()
                         .hover(|s| s.text_color(c.text))
-                        .on_click(cx.listener(move |table, _, _, cx| table.sort_by(id, first, cx)))
+                        .clicks(format!("{order:?}"), sorts)
                 })
                 .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
         });
         let choose = self.columns.iter().any(|c| c.optional).then(|| {
+            let opens = cx.listener(|table: &mut Self, e: &ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx));
             more("table-columns", theme)
                 .tooltip(tip(t("table-columns")))
-                .on_click(cx.listener(|table, e: &gpui::ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx)))
+                .clicks("columns", opens)
         });
         text(theme.text.label)
             .id("table-head")
@@ -602,12 +641,19 @@ impl<R: Rows> Table<R> {
         let theme = *Theme::get(cx);
         let range = self.range();
         let head = self.selected().and_then(|k| self.rows.place(k));
+        let numbers = self
+            .known
+            .borrow_mut()
+            .number(self.scroll.visible().map(|place| self.rows.key(place)));
         let rows: Vec<_> = self
             .scroll
             .visible()
-            .map(|place| {
+            .zip(numbers)
+            .map(|(place, number)| {
+                // Without a name it is known by its place only.
+                let id = number.map_or(("place", place), |number| ("row", number));
                 let on = range.as_ref().is_some_and(|r| r.contains(&place));
-                self.draw_row(place, on, head == Some(place), shown, window, cx)
+                self.draw_row((place, id), on, head == Some(place), shown, window, cx)
             })
             .collect();
         let said = self.said.clone().map(|said| {
@@ -639,7 +685,7 @@ impl<R: Rows> Table<R> {
 
     fn draw_row(
         &self,
-        place: u64,
+        (place, id): (u64, (&'static str, u64)),
         on: bool,
         head: bool,
         shown: &[(usize, f32)],
@@ -663,6 +709,7 @@ impl<R: Rows> Table<R> {
                 words(("cell", *i), text, weight, room, &theme, window)
             });
             let sign = lead.map(|b| {
+                let folds = cx.listener(move |table: &mut Self, _: &ClickEvent, _, cx| table.fold(place, cx));
                 div()
                     .id("fold")
                     .flex()
@@ -678,11 +725,13 @@ impl<R: Rows> Table<R> {
                             .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.0)))
                             // The row must not take it as its own click.
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |table, _, _, cx| table.fold(place, cx)))
+                            .clicks(format!("{:?}", b.open), folds)
                     })
             });
             cells.push(
+                // The row and the column name what stands in the cell: two cells may draw the same sign, each with its own tooltip.
                 cell(*width, column.number)
+                    .id(column.id)
                     .when(heading, |d| d.w_auto().flex_1().min_w(px(0.0)))
                     .font_weight(weight)
                     .children(sign)
@@ -693,14 +742,16 @@ impl<R: Rows> Table<R> {
             }
         }
         let more = (R::MENU && !heading).then(|| {
-            more(("more", place as usize), &theme)
+            let opens =
+                cx.listener(move |table: &mut Self, e: &ClickEvent, window, cx| table.open_row_menu(place, e.position(), window, cx));
+            more("more", &theme)
                 .debug_selector(move || format!("more-{place}"))
                 // The row would select itself alone. The menu selects it, when it isn't selected yet.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |table, e: &gpui::ClickEvent, window, cx| table.open_row_menu(place, e.position(), window, cx)))
+                .clicks("more", opens)
         });
         div()
-            .id(("row", place as usize))
+            .id(id)
             .debug_selector(move || format!("row-{place}"))
             .absolute()
             .left_0()
@@ -725,8 +776,14 @@ impl<R: Rows> Table<R> {
                 MouseButton::Left,
                 cx.listener(move |table, e: &MouseDownEvent, window, cx| {
                     table.focus.focus(window, cx);
+                    let first = table.selected().cloned();
                     table.choose(place, e.modifiers.shift, cx);
-                    if let Some(key) = table.rows.key(place).filter(|_| e.click_count == 2) {
+                    // The second click opens what the first one chose, not a row that has come there since.
+                    if let Some(key) = table
+                        .rows
+                        .key(place)
+                        .filter(|key| e.click_count == 2 && first.as_ref() == Some(key))
+                    {
                         cx.emit(Event::Opened(key));
                     }
                 }),

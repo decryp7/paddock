@@ -257,6 +257,7 @@ impl HelperReading for FileHolderReading {
             lockers: holders.iter().map(locker_of).collect(),
             not_listed: others,
             truncated,
+            out_of_sight: 0,
         })
     }
 

@@ -4,7 +4,7 @@
 //! the main window: it has a name, and showing it again brings it to the front.
 
 use crate::ending::Ending;
-pub use crate::ending::{IfStays, LastWork, Worked, before_end, end, quit};
+pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, before_end, end, quit};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::ending::{not_stored, pretend_stuck};
 use futures::FutureExt;

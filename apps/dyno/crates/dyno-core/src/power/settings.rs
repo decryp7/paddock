@@ -80,7 +80,7 @@ pub struct PowerSettings {
     /// Sleep, hibernate or shut down after the computer has been idle (off by default).
     pub idle: super::idle::IdleSettings,
     /// Sleep, hibernate or shut down at a time of day (off by default).
-    pub timed: super::idle::TimedSettings,
+    pub timed: super::timed::TimedSettings,
     /// Wake-on-LAN.
     pub wol: WolSettings,
     /// Scheduled wake.

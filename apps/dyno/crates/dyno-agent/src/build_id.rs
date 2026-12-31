@@ -8,7 +8,16 @@
 
 use std::path::Path;
 
-pub use dyno_platform::build_id::{file_build_id, own_build_id};
+pub use dyno_platform::build_id::file_build_id;
+
+/// The build id of this program's own file, read once. The first call reads the whole file, which takes long while the disk is busy, so it
+/// writes a line there: a slow start shows where the time went.
+pub fn own_build_id() -> String {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    let id = dyno_platform::build_id::own_build_id();
+    LOGGED.call_once(|| log::info!(ElapsedMs = crate::logging::elapsed_ms(); "Agent file read for its build id"));
+    id
+}
 
 /// Separates the version from the build id in a build key.
 const SEP: char = '#';
@@ -74,6 +83,36 @@ impl FileStamp {
             id,
         })
     }
+}
+
+/// The file of this process, as it was when it was first asked for.
+#[derive(Debug)]
+pub struct OwnFile {
+    /// Where it stands.
+    pub path: std::path::PathBuf,
+    /// What it looked like, or `None` when it could not be read.
+    pub start: Option<FileStamp>,
+}
+
+impl OwnFile {
+    /// Whether another file stands there now, or none. One look: only for somebody who loses nothing by ending.
+    pub fn has_changed(&self) -> bool {
+        self.start.is_some() && FileStamp::of(&self.path) != self.start
+    }
+}
+
+/// The program's own file. The agent asks before it waits for anything, so that a file that is replaced meanwhile never counts as its own:
+/// neither for the look at the file nor for the build that it reports. `None`: the system doesn't say where it is.
+pub fn own_file() -> Option<&'static OwnFile> {
+    static OWN: std::sync::OnceLock<Option<OwnFile>> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| {
+        let path = std::env::current_exe().ok()?;
+        let start = FileStamp::of(&path);
+        // Read after the stamp: a file that is replaced in between is noticed at the next look.
+        own_build_id();
+        Some(OwnFile { path, start })
+    })
+    .as_ref()
 }
 
 /// Consecutive looks that must differ before the file counts as replaced (one look can fall in the middle of an install).

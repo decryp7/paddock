@@ -511,7 +511,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         },
     ));
     // Dyno's wire fixtures (the UI contract) are regenerated from the Rust types when dyno-core's sources changed; a stale one
-    // fails the push with the files named (apps/dyno/scripts/regen-wire-fixtures.sh runs cargo test). A generator: it runs whether
+    // fails the push with the files named (apps/dyno/scripts/regen-wire-fixtures.sh runs those tests). A generator: it runs whether
     // Dyno is active or not, as generated files stay current (ER-40).
     if change
         .files

@@ -38,7 +38,8 @@ enum Notice {
     Stalled(Option<Stall>),
 }
 
-type Peers = Arc<Mutex<HashMap<PeerId, Arc<BodyPeer<Message>>>>>;
+/// The open connections, each with the endpoint of its agent.
+type Peers = Arc<Mutex<HashMap<PeerId, (Arc<BodyPeer<Message>>, String)>>>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -257,7 +258,7 @@ impl Executor {
                                 ports::describe_connect(purpose, u64::try_from(handshake.elapsed().as_millis()).unwrap_or(u64::MAX))
                             );
                             let id = ids.fetch_add(1, Ordering::SeqCst) + 1;
-                            lock(&peers).insert(id, peer.clone());
+                            lock(&peers).insert(id, (peer.clone(), d.endpoint.clone()));
                             let watcher = (events.clone(), peer.clone());
                             if events
                                 .send(Event::Connected {
@@ -290,18 +291,18 @@ impl Executor {
             Command::AskToExit { peer } => {
                 let peer = lock(&self.peers).remove(&peer);
                 logging::info("asking the agent on this connection to exit");
-                if let Some(p) = peer {
+                if let Some((p, _)) = peer {
                     spawn("dyno-ask", move || {
                         paddock_proc::cleanup::logged(
                             "asking the agent to exit",
-                            p.call(Message::Request(Box::new(Request::Shutdown)), REQUEST_TIMEOUT),
+                            p.call(Message::request(Request::Shutdown), REQUEST_TIMEOUT),
                         );
                         p.close();
                     });
                 }
             }
             Command::CloseConnection { peer } => {
-                if let Some(p) = lock(&self.peers).remove(&peer) {
+                if let Some((p, _)) = lock(&self.peers).remove(&peer) {
                     p.close();
                 }
             }
@@ -318,7 +319,14 @@ impl Executor {
             }
             Command::UsePeer(None) => *lock(&self.link.peer) = None,
             Command::UsePeer(Some(id)) => {
-                let peer = lock(&self.peers).get(&id).cloned();
+                let (peer, endpoint) = lock(&self.peers).get(&id).cloned().unzip();
+                if let Some(agent) = endpoint {
+                    // First, so that whoever hears of the connection finds it.
+                    let mut newest = lock(&self.link.connection);
+                    let number = newest.as_ref().map_or(1, |c| c.number + 1);
+                    let agent = super::AgentRun(agent);
+                    *newest = Some(super::Connection { agent, number });
+                }
                 *lock(&self.link.peer) = peer;
                 logging::info("connected to the agent");
                 let link = self.link.clone();
@@ -358,7 +366,7 @@ impl Executor {
 impl Drop for Executor {
     fn drop(&mut self) {
         // The owner ended: connections nobody uses are closed.
-        for (_, p) in lock(&self.peers).drain() {
+        for (_, (p, _)) in lock(&self.peers).drain() {
             p.close();
         }
     }

@@ -24,8 +24,8 @@ use std::time::Duration;
 struct OneVolume(PathBuf);
 
 impl VolumeLister for OneVolume {
-    fn list(&self) -> Vec<ListedVolume> {
-        vec![ListedVolume {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
+        Ok(vec![ListedVolume {
             volume: Volume {
                 id: "Test disk".into(),
                 name: "Test disk".into(),
@@ -35,6 +35,7 @@ impl VolumeLister for OneVolume {
                 capacity: Some(1000),
                 free: Some(400),
                 rotational: Some(false),
+                identity: None,
                 read_only: false,
                 reachable: true,
                 whole_volume: true,
@@ -42,8 +43,8 @@ impl VolumeLister for OneVolume {
                 freshness: Default::default(),
             },
             root: self.0.clone(),
-            identity: None,
-        }]
+            folder: None,
+        }])
     }
 }
 
@@ -55,7 +56,7 @@ struct SlowVolumes {
 }
 
 impl VolumeLister for SlowVolumes {
-    fn list(&self) -> Vec<ListedVolume> {
+    fn list(&self) -> Result<Vec<ListedVolume>, String> {
         let _ = self.asked.lock().unwrap().send(());
         let (flag, cv) = &*self.open;
         let mut released = flag.lock().unwrap();
@@ -89,6 +90,12 @@ type Shown = Arc<Mutex<Vec<PathBuf>>>;
 fn start() -> (Running, Dirs, paddock_testkit::PrivateTemp, Shown) {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
+    let (running, shown) = start_in(&dirs, tmp.path());
+    (running, dirs, tmp, shown)
+}
+
+/// The agent over what it left in `dirs`, with one disk at `volume`.
+fn start_in(dirs: &Dirs, volume: &std::path::Path) -> (Running, Shown) {
     let fake = Fake::new();
     let shown: Shown = Arc::default();
     let record = shown.clone();
@@ -100,11 +107,11 @@ fn start() -> (Running, Dirs, paddock_testkit::PrivateTemp, Shown) {
         Ok(())
     });
     let ports = DiskPorts {
-        volumes: Arc::new(OneVolume(tmp.path().to_path_buf())),
+        volumes: Arc::new(OneVolume(volume.to_path_buf())),
         access: Arc::new(NoAccess(true)),
     };
     let running = Running::start_with(dirs.clone(), fake.platform(), Box::new(fake.clone()), reveal, ports).unwrap();
-    (running, dirs, tmp, shown)
+    (running, shown)
 }
 
 /// The final status of the scan's current pass. The agent never drops a final state, and the wait is on the scan itself, so
@@ -195,7 +202,7 @@ fn a_folder_scan_is_pushed_and_read_one_level_at_a_time() {
         panic!("volumes")
     };
     assert_eq!(
-        volumes.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+        volumes.items().unwrap().iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
         ["Test disk"],
         "the invented list, not the machine's"
     );
@@ -215,7 +222,7 @@ fn a_folder_scan_is_pushed_and_read_one_level_at_a_time() {
 fn unknown_scans_and_bad_folders_answer_with_typed_errors() {
     let (running, dirs, _tmp, _) = start();
     let peer = connect(&dirs).unwrap().0;
-    let code = |r: Request| match peer.call(Message::Request(Box::new(r)), Duration::from_secs(15)) {
+    let code = |r: Request| match peer.call(Message::request(r), Duration::from_secs(15)) {
         Ok(Message::Reply(reply)) => (*reply).unwrap_err().code,
         other => panic!("expected an error reply, got {other:?}"),
     };
@@ -298,7 +305,7 @@ fn a_node_is_revealed_by_id_and_only_a_node_of_a_kept_scan_can_be() {
         Reply::Ok
     ));
     assert_eq!(*shown.lock().unwrap(), vec![work.join("big")], "the path is the scan's own");
-    let err = |r: Request| match peer.call(Message::Request(Box::new(r)), Duration::from_secs(15)) {
+    let err = |r: Request| match peer.call(Message::request(r), Duration::from_secs(15)) {
         Ok(Message::Reply(reply)) => (*reply).unwrap_err().code,
         other => panic!("expected an error reply, got {other:?}"),
     };
@@ -395,7 +402,43 @@ fn the_volume_list_is_asked_for_in_the_background_and_never_holds_other_requests
     let Reply::DiskVolumes(v) = ask(&peer, Request::DiskVolumes).unwrap() else {
         panic!("volumes")
     };
-    assert_eq!(v.len(), 1);
+    assert_eq!(v.items().unwrap().len(), 1);
     drop(peer);
+    running.stop();
+}
+
+/// The maps could not be deleted when the person switched saving off. The next start does it.
+#[test]
+fn a_start_with_saving_switched_off_forgets_the_maps_that_stayed() {
+    let (running, dirs, tmp, _) = start();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.bin"), vec![1u8; 10]).unwrap();
+    let path = std::fs::canonicalize(work).unwrap().to_string_lossy().into_owned();
+    let target = DiskTarget::Folder { path };
+    let peer = connect(&dirs).unwrap().0;
+    let Reply::DiskScan(scan) = ask(&peer, Request::StartDiskScan { target, replaces: None }).unwrap() else {
+        panic!("a scan status")
+    };
+    drop(peer);
+    running.shared.disk.wait_finished(scan.scan).unwrap();
+    running.shared.cache.as_ref().unwrap().flush();
+    let lists = |running: Running, saves: bool| {
+        running.stop();
+        let settings = serde_json::json!({ "disk": { "savedMaps": { "enabled": saves } } });
+        std::fs::write(dirs.settings(), settings.to_string()).unwrap();
+        let running = start_in(&dirs, tmp.path()).0;
+        let peer = connect(&dirs).unwrap().0;
+        let Reply::DiskScans(all) = ask(&peer, Request::DiskScans).unwrap() else {
+            panic!("scans")
+        };
+        (running, all.len())
+    };
+    let (running, offered) = lists(running, true);
+    assert_eq!(offered, 1, "it is offered again");
+    let (running, offered) = lists(running, false);
+    assert_eq!(offered, 0);
+    let (running, offered) = lists(running, true);
+    assert_eq!(offered, 0, "it isn't only hidden");
     running.stop();
 }

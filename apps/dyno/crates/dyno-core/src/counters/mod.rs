@@ -47,7 +47,7 @@ pub struct CounterReading {
     pub unit: CounterUnit,
     /// The value, or why there is none (the counter disappeared, needs a second reading, the OS refused...).
     pub value: Reading<f64>,
-    /// 0 to 100 (clamped) for a percent counter that has a value, else none. The engine decides; the UI draws it.
+    /// 0 to 100 (clamped) for a percent counter. `None`: it is another kind, or `value` says why there is none. The engine decides; the UI draws it.
     pub percent: Option<f32>,
     /// Against `COUNTER_THRESHOLDS` for a percent counter, `ok` otherwise.
     pub tone: crate::widgets::dashboard::ValueTone,

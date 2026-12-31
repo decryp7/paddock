@@ -1,7 +1,7 @@
 //! Fakes for the Wake-on-LAN ports: they record and script, and touch no socket, table or process (ER-14). Used by this
 //! crate's tests, the agent's integration tests and the fake platform; never by real wiring.
 
-use super::neighbours::Neighbour;
+use super::neighbours::{Neighbour, Neighbours};
 use super::plan::NetIf;
 use super::readiness::ThisPcWol;
 use super::wake::{NeighbourSource, Pacer, Prober, UdpBroadcast, WakePhase};
@@ -87,6 +87,7 @@ pub struct FakeNeighbours {
     script: Mutex<Vec<Vec<Neighbour>>>,
     reads: Mutex<usize>,
     fail: bool,
+    left_out: Option<String>,
 }
 
 impl FakeNeighbours {
@@ -103,6 +104,14 @@ impl FakeNeighbours {
         }
     }
 
+    /// The same, and one of the system's two tables could not be read, for the reason `why`.
+    pub fn without_one(table: Vec<Neighbour>, why: &str) -> FakeNeighbours {
+        FakeNeighbours {
+            left_out: Some(why.into()),
+            ..FakeNeighbours::fixed(table)
+        }
+    }
+
     /// A table the OS refuses to give.
     pub fn failing() -> FakeNeighbours {
         FakeNeighbours {
@@ -113,7 +122,7 @@ impl FakeNeighbours {
 }
 
 impl NeighbourSource for FakeNeighbours {
-    fn neighbours(&self) -> Result<Vec<Neighbour>, PlatformError> {
+    fn neighbours(&self) -> Result<Neighbours, PlatformError> {
         if self.fail {
             return Err(PlatformError::Unsupported("the fake table is unreadable".into()));
         }
@@ -121,7 +130,10 @@ impl NeighbourSource for FakeNeighbours {
         let mut n = locked(&self.reads);
         let table = script.get(*n).or_else(|| script.last()).cloned().unwrap_or_default();
         *n += 1;
-        Ok(table)
+        Ok(Neighbours {
+            entries: table,
+            left_out: self.left_out.clone(),
+        })
     }
 }
 
