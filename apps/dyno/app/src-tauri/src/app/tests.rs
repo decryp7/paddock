@@ -388,14 +388,15 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     stage.until("the stop says it", || stage.main().shows("Dyno may still measure"));
     assert!(!stage.main().shows(RUNS));
     assert_eq!(*ends.lock().unwrap(), 1);
+    *system.lock().unwrap() = known;
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
+    // The first quit is over by now, so whatever it asked is in the log.
     let log = crate::testrig::noted(&stage.login.log);
     assert!(
         !log.iter().any(|l| l.contains("asked whether it runs")),
         "a quit of its own: {log:?}"
     );
-    *system.lock().unwrap() = known;
-    stage.cx.update(quit_and_stop);
-    stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
 }
 
 #[test]
