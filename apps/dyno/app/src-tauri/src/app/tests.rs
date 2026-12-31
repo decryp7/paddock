@@ -108,7 +108,18 @@ impl Stage {
             tmp,
         };
         stage.until("the agent answers", || stage.link().connected());
+        // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
+        stage.has_measured();
         stage
+    }
+
+    /// Waits for the agent's first measurement. The windows stand still meanwhile, so no page asks too early.
+    pub fn has_measured(&self) {
+        use dyno_core::metrics::Reading;
+        use dyno_core::protocol::{Reply, Request};
+        wait_until("the agent has a sample", || {
+            matches!(self.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
+        });
     }
 
     pub fn settings_file(&self) -> std::path::PathBuf {
@@ -146,10 +157,22 @@ impl Stage {
         });
     }
 
-    /// Another agent starts.
+    /// Another agent starts. It has measured when the windows hear of it.
     pub fn next_agent(&self) {
         self.agent.refuses.store(false, Ordering::SeqCst);
         self.link().reconnect();
+        self.has_measured();
+        self.windows_know();
+    }
+
+    /// Another agent starts that has measured nothing yet, for a test that holds the samples back.
+    pub fn next_agent_without_a_sample(&self) {
+        self.agent.refuses.store(false, Ordering::SeqCst);
+        self.link().reconnect();
+        self.windows_know();
+    }
+
+    fn windows_know(&self) {
         self.until("the next agent answers", || self.cx.read(|cx| data::standing(cx).away().is_none()));
     }
 

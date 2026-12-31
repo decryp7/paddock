@@ -155,7 +155,7 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
         s.network.iter().map(|n| n.tx_bps).sum::<f64>(),
     );
     out += &format!("Network   down {}, up {}\n", rate(down), rate(up));
-    if let Reading::Available(b) = &s.battery {
+    if let Ok(b) = s.battery() {
         out += &format!("Battery   {:.0}%\n", b.charge);
     }
     out += &format!("Uptime    {}\n", duration(s.uptime_secs));

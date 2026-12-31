@@ -99,7 +99,7 @@ impl Checks {
         cx.notify();
     }
 
-    fn came(&mut self, answer: Answer<Diagnosis>, cx: &mut Context<Self>) {
+    pub(super) fn came(&mut self, answer: Answer<Diagnosis>, cx: &mut Context<Self>) {
         let results = &mut self.results;
         self.newest.came(answer.and_then(|d| {
             let all = Results::and(results.take(), d);

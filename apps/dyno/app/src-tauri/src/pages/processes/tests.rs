@@ -187,9 +187,12 @@ fn an_app_stands_for_its_processes() {
     all[2].state = RunState::Suspended;
     all[2].user = Measured::Value("tester".into());
     assert_eq!(app(&all), ("tester".into(), None, true));
-    all[1].user = Measured::unavailable(LOCKED);
-    assert_eq!(app(&all).0, "not known", "it could be another one");
-    all[1].user = Measured::Value("tester".into());
+    // Whichever of them it is.
+    for unread in [1, 2] {
+        let mut all = all.clone();
+        all[unread].user = Measured::unavailable(LOCKED);
+        assert_eq!(app(&all).0, "not known", "it could be another one");
+    }
     let list = model(all, Shape::Apps);
     let player = list.rows().iter().find(|r| r.name.to_lowercase() == "player").unwrap();
     assert_eq!((player.pid, player.open), (Some(20), None));
@@ -400,6 +403,72 @@ mod page {
         stage.until("the parent shows", || main.shows("PID 5, tester"));
         main.press("escape");
         assert!(!main.shows("details-name") && main.has_keyboard());
+    }
+
+    /// What each tab says of a program with files, libraries and connections.
+    #[gpui::test]
+    fn the_tabs_list_what_the_process_has_open(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0)]);
+        stage.until("the list is there", || main.shows(&row("Editor", "30")));
+        stage.agent.fake.with(|s| {
+            let mut d = details_of(process(10, "editor", 30.0));
+            d.open_files = ListOrReason::capped(vec!["/made/up/notes.txt".into()]);
+            d.modules = ListOrReason::Items {
+                items: vec!["libmade.so".into()],
+                truncated: true,
+            };
+            s.details.insert(d.process.reference(), d);
+            s.sockets = vec![SocketRow {
+                pid: Some(10),
+                remote: Some(("192.0.2.7".parse().unwrap(), 443)),
+                state: SocketState::Established,
+                ..socket(50_000)
+            }];
+        });
+        main.click("row-0");
+        stage.until("the details are there", || main.shows("details-inside"));
+        main.click("tab-files");
+        stage.until("its files are there", || main.shows("/made/up/notes.txt"));
+        main.click("tab-libraries");
+        assert!(main.shows("libmade.so") && main.shows("Only the first entries are shown."));
+        main.click("tab-network");
+        stage.until("its connection is there", || {
+            main.shows("Connections") && main.shows("TCP 192.0.2.7:443, ESTABLISHED")
+        });
+        assert!(!main.shows("Listening"));
+        main.click("details-close");
+        assert!(!main.shows("details-name"));
+    }
+
+    /// An app of several processes is none itself, and "Other users" has nothing to choose.
+    #[gpui::test]
+    fn the_menu_offers_only_what_can_be_done(cx: &mut TestAppContext) {
+        const WEB: &str = "Search the web...";
+        const OF_ONE: [&str; 3] = ["Details", "Open file location", "Search file hash on VirusTotal..."];
+        let others = ProcessSample {
+            owner: Owner::Other,
+            ..process(50, "backupd", 7.0)
+        };
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0), process(11, "editor", 1.0), others]);
+        stage.until("the list is there", || main.shows("other-users") && main.shows("row-1"));
+        assert!(!main.shows("row-2"), "one app and the others");
+        main.click("more-0");
+        assert!(main.shows(WEB) && !OF_ONE.iter().any(|entry| main.shows(entry)));
+        main.press("escape").click("All").click("more-0");
+        assert!(main.shows(WEB) && OF_ONE.iter().all(|entry| main.shows(entry)));
+        main.press("escape").click("more-2");
+        assert!(!main.shows(WEB), "nothing can be done with the others together");
+        let dialog = || {
+            let of = main.window().window_id();
+            let window = stage.cx.read(|cx| paddock_desktop::dialogs::blocking(of, cx))?;
+            Some(Page::new("dialog", window, &stage.cx))
+        };
+        for (entry, inside) in [(WEB, "search-cancel"), (OF_ONE[2], "hash-close")] {
+            main.click("more-0").click(entry);
+            stage.until(entry, || dialog().is_some_and(|d| d.shows(inside)));
+            dialog().unwrap().click(inside);
+            stage.until("it is closed", || dialog().is_none());
+        }
     }
 
     /// The agent of a test opens no file manager.

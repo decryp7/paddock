@@ -497,6 +497,8 @@ pub struct Shared {
     next_conn: AtomicU64,
 }
 
+impl crate::keeps::Readers for SystemFacts {}
+
 /// What the benchmark centre gets from the agent: a job in the Jobs view and the latest power source.
 struct AgentBenchEnv(Weak<Shared>);
 
@@ -508,9 +510,7 @@ impl crate::bench::BenchEnv for AgentBenchEnv {
     fn on_battery(&self) -> Option<bool> {
         let shared = self.0.upgrade()?;
         let core = lock(&shared.core);
-        core.recent
-            .back()
-            .and_then(|s| s.battery.value().map(|b| b.source == dyno_core::metrics::PowerSource::Battery))
+        core.recent.back().and_then(|s| s.on_battery().value().copied())
     }
 
     fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {

@@ -398,7 +398,7 @@ mod tests {
         stage.agent.tools("linux", Tools::new([("systemd-inhibit", BLOCKER)]));
         let begun = told(&stage, begins(&stage)).unwrap();
         let report = brought(told(&stage, begun.ends)).unwrap().unwrap();
-        assert_eq!(report.blockers.len(), 1, "{report:?}");
+        assert_eq!(report.blockers.items().map(<[_]>::len), Some(1), "{report:?}");
         let begun = told(
             &stage,
             stage
@@ -560,7 +560,10 @@ mod tests {
         let ends = hears(second.ends, &stage.cx);
         drop(goes_on);
         stage.until("it ended", || ends.borrow().is_some());
-        assert_eq!(brought(ends.take().unwrap()).unwrap().unwrap().blockers.len(), 1);
+        assert_eq!(
+            brought(ends.take().unwrap()).unwrap().unwrap().blockers.items().map(<[_]>::len),
+            Some(1)
+        );
     }
 
     /// The page is left and opened again before the agent has heard that nobody waits.

@@ -524,7 +524,7 @@ pub fn quiet_sample(at: Timestamp) -> SystemSample {
         },
         network: Vec::new(),
         gpu: Reading::unavailable("Fake"),
-        battery: Reading::unavailable(crate::battery::NO_BATTERY),
+        battery: Reading::Available(None),
         temperatures: Reading::unavailable("Fake"),
         fans: Reading::unavailable("Fake"),
         uptime_secs: 60,

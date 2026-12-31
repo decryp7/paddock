@@ -162,13 +162,13 @@ fn live() -> LiveUpdate {
         label: "Left fan".into(),
         rpm: 1800,
     }]);
-    system.battery = Reading::Available(BatterySample {
+    system.battery = Reading::Available(Some(BatterySample {
         charge: 80.0,
         source: PowerSource::Battery,
         health: 91.0,
         cycles: Some(212),
         seconds_to_empty: Some(7200),
-    });
+    }));
     LiveUpdate {
         system,
         pressure: MemoryPressure::Normal,
@@ -785,7 +785,7 @@ fn a_sensor_that_needs_the_helper_or_is_missing_gets_a_reason() {
     let live = agent.live.as_mut().unwrap();
     live.system.temperatures = Reading::unavailable("Needs a vendor driver");
     live.via.temperatures = ReadVia::needs_admin("Temperatures need the helper");
-    live.system.battery = Reading::unavailable("No battery");
+    live.system.battery = Reading::Available(None);
     let r = rig_with(agent, Policy::read_only());
     let v = answer(&r, "sensors", json!({}));
     assert_eq!(v["temperatures"]["available"], json!(false));
@@ -800,7 +800,7 @@ fn a_sensor_that_needs_the_helper_or_is_missing_gets_a_reason() {
     let live = agent.live.as_mut().unwrap();
     live.system.temperatures = Reading::unavailable("Not on this OS");
     live.system.fans = Reading::unavailable("Not on this OS");
-    live.system.battery = Reading::unavailable("No battery");
+    live.system.battery = Reading::Available(None);
     live.system.gpu = Reading::unavailable("Not on this OS");
     let t = error_text(&rig_with(agent, Policy::read_only()), "sensors", json!({}));
     assert!(t.contains("Not on this OS") && t.contains("No battery"), "{t}");

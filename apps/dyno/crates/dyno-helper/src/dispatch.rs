@@ -1353,7 +1353,7 @@ mod tests {
     struct FakeExtras;
     impl ExtrasReader for FakeExtras {
         fn wake_requests(&self) -> Result<Vec<dyno_core::helper_extras::WakeRequest>, PlatformError> {
-            Ok(dyno_core::helper_extras::parse_requests("SYSTEM:\n[PROCESS] a.exe\n"))
+            Ok(dyno_core::helper_extras::parse_requests("DISPLAY:\nNone.\n\nSYSTEM:\n[PROCESS] a.exe\n").unwrap())
         }
     }
 

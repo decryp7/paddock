@@ -11,6 +11,7 @@ use dyno_core::extras::files::{FinderMode, FinderQuery, FinderResult};
 use dyno_core::extras::software::SoftwareInventory;
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Message, Reply, Request};
 use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::time::{Timestamp, HOUR};
@@ -145,13 +146,13 @@ fn sleep_blockers_come_from_the_scripted_tool_and_a_refusal_is_a_sentence() {
     let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, Duration::from_secs(30)).unwrap() else {
         panic!("sleep")
     };
-    assert_eq!(s.blockers[0].name, "Firefox");
+    assert_eq!(s.blockers.items().unwrap()[0].name, "Firefox");
     assert!(s.wakes.unavailable_reason().is_some());
     x.use_tools(Tools::with(vec![]));
     let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, Duration::from_secs(30)).unwrap() else {
         panic!("sleep")
     };
-    assert!(s.blockers.is_empty() && s.blockers_unavailable.unwrap().contains("not available"));
+    assert!(matches!(s.blockers, ListOrReason::Unavailable(why) if why.contains("not available")));
 }
 
 #[test]

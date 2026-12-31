@@ -213,6 +213,8 @@ pub enum PowerSource {
     Ac,
     /// On battery.
     Battery,
+    /// The battery doesn't say whether it is used.
+    NotKnown,
 }
 
 /// The battery's charge and wear.
@@ -271,8 +273,8 @@ pub struct SystemSample {
     pub network: Vec<NetworkSample>,
     /// GPU.
     pub gpu: Reading<GpuSample>,
-    /// Battery (unavailable on desktops: "No battery").
-    pub battery: Reading<BatterySample>,
+    /// The battery. `None`: this computer has none.
+    pub battery: Reading<Option<BatterySample>>,
     /// Temperatures.
     pub temperatures: Reading<Vec<Temperature>>,
     /// Fans.
@@ -282,6 +284,27 @@ pub struct SystemSample {
 }
 
 impl SystemSample {
+    /// The battery, or why there is nothing to show: there is none, or it could not be read.
+    pub fn battery(&self) -> Result<&BatterySample, &str> {
+        match &self.battery {
+            Reading::Available(battery) => battery.as_ref().ok_or(crate::hardware::NO_BATTERY),
+            Reading::Unavailable(why) => Err(why),
+        }
+    }
+
+    /// Whether it runs on battery. A computer without one is plugged in.
+    pub fn on_battery(&self) -> Reading<bool> {
+        match &self.battery {
+            Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
+            Reading::Available(None) => Reading::Available(false),
+            Reading::Available(Some(battery)) => match battery.source {
+                PowerSource::Ac => Reading::Available(false),
+                PowerSource::Battery => Reading::Available(true),
+                PowerSource::NotKnown => Reading::unavailable("the battery does not say whether it is used"),
+            },
+        }
+    }
+
     /// Memory in use as a percentage of the total (0 when the total is unknown).
     pub fn memory_percent(&self) -> f32 {
         percent(self.memory.used, self.memory.total)
@@ -368,7 +391,7 @@ pub(crate) mod fixtures {
                 tx_bps: 2e4,
             }],
             gpu: Reading::unavailable("No GPU counters"),
-            battery: Reading::unavailable("No battery"),
+            battery: Reading::Available(None),
             temperatures: Reading::unavailable("Needs a vendor driver"),
             fans: Reading::unavailable("Needs a vendor driver"),
             uptime_secs: 3_600,

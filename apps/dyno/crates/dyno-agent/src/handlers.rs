@@ -63,7 +63,7 @@ fn start_benchmark(
             .map(|s| dyno_core::bench::LoadAtRun {
                 cpu_percent: s.cpu.total,
                 memory_percent: s.memory_percent(),
-                on_battery: s.battery.value().map(|b| b.source == dyno_core::metrics::PowerSource::Battery),
+                on_battery: s.on_battery().value().copied(),
             })
             .unwrap_or_default()
     };

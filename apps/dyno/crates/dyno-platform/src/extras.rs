@@ -12,6 +12,7 @@ use dyno_core::extras::usage::{self, EnergySample};
 use dyno_core::helper_extras::parse_requests;
 use dyno_core::metrics::Reading;
 use dyno_core::ports::PlatformError;
+use dyno_core::process::ListOrReason;
 use dyno_core::time::Timestamp;
 use std::time::Duration;
 
@@ -49,7 +50,8 @@ fn why(tool: &str, e: &PlatformError) -> String {
 /// The tool's refusal or failure.
 pub fn windows_wake_requests(r: &dyn ToolRunner) -> Result<Vec<sleep::SleepBlocker>, PlatformError> {
     let text = run(r, "powercfg", &["/requests"], QUICK)?;
-    Ok(sleep::blockers_from_requests(&parse_requests(&text)))
+    let requests = parse_requests(&text).map_err(PlatformError::Failed)?;
+    Ok(sleep::blockers_from_requests(&requests))
 }
 
 /// The sentence for a refused `powercfg /requests`.
@@ -66,7 +68,7 @@ pub fn sleep_report(r: &dyn ToolRunner, os: &str, now: Timestamp) -> SleepReport
 }
 
 /// [`sleep_report`] where the caller reads what keeps a Windows computer awake (the agent asks the helper first). `windows` is
-/// called only for `os == "windows"`; its `Err` is the sentence for `blockers_unavailable`.
+/// called only for `os == "windows"`; its `Err` is the sentence that the report gives.
 pub fn sleep_report_with(
     r: &dyn ToolRunner,
     os: &str,
@@ -74,39 +76,41 @@ pub fn sleep_report_with(
     windows: &mut dyn FnMut() -> Result<Vec<sleep::SleepBlocker>, String>,
 ) -> SleepReport {
     let mut report = SleepReport::at(now);
-    match os {
+    let blockers = match os {
         "macos" => {
-            match run(r, "/usr/bin/pmset", &["-g", "assertions"], QUICK) {
-                Ok(t) => report.blockers = sleep::parse_pmset_assertions(&t),
-                Err(e) => report.blockers_unavailable = Some(why("pmset", &e)),
-            }
+            let list = run(r, "/usr/bin/pmset", &["-g", "assertions"], QUICK).map_err(|e| why("pmset", &e));
             let log = run(r, "/usr/bin/pmset", &["-g", "log"], SLOW).map_err(|e| why("pmset", &e));
             report.wakes = Reading::from_result(log.and_then(|t| sleep::parse_pmset_wakes(&t)));
+            list.and_then(|t| sleep::parse_pmset_assertions(&t))
         }
         "windows" => {
             // `powercfg /requests` needs administrator rights on many Windows versions; say so instead of showing nothing.
-            match windows() {
-                Ok(b) => report.blockers = b,
-                Err(why) => report.blockers_unavailable = Some(why),
-            }
+            let list = windows();
             let last = run(r, "powercfg", &["/lastwake"], QUICK).map_err(|e| why("powercfg", &e));
             report.wakes = Reading::from_result(last.and_then(|t| sleep::parse_powercfg_lastwake(&t)));
+            list
         }
         "linux" => {
-            match run(r, "systemd-inhibit", &["--list", "--no-pager"], QUICK) {
-                Ok(t) => report.blockers = sleep::parse_systemd_inhibit(&t),
-                Err(e) => report.blockers_unavailable = Some(why("systemd-inhibit", &e)),
-            }
+            let list = run(r, "systemd-inhibit", &["--list", "--no-pager"], QUICK).map_err(|e| why("systemd-inhibit", &e));
             report.wakes = Reading::unavailable(
                 "Linux keeps no simple record of what woke the computer; check the journal (journalctl -b -t systemd-sleep).",
             );
+            list.and_then(|t| sleep::parse_systemd_inhibit(&t))
         }
         _ => {
             let why = "This system has no sleep report Dyno can read.";
-            report.blockers_unavailable = Some(why.into());
             report.wakes = Reading::unavailable(why);
+            Err(why.into())
         }
-    }
+    };
+    report.blockers = match blockers {
+        Ok(mut items) => {
+            let truncated = items.len() > sleep::MAX_ENTRIES;
+            items.truncate(sleep::MAX_ENTRIES);
+            ListOrReason::Items { items, truncated }
+        }
+        Err(why) => ListOrReason::Unavailable(why),
+    };
     report
 }
 
@@ -279,11 +283,25 @@ fn unavailable(why: &str) -> GpuReport {
     }
 }
 
-/// The installed software, as the system lists it.
+/// Whether the registry has this key, named as `reg` names it (`HKLM\\...`, `HKCU\\...`).
+///
+/// # Errors
+/// Windows doesn't say, or this isn't Windows.
+pub fn registry_has(key: &str) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        crate::windows::facts::has_key(key)
+    }
+    #[cfg(not(windows))]
+    Err(format!("This system has no registry for {key}."))
+}
+
+/// The installed software, as the system lists it. `has_key` is [`registry_has`]: `reg` ends the same way for a key that isn't there and
+/// for one that it may not read, and its words are translated.
 ///
 /// # Errors
 /// Nothing could be read. When only a part could not, [`SoftwareInventory::left_out`] says so.
-pub fn software_list(r: &dyn ToolRunner, os: &str) -> Result<SoftwareInventory, String> {
+pub fn software_list(r: &dyn ToolRunner, os: &str, has_key: &dyn Fn(&str) -> Result<bool, String>) -> Result<SoftwareInventory, String> {
     match os {
         "macos" => {
             let tool = "/usr/sbin/system_profiler";
@@ -303,7 +321,12 @@ pub fn software_list(r: &dyn ToolRunner, os: &str) -> Result<SoftwareInventory, 
             for key in keys {
                 match run(r, "reg", &["query", key, "/s"], SLOW) {
                     Ok(t) => items.extend(software::parse_reg_uninstall(&t)),
-                    Err(e) => refused.push((key, why("reg", &e))),
+                    Err(e) => match has_key(key) {
+                        // Nothing was ever installed there.
+                        Ok(false) => {}
+                        Ok(true) => refused.push((key, why("reg", &e))),
+                        Err(unknown) => refused.push((key, format!("{} {unknown}", why("reg", &e)))),
+                    },
                 }
             }
             let Some((_, first)) = refused.first() else {
@@ -375,29 +398,28 @@ mod tests {
     #[test]
     fn sleep_per_os_and_when_a_tool_refuses() {
         let r = Scripted::new(vec![
-            ok("Listed by owning process:\n   pid 1(Zoom): [0x1] 00:01:00 PreventUserIdleDisplaySleep named: \"call\"\n"),
+            ok("Assertion status system-wide:\nListed by owning process:\n   pid 1(Zoom): [0x1] 00:01:00 PreventUserIdleDisplaySleep named: \"call\"\n"),
             ok("2026-10-23 08:01:12 +0800 Wake  Wake from Normal Sleep : due to EC.LidOpen\n"),
         ]);
         let s = sleep_report(&r, "macos", NOW);
-        assert_eq!(s.blockers.len(), 1);
+        assert_eq!(s.blockers.items().unwrap().len(), 1);
         assert_eq!(s.at, NOW);
         assert_eq!(s.wakes.value().unwrap().events.len(), 1);
-        assert!(s.blockers_unavailable.is_none());
         assert_eq!(r.calls.lock().unwrap()[0].0, "/usr/bin/pmset");
 
         let r = Scripted::new(vec![fail("Access is denied."), ok("Wake History Count - 0\n")]);
         let s = sleep_report(&r, "windows", NOW);
-        assert!(s.blockers_unavailable.unwrap().contains("administrator"));
+        assert!(matches!(s.blockers, ListOrReason::Unavailable(why) if why.contains("administrator")));
         assert!(s.wakes.value().unwrap().events.is_empty(), "Windows says that there was none");
 
         let r = Scripted::new(vec![ok(
             "WHO UID USER PID COMM WHAT WHY MODE\nFirefox 1000 sam 2210 firefox sleep Playing audio block\n",
         )]);
         let s = sleep_report(&r, "linux", NOW);
-        assert_eq!(s.blockers.len(), 1);
+        assert_eq!(s.blockers.items().unwrap().len(), 1);
         assert!(s.wakes.unavailable_reason().is_some());
 
-        assert!(sleep_report(&Scripted::new(vec![]), "freebsd", NOW).blockers_unavailable.is_some());
+        assert!(sleep_report(&Scripted::new(vec![]), "freebsd", NOW).blockers.items().is_none());
     }
 
     #[test]
@@ -488,6 +510,14 @@ mod tests {
         let t = "\"(PDH-CSV 4.0)\",\"\\\\PC\\GPU Engine(pid_9_luid_0x0_0x1_phys_0_eng_0_engtype_3D)\\Utilization Percentage\"\n\"10/23/2026 10:00:00.1\",\"12.5\"\n";
         let g = gpu_report(&Scripted::new(vec![ok(t)]), "windows", Duration::ZERO);
         assert_eq!(g.processes[0].pid, 9);
+        let idle = gpu_report(
+            &Scripted::new(vec![ok("\"(PDH-CSV 4.0)\",\"\\\\PC\\x\"\n")]),
+            "windows",
+            Duration::ZERO,
+        );
+        assert_eq!((idle.processes.len(), idle.unavailable), (0, None), "nothing uses it");
+        let odd = gpu_report(&Scripted::new(vec![ok("Error: no such counter")]), "windows", Duration::ZERO);
+        assert!(odd.unavailable.is_some(), "an answer that says nothing is not an idle GPU");
 
         let g = gpu_report(
             &Scripted::new(vec![ok("# gpu pid type sm mem enc dec fb command\n0 7 G 10 2 - - 50 x\n")]),
@@ -505,19 +535,43 @@ mod tests {
 
     #[test]
     fn software_per_os() {
+        let there = |_: &str| Ok(true);
         let sp = r#"{"SPApplicationsDataType":[{"_name":"Safari","version":"26"}]}"#;
-        assert_eq!(software_list(&Scripted::new(vec![ok(sp)]), "macos").unwrap().items.len(), 1);
-        assert!(software_list(&Scripted::new(vec![fail("x")]), "macos").is_err());
+        assert_eq!(software_list(&Scripted::new(vec![ok(sp)]), "macos", &there).unwrap().items.len(), 1);
+        for odd in [fail("x"), ok("no list"), ok("{}")] {
+            assert!(software_list(&Scripted::new(vec![odd]), "macos", &there).is_err());
+        }
         let reg = "HKEY_LOCAL_MACHINE\\x\n    DisplayName    REG_SZ    Editor\n";
-        let w = software_list(&Scripted::new(vec![ok(reg), fail("no key"), ok("")]), "windows").unwrap();
+        let w = software_list(&Scripted::new(vec![ok(reg), fail("no key"), ok("")]), "windows", &there).unwrap();
         assert_eq!(w.items.len(), 1);
-        assert!(software_list(&Scripted::new(vec![fail("a"), fail("b"), fail("c")]), "windows").is_err());
-        let l = software_list(&Scripted::new(vec![fail("no dpkg"), ok("bash\t5.2-1\n")]), "linux").unwrap();
+        let gap = w.left_out.expect("one of the three places is missing");
+        assert!(gap.contains("could not be read: ") && gap.contains("no key"), "{gap}");
+        // Windows itself says whether the key is there.
+        let without = |says: Result<bool, String>| {
+            let tools = Scripted::new(vec![ok(reg), fail("exit 1"), fail("exit 1")]);
+            software_list(&tools, "windows", &|_| says.clone()).unwrap()
+        };
+        assert_eq!(without(Ok(false)).left_out, None, "nothing was ever installed there");
+        assert!(without(Ok(true)).left_out.is_some());
+        let gap = without(Err("Registry error 5.".into())).left_out.unwrap();
+        assert!(gap.contains("exit 1") && gap.contains("Registry error 5."), "{gap}");
+        let all = software_list(&Scripted::new(vec![ok(reg), ok(""), ok("")]), "windows", &there).unwrap();
+        assert_eq!(all.left_out, None);
+        assert!(software_list(&Scripted::new(vec![fail("a"), fail("b"), fail("c")]), "windows", &there).is_err());
+        let l = software_list(&Scripted::new(vec![fail("no dpkg"), ok("bash\t5.2-1\n")]), "linux", &there).unwrap();
         assert_eq!(l.items[0].name, "bash");
-        assert!(software_list(&Scripted::new(vec![]), "linux")
+        assert!(software_list(&Scripted::new(vec![]), "linux", &there)
             .unwrap_err()
             .contains("package manager"));
     }
 
-    // 2026-10-23T08:00:00Z
+    /// Only looks. The names are made up, so nobody has them.
+    #[cfg(windows)]
+    #[test]
+    fn windows_tells_a_key_that_is_not_there() {
+        assert_eq!(registry_has(r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall"), Ok(true));
+        assert_eq!(registry_has(r"HKCU\Software\Paddock made-up key 481\Uninstall"), Ok(false));
+        assert_eq!(registry_has(r"HKLM\Software\Paddock made-up key 481"), Ok(false));
+        assert!(registry_has(r"HKXX\Software").is_err());
+    }
 }

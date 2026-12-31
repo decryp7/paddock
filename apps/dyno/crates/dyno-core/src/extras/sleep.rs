@@ -6,6 +6,7 @@ use super::{clean, clip};
 use crate::helper_extras::{Requester, WakeRequest};
 use crate::issues::parse_timestamp;
 use crate::metrics::Reading;
+use crate::process::ListOrReason;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -67,11 +68,9 @@ pub struct SleepReport {
     /// When Dyno looked: up to then the wakes go.
     pub at: Timestamp,
     /// What keeps the computer awake now.
-    pub blockers: Vec<SleepBlocker>,
+    pub blockers: ListOrReason<SleepBlocker>,
     /// Recent wakes.
     pub wakes: Reading<WakeLog>,
-    /// Why the blockers could not be read.
-    pub blockers_unavailable: Option<String>,
     /// Who read the blockers.
     #[serde(default)]
     pub blockers_via: crate::read_via::ReadVia,
@@ -82,9 +81,8 @@ impl SleepReport {
     pub fn at(at: Timestamp) -> SleepReport {
         SleepReport {
             at,
-            blockers: Vec::new(),
+            blockers: ListOrReason::Unavailable("What keeps the computer awake was not read.".into()),
             wakes: Reading::unavailable("The wakes were not read."),
-            blockers_unavailable: None,
             blockers_via: crate::read_via::ReadVia::Local,
         }
     }
@@ -103,19 +101,27 @@ fn prevents_from(kind: &str) -> Prevents {
 
 /// `pmset -g assertions`: the lines under "Listed by owning process", e.g.
 /// `pid 123(coreaudiod): [0x0000000100019f7a] 00:12:03 PreventUserIdleSystemSleep named: "audio playing"`.
-/// Assertions that do not prevent sleep (BackgroundTask, UserIsActive...) are dropped.
-pub fn parse_pmset_assertions(text: &str) -> Vec<SleepBlocker> {
+/// Assertions that do not prevent sleep (BackgroundTask, UserIsActive...) are dropped. The other names all say "Sleep"
+/// (`PreventSystemSleep`, `NoIdleSleepAssertion`).
+///
+/// # Errors
+/// The text isn't this list, or one of its programs can't be read.
+pub fn parse_pmset_assertions(text: &str) -> Result<Vec<SleepBlocker>, String> {
+    let odd = || "Dyno does not understand what pmset says about what keeps the computer awake.".to_string();
+    if !text.lines().any(|line| line.trim() == "Assertion status system-wide:") {
+        return Err(odd());
+    }
     let mut out = Vec::new();
     for line in text.lines().map(clean) {
         let Some(rest) = line.strip_prefix("pid ") else { continue };
-        let Some((pid_name, tail)) = rest.split_once("): ") else { continue };
-        let Some((pid, name)) = pid_name.split_once('(') else { continue };
-        let Ok(pid) = pid.trim().parse::<u32>() else { continue };
+        let (pid_name, tail) = rest.split_once("): ").ok_or_else(odd)?;
+        let (pid, name) = pid_name.split_once('(').ok_or_else(odd)?;
+        let pid = pid.trim().parse::<u32>().map_err(|_| odd())?;
         let mut parts = tail.splitn(4, ' ');
         let (Some(_id), Some(held), Some(kind), Some(rest)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-            continue;
+            return Err(odd());
         };
-        if !kind.starts_with("Prevent") || !kind.contains("Sleep") {
+        if !kind.contains("Sleep") {
             continue;
         }
         let prevents = prevents_from(kind);
@@ -123,9 +129,6 @@ pub fn parse_pmset_assertions(text: &str) -> Vec<SleepBlocker> {
             .split_once("named:")
             .map(|(_, r)| r.trim().trim_matches('"').to_string())
             .unwrap_or_default();
-        if out.len() >= MAX_ENTRIES {
-            break;
-        }
         out.push(SleepBlocker {
             name: clip(name, 100),
             pid: Some(pid),
@@ -134,7 +137,7 @@ pub fn parse_pmset_assertions(text: &str) -> Vec<SleepBlocker> {
             held_for: held.contains(':').then(|| held.to_string()),
         });
     }
-    out
+    Ok(out)
 }
 
 /// `pmset -g log`: lines such as `2026-10-23 08:01:12 +0800 Wake  Wake from Normal Sleep [CDNVA] : due to EC.LidOpen/Lid Open`.
@@ -175,7 +178,6 @@ pub fn parse_pmset_wakes(text: &str) -> Result<WakeLog, String> {
 pub fn blockers_from_requests(requests: &[WakeRequest]) -> Vec<SleepBlocker> {
     requests
         .iter()
-        .take(MAX_ENTRIES)
         .map(|r| {
             let prevents = match r.category.as_str() {
                 "DISPLAY" => Prevents::DisplaySleep,
@@ -239,40 +241,65 @@ pub fn parse_powercfg_lastwake(text: &str) -> Result<WakeLog, String> {
     Ok(WakeLog { events: out, since: None })
 }
 
-/// `systemd-inhibit --list`: a table `WHO UID USER PID COMM WHAT WHY MODE`. `WHO` and `WHY` may hold spaces, so the row is
-/// anchored on the numeric `UID` and `PID` columns. Only `block` inhibitors that mention sleep or idle count.
-pub fn parse_systemd_inhibit(text: &str) -> Vec<SleepBlocker> {
+/// What an inhibitor can hold back (`org.freedesktop.login1`): one of these, or several with colons between them.
+fn is_what(word: &str) -> bool {
+    word.split(':')
+        .all(|w| matches!(w, "shutdown" | "sleep" | "idle") || w.starts_with("handle-"))
+}
+
+/// `systemd-inhibit --list`: a table `WHO UID USER PID COMM WHAT WHY MODE`, or "No inhibitors.". `WHO`, `COMM` and `WHY` may hold spaces,
+/// so a row is anchored on the numeric `UID` and `PID` columns and on the words that `WHAT` can be. Only inhibitors that block and mention
+/// sleep or idle count.
+///
+/// # Errors
+/// The text isn't this table, or one of its rows can't be read.
+pub fn parse_systemd_inhibit(text: &str) -> Result<Vec<SleepBlocker>, String> {
+    let odd = || "Dyno does not understand what systemd-inhibit says about what keeps the computer awake.".to_string();
+    let mut lines = text.lines().map(clean).filter(|line| !line.trim().is_empty());
+    match lines.next() {
+        Some(first) if first.trim() == "No inhibitors." => return Ok(Vec::new()),
+        Some(first)
+            if first
+                .split_whitespace()
+                .eq(["WHO", "UID", "USER", "PID", "COMM", "WHAT", "WHY", "MODE"]) => {}
+        _ => return Err(odd()),
+    }
     let mut out = Vec::new();
-    for line in text.lines().skip(1).map(clean) {
+    for line in lines {
         let t: Vec<&str> = line.split_whitespace().collect();
-        let num = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let Some(uid) = (1..t.len().saturating_sub(5)).find(|&i| num(t[i]) && num(t[i + 2])) else {
-            continue;
-        };
-        let (who, pid, what) = (t[..uid].join(" "), t[uid + 2], t[uid + 4]);
-        let mode = t[t.len() - 1];
-        let why = t[uid + 5..t.len() - 1].join(" ");
-        if mode != "block" {
+        let num = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+        if matches!(t[..], [many, "inhibitor" | "inhibitors", "listed."] if num(many)) {
             continue;
         }
-        let prevents = if what.contains("sleep") {
+        let uid = (1..t.len().saturating_sub(2))
+            .find(|&i| num(t[i]) && num(t[i + 2]))
+            .ok_or_else(odd)?;
+        let what = (uid + 4..t.len()).find(|&i| is_what(t[i])).ok_or_else(odd)?;
+        // The mode is the last word, so there is one behind `what`.
+        let (mode, why) = t[what + 1..].split_last().ok_or_else(odd)?;
+        match *mode {
+            // The weak one gives way to the person, and a rule isn't the person.
+            "block" | "block-weak" => {}
+            // It only asks for a moment.
+            "delay" => continue,
+            _ => return Err(odd()),
+        }
+        let prevents = if t[what].contains("sleep") {
             Prevents::Sleep
-        } else if what.contains("idle") {
+        } else if t[what].contains("idle") {
             Prevents::DisplaySleep
         } else {
             continue;
         };
-        if out.len() < MAX_ENTRIES {
-            out.push(SleepBlocker {
-                name: clip(&who, 100),
-                pid: pid.parse().ok(),
-                prevents,
-                reason: clip(&why, 200),
-                held_for: None,
-            });
-        }
+        out.push(SleepBlocker {
+            name: clip(&t[..uid].join(" "), 100),
+            pid: t[uid + 2].parse().ok(),
+            prevents,
+            reason: clip(&why.join(" "), 200),
+            held_for: None,
+        });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -290,14 +317,15 @@ Listed by owning process:
    pid 412(coreaudiod): [0x0000000100019f7a] 00:12:03 PreventUserIdleSystemSleep named: \"com.apple.audio.context412.preventuseridlesleep\"
 \tCreated for PID: 801.
    pid 977(Zoom): [0x000000010001abcd] 01:02:03 PreventUserIdleDisplaySleep named: \"Zoom meeting\"
+   pid 978(Player): [0x000000010001abce] 00:00:03 NoIdleSleepAssertion named: \"film\"
    pid 55(backupd): [0x0000000100011111] 00:00:12 BackgroundTask named: \"com.apple.backupd\"
 Kernel Assertions: 0x4=USB
 ";
 
     #[test]
     fn pmset_assertions_keep_only_what_prevents_sleep() {
-        let b = parse_pmset_assertions(ASSERTIONS);
-        assert_eq!(b.len(), 2);
+        let b = parse_pmset_assertions(ASSERTIONS).unwrap();
+        assert_eq!(b.len(), 3);
         assert_eq!(b[0].name, "coreaudiod");
         assert_eq!(b[0].pid, Some(412));
         assert_eq!(b[0].prevents, Prevents::Sleep);
@@ -305,6 +333,11 @@ Kernel Assertions: 0x4=USB
         assert!(b[0].reason.contains("preventuseridlesleep"));
         assert_eq!(b[1].prevents, Prevents::DisplaySleep);
         assert_eq!(b[1].reason, "Zoom meeting");
+        assert_eq!(
+            (b[2].name.as_str(), b[2].prevents),
+            ("Player", Prevents::Sleep),
+            "an older name for it"
+        );
     }
 
     #[test]
@@ -352,14 +385,13 @@ Playing a video
 AWAYMODE:
 None.
 ";
-        let b = blockers_from_requests(&crate::helper_extras::parse_requests(t));
+        let b = blockers_from_requests(&crate::helper_extras::parse_requests(t).unwrap());
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].name, "player.exe");
         assert_eq!(b[0].prevents, Prevents::Sleep);
         assert_eq!(b[0].reason, "Playing a video");
         assert_eq!(b[1].name, "Realtek High Definition Audio");
         assert!(b[1].reason.contains("driver request (system)"));
-        assert!(blockers_from_requests(&crate::helper_extras::parse_requests("DISPLAY:\nNone.\n")).is_empty());
     }
 
     #[test]
@@ -387,20 +419,63 @@ NetworkManager 0    root 800  NetworkManager  sleep                NetworkManage
 GNOME Shell    1000 sam  1500 gnome-shell     handle-power-key     Handling keypress         block
 3 inhibitors listed.
 ";
-        let b = parse_systemd_inhibit(t);
+        let b = parse_systemd_inhibit(t).unwrap();
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].name, "Firefox");
         assert_eq!(b[0].pid, Some(2210));
         assert_eq!(b[0].reason, "Playing audio");
     }
 
+    /// The idle rule puts the computer to sleep when nobody asks for it to stay awake, so only a text that says so may mean it.
+    #[test]
+    fn a_program_that_cannot_be_read_is_not_nobody() {
+        let mac = |rows: &str| format!("Assertion status system-wide:\n   UserIsActive 1\nListed by owning process:\n{rows}");
+        let linux = |rows: &str| format!("WHO UID USER PID COMM WHAT WHY MODE\n{rows}\n1 inhibitors listed.\n");
+        let films = |found: Result<Vec<SleepBlocker>, String>| found.ok().map(|all| all.len());
+        for (text, wanted) in [
+            (mac(""), Some(0)),
+            (
+                mac("   pid 1(a): [0x1] 00:00:01 BackgroundTask named: \"x\"\n\tDetails: anything\n"),
+                Some(0),
+            ),
+            (
+                mac("   pid 1(Media Player): [0x1] 00:00:01 PreventSystemSleep named: \"x\"\n"),
+                Some(1),
+            ),
+            (String::new(), None),
+            ("garbage\n".into(), None),
+            (mac("   pid x(a): [0x1] 00:00:01 PreventSystemSleep named: \"x\"\n"), None),
+            (mac("   pid 1(a) PreventSystemSleep\n"), None),
+            (mac("   pid 1(a): [0x1] PreventSystemSleep\n"), None),
+        ] {
+            assert_eq!(films(parse_pmset_assertions(&text)), wanted, "{text:?}");
+        }
+        for (text, wanted) in [
+            ("No inhibitors.\n".to_string(), Some(0)),
+            (linux("Network 0 root 800 nm sleep Turn off networks delay"), Some(0)),
+            (linux("Player 1000 sam 2210 Media Player sleep Playing audio block"), Some(1)),
+            (linux("Player 1000 sam 2210 player shutdown:idle block"), Some(1)),
+            (linux("Player 1000 sam 2210 player idle Film block-weak"), Some(1)),
+            (String::new(), None),
+            ("garbage\n".into(), None),
+            (linux("Player 1000 sam 2210 player rest Playing audio block"), None),
+            (linux("Player 1000 sam 2210 player sleep Playing audio always"), None),
+            (linux("Player sam player sleep Playing audio block"), None),
+            (linux("Player 1000 sam 2210 player sleep"), None),
+        ] {
+            assert_eq!(films(parse_systemd_inhibit(&text)), wanted, "{text:?}");
+        }
+        let name = parse_systemd_inhibit(&linux("Player 1000 sam 2210 Media Player sleep Playing audio block")).unwrap();
+        assert_eq!((name[0].name.as_str(), name[0].reason.as_str()), ("Player", "Playing audio"));
+    }
+
     #[test]
     fn garbage_and_huge_lines_never_panic() {
         let junk = "pid (: \npid x(y): z\n\u{0}\n".to_string() + &"a".repeat(5_000);
-        assert!(parse_pmset_assertions(&junk).is_empty());
+        assert!(parse_pmset_assertions(&junk).is_err());
         assert!(parse_pmset_wakes(&junk).is_err());
-        assert!(blockers_from_requests(&crate::helper_extras::parse_requests(&junk)).is_empty());
-        assert!(parse_systemd_inhibit(&junk).is_empty());
+        assert!(crate::helper_extras::parse_requests(&junk).is_err());
+        assert!(parse_systemd_inhibit(&junk).is_err());
         assert!(parse_pmset_wakes("é".repeat(30).as_str()).is_err());
     }
 }

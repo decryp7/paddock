@@ -4,7 +4,7 @@
 
 use crate::agent::{lock, now, Shared};
 use crate::helper_readers::holders::SocketOwnerStep;
-use crate::keeps::Keeps;
+use crate::keeps::{Keeps, Readers};
 use dyno_core::activity::ActivityKind;
 use dyno_core::metrics::Reading;
 use dyno_core::network::{NetEvent, NetworkQuery, NetworkSnapshot, SocketRow, Tracker, TRAFFIC_IS_READ};
@@ -46,6 +46,18 @@ struct Sockets {
     owners_via: ReadVia,
 }
 
+impl Readers for Sockets {
+    fn readers(&self) -> Vec<&ReadVia> {
+        vec![&self.owners_via]
+    }
+}
+
+impl Readers for Traffic {
+    fn readers(&self) -> Vec<&ReadVia> {
+        vec![&self.via]
+    }
+}
+
 /// The name of an address, that it has none, or why it is not known.
 type Name = Reading<Option<String>>;
 type Names = Arc<Mutex<HashMap<IpAddr, (Instant, Name, Duration)>>>;
@@ -60,7 +72,7 @@ pub struct NetCentre {
     /// The helper's map of hidden socket owners (Linux); none where the OS names every owner itself.
     owners: Option<Mutex<SocketOwnerStep>>,
     rates: Arc<Mutex<TrafficTracker>>,
-    /// A reading that failed is kept too, with its reason: the OS tool is not asked again at once.
+    /// One that failed is there too, with its reason, until the next one is read.
     traffic: Keeps<Traffic>,
     names: Names,
 }

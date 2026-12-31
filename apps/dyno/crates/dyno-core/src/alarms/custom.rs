@@ -74,7 +74,7 @@ impl CustomMetric {
                 .min_by(|a, b| a.total_cmp(b)),
             CustomMetric::GpuLoad => s.gpu.value().map(|g| f64::from(g.utilization)),
             CustomMetric::Temperature => s.hottest().map(|t| f64::from(t.celsius)),
-            CustomMetric::Battery => s.battery.value().map(|b| f64::from(b.charge)),
+            CustomMetric::Battery => s.battery().ok().map(|b| f64::from(b.charge)),
         }
     }
 }

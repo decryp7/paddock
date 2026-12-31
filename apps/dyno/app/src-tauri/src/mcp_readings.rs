@@ -20,7 +20,7 @@ use dyno_core::health::Severity;
 use dyno_core::history::{HistoryPoint, HistoryRange};
 use dyno_core::inventory::SystemInventory;
 use dyno_core::lifespan::{LifeForecast, LifeOutcome, LifeSubject, LifespanOverview};
-use dyno_core::metrics::{MemoryPressure, PowerSource, Reading};
+use dyno_core::metrics::{MemoryPressure, Reading};
 use dyno_core::network::{Exposure, NetworkQuery, NetworkSnapshot, SocketState};
 use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::protocol::{History, LiveUpdate, Reply, Request};
@@ -847,10 +847,10 @@ fn sensors(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         }
         Reading::Unavailable(why) => not_available(&with_via(why, &l.via.temperatures)),
     };
-    let battery = reading(&s.battery, |b| {
+    let battery = s.battery().map_or_else(not_available, |b| {
         json!({
             "chargePercent": r1(f64::from(b.charge)),
-            "pluggedIn": b.source == PowerSource::Ac,
+            "pluggedIn": s.on_battery().value().map(|on| !on),
             "healthPercent": r1(f64::from(b.health)),
             "cycles": b.cycles,
             "secondsToEmpty": b.seconds_to_empty,

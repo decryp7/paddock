@@ -558,10 +558,10 @@ mod tests {
             Some(&exe),
             &mut det,
         );
-        assert!(det.priority.is_some());
-        assert!(det.threads.unwrap_or(0) >= 1);
-        assert!(det.affinity.unwrap_or(0) != 0);
-        assert!(det.handles.unwrap_or(0) >= 3);
+        assert!(det.priority.value().is_some());
+        assert!(det.threads.value().copied().unwrap_or(0) >= 1);
+        assert!(det.affinity.value().copied().unwrap_or(0) != 0);
+        assert!(det.handles.value().copied().unwrap_or(0) >= 3);
         let ListOrReason::Items { items, .. } = &det.modules else {
             panic!("{:?}", det.modules)
         };

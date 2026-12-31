@@ -1,9 +1,10 @@
 use super::checks;
 use crate::app::tests::Stage;
 use crate::data::Shows;
-use dyno_core::diagnosis::NOT_MEASURED_YET;
-use dyno_core::metrics::Reading;
-use dyno_core::protocol::{Reply, Request};
+use crate::dto::{CommandError, ErrorCode};
+use dyno_core::anomaly::Evidence;
+use dyno_core::diagnosis::{Cause, CauseKind, Diagnosis, Hint, HintLink, Involved, NOT_MEASURED_YET};
+use dyno_core::time::Timestamp;
 use gpui::TestAppContext;
 
 /// It checks once by itself, keeps the results while the program runs, and leads to the pages that show more.
@@ -43,6 +44,71 @@ fn a_check_of_the_agent_shows_and_stays(cx: &mut TestAppContext) {
     assert!(copied.starts_with(&headline), "{copied}");
 }
 
+/// Each cause with how sure it is, what was measured, the apps, and what to do or where to look.
+#[gpui::test]
+fn a_cause_shows_its_numbers_and_leads_on(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.click("why-slow");
+    let kept = || stage.cx.read(|cx| cx.global::<checks::Kept>().0.clone());
+    let count = || {
+        let kept = kept();
+        stage.cx.read(|cx| kept.read(cx).known().map_or(0, |all| all.all().count()))
+    };
+    let came = |found| {
+        let kept = kept();
+        stage.cx.update(|cx| {
+            let found = crate::data::said(found, cx);
+            kept.update(cx, |checks, cx| checks.came(found, cx));
+        });
+        stage.cx.run_until_parked();
+    };
+    stage.until("the first check ended", || count() == 1);
+    let hint = |text: &str, link| Hint { text: text.into(), link };
+    came(Ok(Diagnosis {
+        at: Timestamp(1),
+        window_secs: 55,
+        headline: "A build is busy".into(),
+        causes: vec![Cause {
+            kind: CauseKind::CpuHog,
+            title: "Compiler keeps the processor busy".into(),
+            explanation: "It compiles.".into(),
+            confidence: 0.86,
+            evidence: vec![Evidence {
+                label: "Load".into(),
+                value: "90 %".into(),
+            }],
+            hints: vec![
+                hint("See what runs", Some(HintLink::TaskManager)),
+                hint("Wait for the build to end.", None),
+            ],
+            involved: vec![Involved {
+                id: "cc".into(),
+                name: "Compiler".into(),
+                share: "63 % CPU".into(),
+            }],
+        }],
+    }));
+    for words in [
+        "A build is busy",
+        "Measured over the last 55 seconds.",
+        "Compiler keeps the processor busy",
+        "86\u{a0}% confident",
+        "Load: 90 %",
+        "Compiler: 63 % CPU",
+        "Wait for the build to end.",
+    ] {
+        assert!(main.shows(words), "{words}");
+    }
+    came(Err(CommandError::new(ErrorCode::Internal, "No answer.")));
+    assert_eq!(count(), 2, "a failure takes no result away");
+    assert!(main.shows("A build is busy") && main.shows("why-above"));
+    main.click("why-0-hint-0");
+    assert!(main.shows("page-processes"));
+    main.click("why-slow").click("why-0-recorder");
+    assert!(main.shows("page-recorder"));
+}
+
 /// An agent that is gone gives a reason, and never "nothing is wrong".
 #[gpui::test]
 fn a_check_that_failed_says_why(cx: &mut TestAppContext) {
@@ -61,7 +127,7 @@ fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
     let main = stage.main();
     stage.agent_goes();
     let held = stage.agent.fake.hold_samples();
-    stage.next_agent();
+    stage.next_agent_without_a_sample();
     main.click("why-slow");
     stage.until("it checks", || main.shows("Checking..."));
     assert!(!main.shows("why-again") && !main.shows(NOT_MEASURED_YET) && !main.shows(NOTHING_FOUND));
@@ -79,9 +145,7 @@ fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
     main.click("why-again");
     stage.until("it checks again", || main.shows("Checking..."));
     drop(held);
-    stage.until("the agent has a sample", || {
-        matches!(stage.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
-    });
+    stage.has_measured();
     stage.until("the result came", || {
         stage.cx.executor().advance_clock(checks::SOON);
         main.shows(NOTHING_FOUND)

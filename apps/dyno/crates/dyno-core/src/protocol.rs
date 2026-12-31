@@ -96,6 +96,8 @@ use serde::{Deserialize, Serialize};
 /// Also there: what the agent keeps for a while goes out as a [`ReadAt`], with its time. `Message::Request` carries what the asker wants
 /// ([`Wants`]) beside the request, `NetworkQuery.retry_helper` is gone, and `NetworkSnapshot.traffic` holds rows, source and time in one.
 /// `HealthReport.facts_at`, `SleepReport.at`, `WakeLog.since`, `WakeEvent.at` and `BootReport.started` are times that were missing.
+/// `SystemSample.battery` tells "no battery" from "could not be read", `PowerSource` gained `NotKnown`, and `SleepReport.blockers` holds the
+/// list or why there is none.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a

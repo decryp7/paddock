@@ -261,7 +261,7 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         }
     }
 
-    if let Some(b) = i.sample.battery.value() {
+    if let Ok(b) = i.sample.battery() {
         if b.health < 80.0 {
             let (impact, severity) = if b.health < 60.0 {
                 (20, Severity::Warning)
@@ -607,13 +607,13 @@ mod tests {
     fn everything_wrong_scores_poor() {
         let mut s = sample(0);
         s.disks[0].free = 10 << 30; // 2%
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
             source: PowerSource::Ac,
             health: 55.0,
             cycles: Some(900),
             seconds_to_empty: None,
-        });
+        }));
         s.memory.available = 256 << 20;
         s.memory.pressure = Reading::unavailable("n/a");
         s.temperatures = Reading::Available(vec![Temperature {
@@ -685,13 +685,13 @@ mod tests {
     fn milder_cases() {
         let mut s = sample(0);
         s.disks[0].free = 40 << 30; // 8%
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
             source: PowerSource::Battery,
             health: 75.0,
             cycles: None,
             seconds_to_empty: None,
-        });
+        }));
         s.memory.pressure = Reading::Available(MemoryPressure::Elevated);
         s.uptime_secs = 9 * 86_400;
         let mut f = SystemFacts::unknown("w");

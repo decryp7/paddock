@@ -571,7 +571,7 @@ fn a_battery_says_how_it_is_used() {
             cycles: None,
             seconds_to_empty: None,
         };
-        let known = known(|u| u.system.battery = Reading::Available(battery));
+        let known = known(|u| u.system.battery = Reading::Available(Some(battery)));
         let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::Battery);
         match at(&widget, &known, &made::standing(1)) {
             Some(WidgetState::Ready {
@@ -581,8 +581,14 @@ fn a_battery_says_how_it_is_used() {
             _ => panic!("a number"),
         }
     };
-    let words = [(PowerSource::Battery, 80.0), (PowerSource::Ac, 80.0), (PowerSource::Ac, 100.0)].map(|(s, c)| word(s, c));
-    assert_eq!(words, ["On battery", "Plugged in", "Full"].map(Some));
+    let words = [
+        (PowerSource::Battery, 80.0),
+        (PowerSource::Ac, 80.0),
+        (PowerSource::Ac, 100.0),
+        (PowerSource::NotKnown, 100.0),
+    ]
+    .map(|(s, c)| word(s, c));
+    assert_eq!(words, ["On battery", "Plugged in", "Full", "Not known if plugged in"].map(Some));
 }
 
 /// A computer that doesn't tell the load of each core.
