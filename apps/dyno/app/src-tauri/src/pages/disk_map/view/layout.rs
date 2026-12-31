@@ -434,7 +434,8 @@ impl DiskMap {
             .button(self.tells("again", Kind::Ordinary, "Try again", Model::reads_again, cx))
             .into_any_element(),
         };
-        let (node, off) = (seen.level.node.id, !self.is_current(cx));
+        // On the way to another folder the path above names that one already.
+        let (node, off) = (seen.level.node.id, !self.is_current(cx) || self.model.is_going());
         let does = |id, label: &'static str, does: fn(&mut Self, What, &mut Context<Self>)| {
             Button::new(id, Kind::Quiet, label).on_click(cx.listener(move |page, _, _, cx| does(page, What::Node(node), cx)))
         };
@@ -641,7 +642,7 @@ impl Render for DiskMap {
                     .h(px(LEAST_HEIGHT))
                     .min_h(px(LEAST_HEIGHT))
                     .relative()
-                    .when(going, |d| d.opacity(0.6))
+                    .when(going, |d| d.opacity(0.6).debug_selector(|| "going".into()))
                     .child(filling(self.main(window, cx))),
             );
         div()

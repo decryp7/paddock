@@ -22,7 +22,7 @@ pub fn start(cx: &mut App) -> Result<()> {
     {
         settings.register(Arc::new(section))?;
     }
-    settings.register(logging::section(cx))?;
+    settings.register(logging::section(None, cx))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }

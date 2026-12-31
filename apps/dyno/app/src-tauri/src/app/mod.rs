@@ -27,7 +27,7 @@ use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsS
 use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
 use paddock_desktop::windows::{self, LastWork, Showing, Worked};
-use paddock_desktop::{about, health, jobs, palette, report, settings, updates};
+use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -45,13 +45,18 @@ const END: Duration = Duration::from_secs(10);
 
 /// What the kit has to know about Dyno. A build without the key for updates, as every one that is no release, never updates itself.
 fn spec() -> Spec {
+    spec_with(crate::UPDATE_KEY)
+}
+
+/// [`spec`] of a build with this key, or without one.
+fn spec_with(key: Option<&'static str>) -> Spec {
     Spec {
         id: names::SHORT,
         name: names::NAME,
         version: VERSION,
         accent: Accent::MAGENTA,
         schemes: &[],
-        updates: updates::Published::new(names::ID, crate::UPDATE_KEY, crate::UPDATE_FEED),
+        updates: updates::Published::new(names::ID, key, crate::UPDATE_FEED),
     }
 }
 
@@ -162,11 +167,11 @@ pub fn start(
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
     let (edge, changed) = Edge::new();
     let parts = parts(bridge.clone(), edge.clone(), hub.clone(), own.clone());
-    let more = parts.report;
+    let (more, mcp_program) = (parts.report, parts.mcp_program);
     let started = agent_start::start(parts)?;
     start_report(&started.link, more, own, cx);
     let (dirs, shell) = (folders(&started.link, cx), started.shell.clone());
-    ai_access::start(move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
+    ai_access::start(mcp_program, move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
     let front = bridge.clone();
@@ -251,6 +256,9 @@ fn what_quitting_ends(os: &str, in_appimage: bool) -> &'static str {
     }
 }
 
+/// The agent reads the same settings, but only when it starts (`dyno_agent::logging::install`).
+const AGENT_LOG: &str = "Dyno's agent, which measures, writes a log of its own. It takes these settings over when it starts the next time.";
+
 fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
@@ -263,6 +271,7 @@ fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     settings.register(Arc::new(login.describe(about)))?;
     settings.register(Arc::new(updates))?;
     settings.register(Arc::new(ai_access::section()))?;
+    settings.register(logging::section(Some(AGENT_LOG), cx))?;
     if let Some(removal) = removal::section() {
         settings.register(Arc::new(removal))?;
     }
@@ -296,7 +305,20 @@ fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSec
 }
 
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
-    let program = notices::Program {
+    notices::start(messages(faults, cx), toaster, cx);
+    // The countdown of an earlier run has ended, and so has its stop.
+    for over in crate::shell::COUNTDOWNS {
+        notices::resolve_kind(over, None, cx);
+    }
+    // Whoever reads these has quit Dyno and opened it again, as the second one asks.
+    for over in [STOPS, STAYED] {
+        notices::resolve(over, cx);
+    }
+}
+
+/// What the messages need of Dyno.
+fn messages(faults: &Entity<health::Health>, cx: &App) -> notices::Program {
+    notices::Program {
         show: Box::new(|cx| drop(show(cx))),
         actions: health::actions(faults)
             .into_iter()
@@ -304,11 +326,22 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
             .collect(),
         // The agent keeps the quiet hours, and Dyno's switch "notifications" is about alarms only.
         settings: SharedOsSettings::new(OsSettings::default()),
-        list: None,
-        file: None,
+        list: Some(Box::new(show_messages)),
+        file: notices::file(cx),
         clock: Arc::new(SystemClock),
-    };
-    notices::start(program, toaster, cx);
+    }
+}
+
+/// Shows the page with the past messages, also when the window was closed.
+fn show_messages(cx: &mut App) {
+    let shows = show(cx);
+    cx.spawn(async move |cx| {
+        // Without a window the log has the reason.
+        if shows.await.is_ok() {
+            cx.update(|cx| crate::pages::go(crate::pages::messages::ID, cx));
+        }
+    })
+    .detach();
 }
 
 /// The button of the message that the computer is about to sleep.
@@ -393,10 +426,13 @@ fn after_the_stop(stop: Stop, cx: &mut App) -> LastWork {
     }
 }
 
+/// What the message is known by that the program stays after all.
+const STAYED: &str = "dy.quit.stayed";
+
 /// Says that the program stays after all.
 fn has_stayed(worked: &Worked, left: Option<Left>, cx: &mut App) {
     let (title, text) = stays(worked, left);
-    let notice = NewNotice::new("dy.quit.stayed", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+    let notice = NewNotice::new(STAYED, "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
     notices::post(notice.body(text), cx);
 }
 
@@ -500,6 +536,7 @@ fn menus(cx: &mut App) -> Result<()> {
         updates::command().into(),
         Entry::Separator,
         settings.into(),
+        safe_mode::command(cx).into(),
         Entry::Separator,
         stop.into(),
         quit.into(),

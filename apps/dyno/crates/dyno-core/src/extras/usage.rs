@@ -3,6 +3,7 @@
 //! `top -o power`); Windows and Linux have no per-process energy meter an unprivileged tool can read, and say so.
 
 use super::{clean, clip, Cut};
+use crate::metrics::not_understood;
 use crate::network_traffic::TrafficCounter;
 use crate::process::Pid;
 use serde::{Deserialize, Serialize};
@@ -50,8 +51,11 @@ pub struct UsageReport {
 
 /// `top -l 2 -o power -stats pid,command,power`: the rows of the **last** sample (the first one measures since boot).
 /// Each row is `pid`, a command that may hold spaces, and the power number last.
-pub fn parse_top_power(text: &str) -> Vec<EnergySample> {
-    let last = text.rsplit("PID").next().unwrap_or(text);
+///
+/// # Errors
+/// There is no such row. Something always runs, so that is no answer.
+pub fn parse_top_power(text: &str) -> Result<Vec<EnergySample>, String> {
+    let (_, last) = text.rsplit_once("PID").ok_or_else(|| not_understood("top"))?;
     let mut out = Vec::new();
     for line in last.lines().map(clean) {
         let mut parts = line.split_whitespace();
@@ -65,7 +69,10 @@ pub fn parse_top_power(text: &str) -> Vec<EnergySample> {
             out.push(EnergySample { pid, impact });
         }
     }
-    out
+    if out.is_empty() {
+        return Err(not_understood("top"));
+    }
+    Ok(out)
 }
 
 /// Sums counters and energy per app. An app that a list doesn't name has `None`: `nettop` lists what has sockets, and `top` is asked for the
@@ -119,11 +126,18 @@ bad    line here        x
 
     #[test]
     fn only_the_last_sample_counts() {
-        let e = parse_top_power(TOP);
+        let e = parse_top_power(TOP).unwrap();
+        for unread in [
+            "",
+            "garbage",
+            "PID    COMMAND          POWER\n",
+            "PID COMMAND POWER\n1 launchd many\n",
+        ] {
+            assert!(parse_top_power(unread).is_err(), "{unread}");
+        }
         assert_eq!(e.len(), 4);
         assert_eq!(e[0], EnergySample { pid: 412, impact: 12.5 });
         assert!(e.iter().all(|s| s.pid != 1));
-        assert!(parse_top_power("").is_empty());
     }
 
     fn counter(pid: u32, i: u64, o: u64) -> TrafficCounter {
@@ -143,7 +157,7 @@ bad    line here        x
             ("Quiet".to_string(), vec![5]),
         ];
         let counters = [counter(412, 100, 10), counter(413, 50, 5), counter(77, 0, 0)];
-        let energy = parse_top_power(TOP);
+        let energy = parse_top_power(TOP).unwrap();
         let rows = build(&apps, Some(&counters), Some(&energy)).rows;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].app, "Chrome");

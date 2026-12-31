@@ -458,12 +458,12 @@ fn add_from_network_lists_only_unsaved_computers_and_can_be_turned_off() {
     let Reply::WolCandidates(all) = ask(&c, Request::WolCandidates).unwrap() else {
         panic!("candidates")
     };
-    assert_eq!(all.len(), 2);
+    assert_eq!((all.entries.len(), all.left_out), (2, None));
     save(&c, input("Media PC", MAC)).unwrap();
     let Reply::WolCandidates(rest) = ask(&c, Request::WolCandidates).unwrap() else {
         panic!("candidates")
     };
-    assert_eq!(rest.iter().map(|n| n.ip.as_str()).collect::<Vec<_>>(), ["192.0.2.90"]);
+    assert_eq!(rest.entries.iter().map(|n| n.ip.as_str()).collect::<Vec<_>>(), ["192.0.2.90"]);
     let Reply::Settings(s) = ask(&c, Request::Settings).unwrap() else {
         panic!("settings")
     };
@@ -478,6 +478,18 @@ fn add_from_network_lists_only_unsaved_computers_and_can_be_turned_off() {
     )
     .unwrap();
     assert!(ask(&c, Request::WolCandidates).unwrap_err().contains("turned off in Settings"));
+}
+
+#[test]
+fn half_of_the_neighbour_tables_is_named_as_half() {
+    let h = Harness::start_with(Scripts {
+        neighbours: FakeNeighbours::without_one(vec![neighbour(NeighbourState::Reachable, "192.0.2.40")], "no IPv6"),
+        prober: FakeProber::default(),
+    });
+    let Reply::WolCandidates(half) = ask(&h.client(), Request::WolCandidates).unwrap() else {
+        panic!("candidates")
+    };
+    assert_eq!((half.entries.len(), half.left_out.as_deref()), (1, Some("no IPv6")));
 }
 
 #[test]

@@ -118,6 +118,8 @@ pub(super) struct App {
     /// `None`: it was not read.
     pub value: Option<f64>,
     pub says: String,
+    /// What stands beside the pointer too.
+    pub more: Option<String>,
 }
 
 /// Something that has happened, or that was found.
@@ -563,6 +565,7 @@ fn busiest(update: &LiveUpdate, memory: bool, most: usize, region: &Region) -> V
             name: g.name.clone(),
             value,
             says: says.unwrap_or_else(|| why.map_or(words::NOTHING, words::why).into()),
+            more: None,
         }
     };
     let groups = if memory { &update.top_memory } else { &update.top_cpu };
@@ -799,6 +802,7 @@ pub(super) fn consumers(history: &History, region: &Region) -> Vec<App> {
         name: c.app.clone(),
         value: Some(c.cpu_avg.into()),
         says: words::percent(c.cpu_avg.into(), region),
+        more: Some(format!("{} of memory", words::memory(c.memory_avg, region))),
     };
     history.top_consumers.iter().take(CONSUMERS).map(app).collect()
 }
@@ -860,21 +864,35 @@ pub(super) fn is_usual(shows: Shows<&BaselineOverview>, zone: &TimeZone, region:
     }
 }
 
+/// See [`about`].
+#[derive(Debug, PartialEq)]
+pub(super) struct About {
+    pub on: String,
+    /// Of Dyno itself.
+    pub cpu: Short,
+    pub memory: Short,
+}
+
 /// What stands below the title of the page: how long the computer is on, and what Dyno itself needs.
-pub(super) fn about(shows: Shows<&LiveUpdate>, region: &Region) -> Vec<String> {
+pub(super) fn about(shows: Shows<&LiveUpdate>, region: &Region) -> Option<About> {
     let Shows::Now(update) = shows else {
-        return Vec::new();
+        return None;
     };
-    let own = &update.overhead;
-    vec![
-        format!("On for {}", words::duration(update.system.uptime_secs)),
-        format!(
-            "Dyno: {} % CPU, {}",
-            region.number(own.agent_cpu.into(), 1),
-            words::memory(own.agent_memory, region)
-        )
-        .replace(" %", "\u{a0}%"),
-    ]
+    let (cpu, memory) = match &update.overhead.agent {
+        Some(own) => (
+            Short::measured(&own.cpu, |cpu| format!("{}\u{a0}%", region.number((*cpu).into(), 1))),
+            Short::measured(&own.memory, |bytes| words::memory(*bytes, region)),
+        ),
+        None => {
+            let unseen = Short::NotKnown("Dyno did not find itself in the list of processes".into());
+            (unseen.clone(), unseen)
+        }
+    };
+    Some(About {
+        on: format!("On for {}.", words::duration(update.system.uptime_secs)),
+        cpu,
+        memory,
+    })
 }
 
 /// `None`: the person switched it off.

@@ -46,6 +46,14 @@ impl<T> Reading<T> {
         }
     }
 
+    /// What `f` reads from the value.
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Reading<U>) -> Reading<U> {
+        match self {
+            Reading::Available(v) => f(v),
+            Reading::Unavailable(why) => Reading::Unavailable(why),
+        }
+    }
+
     /// Maps the value.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Reading<U> {
         match self {

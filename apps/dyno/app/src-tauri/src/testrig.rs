@@ -23,6 +23,7 @@ use dyno_core::helper_policy::Visibility;
 use dyno_core::helper_wire::{CallerView, HelperAction, HelperInfo, HelperReply, HelperRequest, HELPER_API, MIN_HELPER_VERSION};
 use dyno_core::inventory::{MemoryLayout, Unavailable};
 use dyno_core::ports::PlatformError;
+use dyno_core::process::Measured;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_core::read_at::Wants;
 use dyno_platform::fake::{process, Fake};
@@ -123,6 +124,16 @@ impl InProcess {
         extras.use_tools(tools);
     }
 
+    /// Whether it runs, for a report: it never waits, because the start itself may be what hangs.
+    pub(crate) fn running_now(&self) -> &'static str {
+        match self.running.try_lock() {
+            Ok(running) if running.as_ref().is_some_and(|r| !r.stopped()) => "yes",
+            Ok(_) if self.launched.load(Ordering::SeqCst) => "no, it has ended",
+            Ok(_) => "no, its start has not come to an end",
+            Err(_) => "not known, somebody holds it",
+        }
+    }
+
     pub(crate) fn runs(&self) -> bool {
         self.running.lock().unwrap().as_ref().is_some_and(|r| !r.stopped())
     }
@@ -137,6 +148,15 @@ impl Launcher for InProcess {
             return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
+        let log = self.log.clone();
+        let shows = Box::new(move |path: &std::path::Path| {
+            // The system's own window opens for nothing that isn't there.
+            if !path.exists() {
+                return Err(PlatformError::Failed("It is not there any more.".into()));
+            }
+            note(&log, format!("shows {}", path.display()));
+            Ok(())
+        });
         let helper = self.helper.lock().unwrap().clone();
         let (dirs, platform, details) = (self.dirs.clone(), self.fake.platform(), Box::new(self.fake.clone()));
         // The windows show the times of this computer, so the agent's days are of the same zone, as in the program.
@@ -145,8 +165,8 @@ impl Launcher for InProcess {
             ..platform
         };
         let running = match helper {
-            Some(helper) => Running::start_with_helper(dirs, platform, details, Box::new(|_| Ok(())), helper.wiring())?,
-            None => Running::start(dirs, platform, details, Box::new(|_| Ok(())))?,
+            Some(helper) => Running::start_with_helper(dirs, platform, details, shows, helper.wiring())?,
+            None => Running::start(dirs, platform, details, shows)?,
         };
         if let Some(launcher) = self.bench.lock().unwrap().clone() {
             running.shared.bench.measure_with(launcher);
@@ -701,7 +721,10 @@ pub(crate) fn live(agent_cpu: f32) -> LiveUpdate {
         top_cpu: Vec::new(),
         top_memory: Vec::new(),
         overhead: dyno_core::protocol::Overhead {
-            agent_cpu,
+            agent: Some(dyno_core::protocol::OwnCost {
+                cpu: Measured::Value(agent_cpu),
+                memory: Measured::Value(45 << 20),
+            }),
             sampling_interval_ms: 1_000,
             ..Default::default()
         },

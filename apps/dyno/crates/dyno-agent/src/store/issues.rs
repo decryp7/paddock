@@ -5,7 +5,7 @@
 use super::{json, parse, Result, Store};
 use dyno_core::issues::{Issue, IssueKind, ReadTimes};
 use dyno_core::time::Timestamp;
-use dyno_core::unusual::baseline::{Change, Entry};
+use dyno_core::unusual::baseline::{Change, Entry, KnownStartup};
 use rusqlite::params;
 
 /// The DDL for the tables.
@@ -20,11 +20,11 @@ CREATE TABLE IF NOT EXISTS baseline_startup (id TEXT PRIMARY KEY, at INTEGER NOT
 const READ_KEY: &str = "issues-read";
 /// The `meta` key holding when the baseline started.
 pub(crate) const SINCE_KEY: &str = "unusual.since";
-/// The `meta` key holding when the list of startup entries was first read.
+/// The `meta` key holding the parts of the list of startup entries that were never read. Without it, nor was the list.
 const STARTUP_KEY: &str = "unusual.startup-read";
 
-/// The baseline as stored: when it started, the programs, and the ids of the startup entries (nothing: that list was never read).
-pub type StoredBaseline = (Option<Timestamp>, Vec<Entry>, Option<Vec<String>>);
+/// The baseline as stored: when it started, the programs, and the startup entries (nothing: that list was never read).
+pub type StoredBaseline = (Option<Timestamp>, Vec<Entry>, Option<KnownStartup>);
 
 fn kind_text(k: IssueKind) -> String {
     serde_json::to_value(k)
@@ -96,8 +96,9 @@ impl Store {
             .filter_map(|s| parse::<Entry>(&s))
             .collect();
         let mut st = self.conn.prepare("SELECT id FROM baseline_startup")?;
-        let startup = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect();
-        Ok((since, entries, self.meta(STARTUP_KEY)?.map(|_| startup)))
+        let ids = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect();
+        let never_read = self.meta(STARTUP_KEY)?.and_then(|text| parse(&text));
+        Ok((since, entries, never_read.map(|never_read| KnownStartup { ids, never_read })))
     }
 
     /// Persists what a look at the process table changed.
@@ -130,10 +131,10 @@ impl Store {
                         params![id, at.millis()],
                     )?;
                 }
-                Change::StartupRead(at) => {
+                Change::StartupRead(never_read) => {
                     tx.execute(
                         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-                        params![STARTUP_KEY, at.millis().to_string()],
+                        params![STARTUP_KEY, json(never_read)?],
                     )?;
                 }
                 Change::Since(at) => {
@@ -226,14 +227,18 @@ mod tests {
         s.apply_baseline(&[
             Change::Since(Timestamp(7)),
             Change::Entry(e.clone()),
-            Change::StartupRead(Timestamp(3)),
+            Change::StartupRead(["login items".to_string()].into()),
             Change::Startup("login:a".into(), Timestamp(3)),
         ])
         .unwrap();
         let (since, entries, startup) = s.load_baseline().unwrap();
         assert_eq!(since, Some(Timestamp(7)));
         assert_eq!(entries, vec![e.clone()]);
-        assert_eq!(startup, Some(vec!["login:a".to_string()]));
+        let known = KnownStartup {
+            ids: ["login:a".to_string()].into(),
+            never_read: ["login items".to_string()].into(),
+        };
+        assert_eq!(startup, Some(known));
         let mut changed = e.clone();
         changed.status = Status::Known;
         s.apply_baseline(&[Change::Entry(changed.clone())]).unwrap();

@@ -62,6 +62,9 @@ pub struct DiskMap {
     asker: Option<Asker>,
     #[cfg(test)]
     pub(super) alone: Standing,
+    /// What a page without an agent would have asked.
+    #[cfg(test)]
+    pub(super) asked: Vec<Ask>,
     _hears: Vec<Subscription>,
 }
 
@@ -147,6 +150,8 @@ impl DiskMap {
             asker: None,
             #[cfg(test)]
             alone: data::made::standing(1),
+            #[cfg(test)]
+            asked: Vec::new(),
             _hears: vec![hears_list, hears_table, searches, hears_keys],
         };
         page.sees(cx);
@@ -172,6 +177,11 @@ impl DiskMap {
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.asker.is_none() {
+            self.asked.push(ask);
+            return;
+        }
         match ask {
             Ask::Volumes => {
                 let came = |model: &mut Model, answer: Answer<_>| model.volumes_came(answer.and_then(listed));
