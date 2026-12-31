@@ -3,7 +3,7 @@
 use dyno_core::bench::disk::{budget_gb_up, refusal};
 use dyno_core::bench::estimate::{estimate_run, EstimateRequest, Estimates};
 use dyno_core::bench::gpu::GpuAdapter;
-use dyno_core::bench::{cpu, BenchKind, BenchPhase, BenchRun, DiskFolder, KindResult, DISK_DEFAULT_MIB};
+use dyno_core::bench::{cpu, BenchKind, BenchPhase, BenchRun, ChosenDrive, DiskFolder, KindResult, DISK_DEFAULT_MIB};
 use dyno_core::disk::volume::{Volume, VolumeLocation};
 use dyno_core::protocol::Request;
 use gpui::number::{Region, Thousand};
@@ -49,11 +49,14 @@ pub(super) fn measures(kind: BenchKind) -> &'static str {
     }
 }
 
-/// A drive that somebody chose. Its id is only the place where it is mounted, and another drive may be there by now, so its name goes along.
+/// A drive that somebody chose, with the identity that it had then. Its id is only the place where it is mounted, and another drive may be there
+/// by now, also one of the same name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Drive {
     pub id: String,
     pub name: String,
+    /// The agent writes only to the volume with this one.
+    pub identity: Option<String>,
 }
 
 impl From<&Volume> for Drive {
@@ -61,6 +64,7 @@ impl From<&Volume> for Drive {
         Self {
             id: v.id.clone(),
             name: v.name.clone(),
+            identity: v.identity.clone(),
         }
     }
 }
@@ -83,44 +87,75 @@ impl LongWrite {
     }
 }
 
-const UNKNOWN: &str = "Which drives are there is not known. Dyno looks again; try it once more in a moment.";
+const UNKNOWN: No = No::Unknown("Which drives are there is not known.");
 
-/// The drive that a result names. `volumes`: the drives that are there now, when they are known.
+/// Why nothing may start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum No {
+    /// Something has to be asked for first.
+    Unknown(&'static str),
+    Because(String),
+}
+
+impl No {
+    /// Beside a list that has a button to ask again.
+    pub fn with_a_button(self) -> String {
+        self.with("Press Try again above.")
+    }
+
+    /// Where the page asks again by itself.
+    pub fn asked_again(self) -> String {
+        self.with("Dyno looks again; try it once more in a moment.")
+    }
+
+    fn with(self, next: &str) -> String {
+        match self {
+            Self::Unknown(what) => format!("{what} {next}"),
+            Self::Because(why) => why,
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for No {
+    fn from(why: T) -> Self {
+        Self::Because(why.into())
+    }
+}
+
+/// The drive that a result is of. `volumes`: the drives that are there now, when they are known.
 ///
 /// # Errors
-/// No drive can be chosen, in words.
-pub(super) fn drive_named<'a>(volumes: Option<&'a [Volume]>, name: &str) -> Result<&'a Volume, String> {
-    let Some(volumes) = volumes else {
-        return Err(UNKNOWN.into());
+/// It isn't there, or the result doesn't say which one it was, in words.
+pub(super) fn drive_of<'a>(volumes: Option<&'a [Volume]>, result: &KindResult) -> Result<&'a Volume, No> {
+    let (Some(name), Some(identity)) = (&result.device, &result.drive) else {
+        return Err("The result doesn't say for sure which drive it was. Choose the drive above and run the test again.".into());
     };
-    let mut named = volumes.iter().filter(|v| v.name == name);
-    match (named.next(), named.next()) {
-        (Some(volume), None) => Ok(volume),
-        (Some(_), Some(_)) => Err(format!(
-            "More than one drive is called {name}. Choose the drive above and run the test again."
-        )),
-        (None, _) => Err(format!("{name} is not there any more. Connect it and try again.")),
-    }
+    let mut volumes = volumes.ok_or(UNKNOWN)?.iter();
+    volumes
+        .find(|v| v.identity.as_ref() == Some(identity))
+        .ok_or_else(|| format!("{name} is not there any more. Connect it and try again.").into())
 }
 
 /// The drive that somebody chose, as it is now.
 ///
 /// # Errors
 /// It isn't there, or nothing may be written to it, in words.
-fn still_there<'a>(volumes: Option<&'a [Volume]>, drive: &Drive, network: bool) -> Result<&'a Volume, String> {
+fn still_there<'a>(volumes: Option<&'a [Volume]>, drive: &Drive, network: bool) -> Result<&'a Volume, No> {
     let volumes = volumes.ok_or(UNKNOWN)?;
-    let Drive { id, name } = drive;
+    let Drive { id, name, identity } = drive;
     let volume = volumes
         .iter()
         .find(|v| v.id == *id)
         .ok_or_else(|| format!("{name} is not there any more. Connect it and try again."))?;
-    if volume.name != *name {
+    if volume.identity != *identity {
         return Err(format!(
+            // now: the drives are of the agent that answers, or nothing starts.
             "Where {name} was, there is another drive now: {}. Choose the drive above and run the test again.",
             volume.name
-        ));
+        )
+        .into());
     }
-    refusal(volume, network).map_or(Ok(volume), Err)
+    refusal(volume, network).map_or(Ok(volume), |why| Err(why.into()))
 }
 
 /// A graphics adapter with its name, because the number alone may be another one's in the next list.
@@ -424,7 +459,7 @@ impl Start {
     ///
     /// # Errors
     /// That drive can't be found, in words.
-    pub fn again(last: Option<&Self>, run: &BenchRun, result: &KindResult, volumes: Option<&[Volume]>) -> Result<Self, String> {
+    pub fn again(last: Option<&Self>, run: &BenchRun, result: &KindResult, volumes: Option<&[Volume]>) -> Result<Self, No> {
         let mut start = last.cloned().unwrap_or_else(|| Self {
             name: Name::of(&run.label),
             ..Self::default()
@@ -433,11 +468,7 @@ impl Start {
         // Each yes was for that run.
         (start.on_battery, start.long_write) = (false, None);
         if result.kind == BenchKind::Disk {
-            let name = result
-                .device
-                .as_deref()
-                .ok_or("The result doesn't say which drive it was. Choose the drive above and run the test again.")?;
-            let volume = drive_named(volumes, name)?;
+            let volume = drive_of(volumes, result)?;
             start.folders.retain(|f| f.volume == volume.id);
             start.network = matches!(volume.location, VolumeLocation::Network { .. });
             start.on = On::Drives(vec![volume.into()]);
@@ -465,8 +496,9 @@ impl Start {
         self
     }
 
-    /// The drives that the disk test writes to, each of them there now under its name. None of them is the system's drive.
-    fn drives(&self, volumes: Option<&[Volume]>) -> Result<Vec<String>, String> {
+    /// The drives that the disk test writes to, each with the identity that it had when it was chosen, and each of them still there.
+    /// None of them is the system's drive.
+    fn drives(&self, volumes: Option<&[Volume]>) -> Result<Vec<ChosenDrive>, No> {
         if !self.kinds.contains(&BenchKind::Disk) {
             return Ok(Vec::new());
         }
@@ -482,9 +514,13 @@ impl Start {
             }
         };
         if let Some(write) = self.long_write.as_ref().filter(|w| !w.is_sure(drives)) {
-            return Err(format!("Tick Yes to confirm the {} GB write.", write.gib));
+            return Err(format!("Tick Yes to confirm the {} GB write.", write.gib).into());
         }
-        let there = drives.iter().map(|d| still_there(volumes, d, self.network).map(|v| v.id.clone()));
+        let chosen = |d: &Drive| ChosenDrive {
+            volume: d.id.clone(),
+            identity: d.identity.clone(),
+        };
+        let there = drives.iter().map(|d| still_there(volumes, d, self.network).map(|_| chosen(d)));
         there.collect()
     }
 
@@ -493,7 +529,7 @@ impl Start {
     ///
     /// # Errors
     /// Why nothing may start, in words. Another drive never takes the place of the chosen one.
-    pub fn request(&self, volumes: Option<&[Volume]>, adapters: Result<&[GpuAdapter], String>) -> Result<Request, String> {
+    pub fn request(&self, volumes: Option<&[Volume]>, adapters: Result<&[GpuAdapter], No>) -> Result<Request, No> {
         if self.kinds.is_empty() {
             return Err("Choose what to measure.".into());
         }
@@ -502,9 +538,7 @@ impl Start {
         if let Some(adapter) = adapter {
             if !adapters?.iter().any(|a| *adapter == a.into()) {
                 let name = &adapter.name;
-                return Err(format!(
-                    "The graphics adapter {name} is not in the list. Choose one above and run the test again."
-                ));
+                return Err(format!("The graphics adapter {name} is not in the list. Choose one above and run the test again.").into());
             }
         }
         let (group, phase) = self.name.change.clone().unzip();

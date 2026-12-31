@@ -1,9 +1,8 @@
 use super::art::{self, Art};
 use super::chip::{apple_package, is_apple, soldered, Package, Part};
 use super::model::{cores, drive, facts, hint_tone, kind_and_speed, maker, slots, speed, tags, Drive, Slot, Slots};
-use crate::data::Live;
-use crate::pages::asked::{in_place, last};
-use crate::pages::parts::{badge, card, column, heading, note, row, said, text, title, Tone};
+use crate::data::{Asked, Came, Counts, From, How, Question};
+use crate::pages::parts::{badge, card, column, heading, in_place, note, row, said, text, title, Tone};
 use crate::pages::source::source;
 use crate::pages::words::{memory, NOTHING};
 use dyno_core::inventory::{FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, SystemInventory};
@@ -19,9 +18,34 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 
+/// What is installed. Drives come and go, and the agent tells nobody.
+#[derive(Clone, PartialEq)]
+struct Installed;
+
+impl Question for Installed {
+    type Answer = SystemInventory;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<SystemInventory> {
+        let read = |reply| match reply {
+            Reply::Inventory(x) => Some(*x),
+            _ => None,
+        };
+        How::Ask(Request::Inventory, read)
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "this computer".into()
+    }
+
+    fn from(_: &SystemInventory) -> From {
+        From::Asked
+    }
+}
+
 /// What is installed in the computer.
 pub struct Inventory {
-    inventory: Live<SystemInventory>,
+    inventory: Entity<Asked<Installed>>,
     as_table: bool,
     /// The modules as a table, when the computer tells of its slots.
     modules: Option<Entity<Table<Modules>>>,
@@ -288,19 +312,19 @@ fn devices(inventory: &SystemInventory, cx: &App) -> Div {
 impl Inventory {
     /// It asks when it is opened. Only the drives change while the computer runs.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let read = |reply| match reply {
-            Reply::Inventory(x) => Some(*x),
-            _ => None,
-        };
+        let inventory = cx.new(Asked::new);
+        cx.observe(&inventory, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&inventory, |page: &mut Self, _, _: &Came, cx| page.came(cx)).detach();
+        inventory.update(cx, |inventory, cx| inventory.ask(Installed, cx));
         Self {
-            inventory: Live::asked(cx, |page: &mut Self| &mut page.inventory, |_| Request::Inventory, read, Self::came),
+            inventory,
             as_table: false,
             modules: None,
         }
     }
 
     fn came(&mut self, cx: &mut Context<Self>) {
-        let rows = last(&self.inventory).and_then(|x| match &x.memory {
+        let rows = self.inventory.read(cx).last_known().and_then(|x| match &x.memory {
             MemoryLayout::Slots(array) => Some(Modules(slots(array, &x.hints))),
             MemoryLayout::Unified { .. } | MemoryLayout::TotalOnly { .. } => None,
         });
@@ -322,9 +346,8 @@ impl Inventory {
     fn memory(&self, x: &SystemInventory, cx: &Context<Self>) -> Div {
         let t = *Theme::get(cx);
         let region = Region::get(cx);
-        let page = cx.weak_entity();
-        // A page that was left asks nothing.
-        let again = move |cx: &mut App| gpui::if_there(page.update(cx, |page, cx| page.inventory.again(cx)));
+        let asked = self.inventory.clone();
+        let again = move |cx: &mut App| asked.update(cx, Asked::again);
         let (views, body): (_, AnyElement) = match (&x.memory, &self.modules) {
             (MemoryLayout::Slots(array), Some(table)) => {
                 let slots = &table.read(cx).rows().0;
@@ -370,12 +393,13 @@ impl Render for Inventory {
         let t = *Theme::get(cx);
         let about = "What is installed in this computer, and what could be upgraded. Dyno only reads it.";
         let all = |x: &SystemInventory| column(t.density.card_gap).child(self.memory(x, cx)).child(devices(x, cx));
-        let inventory = self.inventory.draw("inventory", all, cx);
+        let is_there = self.inventory.read(cx).last_known().is_some();
+        let inventory = self.inventory.read(cx).draw("inventory", all, cx);
         div().id("inventory-page").size_full().overflow_y_scroll().child(
             column(t.space.s4)
                 .p(t.space.s6)
                 .child(heading("Inventory", about, cx).flex_none())
-                .child(in_place(&self.inventory, px(240.0), inventory)),
+                .child(in_place(is_there, px(240.0), inventory)),
         )
     }
 }

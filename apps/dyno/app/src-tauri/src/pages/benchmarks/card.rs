@@ -5,7 +5,8 @@ use super::results::{
     best, change, clock, ended, listed, load, may_be_cached, range, spread, sweep, sweep_says, title as name, took, trace_says, verdict,
     was_busy, with_unit, Spread,
 };
-use super::view::{now, Benchmarks};
+use super::view::Benchmarks;
+use crate::data;
 use crate::pages::parts::{badge, card, column, note, row, said, text, title, Tone};
 use crate::pages::words::moment;
 use dyno_core::bench::cpu::TracePoint;
@@ -149,15 +150,15 @@ impl Benchmarks {
         let (run, older) = (&runs[at], &runs[at + 1..]);
         let t = *Theme::get(cx);
         let region = Region::get(cx);
-        let day = moment(run.started_at, now(), &TimeZone::system(), region);
-        let against = self.against(run, older.first());
+        let day = moment(run.started_at, data::standing(cx).time(), &TimeZone::system(), region);
+        let against = self.against(run, older.first(), cx);
         let head = row(t.space.s2)
             .child(title(run.label.clone(), cx).flex_1().min_w(px(0.0)).truncate())
             .child(small(day.clone(), cx));
         let busy = was_busy(run).then(|| badge("Busy computer: the numbers may be low", Tone::Warning, cx));
         let old = "Measured the old way (Dyno 1.0). It isn't compared with newer runs.";
         let compared = older.first().filter(|_| against.is_some()).map(|before| {
-            let when = moment(before.started_at, now(), &TimeZone::system(), region);
+            let when = moment(before.started_at, data::standing(cx).time(), &TimeZone::system(), region);
             let label = &before.label;
             let words = format!("Compared with “{label}” ({when}). A change counts only when it is larger than the spread of both runs.");
             small(words, cx)
@@ -169,7 +170,7 @@ impl Benchmarks {
         let results = run.results.iter().enumerate();
         card(cx)
             .child(head)
-            .children(self.running().map(|_| small(earlier, cx)))
+            .children(self.running(cx).map(|_| small(earlier, cx)))
             .children(run.old_way.then(|| small(old, cx)))
             .child(row(t.space.s2).flex_wrap().child(small(load(run, region), cx)).children(busy))
             .children(run.limited.clone().map(|why| note("run-limited", Tone::Warning, why, cx)))
@@ -237,7 +238,7 @@ impl Benchmarks {
     /// Why a kind has no numbers, and "Retry" where that can help.
     fn without_numbers(&self, n: usize, run: &BenchRun, r: &KindResult, cx: &Context<Self>) -> Option<Div> {
         let t = *Theme::get(cx);
-        let day = moment(run.started_at, now(), &TimeZone::system(), Region::get(cx));
+        let day = moment(run.started_at, data::standing(cx).time(), &TimeZone::system(), Region::get(cx));
         let ended = ended(&r.status, &day)?;
         let again = ended.again.then(|| {
             let (run, r) = (run.clone(), r.clone());

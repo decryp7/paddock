@@ -2,7 +2,8 @@
 
 use super::choice::side;
 use super::results::{change, devices, measured, methods, verdict, with_unit};
-use super::view::{now, Benchmarks};
+use super::view::Benchmarks;
+use crate::data;
 use crate::pages::parts::{badge, row, Tone};
 use crate::pages::words::{moment, percent};
 use dyno_core::bench::{BenchPhase, BenchRun, MetricDelta};
@@ -136,7 +137,7 @@ impl Rows for Runs {
         let region = Region::get(cx);
         match column {
             "run" => line.label.clone(),
-            "when" => moment(line.at, now(), &TimeZone::system(), region),
+            "when" => moment(line.at, data::standing(cx).time(), &TimeZone::system(), region),
             "load" => percent(line.load.into(), region),
             "measured" => line.measured.clone(),
             "device" => line.devices.clone(),

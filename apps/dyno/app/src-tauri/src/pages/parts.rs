@@ -2,7 +2,9 @@
 
 use gpui::component::{Icon, IconName};
 use gpui::theme::{TextSize, Theme};
-use gpui::{div, px, App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful, Styled};
+use gpui::{
+    div, px, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful, Styled,
+};
 
 /// Text in a size of the design guide.
 pub(crate) fn text(size: TextSize) -> Div {
@@ -101,4 +103,11 @@ pub(crate) fn badge(words: impl Into<SharedString>, tone: Tone, cx: &App) -> Div
         .bg(back)
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
+}
+
+/// `drawn` as high as its value, or `high` as long as something stands in the place of the value.
+pub(super) fn in_place(is_there: bool, high: Pixels, drawn: AnyElement) -> AnyElement {
+    let body = div().flex_none().w_full().min_h(px(0.0)).child(drawn);
+    let body = if is_there { body } else { body.h(high) };
+    body.into_any_element()
 }

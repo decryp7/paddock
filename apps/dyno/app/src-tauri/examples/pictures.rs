@@ -280,6 +280,7 @@ fn run(now: Timestamp, n: i64, faster: f64, label: &str, change: Option<(&str, B
         details: details.iter().map(|d| (*d).to_string()).collect(),
         needs_folder: false,
         device: (kind == BenchKind::Disk).then(|| "System".to_string()),
+        drive: (kind == BenchKind::Disk).then(|| "made-up-system".to_string()),
     };
     let mut cpu = Vec::new();
     for (id, name, value, unit) in [
@@ -376,6 +377,7 @@ fn went_wrong(now: Timestamp) -> BenchRun {
         kind,
         status,
         device: device.map(String::from),
+        drive: device.map(|name| format!("made-up-{}", name.to_lowercase())),
         trace: Vec::new(),
         ..memory.clone()
     };
@@ -500,6 +502,7 @@ fn hardware(agent: &testrig::InProcess, machine: Machine, now: Timestamp) {
     let volume = |name: &str, mount: &str, capacity, free, location| Volume {
         id: mount.into(),
         name: name.into(),
+        identity: Some(format!("made-up-{}", name.to_lowercase())),
         mount: mount.into(),
         fs: "apfs".into(),
         location,

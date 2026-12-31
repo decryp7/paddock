@@ -204,8 +204,10 @@ fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
     };
     look("used");
     stage.until("it is found", || main.shows("1\u{a0}match") && main.shows("Used"));
+    let held = stage.agent.fake.counters.hold();
     look("nothing like it");
     assert!(!main.shows("1\u{a0}match"), "what was found for other words is no answer to these");
+    drop(held);
     stage.until("nothing is found", || main.shows("no-counter"));
 }
 

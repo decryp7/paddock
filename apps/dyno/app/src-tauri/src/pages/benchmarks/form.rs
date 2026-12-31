@@ -1,7 +1,7 @@
 //! What to measure, and the run in progress.
 
 use super::card::{small, trace_plot};
-use super::choice::{amounts, drive_facts, has_before, measures, Adapter, LongWrite, Name, Picked, Preset};
+use super::choice::{amounts, drive_facts, has_before, measures, Adapter, LongWrite, Name, No, Picked, Preset};
 use super::results::{liveness, passes, step};
 use super::view::Benchmarks;
 use crate::pages::parts::{card, column, note, row, said, title, Tone};
@@ -145,6 +145,7 @@ impl Benchmarks {
             let on = self.picked.own.contains(&kind);
             let turn = move |page: &mut Self| page.picked.turn_kind(kind);
             let tick = self.tick_box(format!("kind {}", kind.name()), kind.title().into(), on, turn, cx);
+            // now: the state of this box while it is seen.
             let says = if off { "Off for now" } else { measures(kind) };
             column(px(0.0)).child(tick.disabled(off)).child(small(says, cx).pl(px(LABEL)))
         });
@@ -154,8 +155,13 @@ impl Benchmarks {
     fn drives(&self, o: &BenchOverview, cx: &Context<Self>) -> Div {
         let t = *Theme::get(cx);
         let network = || {
-            let label = "Include network drives (the results are marked network)";
-            self.tick_box("network-drives".into(), label.into(), self.picked.network, Self::turn_network, cx)
+            Checkbox::new("network-drives")
+                .label("Include network drives (the results are marked network)")
+                .checked(self.picked.network)
+                .on_change(cx.listener(|page, _, _, cx| {
+                    page.turn_network(cx);
+                    page.picked_anew(cx);
+                }))
         };
         let sizes = (self.picked.preset == Preset::Custom).then(|| {
             let sizes = o.estimates.disk.iter().map(|d| {
@@ -235,8 +241,23 @@ impl Benchmarks {
 
     fn adapter(&self, cx: &Context<Self>) -> Option<Div> {
         let t = *Theme::get(cx);
-        let adapters = match self.adapters(cx) {
-            Ok(adapters) => adapters,
+        let one = |id: String, label: String, adapter: Option<Adapter>| {
+            let chosen = self.picked.adapter == adapter;
+            self.one_of(id, label, chosen, move |x| x.adapter.clone_from(&adapter), cx)
+        };
+        let draw = |adapters: &Vec<dyno_core::bench::gpu::GpuAdapter>| {
+            let all = adapters.iter().map(|a| {
+                let label = format!("{} ({})", a.name, adapter_word(a.kind));
+                one(format!("adapter {}", a.index), label, Some(a.into()))
+            });
+            row(t.space.s1)
+                .flex_wrap()
+                .child(small("Graphics adapter", cx))
+                .child(one("adapter".into(), "Default".into(), None))
+                .children(all)
+        };
+        match self.adapters_drawn(draw, cx) {
+            Ok(drawn) => Some(div().child(drawn?)),
             Err(why) => {
                 let tests = if self.picked.adapter.is_none() {
                     ", so the default one is tested"
@@ -246,25 +267,9 @@ impl Benchmarks {
                 let words = format!("The graphics adapters could not be listed{tests}. {why}");
                 let again = Button::new("adapters-again", Kind::Quiet, "Try again");
                 let again = again.on_click(cx.listener(|page, _, _, cx| page.picked_anew(cx)));
-                return Some(row(t.space.s2).child(small(words, cx).flex_1().min_w(px(0.0))).child(again));
+                Some(row(t.space.s2).child(small(words, cx).flex_1().min_w(px(0.0))).child(again))
             }
-        };
-        if adapters.len() < 2 {
-            return None;
         }
-        let one = |id: String, label: String, adapter: Option<Adapter>| {
-            let chosen = self.picked.adapter == adapter;
-            self.one_of(id, label, chosen, move |x| x.adapter.clone_from(&adapter), cx)
-        };
-        let all = adapters.iter().map(|a| {
-            let label = format!("{} ({})", a.name, adapter_word(a.kind));
-            one(format!("adapter {}", a.index), label, Some(a.into()))
-        });
-        let line = row(t.space.s1)
-            .flex_wrap()
-            .child(small("Graphics adapter", cx))
-            .child(one("adapter".into(), "Default".into(), None));
-        Some(line.children(all))
     }
 
     fn length(&self, o: &BenchOverview, cx: &Context<Self>) -> Div {
@@ -304,7 +309,9 @@ impl Benchmarks {
 
     /// Why nothing can start like this, in words.
     fn blocked(&self, o: &BenchOverview, cx: &App) -> Option<String> {
-        self.request(&self.picked_start(Name::default(), o, cx), cx).err()
+        self.request(&self.picked_start(Name::default(), o, cx), cx)
+            .err()
+            .map(No::with_a_button)
     }
 
     fn name_and_run(&self, o: &BenchOverview, cx: &Context<Self>) -> Div {

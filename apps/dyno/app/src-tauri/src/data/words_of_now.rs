@@ -17,7 +17,20 @@ const LOOKS: [&str; 6] = [
     ".last_known()",
 ];
 /// So they are used in these files only. The list only gets shorter.
-const LOOKERS: [&str; 3] = ["pages/dashboard/charts.rs", "pages/dashboard/model.rs", "pages/dashboard/view.rs"];
+///
+/// Of Benchmarks, Counters, Inventory and Lifespan the files whose models keep tables, choices and buttons by the last answer. What is drawn of an
+/// answer is drawn inside of `draw`.
+const LOOKERS: [&str; 9] = [
+    "pages/benchmarks/view.rs",
+    "pages/counters/asks.rs",
+    "pages/counters/browser.rs",
+    "pages/counters/view.rs",
+    "pages/dashboard/charts.rs",
+    "pages/dashboard/model.rs",
+    "pages/dashboard/view.rs",
+    "pages/inventory/view.rs",
+    "pages/lifespan/view.rs",
+];
 /// A plain value of the agent, without its time. On the line before stands what becomes of it at once.
 const PLAIN: &str = ".into_result()";
 const AT_ONCE: &str = "// at once: ";

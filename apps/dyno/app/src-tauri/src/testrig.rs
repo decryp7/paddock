@@ -182,11 +182,17 @@ impl ToolRunner for Tools {
 struct Drives(Vec<Volume>);
 
 impl VolumeLister for Drives {
+    /// Of the drive whose folder it is in.
+    fn identity_of(&self, folder: &Path) -> std::io::Result<String> {
+        let on = self.0.iter().filter(|v| folder.starts_with(&v.mount));
+        let drive = on.max_by_key(|v| v.mount.len()).and_then(|v| v.identity.clone());
+        drive.ok_or_else(|| std::io::Error::other("no drive of these"))
+    }
+
     fn list(&self) -> Vec<ListedVolume> {
         let listed = |volume: &Volume| ListedVolume {
             volume: volume.clone(),
             root: PathBuf::from(&volume.mount),
-            identity: None,
         };
         self.0.iter().map(listed).collect()
     }

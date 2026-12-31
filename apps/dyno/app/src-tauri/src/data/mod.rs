@@ -18,7 +18,7 @@ use bridge::Missed;
 pub use bridge::Toast;
 #[cfg(test)]
 pub(crate) use live::made;
-pub use live::{all, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
+pub use live::{all, reason, All, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
 
 use crate::agent_start::Started;
 use crate::background;

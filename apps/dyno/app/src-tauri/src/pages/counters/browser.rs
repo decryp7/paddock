@@ -1,12 +1,11 @@
 //! What there is to chart: the objects of the system, the counters of one of them, or what a search found.
 
 use super::model::{self, unit_word};
-use super::view::{Counters, HITS};
+use super::view::{Counters, Opened, HITS};
 use crate::pages::parts::{card, column, row, said, text, title};
-use crate::pages::words::{ago, count};
+use crate::pages::words::count;
 use dyno_core::counters::{CounterHit, CounterObject, CounterObjectList};
-use dyno_core::time::Timestamp;
-use gpui::button::{Button, IconButton, Kind};
+use gpui::button::IconButton;
 use gpui::component::{Icon, IconName};
 use gpui::field::Field;
 use gpui::number::Region;
@@ -46,7 +45,7 @@ impl Counters {
         let shown = if !self.query(cx).is_empty() {
             self.found(cx)
         } else if let Some(opened) = &self.opened {
-            self.inside_of(&opened.name, cx)
+            self.inside_of(opened, cx)
         } else {
             self.all(cx)
         };
@@ -96,7 +95,11 @@ impl Counters {
     }
 
     fn found(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let head = self.hits.now(cx).map(|hits| {
+        let Some(asked) = self.hits.as_ref().map(|hits| hits.read(cx)) else {
+            // The person is still typing.
+            return vec![title("Search", cx).into_any_element()];
+        };
+        let head = asked.current(cx).ok().map(|hits| {
             let n = hits.len() as u64;
             let region = Region::get(cx);
             if n >= u64::from(HITS) {
@@ -111,42 +114,42 @@ impl Counters {
                 return div().size_full().child(Instead::nothing("no-counter", "No counter matches", more));
             }
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
-                let hit = page.hits.last()?.get(n)?;
+                let hit = page.hits.as_ref()?.read(cx).last_known()?.get(n)?;
                 Some(page.line(n, hit.path.clone(), &model::title(&hit.path), hit.object.clone(), None, cx))
             };
             div().flex().size_full().child(list("counter-hits", hits.len(), one, cx))
         };
-        let again = cx.listener(|page, _, _, cx| page.find(cx));
-        let body = self.hits.fill("counter-found", again, draw, cx);
+        let body = asked.draw("counter-found", draw, cx);
         vec![
             title(head.unwrap_or_else(|| "Search".into()), cx).into_any_element(),
             filled(body).into_any_element(),
         ]
     }
 
-    fn inside_of(&self, name: &str, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn inside_of(&self, opened: &Opened, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = *Theme::get(cx);
         let region = Region::get(cx);
-        let n = self
-            .inside
-            .now(cx)
+        let inside = opened.inside.read(cx);
+        let n = inside
+            .current(cx)
+            .ok()
             .map(|o| count(o.counters.len() as u64, "counter", "counters", region));
         let back = IconButton::new("all-objects", IconName::ChevronLeft, "Back to all objects")
             .on_click(cx.listener(|page, _, _, cx| page.shut(cx)));
         let head = row(t.space.s2)
             .child(back)
-            .child(title(name.to_owned(), cx).flex_1().min_w(px(0.0)).truncate())
+            .child(title(opened.name.clone(), cx).flex_1().min_w(px(0.0)).truncate())
             .children(n.map(|n| Self::small(n, cx)));
         let draw = |o: &CounterObject| {
-            let choice = self.opened.as_ref().and_then(|x| x.instance.as_ref());
-            let choice = choice.map(|c| Field::choice("instance", "Instance", c, cx));
+            let choice = opened.instance.as_ref().map(|c| Field::choice("instance", "Instance", c, cx));
             let cut = (o.instances_total as usize > o.instances.len()).then(|| {
                 let whole = |n: usize| region.number(n as f64, 0);
                 let (shown, all) = (whole(o.instances.len()), whole(o.instances_total as usize));
                 Self::small(format!("Showing {shown} of {all} instances. Search by name to find the rest."), cx)
             });
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
-                let (opened, inside) = (page.opened.as_ref()?, page.inside.last()?);
+                let opened = page.opened.as_ref()?;
+                let inside = opened.inside.read(cx).last_known()?;
                 let counter = inside.counters.get(n)?;
                 let path = model::path(&inside.name, opened.chosen.as_deref(), &counter.name)?;
                 Some(page.line(n, path, &counter.name, unit_word(counter.unit).into(), counter.help.clone(), cx))
@@ -157,44 +160,35 @@ impl Counters {
                 .children(cut)
                 .child(list("counters-inside", o.counters.len(), one, cx).flex())
         };
-        let again = cx.listener(|page, _, _, cx| page.look_inside(cx));
-        let body = self.inside.fill("counter-inside", again, draw, cx);
+        let body = inside.draw("counter-inside", draw, cx);
         vec![head.into_any_element(), filled(body).into_any_element()]
     }
 
     fn all(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = *Theme::get(cx);
         let region = Region::get(cx);
-        let n = self
-            .objects
-            .now(cx)
+        let objects = self.objects.read(cx);
+        let n = objects
+            .current(cx)
+            .ok()
             .map(|l| format!("{} found", region.number(l.objects.len() as f64, 0)));
         let head = row(t.space.s2)
             .child(title("Objects", cx).flex_1())
             .children(n.map(|n| Self::small(n, cx)));
         let draw = |l: &CounterObjectList| {
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
-                let object = page.objects.last()?.objects.get(n)?;
+                let object = page.objects.read(cx).last_known()?.objects.get(n)?;
                 Some(object_line(n, &object.name, object.counters, cx).into_any_element())
             };
             let cut = "The list was cut to keep it small. Search by name to find the rest.";
-            let saved = l.saved_at.map(|at| {
-                let now = Timestamp(jiff::Timestamp::now().as_millisecond());
-                let words = format!("Last known list, read {}. Dyno is listing the counters again.", ago(at, now));
-                let again = cx.listener(|page, _, _, cx| page.list(cx));
-                row(t.space.s2)
-                    .child(Self::small(words, cx).flex_1().min_w(px(0.0)))
-                    .child(Button::new("list-again", Kind::Quiet, "Refresh").on_click(again))
-            });
             column(t.space.s2)
                 .size_full()
                 .child(list("counter-objects", l.objects.len(), one, cx).flex())
                 .children(l.truncated.then(|| Self::small(cut, cx)))
-                .children(saved)
         };
-        let again = cx.listener(|page, _, _, cx| page.list(cx));
-        let body = self.objects.fill("counter-all", again, draw, cx);
-        vec![head.into_any_element(), filled(body).into_any_element()]
+        let body = objects.draw("counter-all", draw, cx);
+        let again = row(px(0.0)).justify_end().child(objects.refresh("list-again"));
+        vec![head.into_any_element(), filled(body).into_any_element(), again.into_any_element()]
     }
 }
 

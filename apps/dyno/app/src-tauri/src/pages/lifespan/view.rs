@@ -1,7 +1,6 @@
 use super::model::{confidence, explanation, picture, restarted, tone, Picture};
-use crate::data::Live;
-use crate::pages::asked::in_place;
-use crate::pages::parts::{card, column, heading, note, row, said, text, Tone};
+use crate::data::{Asked, Counts, From, How, Question};
+use crate::pages::parts::{card, column, heading, in_place, note, row, said, text, Tone};
 use dyno_core::lifespan::{LifeForecast, LifeSubject, LifespanOverview};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
@@ -9,8 +8,8 @@ use gpui::component::{Icon, IconName};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, relative, AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window,
+    div, px, relative, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
 };
 use paddock_desktop::state::Instead;
 use std::time::Duration;
@@ -18,9 +17,33 @@ use std::time::Duration;
 /// So often it asks again. Wear moves in weeks, but an agent that has just started reads it only after a while.
 const AGAIN: Duration = Duration::from_secs(60);
 
+#[derive(Clone, PartialEq)]
+struct Forecasts;
+
+impl Question for Forecasts {
+    type Answer = LifespanOverview;
+    const COUNTS: Counts = Counts::each(AGAIN);
+
+    fn how(&self) -> How<LifespanOverview> {
+        let read = |reply| match reply {
+            Reply::Lifespan(x) => Some(*x),
+            _ => None,
+        };
+        How::Ask(Request::Lifespan, read)
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "this computer".into()
+    }
+
+    fn from(_: &LifespanOverview) -> From {
+        From::Asked
+    }
+}
+
 /// How long the drives and the battery will last.
 pub struct Lifespan {
-    forecasts: Live<LifespanOverview>,
+    forecasts: Entity<Asked<Forecasts>>,
     _again: Task<()>,
 }
 
@@ -30,25 +53,17 @@ impl Lifespan {
         let again = cx.spawn(async move |page, cx| {
             loop {
                 cx.background_executor().timer(AGAIN).await;
-                let asks = |page: &mut Self, cx: &mut Context<Self>| {
-                    if !page.forecasts.is_open() {
-                        page.forecasts.again_quietly(cx);
-                    }
-                };
+                let asks = |page: &mut Self, cx: &mut Context<Self>| page.forecasts.update(cx, Asked::again_quietly);
                 // The page is gone.
                 if page.update(cx, asks).is_err() {
                     return;
                 }
             }
         });
-        let read = |reply| match reply {
-            Reply::Lifespan(x) => Some(*x),
-            _ => None,
-        };
-        Self {
-            forecasts: Live::asked(cx, |page: &mut Self| &mut page.forecasts, |_| Request::Lifespan, read, |_, _| ()),
-            _again: again,
-        }
+        let forecasts = cx.new(Asked::new);
+        cx.observe(&forecasts, |_, _, cx| cx.notify()).detach();
+        forecasts.update(cx, |forecasts, cx| forecasts.ask(Forecasts, cx));
+        Self { forecasts, _again: again }
     }
 }
 
@@ -167,12 +182,13 @@ impl Render for Lifespan {
         let t = *Theme::get(cx);
         let about =
             "How long your SSD and battery are likely to last, from how they have worn so far. An estimate with a range, never a promise.";
-        let forecasts = self.forecasts.draw("lifespan", |x| all(x, cx), cx);
+        let is_there = self.forecasts.read(cx).last_known().is_some();
+        let forecasts = self.forecasts.read(cx).draw("lifespan", |x| all(x, cx), cx);
         div().id("lifespan-page").size_full().overflow_y_scroll().child(
             column(t.space.s4)
                 .p(t.space.s6)
                 .child(heading("Lifespan", about, cx).flex_none())
-                .child(in_place(&self.forecasts, px(240.0), forecasts)),
+                .child(in_place(is_there, px(240.0), forecasts)),
         )
     }
 }

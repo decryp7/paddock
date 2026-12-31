@@ -1,6 +1,5 @@
 //! Dyno's pages, in the order of the sidebar.
 
-pub(crate) mod asked;
 pub mod benchmarks;
 pub(crate) mod causes;
 pub(crate) mod cores;
