@@ -24,7 +24,7 @@ use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::windows::{self, LastWork, Showing, Worked};
-use paddock_desktop::{about, health, jobs, palette, settings, updates};
+use paddock_desktop::{about, health, jobs, palette, report, settings, updates};
 use paddock_health::notify::os::{OsLevel, OsToast};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
@@ -53,7 +53,15 @@ pub fn run() -> ExitCode {
     if first.is_some_and(|a| a == paddock_proc::self_test::FLAG) {
         return run_windows();
     }
+    if let Some(code) = without_a_window(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        return code;
+    }
     begin(&Dirs::current(), run_windows, |why| refuse(spec(), why))
+}
+
+/// What a start does that shows no window: it writes a problem report. That also works where no window opens. `None`: Dyno starts.
+fn without_a_window(args: &[String]) -> Option<ExitCode> {
+    crate::report::export_cli(args).map(|code| if code == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// The data folder is asked first: in one that is refused nothing is read, written or started.
@@ -123,7 +131,10 @@ pub(crate) fn start(
     let (bridge, called) = Bridge::new(toast(toaster));
     // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
-    let started = agent_start::start(parts(bridge.clone(), hub, own))?;
+    let parts = parts(bridge.clone(), hub, own.clone());
+    let more = parts.report;
+    let started = agent_start::start(parts)?;
+    start_report(&started.link, more, own, cx);
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
     data::start(bridge, called, started, desk, cx);
@@ -197,6 +208,15 @@ fn start_about(cx: &mut App) -> Result<()> {
         facts = facts.legal(id, title, text)?;
     }
     about::start(facts, cx)
+}
+
+/// "Report a problem": the files of the window and of the agent, and what the system says about the helper and the service.
+fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSections, work: Arc<paddock_jobs::JobRegistry>, cx: &mut App) {
+    // In a test there is no program, and the agent's folders are all there is.
+    let folders = Program::get(cx).map_or_else(|| link.dirs.places().clone(), |p| p.dirs.clone());
+    let all = more(&link.dirs, link.clone());
+    let add = |setup| all.into_iter().fold(setup, report::Setup::section);
+    report::start(crate::report::app_info(), folders, add, work, cx);
 }
 
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
@@ -433,6 +453,7 @@ fn menus(cx: &mut App) -> Result<()> {
         Menu::new("app", name, app),
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),
         Menu::new("view", "View", palette::commands().map(Entry::from)),
+        Menu::new("help", "Help", [Entry::from(report::command())]),
     ];
     Ok(menus::set(name, menus, cx)?)
 }

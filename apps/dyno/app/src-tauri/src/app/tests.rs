@@ -43,6 +43,20 @@ impl Front for Door {
     }
 }
 
+/// A part of the report that asks the agent. The real parts ask this computer's system.
+struct AgentSays(Arc<dyn crate::report::AgentPort>);
+
+impl paddock_diag::Section for AgentSays {
+    fn id(&self) -> &str {
+        "agent-says"
+    }
+    fn collect(&self, _: &paddock_diag::Context<'_>) -> paddock_diag::SectionOutput {
+        let says = if self.0.files().is_ok() { "It answers." } else { "It is silent." };
+        let text = paddock_diag::Content::Text(says.into());
+        paddock_diag::SectionOutput::one(paddock_diag::SectionFile::app("agent.txt", says, text))
+    }
+}
+
 /// A whole Dyno whose windows are in memory. Its agent runs in this process and measures a computer that isn't there.
 pub(crate) struct Stage {
     pub cx: TestAppContext,
@@ -77,6 +91,7 @@ impl Stage {
             jobs,
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: agent_start::Paces::default(),
+            report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -361,6 +376,24 @@ fn a_program_that_stays_says_whether_something_still_measures() {
     let (failed, text) = stays(&Worked::Failed("The agent still answers.".into()), None);
     assert_eq!(failed, not_known);
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
+}
+
+/// The person sees what is in it before it is saved, and the running agent has its part.
+#[gpui::test]
+fn a_problem_report_holds_what_the_agent_says(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.cx.update(|cx| drop(report::show(cx)));
+    stage.until("it is put together", || stage.window("report").shows("agent.txt"));
+    assert!(stage.window("report").shows("It answers."));
+}
+
+/// Where no window opens, a report can still be written. Another word than that starts Dyno.
+#[test]
+fn a_report_without_a_window_is_no_start() {
+    let of = |word: &str| without_a_window(&[word.to_string()]).map(|code| format!("{code:?}"));
+    // Without a name for the file nothing is written.
+    assert_eq!(of("--export-diagnostics="), Some(format!("{:?}", ExitCode::FAILURE)));
+    assert_eq!(of("--hidden"), None);
 }
 
 fn counts() -> dyno_core::power::PowerView {
