@@ -622,7 +622,7 @@ pub fn details_of(process: ProcessSample) -> ProcessDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dyno_core::startup::{ImpactRating, StartupImpact, StartupLocation};
+    use dyno_core::startup::StartupLocation;
 
     #[test]
     fn the_documented_example_works() {
@@ -643,11 +643,6 @@ mod tests {
             exe: Some("x.exe".into()),
             location,
             state: dyno_core::startup::StartupState::Enabled,
-            impact: StartupImpact {
-                cpu_secs: 0.0,
-                disk_bytes: 0,
-                rating: ImpactRating::NotMeasured,
-            },
         }
     }
 

@@ -12,7 +12,7 @@ use dyno_core::netchange::{Link, LinkKind, NetState};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request, TimelineEventKind};
 use dyno_core::read_at::Wants;
-use dyno_core::startup::{ImpactRating, StartupEntry, StartupFilter, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{StartupEntry, StartupFilter, StartupLocation, StartupState};
 use dyno_core::time::Timestamp;
 use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, Fake};
@@ -193,11 +193,6 @@ fn startup(name: &str, exe: &str) -> StartupEntry {
         exe: Some(exe.into()),
         location: StartupLocation::UserLaunchAgent,
         state: StartupState::Enabled,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 

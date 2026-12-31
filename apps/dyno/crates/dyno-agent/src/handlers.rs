@@ -702,17 +702,6 @@ fn or_unread<T: Default>(what: &'static str, read: Result<T, AgentError>, unread
 fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthReport, AgentError> {
     let facts = facts(shared, wants)?;
     let mut unread = Vec::new();
-    let startup_read = {
-        let mut startup = lock(&shared.ports.startup);
-        if wants == Wants::Anew {
-            startup.refresh();
-        }
-        startup.list()
-    };
-    let (startup, startup_unread) = match startup_read {
-        Ok(list) => (list, None),
-        Err(e) => (Vec::new(), Some(e)),
-    };
     let anomalies = or_unread("Unusual behaviour of apps", anomalies(shared), &mut unread);
     let core = lock(&shared.core);
     let sample = core.recent.back().cloned().ok_or_else(|| {
@@ -754,7 +743,6 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
         facts: &facts,
         system_disk: &system_disk,
         forecasts: &trends,
-        startup: &startup,
         anomalies: &anomalies,
         crashes_7d: match core.store.count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t) {
             Ok(n) => dyno_core::issues::crashes_counted(n, n > 0, &shared.issues.snapshot().0),
@@ -765,7 +753,6 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
         },
         lifespans: &lifespans,
         alarms: &alarms,
-        startup_unread: startup_unread.as_ref(),
         unread,
     });
     // Bookkeeping for the weekly report's trend (one row per hour; a failed write loses one point, nothing else).

@@ -85,7 +85,7 @@ pub(super) fn facts(report: &HealthReport, now: Timestamp) -> String {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use dyno_core::startup::{ImpactRating, StartupImpact, StartupLocation};
+    use dyno_core::startup::StartupLocation;
 
     fn british() -> Region {
         Region::new("en-GB").unwrap()
@@ -103,11 +103,6 @@ pub(super) mod tests {
             exe: None,
             location: StartupLocation::UserLaunchAgent,
             state: StartupState::Enabled,
-            impact: StartupImpact {
-                cpu_secs: 0.0,
-                disk_bytes: 0,
-                rating: ImpactRating::NotMeasured,
-            },
         }
     }
 

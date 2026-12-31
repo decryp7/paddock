@@ -42,7 +42,7 @@ use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
 use dyno_core::read_via::ReadVia;
-use dyno_core::startup::{ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{StartupEntry, StartupLocation, StartupState};
 use dyno_core::throttle::{ThrottleCause, ThrottleEpisode};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use dyno_core::widgets::Metric;
@@ -207,11 +207,6 @@ fn starts((name, location): (&str, StartupLocation)) -> StartupEntry {
         exe: None,
         location,
         state: StartupState::Enabled,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 

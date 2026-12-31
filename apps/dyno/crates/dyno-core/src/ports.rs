@@ -182,7 +182,7 @@ pub trait StartupItems: Send {
     fn adapter(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
-    /// Everything that starts at login (impact is filled in by the agent from its measurements).
+    /// Everything that starts at login.
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError>;
     /// Forgets anything cached, so the next [`StartupItems::list`] reads the OS again (an explicit refresh; sources that are slow
     /// to read keep their answer between refreshes).
