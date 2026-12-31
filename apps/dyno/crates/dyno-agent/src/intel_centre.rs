@@ -712,6 +712,14 @@ impl IntelCentre {
         false
     }
 
+    /// Knows these places and this home from now on, and looks for nothing: a test agent has neither a database nor the internet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn use_places(&self, places: GeoReader, home: HomeInfo) {
+        *self.geo.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(places);
+        *lock(&self.home) = home;
+        *lock(&self.home_tried_ms) = Some(self.clock.wall_ms());
+    }
+
     /// The map's data for the current connections: aggregated from every row, before any page cap. `flagged` is decided by the
     /// index; no name is looked up.
     pub fn geo_summary(&self, rows: &[(IpAddr, String)], left_out: u32) -> GeoSummary {

@@ -9,7 +9,9 @@ pub mod extras;
 pub mod firewall;
 pub(crate) mod lines;
 mod lists;
+mod map;
 pub mod network;
+mod paint;
 pub(crate) mod parts;
 pub mod processes;
 pub(crate) mod source;
@@ -114,7 +116,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|window, cx| cx.new(|cx| network::Network::new(window, cx)).into()),
     },
-    later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
+    Place {
+        id: "map",
+        name: "Connections map",
+        icon: IconName::Globe,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(map::Map::new).into()),
+    },
     Place {
         id: "lists",
         name: "IP lists",

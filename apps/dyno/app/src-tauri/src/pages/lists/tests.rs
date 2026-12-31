@@ -229,7 +229,7 @@ mod in_a_window {
     use crate::app::tests::Stage;
     use crate::data::standing;
     use dyno_core::intel_lists::{EditOutcome, IntelEdit, IntelStatus, ListSource, NewSource};
-    use dyno_core::jobs::JobKind;
+    use dyno_core::jobs::{JobKind, JobSpec};
     use dyno_core::protocol::{Reply, Request};
     use gpui::number::Region;
     use gpui::test_support::Page;
@@ -350,12 +350,6 @@ mod in_a_window {
         assert!(page.shows("add-terms") && page.shows(&status(&stage).terms_notice));
         page.click("add-address").type_text("http://lists.example/bad.txt");
         assert!(page.shows("add-address-wrong"));
-        eprintln!(
-            "DBG {:?} {:?} {:?}",
-            page.frame(),
-            page.bounds("add-terms"),
-            page.bounds("add-often")
-        );
         page.click("add-go");
         assert!(status(&stage).lists.is_empty());
         page.press("secondary-a").type_text("https://lists.example/bad.txt");
@@ -543,5 +537,19 @@ mod in_a_window {
         stage.cx.executor().advance_clock(EACH);
         stage.until("the new one is there", || main.shows("Home"));
         assert!(matches!(status(&stage).lists[0].source, ListSource::Manual));
+    }
+
+    /// The clock of the test stands still, so the page doesn't ask by itself here.
+    #[gpui::test]
+    fn what_a_job_has_done_is_there_at_its_end(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
+        typed(&stage, "Home", "1.1.1.1");
+        stage.cx.run_until_parked();
+        assert!(!main.shows("Home"), "nothing has told the page yet");
+        let begun = stage.link().call(Request::StartJob {
+            spec: JobSpec::RebuildIntel,
+        });
+        assert!(begun.is_ok(), "{begun:?}");
+        stage.until("the new list is there", || main.shows("Home"));
     }
 }
