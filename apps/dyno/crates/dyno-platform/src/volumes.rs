@@ -38,6 +38,8 @@ pub fn macos_startup_name(volumes_dir: &Path) -> Option<String> {
 }
 
 /// Reads the answer of `diskutil info -plist <mount>` (macOS) into traits.
+///
+/// `None`: it is not a property list.
 pub fn parse_diskutil_info(bytes: &[u8]) -> Option<MediaTraits> {
     let v = plist::Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
     let d = v.as_dictionary()?;

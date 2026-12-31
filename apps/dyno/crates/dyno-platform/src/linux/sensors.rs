@@ -119,7 +119,9 @@ impl LinuxProbe {
     }
 
     fn disk_io(&mut self, sample: &mut SystemSample) {
-        let mut now = read_text(&self.paths.proc.join("diskstats")).map(|t| diskstats(&t));
+        let read =
+            read_text(&self.paths.proc.join("diskstats")).ok_or_else(|| "Disk statistics (/proc/diskstats) can't be read".to_string());
+        let mut now = read.and_then(|t| diskstats(&t));
         let at = Instant::now();
         // per-item: the kernel tells the number of a drive in a file of its own; a computer has a handful of drives
         for drive in now.iter_mut().flatten().map(|d| &mut d.drive) {
@@ -127,20 +129,20 @@ impl LinuxProbe {
             drive.seq = told.and_then(|n| n.parse().ok());
         }
         let (queue, busy) = match (&now, &self.disks) {
-            (None, _) => (Reading::unavailable("Disk statistics (/proc/diskstats) can't be read"), None),
-            (Some(n), _) if n.is_empty() => (
+            (Err(why), _) => (Reading::unavailable(why.clone()), None),
+            (Ok(n), _) if n.is_empty() => (
                 Reading::unavailable("No physical disk found (only virtual or network storage)"),
                 None,
             ),
-            (Some(n), Some((then, prev))) => {
+            (Ok(n), Some((then, prev))) => {
                 match disk_load(prev, n, u64::try_from(at.duration_since(*then).as_millis()).unwrap_or(u64::MAX)) {
                     Some(l) => (Reading::Available(l.queue), Some(l.busy)),
                     None => (Reading::unavailable("Measuring (needs two samples)"), None),
                 }
             }
-            (Some(_), None) => (Reading::unavailable("Measuring (needs two samples)"), None),
+            (Ok(_), None) => (Reading::unavailable("Measuring (needs two samples)"), None),
         };
-        let rates = self.disks.as_ref().zip(now.as_ref());
+        let rates = self.disks.as_ref().zip(now.as_ref().ok());
         let rates = rates.and_then(|((then, prev), now)| rates_between(prev, now, at.duration_since(*then)));
         // Without a rate it has the same reason as the queue; the queue has none when only a drive's bytes can't be compared.
         sample.disk_io.rates = match (rates, &queue) {
@@ -153,7 +155,7 @@ impl LinuxProbe {
             Some(b) => Reading::Available(b),
             None => sample.disk_io.queue.clone().map(|_| 0.0),
         };
-        if let Some(n) = now {
+        if let Ok(n) = now {
             self.disks = Some((at, n));
         }
     }
@@ -435,6 +437,10 @@ mod tests {
         let mut s = base_sample();
         p.enrich(&mut s);
         assert!(matches!(&s.disk_io.queue, Reading::Unavailable(m) if m.contains("No physical disk")));
+        w(d.path(), "proc/diskstats", "8 0 sda in another form\n");
+        let mut s = base_sample();
+        p.enrich(&mut s);
+        assert!(matches!(&s.disk_io.queue, Reading::Unavailable(m) if m.contains("does not understand")));
     }
 
     #[test]

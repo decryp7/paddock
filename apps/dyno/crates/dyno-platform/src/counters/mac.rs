@@ -50,6 +50,7 @@ impl Tool {
         }
     }
 
+    /// Empty is an answer: a counter that is not in it is told as "not available", by its name.
     fn parse(self, text: &str) -> Vec<Entry> {
         match self {
             Tool::VmStat => parse_vm_stat(text),
@@ -69,14 +70,16 @@ pub fn run_tool(tool: Tool) -> Result<String, PlatformError> {
 }
 
 /// `vm_stat`: memory in bytes, and the paging counters.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_vm_stat(text: &str) -> Vec<Entry> {
-    let page: f64 = text
+    // Pages of an unknown size are no memory in bytes, so those entries are left out.
+    let page: Option<f64> = text
         .lines()
         .next()
         .and_then(|l| l.split("page size of ").nth(1))
         .and_then(|r| r.split_whitespace().next())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(16384.0);
+        .and_then(|n| n.parse().ok());
     const LEVELS: [(&str, &str); 8] = [
         ("Pages free", "Free"),
         ("Pages active", "Active"),
@@ -104,7 +107,7 @@ pub fn parse_vm_stat(text: &str) -> Vec<Entry> {
             continue;
         };
         if let Some((_, name)) = LEVELS.iter().find(|(k, _)| *k == key) {
-            out.push(Entry::new("Memory", None, name, U::Bytes, Gauge, v * page));
+            out.extend(page.map(|page| Entry::new("Memory", None, name, U::Bytes, Gauge, v * page)));
         } else if let Some((_, name)) = EVENTS.iter().find(|(k, _)| *k == key) {
             out.push(Entry::new("Virtual Memory", None, name, U::Count, Cumulative, v));
         }
@@ -113,6 +116,8 @@ pub fn parse_vm_stat(text: &str) -> Vec<Entry> {
 }
 
 /// `netstat -inb`: the link-level row of each interface (the address rows repeat the same totals).
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_netstat_ib(text: &str) -> Vec<Entry> {
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
@@ -145,6 +150,8 @@ pub fn parse_netstat_ib(text: &str) -> Vec<Entry> {
 }
 
 /// `iostat -Id`: transfers and megabytes per disk since boot.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_iostat(text: &str) -> Vec<Entry> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let (Some(names), Some(_header), Some(values)) = (lines.next(), lines.next(), lines.next()) else {
@@ -171,6 +178,8 @@ pub fn parse_iostat(text: &str) -> Vec<Entry> {
 }
 
 /// `sysctl -n vm.loadavg hw.memsize`: `{ 1.0 2.0 3.0 }` then the installed memory in bytes.
+///
+/// Empty is an answer: a counter that is not in it is told as "not available", by its name.
 pub fn parse_sysctl(text: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut lines = text.lines();
@@ -275,7 +284,10 @@ mod tests {
         assert!(e.iter().all(|x| x.counter != "Anonymous pages"));
         let small = parse_vm_stat("Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 2.\n");
         assert_eq!(val(&small, None, "Free"), 8192.0);
-        assert_eq!(val(&parse_vm_stat("no header\nPages free: 1.\n"), None, "Free"), 16384.0);
+        // Without the size of a page its number is no memory in bytes; events are counted without it.
+        let unknown = parse_vm_stat("no header\nPages free: 1.\nPageins: 5.\n");
+        assert!(unknown.iter().all(|e| e.object != "Memory"), "{unknown:?}");
+        assert_eq!(val(&unknown, None, "Pages Read From Disk"), 5.0);
         assert!(parse_vm_stat("").is_empty());
     }
 

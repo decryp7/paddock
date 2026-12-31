@@ -133,6 +133,8 @@ pub fn parse_powercfg_a(text: &str) -> ItemState {
 }
 
 /// A `REG_DWORD` value from `reg query` output: `    HiberbootEnabled    REG_DWORD    0x1`.
+///
+/// `None`: the value is not in it, or it is no such number.
 pub fn parse_reg_dword(text: &str, name: &str) -> Option<u32> {
     text.lines().take(100).find_map(|l| {
         let p: Vec<&str> = l.split_whitespace().collect();

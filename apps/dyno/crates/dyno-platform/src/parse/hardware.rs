@@ -89,6 +89,8 @@ pub fn smartctl_refusal(json: &str) -> Option<String> {
 }
 
 /// The version in `smartctl --version` output (`smartctl 7.5 2025-04-30 r5714 [x86_64-w64-mingw32-...]`).
+///
+/// `None`: it is not the output of smartctl.
 pub fn parse_smartctl_version(text: &str) -> Option<String> {
     let first = text.lines().find(|l| l.trim_start().starts_with("smartctl "))?;
     let v = first.trim_start().strip_prefix("smartctl ")?.split_whitespace().next()?;
@@ -140,6 +142,7 @@ pub fn parse_smartctl_ssd(json: &str) -> Option<DiskWear> {
     (wear.percent_used.is_some() || wear.bytes_written.is_some()).then_some(wear)
 }
 
+/// `None`: the key is not in it, or no number follows.
 fn first_number(text: &str, key: &str) -> Option<u64> {
     let pat = format!("\"{key}\" = ");
     let start = text.find(&pat)? + pat.len();
@@ -160,6 +163,7 @@ pub fn parse_mac_battery(text: &str) -> Result<Option<BatteryCapacity>, String> 
     mac_battery(text).map(Some).ok_or_else(|| not_understood("ioreg"))
 }
 
+/// `None`: one of the two capacities is missing.
 fn mac_battery(text: &str) -> Option<BatteryCapacity> {
     let design = first_number(text, "DesignCapacity").filter(|d| *d > 100)?;
     let full = first_number(text, "AppleRawMaxCapacity")
@@ -176,6 +180,7 @@ fn mac_battery(text: &str) -> Option<BatteryCapacity> {
     })
 }
 
+/// `None`: there is no such element.
 fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let start = xml.find(&open)? + open.len();
@@ -195,6 +200,7 @@ pub fn parse_powercfg_battery(xml: &str) -> Result<Option<BatteryCapacity>, Stri
     powercfg_battery(xml).map(Some).ok_or_else(|| not_understood("powercfg"))
 }
 
+/// `None`: one of the two capacities is missing.
 fn powercfg_battery(xml: &str) -> Option<BatteryCapacity> {
     let battery = xml_tag(xml, "Battery")?;
     let num = |t: &str| xml_tag(&battery, t).and_then(|s| s.parse::<u32>().ok());

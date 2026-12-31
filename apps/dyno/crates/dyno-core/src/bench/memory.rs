@@ -123,6 +123,8 @@ pub fn sweep_bytes(id: &str) -> Option<u64> {
 }
 
 /// Parses a Linux cache size such as `32K`, `1024K` or `32M`.
+///
+/// `None`: it is not a size.
 pub fn parse_linux_cache(text: &str) -> Option<u64> {
     let t = text.trim();
     let (n, unit) = t.split_at(t.len().checked_sub(1)?);

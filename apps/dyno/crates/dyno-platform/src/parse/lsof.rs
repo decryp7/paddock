@@ -50,6 +50,8 @@ impl LsofFile {
 }
 
 /// Parses `lsof -F` output into files. Lines it doesn't know are skipped; never panics.
+///
+/// Empty is an answer: `lsof` prints nothing when it finds nothing, and its error code says when it could not look.
 pub fn parse_fields(text: &str) -> Vec<LsofFile> {
     let mut out = Vec::new();
     let (mut pid, mut command) = (0, String::new());

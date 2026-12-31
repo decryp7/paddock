@@ -36,12 +36,16 @@ pub fn mac_ssid(text: &str) -> Option<String> {
 }
 
 /// The network in `iwgetid -r` output (one line, the SSID).
+///
+/// `None`: no network is named.
 pub fn iwgetid_ssid(text: &str) -> Option<String> {
     let line = text.lines().next()?.trim();
     (!line.is_empty()).then(|| line.to_string())
 }
 
 /// The active network in `nmcli -t -f active,ssid dev wifi` output (`yes:Home`; colons in a name are escaped `\:`).
+///
+/// `None`: no network is told to be in use.
 pub fn nmcli_ssid(text: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let rest = l.strip_prefix("yes:")?;
@@ -51,6 +55,8 @@ pub fn nmcli_ssid(text: &str) -> Option<String> {
 }
 
 /// What `netsh wlan show interfaces` shows for the first connected adapter: its name and the network.
+///
+/// `None`: no adapter is told to be connected in words that are known here.
 pub fn netsh_wifi(text: &str) -> Option<(String, Option<String>)> {
     let mut name: Option<String> = None;
     let mut ssid: Option<String> = None;

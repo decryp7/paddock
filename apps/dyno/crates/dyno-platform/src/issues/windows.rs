@@ -323,6 +323,8 @@ pub fn source_events(runner: &dyn ToolRunner, source: &str, hours: u32, max: u32
 /// One line per event of `wevtutil ... /f:RenderedXml` output, bounded: `2026-11-05T09:00:01Z id 7036 Service Control Manager
 /// Information: <message or data, at most 300 characters>`; and how many events could not be understood. A text without
 /// any event counts as one of them. Pure.
+///
+/// Empty is an answer: the second number says what was not understood.
 pub fn render_source_events(text: &str) -> (Vec<String>, usize) {
     let events = text.split("<Event ").count() - 1;
     let lines: Vec<String> = text
@@ -394,6 +396,8 @@ pub fn parse_events(text: &str) -> Result<Events, String> {
 }
 
 /// Who wrote an event, its number and its time.
+///
+/// `None`: one of the three is missing or has another form.
 fn event_head(xml: &str) -> Option<(String, u32, Timestamp)> {
     Some((
         attr(xml, "<Provider", "Name")?,
@@ -402,6 +406,7 @@ fn event_head(xml: &str) -> Option<(String, u32, Timestamp)> {
     ))
 }
 
+/// `None`: no rule is about this event, or its head can't be read ([`event_head`] says which).
 fn event_issue(xml: &str) -> Option<Issue> {
     let (provider, id, at) = event_head(xml)?;
     let record = element(xml, "EventRecordID").unwrap_or_default();
@@ -438,6 +443,8 @@ fn event_issue(xml: &str) -> Option<Issue> {
 }
 
 /// The text of the first `<name ...>text</name>` element.
+///
+/// `None`: there is no such element, or it does not end.
 fn element(xml: &str, name: &str) -> Option<String> {
     let open = format!("<{name}");
     let mut from = 0;
@@ -458,6 +465,8 @@ fn element(xml: &str, name: &str) -> Option<String> {
 }
 
 /// The value of attribute `attr` on the first `tag` (single or double quotes).
+///
+/// `None`: there is no such attribute.
 fn attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
     let i = xml.find(tag)?;
     let end = xml[i..].find('>')? + i;
@@ -473,6 +482,8 @@ fn attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
 }
 
 /// The values of the `<Data>` elements inside `<EventData>`, in order.
+///
+/// Empty is an answer: an event may have no data.
 fn event_data(xml: &str) -> Vec<String> {
     let Some(start) = xml.find("<EventData") else { return Vec::new() };
     let section = &xml[start..xml[start..].find("</EventData>").map_or(xml.len(), |e| start + e)];
