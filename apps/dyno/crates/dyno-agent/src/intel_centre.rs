@@ -228,6 +228,7 @@ impl Drop for RebuildLoop<'_> {
 pub struct IntelCentre {
     dirs: Dirs,
     clock: Arc<dyn Clock>,
+    online: bool,
     lists: Mutex<UserLists>,
     found: Found,
     fetch: Mutex<FetchStore>,
@@ -244,16 +245,25 @@ pub struct IntelCentre {
 
 impl IntelCentre {
     /// Reads the saved state; no network object exists yet and the index is empty until [`rebuild`](Self::rebuild) runs.
-    pub fn new(dirs: Dirs, clock: Arc<dyn Clock>) -> IntelCentre {
-        IntelCentre::with_net(
-            dirs,
-            clock,
-            Net {
-                lists: None,
-                geo: None,
-                home: None,
-            },
-        )
+    /// `online`: it may reach the internet. An agent of a test may not.
+    pub fn new(dirs: Dirs, clock: Arc<dyn Clock>, online: bool) -> IntelCentre {
+        let net = Net {
+            lists: None,
+            geo: None,
+            home: None,
+        };
+        IntelCentre {
+            online,
+            ..IntelCentre::with_net(dirs, clock, net)
+        }
+    }
+
+    /// The one question before anything real of the network is made.
+    fn may_go_online(&self) -> Result<(), FetchError> {
+        if self.online {
+            return Ok(());
+        }
+        Err(FetchError::Net("This agent doesn't go online.".into()))
     }
 
     /// As [`new`](Self::new) with given network objects (tests).
@@ -261,6 +271,7 @@ impl IntelCentre {
         let now_secs = u64::try_from(clock.wall_ms() / 1000).unwrap_or(0);
         let (lists, found) = find_lists(&dirs.intel_lists(), clock.wall_ms());
         IntelCentre {
+            online: true,
             lists: Mutex::new(lists),
             found,
             fetch: Mutex::new(FetchStore::load(&dirs)),
@@ -284,6 +295,7 @@ impl IntelCentre {
         if let Some(f) = &n.lists {
             return Ok(f.clone());
         }
+        self.may_go_online()?;
         let f = Arc::new(Fetcher::real(self.clock.clone())?);
         n.lists = Some(f.clone());
         Ok(f)
@@ -294,6 +306,7 @@ impl IntelCentre {
         if let Some(f) = &n.geo {
             return Ok(f.clone());
         }
+        self.may_go_online()?;
         let f = Arc::new(GeoFetcher::real(self.clock.clone())?);
         n.geo = Some(f.clone());
         Ok(f)
@@ -542,9 +555,16 @@ impl IntelCentre {
             Some(ListSource::Url { url, .. }) => url,
             _ => return Err(JobError::Failed("That is not a subscription.".into())),
         };
-        let fetcher = self.real_lists().map_err(|e| JobError::Failed(e.to_string()))?;
         let mut state = self.state_of(id);
-        let result = fetcher.update(id, &url, &mut state, &self.dirs.intel_cache(id), ctx);
+        let result = match self.real_lists() {
+            Ok(fetcher) => fetcher.update(id, &url, &mut state, &self.dirs.intel_cache(id), ctx),
+            Err(e) => {
+                // The page shows it at the list.
+                state.status.last_attempt_ms = Some(self.clock.wall_ms());
+                state.status.error = Some(e.to_string());
+                Err(e)
+            }
+        };
         {
             let mut store = lock(&self.fetch);
             store.lists.insert(id.to_string(), state);
@@ -561,13 +581,20 @@ impl IntelCentre {
     /// Updates the location databases (country, then ASN) as the job `ctx`, then loads them. A database that is already of this
     /// month, or not published yet, is not an error.
     pub fn update_geo(&self, ctx: &JobContext) -> Result<(), JobError> {
-        let fetcher = self.real_geo().map_err(|e| JobError::Failed(e.to_string()))?;
+        let fetcher = self.real_geo();
         // The country database is the one the map needs; the ASN database only adds a network name. A failure of the optional ASN
         // database is logged and shown on the databases' own status line (naming it), and does not fail the job.
         let mut failure = None;
         for source in [COUNTRY, ASN] {
             let mut state = self.state_of(source.id);
-            let r = fetcher.update(source, &mut state, &self.dirs.intel_cache(source.id), ctx);
+            let r = match &fetcher {
+                Ok(fetcher) => fetcher.update(source, &mut state, &self.dirs.intel_cache(source.id), ctx),
+                Err(why) => {
+                    state.status.last_attempt_ms = Some(self.clock.wall_ms());
+                    state.status.error = Some(why.to_string());
+                    Err(GeoError::Fetch(FetchError::Net(why.to_string())))
+                }
+            };
             {
                 let mut store = lock(&self.fetch);
                 store.lists.insert(source.id.to_string(), state);
@@ -603,7 +630,7 @@ impl IntelCentre {
         } else {
             let home = {
                 let mut n = lock(&self.net);
-                if n.home.is_none() {
+                if n.home.is_none() && self.may_go_online().is_ok() {
                     n.home = HomeIp::real(self.clock.clone()).ok().map(Arc::new);
                 }
                 n.home.clone()
@@ -628,7 +655,8 @@ impl IntelCentre {
     /// The user's own location as last found. Until a lookup has run, the OS region setting is read (it needs no network).
     pub fn home(&self) -> HomeInfo {
         let mut h = lock(&self.home);
-        if h.country.is_none() && h.source == HOME_NOT_LOOKED_UP {
+        // The agent of a test reads nothing of the machine it runs on.
+        if self.online && h.country.is_none() && h.source == HOME_NOT_LOOKED_UP {
             *h = region_home();
         }
         h.clone()
@@ -817,7 +845,7 @@ mod tests {
         let r = rig(vec![]);
         let id = add_manual(&r.centre, "Work", "8.8.8.8 # dns\n8.8.0.0/16");
         r.centre.edit(IntelEdit::SetAllow { text: "9.9.9.9".into() }).unwrap();
-        let again = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()));
+        let again = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true);
         let st = again.status();
         assert_eq!(st.lists.len(), 1);
         assert_eq!((st.lists[0].id.as_str(), st.lists[0].name.as_str()), (id.as_str(), "Work"));
@@ -829,6 +857,32 @@ mod tests {
         assert_eq!(st.allow, "9.9.9.9");
         assert!(st.geo.switches.location_databases && st.geo.switches.own_location, "on by default");
         assert!(!st.first_run_note.is_empty() && st.geo.attribution.contains("DB-IP"));
+    }
+
+    /// The agents of the tests are made so, and a list that can't be fetched says why.
+    #[test]
+    fn an_agent_that_may_not_go_online_makes_no_connection() {
+        let r = rig(vec![]);
+        let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), false);
+        let edit = IntelEdit::AddList {
+            name: "Made up".into(),
+            source: NewSource::Url {
+                url: "https://lists.example/bad.txt".into(),
+                every_hours: None,
+            },
+        };
+        let EditOutcome::Added { id } = centre.edit(edit).unwrap() else {
+            panic!()
+        };
+        assert!(centre.update_list(&ctx(), &id).is_err());
+        assert!(centre.update_geo(&ctx()).is_err());
+        centre.find_home(&ctx());
+        let status = centre.status();
+        assert_eq!(status.lists[0].counts.error.as_deref(), Some("This agent doesn't go online."));
+        assert_eq!(status.lists[0].counts.last_attempt_ms, Some(NOW_MS));
+        assert!(status.geo.country.error.is_some());
+        let net = lock(&centre.net);
+        assert!(net.lists.is_none() && net.geo.is_none() && net.home.is_none());
     }
 
     /// The lists files in the data folder, with what they hold.
@@ -850,7 +904,7 @@ mod tests {
         for (damaged, why) in [("{ nope", "damaged"), (r#"{"version": 7}"#, "from a newer Dyno")] {
             let r = rig(vec![]);
             std::fs::write(r.dirs.intel_lists(), damaged).unwrap();
-            let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()));
+            let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true);
             let says = centre.status().lists_error.unwrap();
             assert!(says.contains(why) && says.contains("intel-lists.damaged-"), "{says}");
             add_manual(&centre, "Work", "8.8.8.8");
@@ -858,7 +912,7 @@ mod tests {
             assert_eq!(files.len(), 2, "{files:?}");
             assert_eq!(files[0].1, damaged);
             assert!(files[0].0.starts_with("intel-lists.damaged-") && files[1].1.contains("8.8.8.8"));
-            let next = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone())).status();
+            let next = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true).status();
             assert_eq!((next.lists_error, next.lists.len()), (None, 1));
         }
     }
@@ -869,7 +923,7 @@ mod tests {
         let r = rig(vec![]);
         // A folder in its place can't be read as a file on any system.
         std::fs::create_dir(r.dirs.intel_lists()).unwrap();
-        let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()));
+        let centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true);
         let says = centre.status().lists_error.unwrap();
         assert!(says.contains("could not be read") && says.contains("start Dyno again"), "{says}");
         let refused = centre.edit(IntelEdit::SetAllow { text: "9.9.9.9".into() });

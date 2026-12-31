@@ -355,7 +355,7 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
                 NewSource::Url { url, every_hours } => (
                     ListSource::Url {
                         url: validate_url(&url).map_err(|e| EditError::Url(e.to_string()))?,
-                        schedule: schedule_of(every_hours.or(Some(24))),
+                        schedule: schedule_of(every_hours),
                     },
                     String::new(),
                 ),
