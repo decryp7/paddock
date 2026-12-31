@@ -238,6 +238,36 @@ fn an_older_answer_does_not_take_the_place_of_a_newer_list(cx: &mut TestAppConte
     assert_eq!(count(), 5);
 }
 
+/// The press takes the keyboard from the field, and what was typed is saved or refused then. The button stays under the pointer.
+#[gpui::test]
+fn the_click_that_leaves_a_field_arrives(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<MenuBar>(&stage);
+    let id = names::<MenuBar>(&stage).remove(0);
+    let (field, wrong) = (format!("label-{id}"), format!("label-{id}-wrong"));
+    page.click(&field).type_text("A label that is much too long");
+    let at = page.bounds("add-ring");
+    page.hold("add-ring", 0.0, 0.0);
+    assert_eq!(page.bounds("add-ring"), at);
+    page.release();
+    stage.until("the click arrived", || page.shows("item-ring"));
+    assert!(page.shows(&wrong));
+}
+
+/// So does a line above the list, which may come at any moment.
+#[gpui::test]
+fn a_line_above_the_list_takes_no_click_away(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<MenuBar>(&stage);
+    let at = page.bounds("add-ring");
+    page.hold("add-ring", 0.0, 0.0);
+    tell(&stage, Push::Tray(TrayAvailability::no_host()));
+    assert_eq!(page.bounds("add-ring"), at);
+    page.release();
+    assert!(page.shows("no-place"));
+    stage.until("the click arrived", || page.shows("item-ring"));
+}
+
 /// The agent keeps a text without the spaces at its ends.
 #[gpui::test]
 fn a_space_at_the_end_is_no_unsaved_change(cx: &mut TestAppContext) {

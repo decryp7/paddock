@@ -18,6 +18,7 @@ use gpui::component::input::{InputEvent, InputState};
 use gpui::component::IconName;
 use gpui::field::{self, Choice, Chosen};
 use gpui::number::Region;
+use gpui::press;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
@@ -39,10 +40,17 @@ const TRIES: usize = 2;
 const WIDTH: &str = "width";
 
 /// A line above the list that the person should know.
+#[derive(Clone)]
 struct Hint {
     id: &'static str,
     tone: Tone,
     words: String,
+}
+
+impl Hint {
+    fn new(id: &'static str, tone: Tone, words: String) -> Self {
+        Self { id, tone, words }
+    }
 }
 
 /// What a list shows beside what every list has.
@@ -352,7 +360,11 @@ impl<S: Look> Editor<S> {
                 }
                 editor.stores(&name, window, cx);
             }
-            InputEvent::Blur => editor.stores(&name, window, cx),
+            // The press on something else took the keyboard. A reason must not move that away before the release.
+            InputEvent::Blur => {
+                let name = name.clone();
+                press::after(editor, window, cx, move |editor, window, cx| editor.stores(&name, window, cx));
+            }
             _ => {}
         });
         Control::Text(Typed {
@@ -576,7 +588,8 @@ impl<S: Look> Editor<S> {
             .children(kinds)
     }
 
-    fn known(&self, view: &View<S>, cx: &Context<Self>) -> Div {
+    /// `lines`: what is said above the list.
+    fn known(&self, view: &View<S>, lines: &[Hint], cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let is_on = data::standing(cx).away().is_none() && view.editable;
         let all = &view.layout.placements;
@@ -591,18 +604,13 @@ impl<S: Look> Editor<S> {
             .child(said(t.text.label, count).flex_1().text_color(t.colors.text_muted))
             .child(does("undo-items", "Undo", !view.can_undo || self.works.is_some(), undo))
             .child(does("reset-items", "Back to default", false, Change::Edit(Edit::ResetToDefaults)));
-        let hints = self.look.hints(view, self.was_added, cx);
-        let hints = hints.into_iter().map(|h| note(h.id, h.tone, h.words, cx));
-        let notes = view.notes.iter().map(|n| note("items-note", Tone::Info, n.message.clone(), cx));
-        let trouble = self.trouble.clone().map(|words| note("items-trouble", Tone::Danger, words, cx));
+        let lines = lines.iter().map(|h| note(h.id, h.tone, h.words.clone(), cx));
         let empty = all
             .is_empty()
             .then(|| said(t.text.body, "Nothing is shown here. Add something below."));
         column(t.space.s3)
             .child(said(t.text.body, S::ABOUT).text_color(t.colors.text_muted))
-            .children(hints)
-            .children(notes)
-            .children(trouble)
+            .children(lines)
             .child(top)
             .children(empty)
             .children((0..all.len()).map(|at| self.row(view, at, is_on, cx)))
@@ -652,8 +660,17 @@ impl<S: Look> Part for Editor<S> {
 }
 
 impl<S: Look> Render for Editor<S> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        all(self.asked.read(cx)).draw("items", |view| self.known(view, cx), cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut lines = Vec::new();
+        if let Some(view) = self.seen(cx) {
+            lines = self.look.hints(&view, self.was_added, cx);
+            let notes = view.notes.into_iter();
+            lines.extend(notes.map(|n| Hint::new("items-note", Tone::Info, n.message)));
+        }
+        let trouble = self.trouble.clone();
+        lines.extend(trouble.map(|words| Hint::new("items-trouble", Tone::Danger, words.to_string())));
+        let lines = press::steady("items-lines", lines, window, cx);
+        all(self.asked.read(cx)).draw("items", |view| self.known(view, &lines, cx), cx)
     }
 }
 

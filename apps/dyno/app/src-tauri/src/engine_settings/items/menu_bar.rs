@@ -218,20 +218,19 @@ impl Look for MenuBar {
     }
 
     fn hints(&self, view: &View<Self>, was_added: bool, cx: &App) -> Vec<Hint> {
-        let hint = |id, tone, words: String| Hint { id, tone, words };
         let mut hints = Vec::new();
         if let TrayAvailability::NoHost { hint: words } = &cx.global::<Kept>().0.read(cx).now {
-            hints.push(hint("no-place", Tone::Warning, words.clone()));
+            hints.push(Hint::new("no-place", Tone::Warning, words.clone()));
         }
         if let Some(words) = self.choices.styles.added_note.clone().filter(|_| was_added) {
-            hints.push(hint("was-added", Tone::Info, words));
+            hints.push(Hint::new("was-added", Tone::Info, words));
         }
         let has_numbers = view.layout.placements.iter().any(|p| p.widget.kind() == MenuBarKind::Number);
         if let Some(words) = self.choices.number.note.clone().filter(|_| has_numbers) {
-            hints.push(hint("number-note", Tone::Info, words));
+            hints.push(Hint::new("number-note", Tone::Info, words));
         }
         if view.layout.placements.len() >= MANY {
-            hints.push(hint("many-items", Tone::Info, many(TrayPlatform::current()).into()));
+            hints.push(Hint::new("many-items", Tone::Info, many(TrayPlatform::current()).into()));
         }
         hints
     }
