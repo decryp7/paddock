@@ -195,6 +195,10 @@ fn every_state_has_its_words_and_its_way_on(cx: &mut TestAppContext) {
     unknown.begins();
     unknown.volumes_came(says(Err("The agent is away.")));
     unknown.scans_came(says(Err("The agent is away.")));
+    let mut only_maps = Model::default();
+    only_maps.begins();
+    only_maps.volumes_came(says(Err("No volumes.")));
+    only_maps.scans_came(says(Ok(vec![scanned(1)])));
     for (name, model, shows, not) in [
         (
             "done",
@@ -231,6 +235,7 @@ fn every_state_has_its_words_and_its_way_on(cx: &mut TestAppContext) {
         ("not answering", silent, &["not-answering", "scan", "scan-folder"], &["rings"]),
         ("waits", waits, &["map-waits"], &["again"]),
         ("unknown", unknown, &["again"], &["rings"]),
+        ("only its maps", only_maps, &["no-map", "again"], &["map-waits", "rings"]),
     ] {
         let map = alone(cx, model);
         for part in shows {

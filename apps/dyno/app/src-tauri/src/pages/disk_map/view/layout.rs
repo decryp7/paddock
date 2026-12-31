@@ -147,7 +147,8 @@ impl DiskMap {
         let zone = TimeZone::system();
         let standing = self.standing(cx);
         let when = self.model.volumes_when(&standing, &zone, region);
-        let is_now = self.model.volumes_are_now(&standing);
+        // now: the name of the element for the tests, made of the word that the person reads.
+        let is_now = when == "Now";
         let line = words::full(self.model.volume_now(), &when, &zone, region);
         let when = self.model.shown().map(|s| words::from_when(s, standing.time(), &zone, region));
         let parts = [

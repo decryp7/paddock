@@ -283,11 +283,6 @@ impl Model {
         why(&all(&self.scans).shows(now)).or_else(|| why(&all(&self.volumes).shows(now)))
     }
 
-    /// Whether these are the volumes as they are.
-    pub fn volumes_are_now(&self, now: &Standing) -> bool {
-        matches!(all(&self.volumes).shows(now), Shows::Now(_))
-    }
-
     /// From when the volumes are: "Now", or "Last known at 09:21".
     pub fn volumes_when(&self, now: &Standing, zone: &TimeZone, region: &Region) -> String {
         all(&self.volumes).shows(now).when(now, zone, region)

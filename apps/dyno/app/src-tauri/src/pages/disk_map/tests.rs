@@ -387,11 +387,7 @@ fn a_map_of_an_agent_that_went_is_old() {
     // One that came back and cannot give its list of maps.
     let mut model = page(vec![done(1)]);
     // The space of the volume is of now only when the newest question has its answer (366).
-    let is_now = |model: &Model| {
-        let when = model.volumes_when(&standing(1), &jiff::tz::TimeZone::UTC, &british());
-        assert_eq!(when == "Now", model.volumes_are_now(&standing(1)), "{when}");
-        when == "Now"
-    };
+    let is_now = |model: &Model| model.volumes_when(&standing(1), &jiff::tz::TimeZone::UTC, &british()) == "Now";
     assert!(is_now(&model));
     model.begins();
     assert!(!is_now(&model), "a newer one is on its way");
