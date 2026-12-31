@@ -670,7 +670,11 @@ fn a_schedule_is_added_on_chosen_days_changed_and_removed(cx: &mut TestAppContex
     let form = dialog(&stage, &main);
     form.click("schedule-name").press("enter");
     assert!(form.shows("schedule-repeat-wrong"), "no day is chosen");
-    form.click("workdays").click("day-0").click("schedule-name").press("enter");
+    form.click("workdays").click("day-0");
+    form.click("schedule-stays").press("secondary-a backspace enter");
+    assert!(form.shows("schedule-stays-wrong"), "nothing would happen after the wake");
+    replaces(&form, "schedule-stays", "30");
+    form.press("enter");
     closed(&stage, &main);
     assert_eq!(schedules(&stage)[0].repeat, Repeat::Days { mask: 0b001_1110 });
 
@@ -736,4 +740,68 @@ fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
     };
     sent(agent, RowState::Paused);
     assert!(main.shows("Dyno can't tell about wake timers.") && main.shows("Paused"));
+}
+
+/// What the page asked for didn't come: the reason stands there, and "Try again" asks the real agent.
+#[gpui::test]
+fn what_could_not_be_read_says_why_and_can_be_asked_for_again(cx: &mut TestAppContext) {
+    use crate::data::{Asked, Question};
+    fn fails<Q: Question>(stage: &Stage) {
+        told(stage);
+        let read = stage.cx.update(Asked::<Q>::kept);
+        stage.until("no question is on its way", || !stage.cx.read(|cx| read.read(cx).is_asking()));
+        let why = crate::dto::CommandError::internal("The helper is busy.");
+        stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Err(why), cx)));
+    }
+    let (stage, main) = power(cx, "tab-energy");
+    let asks_again = |button: &str| {
+        stage.until("the reason", || main.shows("The helper is busy."));
+        main.click(button);
+        stage.until("it has answered", || !main.shows("The helper is busy."));
+    };
+    fails::<super::energy::Days>(&stage);
+    asks_again("energy-again");
+    main.click("tab-devices");
+    stage.until("the computers are known", || main.shows("look-near"));
+    fails::<super::devices::ThisOne>(&stage);
+    asks_again("this-computer-again");
+    main.click("look-near");
+    stage.until("nobody is there", || main.shows("nobody-near"));
+    fails::<super::devices::Near>(&stage);
+    asks_again("near-again");
+}
+
+/// A wake that the agent refuses says why, and the next computer can still be woken.
+#[gpui::test]
+fn a_refused_wake_says_why_and_holds_no_other_up(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    let mut known = devices(&stage);
+    known.push(dyno_core::wol::WolDevice {
+        id: 99,
+        name: "Cellar".into(),
+        ..known[0].clone()
+    });
+    told(&stage).wol_changed(dyno_core::wol::WolView {
+        enabled: true,
+        devices: known,
+        can_send: Capability::Known,
+    });
+    stage.until("both are there", || main.shows("wake-99"));
+    main.click("wake-99");
+    stage.until("the reason", || main.shows("wake-result-again"));
+    assert!(devices(&stage)[0].last_wake.is_none());
+    main.click("wake-1");
+    stage.until("what was sent", || main.shows("Through en0 to 192.0.2.255: 3 of 3 sent"));
+}
+
+#[gpui::test]
+fn a_test_wake_is_cancelled_with_its_button_and_says_so(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    main.click("test-wake-1");
+    let cancel = || (1..50).map(|id| format!("job-cancel-{id}")).find(|button| main.shows(button));
+    stage.until("it runs", || cancel().is_some());
+    main.click(&cancel().unwrap());
+    stage.until("it says so", || main.shows("Testing Attic: cancelled"));
 }

@@ -584,6 +584,7 @@ pub(crate) fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -
 }
 
 /// Lets a minute pass for the agent.
+#[cfg(target_os = "macos")]
 fn a_minute_passes(shared: &Arc<dyno_agent::agent::Shared>) {
     for _ in 0..13 {
         shared.power.skew_clock(5_000);
@@ -596,6 +597,8 @@ pub(crate) fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::pow
 }
 
 /// With every window closed the warning of a shutdown could not be seen, so a window opens for it. Only then the agent goes on.
+// Elsewhere Dyno ends with its last window, as long as it has no tray icon.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
     use dyno_core::power::idle::IdleAction;
@@ -629,6 +632,8 @@ fn the_window_comes_to_the_front_for_the_warning_of_a_shutdown(cx: &mut TestAppC
 }
 
 /// Sleep keeps the open work: the system's message is enough, and no window jumps up.
+// Elsewhere Dyno ends with its last window, as long as it has no tray icon.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     use dyno_core::power::idle::IdleAction;
