@@ -2,7 +2,7 @@
 
 use super::asks::{programs, Programs};
 use super::list;
-use super::log::{beside, fact, panel, BESIDE};
+use super::log::{beside, fact, is_wide, panel};
 use super::model;
 use crate::data::{self, Asked};
 use crate::pages::lines::{answered, hears};
@@ -206,7 +206,7 @@ impl Unusual {
 
 impl Render for Unusual {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = f32::from(window.viewport_size().width) >= BESIDE;
+        let wide = is_wide(window);
         let t = *Theme::get(cx);
         let problem = self.forgets.problem.clone().map(|why| (Tone::Danger, why.into()));
         let says = problem.or_else(|| self.says.clone()).map(|(tone, words)| {

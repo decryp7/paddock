@@ -794,6 +794,50 @@ mod in_a_window {
         assert!(main.shows("close-details"), "the list has the keyboard again");
     }
 
+    /// The page in a window of this size, scrolled only so far that the first issue is in sight. No details are open.
+    fn shows_the_first(main: &Page, width: f32, height: f32) {
+        // So high that the whole page has room and stands at its top again.
+        main.press("escape").resize(width, 1600.0);
+        let high = |main: &Page| main.bounds("issues-all").unwrap().size.height;
+        let first = main.bounds("row-1").unwrap().bottom() - main.bounds("issues-all").unwrap().top();
+        main.resize(width, height);
+        let below = f32::from(first - high(main)).max(0.0);
+        main.point_at("issues-all", 0.0, 6.0 - f32::from(high(main)) / 2.0);
+        main.scroll_here(0.0, -below.ceil(), gpui::Modifiers::default());
+        assert!(in_sight(main, "row-1") && !in_sight(main, "close-details"), "at {width}");
+    }
+
+    fn in_sight(main: &Page, name: &str) -> bool {
+        let page = main.bounds("issues-all").unwrap();
+        main.bounds(name)
+            .is_some_and(|it| it.top() >= page.top() && it.bottom() <= page.bottom())
+    }
+
+    /// Below the list the details can be out of sight, and then a choice would seem to do nothing.
+    #[gpui::test]
+    fn in_a_narrow_window_a_chosen_issue_brings_its_details_in_sight(cx: &mut TestAppContext) {
+        let (_stage, main, _) = page_with_three(cx);
+        for (width, height) in [(1024.0, 768.0), (900.0, 600.0)] {
+            shows_the_first(&main, width, height);
+            main.click("row-1");
+            assert!(in_sight(&main, "close-details") && in_sight(&main, "row-1"), "a click at {width}");
+            shows_the_first(&main, width, height);
+            let before = main.bounds("search-issues");
+            main.press("down up");
+            assert!(before.is_some());
+            assert_eq!(main.bounds("search-issues"), before, "the arrow keys move no list at {width}");
+            assert!(!in_sight(&main, "close-details"), "at {width}");
+            main.press("enter");
+            assert!(in_sight(&main, "close-details") && in_sight(&main, "row-1"), "Enter at {width}");
+        }
+        // Beside the list the details begin where it begins.
+        shows_the_first(&main, 1200.0, 600.0);
+        let before = main.bounds("search-issues");
+        main.click("row-1");
+        assert!(before.is_some());
+        assert_eq!(main.bounds("search-issues"), before, "beside the list nothing moves");
+    }
+
     #[gpui::test]
     fn the_menu_of_a_row_does_the_same(cx: &mut TestAppContext) {
         let (stage, main, _) = page_with_three(cx);

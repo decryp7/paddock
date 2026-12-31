@@ -16,12 +16,13 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::component::IconName;
 use gpui::field::Field;
 use gpui::number::Region;
+use gpui::press;
 use gpui::select::selectable;
 use gpui::table::{Event, Table};
 use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::state::Instead;
@@ -29,7 +30,7 @@ use paddock_desktop::state::Instead;
 /// So many programs are named.
 const APPS: usize = 5;
 /// From this width of the window on the details stand beside the list, below that under it.
-pub(super) const BESIDE: f32 = 1_100.0;
+const BESIDE: f32 = 1_100.0;
 const DETAILS: f32 = 340.0;
 /// The list is at least so high. In a low window the page scrolls.
 const LEAST: f32 = 300.0;
@@ -43,6 +44,8 @@ pub(super) struct Log {
     search: Entity<InputState>,
     /// The issue whose details are open. What was logged doesn't change, so it stays when the list moves on.
     shown: Option<Issue>,
+    /// How far the page is scrolled.
+    place: ScrollHandle,
     pub(super) axis: Entity<Axis>,
     /// From when to when the chart goes.
     days: Option<(i64, i64)>,
@@ -74,9 +77,16 @@ impl Log {
         });
         let mut tab = Self {
             _hears: [
-                cx.subscribe(&table, |tab, _, event: &Event<Key>, cx| {
-                    if let Event::Selected(Key::Issue(id)) | Event::Opened(Key::Issue(id)) = event {
-                        tab.shows(id, cx);
+                cx.subscribe_in(&table, window, |tab, _, event: &Event<Key>, window, cx| {
+                    let (id, is_opened) = match event {
+                        Event::Selected(Key::Issue(id)) => (id, false),
+                        Event::Opened(Key::Issue(id)) => (id, true),
+                        _ => return,
+                    };
+                    tab.shows(id, cx);
+                    // Whoever goes through the list with the arrow keys keeps it where it is.
+                    if is_opened || !window.last_input_was_keyboard() {
+                        press::after(tab, window, cx, Self::brings_in_sight);
                     }
                 }),
                 cx.subscribe(&apps, |tab, _, event: &Event<_>, cx| {
@@ -103,6 +113,7 @@ impl Log {
             kinds,
             search,
             shown: None,
+            place: ScrollHandle::new(),
             axis,
             days: None,
             chart,
@@ -184,6 +195,14 @@ impl Log {
         let issue = self.table.read(cx).rows().issue(id).cloned();
         if issue.is_some() {
             self.shown = issue;
+            cx.notify();
+        }
+    }
+
+    /// Below the list the details can be out of sight. The list and they end the page, so at its end both are seen.
+    fn brings_in_sight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_wide(window) {
+            self.place.scroll_to_bottom();
             cx.notify();
         }
     }
@@ -346,8 +365,10 @@ impl Log {
         let most = (!read.issues.is_empty()).then(|| self.most(cx));
         column(t.space.s3)
             .id("issues-all")
+            .debug_selector(|| "issues-all".into())
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.place)
             .child(self.bar(read, cx))
             .children(gaps)
             .child(self.steady(read, cx))
@@ -355,6 +376,11 @@ impl Log {
             .child(self.all(read, wide, cx))
             .into_any_element()
     }
+}
+
+/// Whether the details have room beside the list.
+pub(super) fn is_wide(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) >= BESIDE
 }
 
 /// A list in its frame, and the details beside it or below.
@@ -422,7 +448,7 @@ pub(super) fn panel(
 
 impl Render for Log {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = f32::from(window.viewport_size().width) >= BESIDE;
+        let wide = is_wide(window);
         let escape = cx.listener(|tab: &mut Self, e: &KeyDownEvent, window, cx| {
             // The first Escape ends the details, and the keyboard goes back to the row.
             if e.keystroke.key == "escape" && tab.shown.is_some() {
