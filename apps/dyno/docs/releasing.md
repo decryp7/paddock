@@ -47,6 +47,8 @@ page (`kit/paddock-desktop/src/updates.rs`).
 - **Each package replaces its own kind.** The app and the AppImage are replaced in their folder, without an administrator. For the `.deb`
   `pkexec` asks for the password, and `paddock-setup` checks the file again with raised rights before `dpkg` gets it. On Windows
   `paddock-setup.exe` does the same behind one permission prompt and starts the installer.
+- **Nothing of Dyno runs while its files are replaced.** Before an install the agent ends, the service's too, and an end that isn't proven refuses
+  the update. The new version starts the service again; Dyno does it itself when it stays or when the update went in at a quit.
 - **A failed install changes nothing.** The old version starts again and says why.
 
 ## Signing: the family updater key

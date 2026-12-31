@@ -238,7 +238,7 @@ commands. Sleep, shut down, timed actions and scheduled wakes are never tools.
 ## What Dyno writes
 
 **Built.** Dyno keeps its own data. Taming, cleanup and tuning are dropped ([ADR 0021](adr/0021-monitoring-only.md)); keep awake, Wake-on-LAN, scheduled wakes and sleep, hibernate (Windows and Linux) or shut-down after idle or at a set time run as you set them up ([ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). The agent runs with your own rights, and a figure the OS withholds says *Unavailable* with the reason
-(user guide, [Running with your own rights](user-guide.md#running-with-your-own-rights)). An optional administrator helper, turned on in Settings, reads what needs administrator rights, sets Dyno's own scheduled wakes (macOS, Linux) and installs the pinned disk-health tool on request (Windows), with an audit log (ADR 0027). Tests act only on processes and folders they create.
+(user guide, [Running with your own rights](user-guide.md#running-with-your-own-rights)). An optional administrator helper, turned on in Settings, reads what needs administrator rights, sets Dyno's own scheduled wakes (macOS, and Linux with the `.deb`) and installs the pinned disk-health tool on request (Windows), with an audit log (ADR 0027). Tests act only on processes and folders they create.
 
 ## Extensibility
 

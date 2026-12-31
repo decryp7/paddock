@@ -86,11 +86,16 @@ opens the page and looks, unless an update is waiting there already.
 | Linux, `.deb` | The system asks for an administrator's password and installs the package |
 | Linux, AppImage | The new file takes the place of the old one, under the same name. You must be allowed to change its folder |
 
-On macOS and with the AppImage you can also turn on **Install it when the program quits**. Then nothing is restarted now.
+On macOS and with the AppImage you can also turn on **Install it when the program quits**. Then nothing is restarted now. If Dyno
+goes on measuring after you quit it, it does so after this install too.
 
 **What a restart ends.** Dyno stops measuring for a moment. A benchmark that runs is cancelled, and **Keep awake** ends. What you
 planned for later still comes. A sleep or shutdown whose warning has begun, or whose time falls into the restart, isn't carried out; Power
 and the Dashboard say so.
+
+**The helper** for Administrator readings goes on as it is, and so do the wakes that it has set. When a newer one came with the update, the
+settings say "On, update available" under **Administrator readings**. Choose **Update the helper**; the system asks for your permission. If
+they say "Too old for this Dyno", its readings stop until you do that.
 
 **If it doesn't work,** the version that you have stays, and the page says why and what helps. Do what the page says. Install by hand
 only when the page offers it, never after a failed signature check.
@@ -577,7 +582,7 @@ What it can add (each only on some systems; the settings show those of yours):
 | --- | --- |
 | Windows | All accounts' processes, network traffic of each program, disk health, what keeps the computer awake. It also installs the disk health tool when you ask |
 | macOS | All accounts' processes, login items and background tasks, the rules of the packet filter, temperatures, fans and the energy of the processor. It also sets your scheduled wakes |
-| Linux | All accounts' processes, which program holds a socket or a file, the nftables rules, disk health, memory modules. It also sets your scheduled wakes |
+| Linux, only with the `.deb` | All accounts' processes, which program holds a socket or a file, the nftables rules, disk health, memory modules. It also sets your scheduled wakes |
 
 **Who sees what:** the account that turned it on and administrators see everything. Any other account sees its own programs and those of
 the system, and the rest as "Other users". The helper writes down every change that somebody asks for; **Show** in the

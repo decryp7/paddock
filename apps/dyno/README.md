@@ -30,7 +30,7 @@ New here? The [user guide](docs/user-guide.md) begins with the first ten minutes
 
 A per-user **agent** measures and keeps the history whether or not the window is open; an unprivileged **app** (window
 and tray) shows it and sends requests over one local IPC; a pure Rust **core** holds every rule (grouping, diagnosis,
-alarms, health, forecasts); thin **adapters** per OS read the counters. Everything runs with your own rights: what the OS shows only to administrators is marked *Unavailable* with the reason. An optional administrator helper reads those figures, sets Dyno's own scheduled wakes (macOS, Linux) and installs the pinned disk-health tool on request (Windows). Details: [architecture](docs/architecture.md) and every diagram in
+alarms, health, forecasts); thin **adapters** per OS read the counters. Everything runs with your own rights: what the OS shows only to administrators is marked *Unavailable* with the reason. An optional administrator helper reads those figures, sets Dyno's own scheduled wakes (macOS, and Linux with the `.deb`) and installs the pinned disk-health tool on request (Windows). Details: [architecture](docs/architecture.md) and every diagram in
 [docs/design.md](docs/design.md).
 
 ## Why Dyno
