@@ -14,7 +14,9 @@ pub use connection::{Agent, Env, IpcAgent, Problem};
 use args::{Command, Invocation};
 use dyno_core::metrics::Reading;
 use dyno_core::protocol::{LiveDetail, Reply, Request};
+use dyno_core::time::Timestamp;
 use std::io::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The arguments for the agent's own command line when `args` is `agent ...` (`dyno agent --version`): the agent program is
 /// a GUI-subsystem program on Windows (so the login entry opens no console window) and cannot print or return its exit code
@@ -142,6 +144,12 @@ fn data<T: serde::Serialize>(json: bool, v: &T, text: impl FnOnce() -> String) -
     }
 }
 
+/// The line under a list that the agent keeps for a while.
+fn read_ago(at: Timestamp) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    render::read_ago(at, Timestamp(i64::try_from(now).unwrap_or(i64::MAX)))
+}
+
 fn execute(agent: &dyn Agent, i: &Invocation) -> Result<String, Problem> {
     let json = i.json;
     match &i.command {
@@ -176,18 +184,18 @@ fn execute(agent: &dyn Agent, i: &Invocation) -> Result<String, Problem> {
             }
         }
         Command::CountersList { object: None } => match agent.call(Request::CounterObjects)? {
-            Reply::CounterObjects(l) => Ok(data(json, &*l, || render::objects_text(&l))),
+            Reply::CounterObjects(l) => Ok(data(json, &*l, || render::objects_text(l.value()) + &read_ago(l.at()))),
             _ => Err(unexpected()),
         },
         Command::CountersList { object: Some(name) } => match agent.call(Request::CounterObject { name: name.clone() })? {
-            Reply::CounterObject(o) => Ok(data(json, &*o, || render::object_text(&o))),
+            Reply::CounterObject(o) => Ok(data(json, &*o, || render::object_text(o.value()) + &read_ago(o.at()))),
             _ => Err(unexpected()),
         },
         Command::CountersSearch { query } => match agent.call(Request::CounterSearch {
             query: query.clone(),
             limit: 50,
         })? {
-            Reply::CounterHits(h) => Ok(data(json, &h, || render::hits_text(&h))),
+            Reply::CounterHits(h) => Ok(data(json, &h, || render::hits_text(h.value()) + &read_ago(h.at()))),
             _ => Err(unexpected()),
         },
         Command::CountersGet { paths } => counters_get(agent, paths, json),

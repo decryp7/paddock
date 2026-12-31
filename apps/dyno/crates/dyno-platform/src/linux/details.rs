@@ -10,6 +10,7 @@ use crate::parse::linux_net::{parse_table, Proto};
 use crate::parse::linux_proc::{cpus_allowed, maps_files, socket_inode, stat_nice, status_field, user_service};
 use crate::processes::DetailsProbe;
 use crate::signatures::CachedSignatures;
+use dyno_core::metrics::Reading;
 use dyno_core::ports::SignatureProbe;
 use dyno_core::process::{Connection, ListOrReason, Priority, ProcessDetails, ProcessRef, SignatureInfo, MAX_DETAIL_ITEMS};
 use std::collections::HashSet;
@@ -87,16 +88,19 @@ fn file_targets(targets: &[String]) -> Vec<String> {
 }
 
 impl LinuxDetails {
-    fn connections(&self, base: &Path, targets: &[String]) -> Vec<Connection> {
+    fn connections(&self, base: &Path, targets: &[String]) -> Result<Vec<Connection>, String> {
         let inodes: HashSet<u64> = targets.iter().filter_map(|t| socket_inode(t)).collect();
         if inodes.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        let mut read = false;
         let mut out = Vec::new();
         for proto in Proto::ALL {
             // The process's own network namespace first (containers), then the host's.
             let text =
                 read_text(&base.join("net").join(proto.file())).or_else(|| read_text(&self.paths.proc.join("net").join(proto.file())));
+            // The kernel may lack IPv6, and then its two tables. Without any table nothing is known.
+            read |= text.is_some();
             for row in text.map(|t| parse_table(&t, proto)).unwrap_or_default() {
                 if inodes.contains(&row.inode) {
                     out.push(Connection {
@@ -108,19 +112,33 @@ impl LinuxDetails {
                 }
             }
         }
-        out
+        if read {
+            Ok(out)
+        } else {
+            Err("Linux does not give its lists of connections (/proc/net).".into())
+        }
     }
 
-    fn startup_source(&self, base: &Path, exe: Option<&Path>) -> Option<String> {
-        if let Some(exe) = exe {
-            let exe_name = exe.file_name()?.to_str()?.to_string();
+    /// What starts the program at login. A folder or file that can't be read leaves it open, unless something else names the program.
+    fn startup_source(&self, base: &Path, exe: Option<&Path>) -> Result<Option<String>, String> {
+        let mut unread: Option<String> = None;
+        let exe_name = exe.and_then(|exe| exe.file_name()?.to_str());
+        if let (Some(exe), Some(exe_name)) = (exe, exe_name) {
             for dir in &self.autostart {
-                let Ok(entries) = std::fs::read_dir(dir) else { continue };
+                let entries = match std::fs::read_dir(dir) {
+                    Ok(entries) => entries,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        unread.get_or_insert(format!("{} could not be read: {e}.", dir.display()));
+                        continue;
+                    }
+                };
                 for e in entries.flatten().take(500) {
                     if e.path().extension().and_then(|x| x.to_str()) != Some("desktop") {
                         continue;
                     }
                     let Some(entry) = read_text(&e.path()).map(|t| desktop_entry::parse(&t)) else {
+                        unread.get_or_insert(format!("{} could not be read.", e.path().display()));
                         continue;
                     };
                     let Some(program) = desktop_entry::exec_program(&entry.exec) else {
@@ -137,14 +155,31 @@ impl LinuxDetails {
                         } else {
                             entry.name
                         };
-                        return Some(format!("Autostart entry \"{name}\""));
+                        return Ok(Some(format!("Autostart entry \"{name}\"")));
                     }
                 }
             }
         }
-        let unit = read_text(&base.join("cgroup")).and_then(|t| user_service(&t))?;
-        Some(format!("systemd user service {unit}"))
+        if exe_name.is_none() {
+            unread.get_or_insert("The program file is not known.".into());
+        }
+        let Some(cgroup) = read_text(&base.join("cgroup")) else {
+            return Err(unread.unwrap_or_else(|| "Linux does not tell which service it belongs to.".into()));
+        };
+        match (user_service(&cgroup), unread) {
+            (Some(unit), _) => Ok(Some(format!("systemd user service {unit}"))),
+            (None, Some(why)) => Err(why),
+            (None, None) => Ok(None),
+        }
     }
+}
+
+/// What `/proc` tells of a process, or that it doesn't.
+fn told<T>(read: Option<T>) -> Reading<T> {
+    read.map_or_else(
+        || Reading::unavailable("Linux does not tell it for this process."),
+        Reading::Available,
+    )
 }
 
 impl DetailsProbe for LinuxDetails {
@@ -152,21 +187,28 @@ impl DetailsProbe for LinuxDetails {
         let base = self.paths.pid(target.pid);
         let status = read_text(&base.join("status")).unwrap_or_default();
         let nice = read_text(&base.join("stat")).and_then(|t| stat_nice(&t));
-        details.priority = nice.map(Priority::from_nice);
-        details.efficiency_mode = nice.map(|n| n >= EFFICIENCY_NICE);
-        details.affinity = cpus_allowed(&status);
-        if let Some(n) = status_field(&status, "Threads").and_then(|v| v.parse::<u32>().ok()) {
-            details.threads = Some(n);
+        details.priority = told(nice.map(Priority::from_nice));
+        details.efficiency_mode = told(nice.map(|n| n >= EFFICIENCY_NICE));
+        details.affinity = told(cpus_allowed(&status));
+        details.threads = told(status_field(&status, "Threads").and_then(|v| v.parse().ok()));
+        // Everybody may read it. It is empty for a thread of the kernel.
+        match std::fs::read(base.join("cmdline")) {
+            Ok(text) if text.is_empty() => details.command_line = ListOrReason::capped(Vec::new()),
+            Ok(_) => {}
+            Err(e) => details.command_line = ListOrReason::Unavailable(format!("Linux does not give it: {e}.")),
         }
         match descriptors(&base) {
             Ok((targets, total)) => {
-                details.handles = Some(u32::try_from(total).unwrap_or(u32::MAX));
+                details.handles = Reading::Available(u32::try_from(total).unwrap_or(u32::MAX));
                 details.open_files = ListOrReason::capped(file_targets(&targets));
-                details.connections = ListOrReason::capped(self.connections(&base, &targets));
+                details.connections = self
+                    .connections(&base, &targets)
+                    .map_or_else(ListOrReason::Unavailable, ListOrReason::capped);
             }
             Err(reason) => {
                 details.open_files = ListOrReason::Unavailable(reason.clone());
-                details.connections = ListOrReason::Unavailable(reason);
+                details.connections = ListOrReason::Unavailable(reason.clone());
+                details.handles = Reading::Unavailable(reason);
             }
         }
         details.modules = match read_text(&base.join("maps")) {
@@ -187,7 +229,7 @@ impl DetailsProbe for LinuxDetails {
                 .unwrap_or_else(|| SignatureInfo::Unknown("The signature check gave no answer for this file".into())),
             None => SignatureInfo::Unknown("The program file is unknown".into()),
         };
-        details.startup_source = self.startup_source(&base, exe);
+        details.startup_source = Reading::from_result(self.startup_source(&base, exe));
     }
 }
 
@@ -215,19 +257,19 @@ mod tests {
                 owner: Owner::Own,
                 state: RunState::Running,
             },
-            command_line: vec![],
-            cwd: None,
-            priority: None,
-            affinity: None,
-            efficiency_mode: None,
-            threads: None,
-            handles: None,
-            parents: vec![],
+            command_line: ListOrReason::Unavailable("n/a".into()),
+            cwd: Reading::unavailable("n/a"),
+            priority: Reading::unavailable("n/a"),
+            affinity: Reading::unavailable("n/a"),
+            efficiency_mode: Reading::unavailable("n/a"),
+            threads: Reading::unavailable("n/a"),
+            handles: Reading::unavailable("n/a"),
+            parents: ListOrReason::Unavailable("n/a".into()),
             signature: SignatureInfo::Unknown("n/a".into()),
             open_files: ListOrReason::Unavailable("n/a".into()),
             connections: ListOrReason::Unavailable("n/a".into()),
             modules: ListOrReason::Unavailable("n/a".into()),
-            startup_source: None,
+            startup_source: Reading::unavailable("n/a"),
         }
     }
 

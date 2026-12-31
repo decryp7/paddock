@@ -7,6 +7,7 @@
 //! password. Relaying through another Dyno is not built (D8).
 
 use crate::agent::{lock, now, Shared};
+use dyno_core::metrics::Reading;
 use dyno_core::power::Capability;
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::wol::plan::plan_sends;
@@ -167,16 +168,21 @@ impl WolCentre {
             .map_err(|e| internal(format!("The neighbour table could not be read: {e}")))?;
         let found = all.len();
         let mut out = candidates(all, &self.devices(shared)?);
-        // Names come from the Network page's resolver (bounded, cached, with its own deadline); an address that has none stays blank.
+        // Names come from the Network page's resolver (bounded, cached, with its own deadline); each address says why it has none.
         let ips: Vec<String> = out
             .iter()
             .map(|n| n.ip.clone())
             .take(dyno_core::network_names::MAX_RESOLVE)
             .collect();
-        if let Ok(names) = shared.network.resolve(&ips) {
-            for n in out.iter_mut() {
-                n.name = names.iter().find(|h| h.address == n.ip).and_then(|h| h.name.clone());
-            }
+        let names = shared.network.resolve(&ips);
+        for n in out.iter_mut() {
+            n.name = match &names {
+                Err(e) => Reading::unavailable(e.message.clone()),
+                Ok(names) => names.iter().find(|h| h.address == n.ip).map_or_else(
+                    || Reading::unavailable("Dyno asks for the names of the first ones only: the list is long."),
+                    |h| h.name.clone(),
+                ),
+            };
         }
         log::info!(target: "dyno_agent::wol", "neighbour table read: {found} entries, {} unsaved, in {} ms", out.len(), t.elapsed().as_millis());
         Ok(out)

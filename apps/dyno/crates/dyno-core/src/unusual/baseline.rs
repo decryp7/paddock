@@ -127,10 +127,10 @@ pub struct UnusualItem {
     pub key: String,
     /// Executable name.
     pub name: String,
-    /// Full path, when readable.
+    /// Full path. `None`: it could not be read, or it has none (a thread of the kernel).
     pub exe: Option<String>,
-    /// The publisher, when signed and checked.
-    pub publisher: Option<String>,
+    /// Whether it is signed and by whom, as far as Dyno checked.
+    pub signing: Signing,
     /// When it was first seen.
     pub first_seen: Timestamp,
     /// When it was last seen.
@@ -403,10 +403,7 @@ impl Baseline {
                     key: e.key.clone(),
                     name: e.name.clone(),
                     exe: e.exe.clone(),
-                    publisher: match &e.signing {
-                        Signing::Signed(who) => Some(who.clone()),
-                        _ => None,
-                    },
+                    signing: e.signing.clone(),
                     first_seen: e.first_seen,
                     last_seen: e.last_seen,
                     running: e.last_seen.millis() > 0 && now.since(e.last_seen) < RUNNING_MS,

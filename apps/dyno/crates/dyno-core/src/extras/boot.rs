@@ -28,7 +28,7 @@ pub struct BootRow {
     pub at: Timestamp,
     /// Seconds until the system was up, when known.
     pub boot_secs: Option<f32>,
-    /// Seconds until it was ready for use (settled), when known.
+    /// Seconds until it was ready for use (settled). `None`: as in [`crate::protocol::BootRecord::ready_secs`].
     pub ready_secs: Option<f32>,
 }
 
@@ -47,6 +47,8 @@ pub struct BootReport {
     pub boots: Vec<BootRow>,
     /// What slowed the last start-up, slowest first.
     pub slowest: Vec<BootStep>,
+    /// When the computer started. `slowest` and `last_total_secs` are of this start-up.
+    pub started: Option<Timestamp>,
     /// How long the start-up took since which the computer runs, when the OS tells. It need not be among `boots`: only one that Dyno saw
     /// is recorded.
     pub last_total_secs: Option<f32>,

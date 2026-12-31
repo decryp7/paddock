@@ -68,7 +68,7 @@ pub struct CpuSample {
     /// Base (nominal) frequency in MHz, 0 when unknown. A current frequency far below it under load hints at
     /// thermal or power throttling.
     pub base_frequency_mhz: u32,
-    /// Kind of each logical core, same length as `per_core` (or empty when the OS exposes no topology).
+    /// Kind of each logical core, same length as `per_core` . Empty: all cores are alike, or the system did not say.
     #[serde(default)]
     pub core_kinds: Vec<CoreKind>,
     /// Current frequency of each logical core in MHz, same length as `per_core` (or empty when unknown).
@@ -161,6 +161,8 @@ pub struct DiskSample {
     pub free: u64,
     /// Whether the volume is removable.
     pub removable: bool,
+    /// When `total` and `free` were read: up to a minute before the sample, longer when the system doesn't answer.
+    pub read_at: Timestamp,
 }
 
 /// Disk activity over all physical disks.
@@ -352,6 +354,7 @@ pub(crate) mod fixtures {
                 total: 500 << 30,
                 free: 200 << 30,
                 removable: false,
+                read_at: crate::time::Timestamp(0),
             }],
             disk_io: DiskIo {
                 read_bps: 1e6,

@@ -39,6 +39,7 @@ use crate::supervise::{run_owner, spawn_ticker, Transitions};
 use dyno_agent::discovery::Discovery;
 use dyno_agent::paths::Dirs;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::{activity::ActivityEntry, alerts::Alert};
 #[cfg(any(target_os = "macos", test))]
 pub use launchd::LaunchdLauncher;
@@ -88,7 +89,7 @@ pub trait Sink: Send + Sync {
     /// A disk scan's status changed (at most four per second, a final one at the end).
     fn disk_scan(&self, _status: dyno_core::disk::scan::DiskScanStatus) {}
     /// The volumes mounted now changed.
-    fn disk_volumes(&self, _volumes: Vec<dyno_core::disk::volume::Volume>) {}
+    fn disk_volumes(&self, _volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {}
     /// A job's status changed (the newest of each job; a final state always arrives). The shell relays it as `paddock://jobs`.
     fn job(&self, _status: paddock_jobs::wire::WireSnapshot) {}
     /// A surface's widget layout was edited (by any window).
@@ -123,11 +124,11 @@ pub trait Agent: Send + Sync {
     /// # Errors
     /// Why there is no answer, with the next step.
     fn call(&self, request: Request) -> Result<Reply, CommandError>;
-    /// The same, but only when it is this agent that would get it.
+    /// The same, with what the asker wants. `only`: when it is this agent that would get it.
     ///
     /// # Errors
     /// As [`Agent::call`], and when it is another one.
-    fn call_only(&self, request: Request, agent: &AgentRun) -> Result<Reply, CommandError>;
+    fn call_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError>;
     /// The same with a wait of at most `limit`.
     ///
     /// # Errors
@@ -141,8 +142,8 @@ impl Agent for AgentLink {
     fn call(&self, request: Request) -> Result<Reply, CommandError> {
         AgentLink::call(self, request)
     }
-    fn call_only(&self, request: Request, agent: &AgentRun) -> Result<Reply, CommandError> {
-        AgentLink::call_only(self, request, agent)
+    fn call_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        AgentLink::call_as(self, request, wants, only)
     }
     fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError> {
         AgentLink::call_within(self, request, limit)
@@ -595,16 +596,17 @@ impl AgentLink {
     /// [`AgentLink::call`] with the caller's own time limit (an MCP tool must answer inside the server's call limit, or the server
     /// abandons the call and the thread stays blocked here).
     pub fn call_within(&self, request: Request, timeout: Duration) -> Result<Reply, CommandError> {
-        self.send(request, timeout, None)
+        self.send(request, Wants::WhatIsKept, timeout, None)
     }
 
-    /// [`AgentLink::call`], but only when the request goes to this agent: its numbers mean something else to another one.
-    pub fn call_only(&self, request: Request, agent: &AgentRun) -> Result<Reply, CommandError> {
+    /// [`AgentLink::call`] with what the asker wants. `only`: when the request goes to this agent, because its numbers mean something else
+    /// to another one.
+    pub fn call_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         let timeout = timeout_for(&request);
-        self.send(request, timeout, Some(agent))
+        self.send(request, wants, timeout, only)
     }
 
-    fn send(&self, request: Request, timeout: Duration, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+    fn send(&self, request: Request, wants: Wants, timeout: Duration, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         debug_assert!(
             std::thread::current().name() != Some("dyno-link"),
             "a request on the supervisor's owner thread would block it"
@@ -622,7 +624,11 @@ impl AgentLink {
             return Err(self.failed(&name, error, None));
         }
         let mut chain = None;
-        let result = match peer.call(Message::Request(Box::new(request)), timeout) {
+        let asks = Message::Request {
+            request: Box::new(request),
+            wants,
+        };
+        let result = match peer.call(asks, timeout) {
             Ok(Message::Reply(r)) => (*r).map_err(CommandError::from),
             Ok(_) => Err(CommandError::internal("The agent sent something unexpected.")),
             Err(IpcError::Timeout) => Err(CommandError::new(ErrorCode::Timeout, "The agent did not answer in time.")),

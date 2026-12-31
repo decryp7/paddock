@@ -295,7 +295,7 @@ impl Executor {
                     spawn("dyno-ask", move || {
                         paddock_proc::cleanup::logged(
                             "asking the agent to exit",
-                            p.call(Message::Request(Box::new(Request::Shutdown)), REQUEST_TIMEOUT),
+                            p.call(Message::request(Request::Shutdown), REQUEST_TIMEOUT),
                         );
                         p.close();
                     });

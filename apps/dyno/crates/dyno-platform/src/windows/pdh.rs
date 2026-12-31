@@ -273,9 +273,9 @@ mod tests {
     #[test]
     fn reads_counters_on_this_machine() {
         let mut s = SysinfoSensors::new(Box::new(WinProbe::new()));
-        let _ = s.sample(Timestamp(0));
+        let _ = s.sample(Timestamp(0)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let x = s.sample(Timestamp(1));
+        let x = s.sample(Timestamp(1)).unwrap();
         let c = x.memory.commit.value().expect("commit");
         assert!(c.limit >= c.used && c.used > 0);
         assert!(

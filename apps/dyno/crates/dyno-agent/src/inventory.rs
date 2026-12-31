@@ -1,16 +1,21 @@
-//! The hardware inventory: read once (warmed on a background thread at agent start, or on the first request) and
-//! cached, never in the sampling loop. The slow part (the memory slot table) runs without holding the core lock.
+//! The hardware inventory: the processor and the memory are read once (warmed on a background thread at agent start, or on the first
+//! request), never in the sampling loop. The slow part (the memory slot table) runs without holding the core lock.
 
 use crate::agent::{lock, Shared};
-use dyno_core::inventory::{CpuInfo, DiskInfo, MemoryLayout, SystemInventory};
+use crate::keeps::Keeps;
+use dyno_core::inventory::{CpuInfo, DiskInfo, MemoryLayout, SystemInventory, Unavailable};
 use dyno_core::metrics::Reading;
+use dyno_core::process::ListOrReason;
+use dyno_core::read_at::{ReadAt, Wants};
+use dyno_core::read_via::ReadVia;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Starts reading the inventory in the background so the first request is instant. Failure to spawn is harmless:
 /// the first request reads it.
 pub fn warm(shared: &Arc<Shared>) {
     in_background(shared.clone(), |s| {
-        let _ = get(&s);
+        get(&s, Wants::WhatIsKept);
     });
 }
 
@@ -23,82 +28,89 @@ fn in_background<T: Send + 'static>(state: T, read: impl FnOnce(T) + Send + 'sta
     });
 }
 
-/// The inventory, from the cache when present. What the helper reads (the memory slots) is read again when the helper epoch moves:
-/// the helper coming up after the first read must not leave "turn it on" on the page.
-pub fn get(shared: &Shared) -> SystemInventory {
-    let epoch = lock(&shared.memory).epoch();
-    if let Some(i) = fresh(shared, epoch) {
-        return i;
-    }
-    // One reader at a time (the warm-up thread and a request can arrive together), and wait a moment for the first
-    // sample so the volumes are known; otherwise the two would cache different answers.
-    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(i) = fresh(shared, epoch) {
-        return i;
-    }
-    let cached = lock(&shared.core).inventory.clone();
-    if let Some(old) = cached {
-        let (memory, via) = read_memory(shared, old.memory.total());
-        let inv = SystemInventory::new(old.os, old.host_name, old.cpu, memory, old.disks).with_memory_via(via);
-        let mut core = lock(&shared.core);
-        core.inventory = Some(inv.clone());
-        core.inventory_epoch = epoch;
-        return inv;
-    }
-    for _ in 0..30 {
-        if lock(&shared.core).recent.back().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let (total, disks) = {
-        let core = lock(&shared.core);
-        let sample = core.recent.back();
-        (
-            sample.map_or(0, |s| s.memory.total),
-            sample
-                .map(|s| {
-                    s.disks
-                        .iter()
-                        .map(|d| DiskInfo {
-                            name: d.name.clone(),
-                            total_bytes: d.total,
-                            removable: d.removable,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        )
-    };
-    let total = if total > 0 { total } else { os_total_memory() };
-    let (memory, via) = read_memory(shared, total);
-    let inv = SystemInventory::new(os_name(), sysinfo::System::host_name().ok(), cpu_info(), memory, disks).with_memory_via(via);
-    let mut core = lock(&shared.core);
-    core.inventory = Some(inv.clone());
-    core.inventory_epoch = epoch;
-    inv
+/// What doesn't change while the computer runs: the processor, and the memory with who read it.
+#[derive(Clone)]
+pub struct Machine {
+    cpu: Reading<CpuInfo>,
+    memory: Reading<MemoryLayout>,
+    via: ReadVia,
 }
 
-/// The cached inventory, when its helper readings were made at `epoch`.
-fn fresh(shared: &Shared, epoch: u64) -> Option<SystemInventory> {
-    let core = lock(&shared.core);
-    core.inventory.clone().filter(|_| core.inventory_epoch == epoch)
+/// Where the machine is kept, as long as the agent runs. What could not be read is read again for the next one who asks.
+pub fn keeps() -> Keeps<Machine> {
+    Keeps::when(Duration::MAX, |m: &Machine| m.cpu.value().is_some() && m.memory.value().is_some())
+}
+
+/// The inventory. The disks are those of the newest measurement, so one that was plugged in later is among them. What the helper reads
+/// (the memory slots) is read again when the helper epoch moves: the helper coming up after the first read must not leave "turn it on" on
+/// the page.
+pub fn get(shared: &Shared, wants: Wants) -> SystemInventory {
+    let epoch = lock(&shared.memory).epoch();
+    shared.machine.belongs_to(epoch);
+    let read = shared.machine.get(wants, |_| {
+        let (memory, via) = read_memory(shared);
+        Ok(Machine {
+            cpu: Reading::from_result(cpu_info()),
+            memory,
+            via,
+        })
+    });
+    let machine = read.map(ReadAt::into_value).unwrap_or_else(|e| Machine {
+        cpu: Reading::Unavailable(e.message.clone()),
+        memory: Reading::Unavailable(e.message),
+        via: ReadVia::Local,
+    });
+    SystemInventory::new(
+        os_name(),
+        sysinfo::System::host_name().ok(),
+        machine.cpu,
+        machine.memory,
+        disks(shared),
+    )
+    .with_memory_via(machine.via)
+}
+
+/// The disks of the newest measurement. Right after the start it waits a moment for the first one.
+fn disks(shared: &Shared) -> ListOrReason<DiskInfo> {
+    for _ in 0..30 {
+        if let Some(sample) = lock(&shared.core).recent.back() {
+            let disks = sample.disks.iter().map(|d| DiskInfo {
+                name: d.name.clone(),
+                total_bytes: d.total,
+                removable: d.removable,
+            });
+            return ListOrReason::Items {
+                items: disks.collect(),
+                truncated: false,
+            };
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ListOrReason::Unavailable("Dyno has not measured the disks yet. Try again in a moment.".into())
 }
 
 /// The memory layout and who read it: the helper first, then this computer.
-fn read_memory(shared: &Shared, total: u64) -> (MemoryLayout, dyno_core::read_via::ReadVia) {
+fn read_memory(shared: &Shared) -> (Reading<MemoryLayout>, ReadVia) {
+    let measured = lock(&shared.core).recent.back().map_or(0, |s| s.memory.total);
+    let total = if measured > 0 { Ok(measured) } else { os_total_memory() };
     let mut seam = lock(&shared.memory);
-    seam.reading_mut().set_total(total);
+    seam.reading_mut().set_total(total.as_ref().copied().unwrap_or(0));
     let got = seam.read();
     let layout = match got.value {
         Reading::Available(l) => l,
         Reading::Unavailable(reason) => MemoryLayout::TotalOnly {
-            total,
-            reason: dyno_core::inventory::Unavailable::failed(reason),
+            total: total.as_ref().copied().unwrap_or(0),
+            reason: Unavailable::failed(reason),
         },
     };
-    (layout, got.via)
+    // The slots bring a total of their own. The other two only hand on the one from above.
+    match (&layout, total) {
+        (MemoryLayout::Unified { total: 0, .. } | MemoryLayout::TotalOnly { total: 0, .. }, total) => {
+            let why = total.err().unwrap_or_else(|| "The system says that there is no memory.".into());
+            (Reading::Unavailable(why), got.via)
+        }
+        _ => (Reading::Available(layout), got.via),
+    }
 }
 
 fn os_name() -> String {
@@ -107,32 +119,23 @@ fn os_name() -> String {
         .unwrap_or_else(|_| "Unknown OS".into())
 }
 
-fn os_total_memory() -> u64 {
-    let Ok(mut sys) =
-        sysinfo::System::new().inspect_err(|why| log::warn!("installed RAM unavailable (sysinfo): {why}; the total reads zero"))
-    else {
-        return 0;
-    };
+fn os_total_memory() -> Result<u64, String> {
+    let mut sys = sysinfo::System::new().map_err(|why| format!("The system did not say how much memory there is: {why}"))?;
     sys.refresh_memory();
-    sys.total_memory()
+    Ok(sys.total_memory())
 }
 
-fn cpu_info() -> CpuInfo {
-    let sys = sysinfo::System::new()
-        .inspect_err(|why| log::warn!("CPU details unavailable (sysinfo): {why}; the CPU reads empty"))
-        .ok()
-        .map(|mut sys| {
-            sys.refresh_cpu_all();
-            sys
-        });
-    let cpus = sys.as_ref().map_or(&[][..], |s| s.cpus());
-    let first = cpus.first();
-    CpuInfo {
-        name: first.map(|c| c.brand().trim().to_string()).unwrap_or_default(),
-        physical_cores: sysinfo::System::physical_core_count().map_or(0, |n| n as u32),
+fn cpu_info() -> Result<CpuInfo, String> {
+    let mut sys = sysinfo::System::new().map_err(|why| format!("The system did not say which processor this is: {why}"))?;
+    sys.refresh_cpu_all();
+    let cpus = sys.cpus();
+    let first = cpus.first().ok_or("The system named no processor.")?;
+    Ok(CpuInfo {
+        name: first.brand().trim().to_string(),
+        physical_cores: sysinfo::System::physical_core_count().ok().and_then(|n| u32::try_from(n).ok()),
         logical_cores: cpus.len() as u32,
-        frequency_mhz: first.map_or(0, |c| c.frequency() as u32),
-    }
+        frequency_mhz: u32::try_from(first.frequency()).ok().filter(|mhz| *mhz > 0),
+    })
 }
 
 #[cfg(test)]

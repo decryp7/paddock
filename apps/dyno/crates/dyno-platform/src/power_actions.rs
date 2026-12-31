@@ -12,6 +12,7 @@ use dyno_core::metrics::Reading;
 use dyno_core::names;
 use dyno_core::ports::{IdleSignals, IdleSignalsReading, PlatformError, PowerActions};
 use dyno_core::power::idle::IdleAction;
+use dyno_core::time::Timestamp;
 #[cfg(any(not(windows), test))]
 use std::time::Duration;
 
@@ -109,7 +110,7 @@ pub struct OsIdleSignals;
 
 impl IdleSignals for OsIdleSignals {
     fn read(&self) -> IdleSignalsReading {
-        let report = sleep_report(&OsRunner, std::env::consts::OS);
+        let report = sleep_report(&OsRunner, std::env::consts::OS, Timestamp(jiff::Timestamp::now().as_millisecond()));
         let (from_report, stay_awake) = signals_from_report(&report, std::process::id());
         #[cfg(windows)]
         let (audio, full_screen) = {
@@ -282,12 +283,12 @@ mod tests {
                 ),
                 blocker("x", Some(3), Prevents::Sleep, "Prevent sleep while display is on"),
             ],
-            ..Default::default()
+            ..SleepReport::at(dyno_core::time::Timestamp(1))
         };
         let (audio, others) = signals_from_report(&report, 99);
         assert_eq!(audio, Reading::Available(true));
         assert_eq!(others, Reading::Available(vec!["Zoom".to_string()]));
-        let quiet = signals_from_report(&SleepReport::default(), 1);
+        let quiet = signals_from_report(&SleepReport::at(dyno_core::time::Timestamp(1)), 1);
         assert_eq!(quiet, (Reading::Available(false), Reading::Available(vec![])));
     }
 
@@ -298,7 +299,7 @@ mod tests {
             blockers: ["Dyno", "dyno-agent", "paddock-dyno-agent"]
                 .map(|name| blocker(name, Some(5), Prevents::Sleep, "keeping awake for 1 h, you asked"))
                 .into(),
-            ..Default::default()
+            ..SleepReport::at(dyno_core::time::Timestamp(1))
         };
         let (_, others) = signals_from_report(&report, 99);
         assert_eq!(others, Reading::Available(vec!["Dyno".to_string(), "dyno-agent".to_string()]));
@@ -308,7 +309,7 @@ mod tests {
     fn an_unreadable_report_makes_both_signals_cannot_tell_with_the_reason() {
         let report = SleepReport {
             blockers_unavailable: Some("Windows only lets an administrator list what keeps it awake".into()),
-            ..Default::default()
+            ..SleepReport::at(dyno_core::time::Timestamp(1))
         };
         let (audio, stay) = signals_from_report(&report, 1);
         assert!(matches!(audio, Reading::Unavailable(ref r) if r.contains("administrator")));

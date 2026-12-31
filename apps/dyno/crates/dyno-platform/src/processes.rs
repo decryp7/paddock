@@ -12,6 +12,7 @@ use crate::readability::classify_sid;
 use crate::readability::classify_uid;
 use crate::readability::{apply_nt, as_not_supported, first_user_uid, measure, Os, Raw, SubIds};
 use crate::sensors::rate;
+use dyno_core::metrics::Reading;
 use dyno_core::ports::{PlatformError, ProcessSource};
 use dyno_core::process::Owner;
 use dyno_core::process::{ListOrReason, Measured, ParentLink, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo};
@@ -283,7 +284,7 @@ impl SysinfoProcesses {
         }
     }
 
-    fn parents(&self, p: &Process) -> Vec<ParentLink> {
+    fn parents(&self, p: &Process) -> ListOrReason<ParentLink> {
         let chain = parent_chain(&self.table, p.pid().as_u32());
         // Named from the same listing the table was made of, in one pass.
         let mut names: std::collections::HashMap<Pid, String> = self
@@ -293,10 +294,12 @@ impl SysinfoProcesses {
             .filter(|q| chain.contains(&q.pid().as_u32()))
             .map(|q| (q.pid().as_u32(), q.name().to_string_lossy().into_owned()))
             .collect();
-        chain
-            .into_iter()
-            .map_while(|pid| names.remove(&pid).map(|name| ParentLink { pid, name }))
-            .collect()
+        let known: Vec<ParentLink> = chain
+            .iter()
+            .map_while(|pid| names.remove(pid).map(|name| ParentLink { pid: *pid, name }))
+            .collect();
+        let last = known.last().map_or(p.pid().as_u32(), |link| link.pid);
+        parents_known(known, has_no_parent(&self.table, last))
     }
 }
 
@@ -402,19 +405,29 @@ impl ProcessSource for SysinfoProcesses {
         let not_here = || "Not available on this OS".to_string();
         let mut details = ProcessDetails {
             process: sample,
-            command_line: p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect(),
-            cwd: p.cwd().map(|c| c.to_string_lossy().into_owned()).filter(|c| !c.is_empty()),
-            priority: None,
-            affinity: None,
-            efficiency_mode: None,
-            threads: p.tasks().map(|t| u32::try_from(t.len()).unwrap_or(u32::MAX)),
-            handles: p.open_files().map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            command_line: match p.cmd() {
+                [] => ListOrReason::Unavailable(NOT_TOLD.into()),
+                args => ListOrReason::capped(args.iter().map(|a| a.to_string_lossy().into_owned()).collect()),
+            },
+            cwd: p
+                .cwd()
+                .map(|c| c.to_string_lossy().into_owned())
+                .filter(|c| !c.is_empty())
+                .map_or_else(|| Reading::unavailable(NOT_TOLD), Reading::Available),
+            priority: Reading::unavailable(not_read_yet()),
+            affinity: Reading::unavailable(not_read_yet()),
+            efficiency_mode: Reading::unavailable(not_read_yet()),
+            threads: Reading::unavailable(not_read_yet()),
+            handles: p.open_files().map_or_else(
+                || Reading::unavailable(NOT_TOLD),
+                |n| Reading::Available(u32::try_from(n).unwrap_or(u32::MAX)),
+            ),
             parents: self.parents(p),
             signature: SignatureInfo::Unknown(not_here()),
             open_files: ListOrReason::Unavailable(not_here()),
             connections: ListOrReason::Unavailable(not_here()),
             modules: ListOrReason::Unavailable(not_here()),
-            startup_source: None,
+            startup_source: Reading::unavailable(not_read_yet()),
         };
         self.probe.enrich(target, exe.as_deref(), &mut details);
         Ok(details)
@@ -438,6 +451,31 @@ fn parent_chain(table: &paddock_proc::Table, pid: Pid) -> Vec<Pid> {
         next = sample_parent(table, pp);
     }
     out
+}
+
+/// Whether the system started this process: it is in the list, and the list names no parent. A parent that ended, or whose start time
+/// can't be read, is a parent all the same.
+fn has_no_parent(table: &paddock_proc::Table, pid: Pid) -> bool {
+    table.get(&pid).is_some_and(|row| row.parent.is_none_or(|parent| parent == pid))
+}
+
+/// The chain as the page gets it. `complete`: the last of it has no parent.
+fn parents_known(known: Vec<ParentLink>, complete: bool) -> ListOrReason<ParentLink> {
+    if known.is_empty() && !complete {
+        return ListOrReason::Unavailable("The program that started it has ended, or the system does not tell which one it was.".into());
+    }
+    ListOrReason::Items {
+        items: known,
+        truncated: !complete,
+    }
+}
+
+/// Why a detail is missing that the system tells for some processes only.
+const NOT_TOLD: &str = "The system does not tell it for this process. It may belong to another account, or it has just ended.";
+
+/// Why a detail is missing that the probe of this system doesn't look at.
+fn not_read_yet() -> String {
+    format!("Dyno does not read this on {} yet.", Os::this().name())
 }
 
 /// The error for a process that exited (or whose pid now belongs to another process).
@@ -598,8 +636,11 @@ mod tests {
         assert!(second.iter().all(|p| p.cpu.copied().is_none_or(|c| (0.0..=100.0).contains(&c))));
         let d = s.details(mine.reference()).unwrap();
         assert_eq!(d.process.pid, me);
-        assert!(!d.command_line.is_empty());
-        assert!(!d.parents.is_empty(), "the test runner has a parent");
+        assert!(d.command_line.items().is_some_and(|line| !line.is_empty()));
+        assert!(
+            d.parents.items().is_some_and(|links| !links.is_empty()),
+            "the test runner has a parent"
+        );
         // A reused pid (another start time) is not this process.
         let wrong = ProcessRef {
             pid: me,

@@ -25,6 +25,7 @@ use dyno_core::network::{Exposure, NetworkQuery, NetworkSnapshot, SocketState};
 use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::protocol::{History, LiveUpdate, Reply, Request};
 use dyno_core::read_via::{ReadVia, NEEDS_ADMIN};
+use dyno_core::time::Timestamp;
 use paddock_mcp::{CallCtx, ToolDef, ToolError, ToolOutput};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -405,7 +406,7 @@ fn system_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
     let inv = inventory(calls);
     let (os, cpu_name) = match &inv {
-        Ok(i) => (json!(clean(&i.os)), json!(clean(&i.cpu.name))),
+        Ok(i) => (json!(clean(&i.os)), reading(&i.cpu, |cpu| json!(clean(&cpu.name)))),
         Err(why) => (not_available(why), not_available(why)),
     };
     let s = &l.system;
@@ -478,7 +479,8 @@ fn lifespan(calls: &Arc<dyn AgentCalls>) -> Result<LifespanOverview, String> {
 fn health_row(f: &LifeForecast) -> Value {
     match &f.outcome {
         LifeOutcome::Unavailable { reason } => json!({"name": clean(&f.name), "available": false, "reason": clean(reason)}),
-        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence)}),
+        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence),
+            "readAtMs": f.last_at.map(Timestamp::millis)}),
     }
 }
 
@@ -494,6 +496,7 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
             let mut v = json!({
                 "name": clean(&d.name), "totalBytes": d.total, "freeBytes": d.free,
                 "usedBytes": used, "usedPercent": percent(used, d.total), "removable": d.removable,
+                "readAtMs": d.read_at.millis(),
             });
             if let Some(m) = public_mount(&d.mount) {
                 v["mount"] = json!(m);

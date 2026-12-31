@@ -4,6 +4,7 @@
 
 use super::{Issue, IssueKind, SourceState, SourceStatus, MAX_LISTED};
 use crate::anomaly::{Anomaly, AnomalyKind, Evidence};
+use crate::metrics::Reading;
 use crate::protocol::DayCount;
 use crate::time::{day_start, next_day_start, previous_day_start, LocalZone, Timestamp, HOUR};
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,52 @@ pub fn crash_days(issues: &[Issue], from: Timestamp, to: Timestamp, zone: &dyn L
         day = end;
     }
     out
+}
+
+/// What was counted in the problem logs of the system. Some of them may not have been read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counted<T> {
+    /// What was seen.
+    pub seen: T,
+    /// Why there may be more. Nothing: every log was read.
+    pub left_out: Option<String>,
+}
+
+impl<T> Counted<T> {
+    /// Every log was read.
+    pub fn all(seen: T) -> Self {
+        Counted { seen, left_out: None }
+    }
+}
+
+impl Counted<u32> {
+    /// "3", "at least 3".
+    pub fn words(&self) -> String {
+        let at_least = if self.left_out.is_some() { "at least " } else { "" };
+        format!("{at_least}{}", self.seen)
+    }
+}
+
+/// A number of app crashes, `seen` as the store has them (`any`: at least one). A log that was not read makes it "at least so many", and
+/// without a crash it makes it not known: never "none".
+pub fn crashes_counted<T>(seen: T, any: bool, sources: &[SourceStatus]) -> Reading<Counted<T>> {
+    let mut of_crashes = sources.iter().filter(|s| s.source.tells_of_crashes()).peekable();
+    if of_crashes.peek().is_none() && !any {
+        return Reading::unavailable("This system has no log of crashes that Dyno can read.");
+    }
+    let gaps: Vec<String> = of_crashes
+        .filter_map(|s| match &s.state {
+            SourceState::Read(_) => None,
+            SourceState::Unavailable(why) => Some(format!("{}: {why}", s.label)),
+            SourceState::Pending => Some(format!("{}: Dyno has not read it yet.", s.label)),
+        })
+        .collect();
+    let left_out = (!gaps.is_empty()).then(|| gaps.join(" "));
+    match left_out {
+        Some(why) if !any => Reading::Unavailable(why),
+        left_out => Reading::Available(Counted { seen, left_out }),
+    }
 }
 
 /// Crashes of one app within [`LOOP_WINDOW_MS`] that make a crash loop.
@@ -351,6 +398,44 @@ mod tests {
             "e",
             &format!("{day}-{hour}-{app}"),
         )
+    }
+
+    /// A log that was not read is never "no crash".
+    #[test]
+    fn a_number_of_crashes_says_what_was_not_read() {
+        use IssueSourceId::{Coredumps, Journal, MacReports};
+        let read = |source| ok(source);
+        let failed = |source| SourceStatus {
+            state: SourceState::Unavailable("Not allowed.".into()),
+            ..ok(source)
+        };
+        let not_yet = |source| SourceStatus {
+            state: SourceState::Pending,
+            ..ok(source)
+        };
+        let none: Result<(&str, Option<&str>), &str> = Err("This system has no log of crashes that Dyno can read.");
+        let (refused, waits) = ("x: Not allowed.", "x: Dyno has not read it yet.");
+        for (seen, sources, wanted) in [
+            (0, vec![read(MacReports)], Ok(("0", None))),
+            (3, vec![read(MacReports)], Ok(("3", None))),
+            (0, vec![failed(MacReports)], Err(refused)),
+            (3, vec![failed(MacReports)], Ok(("at least 3", Some(refused)))),
+            (0, vec![not_yet(Coredumps)], Err(waits)),
+            (2, vec![not_yet(Coredumps)], Ok(("at least 2", Some(waits)))),
+            // This one doesn't tell of crashes, so its hole is none here, and it says nothing of there being none.
+            (0, vec![read(Coredumps), failed(Journal)], Ok(("0", None))),
+            (0, vec![read(Journal)], none),
+            (0, vec![], none),
+            // Crashes that the store still has from another time.
+            (1, vec![], Ok(("1", None))),
+        ] {
+            let found = crashes_counted(seen, seen > 0, &sources);
+            let found = match &found {
+                Reading::Available(c) => Ok((c.words(), c.left_out.as_deref())),
+                Reading::Unavailable(why) => Err(why.as_str()),
+            };
+            assert_eq!(found, wanted.map(|(words, why)| (words.to_owned(), why)), "{seen} of {sources:?}");
+        }
     }
 
     fn ok(source: IssueSourceId) -> SourceStatus {

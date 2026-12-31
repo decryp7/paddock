@@ -4,6 +4,7 @@
 use super::libproc::NoFds;
 use crate::processes::DetailsProbe;
 use crate::unix_proc::get_nice;
+use dyno_core::metrics::Reading;
 use dyno_core::ports::SignatureProbe;
 use dyno_core::process::{ListOrReason, Priority, ProcessDetails, ProcessRef, SignatureInfo};
 use std::path::Path;
@@ -36,15 +37,26 @@ impl Default for MacDetails {
     }
 }
 
+/// The libraries among the files that a process has mapped. Its own program is always one of them, so an empty list is no answer.
+fn libraries(mapped: Vec<String>) -> ListOrReason<String> {
+    if mapped.is_empty() {
+        return ListOrReason::Unavailable("macOS does not list what this process has loaded.".into());
+    }
+    ListOrReason::capped(mapped.into_iter().filter(|p| p.contains(".dylib")).collect())
+}
+
 impl DetailsProbe for MacDetails {
     fn enrich(&mut self, target: ProcessRef, exe: Option<&Path>, details: &mut ProcessDetails) {
         let pid = target.pid;
-        details.priority = libc::pid_t::try_from(pid)
-            .ok()
-            .and_then(|p| get_nice(p).ok())
-            .map(Priority::from_nice);
-        details.efficiency_mode = super::background::is_background(pid);
-        details.affinity = None;
+        details.priority = match libc::pid_t::try_from(pid) {
+            Ok(pid) => Reading::from_result(get_nice(pid)).map(Priority::from_nice),
+            Err(e) => Reading::unavailable(e.to_string()),
+        };
+        details.efficiency_mode = super::background::is_background(pid).map_or_else(
+            || Reading::unavailable("macOS does not tell it for this process."),
+            Reading::Available,
+        );
+        details.affinity = Reading::unavailable("macOS does not let programs choose their processors.");
         details.signature = match exe {
             // One answer was asked for; a probe that gives none is Unknown, never a panic under the details lock.
             Some(e) => self
@@ -68,10 +80,11 @@ impl DetailsProbe for MacDetails {
                 details.open_files = ListOrReason::Unavailable(why.into());
                 details.connections = ListOrReason::Unavailable(why.into());
                 details.modules = ListOrReason::Unavailable(why.into());
+                details.handles = Reading::unavailable(why);
                 return;
             }
         };
-        details.handles = Some(u32::try_from(fds.len()).unwrap_or(u32::MAX));
+        details.handles = Reading::Available(u32::try_from(fds.len()).unwrap_or(u32::MAX));
         details.open_files = ListOrReason::capped(
             fds.iter()
                 .filter(|(_, t)| super::libproc::is_vnode(*t))
@@ -82,12 +95,7 @@ impl DetailsProbe for MacDetails {
             Ok(c) => ListOrReason::capped(c),
             Err(e) => ListOrReason::Unavailable(e.to_string()),
         };
-        details.modules = ListOrReason::capped(
-            super::libproc::mapped_files(pid)
-                .into_iter()
-                .filter(|p| p.contains(".dylib"))
-                .collect(),
-        );
+        details.modules = libraries(super::libproc::mapped_files(pid));
     }
 }
 
@@ -106,8 +114,8 @@ mod tests {
         // The process's own nice value, not an assumed 0: a loaded Mac (or a tool that throttles busy processes) may have
         // lowered this test's priority, which made `Normal` fail at random.
         let nice = get_nice(libc::pid_t::try_from(me).unwrap()).unwrap();
-        assert_eq!(d.priority, Some(Priority::from_nice(nice)));
-        assert_eq!(d.efficiency_mode, Some(false));
+        assert_eq!(d.priority, Reading::Available(Priority::from_nice(nice)));
+        assert_eq!(d.efficiency_mode, Reading::Available(false));
         assert!(!matches!(d.signature, SignatureInfo::Signed(ref s) if s.is_empty()));
         match &d.open_files {
             ListOrReason::Items { items, .. } => assert!(items.iter().all(|p| p.starts_with('/'))),

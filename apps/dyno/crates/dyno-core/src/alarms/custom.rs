@@ -188,6 +188,12 @@ impl CustomEvaluator {
         CustomEvaluator::default()
     }
 
+    /// The system could not be measured at this tick: whether a condition still holds is not known, so the time it must hold begins
+    /// again. What was raised stays raised; nobody saw it end.
+    pub fn not_measured(&mut self) {
+        self.held_since.clear();
+    }
+
     /// Evaluates `rules` against `sample` at `now`: a rule whose condition has held for its time raises (every tick,
     /// which the alarm engine counts as a repeat), one whose condition ended (or that was switched off or removed)
     /// returns. A metric the machine does not report never raises.
@@ -328,6 +334,21 @@ mod tests {
         e.evaluate(Timestamp(20_000), &rules, &sample(95.0));
         e.evaluate(Timestamp(25_000), &rules, &sample(5.0));
         assert!(e.evaluate(Timestamp(31_000), &rules, &sample(95.0)).is_empty());
+    }
+
+    #[test]
+    fn a_tick_without_a_reading_is_not_time_that_the_condition_held() {
+        let rules = [rule("hot-cpu", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 10)];
+        let mut e = CustomEvaluator::new();
+        e.evaluate(Timestamp(0), &rules, &sample(95.0));
+        e.not_measured();
+        assert!(e.evaluate(Timestamp(11_000), &rules, &sample(95.0)).is_empty(), "it begins again");
+        assert_eq!(e.evaluate(Timestamp(21_000), &rules, &sample(95.0)).len(), 1);
+        e.not_measured();
+        assert!(
+            !e.evaluate(Timestamp(22_000), &rules, &sample(10.0))[0].active,
+            "what was raised still returns"
+        );
     }
 
     #[test]

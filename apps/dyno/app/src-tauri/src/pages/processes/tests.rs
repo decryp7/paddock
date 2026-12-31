@@ -337,7 +337,7 @@ mod page {
     use crate::app::tests::Stage;
     use dyno_core::network::{Proto, SocketRow, SocketState};
     use dyno_core::ports::PlatformError;
-    use dyno_core::process::{ParentLink, SignatureInfo};
+    use dyno_core::process::{ListOrReason, ParentLink, SignatureInfo};
     use dyno_platform::fake::{details_of, FakeOp};
     use gpui::test_support::Page;
     use gpui::TestAppContext;
@@ -362,12 +362,12 @@ mod page {
         assert!(main.shows("2\u{a0}processes, 5\u{a0}% CPU, 4\u{a0}GB memory in use"));
         stage.agent.fake.with(|s| {
             let mut d = details_of(process(10, "editor", 30.0));
-            d.command_line = vec!["editor".into(), "x".repeat(200)];
+            d.command_line = ListOrReason::capped(vec!["editor".into(), "x".repeat(200)]);
             d.signature = SignatureInfo::Unsigned;
-            d.parents = vec![ParentLink {
+            d.parents = ListOrReason::capped(vec![ParentLink {
                 pid: 5,
                 name: "player".into(),
-            }];
+            }]);
             s.details.insert(d.process.reference(), d);
             s.sockets = vec![SocketRow {
                 pid: Some(10),

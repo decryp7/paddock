@@ -6,6 +6,7 @@ use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::words::{duration, moment, NOTHING};
 use dyno_core::extras::boot::{BootReport, BootRow};
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::time::Timestamp;
 use gpui::chart::{Bar, Bars};
 use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
@@ -105,7 +106,7 @@ impl Boot {
         let last = last
             .children(report.verdict.clone().map(|v| said(t.text.body, v).flex_1().min_w(px(200.0))))
             .child(again);
-        let total = this_one(report, region).map(|words| said(t.text.body, words));
+        let total = this_one(report, region, |at| moment(at, now, &zone, region)).map(|words| said(t.text.body, words));
         let bars = bars(&report.boots, region, |boot| moment(boot.at, now, &zone, region));
         let chart = (bars.len() >= 2).then(|| {
             card(cx)
@@ -124,7 +125,7 @@ impl Boot {
             Some(
                 Instead::nothing(
                     "nothing-slow",
-                    "Nothing slowed the latest start-up",
+                    "Nothing slowed this start-up",
                     "No service or program was reported as slow.",
                 )
                 .into_any_element(),
@@ -170,12 +171,12 @@ fn took(boot: &BootRow, region: &Region) -> String {
 }
 
 /// What the system says of the start-up since which it runs. Dyno may not have recorded that one, so it stands apart.
-fn this_one(report: &BootReport, region: &Region) -> Option<String> {
-    let secs = report.last_total_secs?;
-    Some(format!(
-        "The system says that its latest start-up took {}.",
-        seconds(secs.into(), region)
-    ))
+fn this_one(report: &BootReport, region: &Region, when: impl Fn(Timestamp) -> String) -> Option<String> {
+    let took = seconds(report.last_total_secs?.into(), region);
+    Some(match report.started {
+        Some(at) => format!("The system says that the start-up of {} took {took}.", when(at)),
+        None => format!("The system says that a start-up took {took}, but not which one."),
+    })
 }
 
 /// The start-ups whose time is known, the newest first.
@@ -214,18 +215,33 @@ mod tests {
             let report = BootReport {
                 boots: boots.iter().map(|secs| boot(1, *secs)).collect(),
                 last_total_secs: total,
+                started: Some(Timestamp(5)),
                 ..BootReport::default()
             };
             let r = &british();
-            (plain(&took(&report.boots[0], r)), this_one(&report, r).map(|words| plain(&words)))
+            (
+                plain(&took(&report.boots[0], r)),
+                this_one(&report, r, |_| "08:12".into()).map(|words| plain(&words)),
+            )
         };
-        let system = Some("The system says that its latest start-up took 16.5 s.".to_owned());
+        let system = Some("The system says that the start-up of 08:12 took 16.5 s.".to_owned());
         assert_eq!(says(Some(16.5), &[Some(30.0)]), ("30.0 s".into(), system.clone()));
         assert_eq!(says(None, &[Some(30.0), Some(40.0)]), ("30.0 s".into(), None));
         assert_eq!(
             says(Some(16.5), &[None, Some(40.0)]),
             ("–".into(), system),
             "the one before it says nothing about it"
+        );
+        // When the computer started isn't known, so which start-up it was isn't either.
+        let unknown = BootReport {
+            last_total_secs: Some(16.5),
+            ..BootReport::default()
+        };
+        assert_eq!(
+            this_one(&unknown, &british(), |_| unreachable!())
+                .map(|words| plain(&words))
+                .as_deref(),
+            Some("The system says that a start-up took 16.5 s, but not which one.")
         );
         // As the sentence beside it, which compares the same number.
         let mut ready = boot(1, Some(10.0));

@@ -16,7 +16,7 @@ use dyno_core::helper_counters::{CounterAnswer, CounterValue, EnergyDomain};
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::helper_requests::{CounterId, CounterQuery, RequestClass};
 use dyno_core::metrics::{Fan, Reading, SystemSample, Temperature};
-use dyno_core::ports::SystemSensors;
+use dyno_core::ports::{PlatformError, SystemSensors};
 use dyno_core::power::energy::{cpu_package_domains, CpuEnergyMeter};
 use dyno_core::read_via::{sentence, ReadVia};
 use dyno_core::time::{LocalZone, Timestamp};
@@ -341,10 +341,10 @@ impl HelperSensors {
 }
 
 impl SystemSensors for HelperSensors {
-    fn sample(&mut self, now: Timestamp) -> SystemSample {
-        let mut sample = self.inner.sample(now);
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
+        let mut sample = self.inner.sample(now)?;
         self.climate.apply(&mut sample);
-        sample
+        Ok(sample)
     }
 }
 

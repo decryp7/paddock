@@ -6,6 +6,7 @@ use crate::dto::CommandError;
 use crate::link::AgentRun;
 use dyno_core::jobs::{JobKind, JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::Wants;
 use futures::channel::oneshot;
 use futures::future::{select, Either, Shared};
 use futures::FutureExt;
@@ -42,12 +43,23 @@ pub fn run<T: Send + 'static>(
     told_of: Told,
     cx: &mut App,
 ) -> Task<Result<Begun<T>, CommandError>> {
+    run_as(spec, Wants::WhatIsKept, read, told_of, cx)
+}
+
+/// The same, with what the asker wants.
+pub(super) fn run_as<T: Send + 'static>(
+    spec: JobSpec,
+    wants: Wants,
+    read: fn(JobOutput) -> Option<T>,
+    told_of: Told,
+    cx: &mut App,
+) -> Task<Result<Begun<T>, CommandError>> {
     let (tell, told) = oneshot::channel();
     // It goes on when nobody waits any more: somebody has to cancel the job then.
     let kind = spec.kind().slug();
     waits(cx, |waits| waits.asks(kind, told_of));
     cx.spawn(async move |cx| {
-        let (job, of) = match begins(spec, cx).await {
+        let (job, of) = match begins(spec, wants, cx).await {
             Ok(begun) => begun,
             Err(e) => {
                 cx.update(|cx| {
@@ -198,12 +210,12 @@ fn heard(reply: Reply) -> Option<()> {
 }
 
 /// Begins the job, or joins the one that does the same.
-async fn begins(spec: JobSpec, cx: &mut AsyncApp) -> Result<(JobSnapshot, Of<u64>), CommandError> {
+async fn begins(spec: JobSpec, wants: Wants, cx: &mut AsyncApp) -> Result<(JobSnapshot, Of<u64>), CommandError> {
     let read = |reply| match reply {
         Reply::Job(job) => Some(JobSnapshot::from(*job)),
         _ => None,
     };
-    let ask = |cx: &mut AsyncApp| cx.update(|cx| super::answer_to(Request::StartJob { spec: spec.clone() }, None, read, cx));
+    let ask = |cx: &mut AsyncApp| cx.update(|cx| super::answer_to(Request::StartJob { spec: spec.clone() }, wants, None, read, cx));
     let mut answer = ask(cx).await;
     loop {
         let from = answer.from().cloned();
@@ -234,7 +246,7 @@ impl jobs::Owner for AgentsJobs {
             Reply::Jobs(all) => Some(all.into_iter().map(JobSnapshot::from).collect()),
             _ => None,
         };
-        let asked = super::answer_to(Request::Jobs, None, read, cx);
+        let asked = super::answer_to(Request::Jobs, Wants::WhatIsKept, None, read, cx);
         let whose = self.whose.clone();
         cx.foreground_executor().spawn(async move {
             let answer = asked.await;

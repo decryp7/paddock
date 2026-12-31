@@ -270,16 +270,19 @@ mod macos_space {
 }
 
 /// Every mount the OS lists (before [`dyno_core::disk::volume::is_listed`] filters them).
-pub fn mounts() -> Vec<RawMount> {
+///
+/// # Errors
+/// The system did not give its list, and why.
+pub fn mounts() -> Result<Vec<RawMount>, String> {
     #[cfg(target_os = "macos")]
     {
-        tidy_macos(macos_mounts())
+        macos_mounts().map(tidy_macos)
     }
     #[cfg(target_os = "linux")]
     {
         std::fs::read_to_string("/proc/self/mountinfo")
             .map(|t| dyno_core::disk::volume::parse_mountinfo(&t))
-            .unwrap_or_default()
+            .map_err(|e| format!("Linux does not give its list of drives (/proc/self/mountinfo): {e}."))
     }
     #[cfg(windows)]
     {
@@ -287,7 +290,7 @@ pub fn mounts() -> Vec<RawMount> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        Vec::new()
+        Err("Dyno can't list the drives of this system.".into())
     }
 }
 
@@ -328,7 +331,7 @@ pub fn media_traits(m: &RawMount) -> MediaTraits {
 
 /// The mounts as `getfsstat` lists them.
 #[cfg(target_os = "macos")]
-fn macos_mounts() -> Vec<RawMount> {
+fn macos_mounts() -> Result<Vec<RawMount>, String> {
     read_fsstat(Path::new("/Volumes"), |buf, bytes| {
         // SAFETY: `buf` is null with `bytes` 0 (only the count is asked) or valid for `bytes` bytes, as `read_fsstat` makes it.
         unsafe { libc::getfsstat(buf, bytes, libc::MNT_NOWAIT) }
@@ -336,20 +339,18 @@ fn macos_mounts() -> Vec<RawMount> {
 }
 
 /// Reads the mount table through `fsstat` (`getfsstat`: called once for the count, once to fill a buffer of that many
-/// entries). An empty or failing table is an empty list.
+/// entries). A Mac always has a mount, so an empty table is a failure too.
 #[cfg(target_os = "macos")]
-fn read_fsstat(volumes_dir: &Path, fsstat: impl Fn(*mut libc::statfs, i32) -> i32) -> Vec<RawMount> {
+fn read_fsstat(volumes_dir: &Path, fsstat: impl Fn(*mut libc::statfs, i32) -> i32) -> Result<Vec<RawMount>, String> {
+    let refused = || "macOS does not give its list of drives.".to_owned();
     let count = fsstat(std::ptr::null_mut(), 0);
-    let Ok(n) = usize::try_from(count) else { return Vec::new() };
-    if n == 0 {
-        return Vec::new();
-    }
+    let n = usize::try_from(count).ok().filter(|n| *n > 0).ok_or_else(refused)?;
     // SAFETY: `statfs` is plain data; zero is a valid bit pattern.
     let mut buf: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; n];
     let bytes = i32::try_from(n * std::mem::size_of::<libc::statfs>()).unwrap_or(i32::MAX);
     let got = fsstat(buf.as_mut_ptr(), bytes);
-    let got = usize::try_from(got).unwrap_or(0).min(n);
-    mounts_from_statfs(&buf[..got], volumes_dir)
+    let got = usize::try_from(got).ok().filter(|got| *got > 0).ok_or_else(refused)?.min(n);
+    Ok(mounts_from_statfs(&buf[..got], volumes_dir))
 }
 
 #[cfg(target_os = "macos")]
@@ -407,14 +408,15 @@ mod win {
         Some((total, free))
     }
 
-    pub(super) fn mounts() -> Vec<RawMount> {
+    pub(super) fn mounts() -> Result<Vec<RawMount>, String> {
         let mut buf = vec![0u16; 512];
         // SAFETY: the buffer is valid for its length.
         let n = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
         if n == 0 || n > buf.len() {
-            return Vec::new();
+            let why = std::io::Error::last_os_error();
+            return Err(format!("Windows does not give its list of drives: {why}."));
         }
-        buf[..n]
+        let mounts = buf[..n]
             .split(|c| *c == 0)
             .filter(|d| !d.is_empty())
             .filter_map(|d| {
@@ -452,7 +454,8 @@ mod win {
                     ..RawMount::default()
                 })
             })
-            .collect()
+            .collect();
+        Ok(mounts)
     }
 
     /// The volume GUID path (`\\?\Volume{...}\`) of the volume mounted at `mount`: it stays the same for a disk whatever
@@ -702,7 +705,7 @@ mod tests {
     #[test]
     #[ignore = "reads the real machine (its mounts): ./dev probe run dyno-mounts"]
     fn real_mounts_are_listed() {
-        assert!(!mounts().is_empty());
+        assert!(!mounts().unwrap().is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -739,10 +742,10 @@ mod tests {
         }
 
         #[test]
-        fn an_empty_or_failing_mount_table_is_an_empty_list() {
+        fn an_empty_or_failing_mount_table_is_a_reason() {
             let none = paddock_testkit::private_tempdir().unwrap();
-            assert!(read_fsstat(none.path(), |_, _| 0).is_empty());
-            assert!(read_fsstat(none.path(), |_, _| -1).is_empty());
+            assert!(read_fsstat(none.path(), |_, _| 0).is_err());
+            assert!(read_fsstat(none.path(), |_, _| -1).is_err());
         }
 
         #[test]
@@ -756,7 +759,8 @@ mod tests {
                     return 3;
                 }
                 table(one.clone())(buf, bytes)
-            });
+            })
+            .unwrap();
             assert_eq!(list.len(), 1);
             assert_eq!(calls.get(), 2);
         }
@@ -771,7 +775,8 @@ mod tests {
                     entry("/dev/disk4s1", "/Volumes/usb", "exfat", libc::MNT_RDONLY as u32),
                     entry("/dev/disk3s6", "/System/Volumes/VM", "apfs", libc::MNT_DONTBROWSE as u32),
                 ]),
-            );
+            )
+            .unwrap();
             assert_eq!(list.len(), 3);
             assert_eq!(
                 list[0].name.as_deref(),

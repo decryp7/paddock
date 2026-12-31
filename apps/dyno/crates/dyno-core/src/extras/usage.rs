@@ -26,11 +26,11 @@ pub struct EnergySample {
 pub struct AppUsageRow {
     /// The app.
     pub app: String,
-    /// Bytes received since its processes started.
+    /// Bytes received since its processes started. `None`: not measured, for none of its processes or not at all.
     pub bytes_in: Option<u64>,
-    /// Bytes sent since its processes started.
+    /// Bytes sent since its processes started. `None`: as `bytes_in`.
     pub bytes_out: Option<u64>,
-    /// Energy impact right now, summed over its processes.
+    /// Energy impact right now, summed over its processes. `None`: not measured. macOS tells it only for the busiest programs.
     pub energy_impact: Option<f32>,
 }
 
@@ -79,9 +79,9 @@ pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, e
             let en: Vec<f32> = pids.iter().filter_map(|p| power.get(p).copied()).collect();
             let row = AppUsageRow {
                 app: clip(app, 100),
-                bytes_in: counters.map(|_| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_in))),
-                bytes_out: counters.map(|_| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_out))),
-                energy_impact: energy.map(|_| en.iter().sum()),
+                bytes_in: (!net.is_empty()).then(|| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_in))),
+                bytes_out: (!net.is_empty()).then(|| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_out))),
+                energy_impact: (!en.is_empty()).then(|| en.iter().sum()),
             };
             let quiet = row.bytes_in.unwrap_or(0) == 0 && row.bytes_out.unwrap_or(0) == 0 && row.energy_impact.unwrap_or(0.0) <= 0.0;
             (!quiet).then_some(row)

@@ -1,5 +1,6 @@
 //! Processes as the platform reports them, and the actions a user (or a rule) can take on one.
 
+use crate::metrics::Reading;
 use crate::ports::PlatformError;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -144,11 +145,11 @@ impl<T: Copy + Default + std::ops::Add<Output = T>> Total<T> {
 pub struct ProcessSample {
     /// Process id.
     pub pid: Pid,
-    /// Parent process id, when known.
+    /// Parent process id. `None`: it has none, or it is not known. Only for grouping; [`ProcessDetails::parents`] says which.
     pub parent: Option<Pid>,
     /// Executable name, e.g. "chrome.exe".
     pub name: String,
-    /// Full path of the executable, when readable.
+    /// Full path of the executable. `None`: it could not be read, or it has none (a thread of the kernel).
     pub exe: Option<String>,
     /// The user it runs as.
     pub user: Measured<String>,
@@ -264,22 +265,23 @@ pub fn priority_name(p: Priority) -> &'static str {
 pub struct ProcessDetails {
     /// The process.
     pub process: ProcessSample,
-    /// Command line, split into arguments.
-    pub command_line: Vec<String>,
-    /// Working directory, when readable.
-    pub cwd: Option<String>,
+    /// Command line, split into arguments. Empty: it has none, as a thread of the Linux kernel.
+    pub command_line: ListOrReason<String>,
+    /// Working directory.
+    pub cwd: Reading<String>,
     /// Current priority class.
-    pub priority: Option<Priority>,
-    /// Current affinity mask (Windows), when readable.
-    pub affinity: Option<u64>,
-    /// Whether efficiency mode is on, when readable.
-    pub efficiency_mode: Option<bool>,
-    /// Thread count, when readable.
-    pub threads: Option<u32>,
-    /// Handle (Windows) or file-descriptor count, when readable.
-    pub handles: Option<u32>,
-    /// Parent chain from the direct parent up to the root: name and pid.
-    pub parents: Vec<ParentLink>,
+    pub priority: Reading<Priority>,
+    /// Which processors it may run on, one bit each.
+    pub affinity: Reading<u64>,
+    /// Whether efficiency mode is on.
+    pub efficiency_mode: Reading<bool>,
+    /// Thread count.
+    pub threads: Reading<u32>,
+    /// Handle (Windows) or file-descriptor count.
+    pub handles: Reading<u32>,
+    /// Parent chain from the direct parent up to the root: name and pid. Empty: the system started it. `truncated`: who started the last
+    /// one is not known.
+    pub parents: ListOrReason<ParentLink>,
     /// Who signed the executable.
     pub signature: SignatureInfo,
     /// Open files (bounded list), or why they can't be listed.
@@ -288,8 +290,8 @@ pub struct ProcessDetails {
     pub connections: ListOrReason<Connection>,
     /// Loaded modules / libraries (bounded list), or why they can't be listed.
     pub modules: ListOrReason<String>,
-    /// How it was started at login, when it matches a startup entry.
-    pub startup_source: Option<String>,
+    /// What starts it at login. `None`: nothing does.
+    pub startup_source: Reading<Option<String>>,
 }
 
 /// A parent in the chain.
@@ -326,6 +328,14 @@ impl<T> ListOrReason<T> {
         let truncated = items.len() > MAX_DETAIL_ITEMS;
         items.truncate(MAX_DETAIL_ITEMS);
         ListOrReason::Items { items, truncated }
+    }
+
+    /// The items, unless the list could not be read.
+    pub fn items(&self) -> Option<&[T]> {
+        match self {
+            ListOrReason::Items { items, .. } => Some(items),
+            ListOrReason::Unavailable(_) => None,
+        }
     }
 }
 

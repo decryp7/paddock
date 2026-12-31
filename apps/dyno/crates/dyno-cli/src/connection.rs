@@ -239,7 +239,7 @@ const LIVE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Agent for IpcAgent {
     fn call(&self, request: Request) -> Result<Reply, Problem> {
-        match self.peer.call(Message::Request(Box::new(request)), CALL_TIMEOUT) {
+        match self.peer.call(Message::request(request), CALL_TIMEOUT) {
             Ok(Message::Reply(r)) => (*r).map_err(|e| Problem::Failed(e.message)),
             Ok(_) => Err(Problem::Failed("Dyno sent something unexpected.".into())),
             Err(e) => Err(Problem::Failed(format!("Dyno did not answer: {e}"))),

@@ -7,6 +7,7 @@ use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble::trouble;
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::time::Timestamp;
 use gpui::button::{Button, Kind};
 use gpui::number::Region;
@@ -52,6 +53,19 @@ pub enum From {
     Then(Timestamp),
     /// From an earlier time, and the agent is reading a newer one.
     ReadsAnother(Timestamp),
+    /// From an earlier time, and a newer one could not be read, and why.
+    NotAgain(Timestamp, String),
+}
+
+impl From {
+    /// Of a value that the agent hands out with the time of its reading.
+    pub fn of<T>(read: &ReadAt<T>) -> From {
+        match read.newer() {
+            Newer::None => From::Then(read.at()),
+            Newer::IsRead => From::ReadsAnother(read.at()),
+            Newer::Failed(why) => From::NotAgain(read.at(), why.clone()),
+        }
+    }
 }
 
 /// How often it is asked whether the newer one is there, and how long.
@@ -82,6 +96,10 @@ pub struct Asked<Q: Question> {
     another: bool,
     /// The person asked while nobody answered. It is asked again when somebody does.
     wished: bool,
+    /// What the next question that begins is to bring.
+    wants: Wants,
+    /// What the question that waits was begun for.
+    brings: Wants,
     /// Since when a newer one is waited for.
     since: Option<Instant>,
 }
@@ -108,6 +126,8 @@ impl<Q: Question> Asked<Q> {
             is_job: false,
             another: false,
             wished: false,
+            wants: Wants::WhatIsKept,
+            brings: Wants::WhatIsKept,
             since: None,
         }
     }
@@ -133,7 +153,12 @@ impl<Q: Question> Asked<Q> {
 
     /// This is the question from now on. The answer to an earlier one is not waited for, and an earlier job is cancelled.
     pub fn ask(&mut self, question: Q, cx: &mut Context<Self>) {
+        self.asks_for(question, Wants::WhatIsKept, cx);
+    }
+
+    fn asks_for(&mut self, question: Q, wants: Wants, cx: &mut Context<Self>) {
         self.chosen = Some(question);
+        self.wants = wants;
         self.since = None;
         self.wished = standing(cx).away().is_some();
         self.live.asks();
@@ -147,12 +172,12 @@ impl<Q: Question> Asked<Q> {
         cx.notify();
     }
 
-    /// Asks the same once more, because the person wants it.
+    /// Asks the same once more, because the person wants it. They get what is there now, not what the agent has kept.
     pub fn again(&mut self, cx: &mut Context<Self>) {
-        // What is on its way already brings it.
         let Some(chosen) = self.chosen.clone() else { return };
-        if self.waits.is_none() {
-            self.ask(chosen, cx);
+        // What is on its way brings it only when it was begun for that.
+        if self.waits.is_none() || self.brings == Wants::WhatIsKept {
+            self.asks_for(chosen, Wants::Anew, cx);
         } else {
             self.live.asks();
             cx.notify();
@@ -204,9 +229,11 @@ impl<Q: Question> Asked<Q> {
     fn begins(&mut self, cx: &mut Context<Self>) {
         let Some(chosen) = &self.chosen else { return };
         self.is_job = false;
+        self.brings = std::mem::take(&mut self.wants);
+        let brings = self.brings;
         self.waits = Some(match chosen.how() {
             How::Ask(request, read) => {
-                let answer = self.asker.ask(request, read, cx);
+                let answer = self.asker.ask_as(request, brings, read, cx);
                 cx.spawn(async move |this, cx| {
                     let answer = answer.await;
                     // conformance: dropped-error — nobody waits for the answer any more
@@ -220,7 +247,7 @@ impl<Q: Question> Asked<Q> {
                 } else {
                     job::Told::HowItEnded
                 };
-                let begun = job::run(spec, read, told, cx);
+                let begun = job::run_as(spec, brings, read, told, cx);
                 cx.spawn(async move |this, cx| {
                     let answer = match begun.await {
                         Ok(begun) => {
@@ -281,6 +308,9 @@ impl<Q: Question> Asked<Q> {
             Err(e) => unheard(e),
         };
         let wished = std::mem::take(&mut self.wished) && unheard;
+        if wished {
+            self.wants = self.brings;
+        }
         match answer {
             Ok(Some(answer)) => self.takes_answer(answer, cx),
             Ok(None) => {
@@ -319,6 +349,10 @@ impl<Q: Question> Asked<Q> {
                 self.live.came(answer.dated(at));
                 return self.looks_again(cx);
             }
+            Some(From::NotAgain(at, why)) => {
+                self.live.came(answer.dated(at));
+                self.live.troubled(Trouble::Failed(why.into()));
+            }
         }
         self.since = None;
     }
@@ -331,6 +365,7 @@ impl<Q: Question> Asked<Q> {
             return self.live.troubled(Trouble::Failed(TOO_LONG.into()));
         }
         self.live.asks();
+        self.brings = Wants::WhatIsKept;
         let is_job = self.chosen.as_ref().is_some_and(|q| matches!(q.how(), How::Job(..)));
         let pause = if is_job { LOOKS_BY_JOB } else { LOOKS };
         self.waits = Some(cx.spawn(async move |this, cx| {
@@ -638,7 +673,7 @@ mod tests {
                 reason: String::new(),
                 held_for: None,
             }],
-            ..SleepReport::default()
+            ..SleepReport::at(Timestamp(1))
         };
         type End<'a> = &'a dyn Fn(&mut Asked<Awake>, &mut Context<Asked<Awake>>);
         let ends: [(&str, End); 3] = [
@@ -693,7 +728,7 @@ mod tests {
         let (tools, goes_on) = holds();
         change(&stage, &asked, |a, cx| {
             a.chosen = Some(Awake("A"));
-            a.answer(Ok(SleepReport::default()), cx);
+            a.answer(Ok(SleepReport::at(Timestamp(1))), cx);
         });
         assert!(matches!(state(&stage, &asked), Shows::Renews(..)));
         stage.cx.executor().advance_clock(LOOKS_BY_JOB);

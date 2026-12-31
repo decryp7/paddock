@@ -143,7 +143,7 @@ impl Drop for Listed {
 /// Answers what the app of one connection asks.
 fn answers(shared: Arc<Shared>, conn: Conn) -> impl Fn(Message) -> Result<Message, RemoteError> + Send + Sync + 'static {
     move |m| match m {
-        Message::Request(r) => Ok(Message::Reply(Box::new(handle(&shared, &conn, *r)))),
+        Message::Request { request, wants } => Ok(Message::Reply(Box::new(handle(&shared, &conn, *request, wants)))),
         _ => Err(RemoteError::new(codes::UNIMPLEMENTED, "The agent only answers requests.")),
     }
 }
@@ -319,7 +319,7 @@ mod tests {
     fn a_final_scan_state_survives_a_full_queue() {
         let (tx, rx) = sync_channel::<Message>(QUEUE);
         let slot = ScanSlot::default();
-        let alert = || Message::Request(Box::new(dyno_core::protocol::Request::Health));
+        let alert = || Message::request(dyno_core::protocol::Request::Health);
         for _ in 0..QUEUE {
             tx.try_send(alert()).unwrap();
         }
@@ -368,7 +368,7 @@ mod tests {
     fn full_queue() -> (std::sync::mpsc::SyncSender<Message>, Receiver<Message>) {
         let (tx, rx) = sync_channel::<Message>(QUEUE);
         for _ in 0..QUEUE {
-            tx.send(Message::Request(Box::new(dyno_core::protocol::Request::Health))).unwrap();
+            tx.send(Message::request(dyno_core::protocol::Request::Health)).unwrap();
         }
         (tx, rx)
     }
@@ -669,8 +669,7 @@ mod tests {
         let slot = ScanSlot::default();
         slot.put(status(1, 1, ScanState::Done));
         tx.try_send(Message::DiskScan(Box::new(status(1, 1, ScanState::Done)))).unwrap();
-        tx.try_send(Message::Request(Box::new(dyno_core::protocol::Request::Health)))
-            .unwrap();
+        tx.try_send(Message::request(dyno_core::protocol::Request::Health)).unwrap();
         pump(
             &rx,
             &Slots {
@@ -682,8 +681,7 @@ mod tests {
             |_| false,
         );
         slot.put(status(2, 1, ScanState::Done));
-        tx.try_send(Message::Request(Box::new(dyno_core::protocol::Request::Health)))
-            .unwrap();
+        tx.try_send(Message::request(dyno_core::protocol::Request::Health)).unwrap();
         let mut sent = 0;
         pump(
             &rx,
@@ -703,6 +701,7 @@ mod tests {
 
     #[test]
     fn the_newest_volume_list_survives_a_full_queue_and_an_older_one_never_replaces_it() {
+        use dyno_core::process::ListOrReason;
         let volume = |id: &str| dyno_core::disk::volume::Volume {
             id: id.into(),
             name: id.into(),
@@ -721,13 +720,12 @@ mod tests {
         let (tx, rx) = sync_channel::<Message>(QUEUE);
         let (scans, volumes) = (ScanSlot::default(), VolumesSlot::default());
         for _ in 0..QUEUE {
-            tx.try_send(Message::Request(Box::new(dyno_core::protocol::Request::Health)))
-                .unwrap();
+            tx.try_send(Message::request(dyno_core::protocol::Request::Health)).unwrap();
         }
-        volumes.put(3, vec![volume("new")]);
-        volumes.put(2, vec![volume("older")]);
+        volumes.put(3, ListOrReason::capped(vec![volume("new")]));
+        volumes.put(2, ListOrReason::capped(vec![volume("older")]));
         assert!(
-            tx.try_send(Message::DiskVolumes(Vec::new())).is_err(),
+            tx.try_send(Message::DiskVolumes(ListOrReason::capped(Vec::new()))).is_err(),
             "the queue is full: the wake-up is refused"
         );
         drop(tx);
@@ -749,7 +747,7 @@ mod tests {
             .iter()
             .filter_map(|m| {
                 if let Message::DiskVolumes(v) = m {
-                    Some(v.iter().map(|x| x.id.clone()).collect())
+                    Some(v.items().unwrap().iter().map(|x| x.id.clone()).collect())
                 } else {
                     None
                 }
@@ -775,8 +773,7 @@ mod tests {
         };
         let (tx, rx) = sync_channel::<Message>(QUEUE);
         for _ in 0..QUEUE {
-            tx.try_send(Message::Request(Box::new(dyno_core::protocol::Request::Health)))
-                .unwrap();
+            tx.try_send(Message::request(dyno_core::protocol::Request::Health)).unwrap();
         }
         let jobs = JobSlot::default();
         for (seq, state) in [(1, WireState::Queued), (2, WireState::Running(None)), (3, WireState::Done)] {

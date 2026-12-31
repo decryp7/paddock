@@ -184,7 +184,7 @@ fn a_running_process_is_hashed_from_the_file_it_runs_from() {
     assert_eq!(answer.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
-fn startup(name: &str, exe: &str, publisher: Option<&str>) -> StartupEntry {
+fn startup(name: &str, exe: &str) -> StartupEntry {
     StartupEntry {
         id: format!("agent:user:{name}"),
         name: name.into(),
@@ -192,7 +192,6 @@ fn startup(name: &str, exe: &str, publisher: Option<&str>) -> StartupEntry {
         exe: Some(exe.into()),
         location: StartupLocation::UserLaunchAgent,
         state: StartupState::Enabled,
-        publisher: publisher.map(str::to_string),
         impact: StartupImpact {
             cpu_secs: 0.0,
             disk_bytes: 0,
@@ -214,9 +213,9 @@ fn the_startup_list_is_filtered_by_the_engine_with_counts() {
     let h = Harness::start(|f| {
         f.with(|s| {
             s.startup = vec![
-                startup(os_name, os_exe, None),
-                startup("Slack", "/Applications/Slack.app/slack", Some("Slack Technologies")),
-                startup("mystery", "/tmp/mystery", None),
+                startup(os_name, os_exe),
+                startup("Slack", "/Applications/Slack.app/slack"),
+                startup("mystery", "/tmp/mystery"),
             ]
         })
     });
@@ -228,13 +227,13 @@ fn the_startup_list_is_filtered_by_the_engine_with_counts() {
         *o
     };
     let all = get(StartupFilter::default());
-    assert_eq!((all.entries.len(), all.total, all.os_count, all.signed_count), (3, 3, 1, 1));
-    let hidden = get(StartupFilter {
-        hide_os: true,
-        hide_signed: true,
-    });
-    assert_eq!(hidden.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["mystery"]);
-    assert_eq!((hidden.total, hidden.os_count, hidden.signed_count), (3, 1, 1));
+    assert_eq!((all.entries.len(), all.total, all.os_count), (3, 3, 1));
+    let hidden = get(StartupFilter { hide_os: true });
+    assert_eq!(
+        hidden.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ["Slack", "mystery"]
+    );
+    assert_eq!((hidden.total, hidden.os_count), (3, 1));
     // A failing startup source is an error with a reason, not an empty list.
     h.fake.fail(
         dyno_platform::fake::FakeOp::StartupList,
@@ -250,7 +249,7 @@ fn the_startup_list_is_filtered_by_the_engine_with_counts() {
 }
 
 #[test]
-fn the_overview_carries_the_readers_signer_and_coverage_answers() {
+fn the_overview_carries_what_the_reader_covers() {
     let ask_overview = |h: &Harness| {
         let peer = h.client();
         let Reply::StartupOverview(o) = ask(
@@ -264,20 +263,13 @@ fn the_overview_carries_the_readers_signer_and_coverage_answers() {
         };
         *o
     };
-    // A reader that reads publishers and says nothing about coverage.
-    let reads = Harness::start(|f| f.with(|s| s.startup = vec![startup("a", "/tmp/a", None)]));
+    // A reader that says nothing about it.
+    let reads = Harness::start(|f| f.with(|s| s.startup = vec![startup("a", "/tmp/a")]));
     let o = ask_overview(&reads);
-    assert!(o.signer_read);
     assert_eq!(o.coverage, None);
-    // One that does not (the Windows reader) and covers a stated set.
-    let blind = Harness::start(|f| {
-        f.with(|s| {
-            s.startup_signer_unread = true;
-            s.startup_coverage = Some("Lists X.".into());
-        })
-    });
-    let o = ask_overview(&blind);
-    assert!(!o.signer_read);
+    // The Windows reader covers a stated set.
+    let some = Harness::start(|f| f.with(|s| s.startup_coverage = Some("Lists X.".into())));
+    let o = ask_overview(&some);
     assert_eq!(o.coverage.as_deref(), Some("Lists X."));
 }
 

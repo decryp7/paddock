@@ -208,6 +208,7 @@ fn report() -> HealthReport {
     let costs = [1, 9, 5, 7].map(|n| reason(&n.to_string(), n, None));
     HealthReport {
         at: Timestamp(NOW),
+        facts_at: Timestamp(NOW),
         score: 60,
         grade: Grade::Fair,
         performance_score: 88,
@@ -230,7 +231,7 @@ fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
         peak_cpu: 0.0,
         avg_memory: 0.0,
         top_apps: Vec::new(),
-        crashes: 0,
+        crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
         alerts: 0,
         highlights: Vec::new(),
         score_trend: Vec::new(),
@@ -362,7 +363,7 @@ fn history(change: impl FnOnce(&mut History)) -> History {
         top_consumers: Vec::new(),
         disk_trends: Vec::new(),
         boots: Vec::new(),
-        crashes: Vec::new(),
+        crashes: Reading::Available(dyno_core::issues::Counted::all(Vec::new())),
         core_points: Vec::new(),
     };
     change(&mut history);
