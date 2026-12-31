@@ -73,7 +73,7 @@ Update), the Linux journal and `coredumpctl`. Crashes, hangs, unexpected shutdow
 services, running out of memory, update and driver failures are normalised, stored in SQLite and shown with a daily
 **stability score** (0 to 100, a pure function of how often each kind happened), the apps and kinds with the most trouble, the
 trend against the period before and each event's own text (plain text, never HTML). A log that cannot be read is listed as
-"could not be read: reason", never an error, and no score is claimed when none can be read. **Export for Debrief** saves the
+"could not be read: reason", never an error, and no score is claimed when none can be read, or for a day that nobody read. **Export for Debrief** saves the
 period as JSON lines. Serious issues raise alarms; a crash loop raises the crash-loop alert; the health reason "crashing apps"
 and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-program-baseline.md).
 
@@ -88,7 +88,7 @@ and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-prog
 configurable period (7 days by default) so a fresh install does not flag everything. After that it lists programs it has not
 seen, and says **why** one may be worth a look ("unusual because it runs from a temporary folder, is not signed"): an unusual
 place, a name one letter from a system program, an invalid or missing signature, many child programs or connections, a new
-startup entry. Hide and Restore (Dyno's own list) are the only actions; nothing ends or removes a program.
+startup entry. The page offers no action on a program; nothing ends or removes one.
 
 ## Processes
 
@@ -244,7 +244,7 @@ observe; nothing here changes a setting.
   <img alt="The disk map as a table" src="screenshots/disk-map-table-light.png">
 </picture>
 
-**In progress for 1.0 (the engine is built; the screen is being built).** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
+**Built.** A clickable map of where the space went: a ring chart of a volume (internal, external or network) or a folder, where
 each ring is one folder level. Click a segment to make that folder the centre, use the breadcrumb or the centre to go back,
 hover for name, size and share. The scan is a live job with phases and Cancel, bounded in depth, entries and time. A table view
 lists the same level with the keyboard. It is a map to look at: Dyno deletes, moves and renames nothing; the only actions are
@@ -263,8 +263,9 @@ shown at once as "last known", with their age, while Dyno reads them again. In S
 maps**; each map has **Forget this map**. Sixteen maps at most, one per volume or folder; a map of a different disk
 mounted under the same name is not shown.
 
-**Planned for 1.1.** Tabs for the largest files, the oldest large files and duplicate hints, and the breakdown of hidden space
-(purgeable space, snapshots, other volumes). **Planned for 1.2.** Refreshing a saved map by reading only what changed (macOS
+Hidden space is one number. The largest files and the copies in a folder are on the page Extras.
+
+**Planned.** What the hidden space is made of (purgeable space, snapshots, other volumes). Refreshing a saved map by reading only what changed (macOS
 file-system events; the Windows change journal once the helper exists).
 
 ## Alerts and reports

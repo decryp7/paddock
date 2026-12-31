@@ -670,7 +670,7 @@ fn history(shared: &Shared, range: dyno_core::history::HistoryRange, end: Option
             let issues = s.issues(w.from, w.to, 20_000).map_err(internal)?;
             let days = dyno_core::issues::crash_days(&issues, w.from, w.to, core.zone.as_ref());
             let any = days.iter().any(|d| d.crashes > 0);
-            dyno_core::issues::crashes_counted(days, any, &shared.issues.snapshot().0)
+            crashes(shared, s, days, any, w.from, w.to)?
         },
         core_points: {
             let raw = s.core_points(w.tier, w.from, w.to).map_err(internal)?;
@@ -720,6 +720,20 @@ fn anomalies(shared: &Shared) -> Result<Vec<dyno_core::anomaly::Anomaly>, AgentE
 /// The facts about this computer. `wants`: whether the kept ones are good enough.
 pub(crate) fn facts(shared: &Shared, wants: Wants) -> Result<ReadAt<SystemFacts>, AgentError> {
     shared.facts.get(wants, |_| Ok(lock(&shared.ports.facts).facts()))
+}
+
+/// App crashes that the store has for `[from, to)`, and what of that time was not read.
+fn crashes<T>(
+    shared: &Shared,
+    store: &crate::store::Store,
+    seen: T,
+    any: bool,
+    from: Timestamp,
+    to: Timestamp,
+) -> Result<Reading<dyno_core::issues::Counted<T>>, AgentError> {
+    let read = store.issues_read(now()).map_err(internal)?;
+    let (logs, _) = shared.issues.snapshot();
+    Ok(dyno_core::issues::crashes_counted(seen, any, &logs, &read, from, to))
 }
 
 /// Something of the store that the health score needs, or its gap among `unread`.
@@ -780,7 +794,13 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
         forecasts: &trends,
         anomalies: &anomalies,
         crashes_7d: match core.store.count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t) {
-            Ok(n) => dyno_core::issues::crashes_counted(n, n > 0, &shared.issues.snapshot().0),
+            Ok(n) => crashes(shared, &core.store, n, n > 0, t.minus(7 * DAY), t).unwrap_or_else(|e| {
+                log::error!(
+                    "dyno-agent: health could not read from the store which logs were read: {}",
+                    e.message
+                );
+                Reading::unavailable(crate::store::UNREAD)
+            }),
             Err(e) => {
                 log::error!("dyno-agent: health could not read the crashes from the store: {e}");
                 Reading::unavailable(crate::store::UNREAD)
@@ -848,7 +868,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         })
         .collect();
     let seen = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
-    let crashes = dyno_core::issues::crashes_counted(seen, seen > 0, &shared.issues.snapshot().0);
+    let crashes = crashes(shared, s, seen, seen > 0, from, to)?;
     let disks = s
         .disk_free(from.minus(14 * DAY), to)
         .map_err(internal)?

@@ -14,6 +14,8 @@ use paddock_desktop::dialogs::{Confirm, OwnButtons};
 
 pub(super) struct WebSearch {
     about: SharedString,
+    /// What the engine cleans and the person then edits.
+    text: SharedString,
     query: Entity<InputState>,
     seed: Option<SearchSeed>,
     failed: Option<CommandError>,
@@ -32,7 +34,7 @@ fn removed(seed: &SearchSeed) -> String {
 }
 
 impl WebSearch {
-    pub fn new(about: SharedString, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub fn new(about: SharedString, text: SharedString, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let query = cx.new(|cx| InputState::new(window, cx));
         let handle = window.window_handle();
         let anew = move |_: &mut Self, cx: &mut Context<Self>| {
@@ -53,6 +55,7 @@ impl WebSearch {
                 _anew: Asker::new(cx, anew),
                 _typed: cx.observe(&query, |_, _, cx| cx.notify()),
                 about,
+                text,
                 query,
                 seed: None,
                 failed: None,
@@ -75,7 +78,7 @@ impl WebSearch {
     /// Has the engine take out of the text what is private.
     fn prepare(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.failed = None;
-        let text = self.about.to_string();
+        let text = self.text.to_string();
         let read = |reply| match reply {
             Reply::SearchSeed(seed) => Some(seed),
             _ => None,
