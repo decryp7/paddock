@@ -1033,6 +1033,7 @@ fn the_rules_tab_says_how_the_rules_behave(cx: &mut TestAppContext) {
             kind: SuggestionKind::Tune,
             message: "“Busy” fired 14 times in a day.".into(),
         }],
+        not_read: vec!["Which rules are muted could not be read.".into()],
         ..Default::default()
     };
     stage.cx.update(|cx| {
@@ -1043,6 +1044,7 @@ fn the_rules_tab_says_how_the_rules_behave(cx: &mut TestAppContext) {
     assert!(main.shows("Time until acknowledged: 18\u{a0}min on average, 11\u{a0}min in the middle."));
     assert!(main.shows("Busy") && main.shows("×1,400") && main.shows("mute-threshold:busy"));
     assert!(main.shows("“Busy” fired 14 times in a day."));
+    assert!(main.shows("alarms-unread") && main.shows("Which rules are muted could not be read."));
 }
 
 /// What failed changes nothing, and the page says why.

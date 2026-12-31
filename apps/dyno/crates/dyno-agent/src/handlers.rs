@@ -1074,7 +1074,7 @@ mod tests {
         let (there, notes) = has_history();
         assert!(
             !there && notes.iter().any(|n| n.contains("changes of the alarms could not be read")),
-            "{notes:?}"
+            "the problem report says it: {notes:?}"
         );
     }
 

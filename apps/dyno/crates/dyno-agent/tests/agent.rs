@@ -298,6 +298,36 @@ fn an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_setting
     assert_eq!(changed.sampling, before.sampling);
     let saved = std::fs::read_to_string(h.dirs.settings()).unwrap();
     assert!(saved.contains("\"busy\""));
+    // Advice about a rule calls it as the person does.
+    let named = CustomAlertRule {
+        name: "Übertemperatur".into(),
+        ..rule(80.0)
+    };
+    ask(&peer, Request::UpsertAlertRule { rule: named }).unwrap();
+    {
+        let shared = h.running.as_ref().unwrap().shared.clone();
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        let core = &mut *core;
+        for n in 0..dyno_core::alarms::stats::MIN_OCCURRENCES {
+            let raised = dyno_core::alarms::AlarmEvent::Raise {
+                rule: "threshold:busy".into(),
+                key: format!("threshold:busy:{n}"),
+                severity: Severity::Warning,
+                title: "t".into(),
+                detail: String::new(),
+                value: None,
+                metric: None,
+                ttl_ms: None,
+                at: dyno_agent::agent::now(),
+            };
+            core.alarms.try_apply(&core.store, raised).unwrap();
+        }
+    }
+    let Reply::AlarmStats(stats) = ask(&peer, Request::AlarmStats).unwrap() else {
+        panic!("stats")
+    };
+    let advice = &stats.suggestions[0].message;
+    assert!(advice.starts_with("“Übertemperatur” went off 10 times"), "the advice: {advice}");
     // Its mute goes with it, and one that is left over from somewhere never silences a new rule.
     let mute = || {
         let rule = "threshold:busy".to_owned();
@@ -784,15 +814,14 @@ fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
         let running = Running::start(h.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
         let shared = running.shared.clone();
         h.running = Some(running);
-        // A hang guard: the first tick comes at once.
-        for _ in 0..300 {
-            let all = dyno_agent::agent::lock(&shared.core).alarms.all();
-            if ends(&all[0]) {
-                return all[0].clone();
+        paddock_testkit::wait_for_seen("the alarm to change", || {
+            let alarm = dyno_agent::agent::lock(&shared.core).alarms.all().remove(0);
+            if ends(&alarm) {
+                Ok(alarm)
+            } else {
+                Err((alarm.state, alarm.shelved))
             }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("the alarm stayed: {:?}", dyno_agent::agent::lock(&shared.core).alarms.all());
+        })
     };
     next(&mut h);
     let after = begins(&mut h, &|a| !a.state.holds());
@@ -809,7 +838,16 @@ fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
     };
     store.put_alarm(&long_ago).unwrap();
     drop(store);
+    // And one more that is damaged: Dyno says so once, where it says what it did.
+    let raw = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    let junk = "INSERT INTO alarms (id, rule, key, state, last_seen, data) VALUES (99, 'r', 'k', 'active', 9, 'junk')";
+    raw.execute(junk, []).unwrap();
+    drop(raw);
     begins(&mut h, &|a| a.shelved.is_none());
+    let shared = h.running.as_ref().unwrap().shared.clone();
+    let said = dyno_agent::agent::lock(&shared.core).store.activity(50).unwrap();
+    let damaged = said.iter().filter(|a| a.title == "Some saved alarms are damaged").count();
+    assert_eq!(damaged, 1, "what Dyno did: {said:?}");
 }
 
 #[test]
@@ -1389,15 +1427,9 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
         "one look says that the value still stands"
     );
     // An app that runs, is at its usual and isn't among the biggest: its alarm ends too.
-    let mut running = None;
-    for _ in 0..100 {
-        running = dyno_agent::agent::lock(&s.core).latest.groups.first().map(|g| g.name.clone());
-        if running.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let app = running.expect("a running app");
+    let app = paddock_testkit::wait_for("a running app", || {
+        dyno_agent::agent::lock(&s.core).latest.groups.first().map(|g| g.name.clone())
+    });
     {
         let mut core = dyno_agent::agent::lock(&s.core);
         let core = &mut *core;
