@@ -457,16 +457,21 @@ pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
     let of_kind = |kind: &'static str| items.iter().take(MAX_ITEMS).filter_map(move |item| item.get(kind));
     let mut view = FirewallSource::new(RuleSource::Nftables);
     let mut filters: Vec<(NftChain<'_>, RuleDirection)> = Vec::new();
+    // Those that filter at a place that the list doesn't have, such as `prerouting`, or in a bridge.
+    let mut others = HashSet::new();
     for chain in of_kind("chain") {
         let of_the_internet = matches!(chain["family"].as_str(), Some("ip" | "ip6" | "inet"));
-        if !of_the_internet || chain["type"].as_str() != Some("filter") {
+        if chain["type"].as_str() != Some("filter") {
             continue;
         }
         let (direction, default) = match chain["hook"].as_str() {
-            Some("input") => (RuleDirection::In, Some(&mut view.default_in)),
-            Some("output") => (RuleDirection::Out, Some(&mut view.default_out)),
-            Some("forward") => (RuleDirection::Any, None),
-            _ => continue,
+            Some("input") if of_the_internet => (RuleDirection::In, Some(&mut view.default_in)),
+            Some("output") if of_the_internet => (RuleDirection::Out, Some(&mut view.default_out)),
+            Some("forward") if of_the_internet => (RuleDirection::Any, None),
+            _ => {
+                others.extend(nft_chain(chain, "name"));
+                continue;
+            }
         };
         if let Some(default) = default {
             *default = nft_together(default.clone(), nft_policy(&chain["policy"]));
@@ -475,12 +480,13 @@ pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
     }
     let filters: HashMap<_, _> = filters.into_iter().collect();
     let all: Vec<_> = of_kind("rule").filter_map(|rule| Some((nft_chain(rule, "chain")?, rule))).collect();
-    let reached = nft_reached(&all, filters.keys().copied().collect());
-    let (mut rules, mut not_understood, mut elsewhere) = (Vec::new(), 0_u32, 0_u32);
+    let reached = nft_reached(&all, filters.keys().chain(&others).copied().collect());
+    let (mut rules, mut not_understood, mut elsewhere, mut other_places) = (Vec::new(), 0_u32, 0_u32, 0_u32);
     for (chain, rule) in &all {
         let direction = filters.get(chain).copied();
         match nft_rule(rule, direction.unwrap_or(RuleDirection::Any)) {
             NftRule::DecidesNothing => {}
+            _ if others.contains(chain) => other_places += 1,
             _ if direction.is_none() => elsewhere += u32::from(reached.contains(chain)),
             NftRule::Is(rule) => rules.push(*rule),
             NftRule::NotUnderstood => not_understood += 1,
@@ -489,7 +495,11 @@ pub fn parse_nft(json: &str) -> Result<FirewallSource, FirewallParseError> {
     let mut view = view
         .with_rules(rules)
         .leaving_out(Some(not_understood), NOT_UNDERSTOOD)
-        .leaving_out(Some(elsewhere), "Such a rule holds only when another one leads to it.");
+        .leaving_out(Some(elsewhere), "Such a rule holds only when another one leads to it.")
+        .leaving_out(
+            Some(other_places),
+            "They filter at a place that Dyno does not list, such as before the routing.",
+        );
     if items.len() > MAX_ITEMS {
         view = view.leaving_out(None, TOO_LONG);
     }
@@ -895,6 +905,25 @@ block drop in quick inet6 proto udp from any to { 2001:db8::1 2001:db8::2 } port
         // One that only changes addresses leads to it: that filters nothing.
         let v = nft(&[("in", "nat", "input", "accept")], &rules);
         assert_eq!(left_out(&v), []);
+    }
+
+    /// firewalld and Docker can filter there too.
+    #[test]
+    fn nft_filters_at_other_places_are_counted() {
+        for other in [
+            ("other", "filter", "prerouting", "accept"),
+            ("other", "filter", "ingress", "accept"),
+        ] {
+            let rules = [("other", r#"{"drop":null}"#), ("in", r#"{"accept":null}"#)];
+            let v = nft(&[("in", "filter", "input", "drop"), other], &rules);
+            assert_eq!((&v.rule_count, listed(&v).len()), (&said(1), 1));
+            assert!(matches!(left_out(&v)[..], [(Some(1), why)] if why.contains("a place")), "{v:?}");
+        }
+        let bridge = parse_nft(&NFT.replace(r#""family":"inet""#, r#""family":"bridge""#)).unwrap();
+        assert!(
+            matches!(left_out(&bridge)[..], [(Some(2), why)] if why.contains("a place")),
+            "{bridge:?}"
+        );
     }
 
     /// Which chains say what happens with the rest. "Off" is never said, because nftables has no switch.
