@@ -328,6 +328,7 @@ fn why_unread(r: UnavailableReason) -> &'static str {
         UnavailableReason::NeedsAdmin => "Needs administrator readings; turn them on in Dyno's Settings.",
         UnavailableReason::NotPermitted => "The system does not let Dyno read this program.",
         UnavailableReason::NotSupported => "Not on this operating system.",
+        UnavailableReason::NotYet => "Not measured yet: a rate needs two readings.",
         UnavailableReason::ResidentMemoryOnly => "Only resident memory is available for this program on this system.",
     }
 }
@@ -538,8 +539,8 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         "volumes": volumes,
         "volumeCount": s.disks.len(),
         "io": {
-            "readBytesPerSecond": r1(s.disk_io.read_bps),
-            "writeBytesPerSecond": r1(s.disk_io.write_bps),
+            "readBytesPerSecond": reading(&s.disk_io.rates, |r| json!(r1(r.read_bps))),
+            "writeBytesPerSecond": reading(&s.disk_io.rates, |r| json!(r1(r.write_bps))),
             "busyPercent": reading(&s.disk_io.busy, |b| json!(r1(f64::from(*b)))),
         },
         "health": health,
@@ -616,14 +617,12 @@ fn network(calls: &Arc<dyn AgentCalls>) -> Result<NetworkSnapshot, String> {
 
 fn network_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
-    let (rx, tx) = l.system.network_totals();
-    let interfaces: Vec<Value> = l
-        .system
-        .network
-        .iter()
-        .take(MAX_ITEMS)
-        .map(|n| json!({"name": clean(&n.name), "receiveBytesPerSecond": r1(n.rx_bps), "sendBytesPerSecond": r1(n.tx_bps)}))
-        .collect();
+    let interface = |n: &dyno_core::metrics::NetworkSample| json!({"name": clean(&n.name), "receiveBytesPerSecond": r1(n.rx_bps), "sendBytesPerSecond": r1(n.tx_bps)});
+    let interfaces = reading(&l.system.network, |all| all.iter().take(MAX_ITEMS).map(interface).collect());
+    let totals = reading(
+        &l.system.network_totals(),
+        |(rx, tx)| json!({"receiveBytesPerSecond": r1(*rx), "sendBytesPerSecond": r1(*tx)}),
+    );
     let connections = match network(calls) {
         Ok(n) => {
             let established = n.connections.iter().filter(|c| c.state == SocketState::Established).count();
@@ -644,7 +643,7 @@ fn network_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         Err(why) => not_available(&why),
     };
     Ok(json!({
-        "totals": {"receiveBytesPerSecond": r1(rx), "sendBytesPerSecond": r1(tx)},
+        "totals": totals,
         "interfaces": interfaces,
         "connections": connections,
         "takenAtMs": l.system.at.millis(),
@@ -712,7 +711,16 @@ struct HistoryMetric {
     value: fn(&HistoryPoint) -> Option<f64>,
     max: fn(&HistoryPoint) -> Option<f64>,
     missing: &'static str,
+    /// What a reader has to know to compare the values with each other.
+    note: Option<&'static str>,
 }
+
+/// The history of an earlier Dyno came along as it was.
+const DISK_NOTE: Option<&str> = if cfg!(target_os = "macos") {
+    Some("Values from before Dyno 1.2 count this Mac's internal drive twice.")
+} else {
+    None
+};
 
 const METRICS: [HistoryMetric; 8] = [
     HistoryMetric {
@@ -721,6 +729,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| Some(f64::from(p.cpu)),
         max: |p| Some(f64::from(p.cpu_max)),
         missing: "",
+        note: None,
     },
     HistoryMetric {
         name: "memory",
@@ -728,34 +737,39 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| Some(f64::from(p.memory)),
         max: |p| Some(f64::from(p.memory_max)),
         missing: "",
+        note: None,
     },
     HistoryMetric {
         name: "disk_read",
         unit: "bytes per second",
-        value: |p| Some(p.disk_read_bps),
-        max: |p| Some(p.disk_read_bps),
-        missing: "",
+        value: |p| p.disk_read_bps,
+        max: |p| p.disk_read_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: DISK_NOTE,
     },
     HistoryMetric {
         name: "disk_write",
         unit: "bytes per second",
-        value: |p| Some(p.disk_write_bps),
-        max: |p| Some(p.disk_write_bps),
-        missing: "",
+        value: |p| p.disk_write_bps,
+        max: |p| p.disk_write_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: DISK_NOTE,
     },
     HistoryMetric {
         name: "network_receive",
         unit: "bytes per second",
-        value: |p| Some(p.net_rx_bps),
-        max: |p| Some(p.net_rx_bps),
-        missing: "",
+        value: |p| p.net_rx_bps,
+        max: |p| p.net_rx_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: None,
     },
     HistoryMetric {
         name: "network_send",
         unit: "bytes per second",
-        value: |p| Some(p.net_tx_bps),
-        max: |p| Some(p.net_tx_bps),
-        missing: "",
+        value: |p| p.net_tx_bps,
+        max: |p| p.net_tx_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: None,
     },
     HistoryMetric {
         name: "gpu",
@@ -763,6 +777,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.gpu.map(f64::from),
         max: |p| p.gpu.map(f64::from),
         missing: "Dyno has no GPU readings in this range: this computer's graphics card is not measured, or Dyno was not running.",
+        note: None,
     },
     HistoryMetric {
         name: "temperature",
@@ -770,6 +785,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.temperature.map(f64::from),
         max: |p| p.temperature.map(f64::from),
         missing: "Dyno has no temperature readings in this range: this computer does not report them, or they need administrator readings.",
+        note: None,
     },
 ];
 
@@ -823,6 +839,7 @@ fn history(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError
         "toMs": h.to.millis(),
         "resolutionMs": h.resolution_ms.saturating_mul(i64::try_from(per_bucket).unwrap_or(1)),
         "points": points,
+        "note": metric.note,
     }))
 }
 

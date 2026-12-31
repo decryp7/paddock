@@ -53,6 +53,7 @@ pub mod newer;
 pub mod old_history;
 pub mod os;
 pub mod others;
+pub mod per_second;
 pub mod ports;
 pub mod power;
 pub mod process;

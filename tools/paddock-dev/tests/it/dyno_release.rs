@@ -521,6 +521,7 @@ pub(crate) mod started {
     #[test]
     fn a_tag_with_another_version_is_refused_before_anything_is_built() {
         let mut job = Job::new();
+        job.set("PLANNED", "true");
         std::fs::create_dir_all(job.at("work/apps/dyno")).unwrap();
         job.write("work/apps/dyno/Cargo.toml", "[workspace.dependencies]\nversion = \"9.9.9\"\n\n[workspace.package]\n# One.\nversion = \"1.2.3\"\n\n[x]\nversion = \"8.8.8\"\n");
         let look = of_the_job("plan", "The version, the same in the tag");
@@ -546,9 +547,21 @@ pub(crate) mod started {
         );
         job.set("GITHUB_REF", "refs/heads/main");
         assert!(job.run(&look).status.success(), "a rehearsal");
+        // The planner left Dyno out: a green run would say that a release went through, and nothing of it was looked at.
+        for planned in ["false", ""] {
+            job.set("PLANNED", planned);
+            let out = job.run(&look);
+            assert!(
+                !out.status.success() && said(&out).contains("ci-active-apps.toml"),
+                "{planned:?}: nothing would run, and the run went on: {}",
+                said(&out)
+            );
+        }
+        job.set("PLANNED", "true");
         job.write("work/apps/dyno/Cargo.toml", "[package]\nversion = \"1.2.3\"\n");
         assert!(!job.run(&look).status.success(), "no version is not a version");
     }
+
     /// What the build for macOS opened. It is closed whatever happened before, because the Mac is one that a person works on.
     #[test]
     fn the_keychain_is_locked_and_every_image_of_the_job_is_closed_however_the_build_ended() {

@@ -23,10 +23,10 @@ pub(super) fn sample_at(n: i64, cpu: f32) -> RecorderSample {
         cpu_cores: vec![cpu, cpu],
         memory_used: 8 << 30,
         memory_total: 16 << 30,
-        disk_read_bps: 1_048_576.0,
-        disk_write_bps: 2_097_152.0,
-        net_rx_bps: 3_072.0,
-        net_tx_bps: 4_096.0,
+        disk_read_bps: Some(1_048_576.0),
+        disk_write_bps: Some(2_097_152.0),
+        net_rx_bps: Some(3_072.0),
+        net_tx_bps: Some(4_096.0),
         top: vec![RecorderProcess {
             name: format!("program-{n}"),
             cpu,
@@ -89,6 +89,10 @@ fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
         })
     });
     answers(&stage, &view);
+    // They stand above the captures, and what is below moves when they come. A test that asks for two places would see two pictures.
+    stage.until("the settings are known", || {
+        main.shows("record") && stage.cx.read(crate::pages::told::at_rest)
+    });
     (stage, main, view)
 }
 
@@ -134,9 +138,6 @@ fn a_click_reaches_the_button_when_the_settings_come_under_it(cx: &mut TestAppCo
     let top = || main.bounds("to-peak").unwrap().top();
     main.click_at(stage_point(&main));
     assert_ne!(chosen(), Some(second(5)));
-    stage.until("the settings are known", || {
-        main.shows("record") && stage.cx.read(crate::pages::told::at_rest)
-    });
     let told = stage.cx.read(|cx| view.read(cx).settings.clone());
     let puts = |live| {
         stage.cx.update(|cx| {

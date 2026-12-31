@@ -6,10 +6,12 @@ use crate::helper_policy::{OthersPolicy, Visibility};
 use crate::helper_processes::{RawOwner, RawProcess, Sweep, MAX_NAME, MAX_SWEEP};
 use crate::helper_wire::HelperUser;
 use crate::metrics::{not_understood, Reading};
+use crate::per_second::{per_second, Look};
 use crate::read_via::ReadVia;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// Most programs listed in one snapshot (the busiest first).
 pub const MAX_TRAFFIC_ROWS: usize = 50;
@@ -206,7 +208,8 @@ pub const NO_RATES_YET: &str = "A rate needs two readings. The next one brings i
 /// Turns consecutive counter reads into rates.
 #[derive(Debug, Default)]
 pub struct TrafficTracker {
-    last: HashMap<u32, (u64, u64)>,
+    /// By number and name: another program can have the number a moment later, and the counters don't tell when a program began.
+    last: HashMap<(u32, String), (u64, u64)>,
     at: Option<Timestamp>,
 }
 
@@ -217,34 +220,35 @@ impl TrafficTracker {
     }
 
     /// Learns `counters` read at `at` and returns the programs that moved bytes since the previous read, busiest first.
-    /// A counter that went backwards (a pid reused by a new process) restarts from zero instead of going negative. The first read has
-    /// nothing to compare with, so its rates are not known.
+    /// A program that is new or whose counter went backwards comes with the next read. The first read has nothing to compare with, so its
+    /// rates are not known.
     pub fn update(&mut self, at: Timestamp, counters: &[TrafficCounter]) -> Reading<Vec<TrafficRow>> {
-        let secs = self.at.map(|prev| at.since(prev) as f64 / 1000.0).filter(|s| *s > 0.0);
+        let passed = self.at.and_then(|before| u64::try_from(at.since(before)).ok()).filter(|ms| *ms > 0);
+        let passed = passed.map(Duration::from_millis);
+        let of = |c: &TrafficCounter| (c.pid, c.name.clone());
         let mut rows = Vec::new();
-        if let Some(secs) = secs {
-            for c in counters {
-                let Some((pin, pout)) = self.last.get(&c.pid).copied() else {
-                    continue;
-                };
-                let rx = c.bytes_in.saturating_sub(pin);
-                let tx = c.bytes_out.saturating_sub(pout);
-                if rx == 0 && tx == 0 {
-                    continue;
-                }
-                rows.push(TrafficRow {
+        for (c, passed) in counters.iter().zip(passed.into_iter().cycle()) {
+            let program = of(c);
+            let look = |(received, sent): (u64, u64)| Look {
+                of: &program,
+                counts: [received as f64, sent as f64],
+            };
+            let before = self.last.get(&program).copied().map(look);
+            match per_second(before, look((c.bytes_in, c.bytes_out)), passed) {
+                Ok([rx_bps, tx_bps]) if rx_bps + tx_bps > 0.0 => rows.push(TrafficRow {
                     pid: c.pid,
                     name: c.name.clone(),
-                    rx_bps: rx as f64 / secs,
-                    tx_bps: tx as f64 / secs,
-                });
+                    rx_bps,
+                    tx_bps,
+                }),
+                Ok(_) | Err(_) => {}
             }
         }
         rows.sort_by(|a, b| (b.rx_bps + b.tx_bps).total_cmp(&(a.rx_bps + a.tx_bps)).then(a.pid.cmp(&b.pid)));
         rows.truncate(MAX_TRAFFIC_ROWS);
-        self.last = counters.iter().map(|c| (c.pid, (c.bytes_in, c.bytes_out))).collect();
+        self.last = counters.iter().map(|c| (of(c), (c.bytes_in, c.bytes_out))).collect();
         self.at = Some(at);
-        match secs {
+        match passed {
             Some(_) => Reading::Available(rows),
             None => Reading::unavailable(NO_RATES_YET),
         }

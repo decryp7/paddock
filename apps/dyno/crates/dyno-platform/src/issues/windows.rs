@@ -303,8 +303,13 @@ pub fn source_events(runner: &dyn ToolRunner, source: &str, hours: u32, max: u32
         ];
         match runner.run("wevtutil.exe", &args, timeout_for(hours)) {
             Ok(text) => {
-                let found = render_source_events(&text);
-                if found.is_empty() {
+                let (found, unread) = render_source_events(&text);
+                if unread > 0 {
+                    lines.push(format!(
+                        "({channel}: {unread} of {} entries could not be understood)",
+                        found.len() + unread
+                    ));
+                } else if found.is_empty() {
                     lines.push(format!("({channel}: no entries in the last {hours} hours)"));
                 }
                 lines.extend(found);
@@ -316,9 +321,12 @@ pub fn source_events(runner: &dyn ToolRunner, source: &str, hours: u32, max: u32
 }
 
 /// One line per event of `wevtutil ... /f:RenderedXml` output, bounded: `2026-11-05T09:00:01Z id 7036 Service Control Manager
-/// Information: <message or data, at most 300 characters>`. Pure; a malformed event is skipped.
-pub fn render_source_events(text: &str) -> Vec<String> {
-    text.split("<Event ")
+/// Information: <message or data, at most 300 characters>`; and how many events could not be understood. A text without
+/// any event counts as one of them. Pure.
+pub fn render_source_events(text: &str) -> (Vec<String>, usize) {
+    let events = text.split("<Event ").count() - 1;
+    let lines: Vec<String> = text
+        .split("<Event ")
         .skip(1)
         .filter_map(|chunk| {
             let xml = chunk.split("</Event>").next().unwrap_or(chunk);
@@ -342,7 +350,11 @@ pub fn render_source_events(text: &str) -> Vec<String> {
             let body: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
             Some(format!("{at} id {id} {provider} {level}: {body}"))
         })
-        .collect()
+        .collect();
+    let said_nothing = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty();
+    let events = if said_nothing { 0 } else { events.max(1) };
+    let unread = events - lines.len();
+    (lines, unread)
 }
 
 /// What `wevtutil` told of one channel.
@@ -606,15 +618,19 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         for bad in ["", "a'b", "x] or [y", "a b"] {
             assert!(source_queries(bad, 1).is_none(), "{bad}");
         }
-        let lines = render_source_events(SERVICE_EVENT);
-        assert_eq!(lines.len(), 1);
+        let (lines, unread) = render_source_events(SERVICE_EVENT);
+        assert_eq!((lines.len(), unread), (1, 0));
         assert!(
             lines[0]
                 .starts_with("2026-11-05T09:00:01.123Z id 7034 Service Control Manager Error: The PaddockDynoHelper service terminated"),
             "{lines:?}"
         );
         assert!(!lines[0].contains('\n'));
-        assert!(render_source_events("garbage <Event ").is_empty());
+        // Only what is empty has no entries.
+        assert_eq!(render_source_events(" \r\n"), (vec![], 0));
+        assert_eq!(render_source_events("no such thing"), (vec![], 1));
+        let one_is_cut = format!("{SERVICE_EVENT}<Event xmlns='x'><System>");
+        assert_eq!(render_source_events(&one_is_cut), (lines, 1));
     }
 
     #[test]

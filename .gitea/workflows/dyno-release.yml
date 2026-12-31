@@ -77,7 +77,6 @@ jobs:
       # Of a rehearsal: the public half of its throw-away key, and the hash of the file with the other half.
       public: ${{ steps.key.outputs.public }}
       key: ${{ steps.key.outputs.key }}
-      macos: ${{ steps.mac.outputs.sums }}
     env:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
@@ -102,8 +101,14 @@ jobs:
         id: version
         env:
           ACTIONS_RUNTIME_TOKEN: ''
+          PLANNED: ${{ steps.plan.outputs.run }}
         run: |
           set -euo pipefail
+          # The planner leaves an app out that isn't active. Every job behind this one would be skipped, and the run would be green.
+          if [ "$PLANNED" != true ]; then
+            echo "::error::Nothing of Dyno would be tested, built or published: the plan step above left it out, and says why. Next: when it says that dyno is inactive, name it in \`active\` of docs/ci-active-apps.toml, land that and start again."
+            exit 1
+          fi
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([0-9A-Za-z.-]*\)".*/\1/p' apps/dyno/Cargo.toml)
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::apps/dyno/Cargo.toml names no version for [workspace.package]. Write it there, then start this again."
@@ -163,25 +168,6 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # Only on this branch, which never lands: files with the names of the macOS packages, so that nothing runs on the Mac.
-      - name: Stand-ins for the macOS packages
-        id: mac
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          mkdir mac
-          cd mac
-          for name in "Paddock Dyno_${VERSION}_aarch64.dmg" "Paddock Dyno.app.tar.gz"; do echo "No app: a stand-in for $name in a rehearsal." > "$name"; done
-          { echo "sums<<PADDOCK_END"; sha256sum -- *; echo PADDOCK_END; } >> "$GITHUB_OUTPUT"
-
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: dyno-macos-latest
-          path: mac/*
-          if-no-files-found: error
-          retention-days: 3
-
   gates:
     name: gates
     needs: [plan]
@@ -217,7 +203,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     # All runs share the Mac's one keychain, and the first job to end locks it. So one of them seals at a time, and the next one waits. A third
     # one takes the place of the one that waits, which then ends cancelled: run its failed jobs again.
     concurrency:
@@ -233,6 +219,7 @@ jobs:
     outputs:
       linux: ${{ matrix.os == 'ubuntu-latest' && steps.sums.outputs.sums || '' }}
       windows: ${{ matrix.os == 'windows-latest' && steps.sums.outputs.sums || '' }}
+      macos: ${{ matrix.os == 'macos-latest' && steps.sums.outputs.sums || '' }}
     env:
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); a rehearsal may download it.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -426,7 +413,7 @@ jobs:
         env:
           LINUX: ${{ needs.bundle.outputs.linux }}
           WINDOWS: ${{ needs.bundle.outputs.windows }}
-          MACOS: ${{ needs.plan.outputs.macos }}
+          MACOS: ${{ needs.bundle.outputs.macos }}
         run: |
           node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 \
             --artifact dyno-ubuntu-latest --sums "$LINUX" --into packages \

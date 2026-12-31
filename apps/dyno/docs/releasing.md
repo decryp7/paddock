@@ -73,7 +73,8 @@ In this order, on one commit. A later commit begins again at step 3.
 
 1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section and date it to the day of the tag: `## [1.2.0] - <date>`. It becomes the text of the
    release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code.
-2. Set the version in `apps/dyno/Cargo.toml`, renew the lock files and the status line of the README. `main` is green.
+2. Set the version in `apps/dyno/Cargo.toml`, renew the lock files and the status line of the README. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
+   does nothing for Dyno, and the release ends red. `main` is green.
 3. Rehearse: `./dev ci dispatch dyno-release.yml --ref main --input gates=true --max 3h`. Every job but `publish` has to be green.
 4. Go through the checks by hand below, with the packages of that rehearsal.
 5. Ask for the tag on that same commit ("Releasing from a tag" below).
