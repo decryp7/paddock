@@ -87,6 +87,14 @@ fn too_slow(program: &str, limit: Duration) -> PlatformError {
     ))
 }
 
+/// Dyno reads what a tool says by its words, and on Linux the tools answer in the user's language. `C.UTF-8` rather than `C`, so that
+/// names with other letters stay whole; where a system lacks it, the tool falls back to `C`. `LANGUAGE` would go before both.
+fn in_english(cmd: &mut Command) {
+    if cfg!(target_os = "linux") {
+        cmd.env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
+    }
+}
+
 /// Runs `cmd` to completion with stdin closed and stdout/stderr captured (each at most [`MAX_TOOL_OUTPUT`] bytes),
 /// ending its whole process tree after `timeout` (`paddock_proc::run_bounded`, the family's one implementation). A non-zero exit
 /// is not an error: callers look at [`Ran::status`]. For a program that only reads: when Dyno's agent stops, it is ended.
@@ -100,11 +108,21 @@ pub fn run_to_its_end(cmd: Command, timeout: Duration) -> Result<Ran, PlatformEr
     run_until(cmd, timeout, AtStop::Finishes, &NoControl)
 }
 
+/// [`run_to_its_end`] for a program that opens a folder or a page for the user: it and what it starts keep the user's language.
+pub fn run_for_the_user(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
+    run_as_it_is(cmd, timeout, AtStop::Finishes, &NoControl)
+}
+
 /// See [`run_with_timeout`] and [`run_to_its_end`]. It also ends the tool's whole tree at once when `control` is cancelled.
 ///
 /// # Errors
 /// As [`run_with_timeout`], and [`PlatformError::Failed`] ("was stopped") after a cancel, whatever the tool had said until then.
-pub(crate) fn run_until(cmd: Command, timeout: Duration, at_stop: AtStop, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
+pub(crate) fn run_until(mut cmd: Command, timeout: Duration, at_stop: AtStop, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
+    in_english(&mut cmd);
+    run_as_it_is(cmd, timeout, at_stop, control)
+}
+
+fn run_as_it_is(cmd: Command, timeout: Duration, at_stop: AtStop, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
     use paddock_proc::{Limits, Outcome, RunError};
     let program = program_name(&cmd);
     let stopped = || PlatformError::Failed(format!("{program} was stopped."));
@@ -214,6 +232,7 @@ fn stream(
 ) -> Result<(), PlatformError> {
     use std::io::BufRead;
     let program = program_name(&cmd);
+    in_english(&mut cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Supervised (ER-22): its process group ended as a whole (the orphan guard's group, led by its keeper, when the guard is on;
     // else its own; `kill_tree` of the tool ends either), a kill-on-close job object on Windows, so a tool's helpers end with it
@@ -368,6 +387,27 @@ pub(crate) mod tests {
         assert!(out.stdout().unwrap().contains("hello"));
         assert!(out.stderr().unwrap().contains("oops") && out.stderr_shown().contains("oops"));
         assert!(output_text(shell("echo hi"), Duration::from_secs(20)).unwrap().contains("hi"));
+    }
+
+    /// Of a user whose system speaks German.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tool_that_is_read_answers_in_english_and_one_for_the_user_in_theirs() {
+        let german = || {
+            let mut cmd = shell(r#"echo "$LC_ALL|$LANGUAGE""#);
+            cmd.env("LC_ALL", "de_DE.UTF-8").env("LANGUAGE", "de");
+            cmd
+        };
+        let limit = Duration::from_secs(20);
+        let said = |ran: Result<Ran, PlatformError>| ran.unwrap().stdout().unwrap().trim().to_string();
+        assert_eq!(said(run_with_timeout(german(), limit)), "C.UTF-8|");
+        assert_eq!(said(run_to_its_end(german(), limit)), "C.UTF-8|");
+        assert_eq!(said(run_for_the_user(german(), limit)), "de_DE.UTF-8|de");
+        for run in [run_streaming, run_streaming_lowered] {
+            let mut lines = Vec::new();
+            run(german(), limit, &NoControl, |line: &str| lines.push(line.to_string())).unwrap();
+            assert_eq!(lines, ["C.UTF-8|"]);
+        }
     }
 
     /// Who only asks how the tool ended gets its answer; whoever asks for the text learns that a part is missing.
