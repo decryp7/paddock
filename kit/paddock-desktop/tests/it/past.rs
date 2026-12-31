@@ -132,6 +132,10 @@ impl App {
     }
 
     /// The numbers of the messages in the list, from the top.
+    fn unread(&self) -> usize {
+        self.cx.read(notices::count_unread)
+    }
+
     fn listed(&self) -> Vec<u64> {
         let places = (1..=120).filter_map(|id| Some((self.page.bounds(&format!("list-row-{id}"))?.top(), id)));
         let mut places: Vec<_> = places.collect();
@@ -243,8 +247,12 @@ fn the_messages_are_there_after_a_restart_only_with_a_file(cx: &mut TestAppConte
         app.cx.quit();
         app.cx.run_until_parked();
         let app = App::new(cx, file);
+        assert_eq!(app.unread(), then.len());
         app.come();
         assert_eq!((app.listed(), app.new_ones().len()), (then.clone(), then.len()));
+        // Whoever goes away again has read them.
+        app.set(None);
+        assert_eq!(app.unread(), 0);
         assert!(!app.page.shows("notices"), "what is past stays in the list");
     }
 }
