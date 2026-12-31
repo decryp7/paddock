@@ -130,7 +130,7 @@ fn contract_one_agent_then_quit(l: &dyn Launcher, starts: &dyn Fn() -> usize) {
     assert_eq!(starts(), 1, "a second agent was started while the first runs");
     assert_eq!(l.child(), Child::Running { pid });
     l.close();
-    // clock: expires — the stand-in agent, which does not end by itself
+    // clock: expires — the stand-in agent, which ends by itself only after two minutes
     l.finish(Duration::from_millis(200));
     // A stand-in that nobody ends comes to its own end, with 0.
     assert!(
