@@ -121,6 +121,15 @@ impl CustomAlertRule {
             && self.limit.is_finite()
     }
 
+    /// What its alarm says, with the person's own name for it.
+    fn title(&self) -> String {
+        let side = match self.op {
+            CustomOp::Above => "over",
+            CustomOp::Below => "under",
+        };
+        format!("{} is {side} its limit", self.name)
+    }
+
     fn crossed(&self, value: f64) -> bool {
         match self.op {
             CustomOp::Above => value > self.limit,
@@ -203,13 +212,13 @@ impl CustomEvaluator {
                 if now.since(since) >= i64::from(r.for_secs) * SECOND {
                     let v = value.unwrap_or_default();
                     self.raised.insert(r.id.clone(), r.limit);
-                    out.push(from_threshold(&r.id, r.metric.widget(), r.severity, v, r.limit, true).titled(&r.name));
+                    out.push(from_threshold(&r.id, r.metric.widget(), r.severity, v, r.limit, true).titled(r.title()));
                 }
             } else {
                 self.held_since.remove(&r.id);
                 if self.raised.remove(&r.id).is_some() {
                     let v = value.unwrap_or(r.limit);
-                    out.push(from_threshold(&r.id, r.metric.widget(), r.severity, v, r.limit, false).titled(&r.name));
+                    out.push(from_threshold(&r.id, r.metric.widget(), r.severity, v, r.limit, false).titled(r.title()));
                 }
             }
         }
@@ -345,6 +354,8 @@ mod tests {
             vec!["low-mem", "pressure"],
             "no GPU reading and no swap size: those never raise"
         );
+        let titles: Vec<_> = out.iter().map(|o| o.title.as_str()).collect();
+        assert_eq!(titles, ["Rule low-mem is under its limit", "Rule pressure is over its limit"]);
     }
 
     #[test]

@@ -755,10 +755,11 @@ fn popup(studio: &mut Studio, icon: &Memory, agent: &testrig::InProcess, what: &
         let at = jiff::Timestamp::now().as_millisecond() - 4 * MINUTE;
         let mut core = dyno_agent::agent::lock(&shared.core);
         let core = &mut *core;
-        for (name, metric, severity, value, limit) in [
-            ("Memory", Metric::Memory, Severity::Critical, 96.0, 90.0),
+        for (name, side, metric, severity, value, limit) in [
+            ("Memory", "over", Metric::Memory, Severity::Critical, 96.0, 90.0),
             (
                 "The free space of the archive disk",
+                "under",
                 Metric::DiskFree,
                 Severity::Warning,
                 88.0,
@@ -766,6 +767,7 @@ fn popup(studio: &mut Studio, icon: &Memory, agent: &testrig::InProcess, what: &
             ),
         ] {
             let crossed = dyno_core::alarms::feed::from_threshold(name, metric, severity, value, limit, true);
+            let crossed = crossed.titled(format!("{name} is {side} its limit"));
             drop(core.alarms.observe(&core.store, crossed, Timestamp(at)));
         }
     }
