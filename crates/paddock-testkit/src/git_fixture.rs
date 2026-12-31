@@ -17,7 +17,8 @@
 //! - **Removal:** plain `std::fs::remove_dir_all` of the kit's own temp templates, as `private_temp` does; the `safe_remove` of paddock-dev needs an owner record and is not reachable from a crate (accepted, user).
 //! - **Several tests that need it at once:** one builds, the others wait. The builder holds the lock of the template's name (`<name>.lock`
 //!   beside the templates, an empty file that stays: a lock file that is removed while others wait for it locks nothing). The system frees
-//!   it however the builder ends, and the next one builds. A wait is bounded by [`HANG_GUARD`] and names the template and the lock.
+//!   it however the builder ends, and the next one builds. A wait is no judgement of the builder's speed ([`LONGEST_WAIT`]); it names the
+//!   template and the lock, and says so when it takes longer than a minute.
 //! - **A builder that dies halfway:** it builds in a `building-*` folder of its own, and one rename makes the folder with its ready marker
 //!   the template. Nothing is ever built, or deleted, under a template's own name.
 //! - **Eviction:** building a template removes every template of the same name and another hash (the recipe changed), and every
@@ -26,11 +27,11 @@
 
 use crate::ambient::ambient;
 use crate::path::{is_dir, is_file};
-use crate::wait::{HANG_GUARD, wait_for_within};
+use crate::wait::poll_for;
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The folder under the temp folder that holds every template.
 pub const ROOT_NAME: &str = "paddock-git-fixture-templates";
@@ -48,6 +49,15 @@ pub const STALE_BUILDING: Duration = Duration::from_secs(60 * 60);
 /// local push. Appended to a repository's own config file: it outranks the global and system ones, and no process starts.
 pub const REPO_CONFIG: &str =
     "[core]\n\tautocrlf = false\n\teol = lf\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
+
+/// The longest a test waits for the one that builds its template: just under the 15 minutes after which nextest ends a test that hangs
+/// (`slow-timeout`, conformance C114). The system frees the lock of a builder that is gone and nextest ends one that hangs, so a wait needs
+/// no opinion of its own about how long a build may take; it only has to end with its own message before nextest ends it without one.
+/// Nobody looks into the builder's folder for progress: on Windows a folder that somebody reads can't be renamed into place.
+const LONGEST_WAIT: Duration = Duration::from_secs(14 * 60);
+
+/// From when on a wait is worth a line in the log.
+const LONG_WAIT: Duration = Duration::from_secs(60);
 
 const READY: &str = ".ready";
 const BUILDING: &str = "building-";
@@ -185,19 +195,31 @@ fn turn_to_build(root: &Path, name: &str, ready: &Path, guard: Duration) -> Opti
         .open(&path);
     let refused = |e: std::io::Error| -> ! { panic!("cannot lock {}: {e}", path.display()) };
     let mut free = Some(open.unwrap_or_else(|e| refused(e)));
-    let what = format!(
-        "another test to build the template {name} (it holds {})",
-        path.display()
-    );
-    let held = wait_for_within(&what, guard, || {
+    let began = Instant::now();
+    let mut said = false;
+    let held = poll_for(guard, || {
         match HeldLock::attempt(free.take()?, Mode::Exclusive) {
             Ok(Attempt::Held(held)) => Some(held),
             Ok(Attempt::Busy(file)) => {
                 free = Some(file);
+                if !said && began.elapsed() >= LONG_WAIT {
+                    said = true;
+                    eprintln!(
+                        "git fixture: waiting for over {LONG_WAIT:?} until another test has built the template {name} ({})",
+                        path.display()
+                    );
+                }
                 None
             }
             Err(e) => refused(e),
         }
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "waited {guard:?} for another test to build the template {name}, which holds {}: it hangs, or the machine stands still. If a \
+             build failed before, the test that made it says why",
+            path.display()
+        )
     });
     (!is_file(ready.join(READY))).then_some(held)
 }
@@ -217,7 +239,7 @@ fn keyed(
         return ready;
     }
     std::fs::create_dir_all(root).expect("cannot make the template folder");
-    let Some(_held) = turn_to_build(root, name, &ready, HANG_GUARD) else {
+    let Some(_held) = turn_to_build(root, name, &ready, LONGEST_WAIT) else {
         return ready;
     };
     let scratch = tempfile::Builder::new()
@@ -675,13 +697,13 @@ mod tests {
     #[test]
     fn a_wait_for_a_builder_that_hangs_names_the_template_and_the_lock() {
         let root = crate::tempdir();
-        let _held = turn_to_build(root.path(), "slow", Path::new("none"), HANG_GUARD).unwrap();
+        let _held = turn_to_build(root.path(), "slow", Path::new("none"), Duration::ZERO).unwrap();
         let failed = std::panic::catch_unwind(|| {
             turn_to_build(root.path(), "slow", Path::new("none"), Duration::ZERO)
         })
         .unwrap_err();
         let text = failed.downcast_ref::<String>().unwrap();
-        for part in ["the template slow", "slow.lock"] {
+        for part in ["the template slow", "slow.lock", "says why"] {
             assert!(text.contains(part), "{text}");
         }
     }
