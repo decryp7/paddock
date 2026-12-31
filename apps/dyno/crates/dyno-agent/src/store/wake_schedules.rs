@@ -1,6 +1,6 @@
 //! The scheduled wakes (ADR 0032 section 5): one row per schedule, its JSON document in `data` (versioned by serde defaults).
 
-use super::{json, parse, Result, Store};
+use super::{json, parse, some_understood, Result, Store};
 use dyno_core::power::schedule::WakeSchedule;
 use rusqlite::params;
 
@@ -16,7 +16,7 @@ fn without_removed_job(data: &str) -> String {
 }
 
 impl Store {
-    /// The schedules, by id; a row that no longer parses is skipped.
+    /// The schedules, by id. A row that this Dyno does not understand is left out, so that others can still be added.
     pub fn wake_schedules(&self) -> Result<Vec<WakeSchedule>> {
         self.wake_schedules_in("main")
     }
@@ -30,15 +30,12 @@ impl Store {
         let mut st = self
             .conn
             .prepare(&format!("SELECT id, data FROM {database}.wake_schedules ORDER BY id"))?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(id, data)| {
-                let mut s: WakeSchedule = parse(&without_removed_job(&data))?;
-                s.id = u32::try_from(id).ok()?;
-                Some(s)
-            })
-            .collect())
+        let rows = st.query_map([], |r| {
+            let id = r.get(0)?;
+            let schedule = parse(&without_removed_job(&r.get::<_, String>(1)?));
+            Ok(schedule.map(|schedule| WakeSchedule { id, ..schedule }))
+        })?;
+        Ok(some_understood("scheduled wakes", rows)?.0)
     }
 
     /// Stores `schedule`: a new row when its id is 0 (the new id is set and returned), else replaces that row.

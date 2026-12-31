@@ -277,8 +277,8 @@ pub trait DiskWearSource: Send {
     fn adapter(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
-    /// One reading per SSD that reports wear.
-    fn read(&mut self) -> crate::metrics::Reading<Vec<crate::hardware::DiskWear>>;
+    /// One reading per SSD that reports wear, and whether every other drive answered.
+    fn read(&mut self) -> crate::metrics::Reading<crate::hardware::DrivesRead>;
 }
 
 /// Battery capacity and cycles. Slow to read on some systems: called every few hours.

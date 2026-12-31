@@ -7,10 +7,10 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
-use crate::parse::hardware::{parse_smartctl_ssd, smartctl_refusal_kind, Refusal};
+use crate::parse::hardware::{parse_smartctl_name, parse_smartctl_ssd, smartctl_refusal_kind, Refusal};
 use crate::parse::smart::{scan_devices, ScanDevice};
 use crate::smartctl_search::{self, SearchEnv, SystemEnv};
-use dyno_core::hardware::{BatteryCapacity, BatteryPlace, DiskWear, NoLimit, OsThrottle};
+use dyno_core::hardware::{BatteryCapacity, BatteryPlace, DiskWear, DrivesRead, NoLimit, OsThrottle};
 use dyno_core::helper::HelperHost;
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
@@ -390,7 +390,7 @@ fn drive_args(d: &ScanDevice) -> Vec<&str> {
 }
 
 impl DiskWearSource for SmartctlWear {
-    fn read(&mut self) -> Reading<Vec<DiskWear>> {
+    fn read(&mut self) -> Reading<DrivesRead> {
         let Some(program) = self.locate() else {
             log::info!(target: "dyno::hardware", "SSD wear: smartctl not found (own copies, fixed places, Program Files, registry, PATH)");
             return Reading::unavailable(not_installed_text(self.host));
@@ -422,6 +422,7 @@ impl DiskWearSource for SmartctlWear {
             });
         }
         let (mut found, mut denied, mut other) = (Vec::new(), Vec::new(), None::<String>);
+        let (mut without_wear, mut some_silent) = (Vec::new(), rejected > 0 || devices.len() >= MAX_DRIVES);
         // Per-drive reasons of drives that cannot be read for a reason that is no failure of the whole reading (USB on macOS).
         let mut unreadable: Vec<String> = Vec::new();
         for d in &devices {
@@ -430,6 +431,7 @@ impl DiskWearSource for SmartctlWear {
                 Err(e) => {
                     log::warn!(target: "dyno::hardware", "SSD wear: {} skipped, smartctl did not run: {e}", short(&d.name));
                     other = other.or(Some(e));
+                    some_silent = true;
                     continue;
                 }
             };
@@ -443,6 +445,10 @@ impl DiskWearSource for SmartctlWear {
                     }
                 }
                 None => {
+                    match parse_smartctl_name(&run.stdout) {
+                        Some(name) => without_wear.push(name),
+                        None => some_silent = true,
+                    }
                     let why = match smartctl_refusal_kind(&run.stdout) {
                         Some(Refusal::Access) => {
                             denied.push(short(&d.name));
@@ -477,7 +483,11 @@ impl DiskWearSource for SmartctlWear {
                 "No SSD reports wear counters to apps.".into()
             })
         } else {
-            Reading::Available(found)
+            Reading::Available(DrivesRead {
+                ssds: found,
+                without_wear,
+                some_silent,
+            })
         }
     }
 }
@@ -696,11 +706,11 @@ impl ThrottleSignals for FakeThrottle {
 
 /// An SSD wear reader that answers what it was given.
 #[cfg(any(test, feature = "test-support"))]
-pub struct FakeWear(pub Reading<Vec<DiskWear>>);
+pub struct FakeWear(pub Reading<DrivesRead>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl DiskWearSource for FakeWear {
-    fn read(&mut self) -> Reading<Vec<DiskWear>> {
+    fn read(&mut self) -> Reading<DrivesRead> {
         self.0.clone()
     }
 }
@@ -952,7 +962,7 @@ mod tests {
             r#"{"devices":[{"name":"/dev/nvme0"}]}"#,
             crate::parse::hardware::tests_nvme(),
         );
-        assert_eq!(reader.read().value().unwrap()[0].percent_used, Some(3.0));
+        assert_eq!(reader.read().value().unwrap().ssds[0].percent_used, Some(3.0));
         let _ = std::fs::remove_dir_all(tools);
     }
 
@@ -989,7 +999,7 @@ mod tests {
         let dir = temp("smart");
         let tool = fake_smartctl(&dir, r#"{"devices":[{"name":"/dev/nvme0"}]}"#, crate::parse::hardware::tests_nvme());
         let r = SmartctlWear::new(vec![PathBuf::from("/dyno/missing"), tool]).read();
-        let w = &r.value().unwrap()[0];
+        let w = &r.value().unwrap().ssds[0];
         assert_eq!(w.percent_used, Some(3.0));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1001,8 +1011,9 @@ mod tests {
         let tool = fake_smartctl(&dir, &scan, crate::parse::hardware::tests_nvme());
         let r = SmartctlWear::new(vec![tool]).with_host(HelperHost::Macos).read();
         let all = r.value().unwrap_or_else(|| panic!("a read with data is a success, got {r:?}"));
-        assert_eq!(all.len(), 1, "three namespaces of one SSD are one disk: {all:?}");
-        assert_eq!(all[0].percent_used, Some(3.0));
+        assert_eq!(all.ssds.len(), 1, "three namespaces of one SSD are one disk: {all:?}");
+        assert_eq!(all.is_gone("Taken Out"), Some(true), "every drive answered");
+        assert_eq!(all.ssds[0].percent_used, Some(3.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1028,7 +1039,8 @@ mod tests {
         let tool = usb_failing_smartctl(&dir, &scan, crate::parse::hardware::tests_nvme());
         let r = SmartctlWear::new(vec![tool]).with_host(HelperHost::Macos).read();
         let all = r.value().unwrap_or_else(|| panic!("the internal SSD reads, got {r:?}"));
-        assert_eq!((all.len(), all[0].percent_used), (1, Some(3.0)));
+        assert_eq!((all.ssds.len(), all.ssds[0].percent_used), (1, Some(3.0)));
+        assert_eq!(all.is_gone("Taken Out"), None, "it can be one of the two that did not answer");
         // Only USB drives: the reason is about USB on macOS, and never sends a person to the helper or administrator rights.
         let only_usb = temp("smart-usb-only");
         let usb_scan = scan.replace(
@@ -1107,6 +1119,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// One disk answers whole, and beside it stands a hard disk, a failing SSD that lost its health log, or one that prints nothing.
+    #[test]
+    fn a_disk_that_answers_without_its_wear_is_not_gone() {
+        let beside = |says: &str| {
+            let dir = temp("smart-beside");
+            let tool = paddock_testkit::StandIn::new(&dir, "smartctl")
+                .stdout(crate::parse::hardware::tests_nvme())
+                .when_args(
+                    &["--scan"],
+                    paddock_testkit::Actions::new().stdout(r#"{"devices":[{"name":"/dev/nvme0"},{"name":"/dev/other"}]}"#),
+                )
+                .when_arg_contains("other", paddock_testkit::Actions::new().stdout(says).exit(4))
+                .install()
+                .unwrap()
+                .program()
+                .to_path_buf();
+            let read = SmartctlWear::new(vec![tool]).read();
+            let _ = std::fs::remove_dir_all(dir);
+            let read = read.value().cloned().unwrap_or_else(|| panic!("the other one answered: {read:?}"));
+            assert_eq!(read.ssds.len(), 1);
+            read.is_gone("Worn SSD")
+        };
+        assert_eq!(beside(r#"{"model_name":"A Hard Disk","rotation_rate":7200}"#), Some(true));
+        assert_eq!(beside(r#"{"model_name":"Worn SSD"}"#), None);
+        assert_eq!(beside(r#"{"device":{"name":"/dev/other"}}"#), None);
+        assert_eq!(beside(""), None);
+    }
+
     #[test]
     fn a_drive_that_prints_nothing_is_explained() {
         let dir = temp("smart-run");
@@ -1143,7 +1183,7 @@ mod tests {
         assert_eq!(f.read(), Ok(t), "the last answer repeats");
         assert!(FakeThrottle(vec![]).read().is_err());
         assert_eq!(NoThrottleSignals("x").read(), Err(NoLimit::NotReported("x".into())));
-        assert!(FakeWear(Reading::Available(vec![])).read().value().is_some());
+        assert!(FakeWear(Reading::Available(DrivesRead::default())).read().value().is_some());
         assert!(FakeBattery(Reading::unavailable("n")).read().value().is_none());
     }
 
