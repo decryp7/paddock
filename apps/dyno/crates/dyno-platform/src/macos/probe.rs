@@ -268,5 +268,6 @@ mod tests {
         p.enrich(&mut sample);
         let busy = sample.disk_io.busy.value().copied();
         assert!(busy.is_some_and(|b| (0.0..=100.0).contains(&b)), "busy: {:?}", sample.disk_io.busy);
+        assert!(sample.disk_io.rates.value().is_some(), "rates: {:?}", sample.disk_io.rates);
     }
 }

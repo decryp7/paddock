@@ -127,10 +127,14 @@ fn which(p: &Process) -> (Pid, u64) {
     (p.pid().as_u32(), p.start_time())
 }
 
-/// What it has read and written since its start.
-fn moved(p: &Process) -> [f64; 2] {
+/// What it has read and written since its start, in bytes, and how long the processors worked for it, in milliseconds.
+fn counted(p: &Process) -> [f64; 3] {
     let disk = p.disk_usage();
-    [disk.total_read_bytes as f64, disk.total_written_bytes as f64]
+    [
+        disk.total_read_bytes as f64,
+        disk.total_written_bytes as f64,
+        p.accumulated_cpu_time() as f64,
+    ]
 }
 
 struct NtDriver {
@@ -147,12 +151,10 @@ pub struct SysinfoProcesses {
     users_read: Instant,
     /// The last look, by both clocks: seconds since the Unix epoch, too.
     last: Option<(Instant, u64)>,
-    /// What each process had read and written by then, by its number and start.
-    counted: std::collections::HashMap<(Pid, u64), [f64; 2]>,
-    /// What each one read and wrote per second until then.
-    rates: std::collections::HashMap<(Pid, u64), [f64; 2]>,
-    /// Whether there were two looks to compare.
-    compared: bool,
+    /// What each process had counted by then, by its number and start.
+    counted: std::collections::HashMap<(Pid, u64), [f64; 3]>,
+    /// The same per second until then.
+    rates: std::collections::HashMap<(Pid, u64), [f64; 3]>,
     cores: f32,
     own_user: Option<OwnUser>,
     #[cfg_attr(windows, allow(dead_code))]
@@ -188,7 +190,6 @@ impl SysinfoProcesses {
             last: None,
             counted: std::collections::HashMap::new(),
             rates: std::collections::HashMap::new(),
-            compared: false,
             cores,
             own_user: None,
             first_user: first_user_uid(Os::this(), login_defs().as_deref()),
@@ -263,13 +264,13 @@ impl SysinfoProcesses {
     }
 
     fn sample_of(&self, p: &Process) -> ProcessSample {
-        let moved = self.rates.get(&which(p)).copied();
+        let rates = self.rates.get(&which(p)).copied();
         let mut raw = Raw {
-            // The library's own number, 0 at its first look.
-            cpu: self.compared.then(|| normalise_cpu(p.cpu_usage(), self.cores)),
+            // 1,000 ms in a second are all of one processor. The library's own number is 0 at its first look at a process.
+            cpu: rates.map(|[_, _, worked]| normalise_cpu((worked / 10.0) as f32, self.cores)),
             memory: p.memory(),
-            disk_read: moved.map(|[read, _]| read),
-            disk_write: moved.map(|[_, written]| written),
+            disk_read: rates.map(|[read, _, _]| read),
+            disk_write: rates.map(|[_, written, _]| written),
             start_secs: p.start_time(),
             user: self.user_name(p),
         };
@@ -383,9 +384,8 @@ impl ProcessSource for SysinfoProcesses {
                 .and_then(|p| p.user_id())
                 .map(own_user_of);
         }
-        let counted = self.sys.iter().flat_map(|s| s.processes().values()).map(|p| (which(p), moved(p)));
+        let counted = self.sys.iter().flat_map(|s| s.processes().values()).map(|p| (which(p), counted(p)));
         let counted: std::collections::HashMap<_, _> = counted.collect();
-        self.compared = since.is_some();
         let rates = counted.iter().filter_map(|(which, now)| {
             let before = self.counted.get(which).copied();
             Some((*which, since?.rates(which, which.1, before, *now)?))
@@ -529,7 +529,7 @@ pub(crate) fn gone(pid: Pid) -> PlatformError {
     PlatformError::NotFound(format!("Process {pid} has exited."))
 }
 
-/// sysinfo's per-core CPU percentage as a percentage of the whole machine.
+/// A percentage of one processor as a percentage of the whole machine.
 pub fn normalise_cpu(per_core_pct: f32, cores: f32) -> f32 {
     if !per_core_pct.is_finite() || cores <= 0.0 {
         return 0.0;
@@ -649,6 +649,27 @@ mod tests {
         }));
         assert!(!failing.processes().is_empty());
         assert!(matches!(failing.nt.as_ref().unwrap().tracker.state(), NtState::Disabled(_)));
+    }
+
+    /// Regression (1.1.0): a program that had just begun was shown with a load of 0 %, the library's number at its first look.
+    #[test]
+    fn a_program_that_is_new_to_the_list_has_no_load_of_zero() {
+        let me = std::process::id();
+        let mut list = SysinfoProcesses::new(Box::new(NoDetails));
+        let mut load = |forget: bool| {
+            if forget {
+                list.counted.retain(|(pid, _), _| *pid != me);
+                // It began long before the last look.
+                list.last = list.last.map(|(then, _)| (then, u64::MAX));
+            }
+            let mine = list.processes().into_iter().find(|p| p.pid == me).unwrap();
+            mine.cpu.copied()
+        };
+        load(false);
+        assert_eq!(load(true), None, "0 would be a load that nobody measured");
+        // One that works has a load at one of the next looks.
+        while load(false).is_some_and(|load| load <= 0.0) {}
+        assert!(load(false).is_some_and(|load| (0.0..=100.0).contains(&load)));
     }
 
     #[test]
