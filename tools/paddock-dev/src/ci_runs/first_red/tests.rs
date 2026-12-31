@@ -363,7 +363,7 @@ fn play(shape: &str, run: u64, how: Play) -> Played {
         &mut probe,
         &mut clock,
         Duration::from_secs(4 * 3600),
-        Duration::from_secs(15),
+        crate::ci_runs::run_test::POLL,
         &mut said,
     );
     Played {
@@ -522,7 +522,7 @@ fn a_job_list_that_cannot_be_read_does_not_break_the_wait() {
         &mut probe,
         &mut RunClock { began: 0.0, at },
         paddock_testkit::HANG_GUARD,
-        Duration::from_secs(15),
+        crate::ci_runs::run_test::POLL,
         &mut said,
     );
     let said = String::from_utf8(said).unwrap();
