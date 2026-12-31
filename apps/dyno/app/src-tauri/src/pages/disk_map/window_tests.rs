@@ -173,6 +173,26 @@ fn it_is_said_that_something_was_copied(cx: &mut TestAppContext) {
     assert!(!map.page.shows("copied"));
 }
 
+/// Used space that nobody counted yet is hatched in the bar and in the legend. With only another ground it looked free.
+#[gpui::test]
+fn what_is_not_counted_yet_does_not_look_free(cx: &mut TestAppContext) {
+    let running = super::tests::scan(1, 9, Some(inside()), dyno_core::disk::scan::ScanState::Running);
+    let hatched = |map: &Alone| ["not-counted-bar", "not-counted-legend"].map(|id| map.page.bounds(id).map(|at| f32::from(at.size.width)));
+    let before = alone(cx, page(Vec::new()));
+    let [Some(all), Some(square)] = hatched(&before) else {
+        panic!("nothing is counted before the first scan")
+    };
+    before.page.vanish();
+    let during = alone(cx, page(vec![running]));
+    let [Some(rest), Some(_)] = hatched(&during) else {
+        panic!("some of it is not counted")
+    };
+    assert!(square > 5.0 && all > 100.0 && rest < all, "{square}, {all} and {rest}");
+    during.page.vanish();
+    let done = alone(cx, page(vec![scanned(1)]));
+    assert_eq!(hatched(&done), [None, None]);
+}
+
 /// Hidden space is the volume's, so it stands beside its folders and nowhere else.
 #[gpui::test]
 fn hidden_space_stands_only_at_the_top(cx: &mut TestAppContext) {
