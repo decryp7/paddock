@@ -1,0 +1,233 @@
+//! "Disk health tool" in the settings: smartmontools, fetched from its publisher when the person clicks, and installed by the helper.
+
+use super::doing::{kept, Doing, Over};
+use super::helper::Helper;
+use crate::data::{all, Asked, Counts, From, How, Question};
+use crate::pages::parts::{badge, column, row, said, Tone};
+use dyno_core::jobs::JobSpec;
+use dyno_core::protocol::{Reply, Request};
+use dyno_core::tool_offer::{OfferState, ToolOffer, ToolSource};
+use gpui::button::{Button, Kind};
+use gpui::number::{Region, Thousand};
+use gpui::theme::Theme;
+use gpui::{App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use paddock_desktop::settings::{self, Part};
+
+pub(super) const SECTION: &str = "disk-tool";
+
+/// What Dyno can install, and what is there.
+#[derive(Debug, Clone, PartialEq)]
+struct Offer;
+
+impl Question for Offer {
+    type Answer = ToolOffer;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<ToolOffer> {
+        How::Ask(Request::ToolOffer, |reply| match reply {
+            Reply::ToolOffer(offer) => Some(*offer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "the disk health tool".into()
+    }
+
+    fn from(_: &ToolOffer) -> From {
+        From::Asked
+    }
+}
+
+/// How an offer stands, in a word and a sentence that says what to do.
+fn face(offer: &ToolOffer) -> (String, Tone, String) {
+    let name = &offer.name;
+    match &offer.state {
+        OfferState::Available => (
+            "Not installed".into(),
+            Tone::Info,
+            format!("Disk wear and health need {name}. Dyno can download it from its publisher and install it through the helper."),
+        ),
+        OfferState::Installed(version) => (
+            format!("Installed (version {version})"),
+            Tone::Good,
+            match &offer.source {
+                Some(ToolSource::Helper) => format!("{name} is installed by the helper; disk health readings use that copy."),
+                Some(ToolSource::Dyno) => format!("{name} is installed in Dyno's own folder; disk health readings use that copy."),
+                Some(ToolSource::Own(place)) => format!(
+                    "Dyno found {name} that you installed ({place}); disk health readings use it for the disks that the system lets an \
+                     ordinary account read. Turn on administrator readings to read the others."
+                ),
+                None => format!("{name} is installed; disk health readings use it."),
+            },
+        ),
+        OfferState::NeedsHelper(why) => ("Needs the helper".into(), Tone::Info, why.clone()),
+        OfferState::NotHere(why) => ("Not offered here".into(), Tone::Info, why.clone()),
+    }
+}
+
+struct Tool {
+    asked: Entity<Asked<Offer>>,
+    doing: Entity<Doing>,
+    _ends: [Subscription; 2],
+}
+
+impl Tool {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let asked = cx.new(Asked::new);
+        let doing = cx.new(|_| Doing::default());
+        // The helper installs it, so another helper may mean another offer.
+        let helper = kept(Helper::new, cx).read(cx).doing.clone();
+        let again = |this: &mut Self, _, _: &Over, cx: &mut Context<Self>| this.asks(cx);
+        let ends = [cx.subscribe(&doing, again), cx.subscribe(&helper, again)];
+        Self { asked, doing, _ends: ends }
+    }
+
+    fn asks(&mut self, cx: &mut Context<Self>) {
+        self.asked.update(cx, |asked, cx| asked.ask(Offer, cx));
+    }
+}
+
+struct Page {
+    tool: Entity<Tool>,
+    _hears: [Subscription; 2],
+}
+
+pub(super) fn start(cx: &mut App) {
+    settings::add_part(
+        SECTION,
+        "disk health tool, smartmontools, SMART, wear, download, install",
+        cx,
+        |_, cx| cx.new(Page::new),
+    );
+}
+
+impl Part for Page {}
+
+impl Page {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let tool = kept(Tool::new, cx);
+        let (asked, doing) = (tool.read(cx).asked.clone(), tool.read(cx).doing.clone());
+        tool.update(cx, Tool::asks);
+        Self {
+            tool,
+            _hears: [
+                cx.observe(&asked, |_, _, cx| cx.notify()),
+                cx.observe(&doing, |_, _, cx| cx.notify()),
+            ],
+        }
+    }
+
+    fn known(&self, offer: &ToolOffer, cx: &App) -> Div {
+        let (t, tool) = (Theme::get(cx), self.tool.read(cx));
+        let (label, tone, words) = face(offer);
+        let facts = (offer.size > 0).then(|| {
+            let words = format!(
+                "{} {}, {} from {}. Licence {}. Dyno checks the size and the SHA-256 that it knows before the helper installs it, and keeps \
+                 no copy of the installer.",
+                offer.name,
+                offer.version,
+                Region::get(cx).size(offer.size, Thousand::Storage),
+                offer.from,
+                offer.licence
+            );
+            said(t.text.label, words).text_color(t.colors.text_muted)
+        });
+        let page = column(t.space.s3)
+            .child(row(t.space.s2).child(badge(label, tone, cx)))
+            .child(said(t.text.body, words))
+            .children(facts);
+        let doing = tool.doing.read(cx);
+        let page = page.children(doing.draw("tool-ended", None, cx));
+        if doing.is_at_work() {
+            return page;
+        }
+        let install = (offer.state == OfferState::Available).then(|| {
+            let (doing, tool) = (self.tool.read(cx).doing.clone(), offer.tool);
+            Button::new("tool-install", Kind::Main, format!("Download and install {}", offer.name)).on_click(move |_, _, cx| {
+                let says = "Dyno downloads the tool, checks it, and has it installed.";
+                doing.update(cx, |doing, cx| doing.begins(JobSpec::InstallTool { tool }, says, cx));
+            })
+        });
+        let source = offer.source_url.clone();
+        // Another program opens it, so only a web address goes there.
+        let source = (offer.size > 0 && source.starts_with("https://")).then(|| {
+            Button::new("tool-source", Kind::Ordinary, "Open the source and signing key").on_click(move |_, _, cx| cx.open_url(&source))
+        });
+        let tool = self.tool.clone();
+        let again = Button::new("tool-again", Kind::Ordinary, "Check again").on_click(move |_, _, cx| tool.update(cx, Tool::asks));
+        page.child(row(t.space.s2).flex_wrap().children(install).children(source).child(again))
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let asked = self.tool.read(cx).asked.read(cx);
+        all(asked).draw("tool-offer", |offer| self.known(offer, cx), cx)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn answers(offer: ToolOffer, cx: &mut App) {
+    let asked = kept(Tool::new, cx).read(cx).asked.clone();
+    asked.update(cx, |asked, cx| asked.answer(Ok(offer), cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dyno_core::helper::HelperHost;
+    use dyno_core::tool_offer::{smartmontools_offer, InstalledTool, PinFacts};
+
+    #[test]
+    fn each_offer_says_what_to_do() {
+        let pin = || {
+            Some(PinFacts {
+                version: "7.5".into(),
+                size: 1_500_000,
+                from: "example.org".into(),
+                licence: "GPL-2.0-or-later".into(),
+                source_url: "https://example.org".into(),
+            })
+        };
+        let there = |source| {
+            Some(InstalledTool {
+                version: "7.4".into(),
+                source,
+            })
+        };
+        let windows = HelperHost::Windows;
+        for (offer, label, says) in [
+            (
+                smartmontools_offer(windows, pin(), true, None),
+                "Not installed",
+                "download it from its publisher",
+            ),
+            (smartmontools_offer(windows, pin(), false, None), "Needs the helper", "Turn on"),
+            (
+                smartmontools_offer(HelperHost::Linux, None, true, None),
+                "Not offered here",
+                "package manager",
+            ),
+            (
+                smartmontools_offer(windows, pin(), true, there(ToolSource::Helper)),
+                "Installed (version 7.4)",
+                "installed by the helper",
+            ),
+            (
+                smartmontools_offer(windows, pin(), true, there(ToolSource::Dyno)),
+                "Installed (version 7.4)",
+                "Dyno's own folder",
+            ),
+            (
+                smartmontools_offer(windows, pin(), true, there(ToolSource::Own("/usr/sbin/smartctl".into()))),
+                "Installed (version 7.4)",
+                "that you installed (/usr/sbin/smartctl)",
+            ),
+        ] {
+            let (found, _, words) = face(&offer);
+            assert_eq!(found, label);
+            assert!(words.contains(says), "{words}");
+        }
+    }
+}

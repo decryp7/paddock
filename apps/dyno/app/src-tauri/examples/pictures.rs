@@ -1,7 +1,7 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>]...]`, by default the dashboard. A page that needs more of the
+//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>]...]`, by default the dashboard. `settings/<id>` is a section of the settings. A page that needs more of the
 //! computer gets it in [`computer`] or [`past`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
@@ -32,7 +32,7 @@ use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
 use paddock_desktop::notices::FakeToaster;
-use paddock_desktop::settings;
+use paddock_desktop::{settings, windows};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -255,21 +255,27 @@ fn main() {
         ids.push("dashboard".into());
     }
     std::fs::create_dir_all(&out).unwrap();
-    for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
+    for (look, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
         with_dyno(scheme, |studio| {
             for id in &ids {
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let height = height.parse().expect("a height in units of length");
-                studio.update(|cx| {
-                    let window = cx.windows()[0];
-                    window.update(cx, |_, w, _| w.resize(size(px(1440.0), px(height)))).unwrap();
-                    pages::go(id, cx);
+                let section = id.strip_prefix("settings/");
+                studio.update(|cx| match section {
+                    Some(section) => drop(settings::show_at(section.to_owned().leak(), cx)),
+                    None => pages::go(id, cx),
                 });
-                let window = studio.update(|cx| cx.windows()[0]);
+                lives(studio, 1);
+                let (name, width) = section.map_or(("main", 1440.0), |_| ("settings", 900.0));
+                let window = studio.update(|cx| {
+                    let window = windows::get(name, cx).expect("the window is open");
+                    window.update(cx, |_, w, _| w.resize(size(px(width), px(height)))).unwrap();
+                    window
+                });
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
                 lives(studio, 6);
-                let file = Path::new(&out).join(format!("{id}-{name}.png"));
+                let file = Path::new(&out).join(format!("{}-{look}.png", id.replace('/', "-")));
                 studio.picture(window).expect("it can be drawn").save(&file).unwrap();
                 println!("{}", file.display());
             }

@@ -1,7 +1,13 @@
 //! The agent's settings in the settings window: it draws a row for each one of the [`table`], and this keeps them current and saves what
 //! the person changes.
 
+mod doing;
+mod helper;
+mod online;
+mod plugins;
+mod press;
 mod table;
+mod tool;
 
 use crate::data::{self, all, Answer, Asker, Live};
 use crate::dto::ErrorCode;
@@ -36,6 +42,11 @@ pub fn start(cx: &mut App) {
     let known = cx.new(Known::new);
     settings::add_elsewhere(known.read(cx).shown(cx), change, ask_again, cx);
     cx.set_global(This(known));
+    helper::start(cx);
+    tool::start(cx);
+    online::start(cx);
+    press::start(cx);
+    plugins::start(cx);
 }
 
 /// Shows the settings window, at this section when one is wanted. What the agent has is read again: somebody may have changed it from the
