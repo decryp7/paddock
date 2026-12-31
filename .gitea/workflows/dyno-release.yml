@@ -693,7 +693,6 @@ jobs:
           if [ "$(jq -r .draft <<< "$there")" = true ]; then
             # Nobody sees it yet. What lies there is from a run of this job that was cut short.
             for old in $(jq -r '.assets[].id' <<< "$there"); do ask DELETE "releases/$release/assets/$old"; done
-            ask PATCH "releases/$release" "${json[@]}" <<< '{"draft":false}' > /dev/null
             for file in signed/*; do
               put "$release" "$file" "$(basename "$file")" > /dev/null
               echo "sent $(basename "$file")"
