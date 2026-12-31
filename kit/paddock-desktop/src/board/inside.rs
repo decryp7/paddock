@@ -88,6 +88,7 @@ impl<T: Tiles> Board<T> {
             div()
                 .id("state")
                 .role(role)
+                .debug_selector(|| said.clone())
                 .aria_label(said)
                 .flex()
                 .items_start()

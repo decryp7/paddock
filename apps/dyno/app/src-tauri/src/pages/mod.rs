@@ -1,8 +1,20 @@
 //! Dyno's pages, in the order of the sidebar.
 
 pub(crate) mod causes;
+pub(crate) mod clock;
 pub(crate) mod cores;
 pub mod dashboard;
+pub mod disk_map;
+pub mod extras;
+pub(crate) mod lines;
+pub(crate) mod parts;
+pub mod power;
+pub mod recorder;
+pub(crate) mod saved;
+pub(crate) mod source;
+pub(crate) mod tabs;
+pub(crate) mod told;
+pub(crate) mod trouble;
 pub(crate) mod words;
 
 use crate::data;
@@ -47,7 +59,7 @@ pub const PLACES: [Place; 21] = [
         name: "Dashboard",
         icon: IconName::LayoutDashboard,
         inside: None,
-        shows: Shows::Page(|_, cx| cx.new(dashboard::Dashboard::new).into()),
+        shows: Shows::Page(|window, cx| cx.new(|cx| dashboard::Dashboard::new(window, cx)).into()),
     },
     Place {
         inside: Some("dashboard"),
@@ -63,6 +75,7 @@ pub const PLACES: [Place; 21] = [
         "why-slow",
         "Why slow",
         IconName::Search,
+        // now: what the page is for.
         "Why the computer is slow right now, and what helps.",
     ),
     later(
@@ -83,7 +96,13 @@ pub const PLACES: [Place; 21] = [
         IconName::MemoryStick,
         "The memory, the drives and what can be upgraded.",
     ),
-    later("disk-map", "Disk map", IconName::HardDrive, "What takes the space on each drive."),
+    Place {
+        id: "disk-map",
+        name: "Disk map",
+        icon: IconName::HardDrive,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| disk_map::DiskMap::new(window, cx)).into()),
+    },
     later("network", "Network", IconName::Network, "Which programs are connected to what."),
     later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
     later("lists", "IP lists", IconName::Ban, "The lists of addresses that Dyno marks."),
@@ -107,30 +126,33 @@ pub const PLACES: [Place; 21] = [
     ),
     later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
     later("reports", "Reports", IconName::FileText, "The past week in one page."),
-    later(
-        "recorder",
-        "Flight recorder",
-        IconName::GalleryVerticalEnd,
-        "What happened in the last ten minutes.",
-    ),
+    Place {
+        id: "recorder",
+        name: "Flight recorder",
+        icon: IconName::GalleryVerticalEnd,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(recorder::Recorder::new).into()),
+    },
     later(
         "health",
         "Health",
         IconName::Heart,
         "How well the computer is, with the reasons, and what starts at sign-in.",
     ),
-    later(
-        "power",
-        "Power",
-        IconName::Moon,
-        "Keeping the computer awake, putting it to sleep, waking others.",
-    ),
-    later(
-        "extras",
-        "Extras",
-        IconName::Inbox,
-        "What changed, sleep, start, large files and software.",
-    ),
+    Place {
+        id: "power",
+        name: "Power",
+        icon: IconName::Moon,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| power::Power::new(window, cx)).into()),
+    },
+    Place {
+        id: "extras",
+        name: "Extras",
+        icon: IconName::Inbox,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| extras::Extras::new(window, cx)).into()),
+    },
     later(
         "lifespan",
         "Lifespan",

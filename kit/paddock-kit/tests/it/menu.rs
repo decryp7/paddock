@@ -285,3 +285,34 @@ fn a_field_with_a_few_entries_opens_a_menu_of_its_width(cx: &mut TestAppContext)
     page.press("enter down enter");
     assert!(page.shows("chosen-c"));
 }
+
+/// The running programs, for example: others are there after a while, and the one that the person chose stays chosen.
+#[gpui::test]
+fn a_field_that_is_offered_other_entries_keeps_the_chosen_one(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let entries = |all: &[&str]| {
+        let entry = |value: &&str| field::Entry {
+            value: (*value).into(),
+            label: (*value).to_owned().into(),
+        };
+        all.iter().map(entry).collect::<Vec<_>>()
+    };
+    let first = entries(&["a", "b"]);
+    let window = crate::open(&cx, |cx| Form(cx.new(|cx| Choice::new(first, "b", cx))));
+    let page = Page::new("form", window.into(), &cx);
+    let offers = |all: &[&str]| {
+        let all = entries(all);
+        window
+            .update(&mut cx.clone(), |form, _, cx| {
+                form.0.update(cx, |c, cx| {
+                    c.offer(all, cx);
+                    c.chosen().map(str::to_owned)
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(offers(&["c", "b", "a"]).as_deref(), Some("b"));
+    assert!(page.shows("chosen-b"));
+    assert_eq!(offers(&["c", "a"]), None);
+    assert!(!page.shows("chosen-c") && !page.shows("chosen-a"), "none is chosen in its place");
+}

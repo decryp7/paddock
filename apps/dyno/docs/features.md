@@ -168,7 +168,7 @@ saying why, never an empty screen.
 - **GPU**: GPU use per process (macOS accelerator client time, Windows GPU Engine counters, NVIDIA `nvidia-smi pmon`); Linux with
   other graphics says it needs the vendor's tool.
 - **Files**: large and duplicate files in a folder you choose. Duplicates are matched by SHA-256 after size and the first 64 KiB.
-  View only: Dyno lists them and opens their location; it removes nothing.
+  View only: Dyno lists them with their folder; it opens, moves and removes nothing.
 - **Inventory**: the installed software next to the hardware; **Export report** saves Markdown or JSON where you choose.
 - **Maintenance**: windows (days and times) when Dyno's heavier background work may run: reading the OS logs and
   change recording. A click always runs.

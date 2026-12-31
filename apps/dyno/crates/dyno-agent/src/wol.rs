@@ -189,7 +189,7 @@ impl WolCentre {
             return Err(bad("Wake-on-LAN is turned off in Settings."));
         }
         let saved = self.devices(shared)?;
-        let valid = validate_input(&input, &saved).map_err(bad)?;
+        let valid = validate_input(&input, &saved).map_err(|e| bad(e.why))?;
         let mut device = match valid.id.and_then(|id| saved.iter().find(|d| d.id == id)) {
             Some(d) => d.clone(),
             None => WolDevice::default(),

@@ -404,6 +404,15 @@ fn a_menu_belongs_to_its_row_and_gives_the_keyboard_back(cx: &mut TestAppContext
     assert_eq!(s.selected(), Some(6));
 }
 
+/// Numbers end at the right edge of their column, and so does their title.
+#[gpui::test]
+fn the_arrow_of_a_number_column_stands_before_its_title(cx: &mut TestAppContext) {
+    let s = show(cx, 5, |t| t);
+    s.page.click("title-size");
+    let [title, arrow] = ["title-size", "sorted-size"].map(|name| s.page.bounds(name).unwrap());
+    assert!(title.right() - arrow.right() > px(20.0), "{title:?} {arrow:?}");
+}
+
 /// A live list sorts again while its menu is open.
 #[gpui::test]
 fn a_menu_acts_on_the_row_it_was_opened_for(cx: &mut TestAppContext) {

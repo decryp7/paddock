@@ -22,6 +22,9 @@ pub struct Axis {
     /// The chart that the pointer is in.
     under: Option<EntityId>,
     zone: TimeZone,
+    /// Whether a click chooses a time, and the chosen one.
+    chooses: bool,
+    chosen: Option<i64>,
 }
 
 /// The distance between two words of a time axis.
@@ -121,7 +124,16 @@ impl Axis {
             cursor: None,
             under: None,
             zone: TimeZone::system(),
+            chooses: false,
+            chosen: None,
         }
+    }
+
+    /// A click in one of its charts, or Enter at the cursor, chooses the time there. A line stands at it in all of them, also when the
+    /// pointer is elsewhere.
+    pub fn choosing(mut self) -> Self {
+        self.chooses = true;
+        self
     }
 
     /// The same in another time zone.
@@ -212,8 +224,34 @@ impl Axis {
 
     /// Where the cursor stands in a chart of this width, when its time is seen. At an edge half a pixel more is the edge too.
     pub(super) fn cursor_x(&self, width: f32) -> Option<f32> {
-        let x = self.x(self.cursor? as f64, width);
+        self.place(self.cursor?, width)
+    }
+
+    fn place(&self, at: i64, width: f32) -> Option<f32> {
+        let x = self.x(at as f64, width);
         (-0.5..=width + 0.5).contains(&x).then(|| x.clamp(0.0, width))
+    }
+
+    /// The chosen time.
+    pub fn chosen(&self) -> Option<i64> {
+        self.chosen
+    }
+
+    /// Chooses a time, or none.
+    pub fn choose(&mut self, at: Option<i64>) {
+        self.chosen = at;
+    }
+
+    /// Chooses a time when the person can do that here.
+    pub(super) fn clicked(&mut self, at: Option<i64>) {
+        if self.chooses && at.is_some() {
+            self.chosen = at;
+        }
+    }
+
+    /// Where the chosen time stands, when it is seen.
+    pub(super) fn chosen_x(&self, width: f32) -> Option<f32> {
+        self.place(self.chosen?, width)
     }
 
     /// Points to a time, or to none.

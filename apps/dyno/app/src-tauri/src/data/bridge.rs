@@ -1,11 +1,12 @@
 //! From the threads of the link into the window. What waits here is limited, and nobody ever waits for the window.
 
 use crate::front::{Front, Push};
+use crate::link::{AgentLink, AgentRun};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use paddock_desktop::notices::{NewNotice, NoticeSeverity};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// So much waits in order.
 pub(crate) const MOST: usize = 1_000;
@@ -23,6 +24,9 @@ pub struct Missed {
     pub jobs: usize,
 }
 
+/// Something that was told, and which agent was there then.
+pub(crate) type Told = (Push, Option<AgentRun>);
+
 /// About the messages to the person.
 #[derive(Debug)]
 pub(crate) enum Message {
@@ -35,9 +39,9 @@ pub(crate) enum Message {
 #[derive(Debug, Default)]
 pub(crate) struct Waiting {
     /// Each of these is complete, so only the newest of its kind counts.
-    pub newest: Vec<Push>,
+    pub newest: Vec<Told>,
     /// These are news: each one counts, in its order.
-    pub in_order: VecDeque<Push>,
+    pub in_order: VecDeque<Told>,
     pub messages: VecDeque<Message>,
     pub missed: Missed,
     /// The window was told and hasn't looked yet.
@@ -50,6 +54,8 @@ pub(crate) struct Bridge {
     call: UnboundedSender<()>,
     /// How many pages watch the readings.
     pub watching: AtomicUsize,
+    /// Whose news it is. It isn't known before the link is there.
+    agent: OnceLock<Arc<AgentLink>>,
 }
 
 impl Bridge {
@@ -60,8 +66,16 @@ impl Bridge {
             waiting: Mutex::default(),
             call,
             watching: AtomicUsize::new(0),
+            agent: OnceLock::new(),
         };
         (Arc::new(bridge), called)
+    }
+
+    /// From now on the news is that of the agent that `link` leads to.
+    pub fn comes_from(&self, link: Arc<AgentLink>) {
+        if self.agent.set(link).is_err() {
+            log::error!("the windows were given a second link to the agent, and keep the first one");
+        }
     }
 
     pub fn take(&self) -> Waiting {
@@ -100,15 +114,15 @@ fn not_shown(notice: &NewNotice) {
 }
 
 impl Waiting {
-    fn push(&mut self, push: Push) {
+    fn push(&mut self, push: Push, from: Option<AgentRun>) {
         let missed = match push {
             Push::Alert(_) => &mut self.missed.alerts,
             Push::Activity(_) => &mut self.missed.activities,
             Push::Alarm(_) => &mut self.missed.alarms,
-            _ => return self.replace(push),
+            _ => return self.replace(push, from),
         };
         if self.in_order.len() < MOST {
-            self.in_order.push_back(push);
+            self.in_order.push_back((push, from));
         } else {
             *missed += 1;
         }
@@ -143,11 +157,11 @@ impl Waiting {
         true
     }
 
-    fn replace(&mut self, push: Push) {
+    fn replace(&mut self, push: Push, from: Option<AgentRun>) {
         // It goes to the end: what the agent said last is also heard last.
-        self.newest.retain(|old| !replaces(&push, old));
+        self.newest.retain(|(old, _)| !replaces(&push, old));
         if self.newest.len() < MOST {
-            self.newest.push(push);
+            self.newest.push((push, from));
         } else {
             // Only jobs are more than a handful.
             self.missed.jobs += 1;
@@ -163,7 +177,9 @@ impl Front for Bridge {
         false
     }
     fn tell(&self, push: Push) {
-        self.add(|waiting| waiting.push(push));
+        // A connection ends before the next one is made, and with it the thread that tells its news.
+        let from = self.agent.get().and_then(|link| link.connection()).map(|c| c.agent);
+        self.add(|waiting| waiting.push(push, from));
     }
     fn post(&self, notice: NewNotice) {
         self.add(|waiting| {
@@ -209,7 +225,7 @@ mod tests {
         }
         let waited = bridge.take();
         assert_eq!(waited.newest.len(), 3);
-        assert!(matches!(&waited.newest[0], Push::Live(u) if u.overhead.agent_cpu == 30.0));
+        assert!(matches!(&waited.newest[0], (Push::Live(u), _) if u.overhead.agent_cpu == 30.0));
         assert_eq!(waited.missed, Missed::default());
         assert!(bridge.take().newest.is_empty());
     }
@@ -246,7 +262,7 @@ mod tests {
             bridge.tell(news(scan, state));
         }
         let waited = bridge.take().newest;
-        let states = waited.iter().filter_map(|p| match p {
+        let states = waited.iter().filter_map(|(p, _)| match p {
             Push::DiskScan(s) => Some((s.scan, s.state.clone())),
             _ => None,
         });
@@ -261,7 +277,7 @@ mod tests {
         bridge.tell(Push::Agent(AgentStatus::new(Running, None)));
         bridge.tell(Push::Live(Box::new(crate::testrig::live(1.0))));
         bridge.tell(Push::Agent(AgentStatus::new(Restarting, None)));
-        assert!(matches!(&bridge.take().newest[..], [Push::Live(_), Push::Agent(a)] if a.state == Restarting));
+        assert!(matches!(&bridge.take().newest[..], [(Push::Live(_), _), (Push::Agent(a), _)] if a.state == Restarting));
     }
 
     #[test]
@@ -274,7 +290,7 @@ mod tests {
         bridge.tell(Push::Live(Box::new(crate::testrig::live(1.0))));
         let waited = bridge.take();
         assert_eq!((waited.in_order.len(), waited.missed.alerts, waited.newest.len()), (MOST, 3, 1));
-        assert!(matches!(&waited.in_order[0], Push::Alert(a) if a.id == "0"), "in their order");
+        assert!(matches!(&waited.in_order[0], (Push::Alert(a), _) if a.id == "0"), "in their order");
     }
 
     /// Much waits, and the computer is about to sleep: that comes through, and what is over does not come later.

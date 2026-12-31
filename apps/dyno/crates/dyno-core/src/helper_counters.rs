@@ -10,6 +10,9 @@ pub const MAX_ENTRIES: usize = 64;
 /// The longest label.
 pub const MAX_LABEL: usize = 64;
 
+/// Why no Mac has temperatures: neither Dyno nor its helper can read them there.
+pub const NO_MAC_TEMPERATURES: &str = "macOS reports a thermal pressure level, not temperatures, to software.";
+
 /// One thermal zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

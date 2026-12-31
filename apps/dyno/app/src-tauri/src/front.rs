@@ -10,6 +10,7 @@ use dyno_core::disk::volume::Volume;
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -48,6 +49,8 @@ pub enum Push {
     Wol(Box<WolView>),
     /// The scheduled wakes.
     Wakes(Box<WakesView>),
+    /// Somebody saved Dyno's settings in this window or from the tray, and these hold now.
+    Settings(Box<Settings>),
     /// Whether the desktop shows the tray icons.
     Tray(TrayAvailability),
 }

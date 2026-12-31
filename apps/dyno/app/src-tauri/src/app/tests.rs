@@ -5,9 +5,11 @@ use crate::link::Sink;
 use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
+use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
-use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
+use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
+use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::FakeToaster;
 use paddock_testkit::wait::wait_until;
 use std::sync::Mutex;
@@ -64,19 +66,31 @@ pub(crate) struct Stage {
     /// Whether the agent's own readings reach the windows.
     pub readings: Arc<Mutex<bool>>,
     pub login: FakeLogin,
-    _tmp: paddock_testkit::PrivateTemp,
+    tmp: paddock_testkit::PrivateTemp,
 }
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::after(cx, |_, _| {})
+        Self::made(cx, &serde_json::json!({}), |_, _| {})
     }
 
     /// A start with what an earlier run left in the data folder and with the system.
     fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+        Self::made(cx, &serde_json::json!({}), earlier)
+    }
+
+    /// These settings are there from an earlier run.
+    pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
+        Self::made(cx, settings, |_, _| {})
+    }
+
+    fn made(cx: &TestAppContext, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
+        let earlier = Dirs::at(tmp.path().join("data"));
+        paddock_env::create_private_dir_all(earlier.root()).unwrap();
+        std::fs::write(earlier.settings(), settings.to_string()).unwrap();
         let login = FakeLogin::new(tmp.path());
-        earlier(&tmp.path().join("data"), &login);
+        left(&tmp.path().join("data"), &login);
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
         let toaster = Arc::new(FakeToaster::default());
@@ -109,11 +123,15 @@ impl Stage {
             earlier: 0,
             readings,
             login,
-            _tmp: tmp,
+            tmp,
         };
         // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
         let shell = stage.shell();
         stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
+        // The windows hear of the agent on a way of their own, and later still.
+        stage.until("the windows know the agent", || {
+            stage.cx.read(|cx| data::link(cx).read(cx).knows_the_agent())
+        });
         // It answers as soon as it is found, and its launcher has it only when its start has returned.
         stage.until("the launcher has the agent", || stage.agent.runs());
         stage.earlier = stage.toaster.shown().len();
@@ -124,6 +142,10 @@ impl Stage {
     pub fn toasts(&self) -> Vec<String> {
         let shown = self.toaster.shown();
         shown.iter().skip(self.earlier).map(|t| t.title.shown().to_string()).collect()
+    }
+
+    pub fn settings_file(&self) -> std::path::PathBuf {
+        Dirs::at(self.tmp.path().join("data")).settings()
     }
 
     pub fn window(&self, name: &'static str) -> Page {
@@ -195,7 +217,7 @@ fn the_folder_is_checked_before_anything_is_read() {
 #[gpui::test]
 fn the_first_page_shows_what_the_agent_measures(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.until("the readings are there", || stage.main().shows("Processor: 5 %"));
+    stage.until("the readings are there", || stage.main().shows("CPU: 5 %"));
     assert!(stage.main().shows("Memory: 50 %"));
 }
 
@@ -235,7 +257,7 @@ const ANEW: &str = "The part of the program that did this work was started again
 
 /// The program's jobs with a window that lists them, and one of them that the agent doesn't know.
 fn jobs_page(stage: &Stage) -> (Entity<jobs::Jobs>, Page) {
-    let work = stage.cx.update(start_jobs);
+    let work = stage.cx.update(data::job::start);
     let list = work.clone();
     drop(stage.cx.update(|cx| {
         windows::show("work", WindowOptions::default(), cx, move |_, cx| {
@@ -286,18 +308,8 @@ fn only_another_agent_has_forgotten_its_jobs(cx: &mut TestAppContext) {
 fn after_lost_news_the_jobs_are_asked_for(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let (_work, page) = jobs_page(&stage);
-    let miss = |jobs, alerts| {
-        let missed = data::Missed {
-            jobs,
-            alerts,
-            ..Default::default()
-        };
-        stage.cx.update(|cx| data::link(cx).clone().update(cx, |_, cx| cx.emit(missed)));
-        stage.cx.run_until_parked();
-    };
-    miss(0, 1);
-    assert!(!page.shows(FORGOTTEN), "nothing of a job got lost");
-    miss(1, 0);
+    assert!(!page.shows(FORGOTTEN));
+    stage.cx.update(|cx| data::link(cx).clone().update(cx, |link, cx| link.misses(cx)));
     stage.until("the agent was asked", || page.shows(FORGOTTEN));
 }
 
@@ -336,7 +348,7 @@ fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
             *count.lock().unwrap() += 1;
             LastWork {
                 limit: END,
-                task: Task::ready(Ok(())),
+                task: gpui::Task::ready(Ok(())),
                 must_end: false,
                 if_stays: None,
             }

@@ -420,43 +420,53 @@ impl PowerCentre {
             return;
         }
         let at = self.at();
-        // A timed action whose time has come starts its countdown (one at a time; the others stay due). Reading what is due,
-        // starting the countdown and noting the entry as run happen under one hold of the core lock: another caller of this
-        // function (the tests drive it beside the power thread) or a settings read must never see the countdown with the entry
-        // not yet noted, or it counts down, acts and finds a once entry that is not done (train 14, run 8283).
-        let accepted = {
+        self.timed_tick(shared, at);
+        let inputs = self.idle_inputs(shared);
+        self.idle_apply(shared, IdleEvent::Tick(Box::new(inputs)), at);
+    }
+
+    /// Starts the countdown of a timed action whose time has come, one at a time; the others stay due.
+    ///
+    /// That it runs is on disk first: a one-time shutdown that nobody noted would come again after the restart. When that can't be written,
+    /// the action doesn't start, the page says why, and the next round tries again. All of it happens under one hold of the core lock, so
+    /// nobody sees the countdown of an entry that is still due.
+    fn timed_tick(&self, shared: &Shared, at: Timestamp) {
+        let before = self.view();
+        let effects = {
             let mut core = lock(&shared.core);
             let zone = core.zone.clone();
-            let due = core.settings.power.timed.due(at, zone.as_ref()).first().copied();
+            let Some((id, action)) = core.settings.power.timed.due(at, zone.as_ref()).first().copied() else {
+                return;
+            };
             let countdown_secs = core.settings.power.idle.countdown_secs;
-            // The machine decides whether it can take it (it ignores a due action while one is counting down or being asked).
             // Lock order: core, then idle; nothing takes core while holding idle.
-            let accepted = due.filter(|&(_, action)| {
-                locked(&self.idle)
-                    .step(IdleEvent::TimedDue { action, countdown_secs }, at)
-                    .iter()
-                    .any(|e| matches!(e, IdleEffect::ShowCountdown { .. }))
+            let mut idle = locked(&self.idle);
+            if !idle.takes_timed() {
+                return;
+            }
+            let noted = core.write_settings_first(&shared.dirs, |settings| {
+                settings.power.timed.mark_run(id, at, zone.as_ref());
+                Ok(())
             });
+            let event = match noted {
+                Ok(()) => {
+                    log::info!(target: "dyno_agent::power", "timed entry {id} is due and noted as run");
+                    IdleEvent::TimedDue { action, countdown_secs }
+                }
+                Err(e) => IdleEvent::TimedNotKept { action, why: e.message },
+            };
+            let effects = idle.step(event, at);
+            drop(idle);
             #[cfg(test)]
-            if accepted.is_some() {
+            {
                 let hook = locked(&self.after_timed_accept).take();
                 if let Some(hook) = hook {
                     hook();
                 }
             }
-            if let Some((id, action)) = accepted {
-                core.settings.power.timed.mark_run(id, at, zone.as_ref());
-                core.save_settings(&shared.dirs);
-                log::info!(target: "dyno_agent::power", "timed entry {id} is due: the {} countdown started and the entry is noted as run", action.verb());
-            }
-            accepted.is_some()
+            effects
         };
-        if accepted {
-            let (generation, v) = self.view_stamped();
-            shared.broadcast_power(generation, &v);
-        }
-        let inputs = self.idle_inputs(shared);
-        self.idle_apply(shared, IdleEvent::Tick(Box::new(inputs)), at);
+        self.idle_effects(shared, before, effects, at);
     }
 
     fn idle_inputs(&self, shared: &Shared) -> IdleInputs {

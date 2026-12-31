@@ -9,7 +9,7 @@ mod view;
 mod words;
 
 pub use paddock_jobs::{EventSink, JobId, JobRegistry, JobSnapshot};
-pub use view::{List, One, Status};
+pub use view::{Ended, List, One, Status};
 
 use crate::notices::{self, NewNotice, NoticeScope, NoticeSeverity};
 use futures::StreamExt;
@@ -36,6 +36,16 @@ pub trait Owner: 'static {
 
     /// Tells a job to stop. The error says why it couldn't be told.
     fn cancel(&self, id: JobId, cx: &mut App) -> Task<Result<(), SharedString>>;
+
+    /// Whether a page of this program waits for what the job brings, and so says itself how it ended. No message is needed then.
+    fn is_awaited(&self, _job: &JobSnapshot, _cx: &App) -> bool {
+        false
+    }
+
+    /// Whether the person asked for this job. What the program does by itself needs no message when it went well, only when it didn't.
+    fn is_asked_for(&self, _job: &JobSnapshot, _cx: &App) -> bool {
+        true
+    }
 }
 
 impl Owner for Arc<JobRegistry> {
@@ -251,7 +261,8 @@ impl Jobs {
     fn is_seen(&self, key: Key, cx: &App) -> bool {
         let Some(active) = cx.active_window() else { return false };
         let mut shown = self.shown.values();
-        shown.any(|(window, of)| *window == active.window_id() && of.is_none_or(|of| of == key))
+        let is_awaited = || self.known.get(&key).is_some_and(|known| self.owner.is_awaited(&known.job, cx));
+        shown.any(|(window, of)| *window == active.window_id() && of.is_none_or(|of| of == key)) || is_awaited()
     }
 
     /// Nobody will say any more how this job ended.
@@ -273,6 +284,7 @@ impl Jobs {
                 let why = known.lost.map(|lost| words::why(lost).into());
                 (NoticeSeverity::Warning, t("job-told-lost"), why)
             }
+            JobState::Done if !self.owner.is_asked_for(&known.job, cx) => return,
             JobState::Done => (NoticeSeverity::Success, t("job-told-done"), known.job.subject.clone()),
             JobState::Failed { message, .. } => (NoticeSeverity::Error, t("job-told-failed"), Some(message.clone())),
             JobState::Cancelled {

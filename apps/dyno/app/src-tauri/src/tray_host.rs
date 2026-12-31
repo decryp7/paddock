@@ -364,6 +364,7 @@ mod dbus {
                 Err(RecvTimeoutError::Disconnected) => {
                     // Both readers ended (the bus went away): subscribe again on the next wait.
                     *slot = None;
+                    // now: a line of the log, which has its own time.
                     logging::info("tray host: the signal readers ended (the session bus went away?); looking now and subscribing again");
                     Woke::TimedOut
                 }
