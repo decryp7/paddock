@@ -32,6 +32,13 @@ pub struct BootRow {
     pub ready_secs: Option<f32>,
 }
 
+impl BootRow {
+    /// How long it took: until the computer was ready for use, else until the system was up.
+    pub fn secs(&self) -> Option<f32> {
+        self.ready_secs.or(self.boot_secs)
+    }
+}
+
 /// The Boot view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -40,9 +47,10 @@ pub struct BootReport {
     pub boots: Vec<BootRow>,
     /// What slowed the last start-up, slowest first.
     pub slowest: Vec<BootStep>,
-    /// The last boot's total in seconds, when the OS tells.
+    /// How long the start-up took since which the computer runs, when the OS tells. It need not be among `boots`: only one that Dyno saw
+    /// is recorded.
     pub last_total_secs: Option<f32>,
-    /// One sentence: how the last boot compares with the usual one, or `None` without enough history.
+    /// One sentence: how the last recorded boot compares with the usual one, or `None` without enough history.
     pub verdict: Option<String>,
     /// Why the breakdown is unavailable (the history may still be there).
     pub steps_unavailable: Option<String>,
@@ -198,14 +206,13 @@ pub fn parse_macos_boottime(text: &str) -> Option<Timestamp> {
     (sec > 0).then_some(Timestamp(sec.checked_mul(1000)?))
 }
 
-/// How the last boot compares with the median of the earlier ones. Needs at least three earlier boots with a time.
+/// How the last recorded boot compares with the median of the earlier ones. Needs at least three earlier boots with a time.
 pub fn verdict(boots: &[BootRow]) -> Option<String> {
-    let secs = |b: &BootRow| b.ready_secs.or(b.boot_secs);
     let mut sorted: Vec<&BootRow> = boots.iter().collect();
     sorted.sort_by_key(|b| std::cmp::Reverse(b.at));
     let (last, earlier) = sorted.split_first()?;
-    let last_secs = secs(last)?;
-    let mut prev: Vec<f32> = earlier.iter().filter_map(|b| secs(b)).collect();
+    let last_secs = last.secs()?;
+    let mut prev: Vec<f32> = earlier.iter().filter_map(|b| b.secs()).collect();
     if prev.len() < 3 {
         return None;
     }
@@ -217,13 +224,13 @@ pub fn verdict(boots: &[BootRow]) -> Option<String> {
     let ratio = last_secs / median;
     Some(if ratio >= 1.5 {
         format!(
-            "The last start-up took {last_secs:.0} s, {:.0} % longer than the usual {median:.0} s.",
+            "The last recorded start-up took {last_secs:.0} s, {:.0} % longer than the usual {median:.0} s.",
             (ratio - 1.0) * 100.0
         )
     } else if ratio <= 0.75 {
-        format!("The last start-up took {last_secs:.0} s, faster than the usual {median:.0} s.")
+        format!("The last recorded start-up took {last_secs:.0} s, faster than the usual {median:.0} s.")
     } else {
-        format!("The last start-up took {last_secs:.0} s, about the usual {median:.0} s.")
+        format!("The last recorded start-up took {last_secs:.0} s, about the usual {median:.0} s.")
     })
 }
 

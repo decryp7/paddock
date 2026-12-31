@@ -16,13 +16,17 @@ const LOOKS: [&str; 6] = [
     ".however_old()",
     ".last_known()",
 ];
-/// So they are used in these files only. The list only gets shorter. The cpu page hands the past to its chart, which stands only where the
-/// past is drawn, and the kinds of the cores don't get old.
-const LOOKERS: [&str; 4] = [
+/// So they are used in these files only. The list only gets shorter.
+const LOOKERS: [&str; 6] = [
+    // It hands the past to its chart, which stands only where the past is drawn, and the kinds of the cores don't get old.
     "pages/cpu/view.rs",
     "pages/dashboard/charts.rs",
     "pages/dashboard/model.rs",
     "pages/dashboard/view.rs",
+    // The rows of a table, which stands only in what `Asked::draw` draws.
+    "pages/extras/lines.rs",
+    // It chooses the map from the last list, and says above it why that is not up to date.
+    "pages/disk_map/model.rs",
 ];
 /// A plain value of the agent, without its time. On the line before stands what becomes of it at once.
 const PLAIN: &str = ".into_result()";

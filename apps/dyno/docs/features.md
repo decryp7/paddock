@@ -161,14 +161,14 @@ saying why, never an empty screen.
 - **Sleep**: what keeps the computer awake (`pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list`) and what woke it
   (`pmset -g log`, `powercfg /lastwake`). Windows lists blockers only to administrators and says so.
 - **Boot**: how long each start-up took until the desktop settled (recorded by the agent from now on), a sentence comparing the last
-  one with the usual, and on Linux and Windows what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
+  recorded one with the usual, what the system says of its latest one, and on Linux and Windows what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
   no breakdown and says so.
 - **Apps**: bytes received and sent per app (the OS's counters; macOS) and energy impact per app (macOS `top`); Windows and Linux say
   why there is no energy number.
 - **GPU**: GPU use per process (macOS accelerator client time, Windows GPU Engine counters, NVIDIA `nvidia-smi pmon`); Linux with
   other graphics says it needs the vendor's tool.
 - **Files**: large and duplicate files in a folder you choose. Duplicates are matched by SHA-256 after size and the first 64 KiB.
-  View only: Dyno lists them and opens their location; it removes nothing.
+  View only: Dyno lists them with their folder; it opens, moves and removes nothing.
 - **Inventory**: the installed software next to the hardware; **Export report** saves Markdown or JSON where you choose.
 - **Maintenance**: windows (days and times) when Dyno's heavier background work may run: reading the OS logs and
   change recording. A click always runs.
