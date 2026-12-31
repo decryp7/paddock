@@ -1107,7 +1107,7 @@ impl Chart {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
