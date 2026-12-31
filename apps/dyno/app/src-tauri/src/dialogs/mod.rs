@@ -11,8 +11,8 @@ use crate::pages::parts::{note, row, text, Tone};
 use dyno_core::process::ProcessRef;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
-use gpui::{AnyElement, App, Div, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window};
-use paddock_desktop::dialogs;
+use gpui::{AnyElement, App, Div, Entity, IntoElement, ParentElement, SharedString, Styled, Window};
+use paddock_desktop::dialogs::{self, OwnButtons};
 
 /// Asks for a file or folder and says which programs hold it open.
 pub fn find_lockers(window: &mut Window, cx: &mut App) {
@@ -33,7 +33,12 @@ pub fn search_the_hash(name: SharedString, process: ProcessRef, window: &mut Win
     open(title, window, cx, move |_, cx| file_hash::FileHash::new(name, process, cx));
 }
 
-fn open<V: Render>(title: SharedString, window: &Window, cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static) {
+fn open<V: OwnButtons>(
+    title: SharedString,
+    window: &Window,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
     let closed = dialogs::own(window.window_handle(), title.clone(), cx, build);
     cx.spawn(async move |_| {
         if let Err(why) = closed.await {

@@ -8,11 +8,9 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::InputState;
 use gpui::field::{Choice, Chosen, Entry, Field};
 use gpui::theme::Theme;
-use gpui::{
-    div, px, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-};
+use gpui::{div, px, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window};
 use paddock_desktop::board::Board;
-use paddock_desktop::dialogs::{self, Confirm};
+use paddock_desktop::dialogs::{self, Confirm, OwnButtons};
 use paddock_widgets::{Edit, PlacementId, Widget};
 
 /// The lengths of a graph, in seconds.
@@ -170,8 +168,8 @@ impl Options {
     }
 }
 
-impl Render for Options {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl OwnButtons for Options {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let length = self.length.as_ref().map(|c| Field::choice("length", "Time shown", c, cx));
         let limits = self.limits.as_ref().map(|[warning, critical]| {
@@ -190,16 +188,6 @@ impl Render for Options {
             .wrong
             .clone()
             .map(|why| div().debug_selector(|| "wrong".into()).text_color(t.colors.danger).child(why));
-        let buttons = div()
-            .flex()
-            .justify_end()
-            .gap(t.space.s2)
-            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
-            .child(
-                Button::new("save", Kind::Main, "Save options")
-                    .off(self.saving)
-                    .on_click(cx.listener(|o, _, window, cx| o.save(window, cx))),
-            );
         div()
             .flex()
             .flex_col()
@@ -209,7 +197,19 @@ impl Render for Options {
             .children(length)
             .children(limits)
             .children(wrong)
-            .child(buttons)
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .justify_end()
+            .gap(Theme::get(cx).space.s2)
+            .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
+            .child(
+                Button::new("save", Kind::Main, "Save options")
+                    .off(self.saving)
+                    .on_click(cx.listener(|o, _, window, cx| o.save(window, cx))),
+            )
     }
 }
 

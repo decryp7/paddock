@@ -13,9 +13,10 @@ use gpui::number::{Region, Thousand};
 use gpui::select::selectable;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window,
+    div, px, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    Task, Window,
 };
+use paddock_desktop::dialogs::OwnButtons;
 
 /// Which hash has the program of this process?
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +47,8 @@ pub(super) struct FileHash {
     name: SharedString,
     /// A dialog that goes ends the reading with it: nobody waits for the hash any more.
     hash: Entity<Asked<HashOf>>,
+    /// What the dialog shows of it, for the button that copies.
+    shown: Option<String>,
     /// Why the browser didn't open.
     refused: Option<SharedString>,
     opens: Option<Task<()>>,
@@ -60,6 +63,7 @@ impl FileHash {
             hash.update(cx, |hash, cx| hash.ask(HashOf(process, name.clone()), cx));
             Self {
                 name,
+                shown: None,
                 refused: None,
                 opens: None,
                 _hears: [
@@ -116,9 +120,8 @@ impl FileHash {
     }
 }
 
-impl Render for FileHash {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cx = &*cx;
+impl OwnButtons for FileHash {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
         let mut hash = None;
         let draw = |info: &FileHashInfo| {
@@ -126,14 +129,7 @@ impl Render for FileHash {
             Self::known(info, cx)
         };
         let shown = self.hash.read(cx).draw("hash-file", draw, cx);
-        let copy = hash.map(|hash| {
-            Button::new("hash-copy", Kind::Ordinary, "Copy hash").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()));
-            })
-        });
-        let go = Button::new("hash-open", Kind::Main, "Open VirusTotal")
-            .off(!self.may_open(cx))
-            .on_click(cx.listener(|view, _, window, cx| view.open(window, cx)));
+        self.shown = hash;
         let hint =
             "Dyno computes this hash here, on your computer. Nothing is uploaded: the button opens VirusTotal's page for the hash in \
                     your browser.";
@@ -142,12 +138,21 @@ impl Render for FileHash {
             .child(quiet(hint, cx))
             .child(shown)
             .children(self.refused.clone().map(|why| failed(why, cx)))
-            .child(
-                buttons(cx)
-                    .children(copy)
-                    .child(div().flex_1())
-                    .child(close("hash-close", "Close"))
-                    .child(go),
-            )
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let copy = self.shown.clone().map(|hash| {
+            Button::new("hash-copy", Kind::Ordinary, "Copy hash").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()));
+            })
+        });
+        let go = Button::new("hash-open", Kind::Main, "Open VirusTotal")
+            .off(!self.may_open(cx))
+            .on_click(cx.listener(|view, _, window, cx| view.open(window, cx)));
+        buttons(cx)
+            .children(copy)
+            .child(div().flex_1())
+            .child(close("hash-close", "Close"))
+            .child(go)
     }
 }
