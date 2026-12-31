@@ -12,7 +12,7 @@ use dyno_core::metrics::Reading;
 use dyno_core::ports::{IdleSignals, PowerActions};
 use dyno_core::power::awake::{AwakeMachine, AwakeScope, AwakeSpec, Effect, Event, Inputs};
 use dyno_core::power::energy::{PowerLogEntry, PowerLogKind, ALIVE_EVERY};
-use dyno_core::power::idle::{IdleAction, IdleEffect, IdleEvent, IdleInputs, IdleMachine, Moment};
+use dyno_core::power::idle::{Cause, IdleAction, IdleEffect, IdleEvent, IdleInputs, IdleMachine, IdleView, Moment, BEGAN};
 use dyno_core::power::planned::Due;
 use dyno_core::power::timed::{Order, TimedEnd, TimedRun};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
@@ -50,6 +50,8 @@ pub struct PowerCentre {
     actions: Arc<dyn PowerActions>,
     signals: Arc<dyn IdleSignals>,
     idle: Mutex<IdleMachine>,
+    /// Held for a whole round of the idle and timed rules.
+    round: Mutex<()>,
     /// Where the steady time begins.
     began: std::time::Instant,
     /// What a test let pass, and by how much it set the computer's clock.
@@ -62,6 +64,12 @@ pub struct PowerCentre {
     /// Runs once right after the idle machine took a due timed action (tests only: holds that thread there).
     #[cfg(test)]
     after_timed_accept: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs when a countdown is over and nothing is noted yet.
+    #[cfg(test)]
+    at_zero: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs when it is decided how a turn ended, and that isn't noted yet.
+    #[cfg(test)]
+    before_note: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -105,6 +113,7 @@ impl PowerCentre {
             actions,
             signals,
             idle: Mutex::new(IdleMachine::new(std::env::consts::OS)),
+            round: Mutex::new(()),
             began: std::time::Instant::now(),
             passed_ms: AtomicI64::new(0),
             set_by_ms: AtomicI64::new(0),
@@ -113,6 +122,10 @@ impl PowerCentre {
             wake: (Mutex::new(false), Condvar::new()),
             #[cfg(test)]
             after_timed_accept: Mutex::new(None),
+            #[cfg(test)]
+            at_zero: Mutex::new(None),
+            #[cfg(test)]
+            before_note: Mutex::new(None),
         }
     }
 
@@ -359,9 +372,9 @@ impl PowerCentre {
         self.passed_ms.fetch_add(ms, Ordering::SeqCst);
     }
 
-    /// Whether somebody could see the countdown that runs (tests only).
-    pub fn countdown_is_seen(&self) -> bool {
-        locked(&self.idle).is_seen()
+    /// Whether the countdown that runs stands in a window (tests only).
+    pub fn countdown_is_shown(&self) -> bool {
+        locked(&self.idle).is_shown()
     }
 
     /// Sets the clock that this service reads by `ms`, as a person or a sleep does (tests only).
@@ -414,9 +427,9 @@ impl PowerCentre {
         self.view()
     }
 
-    /// A window says that a person can see the countdown that ends at `deadline`.
-    pub fn countdown_seen(&self, shared: &Shared, deadline: Timestamp) -> PowerView {
-        self.idle_apply(shared, IdleEvent::Seen { deadline });
+    /// Dyno says that the countdown that ends at `deadline` stands in a window.
+    pub fn countdown_shown(&self, shared: &Shared, deadline: Timestamp) -> PowerView {
+        self.idle_apply(shared, IdleEvent::Shown { deadline });
         self.view()
     }
 
@@ -439,17 +452,28 @@ impl PowerCentre {
                 IdleEffect::HideCountdown => {}
                 IdleEffect::Tell { title, words } => tell(shared, &mut lock(&shared.core), title, words),
                 IdleEffect::Note { order, run } => {
+                    #[cfg(test)]
+                    if let Some(hook) = locked(&self.before_note).take() {
+                        hook();
+                    }
                     let mut core = lock(&shared.core);
                     core.settings.power.timed.note(&order, run.clone());
                     core.note_in_settings(&shared.dirs);
                     went(shared, &mut core, &order, &run);
                     queue.extend(self.configure_locked(shared, &mut core));
                 }
-                IdleEffect::Act { until, .. } if self.moment().at > until => {
-                    let why = "The computer slept or its clock was changed just before.".to_owned();
-                    queue.extend(self.idle_step(IdleEvent::ActFailed { why }));
+                IdleEffect::Ready { order } => {
+                    #[cfg(test)]
+                    if let Some(hook) = locked(&self.at_zero).take() {
+                        hook();
+                    }
+                    if let Some(order) = order {
+                        queue.extend(self.note_asked(shared, &order));
+                    }
+                    // No lock and no disk between this and the request.
+                    queue.extend(self.idle_step(IdleEvent::Ask));
                 }
-                IdleEffect::Act { action, .. } => match self.actions.request(action) {
+                IdleEffect::Act { action } => match self.actions.request(action) {
                     Ok(()) => {
                         log::info!(target: "dyno_agent::power", "the system took the {} request (the normal way, not forced)", action.verb())
                     }
@@ -466,8 +490,28 @@ impl PowerCentre {
         }
     }
 
-    /// One reading round for the idle and timed rules.
+    /// Before the system is asked: afterwards there may be no time to write it. A countdown that was cancelled meanwhile has its own note,
+    /// which this one must not cover; one that is cancelled from here on is noted after it.
+    fn note_asked(&self, shared: &Shared, order: &Order) -> Vec<IdleEffect> {
+        let mut core = lock(&shared.core);
+        if !locked(&self.idle).counts(order) {
+            return Vec::new();
+        }
+        let run = TimedRun {
+            at: self.moment().at,
+            end: TimedEnd::Asked,
+            words: format!("Dyno asked the system to {}.", order.entry.action.verb()),
+        };
+        core.settings.power.timed.note(order, run.clone());
+        core.note_in_settings(&shared.dirs);
+        went(shared, &mut core, order, &run);
+        self.configure_locked(shared, &mut core)
+    }
+
+    /// One reading round for the idle and timed rules, and one at a time: whoever comes meanwhile waits, and finds everything noted and asked
+    /// that the round before decided.
     pub fn idle_tick(&self, shared: &Shared) {
+        let _round = locked(&self.round);
         self.timed_tick(shared);
         if !locked(&self.idle).is_on() {
             return;
@@ -488,10 +532,12 @@ impl PowerCentre {
             let mut core = lock(&shared.core);
             let zone = core.zone.clone();
             effects.extend(self.configure_locked(shared, &mut core));
+            // Read after the machine looked at the clock, a line above.
+            let awake_since = locked(&self.idle).awake_since();
             let at = self.moment().at;
             // Each one that is missed waits for its next time after this, so it ends.
             let order = loop {
-                match core.settings.power.timed.look(at) {
+                match core.settings.power.timed.look(awake_since, at) {
                     None => break None,
                     Some((order, Due::Missed)) => {
                         let run = TimedRun {
@@ -527,7 +573,7 @@ impl PowerCentre {
         let run = TimedRun {
             at,
             end: TimedEnd::Began,
-            words: "The warning began. How it ended is not known: Dyno stopped meanwhile.".into(),
+            words: BEGAN.into(),
         };
         let noted = core.write_settings_first(&shared.dirs, |settings| {
             settings.power.timed.over(&order, run, zone.as_ref());
@@ -551,15 +597,16 @@ impl PowerCentre {
             Some(v) => Reading::Available(v),
             None => Reading::Unavailable("this system gives Dyno no idle time".into()),
         };
-        let (rule_after, counting) = {
+        // Only the idle rule asks for them, and it takes a program of the system each time.
+        let wanted = {
             let m = locked(&self.idle);
-            (
-                u64::from(m.settings().after_secs),
-                matches!(m.view(), dyno_core::power::idle::IdleView::Countdown { .. }),
-            )
+            let near = |idle: &u64| *idle + SIGNALS_LEAD_SECS >= u64::from(m.settings().after_secs);
+            match m.view() {
+                IdleView::Countdown { cause, .. } => cause == Cause::Idle,
+                _ => m.settings().enabled && idle_secs.value().is_some_and(near),
+            }
         };
-        let near = idle_secs.value().is_some_and(|v| *v + SIGNALS_LEAD_SECS >= rule_after);
-        let signals = (near || counting).then(|| self.signals.read());
+        let signals = wanted.then(|| self.signals.read());
         let not_yet = || Reading::Unavailable("not read yet: the computer has not been idle long enough".to_string());
         let core = lock(&shared.core);
         let sample = core.recent.back();
@@ -591,9 +638,7 @@ impl PowerCentre {
 }
 
 /// Why a planned time was not kept when the agent finds it too late.
-const MISSED: &str =
-    "Its time was over by more than 10 minutes when Dyno could look: the computer was off or asleep, Dyno was not running, or \
-                      another action was on.";
+const MISSED: &str = "The computer was off or asleep at that time, its clock was changed, Dyno was not running, or another action was on.";
 
 /// Writes into the activity that something was not carried out, for whoever opens Dyno later.
 fn tell(shared: &Shared, core: &mut Core, title: String, words: String) {
@@ -712,10 +757,36 @@ pub fn run(shared: &Arc<Shared>) {
 mod tests {
     use super::*;
     use dyno_core::power::timed::{Repeat, TimedAction};
+    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
 
     /// A guard against a hung run, never the expected wait.
     const HANG_GUARD: Duration = Duration::from_secs(30);
+
+    /// "While a program runs" follows the very program that was chosen. Another one with its number isn't it.
+    #[test]
+    fn a_program_is_known_by_its_number_and_its_start() {
+        use dyno_core::process::ProcessRef;
+        let mut table = vec![dyno_platform::fake::process(100, "backup", 1.0)];
+        table[0].started = Measured::Value(Timestamp(7_000));
+        let of = |pid, started: Option<i64>| ProcessRef {
+            pid,
+            started: started.map(Timestamp),
+        };
+        for (what, chosen, expected) in [
+            ("it runs", of(100, Some(7_000)), Some(true)),
+            ("its number belongs to a later one", of(100, Some(6_000)), Some(false)),
+            ("its number belongs to nobody", of(101, Some(7_000)), Some(false)),
+            ("nobody knows when the chosen one began", of(100, None), None),
+        ] {
+            assert_eq!(alive(&table, chosen), expected, "{what}");
+        }
+        assert_eq!(alive(&[], of(100, Some(7_000))), None, "no table");
+        table[0].started = Measured::Unavailable {
+            reason: dyno_core::process::UnavailableReason::NotSupported,
+        };
+        assert_eq!(alive(&table, of(100, Some(7_000))), None, "nobody knows when this one began");
+    }
 
     /// Dyno ADR 0034: a hold starts and its view is read and stamped; before it is pushed, the hold is stopped and that (newer) view is
     /// pushed. The older view then arrives last and must be refused: the app ends with "not held", the state the agent ended in.
@@ -759,6 +830,106 @@ mod tests {
         assert_eq!(told.awake, AwakeView::Off, "the app ends in the state the agent ended in");
     }
 
+    /// An agent without its threads, so each look is the test's. It is planned to sleep each day at noon.
+    fn without_threads() -> (impl Sized, Arc<Shared>, Arc<dyno_platform::fake::FakePowerActions>) {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let mut platform = fake.platform();
+        let actions = Arc::new(dyno_platform::fake::FakePowerActions::default());
+        platform.power.actions = actions.clone();
+        let dirs = crate::paths::Dirs::at(tmp.path().join("data"));
+        let (shared, _, _) = Shared::build(dirs, platform, Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        {
+            let mut core = lock(&shared.core);
+            core.settings.power.timed.enabled = true;
+            core.settings.power.timed.entries = vec![TimedAction::new(7, IdleAction::Sleep, 12 * 60, Repeat::Daily)];
+        }
+        shared.power.configure_idle(&shared);
+        (tmp, shared, actions)
+    }
+
+    /// The note that the system is asked goes to the disk first, and that takes time. What the person does meanwhile still counts.
+    #[test]
+    fn nothing_is_asked_after_a_cancel_while_it_is_being_noted() {
+        type Happens = fn(&Shared);
+        fn off(shared: &Shared) {
+            lock(&shared.core).settings.power.timed.enabled = false;
+            shared.power.configure_idle(shared);
+        }
+        let table: [(&str, Happens, usize, TimedEnd); 5] = [
+            ("nothing", |_| (), 1, TimedEnd::Asked),
+            ("a cancel", |s| drop(s.power.idle_cancel(s)), 0, TimedEnd::Cancelled),
+            ("a snooze", |s| drop(s.power.idle_snooze(s, 5)), 0, TimedEnd::Began),
+            ("switched off", off, 0, TimedEnd::Missed),
+            ("a slow disk", |s| s.power.skew_clock(11_000), 0, TimedEnd::Missed),
+        ];
+        for (what, happens, asked, end) in table {
+            let (_tmp, shared, actions) = without_threads();
+            let run = |ms| {
+                shared.power.skew_clock(ms);
+                shared.power.idle_tick(&shared);
+            };
+            let entry = || lock(&shared.core).settings.power.timed.entries[0].clone();
+            run(entry().next_at.unwrap().since(now()));
+            assert_eq!(entry().last_run.unwrap().end, TimedEnd::Began, "{what}");
+            let theirs = shared.clone();
+            *locked(&shared.power.at_zero) = Some(Box::new(move || happens(&theirs)));
+            for _ in 0..13 {
+                run(5_000);
+            }
+            assert!(locked(&shared.power.at_zero).is_none(), "{what}: the countdown came to its end");
+            assert_eq!(actions.requests().len(), asked, "{what}");
+            assert_eq!(entry().last_run.unwrap().end, end, "{what}");
+        }
+    }
+
+    /// How a turn ended is decided first and noted after it. Whatever comes in between, nothing begins or is asked, and the note is made.
+    #[test]
+    fn a_countdown_that_is_over_stays_over_while_its_end_is_being_noted() {
+        type Happens = fn(&Shared);
+        let table: [(&str, Happens); 5] = [
+            ("nothing", |_| ()),
+            ("a cancel", |s| drop(s.power.idle_cancel(s))),
+            ("a snooze", |s| drop(s.power.idle_snooze(s, 5))),
+            ("the settings as they still are", |s| s.power.configure_idle(s)),
+            ("a sleep", |s| s.power.idle_apply(s, IdleEvent::Slept)),
+        ];
+        for (what, happens) in table {
+            let (_tmp, shared, actions) = without_threads();
+            let run = |ms| {
+                shared.power.skew_clock(ms);
+                shared.power.idle_tick(&shared);
+            };
+            let entry = || lock(&shared.core).settings.power.timed.entries[0].clone();
+            run(entry().next_at.unwrap().since(now()));
+            let IdleView::Countdown { deadline, .. } = shared.power.view().idle else {
+                panic!("{what}: no countdown")
+            };
+            shared.power.countdown_shown(&shared, deadline);
+            let theirs = shared.clone();
+            let another_waits = Arc::new(AtomicBool::new(false));
+            let saw = another_waits.clone();
+            *locked(&shared.power.before_note) = Some(Box::new(move || {
+                saw.store(theirs.power.round.try_lock().is_err(), Ordering::SeqCst);
+                happens(&theirs);
+                assert!(!matches!(theirs.power.view().idle, IdleView::Countdown { .. }));
+            }));
+            shared.power.set_clock(-3_600_000);
+            run(1_000);
+            assert!(locked(&shared.power.before_note).is_none(), "{what}: the end was noted");
+            assert!(
+                another_waits.load(Ordering::SeqCst),
+                "{what}: another round would begin before the end is noted"
+            );
+            assert_eq!(entry().last_run.unwrap().end, TimedEnd::Missed, "{what}");
+            for _ in 0..80 {
+                run(5_000);
+            }
+            assert!(actions.requests().is_empty(), "{what}");
+            assert_eq!(entry().last_run.unwrap().end, TimedEnd::Missed, "{what}");
+        }
+    }
+
     /// The agent's own power thread and a caller of [`PowerCentre::idle_tick`] (the tests) both run the timed rule. Whoever
     /// starts the countdown must have noted the entry as run before anyone can read the settings: otherwise the other caller
     /// can count down, act, and read a once entry that is not done (train 14, run 8283, `tests/power.rs:592`).
@@ -783,10 +954,12 @@ mod tests {
         let enable = {
             let shared = shared.clone();
             std::thread::spawn(move || {
+                // Dyno is awake before the entry's time.
+                shared.power.idle_tick(&shared);
                 {
                     let mut core = lock(&shared.core);
-                    // The minute that runs now, so it is due.
-                    let minute = Timestamp(now().millis().div_euclid(60_000) * 60_000);
+                    // The next minute, and the clock goes on to it below.
+                    let minute = Timestamp(now().millis().div_euclid(60_000) * 60_000 + 60_000);
                     core.settings.power.timed.enabled = true;
                     core.settings.power.timed.entries = vec![TimedAction {
                         next_at: Some(minute),
@@ -798,6 +971,7 @@ mod tests {
                         )
                     }];
                 }
+                shared.power.skew_clock(60_000);
                 // Configuring wakes the power thread, which finds the entry due.
                 shared.power.configure_idle(&shared);
             })

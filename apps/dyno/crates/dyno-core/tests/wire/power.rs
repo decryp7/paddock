@@ -76,7 +76,7 @@ fn sample() -> Value {
             to_value(Request::PowerStopKeepAwake).unwrap(),
             to_value(Request::PowerIdleCancel).unwrap(),
             to_value(Request::PowerIdleSnooze { minutes: 30 }).unwrap(),
-            to_value(Request::PowerCountdownSeen { deadline: Timestamp(1_700_000_060_000) }).unwrap(),
+            to_value(Request::PowerCountdownShown { deadline: Timestamp(1_700_000_060_000) }).unwrap(),
             to_value(Request::EnergyReport { days: 7 }).unwrap(),
         ],
         "views": {
@@ -125,14 +125,14 @@ fn sample() -> Value {
                 next_at: Some(Timestamp(1_700_100_000_000)),
                 last_run: Some(TimedRun {
                     at: Timestamp(1_700_000_000_000),
-                    end: TimedEnd::NotSeen,
+                    end: TimedEnd::NotShown,
                     words: "Nobody could see the warning.".into(),
                 }),
                 ..TimedAction::new(3, IdleAction::Hibernate, 1380, Repeat::Daily)
             }],
             snoozed: Some(TimedSnooze { action: IdleAction::ShutDown, until: Timestamp(1_700_000_600_000) }),
             waiting: Some(TimedWait { action: IdleAction::Sleep, why: "The disk is full.".into(), until: Timestamp(1_700_000_700_000) }),
-            idle_missed: Some(TimedRun { at: Timestamp(1_700_000_000_000), end: TimedEnd::NotSeen, words: "Nobody could see the warning.".into() }),
+            idle_missed: Some(TimedRun { at: Timestamp(1_700_000_000_000), end: TimedEnd::NotShown, words: "Nobody could see the warning.".into() }),
         })
         .unwrap(),
         "settings": to_value(PowerSettings::default()).unwrap(),

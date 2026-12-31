@@ -12,6 +12,7 @@
     <array>
         <string>paddock-dyno-agent</string>
         <string>run</string>
+        <string>--wait</string>
     </array>
     <key>AssociatedBundleIdentifiers</key>
     <array>
