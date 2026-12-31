@@ -62,10 +62,10 @@ impl Topic {
 
     /// A place for its answer.
     fn live<T>(self) -> Live<T> {
-        Live::counting(match self {
-            Topic::Activities | Topic::Alerts => Counts::UntilNews,
-            _ => self.each().map_or(Counts::Once, Counts::each),
-        })
+        match self {
+            Topic::Activities | Topic::Alerts => Live::told(),
+            _ => Live::counting(self.each().map_or(Counts::Once, Counts::each)),
+        }
     }
 
     /// What a widget needs beside the readings.
@@ -172,7 +172,7 @@ pub(super) struct Known {
 impl Default for Known {
     fn default() -> Self {
         Self {
-            now: Live::counting(Counts::UntilNews),
+            now: Live::told(),
             at: 0,
             health: Topic::Health.live(),
             week: Topic::Week.live(),

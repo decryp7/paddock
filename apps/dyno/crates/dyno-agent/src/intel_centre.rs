@@ -399,7 +399,7 @@ impl IntelCentre {
         }
         let (addresses, hosts) = parse_allow(&lists.allow);
         let total: u64 = inputs.iter().map(|i| i.entries.len() as u64).sum();
-        ctx.phase(Phase::items(INDEX_PHASE, "Building the match index", total.max(1)));
+        ctx.phase(Phase::items(INDEX_PHASE, "Reading the lists", total.max(1)));
         let cancel = ctx.cancel_token().clone();
         let mut last = 0u64;
         let built = IntelIndex::build_with_progress(&inputs, &AllowInput { addresses, hosts }, &mut |_, n| {

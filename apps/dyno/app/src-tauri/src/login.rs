@@ -311,6 +311,7 @@ pub fn apply_switch_change(
     let mut autostart = UnlessCancelled::new(plain, cancel);
     let result = apply_launch_at_login(wanted, location, service, &mut autostart);
     if settle_applied(value, wanted, before, result.is_ok(), cancel.is_cancelled()) {
+        // now: a line of the log, which has its own time.
         crate::logging::info(&format!("start at login is now {}", if wanted { "on" } else { "off" }));
     }
     result

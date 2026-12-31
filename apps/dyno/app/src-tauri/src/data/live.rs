@@ -24,14 +24,14 @@ use std::time::{Duration, Instant};
 
 /// A new agent begins its numbers and its lists again.
 const ANOTHER: &str = "This is from before Dyno's agent was started again.";
+/// Why something was not finished, when there is a connection again.
+const LOST: &str = "Dyno's agent went away before this was finished. Try again.";
 /// Why nothing can be done with a value that isn't there.
 const NOT_YET: &str = "It is not known yet.";
 
-/// How long a value counts as what is so now.
+/// How long an answer counts as what is so now. Each change of it may be told beside that: then it is a [`Live::told`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counts {
-    /// The agent tells each change of it.
-    UntilNews,
     /// It is asked for again before so much time is over.
     For(Duration),
     /// Only for the moment when it was read. It is shown with its time.
@@ -40,13 +40,12 @@ pub enum Counts {
 
 impl Counts {
     /// For a question that is asked so often: until the third one had no answer.
-    pub fn each(often: Duration) -> Self {
-        Counts::For(often * 3 + Duration::from_secs(15))
+    pub const fn each(often: Duration) -> Self {
+        Counts::For(often.saturating_mul(3).saturating_add(Duration::from_secs(15)))
     }
 
     fn is_over(self, at: Timestamp, now: Timestamp) -> bool {
         match self {
-            Counts::UntilNews => false,
             // A clock that was set back makes nothing newer.
             Counts::For(long) => now.duration_since(at).unsigned_abs() > long,
             Counts::Once => true,
@@ -62,6 +61,9 @@ pub enum Taken<T> {
     Missing,
     /// The agent looked, and says why there is none. That is so now, and no earlier value stands for it.
     None(String),
+    /// The same for good, such as a fan that this computer doesn't have: nothing offers to try again. The page has to know that; the agent
+    /// also gives a reason for what it has only not read yet.
+    Never(String),
 }
 
 impl<T> From<Option<T>> for Taken<T> {
@@ -384,7 +386,8 @@ pub(super) type Again = Rc<dyn Fn(&mut App)>;
 /// A value that the agent knows, and how current it is. [`Live::new`] takes it out of the readings, an [`Asked`](super::Asked) asks for it,
 /// and a model of its own puts its answers into a [`Live::counting`].
 pub struct Live<T> {
-    counts: Counts,
+    /// `None`: each change of it is told.
+    counts: Option<Counts>,
     kept: Option<Kept<T>>,
     /// Why the newest try gave nothing.
     trouble: Option<Trouble>,
@@ -404,6 +407,15 @@ pub struct Live<T> {
 impl<T> Live<T> {
     /// Nothing is there yet. What comes counts so long as what is so now.
     pub fn counting(counts: Counts) -> Self {
+        Self::made(Some(counts))
+    }
+
+    /// Nothing is there yet. The agent tells each change of it, and the page puts that in ([`Live::changes`]).
+    pub fn told() -> Self {
+        Self::made(None)
+    }
+
+    fn made(counts: Option<Counts>) -> Self {
         Self {
             counts,
             kept: None,
@@ -455,7 +467,11 @@ impl<T> Live<T> {
             Taken::Is(value) => Ok(value),
             Taken::Missing => Err(CommandError::internal("The agent's answer does not have it.")),
             Taken::None(why) => {
-                none = Some(why.clone());
+                none = Some(Trouble::Failed(why.clone().into()));
+                Err(CommandError::internal(why))
+            }
+            Taken::Never(why) => {
+                none = Some(Trouble::Never(why.clone().into()));
                 Err(CommandError::internal(why))
             }
         });
@@ -466,14 +482,21 @@ impl<T> Live<T> {
     }
 
     /// The agent says that there is none, and why.
-    pub(super) fn is_none(&mut self, why: String) {
+    pub(super) fn is_none(&mut self, why: Trouble) {
         self.kept = None;
-        self.troubled(Trouble::Never(why.into()));
+        self.troubled(why);
     }
 
     /// The person stopped the work that would have brought it.
     pub fn stopped(&mut self) {
         self.troubled(Trouble::Failed("It was stopped before it finished.".into()));
+    }
+
+    /// Somebody answers again, so "away" is no longer why there is none.
+    pub(super) fn is_back(&mut self) {
+        if matches!(self.trouble, Some(Trouble::Away(_))) {
+            self.trouble = Some(Trouble::Failed(LOST.into()));
+        }
     }
 
     pub(super) fn troubled(&mut self, why: Trouble) {
@@ -487,6 +510,7 @@ impl<T> Live<T> {
 
     /// News, or a part more, that belongs into the value that is there. `change` puts it there, and may say what it means for the page.
     /// `None`: nothing of the same agent is there to put it into, or it is an error; then that is shown.
+    /// What was read once stays as old as it was, because only a part of it is new.
     pub fn changes<U, R>(&mut self, answer: Answer<U>, change: impl FnOnce(&mut T, U) -> R) -> Option<R> {
         let new = match answer.said {
             Ok(new) => new,
@@ -499,7 +523,9 @@ impl<T> Live<T> {
             .kept
             .as_mut()
             .filter(|kept| answer.from.is_some() && kept.from == answer.from)?;
-        kept.at = answer.at;
+        if self.counts.is_none() {
+            kept.at = answer.at;
+        }
         Some(change(&mut kept.value, new))
     }
 
@@ -532,6 +558,11 @@ impl<T> Live<T> {
             .is_some_and(|kept| kept.from.is_some() && kept.from == standing.agent)
     }
 
+    /// The last value, however old. Only for a model's decision, such as which row is chosen; what a person sees comes from [`all`].
+    pub fn last_known(&self) -> Option<&T> {
+        self.kept.as_ref().map(|kept| &kept.value)
+    }
+
     /// What is seen of it now. A page gets it through [`all`].
     pub(super) fn shows(&self, standing: &Standing) -> Shows<&T> {
         let gone = standing.away.clone().map(Trouble::Away).or_else(|| self.trouble.clone());
@@ -551,7 +582,9 @@ impl<T> Live<T> {
             }),
             (None, Some(why)) => Age::Old(at, why),
             (None, None) if self.asking => Age::Renews(at),
-            (None, None) => match (self.is_of(standing), self.counts.is_over(at, standing.now)) {
+            (None, None) => match (self.is_of(standing), self.counts.is_some_and(|c| c.is_over(at, standing.now))) {
+                // It is asked for because news may be missing, such as after the page was left.
+                (true, false) if self.open && self.counts.is_none() => Age::Renews(at),
                 (true, false) => Age::Now,
                 _ if self.open => Age::Renews(at),
                 (true, true) => Age::Then(at),
@@ -561,14 +594,15 @@ impl<T> Live<T> {
         age.of(value)
     }
 
-    /// The value, when it is of the agent that answers now; else why not, for the button that needs it.
+    /// Whether something can be done with it, for the button that needs it: it is of the agent that answers now. The number for that is
+    /// [`Live::of`]. It is not the value itself, because that may be old.
     ///
     /// # Errors
     /// The value is of another agent or question, the newest try failed, or it is not there.
-    pub fn current(&self, standing: &Standing) -> Result<&T, SharedString> {
+    pub fn current(&self, standing: &Standing) -> Result<(), SharedString> {
         match self.shows(standing) {
-            Shows::Now(value) | Shows::Then(value, _) => Ok(value),
-            Shows::Renews(value, _) if self.is_of(standing) => Ok(value),
+            Shows::Now(_) | Shows::Then(..) => Ok(()),
+            Shows::Renews(..) if self.is_of(standing) => Ok(()),
             Shows::Renews(..) => Err(ANOTHER.into()),
             Shows::Unknown(why) | Shows::Old(_, _, why) => Err(reason(&why)),
             Shows::Earlier(_, earlier) => Err(earlier.why.as_ref().map_or(NOT_YET.into(), reason)),
@@ -697,8 +731,9 @@ impl<'a, P: Parts<'a>> All<P> {
             id,
             move |_, _, cx| {
                 if asks.is_empty() || super::standing(cx).away.is_some() {
-                    return again(cx);
+                    again(cx);
                 }
+                // Without a connection the question stays the person's wish, and is asked when there is one.
                 asks.iter().for_each(|asks| asks(cx));
             },
             draw,
@@ -780,7 +815,8 @@ fn without<V>(facts: &[Facts]) -> Shows<V> {
     if facts.iter().any(|f| f.asked) {
         return Shows::Waiting;
     }
-    if facts.iter().all(|f| f.kept.is_none()) {
+    // The page has to ask for it; "Try again" could not.
+    if facts.iter().any(|f| f.kept.is_none()) && !split {
         return Shows::Unasked;
     }
     let failed = facts.iter().find_map(|f| f.trouble.clone());
@@ -884,7 +920,7 @@ mod tests {
     const GONE: &str = "The agent is away.";
 
     fn live<T>() -> Live<T> {
-        Live::counting(Counts::UntilNews)
+        Live::told()
     }
 
     fn old<V>(shows: &Shows<V>) -> Option<&str> {
@@ -975,10 +1011,13 @@ mod tests {
             live.came(answer(1, Ok(7)));
             word(&live.shows(&later(1, by)))
         };
-        assert_eq!(shows(Counts::UntilNews, seconds(86_400)), "now");
+        assert_eq!(shows(Counts::For(seconds(30)), seconds(0)), "now");
         assert_eq!(shows(Counts::For(seconds(30)), seconds(29)), "now");
         assert_eq!(shows(Counts::For(seconds(30)), seconds(31)), "then");
         assert_eq!(shows(Counts::Once, seconds(0)), "then");
+        let mut told = Live::told();
+        told.came(answer(1, Ok(7)));
+        assert_eq!(word(&told.shows(&later(1, seconds(86_400)))), "now");
         assert_eq!(Counts::each(seconds(10)), Counts::For(seconds(45)));
         // The clock was set back by an hour.
         let (now, then) = (Timestamp::now(), Timestamp::now() + seconds(3600));
@@ -986,7 +1025,7 @@ mod tests {
         // What the person can do with it doesn't depend on its age, only on the agent.
         let mut live = Live::counting(Counts::Once);
         live.came(answer(1, Ok(7)));
-        assert_eq!(live.current(&standing(1)), Ok(&7));
+        assert_eq!(live.current(&standing(1)), Ok(()));
         assert!(live.current(&standing(2)).is_err());
     }
 
@@ -1005,9 +1044,11 @@ mod tests {
         assert_eq!(live.shows(&standing(1)), Shows::Now(&7));
         live.came_or_not(answer(1, Ok(None)));
         assert_eq!(word(&live.shows(&standing(1))), "old", "it was only missing this time");
-        live.came_or_not(answer(1, Ok(metrics::Reading::Unavailable("No fan.".into()))));
-        let none = Shows::Unknown(Trouble::Never("No fan.".into()));
-        assert_eq!(live.shows(&standing(1)), none);
+        // The agent says that also of what it has not read yet, so the person can try again.
+        live.came_or_not(answer(1, Ok(metrics::Reading::Unavailable("Not read yet".into()))));
+        assert_eq!(live.shows(&standing(1)), Shows::Unknown(Trouble::Failed("Not read yet".into())));
+        live.came_or_not(answer(1, Ok(Taken::Never("No fan.".into()))));
+        assert_eq!(live.shows(&standing(1)), Shows::Unknown(Trouble::Never("No fan.".into())));
         let when = live.shows(&standing(1)).when(&standing(1), &TimeZone::UTC, &region());
         assert_eq!(when, "Not known", "and not the last known");
         live.came_or_not(answer(1, Ok(metrics::Reading::Available(8))));
@@ -1092,6 +1133,29 @@ mod tests {
         assert_eq!(live.shows(&standing(1)), Shows::Now(&vec![1, 2, 3, 9]));
         live.merges(answer(2, Ok(vec![5])), |old, new| old.extend(new));
         assert_eq!(live.shows(&standing(2)), Shows::Now(&vec![5]));
+        // Somebody left the page, and nobody heard the news meanwhile.
+        live.asks_quietly();
+        assert_eq!(word(&live.shows(&standing(2))), "renews");
+    }
+
+    /// The person removes one entry of a list from this morning. The others are still from this morning.
+    #[test]
+    fn a_small_change_makes_only_what_lives_from_news_newer() {
+        let morning = dyno_core::time::Timestamp(60_000);
+        let at = Timestamp::from_second(60).unwrap();
+        let mut live = Live::counting(Counts::Once);
+        live.came(answer(1, Ok(vec![1, 2])).dated(morning));
+        live.takes(outcome(1, Ok(1)), |all, gone| all.retain(|one| *one != gone));
+        assert_eq!(live.shows(&standing(1)), Shows::Then(&vec![2], at));
+        live.merges(answer(1, Ok(vec![3])), |all, more| all.extend(more));
+        assert_eq!(live.shows(&standing(1)), Shows::Then(&vec![2, 3], at));
+        let mut told = Live::told();
+        told.came(answer(1, Ok(vec![1])).dated(morning));
+        told.changes(answer(1, Ok(2)), Vec::push);
+        let Shows::Old(_, at, _) = told.shows(&away(1, GONE)) else {
+            panic!("away")
+        };
+        assert!(at.as_second() > 60);
     }
 
     /// Each state on both sides: a failure comes first, "waiting" stands only where something is asked, and the worst state counts.
@@ -1126,15 +1190,15 @@ mod tests {
         };
         // The row and the column in the order above.
         let table = [
-            "unasked waiting unknown unknown unknown unknown unknown waiting unknown",
+            "unasked waiting unknown unasked unasked unasked unasked waiting unasked",
             "waiting waiting unknown waiting waiting waiting waiting waiting waiting",
             "unknown unknown unknown unknown unknown unknown unknown unknown unknown",
-            "unknown waiting unknown now then old unknown waiting unknown",
-            "unknown waiting unknown then then old unknown waiting unknown",
-            "unknown waiting unknown old old old unknown unknown unknown",
-            "unknown waiting unknown unknown unknown unknown old old old",
+            "unasked waiting unknown now then old unknown waiting unknown",
+            "unasked waiting unknown then then old unknown waiting unknown",
+            "unasked waiting unknown old old old unknown unknown unknown",
+            "unasked waiting unknown unknown unknown unknown old old old",
             "waiting waiting unknown waiting waiting unknown old renews old",
-            "unknown waiting unknown unknown unknown unknown old old old",
+            "unasked waiting unknown unknown unknown unknown old old old",
         ];
         for ((one, a), row) in states.iter().zip(table) {
             for ((other, b), wants) in states.iter().zip(row.split(' ')) {

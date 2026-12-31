@@ -72,6 +72,7 @@ pub fn stall_problem(stall: Stall) -> Cause {
             .hint("The login service or the agent's files are not answering. Choose Retry to look again.")
             .code("dy.agent.system-silent"),
         Stall::AgentKeepsFailing => Cause::new("The Dyno agent keeps failing to start.")
+            // now: what the button does.
             .hint("Its log is in the Dyno data folder. Choose Retry to try again now; if it stays, reinstall Dyno.")
             .code("dy.agent.keeps-failing"),
         Stall::AgentPaused => Cause::new("The Dyno agent is paused. Paused by macOS or another app.")

@@ -55,6 +55,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "system_summary",
         "System summary",
+        // now: what the tool gives when it is called.
         "A short summary of this computer right now: operating system, uptime in seconds, CPU load in percent, memory use in percent and bytes, and swap in bytes. \
          Start here for a general question about how the computer is doing. A value that cannot be read says why instead of being left out.",
         none(),
@@ -82,6 +83,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "top_processes",
         "Top processes",
+        // now: what the tool gives when it is called.
         "The busiest programs right now, ranked by CPU or by memory. Each row is a program (all its processes added together) with its name, main process id, process count, \
          CPU in percent of the whole computer and resident memory in bytes. Never command lines, user names or paths. limit is 1 to 50 (default 10); \
          while Dyno's task manager is closed Dyno keeps only a short list, and the answer says how many it could rank.",
@@ -95,6 +97,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "network_summary",
         "Network summary",
+        // now: what the tool gives when it is called.
         "Network traffic now: bytes per second received and sent in total and per interface, and counts of listening ports (and how many listen on every network interface), \
          open connections and established connections. No addresses, ports or program names are given.",
         none(),
