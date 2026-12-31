@@ -26,6 +26,7 @@
 
 ### Removed
 
+- Dragging a row in the settings of the menu bar items and the popup. "Move up" and "Move down", or Alt with an arrow key, change the order there.
 - The switch "Hide signed apps" for startup entries, and their publisher. No system ever filled it in, so the switch hid nothing.
 - The web window. A new one, written in Rust, takes its place (roadmap 1706, 937). Version 1.1.0 stays on the releases page.
 
