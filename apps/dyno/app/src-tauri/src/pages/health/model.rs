@@ -1,7 +1,7 @@
 //! What the page says of the start-up items.
 
-use crate::pages::lines::{words, Line};
-use crate::pages::words::{ago, count};
+use crate::pages::lines::{short, words, Line};
+use crate::pages::words::{ago, count, Short};
 use dyno_core::health::HealthReport;
 use dyno_core::read_via::ReadVia;
 use dyno_core::startup::{StartupEntry, StartupOverview, StartupState};
@@ -13,10 +13,13 @@ pub(super) fn entry(entry: &StartupEntry) -> Line {
     vec![
         words(entry.name.clone()),
         words(entry.location.label()),
-        words(match entry.state {
-            StartupState::Enabled => "On",
-            StartupState::Disabled => "Off",
-        }),
+        match entry.state {
+            StartupState::Enabled => words("On"),
+            StartupState::Disabled => words("Off"),
+            StartupState::NotKnown => short(Short::NotKnown(
+                "The system did not tell whether this is on. Why stands below the list.".into(),
+            )),
+        },
     ]
 }
 
@@ -125,6 +128,8 @@ pub(super) mod tests {
         assert_eq!(says(&music), "Music | Launch agent (this user) | On");
         music.state = StartupState::Disabled;
         assert_eq!(says(&music), "Music | Launch agent (this user) | Off");
+        music.state = StartupState::NotKnown;
+        assert_eq!(says(&music), "Music | Launch agent (this user) | not known");
     }
 
     #[test]

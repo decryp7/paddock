@@ -58,6 +58,8 @@ pub enum StartupState {
     Enabled,
     /// Does not run.
     Disabled,
+    /// The system did not tell. [`crate::ports::Missing::OnOff`] says why.
+    NotKnown,
 }
 
 /// One thing that starts at login.
