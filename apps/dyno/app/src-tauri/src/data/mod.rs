@@ -5,7 +5,7 @@ mod bridge;
 mod pulse;
 
 pub(crate) use bridge::Bridge;
-pub use bridge::{Missed, Toast};
+pub use bridge::Missed;
 
 use crate::agent_start::Started;
 use crate::background;

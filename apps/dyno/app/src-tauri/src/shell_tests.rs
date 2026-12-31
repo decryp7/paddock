@@ -21,6 +21,7 @@ use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page};
 use dyno_core::widgets::{DynoSurface, JsonOnLink, Metric, ReadingQuery, Thresholds};
 use dyno_core::wol::WolView;
+use paddock_health::notify::os::OsLevel;
 use paddock_jobs::FakeClock;
 use paddock_testkit::wait::wait_until;
 use std::sync::{Arc, Mutex};
@@ -462,21 +463,21 @@ fn an_ai_client_never_gets_an_old_reading_as_the_current_one() {
 // ------------------------------------------------------------------------------------------------------- what the agent pushes
 
 #[test]
-fn an_alarm_is_posted_and_notified_and_the_window_is_told() {
+fn an_alarm_is_posted_and_the_window_is_told() {
     let s = stage();
     s.shell.alarm(alarm(true, AlarmState::Active));
-    assert_eq!(s.front.posted.lock().unwrap()[0].title, "CPU is busy");
-    assert_eq!(
-        *s.front.notified.lock().unwrap(),
-        [("CPU is busy".to_string(), "95% for 5 minutes".to_string())]
-    );
+    {
+        let posted = s.front.posted.lock().unwrap();
+        assert_eq!(
+            (posted[0].title.shown(), posted[0].body.shown()),
+            ("CPU is busy", "95% for 5 minutes")
+        );
+        assert_eq!(posted[0].system, Some(OsLevel::All));
+    }
     assert!(s.front.take().iter().any(|p| matches!(p, Push::Alarm(c) if c.alarm.id == 7)));
     // A change that isn't to be announced only reaches the list of the windows.
     s.shell.alarm(alarm(false, AlarmState::Active));
-    assert_eq!(
-        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
-        (1, 1)
-    );
+    assert_eq!(s.front.posted.lock().unwrap().len(), 1);
     assert_eq!(s.front.take().len(), 1);
 }
 
@@ -491,10 +492,8 @@ fn with_notifications_off_an_alarm_is_only_in_dynos_own_list() {
     };
     s.shell.settings_changed(&quiet, &link).unwrap();
     s.shell.alarm(alarm(true, AlarmState::Active));
-    assert_eq!(
-        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
-        (1, 0)
-    );
+    let posted = s.front.posted.lock().unwrap();
+    assert_eq!(posted.iter().map(|n| n.system).collect::<Vec<_>>(), [Some(OsLevel::Off)]);
 }
 
 /// The warning before the computer sleeps comes once, when the countdown begins, and the menu shows how to stop it.
@@ -503,12 +502,11 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
     let s = stage();
     s.shell.power_changed(countdown());
     s.shell.power_changed(countdown());
-    let said = s.front.notified.lock().unwrap().clone();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(
-        said[0].0.starts_with("Dyno is about to") && said[0].1.contains("choose Cancel"),
-        "{said:?}"
-    );
+    {
+        let posted = s.front.posted.lock().unwrap();
+        assert!(posted[0].title.shown().starts_with("Dyno is about to") && posted[0].body.shown().contains("choose Cancel"));
+        assert_eq!(posted[0].system, None, "no switch holds it back");
+    }
     let posted: Vec<_> = s
         .front
         .posted
@@ -540,11 +538,8 @@ fn the_message_about_a_countdown_says_when_and_not_how_long() {
         *deadline = Timestamp(1_760_000_000_000);
     }
     s.shell.power_changed(view);
-    let window = s.front.posted.lock().unwrap()[0].body.shown().to_string();
-    let system = s.front.notified.lock().unwrap()[0].1.clone();
-    for text in [window, system] {
-        assert!(text.contains(" at ") && !text.contains("seconds"), "{text}");
-    }
+    let said = s.front.posted.lock().unwrap()[0].body.shown().to_string();
+    assert!(said.contains(" at ") && !said.contains("seconds"), "{said}");
     let text = |at| crate::shell::countdown_text("sleep", Timestamp(at), &jiff::tz::TimeZone::UTC);
     assert_eq!(text(1_760_000_000_000), "Dyno will sleep this computer at 08:53:20.");
     assert_eq!(text(i64::MAX), "Dyno will sleep this computer. The time is not known.");

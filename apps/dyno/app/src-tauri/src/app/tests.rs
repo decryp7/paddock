@@ -38,9 +38,6 @@ impl Front for Door {
     fn over(&self, cause: &'static str) {
         self.front.over(cause);
     }
-    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-        self.front.notify(title, body)
-    }
 }
 
 /// A part of the report that asks the agent. The real parts ask this computer's system.
@@ -470,14 +467,32 @@ fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
     });
 }
 
-/// The shell decided already that the system shows it, so the window doesn't decide again.
+/// There is one way to the person, and it knows whether the system shows a message too: not while Dyno's window is in front, unless it is
+/// critical, and as an alarm's switch says.
 #[gpui::test]
-fn what_the_shell_tells_the_system_is_shown_at_once(cx: &mut TestAppContext) {
+fn the_system_shows_what_the_person_does_not_see(cx: &mut TestAppContext) {
+    use paddock_health::notify::os::OsLevel::{All, Off};
+    use NoticeSeverity::{Critical, Info, Warning};
     let stage = Stage::new(cx);
     let front = stage.cx.read(|cx| data::link(cx).read(cx).front());
-    front.notify("Disk full", "The drive has 2 GB left.").unwrap();
+    let post = |cause: &'static str, severity, system| {
+        let mut notice = NewNotice::new(cause, "x", severity, cause, NoticeScope::App);
+        notice.system = system;
+        front.post(notice);
+        stage.cx.run_until_parked();
+    };
+    let main = stage.main().window();
+    stage.cx.update(|cx| main.update(cx, |_, w, _| w.activate_window())).unwrap();
+    stage.cx.run_until_parked();
+    post("seen", Warning, None);
+    post("critical", Critical, None);
+    post("a critical alarm, switched off", Critical, Some(Off));
+    stage.main().vanish();
+    post("a job is done", Info, None);
+    post("an alarm", Info, Some(All));
+    post("an alarm, switched off", Warning, Some(Off));
     let shown: Vec<_> = stage.toaster.shown().iter().map(|t| t.title.shown().to_string()).collect();
-    assert_eq!(shown, ["Disk full"]);
+    assert_eq!(shown, ["critical", "an alarm"]);
 }
 
 /// A page that was left is gone, with what it watched.

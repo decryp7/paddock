@@ -41,7 +41,7 @@ pub fn is_alert(severity: NoticeSeverity) -> bool {
     )
 }
 
-/// Whether a message of this severity gets through in quiet hours and past the limit for all causes. No setting changes that.
+/// Whether a message of this severity gets through in quiet hours, past the limit for all causes, and while a window shows it. No setting changes that.
 pub fn always(severity: NoticeSeverity) -> bool {
     severity == NoticeSeverity::Critical
 }
@@ -59,7 +59,8 @@ pub fn screen(
         OsLevel::Alerts if !is_alert(severity) => return Err(Skip::NotAnAlert),
         OsLevel::Alerts | OsLevel::All => {}
     }
-    if seen {
+    // Who looks at a window may still have it on another screen.
+    if seen && !always(severity) {
         return Err(Skip::Seen);
     }
     if !always(severity) && settings.quiet_hours.is_some_and(|q| q.contains(local)) {

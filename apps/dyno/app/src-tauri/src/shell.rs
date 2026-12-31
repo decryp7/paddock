@@ -834,15 +834,11 @@ impl Sink for Shell {
             self.tray.lock().unwrap_or_else(|e| e.into_inner()).set_alarmed(metrics);
         }
         if change.notify {
-            // The shell's notification centre: one message per alarm, updated in place while it repeats (an in-app toast
-            // when a window is open, the list in the centre otherwise).
-            self.front.post(alarm_notice(&change.alarm));
-            if self.notifications.load(Ordering::Relaxed) {
-                let a = &change.alarm;
-                if let Err(e) = self.front.notify(&a.title, &a.detail) {
-                    logging::warn(&format!("could not show a notification: {e}"));
-                }
-            }
+            // One message per alarm, updated in place while it repeats. The kit decides whether the system shows it too.
+            use paddock_health::notify::os::OsLevel;
+            let on = self.notifications.load(Ordering::Relaxed);
+            let level = if on { OsLevel::All } else { OsLevel::Off };
+            self.front.post(alarm_notice(&change.alarm).system(level));
         }
         self.popover_changed();
         self.front.tell(Push::Alarm(Box::new(change)));
@@ -896,13 +892,10 @@ impl Sink for Shell {
             // The warning before anything happens: what, how long, and where to cancel.
             let verb = action.verb();
             let what = countdown_text(verb, *deadline, &jiff::tz::TimeZone::system());
+            // The system may show it without the button.
             let body = format!("{what} Open Dyno's menu and choose Cancel {verb} to stop it.");
             let title = format!("Dyno is about to {verb}");
-            // Both: the window may be on another screen, and the system may show nothing.
-            self.front.post(countdown_notice(&title, what));
-            if let Err(e) = self.front.notify(&title, &body) {
-                logging::warn(&format!("could not show the countdown notification: {e}"));
-            }
+            self.front.post(countdown_notice(&title, body));
         }
         self.draw_power_menu();
         self.front.tell(Push::Power(Box::new(view)));

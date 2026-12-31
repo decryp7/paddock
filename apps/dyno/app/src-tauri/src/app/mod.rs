@@ -1,7 +1,7 @@
 //! The program: its start, its menus and its end.
 
 use crate::agent_start::{self, Parts};
-use crate::data::{self, Bridge, Toast};
+use crate::data::{self, Bridge};
 use crate::desk::Windows;
 use crate::dto::{AgentState, AgentStatus};
 use crate::front::Front;
@@ -25,7 +25,6 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::windows::{self, LastWork, Showing, Worked};
 use paddock_desktop::{about, health, jobs, palette, report, settings, updates};
-use paddock_health::notify::os::{OsLevel, OsToast};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
@@ -130,8 +129,8 @@ pub(crate) fn start(
     let (watched, news) = health::watched(hub.services())?;
     hub.attach_health(watched.clone());
     let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx).hears(news, cx));
-    start_notices(&faults, toaster.clone(), cx);
-    let (bridge, called) = Bridge::new(toast(toaster));
+    start_notices(&faults, toaster, cx);
+    let (bridge, called) = Bridge::new();
     // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
     let parts = parts(bridge.clone(), hub, own.clone());
@@ -237,11 +236,8 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
             .into_iter()
             .chain([updates::action(), stop_countdown()])
             .collect(),
-        // Dyno's shell decides itself what the system shows ([`crate::front::Front::notify`]).
-        settings: SharedOsSettings::new(OsSettings {
-            level: OsLevel::Off,
-            ..OsSettings::default()
-        }),
+        // The agent keeps the quiet hours, and Dyno's switch "notifications" is about alarms only.
+        settings: SharedOsSettings::new(OsSettings::default()),
         list: None,
         file: None,
         clock: Arc::new(SystemClock),
@@ -266,20 +262,6 @@ fn stop_countdown() -> notices::Action {
         })
         .detach();
         Ok(())
-    })
-}
-
-fn toast(toaster: Arc<dyn Toaster>) -> Toast {
-    Box::new(move |title, body| {
-        let toast = OsToast {
-            notice: notices::NoticeId(0),
-            // One of the same title takes the place of the older one.
-            cause: title.to_owned(),
-            title: title.into(),
-            body: body.into(),
-            buttons: Vec::new(),
-        };
-        toaster.show(&toast).map_err(|e| e.to_string())
     })
 }
 

@@ -180,7 +180,15 @@ impl OsNotifier {
     /// Offers a message: shows a toast when the policy and the limits allow it. `seen` is whether the user already sees
     /// the message in a window ([`user_sees`]). Never panics and never fails the caller.
     pub fn offer(&self, notice: &Notice, seen: bool) -> Outcome {
-        let settings = self.settings.get();
+        self.offer_at(self.settings.get().level, notice, seen)
+    }
+
+    /// [`Self::offer`] at a level of its own.
+    pub fn offer_at(&self, level: OsLevel, notice: &Notice, seen: bool) -> Outcome {
+        let settings = OsSettings {
+            level,
+            ..self.settings.get()
+        };
         let now = self.clock.wall_ms();
         if let Err(skip) = screen(&settings, notice.severity, seen, self.local.clock_time(now)) {
             if skip == Skip::QuietHours {

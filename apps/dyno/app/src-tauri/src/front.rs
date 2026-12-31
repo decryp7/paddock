@@ -64,11 +64,6 @@ pub trait Front: Send + Sync {
     fn post(&self, notice: NewNotice);
     /// What the message with this cause was about is over: the message goes.
     fn over(&self, cause: &'static str);
-    /// Shows a notification of the system.
-    ///
-    /// # Errors
-    /// The system did not take it, and why.
-    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
 }
 
 /// What the system's save dialog says.
@@ -116,7 +111,6 @@ pub(crate) mod fake {
         pub popover: AtomicBool,
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
-        pub notified: Mutex<Vec<(String, String)>>,
         pub over: Mutex<Vec<&'static str>>,
     }
 
@@ -150,10 +144,6 @@ pub(crate) mod fake {
         }
         fn over(&self, cause: &'static str) {
             self.over.lock().unwrap().push(cause);
-        }
-        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-            self.notified.lock().unwrap().push((title.into(), body.into()));
-            Ok(())
         }
     }
 

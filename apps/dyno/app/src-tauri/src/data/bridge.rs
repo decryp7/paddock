@@ -44,27 +44,22 @@ pub(crate) struct Waiting {
     called: bool,
 }
 
-/// Shows a notification of the system: its title and its text.
-pub type Toast = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
-
 /// The windows, as the shell sees them.
 pub(crate) struct Bridge {
     waiting: Mutex<Waiting>,
     call: UnboundedSender<()>,
     /// How many pages watch the readings.
     pub watching: AtomicUsize,
-    toast: Toast,
 }
 
 impl Bridge {
     /// The bridge, and what calls the window when something waits. One call is out at a time.
-    pub fn new(toast: Toast) -> (Arc<Self>, UnboundedReceiver<()>) {
+    pub fn new() -> (Arc<Self>, UnboundedReceiver<()>) {
         let (call, called) = unbounded();
         let bridge = Self {
             waiting: Mutex::default(),
             call,
             watching: AtomicUsize::new(0),
-            toast,
         };
         (Arc::new(bridge), called)
     }
@@ -191,9 +186,6 @@ impl Front for Bridge {
             waiting.messages.push_back(Message::Over(cause));
         });
     }
-    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-        (self.toast)(title, body)
-    }
 }
 
 #[cfg(test)]
@@ -207,7 +199,7 @@ mod tests {
 
     #[test]
     fn the_newest_reading_waits_and_older_ones_do_not() {
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         for cpu in [10.0, 20.0, 30.0] {
             bridge.tell(Push::Live(Box::new(crate::testrig::live(cpu))));
         }
@@ -249,7 +241,7 @@ mod tests {
                 not_saved: None,
             }))
         };
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         for (scan, state) in [(1, ScanState::Running), (1, ScanState::Done), (2, ScanState::Running)] {
             bridge.tell(news(scan, state));
         }
@@ -265,7 +257,7 @@ mod tests {
     #[test]
     fn what_came_last_is_heard_last() {
         use crate::dto::{AgentState::*, AgentStatus};
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         bridge.tell(Push::Agent(AgentStatus::new(Running, None)));
         bridge.tell(Push::Live(Box::new(crate::testrig::live(1.0))));
         bridge.tell(Push::Agent(AgentStatus::new(Restarting, None)));
@@ -274,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_full_bridge_counts_what_it_drops() {
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         for id in 0..(MOST as i64 + 3) {
             bridge.tell(alert(id));
         }
@@ -289,7 +281,7 @@ mod tests {
     #[test]
     fn a_critical_message_waits_behind_nobody() {
         use paddock_desktop::notices::NoticeScope;
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         let post = |cause: &str, severity| bridge.post(NewNotice::new(cause, "x", severity, cause, NoticeScope::App));
         for n in 0..MOST + 3 {
             post(&n.to_string(), NoticeSeverity::Error);
@@ -314,7 +306,7 @@ mod tests {
 
     #[test]
     fn the_window_is_called_once_until_it_looks() {
-        let (bridge, mut called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, mut called) = Bridge::new();
         let mut calls = || std::iter::from_fn(|| called.try_recv().ok()).count();
         bridge.tell(alert(1));
         bridge.tell(alert(2));

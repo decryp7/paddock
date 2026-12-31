@@ -74,7 +74,8 @@ fn the_policy_table_level_by_severity_seen_and_quiet() {
         (All, Info, false, Ok(())),
         (All, Success, false, Ok(())),
         (All, Error, true, Err(Skip::Seen)),
-        (Alerts, Critical, true, Err(Skip::Seen)),
+        (Alerts, Critical, true, Ok(())),
+        (Off, Critical, true, Err(Skip::Off)),
     ];
     for (level, severity, seen, expected) in table {
         let s = OsSettings {
