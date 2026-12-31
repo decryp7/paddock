@@ -10,6 +10,9 @@
 //!   calls;
 //! - objc2-security must not have a Sec* Keychain feature on (the SecItem/SecKeychain items are feature-gated).
 //!
+//! One exception to these two and to the scan below: the one file of GPUI that [`GPUI_KEYCHAIN`] names, in exactly that version, because
+//! nobody calls it.
+//!
 //! Layer 3, the dependency source scan: every non-binding crate of that graph is read for the SecItem/SecKeychain symbols (.rs .c .cc
 //! .cpp .m .mm .h .swift; a dependency's tests, examples and benches at its crate root do not ship). A crate that ships a prebuilt
 //! binary (.a .dylib .framework ...) cannot be read: it is listed as "binary, not scanned".
