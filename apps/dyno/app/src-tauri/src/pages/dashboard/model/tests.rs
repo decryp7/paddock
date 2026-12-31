@@ -668,10 +668,18 @@ fn a_processor_without_cores_says_nothing_of_them() {
 fn the_title_says_what_dyno_itself_needs() {
     let mut update = live(0.44);
     update.system.uptime_secs = 7_200;
-    update.overhead.agent_memory = 45 << 20;
-    let said = about(Shows::Now(&update), &region());
-    assert_eq!(said.iter().map(plain).collect::<Vec<_>>(), ["On for 2 h", "Dyno: 0.4 % CPU, 45 MB"]);
-    assert!(about(Shows::Old(&update, jiff::Timestamp::now(), Trouble::Away("".into())), &region()).is_empty());
+    let said = about(Shows::Now(&update), &region()).unwrap();
+    let words = [said.on.clone(), said.cpu.text().to_string(), said.memory.text().to_string()];
+    assert_eq!(words.iter().map(plain).collect::<Vec<_>>(), ["On for 2 h.", "0.4 %", "45 MB"]);
+    // Not measured is not nothing.
+    let own = update.overhead.agent.as_mut().unwrap();
+    own.memory = Measured::unavailable(UnavailableReason::NotPermitted);
+    let said = about(Shows::Now(&update), &region()).unwrap();
+    assert!(matches!((&said.cpu, &said.memory), (Short::Says(_), Short::NotKnown(_))));
+    update.overhead.agent = None;
+    let said = about(Shows::Now(&update), &region()).unwrap();
+    assert!(matches!((&said.cpu, &said.memory), (Short::NotKnown(_), Short::NotKnown(_))));
+    assert!(about(Shows::Old(&update, jiff::Timestamp::now(), Trouble::Away("".into())), &region()).is_none());
 }
 
 #[test]

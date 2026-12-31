@@ -23,6 +23,7 @@ use dyno_core::helper_policy::Visibility;
 use dyno_core::helper_wire::{CallerView, HelperAction, HelperInfo, HelperReply, HelperRequest, HELPER_API, MIN_HELPER_VERSION};
 use dyno_core::inventory::{MemoryLayout, Unavailable};
 use dyno_core::ports::PlatformError;
+use dyno_core::process::Measured;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_core::read_at::Wants;
 use dyno_platform::fake::{process, Fake};
@@ -715,7 +716,10 @@ pub(crate) fn live(agent_cpu: f32) -> LiveUpdate {
         top_cpu: Vec::new(),
         top_memory: Vec::new(),
         overhead: dyno_core::protocol::Overhead {
-            agent_cpu,
+            agent: Some(dyno_core::protocol::OwnCost {
+                cpu: Measured::Value(agent_cpu),
+                memory: Measured::Value(45 << 20),
+            }),
             sampling_interval_ms: 1_000,
             ..Default::default()
         },

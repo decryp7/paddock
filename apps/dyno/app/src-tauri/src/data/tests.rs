@@ -38,7 +38,7 @@ fn probe(stage: &Stage) -> Page {
                     LiveDetail::Summary,
                     cx,
                     |page: &mut Probe| &mut page.0,
-                    |u| Some(u.overhead.agent_cpu),
+                    |u| u.overhead.agent_cpu(),
                     |_, _| {},
                 ))
             })
