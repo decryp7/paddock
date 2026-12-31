@@ -1404,7 +1404,7 @@ mod tests {
                 "APPIMAGE" => Some("/home/ana/Dyno.AppImage".into()),
                 _ => None,
             };
-            let program = Ok(PathBuf::from("/tmp/.mount_x/usr/bin/paddock-dyno"));
+            let program = Ok("/tmp/.mount_x/usr/bin/paddock-dyno".into());
             autostart_of(program, &env, Box::new(sys.clone())).set(true).unwrap();
             let file = format!("/home/ana/.config/autostart/{}.desktop", APP_ITEM.file_stem);
             let text = sys.file(std::path::Path::new(&file)).unwrap();
