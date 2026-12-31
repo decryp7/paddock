@@ -275,5 +275,5 @@ this" via Pitwall (WP-17), suite tie-ins (WP-30), session recording to CSV or Pa
 | Sensors | CPU, memory, disk, network through performance counters | sysinfo plus memory pressure, GPU | sysinfo plus PSI, diskstats, hwmon, GPU |
 | Details of a process, locks of a file | not read yet | built | built |
 | Startup entries, facts | built | built | built |
-| Agent at login | per-user Run entry | launch agent (`SMAppService`) | systemd user unit |
+| Agent at login | per-user Run entry | launch agent (`SMAppService`) | `.deb`: systemd user unit; AppImage: Dyno itself opens |
 | Package | installer for every user of the PC | app (ad-hoc signed) | `.deb`, AppImage |

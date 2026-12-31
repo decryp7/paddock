@@ -29,8 +29,13 @@ Administrator readings.
 
 ## Start at login
 
-It is off until you turn it on: settings, **Start at login**, **Open Paddock Dyno when you log in**. No administrator is needed. Dyno then
-installs a systemd **user** unit and enables it:
+It is off until you turn it on: settings, **Start at login**, **Open Paddock Dyno when you log in**. No administrator is needed.
+
+**The AppImage** sets up no systemd unit, because its programs are only there while it is open. With the switch on, Dyno itself opens when
+you log in. It measures only while it is open. `paddock-dyno-agent service install` refuses there and says why. After you moved or renamed
+the file, open Dyno once: then the start at login knows the new place. An entry that you removed or switched off yourself stays as it is.
+
+**The `.deb`** also installs a systemd **user** unit and enables it:
 `~/.config/systemd/user/paddock-dyno-agent.service` (`Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
 `IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `MemoryHigh=256M`).
 
@@ -60,8 +65,8 @@ dyno agent once | head -30                                  # one measurement as
 dyno agent bench 25 processes                               # Dyno's own CPU (share of ONE core) and memory
 ```
 
-The `.deb` puts `dyno` on your `PATH`. The AppImage has it inside, but a terminal doesn't find it there; the two commands of systemd work
-with both.
+The `.deb` puts `dyno` on your `PATH`. The AppImage has it inside, but a terminal doesn't find it there, and it has no unit
+for the two commands of systemd.
 
 ## What Dyno can see and do
 
@@ -76,15 +81,15 @@ with both.
 
 ## After updating Dyno
 
-How to look for a newer version and install it from inside Dyno: [Updates](user-guide.md#updates). You need nothing else afterwards: if the
-agent runs at login, it starts again with the new version by itself.
+How to look for a newer version and install it from inside Dyno: [Updates](user-guide.md#updates). You need nothing else afterwards: the
+agent starts again with the new version by itself.
 
 - **The `.deb`:** the system asks for an administrator's password, and its own package program installs the new package. That needs
   `pkexec` and a desktop that can ask. Without them, download the new package and install it as you did the first time. If the system is
   just installing something else, wait and try again.
 - **The AppImage:** the new file takes the place of the old one, under the same name and in the same folder. If you may not change that
   folder, Dyno says so: quit Dyno, move the file to your home folder and start it from there.
-- **If you moved the AppImage,** start it once from its new place.
+- **If you moved the AppImage** or gave it another name, open it once from its new place. The start at login then knows it.
 
 ## Logs and files
 
@@ -137,6 +142,11 @@ lines, parsers, cleanup decisions) are in `dyno_core::bench::unit`, and the agen
 `LINUX_UNITS_VERIFIED` in `bench.rs` switches the unit mode off in one place if it ever has to be.
 
 ## Removing Dyno
+
+**The AppImage:** open the settings, **Remove Paddock Dyno**, and choose **Prepare removal...**. Dyno turns off its start at login and stops its
+agent. Then choose **Quit** and delete the file.
+
+**The `.deb`:**
 
 1. If you turned on Administrator readings, turn them off in the settings.
 2. Turn off **Open Paddock Dyno when you log in** and quit Dyno.

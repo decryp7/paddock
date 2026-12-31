@@ -131,7 +131,8 @@ More, also what to do after an update: [docs/macos.md](docs/macos.md).
 
 - **Debian, Ubuntu and their relatives:** `sudo apt remove dyno` if you have the earlier Dyno, then
   `sudo apt install "./<name of the file>.deb"`.
-- **Other systems:** make the AppImage runnable (`chmod +x <file>`) and open it.
+- **Other systems:** make the AppImage runnable (`chmod +x <file>`) and open it. It measures only while it is open; the `.deb` can also set
+  up a systemd user unit that measures from your login on.
 
 The icon needs a desktop that shows such icons; GNOME needs the extension AppIndicator. More: [docs/linux.md](docs/linux.md).
 

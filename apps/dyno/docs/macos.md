@@ -69,10 +69,11 @@ The history and settings are in `~/Library/Application Support/Paddock Dyno/agen
 
 ## Removing Dyno
 
-1. If you turned on Administrator readings, turn them off in the settings. The helper is outside the app and would stay.
-2. Turn off **Open Paddock Dyno when you log in**.
-3. Choose **Quit and stop measuring** in the menu of the icon.
-4. Move `Paddock Dyno.app` to the Bin.
+1. Open the settings, **Remove Paddock Dyno**, and choose **Prepare removal...**. Dyno turns off its start at login, takes its helper away
+   with the wakes that it set, and stops its agent last. The helper lies outside the app and would stay otherwise. macOS may ask for your
+   password.
+2. If something is still there, the page names it with the reason. Choose **Try again**.
+3. Choose **Quit** and move `Paddock Dyno.app` to the Bin.
 
 Your history and settings stay in the folder above.
 

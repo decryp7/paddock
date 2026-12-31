@@ -59,6 +59,8 @@ The menu of the icon says in its own words what Quit does: "Quit Dyno (keeps mea
 
 - **On Linux without panel icons** (and whenever no icon can be shown) there is nowhere for Dyno to stay. Closing the last window then
   quits Dyno. On a Mac, Dyno also stays in the Dock.
+- **The AppImage** measures only while it is open, also with "Start at login" on. When you quit it, everything stops. After you moved or
+  renamed the file, open Dyno once: then "Start at login" knows the new place.
 - **If you switched the start off in the system's own settings,** Dyno leaves it off and says so. On Windows switch it on again in the
   Task Manager, under Startup apps. On macOS allow it in the login items; **Open the system's settings** takes you there.
 
@@ -136,7 +138,7 @@ start the new one. Dyno tries again at each start.
 
 ## The window
 
-- **The list on the left** holds the 20 pages. The button at the top left folds it up.
+- **The list on the left** holds the pages. The button at the top left folds it up.
 - **`Cmd+P`** (`Ctrl+P` on Windows and Linux) opens "Go to page...". Type a part of the name.
 - **`Cmd+Shift+P`** (`Ctrl+Shift+P`) opens "All commands...", for example "Run again" or "Add rule...".
 - **At the bottom right** you see the running jobs. A long read, such as a scan of the disk map, is a job: it shows how far it is and has
@@ -406,6 +408,11 @@ Eight small tools. They change nothing.
 | Inventory | The installed software. **Export report…** saves the list |
 | Maintenance | When Dyno may do its heavier work, such as reading the logs. What you click yourself always runs |
 
+### Past messages
+
+What Dyno told you, also in earlier runs. The number beside the page counts the messages that you haven't read. A button in a message
+still works here.
+
 ### Lifespan
 
 ![The page Lifespan: how long the drive and the battery are likely to last](screenshots/window/lifespan.png)
@@ -506,6 +513,8 @@ Open them with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. Changes are sa
 | --- | --- |
 | Appearance | Light or dark, contrast, how close things stand |
 | Start at login | Whether Dyno starts when you log in |
+| Logging | How much Dyno writes into its log, how much of it in a day, and for how many days it stays |
+| Remove Paddock Dyno | macOS and AppImage only: takes away what Dyno set up in the system; [see below](#remove-dyno) |
 | Updates | Whether Dyno looks for a newer version by itself; [its own chapter](#updates) |
 | AI access | Whether an AI program may ask Dyno; [its own chapter](#ai-access) |
 | Administrator readings | The helper; [its own chapter](#administrator-readings) |
@@ -577,13 +586,12 @@ until you turn it on, and nothing outside this computer can connect.
 1. Open the settings, **AI access**, and turn it on.
 2. Write the program's name under **New key for** and choose **Make key**.
 3. Choose **Copy key**. The key is shown only this once.
-4. In the AI program's settings, enter the command `dyno` with the argument `mcp`, and the key as the variable `DYNO_MCP_KEY`:
+4. Under **Connect a program** choose **Copy settings** and paste them into the AI program's file with settings, if that has `mcpServers`,
+   as the one of Claude Desktop has. The full path of the command and the key you just made are in them. If the program asks for a command
+   instead, choose **Copy command**, and give it the key as the variable `DYNO_MCP_KEY`.
 
-   ```json
-   { "command": "dyno", "args": ["mcp"], "env": { "DYNO_MCP_KEY": "<your key>" } }
-   ```
-
-   If the program doesn't find `dyno`, enter its full path; [cli.md](cli.md#installing-and-putting-it-on-your-path) says where it is.
+If the page shows no command, it says why and what to do. On macOS move Dyno into the folder Applications first. An AppImage lies in another
+place at every start, so unpack it once with the command that the page shows, and start Dyno from the folder that comes of it.
 
 Dyno has to be running, and its window may be closed. The line under the switch says the port on which Dyno listens and the file in
 which a program can find that port.
@@ -644,11 +652,12 @@ Two snapshots are the way to compare the processes of two moments: the window ha
 | A value says "Unavailable" or `?` | Rest the mouse on it. The reason is often that the computer has no such part, or that only an administrator may see it |
 | Windows: a process shows no details, or Dyno can't say who locks a file | Dyno can't read these on Windows yet |
 | Windows: I can't find the icon | It is behind the arrow ^ of the taskbar. Drag it out |
+| A message went away before you read it | Open the page [Past messages](#past-messages) |
 | Linux: there is no icon | The desktop has to show such icons; see [linux.md](linux.md#panel-icons) |
 | An update couldn't be installed | The page **Updates** in the settings says why and what helps. Your version stays; see [Updates](#updates) |
 | macOS: the agent doesn't come back after an update | See [macos.md](macos.md#after-an-update) |
 | A planned sleep didn't come | Look at **Power > Sleep and shut down**: it says why. Often Dyno wasn't running; see [Power](#power-keep-awake-sleep-and-wake) |
-| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept |
+| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept. **Restart as usual** in the menu goes back to them |
 | `dyno` says "Dyno is not running" | Open Dyno |
 | `dyno` refuses the data folder, or doesn't find the agent with `sudo` | Run it as yourself, without `sudo`. If the message says that others can write in the folder, take that right away: `chmod go-w <folder>` |
 | macOS: Dyno refuses a data folder on another drive | "Ignore ownership on this volume" is on for that drive. Turn it off in the Finder's information window, or name another folder with `PADDOCK_DYNO_DATA_DIR` |
@@ -664,5 +673,17 @@ nothing; you decide who gets the file.
 | Logs of the window | `~/Library/Logs/Paddock Dyno` | `%LOCALAPPDATA%\Paddock Dyno\logs` | `~/.local/state/paddock-dyno/logs` |
 | Logs of the agent | `~/Library/Logs/Paddock Dyno/agent` | `%LOCALAPPDATA%\Paddock Dyno\logs\agent` | `~/.local/state/paddock-dyno/logs/agent` |
 
-The history is `dyno.db`, the settings are `settings.json`. There is one log file for each day. The logs hold no file contents and no
+The history is `dyno.db`, the settings are `settings.json`. There is one log file for each day; how long they stay is in the settings under
+**Logging**. The logs hold no file contents and no
 command lines.
+
+## Remove Dyno
+
+Your history and settings stay on the computer, in the folders above.
+
+- **Windows:** uninstall Paddock Dyno in the system's settings, under Apps.
+- **macOS:** open the settings, **Remove Paddock Dyno**, and choose **Prepare removal...**. Dyno then no longer starts at login, its helper
+  goes, for which macOS may ask for your password, and the agent stops last. If something is still there, the page names it with the
+  reason, and **Try again** goes on. Then choose **Quit** and move the app to the Bin.
+- **Linux, `.deb`:** see [linux.md](linux.md#removing-dyno).
+- **Linux, AppImage:** the same as on macOS, then delete the file.
