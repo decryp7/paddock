@@ -115,7 +115,20 @@ fn the_person_sees_what_is_in_it_and_chooses_the_place(cx: &mut TestAppContext) 
     let app = App::new(cx, folder.path());
     assert!(app.page.shows("notes.txt") && app.page.shows("What the agent said"));
     assert!(app.page.shows("The agent's older log can't be read."));
+    // What happens to it and what is never in it is said before anything is saved.
+    for words in [
+        "Reports of problems are often public. Look through the file first.",
+        "The contents of your documents and files.",
+        "Passwords, tokens and keys. They are replaced where the program can recognise them.",
+        "Your user name, home folder, computer name, e-mail addresses and IP addresses. They are replaced. Addresses of this computer and \
+         of private networks stay, because they help to find the fault.",
+        "File names outside your home folder may remain, and so may other computers' names and text that the program imported or showed.",
+    ] {
+        assert!(app.page.shows(words), "{words}");
+    }
     app.page.click("report-typed").type_text("It stops at noon.");
+    app.cx.run_until_parked();
+    assert!(!app.cx.did_prompt_for_new_path(), "nothing is saved before the person says so");
     app.page.click("save-report");
     let place = folder.path().join("report.zip");
     assert!(app.page.shows("Choose where to save the report.") && !place.exists());

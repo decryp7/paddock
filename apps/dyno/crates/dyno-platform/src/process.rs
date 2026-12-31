@@ -5,7 +5,8 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
-use dyno_core::issues::ReadControl;
+use crate::running_tools::{AtStop, TOOLS};
+use dyno_core::issues::{NoControl, ReadControl};
 use dyno_core::ports::PlatformError;
 use std::ffi::OsStr;
 use std::io::Read;
@@ -78,24 +79,66 @@ fn whole(printed: paddock_proc::Printed) -> Result<String, PlatformError> {
     printed.text().map_err(|cut| PlatformError::Failed(cut.to_string()))
 }
 
+/// Why a program of the system was ended, for a person; the window adds what to do. Its bare name reads like a mistake ("log did not finish within 120 s.").
+fn too_slow(program: &str, limit: Duration) -> PlatformError {
+    PlatformError::Timeout(format!(
+        "The system's program “{program}” took longer than {} seconds, so Dyno stopped it.",
+        limit.as_secs_f32().max(0.1)
+    ))
+}
+
 /// Runs `cmd` to completion with stdin closed and stdout/stderr captured (each at most [`MAX_TOOL_OUTPUT`] bytes),
 /// ending its whole process tree after `timeout` (`paddock_proc::run_bounded`, the family's one implementation). A non-zero exit
-/// is not an error: callers look at [`Ran::status`].
+/// is not an error: callers look at [`Ran::status`]. For a program that only reads: when Dyno's agent stops, it is ended.
 pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
+    run_until(cmd, timeout, AtStop::Ended, &NoControl)
+}
+
+/// [`run_with_timeout`] for a program that changes something (it installs, opens a folder): when Dyno's agent stops, the
+/// stop waits for it.
+pub fn run_to_its_end(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
+    run_until(cmd, timeout, AtStop::Finishes, &NoControl)
+}
+
+/// See [`run_with_timeout`] and [`run_to_its_end`]. It also ends the tool's whole tree at once when `control` is cancelled.
+///
+/// # Errors
+/// As [`run_with_timeout`], and [`PlatformError::Failed`] ("was stopped") after a cancel, whatever the tool had said until then.
+pub(crate) fn run_until(cmd: Command, timeout: Duration, at_stop: AtStop, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
     use paddock_proc::{Limits, Outcome, RunError};
     let program = program_name(&cmd);
-    let out = paddock_proc::run_bounded(cmd, Limits::new(timeout).max_output(MAX_TOOL_OUTPUT)).map_err(|e| match e {
+    let stopped = || PlatformError::Failed(format!("{program} was stopped."));
+    if control.cancelled() {
+        return Err(stopped());
+    }
+    let runs = TOOLS.enter(&program, at_stop)?;
+    // The tool is ended by its identity, so a cancel that comes when it is over finds nobody.
+    let on_cancel = std::cell::RefCell::new(None);
+    let started = |tool: Option<paddock_proc::ProcessId>| {
+        runs.started(tool);
+        let end = |tool| {
+            control.on_cancel(Box::new(move || {
+                paddock_proc::kill_tree(tool);
+            }))
+        };
+        on_cancel.replace(tool.map(end));
+    };
+    let limits = Limits::new(timeout).max_output(MAX_TOOL_OUTPUT);
+    let out = paddock_proc::run_bounded_noting(cmd, limits, &started);
+    drop(on_cancel);
+    if control.cancelled() {
+        return Err(stopped());
+    }
+    let out = out.map_err(|e| match e {
         RunError::NotFound(_) => PlatformError::Unsupported(format!("{program} is not available on this computer.")),
         RunError::PermissionDenied(_) => PlatformError::AccessDenied(format!("Not allowed to run {program}.")),
         RunError::Spawn(_, e) => PlatformError::Failed(format!("Could not run {program}: {e}")),
         RunError::Wait(_, e) => PlatformError::Failed(format!("Waiting for {program} failed: {e}")),
     })?;
+    runs.answered()?;
     match out.outcome {
         Outcome::Exited(status) => Ok(Ran { status, printed: out }),
-        Outcome::TimedOut | Outcome::OutputCap => Err(PlatformError::Timeout(format!(
-            "{program} did not finish within {} s.",
-            timeout.as_secs_f32().max(0.1)
-        ))),
+        Outcome::TimedOut | Outcome::OutputCap => Err(too_slow(&program, timeout)),
     }
 }
 
@@ -175,6 +218,7 @@ fn stream(
     // Supervised (ER-22): its process group ended as a whole (the orphan guard's group, led by its keeper, when the guard is on;
     // else its own; `kill_tree` of the tool ends either), a kill-on-close job object on Windows, so a tool's helpers end with it
     // and nothing outlives Dyno.
+    let runs = TOOLS.enter(&program, AtStop::Ended)?;
     let mut tool = paddock_proc::Supervised::spawn(cmd).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => PlatformError::Unsupported(format!("{program} is not available on this computer.")),
         std::io::ErrorKind::PermissionDenied => PlatformError::AccessDenied(format!("Not allowed to run {program}.")),
@@ -193,6 +237,7 @@ fn stream(
             return Err(e);
         }
     };
+    runs.started(tool.process());
     let stdout = tool.take_stdout();
     let err = drain(tool.take_stderr());
     let timed_out = std::sync::Arc::new(AtomicBool::new(false));
@@ -262,14 +307,12 @@ fn stream(
     let _ = done_tx.send(());
     paddock_proc::cleanup::join_warn("the tool watcher", watcher);
     if timed_out.load(Ordering::SeqCst) {
-        return Err(PlatformError::Timeout(format!(
-            "{program} did not finish within {} s.",
-            timeout.as_secs_f32().max(0.1)
-        )));
+        return Err(too_slow(&program, timeout));
     }
     if control.cancelled() {
         return Err(PlatformError::Failed(format!("{program} was stopped.")));
     }
+    runs.answered()?;
     match status {
         Some(s) if s.success() => Ok(()),
         _ => {
@@ -318,13 +361,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// For a tool that ends by itself, where time is not what the test is about: longer than nextest lets a test run, so a stalled
+    /// machine only makes it slow (CI run 14470: `echo` took over 20 s).
+    const NO_LIMIT: Duration = Duration::from_secs(3600);
+
     #[test]
     fn captures_output_of_a_finished_tool() {
-        let out = run_with_timeout(shell("echo hello && echo oops 1>&2"), Duration::from_secs(20)).unwrap();
+        let out = run_with_timeout(shell("echo hello && echo oops 1>&2"), NO_LIMIT).unwrap();
         assert!(out.status.success());
         assert!(out.stdout().unwrap().contains("hello"));
         assert!(out.stderr().unwrap().contains("oops") && out.stderr_shown().contains("oops"));
-        assert!(output_text(shell("echo hi"), Duration::from_secs(20)).unwrap().contains("hi"));
+        assert!(output_text(shell("echo hi"), NO_LIMIT).unwrap().contains("hi"));
     }
 
     /// Who only asks how the tool ended gets its answer; whoever asks for the text learns that a part is missing.
@@ -344,7 +391,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failing_tool_reports_its_error_output() {
-        let err = output_text(shell("echo bad thing 1>&2 && exit 3"), Duration::from_secs(20)).unwrap_err();
+        let err = output_text(shell("echo bad thing 1>&2 && exit 3"), NO_LIMIT).unwrap_err();
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("bad thing")), "{err:?}");
     }
 
@@ -353,7 +400,10 @@ pub(crate) mod tests {
         let hang = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
         let started = Instant::now();
         let err = run_with_timeout(shell(hang), Duration::from_millis(300)).unwrap_err();
-        assert!(matches!(err, PlatformError::Timeout(_)), "{err:?}");
+        assert!(
+            matches!(&err, PlatformError::Timeout(why) if why.contains("took longer than 0.3 seconds, so Dyno stopped it.")),
+            "{err:?}"
+        );
         assert!(started.elapsed() < Duration::from_secs(15));
     }
 
@@ -402,12 +452,9 @@ pub(crate) mod tests {
     fn a_streamed_tool_hands_over_its_lines_as_they_arrive() {
         let hand = Hand::default();
         let mut seen = Vec::new();
-        run_streaming(shell("echo one && echo two"), Duration::from_secs(20), &hand, |l| {
-            seen.push(l.trim().to_string())
-        })
-        .unwrap();
+        run_streaming(shell("echo one && echo two"), NO_LIMIT, &hand, |l| seen.push(l.trim().to_string())).unwrap();
         assert_eq!(seen, ["one", "two"]);
-        let err = run_streaming(shell("echo bad thing 1>&2 && exit 3"), Duration::from_secs(20), &hand, |_| {}).unwrap_err();
+        let err = run_streaming(shell("echo bad thing 1>&2 && exit 3"), NO_LIMIT, &hand, |_| {}).unwrap_err();
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("bad thing")), "{err:?}");
     }
 
@@ -434,6 +481,35 @@ pub(crate) mod tests {
             "Cancel did not wait for the tool: {:?}",
             started.elapsed()
         );
+    }
+
+    /// Its helper keeps the output open: only the end of the whole tree ends the run.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_ends_a_tool_that_is_run_to_its_end() {
+        let hand = std::sync::Arc::new(Hand::default());
+        let h = hand.clone();
+        let canceller = std::thread::spawn(move || {
+            while h.stop.lock().unwrap().is_none() {
+                std::thread::yield_now();
+            }
+            h.cancel();
+        });
+        let started = Instant::now();
+        let end = |r: Result<Ran, PlatformError>| r.map(|_| ()).unwrap_err().to_string();
+        let said = end(run_until(
+            shell("sleep 30 & wait"),
+            Duration::from_secs(60),
+            AtStop::Ended,
+            hand.as_ref(),
+        ));
+        canceller.join().unwrap();
+        assert!(said.contains("was stopped"), "{said}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        *hand.stop.lock().unwrap() = None;
+        let said = end(run_until(shell("exit 0"), Duration::from_secs(60), AtStop::Ended, hand.as_ref()));
+        assert!(said.contains("was stopped"), "{said}");
+        assert!(hand.stop.lock().unwrap().is_none(), "a cancelled read starts nothing");
     }
 
     #[cfg(unix)]

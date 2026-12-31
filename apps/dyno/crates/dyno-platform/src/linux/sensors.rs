@@ -8,6 +8,7 @@ use super::gpu::GpuReader;
 use super::hwmon::{self, Readings};
 use super::paths::{read_text, read_trim, HostPaths};
 use super::tools::Tools;
+use crate::parse::drives::rates_between;
 use crate::parse::linux_proc::{
     cgroup_limit, disk_load, diskstats, is_hidden_mount, is_virtual_interface, mean_khz_as_mhz, meminfo, pressure_level, psi_some_avg10,
     stat_value, DiskStat,
@@ -118,28 +119,43 @@ impl LinuxProbe {
     }
 
     fn disk_io(&mut self, sample: &mut SystemSample) {
-        let now = read_text(&self.paths.proc.join("diskstats")).map(|t| diskstats(&t));
+        let read =
+            read_text(&self.paths.proc.join("diskstats")).ok_or_else(|| "Disk statistics (/proc/diskstats) can't be read".to_string());
+        let mut now = read.and_then(|t| diskstats(&t));
         let at = Instant::now();
+        // per-item: the kernel tells the number of a drive in a file of its own; a computer has a handful of drives
+        for drive in now.iter_mut().flatten().map(|d| &mut d.drive) {
+            let told = read_trim(&self.paths.sys.join("block").join(&drive.name).join("diskseq"));
+            drive.seq = told.and_then(|n| n.parse().ok());
+        }
         let (queue, busy) = match (&now, &self.disks) {
-            (None, _) => (Reading::unavailable("Disk statistics (/proc/diskstats) can't be read"), None),
-            (Some(n), _) if n.is_empty() => (
+            (Err(why), _) => (Reading::unavailable(why.clone()), None),
+            (Ok(n), _) if n.is_empty() => (
                 Reading::unavailable("No physical disk found (only virtual or network storage)"),
                 None,
             ),
-            (Some(n), Some((then, prev))) => {
+            (Ok(n), Some((then, prev))) => {
                 match disk_load(prev, n, u64::try_from(at.duration_since(*then).as_millis()).unwrap_or(u64::MAX)) {
                     Some(l) => (Reading::Available(l.queue), Some(l.busy)),
                     None => (Reading::unavailable("Measuring (needs two samples)"), None),
                 }
             }
-            (Some(_), None) => (Reading::unavailable("Measuring (needs two samples)"), None),
+            (Ok(_), None) => (Reading::unavailable("Measuring (needs two samples)"), None),
+        };
+        let rates = self.disks.as_ref().zip(now.as_ref().ok());
+        let rates = rates.and_then(|((then, prev), now)| rates_between(prev, now, at.duration_since(*then)));
+        // Without a rate it has the same reason as the queue; the queue has none when only a drive's bytes can't be compared.
+        sample.disk_io.rates = match (rates, &queue) {
+            (Some(rates), _) => Reading::Available(rates),
+            (None, Reading::Unavailable(why)) => Reading::unavailable(why.clone()),
+            (None, Reading::Available(_)) => Reading::unavailable("Measuring (needs two samples)"),
         };
         sample.disk_io.queue = queue;
         sample.disk_io.busy = match busy {
             Some(b) => Reading::Available(b),
             None => sample.disk_io.queue.clone().map(|_| 0.0),
         };
-        if let Some(n) = now {
+        if let Ok(n) = now {
             self.disks = Some((at, n));
         }
     }
@@ -244,7 +260,9 @@ impl SensorProbe for LinuxProbe {
         self.memory(sample);
         self.disk_io(sample);
         Self::volumes(sample);
-        sample.network.retain(|n| !is_virtual_interface(&n.name));
+        if let Reading::Available(all) = &mut sample.network {
+            all.retain(|n| !is_virtual_interface(&n.name));
+        }
         self.cpu_frequency(sample);
         self.cpu_topology(sample);
         self.hardware(sample);
@@ -256,6 +274,7 @@ impl SensorProbe for LinuxProbe {
 mod tests {
     use super::super::tools::fake::FakeTools;
     use super::*;
+    use dyno_core::metrics::DiskRates;
     use dyno_core::metrics::{CpuSample, DiskIo, DiskSample, MemoryPressure, MemorySample, NetworkSample};
     use dyno_core::time::Timestamp;
     use std::path::Path;
@@ -287,14 +306,13 @@ mod tests {
             },
             disks: vec![],
             disk_io: DiskIo {
-                read_bps: 0.0,
-                write_bps: 0.0,
+                rates: Reading::unavailable("x"),
                 queue: Reading::unavailable("x"),
                 busy: Reading::unavailable("x"),
             },
-            network: vec![],
+            network: Reading::Available(vec![]),
             gpu: Reading::unavailable("x"),
-            battery: Reading::unavailable("No battery"),
+            battery: Reading::Available(None),
             temperatures: Reading::unavailable("none"),
             fans: Reading::unavailable("none"),
             uptime_secs: 1,
@@ -405,10 +423,24 @@ mod tests {
         let busy = *s.disk_io.busy.value().unwrap();
         let queue = *s.disk_io.queue.value().unwrap();
         assert!(busy > 0.0 && busy <= 100.0 && queue > 0.0, "{busy} {queue}");
+        assert_eq!(s.disk_io.rates, Reading::Available(DiskRates::default()), "no sector more");
+        // The next drive gets the name of the one before.
+        w(d.path(), "sys/block/sda/diskseq", "7\n");
+        let mut s = base_sample();
+        p.enrich(&mut s);
+        assert!(
+            s.disk_io.rates.value().is_none() && s.disk_io.busy.value().is_none(),
+            "{:?}",
+            s.disk_io
+        );
         w(d.path(), "proc/diskstats", "7 0 loop0 1 0 1 1 1 0 1 1 0 1 1 0 0 0 0\n");
         let mut s = base_sample();
         p.enrich(&mut s);
         assert!(matches!(&s.disk_io.queue, Reading::Unavailable(m) if m.contains("No physical disk")));
+        w(d.path(), "proc/diskstats", "8 0 sda in another form\n");
+        let mut s = base_sample();
+        p.enrich(&mut s);
+        assert!(matches!(&s.disk_io.queue, Reading::Unavailable(m) if m.contains("does not understand")));
     }
 
     #[test]
@@ -421,6 +453,7 @@ mod tests {
             total,
             free: 1,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         };
         let mut s = base_sample();
         s.disks = vec![
@@ -437,13 +470,13 @@ mod tests {
             rx_bps: 1.0,
             tx_bps: 1.0,
         };
-        s.network = vec![net("eth0"), net("lo"), net("docker0"), net("veth1"), net("wlan0")];
+        s.network = Reading::Available(vec![net("eth0"), net("lo"), net("docker0"), net("veth1"), net("wlan0")]);
         probe(d.path()).enrich(&mut s);
         let mounts: Vec<&str> = s.disks.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(mounts, ["/", "/mnt/usb"]);
-        let nets: Vec<&str> = s.network.iter().map(|n| n.name.as_str()).collect();
+        let nets: Vec<&str> = s.network.value().unwrap().iter().map(|n| n.name.as_str()).collect();
         assert_eq!(nets, ["eth0", "wlan0"]);
-        assert_eq!(s.network_totals(), (2.0, 2.0));
+        assert_eq!(s.network_totals(), Reading::Available((2.0, 2.0)));
     }
 
     #[test]

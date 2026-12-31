@@ -169,7 +169,7 @@ mod tests {
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-r", "-d", "1", "-w0", "-c", "IOBlockStorageDriver"]);
         let text = crate::process::output_text(cmd, Duration::from_secs(5)).expect("ioreg runs");
-        let reference = parse_disk_counters(&text);
+        let reference = parse_disk_counters(&text).unwrap();
         for r in &reference {
             let i = io
                 .iter()
@@ -207,7 +207,7 @@ mod tests {
             let mut cmd = crate::process::command("/usr/sbin/ioreg");
             cmd.args(["-r", "-d", "1", "-w0", "-c", "IOBlockStorageDriver"]);
             let t = crate::process::output_text(cmd, Duration::from_secs(5)).expect("ioreg");
-            assert!(!parse_disk_counters(&t).is_empty());
+            assert!(!parse_disk_counters(&t).unwrap().is_empty());
         });
         run("iokit", &|| {
             assert!(!read_disk_counters().expect("iokit").is_empty());

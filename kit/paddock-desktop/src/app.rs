@@ -485,9 +485,12 @@ fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Arc<Lifec
     }))
 }
 
-/// From now on this process writes its log into these folders, and a fault that stops it leaves a record there. Only one log can run.
+/// From now on this process writes its log into these folders, and a fault that stops it leaves a record there. Only one log can run. How
+/// much it writes is what the person chose in the section [`logging`](crate::logging).
 pub fn start_log(spec: &Spec, app: &AppId, dirs: &AppDirs) -> Result<LogHandle> {
-    Ok(Logging::new(LogConfig::new(app, PROCESS, spec.version).with_dirs(dirs)).install()?)
+    let chosen = paddock_diag::logging::stored(&dirs.config().join(crate::settings::FILE));
+    let config = LogConfig::new(app, PROCESS, spec.version).with_dirs(dirs).with_settings(chosen);
+    Ok(Logging::new(config).install()?)
 }
 
 fn begin(spec: &Spec) -> Result<Option<Program>> {

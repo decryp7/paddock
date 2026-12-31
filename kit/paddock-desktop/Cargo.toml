@@ -10,8 +10,8 @@ publish.workspace = true
 doctest = false
 
 [package.metadata.paddock]
-# `Asked::here` reads the folder a program was started in; no test calls it.
-test-reads = []
+# `Asked::here` reads the folder a program was started in; no test calls it. `same_as_sample` reads the sample's sources.
+test-reads = ["kit/sample/src/**"]
 
 [features]
 test-support = ["paddock-health/test-support", "paddock-jobs/test-support", "paddock-kit/test-support"]
