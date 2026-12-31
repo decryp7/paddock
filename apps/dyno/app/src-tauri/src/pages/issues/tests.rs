@@ -522,6 +522,7 @@ mod in_a_window {
     use crate::app::tests::Stage;
     use crate::data::Asked;
     use crate::dto::CommandError;
+    use crate::made_times::ago;
     use crate::pages::sizes;
     use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, ReadControl};
     use dyno_core::ports::PlatformError;
@@ -588,13 +589,10 @@ mod in_a_window {
         }
     }
 
-    fn since_now(past: i64) -> Timestamp {
-        Timestamp(jiff::Timestamp::now().as_millisecond() - past)
-    }
-
+    /// A made-up issue. Its time comes from [`ago`], because the list has a heading for each day.
     fn logged(past: i64, kind: IssueKind, app: &str, title: &str) -> Issue {
         let evidence = format!("What the system said of {title}");
-        Issue::new(LOGS[0], since_now(past), kind, app, title, &evidence, &format!("{past}-{title}"))
+        Issue::new(LOGS[0], ago(past), kind, app, title, &evidence, &format!("{past}-{title}"))
     }
 
     /// Two of Mail and one of the computer, the newest first.
