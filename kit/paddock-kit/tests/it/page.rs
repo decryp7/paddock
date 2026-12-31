@@ -121,6 +121,9 @@ impl Render for Narrow {
             .child(at(0.0, 200.0).child(field(60.0)))
             .child(at(0.0, 250.0).id("notices").child(at(0.0, 0.0).child(button("notice"))))
             .child(at(0.0, 250.0).child(button("covered")))
+            // The lower half is scrolled out of sight, under what stands below.
+            .child(at(0.0, 300.0).h(px(14.0)).w(px(200.0)).overflow_hidden().child(button("scrolled")))
+            .child(at(0.0, 316.0).child(button("status")))
     }
 }
 
@@ -144,6 +147,6 @@ fn what_is_cut_off_or_covered_is_named(cx: &mut TestAppContext) {
     let named = |what: &str| found.iter().filter(|fault| fault.contains(what)).count();
     let expected = ["outside leaves the window", "cut is cut off", "has no room for \"Name of", "above"];
     assert_eq!(expected.map(named), [1; 4], "{found:#?}");
-    let wrong = ["whole", "notice", "covered"];
-    assert_eq!(wrong.map(named), [0; 3], "{found:#?}");
+    let wrong = ["whole", "notice", "covered", "scrolled"];
+    assert_eq!(wrong.map(named), [0; 4], "{found:#?}");
 }

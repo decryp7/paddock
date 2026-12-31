@@ -102,22 +102,24 @@ impl Page {
             let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
             let name = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
             let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.6);
+            // An edge is painted in pieces, each with a mask of its own. So all of them together show how much is seen.
+            let seen = |place: Bounds<Pixels>| {
+                let own = quads
+                    .iter()
+                    .map(|q| (q.bounds.map(|n| px(n.0 / scale)), q.content_mask.bounds.map(|n| px(n.0 / scale))));
+                let is_its =
+                    |q: &Bounds<Pixels>| near(q.left(), place.left()) && near(q.right(), place.right()) && near(q.top(), place.top());
+                own.filter(|(quad, _)| is_its(quad))
+                    .map(|(_, mask)| mask)
+                    .reduce(|a, b| a.union(&b))
+            };
             let mut found = Vec::new();
             for e in &all {
                 let place = e.bounds();
                 if place.left() < px(-0.6) || place.right() > width + px(0.6) {
                     found.push(format!("{} leaves the window: {place:?}", name(e)));
                 }
-                // An edge is painted in pieces, each with a mask of its own. So all of them together show how much is seen.
-                let own = quads
-                    .iter()
-                    .map(|q| (q.bounds.map(|n| px(n.0 / scale)), q.content_mask.bounds.map(|n| px(n.0 / scale))));
-                let is_its =
-                    |q: &Bounds<Pixels>| near(q.left(), place.left()) && near(q.right(), place.right()) && near(q.top(), place.top());
-                let seen = own
-                    .filter(|(quad, _)| is_its(quad))
-                    .map(|(_, mask)| mask)
-                    .reduce(|a, b| a.union(&b));
+                let seen = seen(place);
                 let is_cut = seen.is_some_and(|seen| seen.left() > place.left() + px(0.6) || seen.right() < place.right() - px(0.6));
                 if is_cut {
                     found.push(format!("{} is cut off at a side: {place:?}", name(e)));
@@ -137,7 +139,9 @@ impl Page {
             for (n, one) in buttons.iter().enumerate() {
                 for other in &buttons[n + 1..] {
                     let inside = one.path().starts_with(other.path()) || other.path().starts_with(one.path());
-                    let both = one.bounds().intersect(&other.bounds());
+                    // What is scrolled out of sight lies over nothing.
+                    let part = |e: &ElementSnapshot| seen(e.bounds()).map_or(e.bounds(), |seen| seen.intersect(&e.bounds()));
+                    let both = part(one).intersect(&part(other));
                     if !inside && both.size.width > px(0.6) && both.size.height > px(0.6) {
                         found.push(format!("{} lies over {}: {both:?}", name(one), name(other)));
                     }
