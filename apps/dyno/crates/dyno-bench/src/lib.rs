@@ -144,6 +144,7 @@ mod tests {
     use super::*;
 
     /// They would run on one processor and be kept as a result of all.
+    // clock: data — how long a test would measure; none runs
     #[test]
     fn without_the_number_of_processors_no_test_of_all_of_them_runs() {
         let kinds = [(BenchKind::Cpu, None), (BenchKind::Cpu, Some(1)), (BenchKind::Memory, None)];

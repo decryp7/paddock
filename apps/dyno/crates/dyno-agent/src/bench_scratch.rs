@@ -433,7 +433,19 @@ mod tests {
         assert!(!rec.exists(), "the record is dropped either way");
     }
 
-    /// A drive that was pulled out during a test: the folder is still on it.
+    /// The folder can't be found, and it is still on the drive.
+    #[test]
+    fn a_drive_that_is_pulled_out_during_a_test_leaves_the_record() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let mount = d.path().join("USB");
+        std::fs::create_dir(&mount).unwrap();
+        let folder = made(&mount.join(".paddock-dyno-bench-5"), &rec).unwrap();
+        std::fs::rename(&mount, d.path().join("out")).unwrap();
+        drop(folder);
+        assert_eq!(read_records(&rec).len(), 1);
+    }
+
     #[test]
     fn a_folder_on_a_drive_that_is_away_is_remembered_until_it_was_looked_for_there() {
         let d = paddock_testkit::private_tempdir().unwrap();
@@ -446,9 +458,8 @@ mod tests {
             std::fs::metadata(folder)?;
             Ok(if folder.starts_with(&mount) { "one" } else { "system" }.to_owned())
         };
-        let folder = made(&p, &rec).unwrap();
+        std::mem::forget(made(&p, &rec).unwrap());
         std::fs::rename(&mount, &out).unwrap();
-        drop(folder);
         for start in 1..=2 {
             assert!(cleanup_leftovers(&rec, &drive_of).is_empty());
             assert_eq!(read_records(&rec).len(), 1, "start {start}");
@@ -485,7 +496,7 @@ mod tests {
             })
             .collect();
         bench_records::write(&rec, &all).unwrap();
-        assert!(cleanup_leftovers(&rec, &|_| Ok("other".into())).is_empty());
+        assert!(cleanup_leftovers(&rec, &|_| Err(io::Error::other("no answer"))).is_empty());
         assert_eq!(read_records(&rec), all[3..]);
     }
 
