@@ -8,6 +8,7 @@ use crate::{UPDATE_FEED, VERSION};
 use dyno_core::names;
 use dyno_core::power::idle::IdleAction;
 use dyno_core::power::timed::TimedEnd;
+use futures::FutureExt as _;
 use gpui::test_support::Page;
 use gpui::{AppContext as _, OwnedMenuItem, TestAppContext};
 use paddock_desktop::settings;
@@ -338,9 +339,10 @@ fn refused_when(cx: &mut TestAppContext, goes_wrong: impl FnOnce(&Stage)) -> &'s
     let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
     let (refuse, refused) = futures::channel::oneshot::channel::<()>();
     stage.cx.update(|cx| {
-        let refused = Mutex::new(Some(refused));
+        // The end of the test ends the program, and that asks once more.
+        let refused = refused.shared();
         paddock_desktop::windows::before_end("another part", cx, move |_, cx| {
-            let refused = refused.lock().unwrap().take().expect("asked once");
+            let refused = refused.clone();
             LastWork {
                 // clock: data — the windows' clock stands still, so this never ends
                 limit: std::time::Duration::from_secs(1),
