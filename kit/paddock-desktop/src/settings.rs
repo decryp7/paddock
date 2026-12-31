@@ -3,6 +3,7 @@
 //! What a setting is, what it takes and its file are `paddock-settings`' matter. The window is made from that. A change is stored off the
 //! windows' thread, one after the other in the order they were made.
 
+mod elsewhere;
 mod values;
 mod window;
 
@@ -26,7 +27,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub use elsewhere::{Elsewhere, Refused, add_elsewhere, tell};
 pub use paddock_settings as store;
+pub use values::words;
 
 const SIZE: Size<gpui::Pixels> = size(px(860.0), px(640.0));
 const LEAST: Size<gpui::Pixels> = size(px(560.0), px(400.0));
@@ -64,11 +67,14 @@ pub fn appearance() -> SettingsSection {
     section
 }
 
+/// The file with a program's settings, in its folder for them.
+pub(crate) const FILE: &str = "settings.json";
+
 /// The settings in the program's folder. Those of a program in safe mode, and in a test, live in memory: what is in the file may be the reason
 /// for the trouble.
 pub fn open(cx: &App) -> Settings {
     match Program::config_folder(cx) {
-        Some(folder) => Settings::open(folder.join("settings.json")),
+        Some(folder) => Settings::open(folder.join(FILE)),
         None => Settings::in_memory(),
     }
 }
@@ -112,6 +118,9 @@ pub fn observe(cx: &mut App, f: impl FnMut(&mut App) + 'static) -> gpui::Subscri
 /// Changes values of a section: `values` is an object, and `null` gives a setting its default. It also happens when the task is dropped.
 /// Before [`start`] there is no such section.
 pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResult, SettingsError>> {
+    if let Some(changing) = elsewhere::change(section, &values, cx) {
+        return changing;
+    }
     let id = section.to_owned();
     let Some(shared) = cx.try_global::<Started>() else {
         let e = SettingsError::UnknownSection(id);
@@ -254,6 +263,17 @@ pub fn show_at(section: &'static str, cx: &mut App) -> Showing {
         *cx.global_mut::<Started>().turn_to.borrow_mut() = Some(section);
     }
     show(cx)
+}
+
+/// Every section, the program's own ones first.
+fn overview(cx: &App) -> SettingsOverview {
+    let mut all = get(cx).map(|s| s.overview()).unwrap_or_else(|| SettingsOverview {
+        sections: Vec::new(),
+        restart_pending: false,
+        problem: None,
+    });
+    all.sections.extend(elsewhere::all(cx));
+    all
 }
 
 /// The settings that were changed since the program started and need it to start again, by their names.

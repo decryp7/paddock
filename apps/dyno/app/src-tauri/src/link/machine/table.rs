@@ -1731,6 +1731,7 @@ fn the_service_recheck_of_a_wait_is_marked_so_a_held_lock_can_skip_it() {
             }));
         }
     }
+    // now: a test's own words.
     assert!(seen_recheck, "the wait rechecks the service now and then");
     assert_eq!(
         recheck(&s.step(Event::ServiceChanged)),

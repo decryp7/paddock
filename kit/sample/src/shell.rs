@@ -10,9 +10,12 @@ use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
 use gpui::number::Region;
 use gpui::theme::Theme;
-use gpui::{AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
+use gpui::{
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window,
+    div,
+};
 use jiff::tz::TimeZone;
-use paddock_desktop::dialogs::{Choice, Question, ask, form};
+use paddock_desktop::dialogs::{self, Choice, Question, ask, form};
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
 use paddock_desktop::save::save;
@@ -143,6 +146,19 @@ impl Main {
         });
     }
 
+    /// The work is done in the dialog, so what goes wrong is said there too.
+    fn send(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let closed = dialogs::own(window.window_handle(), "Send notes.md", cx, |window, cx| {
+            let to = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the computer"));
+            to.update(cx, |to, cx| to.focus(window, cx));
+            cx.new(|cx| Send::new(to, cx))
+        });
+        self.wait(cx, async move |_| {
+            closed.await?;
+            Ok("The window to send a file was closed".into())
+        });
+    }
+
     fn export(&mut self, window: &Window, cx: &mut Context<Self>) {
         let content = || Ok("A report of the sample. Everything in it is invented.\n".into());
         let saved = save(window.window_handle(), "Report of the sample.txt", content, cx);
@@ -176,6 +192,7 @@ impl Main {
         let hint = "Each question is a window of its own. This window waits for it, and others don't.";
         let buttons = row(t.space.s2)
             .child(Button::new("rename", Kind::Ordinary, "Rename file...").on_click(cx.listener(|m, _, w, cx| m.rename(w, cx))))
+            .child(Button::new("send-file", Kind::Ordinary, "Send file...").on_click(cx.listener(|m, _, w, cx| m.send(w, cx))))
             .child(Button::new("export-file", Kind::Ordinary, "Export report...").on_click(cx.listener(|m, _, w, cx| m.export(w, cx))))
             .child(Button::new("delete-file", Kind::Danger, "Delete file...").on_click(cx.listener(|m, _, w, cx| m.delete(w, cx))));
         column(t.density.card_gap)
@@ -239,5 +256,51 @@ impl Render for Name {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
         div().child(Styled::h(Input::new(&self.0), t.density.control_height).bg(t.colors.surface_1))
+    }
+}
+
+/// A dialog that draws its own buttons: "Send file" is off without a name, and what fails is said here.
+struct Send {
+    to: Entity<InputState>,
+    failed: bool,
+    _typed: Subscription,
+}
+
+impl Send {
+    fn new(to: Entity<InputState>, cx: &mut Context<Self>) -> Self {
+        let _typed = cx.observe(&to, |_, _, cx| cx.notify());
+        Self { to, failed: false, _typed }
+    }
+
+    fn is_off(&self, cx: &App) -> bool {
+        self.to.read(cx).value().trim().is_empty()
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        self.failed = !self.is_off(cx);
+        cx.notify();
+    }
+}
+
+impl dialogs::OwnButtons for Send {
+    fn inside(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *Theme::get(cx);
+        let why = "This sample sends nothing. The dialog stays open and says so.";
+        let why = self.failed.then(|| text(t.text.body).text_color(t.colors.danger).child(why));
+        column(t.space.s3)
+            .on_action(cx.listener(|v, _: &dialogs::Confirm, _, cx| v.send(cx)))
+            .child(Styled::h(Input::new(&self.to), t.density.control_height).bg(t.colors.surface_1))
+            .children(why.map(|d| d.debug_selector(|| "sent-nothing".into())))
+    }
+
+    fn buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        row(Theme::get(cx).space.s2)
+            .justify_end()
+            .child(Button::new("close", Kind::Quiet, "Close").on_click(|_, window, _| window.remove_window()))
+            .child(
+                Button::new("send", Kind::Main, "Send file")
+                    .off(self.is_off(cx))
+                    .on_click(cx.listener(|v, _, _, cx| v.send(cx))),
+            )
     }
 }

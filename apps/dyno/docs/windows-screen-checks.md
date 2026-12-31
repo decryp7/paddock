@@ -40,8 +40,8 @@ nearest-neighbour (x8; x10 at 150 %).
 
 1. Revert to `gui-session-tools`, start headless, wait for SSH and the console session (id 1) of `paddock-test`.
 2. Copy the installer by `scp`, check its SHA-256 (13bc6402...86fe8f), install with `/S` (per user).
-3. Alert without burning CPU: write `settings.json` in `%LOCALAPPDATA%\Dyno` with two custom alarm rules (CPU above 1 %,
-   memory above 1 %, hold 0 s) while the app is stopped, then start `dyno-app.exe` in the session. The notification-area
+3. Alert without burning CPU: write `settings.json` in `%LOCALAPPDATA%\Paddock Dyno\agent` with two custom alarm rules (CPU above 1 %,
+   memory above 1 %, hold 0 s) while the app is stopped, then start `paddock-dyno.exe` in the session. The notification-area
    registry entries (`HKCU\Control Panel\NotifyIconSettings\*`, `IsPromoted=1`) are set so the icons sit in the taskbar corner
    instead of the overflow flyout.
 4. Run every step inside the session: a one-shot scheduled task (`/it`, run through a hidden `wscript` so no console shows)

@@ -14,6 +14,7 @@ pub use small::{Bar, Bars, Ring, Sparkline};
 
 use crate::button::{Button, Kind, focus_ring, own_focus};
 use crate::number::{Region, Thousand};
+use crate::press::Clicks;
 use crate::text::t;
 use crate::theme::{Colors, Contrast, Theme};
 use crate::tip::named;
@@ -21,8 +22,8 @@ use gpui::accesskit::{Role, Toggled};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, ContentMask, Context, Div, ElementId, Entity, FocusHandle, HoverListenerMode, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, ShapedLine,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
 use line::Place;
 use std::cell::Cell;
@@ -137,7 +138,7 @@ enum Drag {
 }
 
 /// Readings over time. The wheel zooms where the pointer is, a drag moves, a drag with Shift chooses a part. The arrow keys move the cursor,
-/// `+` and `-` zoom, `0` shows all.
+/// `+` and `-` zoom, `0` shows all. Where the axis lets the person choose a time, a click or Enter does.
 pub struct Chart {
     name: SharedString,
     axis: Entity<Axis>,
@@ -150,6 +151,8 @@ pub struct Chart {
     /// The names in the legend that the person switched off.
     off: BTreeSet<SharedString>,
     drag: Option<(Drag, f32)>,
+    /// Where the button went down, for as long as it can still be a click.
+    click: Option<f32>,
     focus: FocusHandle,
     /// The row of a heat map that the cursor is in.
     row: usize,
@@ -172,6 +175,7 @@ impl Chart {
             heat: false,
             off: BTreeSet::new(),
             drag: None,
+            click: None,
             focus: cx.focus_handle(),
             row: 0,
             places: Rc::default(),
@@ -235,6 +239,21 @@ impl Chart {
             .map(|(n, line)| (line, line.color.unwrap_or(colors.chart()[n % COLORS])))
     }
 
+    /// Whether a reading of this line fills a cell or a column, which begins at its time.
+    fn fills(&self, line: &Line) -> bool {
+        self.heat || line.style == Style::Columns
+    }
+
+    /// Where the line for a time stands, when it is seen: in the middle of a column that begins then. Over a heat map it stands at the time
+    /// itself, as in the other charts of its axis.
+    fn place(&self, at: i64, axis: &Axis) -> Option<f32> {
+        let columns = self.lines().iter().filter(|line| !self.heat && line.style == Style::Columns);
+        columns
+            .filter_map(|line| line.cell_x(at, axis, self.width()))
+            .next()
+            .or_else(|| axis.place(at, self.width()))
+    }
+
     /// Changes the axis, for all charts that share it.
     fn turn(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Axis)) {
         self.axis.update(cx, |axis, cx| {
@@ -265,12 +284,7 @@ impl Chart {
         if std::mem::replace(&mut self.row, row) != row {
             cx.notify();
         }
-        let at = self.axis.read(cx).at(x.clamp(0.0, self.width()), self.width()) as i64;
-        let near = self
-            .shown(&Theme::get(cx).colors)
-            .filter_map(|(line, _)| line.nearest(at))
-            .map(|r| r.at);
-        let near = near.min_by_key(|r| r.abs_diff(at));
+        let near = self.nearest(x, cx);
         let me = cx.entity_id();
         if self.axis.read(cx).cursor() != near {
             self.turn(cx, |axis| axis.point_in(me, near));
@@ -280,10 +294,21 @@ impl Chart {
         }
     }
 
+    /// The time of the reading nearest to a place.
+    fn nearest(&self, x: f32, cx: &App) -> Option<i64> {
+        let at = self.axis.read(cx).at(x.clamp(0.0, self.width()), self.width()) as i64;
+        let near = self
+            .shown(&Theme::get(cx).colors)
+            .filter_map(|(line, _)| if self.fills(line) { line.holding(at) } else { line.nearest(at) })
+            .map(|r| r.at);
+        near.min_by_key(|r| r.abs_diff(at))
+    }
+
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let x = self.x(e.position);
         window.focus(&self.focus, cx);
         self.drag = Some((if e.modifiers.shift { Drag::Part(x) } else { Drag::Pan(x) }, x));
+        self.click = (!e.modifiers.shift).then_some(x);
         cx.notify();
     }
 
@@ -292,6 +317,7 @@ impl Chart {
         let (width, Some((drag, _))) = (self.width(), self.drag) else {
             return;
         };
+        self.click = self.click.filter(|from| (from - x).abs() < NEAR);
         if let Drag::Pan(from) = drag {
             self.turn(cx, |axis| axis.pan(f64::from(from - x) / f64::from(width.max(1.0)) * axis.span()));
             self.drag = Some((Drag::Pan(x), x));
@@ -308,6 +334,10 @@ impl Chart {
         {
             let width = self.width();
             self.turn(cx, |axis| axis.show(axis.at(from, width), axis.at(to, width)));
+        }
+        if let Some(x) = self.click.take() {
+            let near = self.nearest(x, cx);
+            self.turn(cx, |axis| axis.clicked(near));
         }
         cx.notify();
     }
@@ -346,6 +376,7 @@ impl Chart {
             "+" | "=" | "up" => self.turn(cx, |axis| axis.zoom(middle(axis), 0.8)),
             "-" | "down" => self.turn(cx, |axis| axis.zoom(middle(axis), 1.25)),
             "home" | "end" => self.point_to_end(e.keystroke.key == "end", cx),
+            "enter" if self.axis.read(cx).cursor().is_some() => self.turn(cx, |axis| axis.clicked(axis.cursor())),
             "0" => self.turn(cx, Axis::show_whole),
             "escape" if self.axis.read(cx).cursor().is_some() => self.turn(cx, |axis| axis.point_to(None)),
             _ => return,
@@ -353,11 +384,12 @@ impl Chart {
         cx.stop_propagation();
     }
 
-    /// Moves the cursor to the next reading that stands on another pixel, and the part that is seen along with it.
+    /// Moves the cursor to the next reading that stands on another pixel, and the part that is seen along with it. Without a cursor it begins at
+    /// the chosen time.
     fn step(&self, forward: bool, cx: &mut Context<Self>) {
         let axis = self.axis.read(cx);
         let pixel = axis.span() / f64::from(self.width().max(1.0));
-        let from = match (axis.cursor(), forward) {
+        let from = match (axis.cursor().or(axis.chosen()), forward) {
             (Some(at), true) => at.saturating_add(pixel as i64),
             (Some(at), false) => at.saturating_sub(pixel as i64),
             // From outside: the first or the last one that is seen.
@@ -445,6 +477,10 @@ impl Chart {
         let focus = own_focus(&id, window, cx);
         let ring = focus_ring(&focus, px(2.0), window, cx);
         let label = words((id.clone(), "name"), name.clone(), px(180.0), theme, window);
+        let switches = {
+            let name = name.clone();
+            cx.listener(move |chart: &mut Self, _: &gpui::ClickEvent, _, cx| chart.switch(&name, cx))
+        };
         gpui_kit::base::Button::new(id)
             .accessibility_label(name.clone())
             .aria_toggled(Toggled::from(!off))
@@ -458,7 +494,7 @@ impl Chart {
             .line_height(theme.text.label.line)
             .child(div().flex_none().when(off, |d| d.opacity(0.3)).child(key))
             .child(label.when(off, |d| d.line_through()))
-            .on_click(cx.listener(move |chart, _, _, cx| chart.switch(&name, cx)))
+            .clicks(format!("{name} {off}"), switches)
             .children(ring)
             .into_any_element()
     }
@@ -467,7 +503,7 @@ impl Chart {
     fn at_cursor(&self, cx: &App) -> Option<AtCursor> {
         let (axis, region) = (self.axis.read(cx), Region::get(cx));
         let at = axis.cursor()?;
-        let x = axis.cursor_x(self.width())?;
+        let (x, place) = (self.place(at, axis)?, axis.x(at as f64, self.width()));
         let when = axis.date_time(at);
         // Within minutes the seconds count, and nobody asks for the day.
         let when = when.map_or_else(
@@ -481,13 +517,21 @@ impl Chart {
         let (first, most) = if self.heat { (self.row, 1) } else { (0, COLORS) };
         let values = self.shown(&Theme::get(cx).colors).skip(first).take(most).map(|(line, color)| {
             // Another line may have been read at other times: a value counts as long as the place is the same for the eye.
-            let near = line.nearest(at).filter(|r| (axis.x(r.at as f64, self.width()) - x).abs() <= NEAR);
-            let known = near.and_then(|r| r.value);
+            let near = line
+                .nearest(at)
+                .filter(|r| (axis.x(r.at as f64, self.width()) - place).abs() <= NEAR);
+            let says = near.and_then(|r| {
+                let value = r.value?;
+                Some(match &line.says {
+                    Some(says) => says(&r, region),
+                    None => self.measure.write(value, region),
+                })
+            });
             Value {
                 name: line.name.clone(),
                 color,
-                known: known.is_some(),
-                says: known.map_or_else(|| t("chart-not-known"), |v| self.measure.write(v, region)),
+                known: says.is_some(),
+                says: says.unwrap_or_else(|| t("chart-not-known")),
             }
         });
         Some(AtCursor {
@@ -601,6 +645,11 @@ struct Drawing {
     lines: Vec<(Line, Hsla)>,
     names: Vec<SharedString>,
     marks: Vec<(f32, usize, Hsla)>,
+    /// The times of the columns and where their middles stand: the words of the time stand under some of them.
+    columns: Option<Vec<(i64, f32)>>,
+    /// Where the lines of the cursor and of the chosen time stand.
+    cursor: Option<f32>,
+    chosen: Option<f32>,
     /// The lowest and the highest value.
     ends: (f64, f64),
     /// The values with a word.
@@ -634,12 +683,81 @@ impl Drawing {
         )
     }
 
-    fn paint(&self, plot: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// The words below the plot, each with the place where it begins.
+    fn times(&self, all: Bounds<Pixels>, plot: Bounds<Pixels>, region: &Region, window: &Window) -> Vec<(ShapedLine, Pixels)> {
+        let (space, width) = (self.theme.space, f32::from(plot.size.width));
+        let word = |at: i64, step: Step| {
+            let when = self.axis.date_time(at)?;
+            let midnight = when.time() == jiff::civil::Time::midnight();
+            let word: SharedString = match step {
+                Step::Part(millis) if !midnight && millis < 60_000 => region.time_with_seconds(when.time()).into(),
+                Step::Part(_) if !midnight => region.time(when.time()).into(),
+                _ => region.date(when.date()).into(),
+            };
+            Some(draw::word(
+                word,
+                self.theme.text.caption.size,
+                self.theme.colors.text_subtle,
+                window,
+            ))
+        };
+        let Some(columns) = &self.columns else {
+            let (ticks, step) = self.axis.ticks(width, APART);
+            let words = ticks.into_iter().filter_map(|at| {
+                let (w, x) = (word(at, step)?, plot.left() + px(self.axis.x(at as f64, width)));
+                // At an end a word moves in; it never leaves the chart.
+                let end = (plot.right() + space.s2 - w.width()).max(plot.left());
+                let left = (x - w.width() / 2.0).clamp(plot.left() - space.s2, end);
+                Some((w, left))
+            });
+            return words.collect();
+        };
+        // Between two columns nobody knows which one a word means. So each stands under the middle of its own, the newest first.
+        let apart = columns.windows(2).map(|two| (two[1].0 - two[0].0, two[1].1 - two[0].1));
+        let (time, room) = apart.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).unwrap_or((i64::MAX, APART));
+        // A day has 23 hours when the clocks go forward.
+        let step = if time >= 20 * 3_600_000 { Step::Days(1) } else { Step::Part(time) };
+        let every = (APART / room.max(0.01)).ceil() as usize;
+        let place = |&(at, x): &(i64, f32)| {
+            let (w, x) = (word(at, step)?, plot.left() + px(x));
+            let left = x - w.width() / 2.0;
+            let is_whole = left >= all.left() && left + w.width() <= plot.right() + space.s2;
+            ((plot.left()..=plot.right()).contains(&x) && is_whole).then_some((w, left))
+        };
+        let newest = columns.iter().rposition(|column| place(column).is_some());
+        let some = newest.into_iter().flat_map(|newest| (0..=newest).rev().step_by(every.max(1)));
+        some.filter_map(|n| place(&columns[n])).collect()
+    }
+
+    /// The columns of a line. There is a gap of two pixels between those that have the room, and none is wider than 24.
+    fn columns_of(&self, line: &Line, plot: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        let floor = self.y(0f64.clamp(self.ends.0, self.ends.1), plot);
+        let cells = line.cells(&self.axis, plot.size.width.into()).into_iter();
+        let one = |(left, right, value): (f32, f32, f64)| {
+            let wide = if right - left > 6.0 {
+                (right - left - 2.0).min(24.0)
+            } else {
+                right - left
+            };
+            let left = plot.left() + px(left + (right - left - wide) / 2.0);
+            let y = self.y(value, plot);
+            Bounds::from_corners(point(left, y.min(floor)), point(left + px(wide), y.max(floor)))
+        };
+        cells.map(one).collect()
+    }
+
+    /// Where a value stands.
+    fn y(&self, value: f64, plot: Bounds<Pixels>) -> Pixels {
+        let (from, to) = self.ends;
+        plot.bottom() - plot.size.height * ((value - from) / (to - from)) as f32
+    }
+
+    fn paint(&self, all: Bounds<Pixels>, plot: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let (c, space, text) = (&self.theme.colors, self.theme.space, self.theme.text.caption);
         let width = f32::from(plot.size.width);
         let word = |w: &SharedString, window: &Window| draw::word(w.clone(), text.size, c.text_subtle, window);
         let (from, to) = self.ends;
-        let y = |v: f64| plot.bottom() - plot.size.height * ((v - from) / (to - from)) as f32;
+        let y = |v: f64| self.y(v, plot);
         if self.heat {
             let row = plot.size.height / self.names.len().max(1) as f32;
             // Rows that are lower than a word name only every second or third.
@@ -657,19 +775,7 @@ impl Drawing {
                 window.paint_quad(gpui::fill(rule, c.chart_grid));
             }
         }
-        let (ticks, step) = self.axis.ticks(width, APART);
-        for at in ticks {
-            let Some(when) = self.axis.date_time(at) else { continue };
-            let region = Region::get(cx);
-            let midnight = when.time() == jiff::civil::Time::midnight();
-            let w: SharedString = match step {
-                Step::Part(millis) if !midnight && millis < 60_000 => region.time_with_seconds(when.time()).into(),
-                Step::Part(_) if !midnight => region.time(when.time()).into(),
-                _ => region.date(when.date()).into(),
-            };
-            let (w, x) = (word(&w, window), plot.left() + px(self.axis.x(at as f64, width)));
-            // At an end a word moves in; it never leaves the chart.
-            let left = (x - w.width() / 2.0).clamp(plot.left() - space.s2, (plot.right() + space.s2 - w.width()).max(plot.left()));
+        for (w, left) in self.times(all, plot, Region::get(cx), window) {
             let middle = plot.bottom() + self.lane + space.s1 + text.line / 2.0;
             draw::say(&w, point(left, middle), text.line, window, cx);
         }
@@ -681,19 +787,8 @@ impl Drawing {
                 if self.heat {
                     self.row(n, line, *color, plot, window);
                 } else if line.style == Style::Columns {
-                    for (left, right, value) in line.cells(&self.axis, width) {
-                        // A gap of two pixels between columns that have the room, and none is wider than 24.
-                        let wide = if right - left > 6.0 {
-                            (right - left - 2.0).min(24.0)
-                        } else {
-                            right - left
-                        };
-                        let left = plot.left() + px(left + (right - left - wide) / 2.0);
-                        let (top, bottom) = (y(value).min(floor), y(value).max(floor));
-                        window.paint_quad(gpui::fill(
-                            Bounds::from_corners(point(left, top), point(left + px(wide), bottom)),
-                            *color,
-                        ));
+                    for column in self.columns_of(line, plot) {
+                        window.paint_quad(gpui::fill(column, *color));
                     }
                 } else {
                     for part in line.parts(&self.axis, width) {
@@ -721,7 +816,11 @@ impl Drawing {
         for (x, kind, color) in &self.marks {
             draw::mark(*kind, point(plot.left() + px(*x), plot.bottom() + self.lane / 2.0), *color, window);
         }
-        if let Some(x) = self.axis.cursor_x(width) {
+        if let Some(x) = self.chosen {
+            let line = Bounds::new(point(plot.left() + px(x - 1.0), plot.top()), size(px(2.0), plot.size.height));
+            window.paint_quad(gpui::fill(line, self.theme.accent.text));
+        }
+        if let Some(x) = self.cursor {
             let x = plot.left() + px(x);
             window.paint_quad(gpui::fill(
                 Bounds::new(point(x, plot.top()), size(px(1.0), plot.size.height)),
@@ -792,7 +891,11 @@ impl Chart {
             }
         }
         let color = |kind: usize| (self.kinds[kind].color)(&theme.colors);
+        let columns = self.lines().iter().find(|line| !self.heat && line.style == Style::Columns);
         Drawing {
+            columns: columns.map(|line| line.middles(&axis, width)),
+            cursor: axis.cursor().and_then(|at| self.place(at, &axis)),
+            chosen: axis.chosen().and_then(|at| self.place(at, &axis)),
             names: lines.iter().map(|(line, _)| line.name.clone()).collect(),
             lines,
             marks: marks.into_iter().map(|(x, kind)| (x, kind, color(kind))).collect(),
@@ -947,8 +1050,8 @@ impl Chart {
                 }
                 (drawing, plot, chart)
             },
-            move |_, (drawing, plot, chart), window, cx| {
-                drawing.paint(plot, window, cx);
+            move |all, (drawing, plot, chart), window, cx| {
+                drawing.paint(all, plot, window, cx);
                 if dragging {
                     let up = chart.clone();
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
@@ -1001,5 +1104,114 @@ impl Chart {
             .child(picture.size_full())
             .children(self.readout(theme, cx))
             .children(focus_ring(&self.focus, px(0.0), window, cx))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use crate::test_support::{Page, start};
+    use crate::theme::{Accent, Look};
+    use gpui::{AppContext, TestAppContext, WindowHandle, WindowOptions};
+    use jiff::ToSpan;
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
+
+    #[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+    fn shown(cx: &TestAppContext, axis: Axis, with: fn(Chart) -> Chart, line: Line) -> (Page, WindowHandle<Chart>) {
+        cx.update(|cx| {
+            let axis = cx.new(|_| axis);
+            let build = move |cx: &mut Context<Chart>| {
+                let mut chart = with(Chart::new("Hours", axis, cx));
+                chart.set(Data::Lines(vec![line]), cx);
+                chart
+            };
+            cx.open_window(WindowOptions::default(), |_, cx| cx.new(build)).detach();
+        });
+        cx.run_until_parked();
+        let window = cx.windows().last().unwrap().downcast::<Chart>().unwrap();
+        let page = Page::new("chart", window.into(), cx);
+        page.resize(900.0, 300.0);
+        (page, window)
+    }
+
+    /// Who reads a column needs its own day under it.
+    #[gpui::test]
+    fn a_word_of_the_time_stands_under_the_middle_of_its_own_column(cx: &mut TestAppContext) {
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+        // The clocks go forward on the 28th of March, and nobody knows the 26th.
+        let zone = TimeZone::get("Europe/Berlin").unwrap();
+        let days: Vec<_> = date(2027, 3, 18).series(1.day()).take(15).collect();
+        let starts: Vec<_> = days
+            .iter()
+            .map(|day| day.to_zoned(zone.clone()).unwrap().timestamp().as_millisecond())
+            .collect();
+        let readings = starts[..14]
+            .iter()
+            .enumerate()
+            .map(|(n, at)| Reading::new(*at, (n != 8).then_some(5.0)));
+        let line = Line::new("Hours", readings.collect()).style(Style::Columns);
+        let (from, to) = (starts[0], starts[14]);
+        let axis = Axis::new(from, to).in_zone(zone);
+        let (page, window) = shown(&cx, axis, |chart| chart, line);
+        for (width, every) in [(1700.0, 1), (700.0, 3), (380.0, 4)] {
+            page.resize(width, 300.0);
+            let (words, columns) = cx.update(|cx| {
+                let look = |chart: &mut Chart, window: &mut Window, cx: &mut Context<Chart>| {
+                    let (all, plot) = chart.places.get();
+                    let drawing = chart.drawing(cx);
+                    let words = drawing.times(all, plot, Region::get(cx), window);
+                    let middle = |(w, left): (ShapedLine, Pixels)| (w.text.clone(), left + w.width() / 2.0);
+                    let columns = drawing.columns_of(&drawing.lines[0].0, plot);
+                    (words.into_iter().map(middle).collect::<Vec<_>>(), columns)
+                };
+                window.update(cx, look).unwrap()
+            });
+            let known: Vec<_> = days[..14].iter().filter(|day| **day != date(2027, 3, 26)).collect();
+            assert_eq!(columns.len(), known.len());
+            let mut places = Vec::new();
+            for (word, middle) in &words {
+                let place = days.iter().position(|day| *word == cx.read(|cx| Region::get(cx).date(*day)));
+                places.push(place.unwrap());
+                if let Some(n) = known.iter().position(|day| **day == days[place.unwrap()]) {
+                    let of = columns[n].center().x;
+                    assert!(
+                        (of - *middle).abs() < px(0.6),
+                        "{width}: {word} at {middle:?}, its column at {of:?}"
+                    );
+                }
+            }
+            assert!(places.windows(2).all(|two| two[0] - two[1] == every), "{width}: {places:?}");
+            assert!(places.len() > 1 && places[0] >= 12, "{width}: the newest that has room: {places:?}");
+        }
+    }
+
+    /// A column or a cell stands for the time from its left side on. Each place in it says its own value. In a column the cursor stands in the
+    /// middle.
+    #[gpui::test]
+    fn the_whole_of_a_column_says_its_own_value(cx: &mut TestAppContext) {
+        const HOUR: i64 = 3_600_000;
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+        let readings = || (0..10).map(|n| Reading::new(n * HOUR, Some(n as f64 * 100.0))).collect();
+        let line = Line::new("On", readings()).style(Style::Columns);
+        let as_columns = shown(&cx, Axis::new(0, 10 * HOUR), |chart| chart, line);
+        let as_cells = shown(&cx, Axis::new(0, 10 * HOUR), Chart::heat, Line::new("On", readings()));
+        for ((page, window), stands) in [(as_columns, 0.35), (as_cells, 0.3)] {
+            let (all, plot) = cx.read(|cx| window.read(cx).unwrap().places.get());
+            let mut places = Vec::new();
+            // The left, the middle and the right of the fourth.
+            for part in [0.05, 0.5, 0.95] {
+                let x = plot.left() + plot.size.width * ((3.0 + part) / 10.0);
+                page.point_at("chart-plot", (x - all.center().x).into(), 0.0);
+                assert!(page.shows("On: 300"), "{stands}, {part}");
+                let look = |chart: &Chart, cx: &App| (chart.axis.read(cx).cursor(), chart.drawing(cx).cursor.unwrap());
+                let (at, line) = cx.read(|cx| look(window.read(cx).unwrap(), cx));
+                assert_eq!(at, Some(3 * HOUR));
+                places.push(line);
+            }
+            let wanted = f32::from(plot.size.width) * stands;
+            assert!(places.iter().all(|x| (x - wanted).abs() < 0.1), "{places:?}, not {wanted}");
+        }
     }
 }

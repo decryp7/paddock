@@ -83,6 +83,7 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_backoff_doubles_up_to_its_maximum() {
         let p = Policy {
@@ -105,6 +106,7 @@ mod tests {
         assert_eq!(s.record_failure(t0, &p), Verdict::RetryAt(t0 + S));
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn three_failures_in_ten_minutes_quarantine_until_cleared() {
         let p = Policy::default();
@@ -119,6 +121,7 @@ mod tests {
         assert!(!s.is_quarantined() && s.may_start(t0));
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn failures_older_than_the_window_are_forgotten() {
         let p = Policy::default();

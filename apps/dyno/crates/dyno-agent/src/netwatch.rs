@@ -1,7 +1,7 @@
 //! Network change events (WP-35): every twenty seconds a cheap look at the interfaces (and, at most once a minute, the
 //! Wi-Fi network joined) through [`dyno_core::ports::NetworkLinks`]; what changed since the previous look is put on the
-//! history timeline. No polling of the wider network stack, no traffic, observe-only. A refused read is skipped quietly
-//! (the next look tries again); the first look only sets the baseline.
+//! history timeline. No polling of the wider network stack, no traffic, observe-only. A refused read is skipped
+//! (the next look tries again, and the log names each new reason once); the first look only sets the baseline.
 
 use crate::agent::{lock, now, Shared};
 use dyno_core::netchange::{NetChange, NetWatcher};
@@ -19,6 +19,8 @@ const MAX_PER_LOOK: usize = 6;
 /// The watcher and its memory of the last look.
 pub struct NetWatchCentre {
     watcher: Mutex<NetWatcher>,
+    /// Why the last look failed, if it did.
+    failed: Mutex<Option<String>>,
 }
 
 impl Default for NetWatchCentre {
@@ -32,14 +34,23 @@ impl NetWatchCentre {
     pub fn new() -> NetWatchCentre {
         NetWatchCentre {
             watcher: Mutex::new(NetWatcher::new()),
+            failed: Mutex::default(),
         }
     }
 
     /// One look; returns the changes it recorded.
     pub fn look(&self, shared: &Shared) -> Vec<NetChange> {
-        let state = match lock(&shared.ports.links).links() {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
+        let looked = lock(&shared.ports.links).links();
+        let why = looked.as_ref().err().map(ToString::to_string);
+        let before = std::mem::replace(&mut *lock(&self.failed), why.clone());
+        let state = match looked {
+            Ok(state) => state,
+            Err(_) => {
+                if let Some(why) = why.filter(|why| before.as_ref() != Some(why)) {
+                    log::warn!("dyno-agent: this look at the network is left out: {why}");
+                }
+                return Vec::new();
+            }
         };
         let changes = lock(&self.watcher).observe(state);
         let at = now();

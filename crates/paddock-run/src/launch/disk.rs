@@ -217,7 +217,8 @@ pub(super) mod tests {
     static HANGS: Mutex<Vec<(Asked, PathBuf, std::sync::mpsc::Receiver<ErrorKind>)>> =
         Mutex::new(Vec::new());
 
-    /// Lets the disk below `folder` hang until the value is dropped or has an error for it.
+    /// Lets the disk below `folder` hang until the value is dropped or has an error for it. When it is to hang at the free room, the file
+    /// before it is answered at once: a real disk that is busy with other work would be the one without an answer.
     pub fn hang(asked: Asked, folder: &Path) -> Sender<ErrorKind> {
         let (goes_on, waits) = channel();
         let mut all = HANGS.lock().unwrap();
@@ -232,9 +233,10 @@ pub(super) mod tests {
 
     pub(super) fn instead(asked: Asked, path: &Path) -> Option<std::io::Result<()>> {
         let mut all = HANGS.lock().unwrap();
-        let at = all
-            .iter()
-            .position(|(a, f, _)| *a == asked && path.starts_with(f))?;
+        let at = all.iter().position(|(_, f, _)| path.starts_with(f))?;
+        if all[at].0 != asked {
+            return (asked == Asked::File).then_some(Ok(()));
+        }
         let (_, _, waits) = all.remove(at);
         drop(all);
         Some(match waits.recv() {

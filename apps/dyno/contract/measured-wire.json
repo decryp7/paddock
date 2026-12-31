@@ -1,5 +1,5 @@
 {
-  "reasons": ["needsAdmin", "notPermitted", "notSupported", "residentMemoryOnly"],
+  "reasons": ["needsAdmin", "notPermitted", "notSupported", "notYet", "residentMemoryOnly"],
   "process": {
     "pid": 2,
     "parent": 1,

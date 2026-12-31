@@ -133,14 +133,15 @@ mod tests {
         assert!(!t.exists("dyno-no-such-tool"));
         assert!(!t.exists("/bin/sh"));
         let out = t
-            .run("sh", &["-c", "echo hi; echo oops >&2; exit 2"], Duration::from_secs(20))
+            .run("sh", &["-c", "echo hi; echo oops >&2; exit 2"], paddock_testkit::HANG_GUARD)
             .unwrap();
         assert!(!out.ok && out.stdout.trim() == "hi" && out.first_error_line() == "oops");
         assert!(matches!(
-            t.run("dyno-no-such-tool", &[], Duration::from_secs(1)),
+            t.run("dyno-no-such-tool", &[], paddock_testkit::HANG_GUARD),
             Err(PlatformError::Unsupported(_))
         ));
         assert!(matches!(
+            // clock: expires — a tool that does not end
             t.run("sleep", &["30"], Duration::from_millis(200)),
             Err(PlatformError::Timeout(_))
         ));

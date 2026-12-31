@@ -39,6 +39,7 @@ mod tests {
             total,
             free,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         }
     }
 

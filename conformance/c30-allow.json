@@ -536,83 +536,8 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/dyno/app/src-tauri/src/login.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/counters.rs",
-      "site": "assert!(started.elapsed() < Duration::from_secs(2));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/counters.rs",
-      "site": "std::thread::sleep(Duration::from_millis(10));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/counters.rs",
-      "site": "std::thread::sleep(Duration::from_millis(20));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/disk/centre.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/disk/centre.rs",
-      "site": "assert!(began.elapsed() < std::time::Duration::from_secs(60), \"the second listing never ran\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/extras/finder.rs",
-      "site": "assert!(started.elapsed() < Duration::from_secs(5), \"Cancel waited for the stuck call\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/src/extras/finder.rs",
-      "site": "std::thread::sleep(Duration::from_millis(10));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/bench_units.rs",
-      "site": "assert!(took < Duration::from_secs(2), \"Cancel returned after {took:?}\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/jobs.rs",
-      "site": "assert!(cancelled_at.elapsed() < Duration::from_secs(5), \"Cancel did not wait for the tool\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/jobs.rs",
-      "site": "std::thread::sleep(Duration::from_millis(5));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "apps/dyno/crates/dyno-agent/tests/power.rs",
       "site": "assert!(began.elapsed() < HANG_GUARD, \"the agent never noted its start\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/power.rs",
-      "site": "assert!(began.elapsed() < HANG_GUARD, \"the countdown was never pushed to the app\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/power.rs",
-      "site": "assert!(began.elapsed() < HANG_GUARD, \"the process table never filled\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/term.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-agent/tests/wol.rs",
-      "site": "assert!(t.elapsed() < Duration::from_secs(20), \"the fake clock waited the 120 s\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
@@ -621,52 +546,9 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/dyno/crates/dyno-helper/src/setup.rs",
-      "site": "assert!(waited.elapsed().as_secs() < 20, \"the logging thread never wrote its file\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "apps/dyno/crates/dyno-platform/src/macos/procinfo.rs",
       "site": "assert!(started > 1_000_000_000 && started <= now);",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-platform/src/network.rs",
-      "site": "std::thread::sleep(std::time::Duration::from_millis(20));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry",
-      "count": 2
-    },
-    {
-      "path": "apps/dyno/crates/dyno-platform/src/process.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-platform/src/process.rs",
-      "site": "assert!(started.elapsed() < Duration::from_secs(10));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-platform/src/process.rs",
-      "site": "assert!(started.elapsed() < Duration::from_secs(15));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry",
-      "count": 2
-    },
-    {
-      "path": "apps/dyno/crates/dyno-platform/src/process.rs",
-      "site": "std::thread::sleep(Duration::from_millis(200));",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-platform/tests/windows_wake_timer_vm.rs",
-      "site": "assert!(began.elapsed() < Duration::from_secs(120), \"the timer never fired\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/dyno/crates/dyno-plugin-host/tests/processes.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry",
-      "count": 2
     },
     {
       "path": "apps/pitcrew/crates/notify-channels/src/tests.rs",

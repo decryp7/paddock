@@ -7,7 +7,7 @@
 use crate::anomaly::Evidence;
 use crate::grouping::{file_name, AppGroup};
 use crate::hardware::{Confidence, OsThrottle};
-use crate::metrics::{derive_pressure, MemoryPressure, SystemSample};
+use crate::metrics::{derive_pressure, DiskRates, MemoryPressure, Reading, SystemSample};
 use crate::process::ProcessSample;
 use crate::throttle::{self, ThrottleInput};
 use crate::time::Timestamp;
@@ -156,7 +156,7 @@ const INDEXERS: &[&str] = &[
 pub struct Input<'a> {
     /// Now.
     pub now: Timestamp,
-    /// The last minute or so of samples, oldest first (at least one).
+    /// The last minute or so of samples, oldest first.
     pub samples: &'a [SystemSample],
     /// Current apps (busiest first is not required).
     pub groups: &'a [AppGroup],
@@ -226,8 +226,14 @@ fn pct(v: f32) -> String {
     format!("{v:.0}%")
 }
 
-/// Diagnoses the last minute.
-pub fn diagnose(input: &Input<'_>) -> Diagnosis {
+/// Why there is no diagnosis before the first sample.
+pub const NOT_MEASURED_YET: &str = "Dyno has only just begun to measure. The result comes in a moment.";
+
+/// Diagnoses the last minute. Without a sample nothing is known.
+pub fn diagnose(input: &Input<'_>) -> Reading<Diagnosis> {
+    let (Some(first), Some(last)) = (input.samples.first(), input.samples.last()) else {
+        return Reading::unavailable(NOT_MEASURED_YET);
+    };
     let by_pid: HashMap<u32, &ProcessSample> = input.processes.iter().map(|p| (p.pid, p)).collect();
     let mut causes = Vec::new();
     cpu_causes(input, &by_pid, &mut causes);
@@ -243,7 +249,7 @@ pub fn diagnose(input: &Input<'_>) -> Diagnosis {
         let mem = avg(input.samples, |s| s.memory_percent());
         causes.push(Cause {
             kind: CauseKind::NothingWrong,
-            title: "Nothing is slowing your computer down right now".into(),
+            title: "Found nothing that slows your computer down".into(),
             explanation: "CPU, memory and disk all have room to spare. If something felt slow, it may have been brief: \
                           the history charts show the last hour, and Dyno keeps watching."
                 .into(),
@@ -253,16 +259,12 @@ pub fn diagnose(input: &Input<'_>) -> Diagnosis {
             involved: vec![],
         });
     }
-    let window_secs = match (input.samples.first(), input.samples.last()) {
-        (Some(a), Some(b)) => (b.at.since(a.at) / 1000).clamp(0, i64::from(u32::MAX)) as u32,
-        _ => 0,
-    };
-    Diagnosis {
+    Reading::Available(Diagnosis {
         at: input.now,
-        window_secs,
+        window_secs: (last.at.since(first.at) / 1000).clamp(0, i64::from(u32::MAX)) as u32,
         headline: causes[0].title.clone(),
         causes,
-    }
+    })
 }
 
 fn cpu_causes(input: &Input<'_>, by_pid: &HashMap<u32, &ProcessSample>, out: &mut Vec<Cause>) {
@@ -395,12 +397,17 @@ fn disk_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
         return;
     }
     let confidence = ((queue / 6.0).max((busy - 70.0) / 30.0)).clamp(0.0, 0.95);
-    let read = avg(input.samples, |s| s.disk_io.read_bps as f32);
-    let write = avg(input.samples, |s| s.disk_io.write_bps as f32);
+    let moved: Vec<DiskRates> = input.samples.iter().filter_map(|s| s.disk_io.rates.value().copied()).collect();
+    let mean = |of: fn(&DiskRates) -> f64| format!("{}/s", bytes((moved.iter().map(of).sum::<f64>() / moved.len() as f64) as u64));
+    let read_and_written = if moved.is_empty() {
+        "not known".into()
+    } else {
+        format!("{} / {}", mean(|r| r.read_bps), mean(|r| r.write_bps))
+    };
     let mut evidence = vec![
         Evidence::new("Disk queue", format!("{queue:.1}")),
         Evidence::new("Disk busy", pct(busy)),
-        Evidence::new("Reading / writing", format!("{}/s / {}/s", bytes(read as u64), bytes(write as u64))),
+        Evidence::new("Reading / writing", read_and_written),
     ];
     if let Some(top) = input
         .groups
@@ -499,7 +506,7 @@ mod tests {
     use super::*;
     use crate::grouping::group;
     use crate::metrics::fixtures::sample;
-    use crate::metrics::{Commit, GpuSample, Reading, Temperature};
+    use crate::metrics::{Commit, GpuSample, Temperature};
     use crate::process::fixtures::proc;
 
     struct Case {
@@ -520,6 +527,11 @@ mod tests {
             self.samples.iter_mut().for_each(f);
         }
         fn run(&self) -> Diagnosis {
+            let Reading::Available(d) = self.asks() else { panic!("no sample") };
+            d
+        }
+
+        fn asks(&self) -> Reading<Diagnosis> {
             let groups = group(&self.procs);
             diagnose(&Input {
                 now: Timestamp(60_000),
@@ -537,14 +549,17 @@ mod tests {
         let d = Case::new().run();
         assert_eq!(d.causes.len(), 1);
         assert_eq!(d.causes[0].kind, CauseKind::NothingWrong);
-        assert_eq!(d.headline, "Nothing is slowing your computer down right now");
+        assert_eq!(d.headline, "Found nothing that slows your computer down");
         let empty = Case {
             samples: vec![],
             procs: vec![],
             throttle: ThrottleContext::default(),
         };
-        assert_eq!(empty.run().causes[0].kind, CauseKind::NothingWrong);
-        assert_eq!(avg(&[], |s| s.cpu.total), 0.0);
+        assert_eq!(
+            empty.asks(),
+            Reading::unavailable(NOT_MEASURED_YET),
+            "nothing measured is not nothing found"
+        );
     }
 
     #[test]
@@ -581,16 +596,12 @@ mod tests {
             Some(("Rust compiler", "63% CPU"))
         );
         assert!(inv.len() <= MAX_INVOLVED && inv.windows(2).all(|w| w[0].name != w[1].name));
-        // Not an app: heat names nobody; a quiet machine has no window.
+        // Not an app: heat names nobody; one sample has no window.
         let mut c = Case::new();
         c.each(|s| s.cpu.total = 99.0);
         assert!(c.run().causes[0].involved.is_empty());
-        let empty = Case {
-            samples: vec![],
-            procs: vec![],
-            throttle: ThrottleContext::default(),
-        };
-        assert_eq!(empty.run().window_secs, 0);
+        c.samples.truncate(1);
+        assert_eq!(c.run().window_secs, 0);
     }
 
     #[test]

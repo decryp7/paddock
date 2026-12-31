@@ -109,7 +109,7 @@ fn find_device(v: &WolView, wanted: &str) -> Result<u64, ToolError> {
 /// revised 2026-11-12). The OS's own per-user config folder is made owner-only when missing and otherwise used as it is (the OS keeps
 /// other accounts out of the profile). A folder the user supplied is where others can plausibly write: portable mode (data beside
 /// the executable, possibly on a shared volume) or `<ID>_HOME`; it is made owner-only if missing and refused when other accounts can
-/// change it, or its parent. `DYNO_DATA_DIR` does not move this folder.
+/// change it, or its parent. `PADDOCK_DYNO_DATA_DIR` does not move this folder.
 ///
 /// # Errors
 /// The refusal text, with the cause and the next step.
@@ -178,11 +178,14 @@ fn access_over(config: &std::path::Path, supplied: bool) -> Access {
     }
 }
 
+/// So many questions of programs are listed. They are kept in memory only.
+pub const KEPT_QUESTIONS: usize = 500;
+
 /// Builds the AI access control the shell manages (`Builder::mcp`): the server with Dyno's tools (off until the user switches it on in
 /// Settings > AI access, every action off until allowed by name), the settings in the config folder, the client keys in the
 /// owner-only `mcp-keys.json` beside them (a hash per key, never the key, and never the OS credential store: opening a Keychain item of another build blocks the app before its window) and the audit log.
 pub fn control(dirs: &AppDirs, app_name: &str, version: &str, emit: Emit, calls: Arc<dyn AgentCalls>) -> Arc<McpControl> {
-    let log = Arc::new(AuditLog::new(500));
+    let log = Arc::new(AuditLog::new(KEPT_QUESTIONS));
     let sink = McpControl::announcing_sink(log.clone(), emit.clone());
     let server = Arc::new(
         Server::new(app_name, version, Arc::new(SystemClock), sink, Arc::new(paddock_log::Redactor::new())).with_instructions(
