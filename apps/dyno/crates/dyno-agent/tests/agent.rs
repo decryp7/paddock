@@ -1264,6 +1264,34 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
         dyno_agent::baselines::evaluate_alarms(&s);
     }
     assert!(alarm_rules(&peer).contains(&"baseline:cpu".to_string()), "{:?}", alarm_rules(&peer));
+
+    // Two alarms of an earlier run: of an app that no longer runs, and of a value that this computer doesn't have.
+    use dyno_core::alarms::AlarmState;
+    use dyno_core::baseline::{BaselineMetric, Judgement};
+    let j = Judgement::not_judged("Higher than usual", "");
+    for (subject, metric) in [("Gone", BaselineMetric::AppCpu), ("System", BaselineMetric::Gpu)] {
+        let o = dyno_core::alarms::feed::from_baseline(subject, metric, 9.0, &j, true);
+        let mut core = dyno_agent::agent::lock(&s.core);
+        let core = &mut *core;
+        core.recent
+            .iter_mut()
+            .for_each(|sample| sample.gpu = dyno_core::metrics::Reading::unavailable("not here"));
+        core.alarms.observe(&core.store, o, dyno_agent::agent::now());
+    }
+    let of = |rule: &str| {
+        let all = dyno_agent::agent::lock(&s.core).alarms.all();
+        let a = all.into_iter().find(|a| a.rule == rule).unwrap();
+        (a.state, a.not_known_since.is_some())
+    };
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(of("baseline:appcpu"), (AlarmState::ClearedUnacknowledged, false));
+    assert_eq!(of("baseline:gpu"), (AlarmState::Active, true), "nobody could tell that it is over");
+    assert_eq!(of("baseline:cpu"), (AlarmState::Active, false));
+    // Turned off, none of them stays open.
+    dyno_agent::agent::lock(&s.core).settings.baselines.alarms = false;
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(of("baseline:gpu"), (AlarmState::ClearedUnacknowledged, false));
+    assert_eq!(of("baseline:cpu"), (AlarmState::ClearedUnacknowledged, false));
 }
 
 /// Rule 52 (coordinator review, 2026-10-30): the sampler fills the live view, so it runs as live work (normal priority on

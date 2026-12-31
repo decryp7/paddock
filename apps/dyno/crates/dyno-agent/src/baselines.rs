@@ -1,20 +1,23 @@
 //! "Is this normal?" in the agent (WP-25): learns baselines from the history tiers (cached for half an hour), compares
 //! the last few minutes with them and answers the Baselines request; optionally raises an alarm when something stays
 //! strongly above its usual for several minutes. The statistics are in `dyno_core::baseline`; this module only gathers
-//! values from the store and the recent samples.
+//! values from the store and the recent samples. Which alarms are open is read from the alarms themselves, so that one of an
+//! earlier run ends too.
 
 use crate::agent::{lock, now, Shared};
 use crate::store::{Store, FIRST_SEEN_KEY};
-use dyno_core::alarms::feed::from_baseline;
+use dyno_core::alarms::feed::{from_baseline, Condition, Source};
+use dyno_core::alarms::Alarm;
 use dyno_core::baseline::{
     judge, learn, learning_days, learning_status, ready_time, Baseline, BaselineItem, BaselineMetric, BaselineOverview, BaselineSettings,
     Judgement, Learning, Persistence, State, Strength,
 };
+use dyno_core::grouping::AppGroup;
 use dyno_core::hardware::Confidence;
 use dyno_core::history::{AppMinute, HistoryPoint, Tier};
 use dyno_core::metrics::SystemSample;
 use dyno_core::time::{LocalZone, Timestamp, DAY, MINUTE};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -105,7 +108,6 @@ struct Learned {
 pub struct BaselineCentre {
     learned: Mutex<Option<Learned>>,
     persistence: Mutex<Persistence>,
-    raised: Mutex<HashSet<String>>,
 }
 
 impl BaselineCentre {
@@ -160,8 +162,15 @@ impl BaselineCentre {
 
     /// The comparison of the last minutes with the baselines.
     pub fn overview(&self, shared: &Shared) -> BaselineOverview {
+        let mut overview = self.compare(shared, &[]);
+        overview.items.truncate(MAX_ITEMS);
+        overview
+    }
+
+    /// Every comparison, the unusual ones first. These `apps` are compared too when they aren't among the busiest.
+    fn compare(&self, shared: &Shared, apps: &[String]) -> BaselineOverview {
         let t = now();
-        let (settings, zone, first_seen, recent, rows) = {
+        let (settings, zone, first_seen, recent, current_apps) = {
             let core = lock(&shared.core);
             let first = core.store.first_seen(t).ok();
             let recent: Vec<SystemSample> = core
@@ -170,8 +179,13 @@ impl BaselineCentre {
                 .filter(|s| t.since(s.at) <= RECENT_MINUTES * MINUTE)
                 .cloned()
                 .collect();
-            let rows = core.store.app_minutes(t.minus(RECENT_MINUTES * MINUTE), t).unwrap_or_default();
-            (core.settings.baselines, core.zone.clone(), first, recent, rows)
+            let rows = core
+                .store
+                .app_minutes(t.minus(RECENT_MINUTES * MINUTE), t)
+                .inspect_err(|e| log::warn!("dyno-agent: the use of the apps in the last minutes could not be read: {e}"))
+                .unwrap_or_default();
+            let current = current_apps(&rows, &core.latest.groups, apps);
+            (core.settings.baselines, core.zone.clone(), first, recent, current)
         };
         let learning = learning_status(&settings, first_seen, t, zone.as_ref());
         let mut overview = BaselineOverview {
@@ -182,7 +196,6 @@ impl BaselineCentre {
         if !matches!(learning, Learning::Ready { .. }) {
             return overview;
         }
-        let current_apps = current_apps(&rows);
         let names: Vec<String> = current_apps.iter().map(|a| a.0.clone()).collect();
         {
             let core = lock(&shared.core);
@@ -198,9 +211,10 @@ impl BaselineCentre {
         }
         for (app, cpu, mem) in &current_apps {
             for (metric, v) in [(BaselineMetric::AppCpu, *cpu), (BaselineMetric::AppMemory, *mem)] {
-                if let Some(b) = l.apps.get(&(app.clone(), metric)) {
-                    items.push(item(app, metric, v, &judge(b, metric, v, t, zone.as_ref())));
-                }
+                let (Some(v), Some(b)) = (v, l.apps.get(&(app.clone(), metric))) else {
+                    continue;
+                };
+                items.push(item(app, metric, v, &judge(b, metric, v, t, zone.as_ref())));
             }
         }
         // Unusual first, then the strongest, then the rest in a stable order.
@@ -212,54 +226,87 @@ impl BaselineCentre {
                 i.label.clone(),
             )
         });
-        items.truncate(MAX_ITEMS);
         overview.items = items;
         overview
     }
 
-    /// Raises an alarm for each value that stayed strongly above its usual for [`ALARM_STREAK`] evaluations, and returns
-    /// it when the value is back (only when the user turned baseline alarms on).
+    /// Raises an alarm for each value that stayed strongly above its usual for [`ALARM_STREAK`] evaluations (only when the user turned
+    /// baseline alarms on), and tells each open one how it stands now.
     pub fn evaluate_alarms(&self, shared: &Arc<Shared>) {
-        let settings: BaselineSettings = lock(&shared.core).settings.baselines;
+        let (settings, open): (BaselineSettings, _) = {
+            let core = lock(&shared.core);
+            (core.settings.baselines, open(&core.alarms.all()))
+        };
+        let t = now();
         if !settings.enabled || !settings.alarms {
-            let had: Vec<String> = lock(&self.raised).drain().collect();
-            for key in had {
-                self.release(shared, &key);
+            for (subject, metric) in open {
+                tell(shared, &subject, metric, Condition::Over, t);
             }
             return;
         }
-        let o = self.overview(shared);
-        let t = now();
+        let apps: Vec<String> = open
+            .iter()
+            .filter(|(_, metric)| BaselineMetric::APP.contains(metric))
+            .map(|(app, _)| app.clone())
+            .collect();
+        let o = self.compare(shared, &apps);
         let mut seen = Vec::new();
         for i in &o.items {
             let key = format!("{}:{:?}", i.subject, i.metric);
             seen.push(key.clone());
-            let strong_high = matches!(i.judgement.state, State::Higher(Strength::Strong)) && i.judgement.confidence >= Confidence::Medium;
-            let fire = lock(&self.persistence).update(&key, strong_high, ALARM_STREAK);
-            if fire {
+            let fires = lock(&self.persistence).update(&key, stands(&i.judgement) == Condition::Holds, ALARM_STREAK);
+            if fires {
                 let value = parse_current(&i.current);
-                let obs = from_baseline(&i.subject, i.metric, value, &i.judgement, true);
-                observe(shared, obs, t);
-                lock(&self.raised).insert(key);
-            } else if !strong_high && lock(&self.raised).remove(&key) {
-                self.release(shared, &key);
+                observe(shared, from_baseline(&i.subject, i.metric, value, &i.judgement, true), t);
             }
         }
         lock(&self.persistence).retain(&seen);
-    }
-
-    fn release(&self, shared: &Arc<Shared>, key: &str) {
-        let Some((subject, metric)) = key.split_once(':') else { return };
-        let metric = BaselineMetric::SYSTEM
-            .iter()
-            .chain(BaselineMetric::APP.iter())
-            .find(|m| format!("{m:?}") == metric)
-            .copied();
-        if let Some(m) = metric {
-            let j = Judgement::not_judged("Usual again", "");
-            observe(shared, from_baseline(subject, m, 0.0, &j, false), now());
+        for (subject, metric) in open {
+            let found = o.items.iter().find(|i| i.metric == metric && i.subject == subject);
+            let condition = match found {
+                Some(i) => stands(&i.judgement),
+                None if BaselineMetric::APP.contains(&metric) && ended(&lock(&shared.core).latest.groups, &subject) => Condition::Over,
+                None => Condition::NotKnown,
+            };
+            if condition != Condition::Holds {
+                tell(shared, &subject, metric, condition, t);
+            }
         }
     }
+}
+
+/// What the open baseline alarms are about: "System" or an app, and the value.
+fn open(alarms: &[Alarm]) -> Vec<(String, BaselineMetric)> {
+    let about = |a: &Alarm| {
+        let name = Source::Baseline.name_in(&a.rule)?;
+        let subject = a.key.strip_prefix(&a.rule)?.strip_prefix(':')?;
+        let mut all = BaselineMetric::SYSTEM.into_iter().chain(BaselineMetric::APP);
+        let metric = all.find(|m| m.key().eq_ignore_ascii_case(name))?;
+        Some((subject.to_owned(), metric))
+    };
+    alarms.iter().filter(|a| a.state.holds()).filter_map(about).collect()
+}
+
+/// Whether the value is far above its usual. Without a baseline that can be relied on nobody can tell.
+fn stands(j: &Judgement) -> Condition {
+    match j.state {
+        State::NoBaseline | State::NotJudged => Condition::NotKnown,
+        State::Higher(Strength::Strong) if j.confidence < Confidence::Medium => Condition::NotKnown,
+        State::Higher(Strength::Strong) => Condition::Holds,
+        State::Higher(Strength::Notable) | State::Lower(_) | State::Usual => Condition::Over,
+    }
+}
+
+/// Whether the app no longer runs. An empty list of apps is one that nobody has read yet.
+fn ended(running: &[AppGroup], app: &str) -> bool {
+    !running.is_empty() && running.iter().all(|g| g.name != app)
+}
+
+/// Tells the open alarm of this value how it stands.
+fn tell(shared: &Arc<Shared>, subject: &str, metric: BaselineMetric, condition: Condition, t: Timestamp) {
+    let mut o = from_baseline(subject, metric, 0.0, &Judgement::not_judged("Usual again", ""), false);
+    o.condition = condition;
+    observe(shared, o, t);
 }
 
 fn parse_current(text: &str) -> f64 {
@@ -345,8 +392,9 @@ fn system_value(recent: &[SystemSample], m: BaselineMetric) -> Option<f64> {
     }
 }
 
-/// Apps in the last minutes with their mean CPU and memory, the biggest by memory first.
-fn current_apps(rows: &[AppMinute]) -> Vec<(String, f64, f64)> {
+/// Apps in the last minutes with their mean CPU and memory: the biggest by memory first, and then these `more`. Of the ones that are not
+/// among each minute's busiest it is what they use now. A value that nobody could read is missing.
+fn current_apps(rows: &[AppMinute], running: &[AppGroup], more: &[String]) -> Vec<(String, Option<f64>, Option<f64>)> {
     let mut by: BTreeMap<&str, (f64, f64, u32)> = BTreeMap::new();
     for r in rows {
         let e = by.entry(r.app.as_str()).or_default();
@@ -354,18 +402,34 @@ fn current_apps(rows: &[AppMinute]) -> Vec<(String, f64, f64)> {
         e.1 += r.memory as f64;
         e.2 += 1;
     }
-    let mut v: Vec<(String, f64, f64)> = by
+    let mut means: Vec<(&str, f64, f64)> = by
         .into_iter()
-        .map(|(a, (c, m, n))| (a.to_string(), c / f64::from(n), m / f64::from(n)))
+        .map(|(a, (c, m, n))| (a, c / f64::from(n), m / f64::from(n)))
         .collect();
-    v.sort_by(|a, b| b.2.total_cmp(&a.2));
-    v.truncate(MAX_APPS);
+    means.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let wanted = |(place, mean): &(usize, (&str, f64, f64))| *place < MAX_APPS || more.iter().any(|a| a == mean.0);
+    let mut v: Vec<_> = means
+        .into_iter()
+        .enumerate()
+        .filter(wanted)
+        .map(|(_, (app, cpu, memory))| (app.to_owned(), Some(cpu), Some(memory)))
+        .collect();
+    for app in more {
+        if v.iter().any(|(there, ..)| there == app) {
+            continue;
+        }
+        if let Some(g) = running.iter().find(|g| g.name == *app) {
+            let (cpu, memory) = (g.cpu.copied().map(f64::from), g.memory.copied().map(|m| m as f64));
+            v.push((app.clone(), cpu, memory));
+        }
+    }
     v
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dyno_core::process::{Measured, UnavailableReason};
 
     fn point(at: i64, cpu: f32) -> HistoryPoint {
         HistoryPoint {
@@ -416,11 +480,97 @@ mod tests {
                 })
             })
             .collect();
-        let apps = current_apps(&rows);
+        let apps = current_apps(&rows, &[], &[]);
         assert_eq!(apps.len(), MAX_APPS);
         assert_eq!(apps[0].0, "app19");
-        assert_eq!(apps[0].2, 20_000.0);
-        assert_eq!(apps[0].1, 2.0);
+        assert_eq!((apps[0].1, apps[0].2), (Some(2.0), Some(20_000.0)));
+    }
+
+    fn running(name: &str, cpu: Measured<f32>) -> AppGroup {
+        AppGroup {
+            id: name.into(),
+            name: name.into(),
+            exe: None,
+            pids: vec![1],
+            cpu,
+            memory: Measured::Value(500),
+            disk_bps: Measured::Value(0.0),
+            partial: false,
+        }
+    }
+
+    /// An app that calmed down is no longer among the busiest: exactly then its open alarm has to end.
+    #[test]
+    fn an_app_with_an_open_alarm_is_compared_also_when_it_is_not_among_the_busiest() {
+        let row = |app: &str, memory| AppMinute {
+            at: Timestamp(0),
+            app: app.into(),
+            cpu: 9.0,
+            memory,
+        };
+        let mut rows: Vec<_> = (0..MAX_APPS).map(|i| row(&format!("app{i}"), 1_000)).collect();
+        rows.push(row("small", 10));
+        let apps = [
+            running("calm", Measured::Value(0.5)),
+            running("secret", Measured::unavailable(UnavailableReason::NeedsAdmin)),
+        ];
+        let more = ["small", "calm", "secret", "gone"].map(String::from);
+        let found = current_apps(&rows, &apps, &more);
+        assert_eq!(
+            found[MAX_APPS..],
+            [
+                ("small".to_owned(), Some(9.0), Some(10.0)),
+                ("calm".to_owned(), Some(0.5), Some(500.0)),
+                ("secret".to_owned(), None, Some(500.0)),
+            ]
+        );
+        assert!(ended(&apps, "gone") && !ended(&apps, "calm"));
+        assert!(!ended(&[], "gone"), "nobody has read the apps yet");
+    }
+
+    #[test]
+    fn only_a_judgement_ends_an_alarm() {
+        let of = |state, confidence| {
+            stands(&Judgement {
+                state,
+                confidence,
+                ..Judgement::not_judged("", "")
+            })
+        };
+        for (state, confidence, wanted) in [
+            (State::Higher(Strength::Strong), Confidence::Medium, Condition::Holds),
+            (State::Higher(Strength::Strong), Confidence::Low, Condition::NotKnown),
+            (State::Higher(Strength::Notable), Confidence::High, Condition::Over),
+            (State::Usual, Confidence::Low, Condition::Over),
+            (State::Lower(Strength::Strong), Confidence::High, Condition::Over),
+            (State::NoBaseline, Confidence::Low, Condition::NotKnown),
+            (State::NotJudged, Confidence::High, Condition::NotKnown),
+        ] {
+            assert_eq!(of(state, confidence), wanted, "{state:?} {confidence:?}");
+        }
+    }
+
+    /// The alarm of each value is found again by what stands in the store. An app's name may hold a colon.
+    #[test]
+    fn an_open_alarm_says_what_it_is_about() {
+        use dyno_core::alarms::{AlarmConfig, AlarmEngine};
+        let mut e = AlarmEngine::new(AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        let j = Judgement::not_judged("Higher than usual", "");
+        let mut wanted: Vec<_> = BaselineMetric::SYSTEM.map(|m| ("System".to_owned(), m)).into();
+        wanted.extend(BaselineMetric::APP.map(|m| ("App: one".to_owned(), m)));
+        for (n, (subject, metric)) in wanted.iter().enumerate() {
+            e.apply(from_baseline(subject, *metric, 1.0, &j, true).into_event(Timestamp(n as i64)));
+        }
+        let mut found = open(&e.alarms());
+        let by = |m: &(String, BaselineMetric)| m.1.key();
+        found.sort_by_key(by);
+        wanted.sort_by_key(by);
+        assert_eq!(found, wanted);
+        e.apply(from_baseline("System", BaselineMetric::Cpu, 1.0, &j, false).into_event(Timestamp(99)));
+        assert!(
+            !open(&e.alarms()).contains(&("System".to_owned(), BaselineMetric::Cpu)),
+            "it returned"
+        );
     }
 
     #[test]
