@@ -444,6 +444,52 @@ fn history_comes_back_in_the_shape_the_app_expects() {
     let _ = Timestamp(0);
 }
 
+/// The place is that of the very process that was meant. A number that another process has by now leads nowhere.
+#[test]
+fn a_program_is_shown_in_its_folder_only_while_it_is_known() {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    let fake = Fake::new();
+    let (busy, calm) = (process(100, "busy", 60.0), process(101, "calm", 1.0));
+    let mut without = process(102, "launchd", 0.1);
+    without.exe = None;
+    let mut before = process(100, "older", 60.0);
+    before.started = dyno_core::process::Measured::Value(Timestamp(7));
+    let gone = process(103, "gone", 1.0);
+    let [calm_is, none_is, before_is, gone_is] = [&calm, &without, &before, &gone].map(|p| p.reference());
+    let place = PathBuf::from(calm.exe.clone().unwrap());
+    for one in [busy, calm, without] {
+        fake.add_process(one);
+    }
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let keeps = shown.clone();
+    let reveal = move |path: &std::path::Path| {
+        keeps.lock().unwrap().push(path.to_path_buf());
+        Ok(())
+    };
+    let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(reveal)).unwrap();
+    let mut h = Harness {
+        _log: LogOnFailure,
+        running: Some(running),
+        fake,
+        dirs,
+        _tmp: tmp,
+    };
+    let (peer, rx) = h.subscriber(LiveDetail::Processes);
+    let live = rx.recv_timeout(Duration::from_secs(10)).expect("a live update");
+    assert_eq!(live.processes.map(|p| p.len()), Some(3));
+    for target in [none_is, before_is, gone_is] {
+        assert_eq!(ask_code(&peer, Request::OpenLocation { target }), ErrorCode::NotFound, "{target:?}");
+    }
+    assert!(shown.lock().unwrap().is_empty());
+    ask(&peer, Request::OpenLocation { target: calm_is }).unwrap();
+    assert_eq!(*shown.lock().unwrap(), [place]);
+    drop((peer, rx));
+    h.running.take().unwrap().stop();
+}
+
 #[test]
 fn unknown_things_are_not_found() {
     let h = Harness::start();

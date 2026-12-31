@@ -1,13 +1,14 @@
 use super::*;
 use crate::app::tests::Stage;
 use crate::data::tests::{catch_jobs, tell};
-use crate::dto::{AgentState, AgentStatus};
+use crate::dto::{AgentState, AgentStatus, CommandError};
 use crate::front::Push;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_requests::ToolKind;
 use dyno_core::helper_wire::{AuditEntry, AuditVerdict, HelperAction, HelperState, HelperStatus};
 use dyno_core::intel_lists::IntelEdit;
 use dyno_core::jobs::JobSpec;
+use dyno_core::protocol::{PluginInfo, PluginState};
 use dyno_core::tool_offer::{smartmontools_offer, PinFacts};
 use dyno_core::widgets::popover_values::Navigate;
 use gpui::test_support::Page;
@@ -231,6 +232,17 @@ fn whoever_is_sent_to_the_settings_gets_there(cx: &mut TestAppContext) {
     assert!(stage.window("settings").shows("measuring"));
 }
 
+/// "Customize widgets" of the popup leads to its list.
+#[gpui::test]
+fn the_popup_leads_to_its_own_section(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.shell().navigate(Navigate::Settings(SettingsSection::PopupWidgets));
+    stage.cx.run_until_parked();
+    let page = stage.window("settings");
+    page.resize(900.0, 3000.0);
+    stage.until("the list of the popup is there", || page.shows("add-network"));
+}
+
 fn helper(state: HelperState) -> HelperStatus {
     HelperStatus {
         state,
@@ -363,6 +375,12 @@ fn what_goes_online_is_switched_off_one_by_one(cx: &mut TestAppContext) {
     stage.until("it is saved", || switches().own_location != before.own_location);
     assert_eq!(switches().location_databases, before.location_databases);
     assert!(switches().first_run_note_seen, "whoever changes one has read what goes online");
+    let before = switches();
+    stage.until("it takes the next one", || {
+        page.click("online-databases");
+        switches().location_databases != before.location_databases
+    });
+    assert_eq!(switches().own_location, before.own_location);
 }
 
 #[gpui::test]
@@ -370,6 +388,50 @@ fn without_plugins_the_page_says_what_they_are(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = page(&stage, "plugins");
     stage.until("it says so", || page.shows("No plugins installed"));
+}
+
+#[gpui::test]
+fn each_plugin_says_how_it_is(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "plugins");
+    stage.until("the engine has answered", || page.shows("No plugins installed"));
+    let plugin = |name: &str, state, error: Option<&str>, contributes: &[&str]| PluginInfo {
+        id: name.to_lowercase(),
+        name: name.into(),
+        version: format!("{name} 1.4"),
+        state,
+        error: error.map(Into::into),
+        contributes: contributes.iter().map(|c| (*c).into()).collect(),
+    };
+    let all = vec![
+        plugin("Fans", PluginState::Running, None, &["sensors", "alarms"]),
+        plugin("Pumps", PluginState::Stopped, None, &[]),
+        plugin("Lights", PluginState::Failed, Some("It ended with 3."), &["sensors"]),
+        plugin("Doors", PluginState::Quarantined, Some("It ended 5 times."), &[]),
+    ];
+    stage.cx.update(|cx| plugins::answers(Ok(all), cx));
+    let rows = [
+        ["Fans", "Fans 1.4", "Running", "sensors, alarms"],
+        ["Pumps", "Pumps 1.4", "Stopped", "Nothing contributed yet"],
+        ["Lights", "Lights 1.4", "Failed", "It ended with 3."],
+        ["Doors", "Doors 1.4", "Paused after failures", "It ended 5 times."],
+    ];
+    for words in rows.as_flattened() {
+        assert!(page.shows(words), "{words}");
+    }
+    assert!(!page.shows("No plugins installed"));
+}
+
+#[gpui::test]
+fn plugins_that_cannot_be_read_are_not_taken_for_none(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "plugins");
+    let why = "The folder can't be read.";
+    stage.until("the engine has answered", || page.shows("No plugins installed"));
+    stage.cx.update(|cx| plugins::answers(Err(CommandError::internal(why)), cx));
+    assert!(page.shows(why));
+    page.click("Try again");
+    stage.until("it is read again", || !page.shows(why) && page.shows("No plugins installed"));
 }
 
 #[gpui::test]
@@ -398,4 +460,56 @@ fn saved_maps_are_forgotten_only_after_a_question(cx: &mut TestAppContext) {
     assert!(!page.shows("press-ended"));
     dialog().click("forget-maps");
     stage.until("it says that they are gone", || page.shows("The saved disk maps are forgotten."));
+}
+
+/// What goes where stands beside the switches, and whose database it is.
+#[gpui::test]
+fn the_online_page_says_what_goes_where_and_whose_data_it_is(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "online-data");
+    let Reply::Intel(status) = stage.link().call(Request::IntelStatus).unwrap() else {
+        panic!("the online data")
+    };
+    stage.until("the switches are there", || page.shows("online-own-location"));
+    for words in [&status.first_run_note, &status.geo.attribution] {
+        assert!(!words.is_empty() && page.shows(words), "{words}");
+    }
+}
+
+/// Forgetting the maps can't fail while the agent is there, so the other one shows the reason.
+#[gpui::test]
+fn a_test_of_the_lookup_that_fails_says_why(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "ip-lookup");
+    let shared = stage.agent.shared();
+    shared.core.lock().unwrap().settings.ip_lookup.ip_template = "http://example.org/{ip}".into();
+    page.click("test-lookup");
+    stage.until("it says how it went", || page.shows("press-ended"));
+    assert!(page.shows("The lookup address must start with https://."));
+    assert!(!page.shows("Your browser was asked to open it.") && stage.cx.opened_url().is_none());
+}
+
+#[gpui::test]
+fn check_again_asks_the_engine(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "helper");
+    stage.until("the engine said how the helper is", || page.shows(NO_HELPER));
+    stage.cx.update(|cx| helper::answers(helper(HelperState::Ready), cx));
+    assert!(!page.shows(NO_HELPER));
+    page.click("helper-again");
+    stage.until("it was asked again", || page.shows(NO_HELPER));
+    let page = self::page(&stage, "disk-tool");
+    stage.until("the engine said what there is", || page.shows("tool-again"));
+    let pin = PinFacts {
+        version: "7.5".into(),
+        size: 1_500_000,
+        from: "example.org".into(),
+        licence: "GPL-2.0-or-later".into(),
+        source_url: "https://example.org/key".into(),
+    };
+    let offer = smartmontools_offer(HelperHost::Windows, Some(pin), true, None);
+    stage.cx.update(|cx| tool::answers(offer, cx));
+    assert!(page.shows("tool-install"));
+    page.click("tool-again");
+    stage.until("it was asked again", || page.shows("tool-again") && !page.shows("tool-install"));
 }

@@ -233,6 +233,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_error_that_the_person_can_do_something_about_has_a_hint() {
+        use ErrorCode as E;
+        let all = [
+            (
+                E::AgentUnavailable,
+                Some("The Dyno agent is not running. It starts again by itself. Try again in a moment."),
+            ),
+            (
+                E::AccessDenied,
+                Some("The system refused. This reading needs administrator rights."),
+            ),
+            (E::Timeout, Some("It took too long. Try again.")),
+            (E::Busy, Some("Dyno is busy with another task. Try again when it is done.")),
+            (E::Stale, Some("It was changed in another window. Try again.")),
+            (E::NotFound, Some("It is no longer there. The process may have ended.")),
+            (E::Unsupported, None),
+            (E::BadRequest, None),
+            (E::Internal, None),
+            (E::NeedsConsent, None),
+        ];
+        for (code, words) in all {
+            assert_eq!(hint(code), words, "{code:?}");
+        }
+    }
+
+    #[test]
     fn not_known_and_none_never_look_alike() {
         let on = |on: &bool| if *on { "Yes" } else { "No" };
         assert_eq!(Short::of(&Reading::Available(false), on), Short::Says("No".into()));
