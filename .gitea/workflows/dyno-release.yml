@@ -101,8 +101,14 @@ jobs:
         id: version
         env:
           ACTIONS_RUNTIME_TOKEN: ''
+          PLANNED: ${{ steps.plan.outputs.run }}
         run: |
           set -euo pipefail
+          # The planner leaves an app out that isn't active. Every job behind this one would be skipped, and the run would be green.
+          if [ "$PLANNED" != true ]; then
+            echo "::error::Nothing of Dyno would be tested, built or published: the plan step above left it out, and says why. Next: when it says that dyno is inactive, name it in \`active\` of docs/ci-active-apps.toml, land that and start again."
+            exit 1
+          fi
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([0-9A-Za-z.-]*\)".*/\1/p' apps/dyno/Cargo.toml)
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::apps/dyno/Cargo.toml names no version for [workspace.package]. Write it there, then start this again."
