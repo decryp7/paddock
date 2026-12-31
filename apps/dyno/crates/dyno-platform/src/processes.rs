@@ -379,14 +379,21 @@ impl ProcessSource for SysinfoProcesses {
         sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind);
         let p = self.sys.as_ref().and_then(|s| s.process(pid)).ok_or_else(|| gone(target.pid))?;
         // sysinfo lists Linux threads as processes; a thread id is never a target.
-        if p.thread_kind().is_some()
-            || target
-                .started
-                .is_some_and(|t| !same_start(started_from_unix_secs(p.start_time()), t))
-        {
+        if p.thread_kind().is_some() {
             return Err(gone(target.pid));
         }
         let mut sample = self.sample_of(p, 0.0);
+        // The start as the list reads it: the library has none for some processes of other accounts.
+        match (target.started, &sample.started) {
+            (Some(wanted), Measured::Value(live)) if !same_start(*live, wanted) => return Err(gone(target.pid)),
+            (Some(_), Measured::Unavailable { .. }) => {
+                return Err(PlatformError::Failed(format!(
+                    "The system does not tell when process {} started, so Dyno can't tell whether it is still the same one.",
+                    target.pid
+                )))
+            }
+            _ => {}
+        }
         // Keep the last tick's rates rather than zeros.
         if sample.cpu.copied().is_some() {
             sample.cpu = Measured::Value(normalise_cpu(p.cpu_usage(), self.cores));
@@ -604,6 +611,17 @@ mod tests {
             started: mine.started.copied(),
         };
         assert!(matches!(s.details(missing), Err(PlatformError::NotFound(_))));
+    }
+
+    /// The system hides the start of another account's process from the library, and the list reads it another way. The details compared
+    /// that start with "none", 1970, and said that a running process had exited.
+    #[cfg(unix)]
+    #[test]
+    fn the_details_of_another_accounts_process_are_those_of_a_running_one() {
+        let mut s = SysinfoProcesses::new(Box::new(NoDetails));
+        let listed = s.processes().into_iter().find(|p| p.pid == 1).expect("process 1 always runs");
+        let details = s.details(listed.reference()).expect("it runs");
+        assert_eq!(details.process.started, listed.started);
     }
 
     /// A guard for WP-10: a thread id (a task of `/proc/<pid>/task`) is never listed as a process, also after `details` refreshed with
