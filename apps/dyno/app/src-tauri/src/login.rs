@@ -136,6 +136,9 @@ type Change = (
     crate::service_ops::Operation,
 );
 
+/// Whoever asked how the last change ends.
+type Asker = std::sync::mpsc::Sender<Result<(), String>>;
+
 /// Applying the Start-at-login switch takes seconds (a registration can wait for the lock another registration holds, and each
 /// cycle waits for the OS), so the save returns at once and one worker does it (ER-17); it reports as a job, which the shell's
 /// Jobs view and notices already show (`paddock://jobs`). A change made while one runs is not dropped: it waits its turn, and a
@@ -148,7 +151,7 @@ pub struct SwitchWorker {
     /// change made at that moment is never left waiting.
     queued: std::sync::Arc<std::sync::Mutex<Option<Change>>>,
     /// Who waits for the last change to end.
-    waiting: std::sync::Arc<std::sync::Mutex<Vec<std::sync::mpsc::Sender<Result<(), String>>>>>,
+    waiting: std::sync::Arc<std::sync::Mutex<Vec<Asker>>>,
 }
 
 impl SwitchWorker {
