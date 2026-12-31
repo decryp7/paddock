@@ -81,8 +81,8 @@ impl MacProbe {
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-r", "-d", "1", "-w0", "-c", "IOBlockStorageDriver"]);
         crate::process::output_text(cmd, Duration::from_secs(2))
-            .map(|t| parse_disk_counters(&t))
             .map_err(|e| e.to_string())
+            .and_then(|t| parse_disk_counters(&t))
     }
 
     /// The busiest disk's busy percentage from the block-storage statistics: the growth of the disks' read and write service

@@ -586,6 +586,8 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// Parses `2026-10-23 10:09:54.318304+0800`, `2026-10-22 20:48:57.00 +0800`, `2026-10-22T10:11:12.1234567Z` and
 /// `2026-10-22T10:11:12+08:00`. A time without a zone is refused (it would be a guess).
+///
+/// `None`: it is not a time in one of these forms.
 pub fn parse_timestamp(text: &str) -> Option<Timestamp> {
     let t = text.trim();
     let b = t.as_bytes();

@@ -74,6 +74,8 @@ pub fn exec_program(exec: &str) -> Option<String> {
 
 /// `text` with the entry turned off (`hidden`) or on: sets `Hidden` and removes `X-GNOME-Autostart-enabled` in the
 /// `[Desktop Entry]` group, leaving every other line as it was. A file without the group gets one.
+///
+/// Empty is an answer: it changes a text and tells nothing about it.
 pub fn set_hidden(text: &str, hidden: bool) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut in_entry = false;

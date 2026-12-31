@@ -10,6 +10,8 @@ pub fn millidegrees(text: &str) -> Option<f32> {
 }
 
 /// A fan file's value in rpm.
+///
+/// `None`: it is not a number.
 pub fn rpm(text: &str) -> Option<u32> {
     text.trim().parse().ok()
 }

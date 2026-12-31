@@ -165,6 +165,8 @@ pub fn read_metric(metric: &Metric, update: &LiveUpdate, thresholds: &Thresholds
             None => unavailable("No fan was reported."),
         },
         Metric::Battery => match s.battery() {
+            // A part of the charge is compared with no limit.
+            Ok(b) if b.missing.is_some() => percent_reading(f64::from(b.charge), &Thresholds::default()),
             Ok(b) => percent_reading(f64::from(b.charge), thresholds),
             Err(why) => unavailable(why),
         },

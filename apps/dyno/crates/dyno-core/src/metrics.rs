@@ -259,6 +259,9 @@ pub struct BatterySample {
     pub cycles: Option<u32>,
     /// Seconds to empty while discharging, when estimated.
     pub seconds_to_empty: Option<u64>,
+    /// Why this is not all of it: one of several batteries could not be read, and the numbers are those of the others.
+    #[serde(default)]
+    pub missing: Option<String>,
 }
 
 /// One temperature sensor.

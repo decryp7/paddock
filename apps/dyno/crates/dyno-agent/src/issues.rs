@@ -8,11 +8,11 @@ use crate::store::Store;
 use dyno_core::alarms::feed::{alarms_on, from_issue};
 use dyno_core::issues::{
     build_overview, collapse_across_sources, crash_loops, to_jsonl, validate_export_path, window_start, Issue, IssueSource, IssueSourceId,
-    IssuesOverview, IssuesQuery, ReadTimes, SavedIssues, SourceState, SourceStatus, LOOK_BACK, MAX_DAYS, OVERLAP,
+    IssuesOverview, IssuesQuery, ReadControl, ReadTimes, SavedIssues, SourceState, SourceStatus, LOOK_BACK, MAX_DAYS, OVERLAP,
 };
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::{Timestamp, DAY, HOUR};
-use paddock_jobs::{JobContext, JobError, Phase};
+use paddock_jobs::{CancelToken, JobContext, JobError, Phase};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -214,7 +214,7 @@ impl IssueCentre {
             log::error!("dyno-agent: which times of the logs were read could not be read from the store: {e}; they are read again");
             ReadTimes::default()
         });
-        let found = self.read_all(job, &times, &tried, until)?;
+        let found = self.read_all(job, &shared.stop_token, &times, &tried, until)?;
         after_read();
         let stored = record(shared, &collapse_across_sources(found.issues), &found.read, until);
         let mut st = lock(&self.state);
@@ -240,6 +240,7 @@ impl IssueCentre {
     fn read_all(
         &self,
         job: Option<&JobContext>,
+        stop: &CancelToken,
         times: &ReadTimes,
         tried: &HashMap<IssueSourceId, Tried>,
         until: Timestamp,
@@ -278,6 +279,7 @@ impl IssueCentre {
                 .map(|j| j.uncancellable("A system log is being read; Cancel takes effect when it has been read."));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
                 Some(j) if controllable => source.read_controlled(since, until, &crate::jobs::JobControl(j)),
+                None if controllable => source.read_controlled(since, until, &UntilTheStop(stop)),
                 _ => source.read(since, until),
             }))
             .unwrap_or_else(|_| {
@@ -286,6 +288,9 @@ impl IssueCentre {
                 ))
             });
             drop(_step);
+            if job.is_none() {
+                stop.check()?;
+            }
             if let Some(j) = job {
                 // A cancelled read drops what the tool had given so far.
                 j.check()?;
@@ -428,6 +433,21 @@ pub fn save(shared: &Shared, path: &str, days: u32) -> Result<SavedIssues, Agent
     })
 }
 
+/// The stop of the agent ends the tool of a read that nobody asked for: quitting doesn't wait for a log.
+struct UntilTheStop<'a>(&'a CancelToken);
+
+impl ReadControl for UntilTheStop<'_> {
+    fn cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    fn parsed(&self, _: u64) {}
+
+    fn on_cancel(&self, stop: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send> {
+        Box::new(self.0.on_cancel(stop))
+    }
+}
+
 /// The background reader: waits a little, reads, then reads again every [`SCAN_EVERY`] until the agent stops.
 pub fn run(shared: &Shared) {
     let wait = |d: std::time::Duration| {
@@ -441,9 +461,11 @@ pub fn run(shared: &Shared) {
     while !shared.stopped() {
         // Reading the OS logs is heavier work: only inside the maintenance windows, when the user set any.
         if crate::extras::maintenance_open(shared) {
-            // Nobody can cancel this read. It ends early when nothing could be stored, and then the page says so.
-            if let Err(e) = shared.issues.scan(shared, None) {
-                log::warn!("dyno-agent: the system's logs are read again later: {e}");
+            // It ends early at the stop, or when nothing could be stored, and then the page says so.
+            match shared.issues.scan(shared, None) {
+                Ok(_) => {}
+                Err(JobError::Cancelled(_)) => log::info!("dyno-agent: a read of the system's logs was ended by the stop"),
+                Err(e) => log::warn!("dyno-agent: the system's logs are read again later: {e}"),
             }
             wait(SCAN_EVERY);
         } else {
@@ -495,6 +517,42 @@ mod tests {
             let crash = Issue::new(self.id(), until.minus(HOUR), IssueKind::AppCrash, "Mail", "t", "", "a");
             LogRead::of(vec![crash], since, Begins::At(until.minus(self.1)))
         }
+    }
+
+    /// Lasts until its control ends it, and says when it began.
+    struct Lasting(std::sync::mpsc::SyncSender<()>);
+    impl IssueSource for Lasting {
+        fn id(&self) -> IssueSourceId {
+            IssueSourceId::MacLog
+        }
+        fn read(&self, _: Timestamp, _: Timestamp) -> Result<LogRead, PlatformError> {
+            panic!("a read that nothing can end")
+        }
+        fn controllable(&self) -> bool {
+            true
+        }
+        fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
+            let (ended, end) = std::sync::mpsc::sync_channel(1);
+            let _on_cancel = control.on_cancel(Box::new(move || ended.send(()).unwrap()));
+            self.0.send(()).unwrap();
+            end.recv().unwrap();
+            // What it says after the stop is not believed: the rest is missing.
+            LogRead::of(Vec::new(), since, Begins::At(until))
+        }
+    }
+
+    #[test]
+    fn the_stop_ends_a_read_that_nobody_asked_for() {
+        let (_tmp, shared) = agent();
+        let (began, begins) = std::sync::mpsc::sync_channel(1);
+        shared.issues.read_with(vec![Box::new(Lasting(began))]);
+        let s = shared.clone();
+        let reader = std::thread::spawn(move || s.issues.scan(&s, None));
+        begins.recv().unwrap();
+        shared.request_stop();
+        let ended = reader.join().unwrap();
+        assert!(matches!(ended, Err(JobError::Cancelled(_))), "{ended:?}");
+        assert!(shared.issues.never_scanned(), "a read that was ended is not one that was made");
     }
 
     fn agent() -> (paddock_testkit::PrivateTemp, Arc<Shared>) {

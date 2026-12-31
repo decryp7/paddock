@@ -59,6 +59,8 @@ const REGISTRY_QUERIES: [(&str, &str); 4] = [
 ];
 
 /// The data of the value `name` in `reg query` output (`    InstallLocation    REG_SZ    C:\Program Files\smartmontools`).
+///
+/// `None`: the value is not in it, or it is no text.
 pub fn parse_reg_value(output: &str, name: &str) -> Option<String> {
     output.lines().find_map(|l| {
         let l = l.trim();

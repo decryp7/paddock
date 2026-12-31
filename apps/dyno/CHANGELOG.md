@@ -49,6 +49,7 @@
 ### Fixed
 
 - When Dyno is closed or updated while it warns that the computer is about to sleep or shut down, it says afterwards that this was not carried out. Before, a planned shutdown was gone without a word, or, where the agent goes on after "Quit", the computer went down although nobody could cancel it any more.
+- Quitting Dyno no longer waits for a search through the system's logs that runs in the background. On Windows and Linux, Cancel now stops such a search at once too.
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
 - Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
 - Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.
@@ -74,6 +75,7 @@
 - "Try again" beside the traffic of the programs asks the administrator helper at once. Before, the click did nothing for up to a minute.
 - A volume that is mounted just as Dyno finishes listing the volumes is no longer missed until the next listing (up to several minutes): the event that arrives at that moment lists them once more.
 - Editing an IP list right after you cancelled the rebuild of the match index now rebuilds it, instead of being counted as covered by the rebuild you cancelled.
+- A laptop with two batteries shows the charge of both together, and alarms use it too: Dyno read only the first one. "On battery" follows the charger, because one battery can be emptied while the other is filled. When one of the two can't be read, the dashboard says so, and alarms wait.
 
 ### Security
 

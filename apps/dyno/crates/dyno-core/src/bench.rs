@@ -100,6 +100,8 @@ impl BenchKind {
     }
 
     /// Parses [`BenchKind::name`].
+    ///
+    /// `None`: no benchmark has this name.
     pub fn parse(s: &str) -> Option<BenchKind> {
         BenchKind::ALL.into_iter().find(|k| k.name() == s)
     }
@@ -791,6 +793,8 @@ impl Default for BenchHistory {
 
 impl BenchHistory {
     /// Parses a saved file; anything unreadable gives an empty history and a warning (never an error).
+    ///
+    /// `None`: the file was read without a problem.
     pub fn parse(text: &str) -> (BenchHistory, Option<String>) {
         match serde_json::from_str::<BenchHistory>(text) {
             Ok(mut h) if h.version == HISTORY_VERSION => {

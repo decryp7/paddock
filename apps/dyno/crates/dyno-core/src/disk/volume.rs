@@ -359,6 +359,7 @@ pub fn mount_with_id(text: &str, id: &str) -> Option<RawMount> {
     parse_mountinfo_line(line)
 }
 
+/// `None`: the line has not the form of this file.
 fn parse_mountinfo_line(line: &str) -> Option<RawMount> {
     let (head, tail) = line.split_once(" - ")?;
     let fields: Vec<&str> = head.split(' ').collect();

@@ -73,6 +73,12 @@ pub trait ToolRunner: Send + Sync {
     /// missing program or a refusal is.
     fn run_tool(&self, tool: &Tool, timeout: Duration) -> Result<ToolOutput, PlatformError>;
 
+    /// [`run_tool`](Self::run_tool), and the tool is stopped at once when `control` is cancelled. The default runs it to the end.
+    fn run_tool_until(&self, tool: &Tool, timeout: Duration, control: &dyn ReadControl) -> Result<ToolOutput, PlatformError> {
+        let _ = control;
+        self.run_tool(tool, timeout)
+    }
+
     /// Runs `program` with `args` and returns its standard output; a non-zero exit is an error carrying the start of the
     /// tool's error output.
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<String, PlatformError> {
@@ -118,18 +124,36 @@ pub trait ToolRunner: Send + Sync {
     }
 }
 
+/// Another runner whose tools are all stopped when `control` is cancelled.
+pub struct Stoppable<'a> {
+    /// Runs the tools.
+    pub runner: &'a dyn ToolRunner,
+    /// Says when to stop.
+    pub control: &'a dyn ReadControl,
+}
+
+impl ToolRunner for Stoppable<'_> {
+    fn run_tool(&self, tool: &Tool, timeout: Duration) -> Result<ToolOutput, PlatformError> {
+        self.runner.run_tool_until(tool, timeout, self.control)
+    }
+}
+
 /// Runs real programs: no console window, a timeout that ends the tree, output bounded.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
 impl ToolRunner for SystemRunner {
     fn run_tool(&self, t: &Tool, timeout: Duration) -> Result<ToolOutput, PlatformError> {
+        self.run_tool_until(t, timeout, &dyno_core::issues::NoControl)
+    }
+
+    fn run_tool_until(&self, t: &Tool, timeout: Duration, control: &dyn ReadControl) -> Result<ToolOutput, PlatformError> {
         let mut cmd = command(&t.program);
         cmd.args(&t.args);
         for (k, v) in &t.env {
             cmd.env(k, v);
         }
-        let out = run_until(cmd, timeout, t.at_stop)?;
+        let out = run_until(cmd, timeout, t.at_stop, control)?;
         let stderr = out.stderr_shown();
         Ok(ToolOutput {
             ok: out.status.success(),

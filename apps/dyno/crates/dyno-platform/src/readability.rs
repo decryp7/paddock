@@ -64,6 +64,8 @@ pub fn first_user_uid(os: Os, login_defs: Option<&str>) -> u32 {
 }
 
 /// `UID_MIN` from the text of `/etc/login.defs`.
+///
+/// `None`: the file does not set it.
 pub fn uid_min_from(text: &str) -> Option<u32> {
     text.lines().find_map(|l| {
         let l = l.trim();

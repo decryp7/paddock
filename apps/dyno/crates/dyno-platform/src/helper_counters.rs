@@ -119,6 +119,8 @@ pub fn linux_rapl(sys: &Path) -> Result<Vec<EnergyDomain>, PlatformError> {
 }
 
 /// `powermetrics` text: lines such as `CPU Power: 1234 mW` and `Fan: 2150 rpm`.
+///
+/// Empty is an answer: it prints its other lines on a Mac that has no such sensors, as in a virtual machine.
 pub fn parse_powermetrics(text: &str) -> (Vec<EnergyDomain>, Vec<FanSpeed>) {
     let mut energy = Vec::new();
     let mut fans = Vec::new();
@@ -150,21 +152,27 @@ pub fn parse_powermetrics(text: &str) -> (Vec<EnergyDomain>, Vec<FanSpeed>) {
 }
 
 /// `MSAcpi_ThermalZoneTemperature` rows as JSON; `CurrentTemperature` is tenths of a kelvin. A bare object (one zone) is
-/// accepted as well as an array.
-pub fn parse_msacpi(text: &str) -> Vec<ThermalZone> {
-    if text.len() as u64 > MAX_TEXT {
-        return Vec::new();
+/// accepted as well as an array, and nothing at all is a computer without zones.
+///
+/// # Errors
+/// It is something else.
+pub fn parse_msacpi(text: &str) -> Result<Vec<ThermalZone>, String> {
+    let not_understood = || dyno_core::metrics::not_understood("PowerShell");
+    let text = text.trim().trim_start_matches('\u{feff}');
+    if text.is_empty() {
+        return Ok(Vec::new());
     }
-    let value: serde_json::Value = match serde_json::from_str(text.trim().trim_start_matches('\u{feff}')) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    if text.len() as u64 > MAX_TEXT {
+        return Err(not_understood());
+    }
+    let rows = match serde_json::from_str(text) {
+        Ok(serde_json::Value::Array(a)) => a,
+        Ok(v @ serde_json::Value::Object(_)) => vec![v],
+        Ok(serde_json::Value::Null) => Vec::new(),
+        Ok(_) | Err(_) => return Err(not_understood()),
     };
-    let rows = match value {
-        serde_json::Value::Array(a) => a,
-        v @ serde_json::Value::Object(_) => vec![v],
-        _ => Vec::new(),
-    };
-    rows.iter()
+    let zones = rows
+        .iter()
         .filter_map(|r| {
             let tenths_k = r.get("CurrentTemperature")?.as_f64()?;
             let milli = (tenths_k * 100.0 - 273_150.0).round();
@@ -181,7 +189,8 @@ pub fn parse_msacpi(text: &str) -> Vec<ThermalZone> {
             })
         })
         .take(MAX_ENTRIES)
-        .collect()
+        .collect();
+    Ok(zones)
 }
 
 /// What one `powermetrics` run gave: the CPU power domains and the fans.
@@ -269,7 +278,7 @@ impl SystemCounters {
                     Err(e) if e.to_string().contains("Not supported") => return Err(nothing("thermal zones")),
                     other => other?,
                 };
-                let zones = parse_msacpi(&text);
+                let zones = parse_msacpi(&text).map_err(PlatformError::Failed)?;
                 if zones.is_empty() {
                     Err(nothing("thermal zones"))
                 } else {
@@ -412,11 +421,12 @@ mod tests {
     #[test]
     fn msacpi_rows_convert_tenths_of_kelvin_and_drop_placeholders() {
         let one = r#"{"InstanceName":"ACPI\\ThermalZone\\TZ00_0","CurrentTemperature":3182}"#;
-        let z = parse_msacpi(one);
+        let z = parse_msacpi(one).unwrap();
         assert_eq!((z.len(), z[0].milli_celsius), (1, 45_050));
         let many = r#"[{"InstanceName":"a","CurrentTemperature":3000},{"InstanceName":"b","CurrentTemperature":0},{"x":1}]"#;
-        assert_eq!(parse_msacpi(many).len(), 1);
-        assert!(parse_msacpi("garbage").is_empty());
+        assert_eq!(parse_msacpi(many).unwrap().len(), 1);
+        assert!(parse_msacpi("garbage").is_err());
+        assert_eq!(parse_msacpi(" \r\n"), Ok(vec![]));
     }
 
     struct Scripted(&'static str);

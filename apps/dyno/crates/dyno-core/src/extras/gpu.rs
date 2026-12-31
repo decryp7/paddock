@@ -167,6 +167,8 @@ fn csv_fields(line: &str) -> Vec<String> {
 /// The accelerator's cumulative GPU time per process in nanoseconds, from `ioreg -r -c AGXAccelerator -l -w0`: every
 /// client has `"IOUserClientCreator" = "pid 433, WindowServer"` followed by an `AppUsage` list whose entries carry
 /// `accumulatedGPUTime`.
+///
+/// Empty is an answer: `ioreg` prints nothing when no program has the graphics chip open, or there is no such chip.
 pub fn parse_ioreg_gpu_time(text: &str) -> Vec<(Pid, String, u64)> {
     let mut map: BTreeMap<Pid, (String, u64)> = BTreeMap::new();
     let mut current: Option<Pid> = None;

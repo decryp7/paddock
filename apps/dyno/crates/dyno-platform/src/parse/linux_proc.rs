@@ -12,6 +12,8 @@ pub const MAX_PROC_TEXT: usize = 2 * 1024 * 1024;
 
 /// PSI "some" `avg10` of `/proc/pressure/memory`: the percentage of the last 10 s in which at least one task
 /// stalled waiting for memory.
+///
+/// `None`: the line is missing or has no number.
 pub fn psi_some_avg10(text: &str) -> Option<f32> {
     let line = text.lines().find(|l| l.starts_with("some "))?;
     let v = line.split_whitespace().find_map(|f| f.strip_prefix("avg10="))?;
@@ -62,6 +64,7 @@ pub struct MemInfo {
     pub swap_free: u64,
 }
 
+/// `None`: the line is missing or has no number.
 fn kib_field(text: &str, key: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with(key) && l[key.len()..].starts_with(':'))?;
     let n: u64 = line[key.len() + 1..].split_whitespace().next()?.parse().ok()?;
@@ -91,6 +94,8 @@ pub fn cgroup_limit(text: &str) -> Option<u64> {
 }
 
 /// A value from a `key value` file such as `memory.stat`.
+///
+/// `None`: the key is missing or has no number.
 pub fn stat_value(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once(' ')?;
@@ -136,8 +141,13 @@ impl Drive for DiskStat {
 }
 
 /// Parses `/proc/diskstats`, keeping whole physical disks only (see [`is_whole_disk`]).
-pub fn diskstats(text: &str) -> Vec<DiskStat> {
-    text.lines()
+///
+/// # Errors
+/// It lists such disks, and none of them can be read.
+pub fn diskstats(text: &str) -> Result<Vec<DiskStat>, String> {
+    let is_disk = |l: &str| l.split_whitespace().nth(2).is_some_and(is_whole_disk);
+    let disks: Vec<DiskStat> = text
+        .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             // major minor name + at least 11 counters; io_ticks is the 13th value after the name, weighted the 14th.
@@ -158,7 +168,11 @@ pub fn diskstats(text: &str) -> Vec<DiskStat> {
                 weighted_ms: f.get(13)?.parse().ok()?,
             })
         })
-        .collect()
+        .collect();
+    if disks.is_empty() && text.lines().any(is_disk) {
+        return Err(dyno_core::metrics::not_understood("/proc/diskstats"));
+    }
+    Ok(disks)
 }
 
 /// Whether a block device name is a whole physical disk: `sda`, `vda`, `xvda`, `hda`, `nvme0n1`, `mmcblk0`; not
@@ -222,6 +236,8 @@ pub fn disk_load(prev: &[DiskStat], now: &[DiskStat], elapsed_ms: u64) -> Option
 }
 
 /// The `key: value` field of `/proc/<pid>/status` (value trimmed).
+///
+/// `None`: the line is missing.
 pub fn status_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once(':')?;
@@ -231,6 +247,8 @@ pub fn status_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 /// The nice value of `/proc/<pid>/stat` (field 19). The command name may contain spaces and parentheses, so fields
 /// are counted after the last `)`.
+///
+/// `None`: it has not the form of this file.
 pub fn stat_nice(text: &str) -> Option<i32> {
     let after = &text[text.rfind(')')? + 1..];
     // After the name: state is field 3, nice is field 19.
@@ -239,6 +257,8 @@ pub fn stat_nice(text: &str) -> Option<i32> {
 
 /// The CPUs a process may run on, from `Cpus_allowed` of `/proc/<pid>/status`: comma-separated 32-bit hex groups,
 /// most significant first. Cores beyond 63 do not fit and are dropped.
+///
+/// `None`: the line is missing or has another form.
 pub fn cpus_allowed(text: &str) -> Option<u64> {
     let v = status_field(text, "Cpus_allowed")?;
     let mut mask = 0u64;
@@ -251,6 +271,8 @@ pub fn cpus_allowed(text: &str) -> Option<u64> {
 
 /// A CPU list such as `0-3,6,8-9` (the format of `/sys/devices/system/cpu/online`) as a mask; cores beyond 63 are
 /// ignored and malformed pieces skipped.
+///
+/// Empty is an answer: a set without a processor is what the file says when it is empty, and nobody pins a program to none.
 pub fn cpu_list_mask(text: &str) -> u64 {
     let mut mask = 0u64;
     for piece in text.trim().split(',') {
@@ -268,6 +290,8 @@ pub fn cpu_list_mask(text: &str) -> u64 {
 }
 
 /// The distinct file-backed mappings of `/proc/<pid>/maps` (shared libraries and the program), in first-seen order.
+///
+/// Empty is an answer: a program without libraries, or one of the kernel, has no file in it.
 pub fn maps_files(text: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -302,6 +326,8 @@ pub struct LockRecord {
 }
 
 /// Parses `/proc/locks`.
+///
+/// Empty is an answer: the file is empty when nobody holds a lock.
 pub fn locks(text: &str) -> Vec<LockRecord> {
     text.lines()
         .filter_map(|l| {
@@ -342,6 +368,8 @@ pub fn socket_inode(link: &str) -> Option<u64> {
 }
 
 /// `PRETTY_NAME` of an os-release file (quotes removed).
+///
+/// `None`: the file gives no name.
 pub fn os_pretty_name(text: &str) -> Option<String> {
     let v = text.lines().find_map(|l| l.trim().strip_prefix("PRETTY_NAME="))?;
     let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
@@ -467,7 +495,7 @@ mod tests {
 
     #[test]
     fn whole_disks_only() {
-        let d = diskstats(DISKSTATS);
+        let d = diskstats(DISKSTATS).unwrap();
         let names: Vec<&str> = d.iter().map(|d| d.drive.name.as_str()).collect();
         assert_eq!(names, ["sda", "nvme0n1"]);
         assert_eq!((d[0].io_ticks_ms, d[0].weighted_ms), (4000, 4500));
@@ -492,7 +520,8 @@ mod tests {
         ] {
             assert!(!is_whole_disk(bad), "{bad}");
         }
-        assert!(diskstats("garbage\n8 0 sda 1 2\n").is_empty());
+        assert!(diskstats("garbage\n8 0 sda 1 2\n").is_err());
+        assert_eq!(diskstats("7 0 loop0 1 2\n"), Ok(vec![]));
     }
 
     #[test]
