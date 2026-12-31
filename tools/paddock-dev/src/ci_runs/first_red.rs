@@ -255,7 +255,10 @@ impl Watch {
                 None => 1,
             };
             // per-item: the server has no bulk log call, and a failed job is read once, or a few times until its log is there
-            let judged = judge(&facts(client, &mut self.classifier, run, job));
+            let judged = judge_job(client, &mut self.classifier, run, job).unwrap_or_else(|why| Judgement::NotKnown {
+                why: format!("its log can't be read: {why}"),
+                again: true,
+            });
             if let Judgement::NotKnown { again: true, why } = &judged {
                 self.seen.insert(job.id, (looks < LOOKS).then_some(looks));
                 if looks == 1 || looks == LOOKS {
@@ -313,7 +316,8 @@ impl Watch {
 }
 
 /// The real red that a run had shown, whatever became of the run after it: the first by the time the jobs ended. A run that is stopped or
-/// replaced ends "cancelled", and only its jobs still know. A job that proves nothing is a note.
+/// replaced ends "cancelled", and only its jobs still know. A job that proves nothing is a note; a log that could not be read is an error,
+/// unless another job is really red.
 ///
 /// A step that failed without a reason is no proof here: a stop makes steps fail like that.
 pub fn shown(client: &mut Client, run: &RunInfo) -> Result<Look, String> {
@@ -322,9 +326,16 @@ pub fn shown(client: &mut Client, run: &RunInfo) -> Result<Look, String> {
         .ok_or_else(|| format!("the server has no list of the jobs of run {}", run.id))?;
     let mut classifier = infra::Classifier::default();
     let mut found = Look::default();
+    let mut unread = None;
     for job in failed_in_order(&jobs) {
         // per-item: the server has no bulk log call; it ends at the first real red
-        let judged = judge(&facts(client, &mut classifier, run, job));
+        let judged = match judge_job(client, &mut classifier, run, job) {
+            Ok(judged) => judged,
+            Err(why) => {
+                unread.get_or_insert(format!("the log of job {:?} can't be read: {why}", job.name));
+                continue;
+            }
+        };
         if matches!(judged, Judgement::Real { cause_known: true, .. }) {
             found.red = Some(Red::of(run, job, &judged));
             break;
@@ -336,7 +347,10 @@ pub fn shown(client: &mut Client, run: &RunInfo) -> Result<Look, String> {
             what(&judged)
         ));
     }
-    Ok(found)
+    match unread {
+        Some(why) if found.red.is_none() => Err(why),
+        _ => Ok(found),
+    }
 }
 
 /// The failed jobs, the first to end first.
@@ -394,17 +408,11 @@ fn reaches_one(
     )
 }
 
-/// Reads what [`judge`] needs of one failed job.
-fn facts(client: &mut Client, classifier: &mut infra::Classifier, run: &RunInfo, job: &TimedJob) -> Facts {
-    // A log that could not be read this time says nothing about the runner, so only one that is not there is asked about.
-    let (log, fault) = match client.log(job.id) {
-        Ok(log) => {
-            let fault = classifier.classify(client, job, log.as_deref());
-            (log, fault)
-        }
-        // conformance: dropped-error — the job is then "not known", which the wait says, and its log is asked for again
-        Err(_) => (None, Fault::LogNotRead),
-    };
+/// Judges one failed job from what the server has of it. An error: its log could not be read this time, which says nothing about the job. A log
+/// that is not there is an answer.
+fn judge_job(client: &mut Client, classifier: &mut infra::Classifier, run: &RunInfo, job: &TimedJob) -> Result<Judgement, String> {
+    let log = client.log(job.id)?;
+    let fault = classifier.classify(client, job, log.as_deref());
     let shows = log_shows(log.as_deref());
     let whole = log
         .as_deref()
@@ -426,7 +434,7 @@ fn facts(client: &mut Client, classifier: &mut infra::Classifier, run: &RunInfo,
                 .and_then(|key| failure_is_tests(run.workflow(), &key, &job.failed_steps, log)),
         ),
     };
-    Facts {
+    Ok(judge(&Facts {
         shows,
         fault,
         follows: infra::follows(job, log.as_deref()),
@@ -435,7 +443,7 @@ fn facts(client: &mut Client, classifier: &mut infra::Classifier, run: &RunInfo,
         blind,
         only_tests,
         error: step_log::first_error(log.as_deref(), job.failed_spans.first()),
-    }
+    }))
 }
 
 /// What a trial's change touched: the plan of its merge commit against its first parent, read in the clone at `root`.

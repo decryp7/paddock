@@ -2052,13 +2052,14 @@ mod tests {
     fn a_stopped_run_makes_its_commit_red_only_when_a_job_of_it_was_really_red() {
         use crate::ci_runs::testutil::Fake;
         const REPO: &str = "example/paddock";
-        let state = |shape: &str, run: u64| {
+        let state = |shape: &str, run: u64, unread: &[u64]| {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(shape);
             let read =
                 |name: String| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
             let of = read(format!("run-{run}.json"));
             let head = of["head_sha"].as_str().unwrap().to_string();
             let mut http = Fake::from_dir(&dir, REPO);
+            unread.iter().for_each(|job| http.fail(*job, "curl exited with 28: timed out"));
             http.json(
                 &format!("https://gitea.invalid/api/v1/repos/{REPO}/actions/runs?head_sha={head}&limit=50&page=1"),
                 serde_json::json!({"total_count": 1, "workflow_runs": [of]}),
@@ -2067,14 +2068,23 @@ mod tests {
             ci_state_at(&mut client, &head, &dir)
         };
         for (shape, run) in [("landing-stopped-on-a-red", 11278), ("landing-stopped-on-a-red-2", 11339)] {
-            let is = state(shape, run);
+            let is = state(shape, run, &[]);
             assert!(
                 matches!(&is, CiState::Red { run: r, reason } if *r == run && reason.contains("failed both tries")),
                 "{is:?}"
             );
         }
+        // The landing is started again and the server does not give the logs of the red jobs: no new run may start on that.
+        let reds = [81916, 81931];
+        let is = state("landing-stopped-on-a-red", 11278, &reds);
+        assert!(matches!(&is, CiState::NotMeasured(why) if why.contains("timed out")), "{is:?}");
+        // One of the two is enough to know that the commit is red.
+        for one in reds {
+            let is = state("landing-stopped-on-a-red", 11278, &[one]);
+            assert!(matches!(&is, CiState::Red { run: 11278, .. }), "{is:?}");
+        }
         // Run 12992: only the step that writes the job's record failed, when the run was stopped, and the log has no end.
-        let is = state("stopped-without-a-red", 12992);
+        let is = state("stopped-without-a-red", 12992, &[]);
         assert!(matches!(&is, CiState::NoRun(_)), "{is:?}");
     }
 

@@ -2185,7 +2185,7 @@ fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64, mine: bo
                 StopKind::Red,
                 red.line(),
                 format!(
-                    "the branch's author fixes it locally and pushes once; nothing was pushed to main. When the code was not at fault: `./dev land {branch}` starts a new run of the same commit"
+                    "the branch's author fixes it locally and pushes once; nothing was pushed to main. This commit stays red: a repair is a new commit, and then `./dev land {branch}`"
                 ),
             );
             Err(stop_run(ports, ev, branch, run, mine, red))
