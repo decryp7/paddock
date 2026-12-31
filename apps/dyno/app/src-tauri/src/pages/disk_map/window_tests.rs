@@ -303,7 +303,7 @@ fn an_old_map_says_so_and_offers_nothing_that_needs_the_agent(cx: &mut TestAppCo
         assert!(map.page.shows("stale") && map.page.shows("again") && map.page.shows("rings"));
         assert!(!map.page.shows("progress") && !map.page.shows("cancel"));
         map.page.click("copy-path").click("reveal");
-        assert!(!map.page.shows("trouble") && !map.page.shows("copied"));
+        assert_eq!(map.map.read_with(&map.cx, |page, _| page.acted), 0);
         map.page.vanish();
     }
 }
@@ -541,12 +541,14 @@ fn the_buttons_of_a_folder_that_is_left_do_nothing(cx: &mut TestAppContext) {
     let map = in_a_window(stage.cx.clone(), in_films(View::Rings));
     map.page.click("go-up").click("copy-path").click("reveal");
     assert!(map.page.shows("going"));
-    assert!(!map.page.shows("trouble"), "a button did something with the folder that is left");
-    for button in ["copy-path", "reveal"] {
+    let acted = || map.map.read_with(&map.cx, |page, _| page.acted);
+    assert_eq!(acted(), 0, "a button did something with the folder that is left");
+    for (button, times) in [("copy-path", 1), ("reveal", 2)] {
         assert_eq!(map.way(), ["Studio", "Work"]);
         assert!(!map.page.shows("going"));
         map.page.click(button);
-        assert!(map.page.shows("trouble"), "{button}");
+        assert_eq!(acted(), times, "{button}");
+        stage.until("the button says why not", || map.page.shows("trouble"));
         map.page.click("dismiss");
     }
 }
