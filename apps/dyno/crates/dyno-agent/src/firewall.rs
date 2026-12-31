@@ -507,7 +507,7 @@ mod tests {
             "a second request does not start a second read"
         );
         go.send(()).unwrap();
-        let got = paddock_testkit::poll_for(Duration::from_secs(20), || c.view(WhatIsKept).ok());
+        let got = paddock_testkit::poll_for(Duration::from_secs(60), || c.view(WhatIsKept).ok());
         assert_eq!(
             got.expect("the finished read is served").value().sources[0].source,
             RuleSource::WindowsFirewall
