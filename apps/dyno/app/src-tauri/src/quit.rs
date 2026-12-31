@@ -22,12 +22,12 @@ pub fn keeps_measuring(service: ServiceState) -> bool {
     service.installed && service.supervises
 }
 
-/// The text of Quit for the service state: it says what happens (sentence case).
-pub fn quit_label(keeps: bool) -> &'static str {
-    if keeps {
-        "Quit Dyno (keeps measuring)"
-    } else {
-        "Quit Dyno"
+/// The text of Quit says what happens to the measuring. `None`: the system has not answered yet, so it promises nothing.
+pub fn quit_label(keeps: Option<bool>) -> &'static str {
+    match keeps {
+        Some(true) => "Quit Dyno (keeps measuring)",
+        Some(false) => "Quit Dyno (stops measuring)",
+        None => "Quit Dyno",
     }
 }
 
@@ -553,14 +553,16 @@ mod tests {
     };
 
     #[test]
-    fn quit_says_it_keeps_measuring_only_where_a_service_supervises_the_agent() {
-        assert_eq!(quit_label(keeps_measuring(SUPERVISED)), "Quit Dyno (keeps measuring)");
+    fn quit_says_what_happens_to_the_measuring() {
+        let says = |service| quit_label(Some(keeps_measuring(service)));
+        assert_eq!(says(SUPERVISED), "Quit Dyno (keeps measuring)");
         assert_eq!(
-            quit_label(keeps_measuring(STOPPED_SERVICE)),
-            "Quit Dyno",
+            says(STOPPED_SERVICE),
+            "Quit Dyno (stops measuring)",
             "installed but nothing supervises: Quit ends it"
         );
-        assert_eq!(quit_label(keeps_measuring(NONE)), "Quit Dyno");
+        assert_eq!(says(NONE), "Quit Dyno (stops measuring)");
+        assert_eq!(quit_label(None), "Quit Dyno", "not known yet");
         assert_eq!(QUIT_STOP_LABEL, "Quit and stop measuring");
     }
 

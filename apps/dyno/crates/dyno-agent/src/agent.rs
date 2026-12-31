@@ -265,7 +265,7 @@ impl Pending {
         messages.extend(self.wakes.take().map(|v| Message::WakesChanged(Box::new(v))));
         messages.extend(self.layout.take().map(Message::WidgetLayoutChanged));
         let (alarms, lost_alarms) = self.alarms.take();
-        messages.extend(alarms.into_iter().map(Message::Alarm));
+        messages.extend(alarms.into_iter().map(|c| Message::Alarm(Box::new(c))));
         let (events, lost_activity, lost_alerts) = self.events.take();
         messages.extend(events);
         lost.alarms = lost_alarms;
@@ -757,6 +757,9 @@ impl Shared {
             old_history,
             zone,
         };
+        if let Some(damaged) = core.alarms.damaged().map(str::to_owned) {
+            core.log(t, ActivityKind::System, "Some saved alarms are damaged".into(), damaged);
+        }
         for n in notes {
             core.log(t, ActivityKind::System, "Dyno started with a clean slate".into(), n);
         }
@@ -1131,7 +1134,7 @@ impl Shared {
             |p| {
                 let _ = p.alarms.put(change.clone());
             },
-            &Message::Alarm(change.clone()),
+            &Message::Alarm(Box::new(change.clone())),
         );
     }
 

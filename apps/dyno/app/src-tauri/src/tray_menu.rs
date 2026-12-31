@@ -11,7 +11,8 @@ use paddock_desktop::tray::{disabled, item, submenu, TrayEntry, QUIT_ID, SHOW_ID
 pub struct Menus {
     power: Option<power_menu::Menu>,
     wol: Option<wol_menu::Menu>,
-    keeps_measuring: bool,
+    /// `None`: not known yet.
+    keeps_measuring: Option<bool>,
 }
 
 impl Menus {
@@ -33,7 +34,7 @@ impl Menus {
 
     /// Whether the agent goes on measuring after a plain Quit.
     pub fn set_keeps_measuring(&mut self, keeps: bool) -> bool {
-        self.set(|m| m.keeps_measuring = keeps)
+        self.set(|m| m.keeps_measuring = Some(keeps))
     }
 
     /// The menu, from top to bottom.
@@ -213,7 +214,8 @@ mod tests {
     #[test]
     fn only_a_real_change_draws_the_menu_again() {
         let mut menus = Menus::default();
-        assert!(!menus.set_keeps_measuring(false) && !menus.set_power(None) && !menus.set_wol(None));
+        assert!(!menus.set_power(None) && !menus.set_wol(None));
+        assert!(menus.set_keeps_measuring(false) && !menus.set_keeps_measuring(false));
         assert!(menus.set_keeps_measuring(true) && !menus.set_keeps_measuring(true));
         assert!(menus.set_power(Some(keep_awake())) && !menus.set_power(Some(keep_awake())));
     }

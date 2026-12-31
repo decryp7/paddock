@@ -18,10 +18,9 @@ use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-/// The front of the windows, with a door for the agent's readings.
+/// The front of the windows. It notes the moment of the newest reading.
 struct Door {
     front: Arc<dyn Front>,
-    open: Arc<Mutex<bool>>,
     newest: Arc<Mutex<Option<Timestamp>>>,
 }
 
@@ -30,15 +29,11 @@ impl Front for Door {
         self.front.window_open()
     }
     fn tell(&self, push: Push) {
-        // Held while it goes through, so nothing comes after the door is shut.
-        let open = self.open.lock().unwrap();
         let at = match &push {
             Push::Live(update) => Some(update.system.at),
             _ => None,
         };
-        if *open || at.is_none() {
-            self.front.tell(push);
-        }
+        self.front.tell(push);
         if at.is_some() {
             *self.newest.lock().unwrap() = at;
         }
@@ -125,6 +120,21 @@ fn where_it_stands(agent: &InProcess) -> String {
     says
 }
 
+/// The clock of the windows, which stands still until the test moves it: the shell and the pages see the same time.
+struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
+
+impl paddock_jobs::Clock for StageClock {
+    fn monotonic(&self) -> Duration {
+        self.0.now().saturating_duration_since(self.1)
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        paddock_jobs::SystemClock.wall()
+    }
+    fn wait(&self, d: Duration, cancel: &paddock_jobs::CancelToken) -> Result<(), paddock_jobs::Cancelled> {
+        paddock_jobs::SystemClock.wait(d, cancel)
+    }
+}
+
 /// One part of a page in a window of its own. As in Dyno's windows it hears the mouse button, so nothing moves away under a press.
 struct Alone<V>(Entity<V>);
 
@@ -143,8 +153,6 @@ pub(crate) struct Stage {
     pub icon: Rc<Memory>,
     /// So many messages the system showed before the test began: a slow start says that it is slow.
     earlier: usize,
-    /// Whether the agent's own readings reach the windows.
-    pub readings: Arc<Mutex<bool>>,
     /// The moment of the last one that came as far as the windows.
     pub newest: Arc<Mutex<Option<Timestamp>>>,
     pub login: FakeLogin,
@@ -186,20 +194,20 @@ impl Stage {
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         // The agent, the link and the questions run on threads of their own.
         cx.executor().allow_parking();
-        let readings = Arc::new(Mutex::new(true));
-        let open = readings.clone();
         let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
         let sees = newest.clone();
+        let time = cx.executor();
+        let clock = Arc::new(StageClock(time.clone(), time.now()));
         let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
-            front: Arc::new(Door { front, open, newest: sees }),
+            front: Arc::new(Door { front, newest: sees }),
             pixels,
             hub,
             jobs,
-            clock: Arc::new(paddock_jobs::SystemClock),
+            clock,
             paces: agent_start::Paces::default(),
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
@@ -218,7 +226,6 @@ impl Stage {
             toaster,
             icon,
             earlier: 0,
-            readings,
             newest,
             login,
             tmp,
@@ -312,6 +319,11 @@ impl Stage {
             self.cx.run_until_parked();
             holds()
         });
+    }
+
+    /// Lets time pass for the windows and the shell.
+    pub fn later(&self, time: Duration) {
+        self.cx.executor().advance_clock(time);
     }
 
     pub fn link(&self) -> Arc<crate::link::AgentLink> {
@@ -568,7 +580,7 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
 }
 
 /// Counts how often Dyno begins to end.
-fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
+pub(super) fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
     let ends = Arc::new(Mutex::new(0));
     let count = ends.clone();
     stage.cx.update(|cx| {

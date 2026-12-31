@@ -23,7 +23,7 @@ pub fn os_sources() -> Vec<Box<dyn IssueSource>> {
     {
         vec![
             Box::new(macos::MacReports::for_user()),
-            Box::new(macos::MacLog::new(Box::new(OsRunner))),
+            Box::new(macos::MacLog::new(Box::new(OsRunner), macos::LOG_FILES.into())),
         ]
     }
     #[cfg(windows)]

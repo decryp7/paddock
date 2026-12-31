@@ -77,11 +77,33 @@ pub struct ExtrasCentre {
     counter: AtomicU64,
 }
 
+/// An agent of a test asks no tool of this computer: each one says nothing until the test brings its own.
+fn tools(own_folder: bool) -> Arc<dyn ToolRunner> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !own_folder {
+        use dyno_core::ports::PlatformError;
+        use dyno_platform::runner::{Tool, ToolOutput};
+        struct Silent;
+        impl ToolRunner for Silent {
+            fn run_tool(&self, _: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+                Ok(ToolOutput {
+                    ok: true,
+                    stdout: String::new(),
+                    error: String::new(),
+                })
+            }
+        }
+        return Arc::new(Silent);
+    }
+    let _ = own_folder;
+    Arc::new(OsRunner)
+}
+
 impl ExtrasCentre {
     /// The real tools. `own_folder` is whether this agent uses the real data folder; only then do background checks run.
     pub fn new(own_folder: bool) -> ExtrasCentre {
         ExtrasCentre {
-            tools: Mutex::new(Arc::new(OsRunner)),
+            tools: Mutex::new(tools(own_folder)),
             os: Mutex::new(std::env::consts::OS),
             own_folder,
             software: Keeps::new(SOFTWARE_TTL),
@@ -444,15 +466,37 @@ fn newest_start(counter: Option<Timestamp>, log: Option<Timestamp>) -> Option<St
     }
 }
 
-/// When the computer was switched on or restarted last, when the system says it. On Windows this runs a tool that reads the log, so it
-/// belongs on a thread that nobody waits for.
-pub(crate) fn computer_started(tools: &dyn ToolRunner, os: &str) -> Option<Started> {
-    let log = dyno_platform::extras::logged_start(tools, os)
-        .inspect_err(|why| log::warn!("the last start may be older than the computer's: {why}"))
-        // conformance: dropped-error — it is in the log, and the counter is right or too early
-        .ok()
-        .flatten();
-    newest_start(counter_began(), log)
+/// When the computer was switched on or restarted last, as far as the system says it.
+struct LastStart {
+    newest: Option<Started>,
+    /// Why the log of the starts could not be read, if so. Then there may be a newer one.
+    unread: Option<String>,
+}
+
+impl LastStart {
+    /// On Windows this runs a tool that reads the log, so it belongs on a thread that nobody waits for.
+    fn asked(tools: &dyn ToolRunner, os: &str) -> LastStart {
+        let (log, unread) = match dyno_platform::extras::logged_start(tools, os) {
+            Ok(log) => (log, None),
+            Err(why) => (None, Some(why)),
+        };
+        LastStart {
+            newest: newest_start(counter_began(), log),
+            unread,
+        }
+    }
+
+    /// Alarms that were put aside "until the computer restarts" before this moment are back. When nobody can say whether it was started
+    /// anew since, they are back as well: better one alarm too many than a full disk without a word.
+    fn shelves_end(&self, dyno: Timestamp) -> Timestamp {
+        let why = match (&self.newest, &self.unread) {
+            (Some(start), None) => return start.at,
+            (_, Some(why)) => why.as_str(),
+            (None, None) => "the system does not say when it began",
+        };
+        log::warn!("it is not known whether the computer was started anew, so alarms put aside until then are back: {why}");
+        dyno
+    }
 }
 
 /// When the system's counter of the time since the start began.
@@ -474,9 +518,9 @@ fn took(boot: Started, dyno: Timestamp) -> Option<Option<f32>> {
 }
 
 /// When Dyno started, and then when the computer did. In this order: Windows' log can take many seconds to answer, and they belong to neither.
-fn both_starts(clock: impl Fn() -> Timestamp, tools: &dyn ToolRunner, os: &str) -> (Timestamp, Option<Started>) {
+fn both_starts(clock: impl Fn() -> Timestamp, tools: &dyn ToolRunner, os: &str) -> (Timestamp, LastStart) {
     let dyno = clock();
-    (dyno, computer_started(tools, os))
+    (dyno, LastStart::asked(tools, os))
 }
 
 /// The seconds until the desktop settled, when these samples show it. All that weren't looked at yet count, not only the newest: while the
@@ -491,26 +535,35 @@ fn settled(tracker: &mut SettleTracker, seen: &mut Timestamp, samples: impl Into
     })
 }
 
+/// What depends on the last start of the computer: the alarms that were put aside until then, and the history of the starts.
+pub fn look_at_start(shared: &Shared, tools: &dyn ToolRunner, os: &str) {
+    let deadline = Instant::now() + SETTLE_WITHIN;
+    let (dyno, computer) = both_starts(now, tools, os);
+    let back = shared.write_unless_stopped(|core| core.alarms.restarted(&core.store, computer.shelves_end(dyno)));
+    let Some(back) = back else { return };
+    crate::sampler::push_alarm_changes(shared, back);
+    if shared.extras.own_folder {
+        record_boot(shared, dyno, computer.newest, deadline);
+    }
+}
+
 /// Records this boot (once) and finds when the desktop settled after login, so Boot analysis has a history. Runs once at
 /// agent start; a restart of the agent in the middle of a session records nothing.
-fn record_boot(shared: &Shared) {
-    let deadline = Instant::now() + SETTLE_WITHIN;
-    let (started, boot) = both_starts(now, shared.extras.tools().as_ref(), shared.extras.os());
+fn record_boot(shared: &Shared, started: Timestamp, boot: Option<Started>, deadline: Instant) {
     let Some(boot) = boot else {
         log::warn!("this boot is not recorded");
         return;
     };
     let Some(took) = took(boot, started) else { return };
     let at = boot.at;
-    {
-        let core = lock(&shared.core);
+    let recorded = shared.write_unless_stopped(|core| {
         // The OS clock jitters by a second between reads on some systems: the same boot is one row.
         match core.store.boots(at.minus(SAME_START_MS), at.plus(SAME_START_MS)) {
             Ok(recent) if recent.is_empty() => {}
-            Ok(_) => return,
+            Ok(_) => return false,
             Err(e) => {
                 log::error!("this boot is not recorded, because the earlier ones could not be read: {e}");
-                return;
+                return false;
             }
         }
         let record = BootRecord {
@@ -520,21 +573,26 @@ fn record_boot(shared: &Shared) {
         };
         if let Err(e) = core.store.put_boot(&record) {
             log::error!("this boot could not be recorded: {e}");
-            return;
+            return false;
         }
-    }
-    let Some(took) = took else { return };
+        true
+    });
+    let Some(took) = took.filter(|_| recorded == Some(true)) else {
+        return;
+    };
     let mut tracker = SettleTracker::new(started, SETTLE_CPU, SETTLE_HOLD_MS);
     let mut seen = Timestamp(0);
     while Instant::now() < deadline && !shared.stopped() {
-        let core = lock(&shared.core);
-        if let Some(secs) = settled(&mut tracker, &mut seen, core.recent.iter().map(|s| (s.at, s.cpu.total))) {
+        let ended = shared.write_unless_stopped(|core| {
+            let secs = settled(&mut tracker, &mut seen, core.recent.iter().map(|s| (s.at, s.cpu.total)))?;
             if let Err(e) = core.store.set_boot_ready(at, took + secs) {
                 log::error!("how long this boot took could not be recorded: {e}");
             }
+            Some(())
+        });
+        if ended.flatten().is_some() {
             return;
         }
-        drop(core);
         wait(shared, Duration::from_secs(5));
     }
 }
@@ -547,18 +605,21 @@ fn wait(shared: &Shared, d: Duration) {
     }
 }
 
-/// The background thread: records the boot, then every [`BACKGROUND_EVERY`] (inside the maintenance windows) checks the
-/// compares the software lists. Does nothing on a data folder of its own (tests, `PADDOCK_DYNO_DATA_DIR`).
-pub fn run(shared: &Arc<Shared>) {
+/// The background thread: looks at the last start, then every [`BACKGROUND_EVERY`] (inside the maintenance windows) compares the software
+/// lists. On a data folder of its own (tests, `PADDOCK_DYNO_DATA_DIR`) only the first.
+pub fn run(shared: &Arc<Shared>, tools: Arc<dyn ToolRunner>, os: &'static str) {
+    // Watching for the desktop to settle can take minutes, and Windows' log many seconds; neither must delay the checks below or a stop.
+    let s = shared.clone();
+    let look = std::thread::Builder::new().name("dyno-boot".into()).spawn(move || {
+        dyno_platform::priority::lower_current_thread();
+        look_at_start(&s, tools.as_ref(), os)
+    });
+    if let Err(e) = look {
+        log::error!("the last start of the computer is not looked at, because no thread could be started: {e}");
+    }
     if !shared.extras.own_folder {
         return;
     }
-    // Watching for the desktop to settle can take minutes; it must not delay the checks below.
-    let s = shared.clone();
-    let _ = std::thread::Builder::new().name("dyno-boot".into()).spawn(move || {
-        dyno_platform::priority::lower_current_thread();
-        record_boot(&s)
-    });
     wait(shared, FIRST_RUN_AFTER);
     while !shared.stopped() {
         if maintenance_open(shared) {
@@ -591,6 +652,23 @@ mod tests {
         assert_eq!(newest_start(Some(new), None), start(new, true));
         assert_eq!(newest_start(None, Some(new)), start(new, false));
         assert_eq!(newest_start(None, None), None);
+    }
+
+    /// 889: a shelf "until the computer restarts" ends when nobody can say whether it did.
+    #[test]
+    fn a_shelf_until_a_restart_ends_after_one_or_when_nobody_knows() {
+        let (began, dyno) = (Timestamp(DAY), Timestamp(2 * DAY));
+        let ends = |at: Option<Timestamp>, unread: Option<&str>| {
+            let last = LastStart {
+                newest: at.map(|at| Started { at, is_exact: true }),
+                unread: unread.map(str::to_owned),
+            };
+            last.shelves_end(dyno)
+        };
+        assert_eq!(ends(Some(began), None), began);
+        assert_eq!(ends(Some(began), Some("denied")), dyno, "there may be a newer start");
+        assert_eq!(ends(None, Some("denied")), dyno);
+        assert_eq!(ends(None, None), dyno);
     }
 
     #[test]

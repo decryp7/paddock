@@ -6,7 +6,8 @@ use crate::pages::words as say;
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::dashboard::ValueTone;
 use dyno_core::widgets::popover_values::{
-    AlarmRow, AppRow, CounterRow, IssueValue, Page, PopoverSurfaceValues, PopoverValue, VolumeRow, WidgetActionId, MINUTE_SAMPLES,
+    AlarmRow, AppRow, CounterRow, IssueValue, Page, PopoverNoticeKind, PopoverSurfaceValues, PopoverValue, VolumeRow, WidgetActionId,
+    MINUTE_SAMPLES,
 };
 use dyno_core::widgets::PopoverWidget;
 use gpui::button::{Button, Kind};
@@ -15,6 +16,7 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
+use gpui::press::Still;
 use gpui::theme::Theme;
 use gpui::{
     div, px, relative, uniform_list, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -68,10 +70,13 @@ pub(crate) fn widgets(placements: &[Placement<PopoverWidget>], of: &Drawing, cx:
             .child(of.button("choose-widgets", &choose))
     });
     let known = |id: &PlacementId| of.values.placements.iter().find(|p| p.id == *id).map(|p| &p.state);
-    column(t.space.s2)
-        .children(notice)
+    // What comes by itself moves no button away between press and release.
+    let still = |id: &str, inside: Div| Still::new(format!("popup-still-{id}"), inside);
+    let list = column(t.space.s2)
         .children(empty)
-        .children(placements.iter().map(|p| of.widget(p, known(&p.id), cx)))
+        .children(placements.iter().map(|p| still(p.id.as_str(), of.widget(p, known(&p.id), cx))));
+    let notice = div().children(notice.map(|notice| notice.mb(t.space.s2)));
+    column(px(0.0)).child(still("notice", notice)).child(list)
 }
 
 fn muted(words: impl Into<SharedString>, cx: &App) -> Div {
@@ -124,7 +129,9 @@ impl Drawing<'_> {
         let area = div().id(id).w_full().rounded(t.radius.control);
         let Some(does) = self.does.clone() else { return area };
         area.cursor_pointer()
+            .tab_index(0)
             .hover(|area| area.bg(t.colors.hover))
+            .focus_visible(|area| area.bg(t.colors.pressed))
             .on_click(move |_, window, cx| does(&WidgetActionId::OpenPage(page), window, cx))
     }
 
@@ -146,8 +153,11 @@ impl Drawing<'_> {
             )
             .children(beside.map(|words| muted(words, cx).flex_none()));
         let body = match state {
-            None if self.values.notice.is_some() => muted("Not known while the agent is stopped.", cx).into_any_element(),
-            None => waits(id, cx),
+            None => match self.values.notice_kind {
+                Some(PopoverNoticeKind::AgentStopped) => muted("Not known while the agent is stopped.", cx).into_any_element(),
+                Some(PopoverNoticeKind::AgentSilent) => muted("Not known while the agent sends nothing.", cx).into_any_element(),
+                None => waits(id, cx),
+            },
             Some(state) => self.state(id, state, cx),
         };
         let name = format!("popup-{id}");
@@ -218,7 +228,9 @@ impl Drawing<'_> {
                         action: WidgetActionId::OpenPage(Page::Alarms),
                         label: "Open alarms".into(),
                     };
-                    row(t.space.s2).child(words.flex_1()).child(self.button(format!("{id}-all"), &open))
+                    row(t.space.s2)
+                        .child(words.flex_1().min_w(px(0.0)))
+                        .child(self.button(format!("{id}-all"), &open))
                 });
                 column(t.space.s1).child(self.alarms(id, rows)).children(more).into_any_element()
             }
@@ -239,11 +251,15 @@ impl Drawing<'_> {
                 let used = words::in_use(*memory_used, *memory_total, region);
                 let half = |name: String, percent, tone| {
                     let level = words::load(tone).map(|(tone, word)| badge(word, tone, cx));
-                    column(t.space.s1).flex_1().min_w(px(0.0)).child(muted(name, cx).truncate()).child(
-                        row(t.space.s1)
-                            .child(said(t.text.title, whole(percent, region)).font_weight(FontWeight::SEMIBOLD))
-                            .children(level),
-                    )
+                    column(t.space.s1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(muted(name.clone(), cx).truncate().debug_selector(|| format!("half-{name}")))
+                        .child(
+                            row(t.space.s1)
+                                .child(said(t.text.title, whole(percent, region)).font_weight(FontWeight::SEMIBOLD))
+                                .children(level),
+                        )
                 };
                 let line = minute(format!("{id}-minute").into(), "CPU, the last minute", cpu_minute);
                 let line = line.scale(Scale::Zero(Some(100.0))).color(color(*cpu_tone, t)).area();

@@ -16,8 +16,8 @@ mod words;
 use dyno_core::protocol::LiveUpdate;
 use dyno_core::time::{LocalZone, Timestamp};
 use dyno_core::widgets::popover_values::{
-    agent_stopped, is_live_push, mark_stale, not_answered, state, surface_values, Inputs, Minute, PopoverNoticeKind, PopoverState,
-    PopoverSurfaceValues, Source,
+    agent_silent, agent_stopped, is_live_push, mark_stale, not_answered, state, surface_values, Inputs, Minute, PopoverNoticeKind,
+    PopoverState, PopoverSurfaceValues, Source,
 };
 use dyno_core::widgets::{PopoverCatalogue, PopoverWidget};
 use paddock_widgets::{Catalogue, Placement, PlacementId, Refresh, Widget, WidgetState};
@@ -43,6 +43,8 @@ enum Link {
     Up,
     /// Lost at this time; the values the popup showed then, marked stale.
     Down {
+        /// Whether it stopped or is only silent.
+        kind: PopoverNoticeKind,
         /// The time of the last reading, none when there never was one.
         since: Option<Timestamp>,
         frozen: Vec<PopoverState>,
@@ -207,7 +209,17 @@ impl PopoverModel {
 
     /// The agent is gone: freeze what the popup shows as stale, until it is back.
     pub fn agent_lost(&mut self, now: Timestamp) {
-        if matches!(self.link, Link::Down { .. }) {
+        self.goes_down(PopoverNoticeKind::AgentStopped, now);
+    }
+
+    /// The agent is connected, but its readings are too old to be shown as current. The same as when it is gone.
+    pub fn agent_silent(&mut self, now: Timestamp) {
+        self.goes_down(PopoverNoticeKind::AgentSilent, now);
+    }
+
+    fn goes_down(&mut self, why: PopoverNoticeKind, now: Timestamp) {
+        if let Link::Down { kind, .. } = &mut self.link {
+            *kind = why;
             return;
         }
         let mut frozen = self.states(now);
@@ -215,6 +227,7 @@ impl PopoverModel {
         frozen.retain(|s| matches!(s.state, WidgetState::Ready { .. }));
         mark_stale(&mut frozen);
         self.link = Link::Down {
+            kind: why,
             since: self.last_reading(),
             frozen,
         };
@@ -223,12 +236,14 @@ impl PopoverModel {
         self.generation += 1;
     }
 
-    /// The agent is back: live values resume and everything is asked again.
-    pub fn agent_back(&mut self) {
-        if !matches!(self.link, Link::Up) {
+    /// A new reading came. After a trouble live values resume and everything is asked again; `true`: there was one.
+    pub fn agent_back(&mut self) -> bool {
+        let was_down = !self.agent_up();
+        if was_down {
             self.link = Link::Up;
             self.slow_is_old();
         }
+        was_down
     }
 
     /// Whether the agent is up.
@@ -303,8 +318,12 @@ impl PopoverModel {
     pub fn values(&self, now: Timestamp, zone: &dyn LocalZone) -> PopoverSurfaceValues {
         match &self.link {
             Link::Up => surface_values(None, self.states(now)),
-            Link::Down { since, frozen } => {
-                surface_values(Some((PopoverNoticeKind::AgentStopped, agent_stopped(*since, zone))), frozen.clone())
+            Link::Down { kind, since, frozen } => {
+                let notice = match kind {
+                    PopoverNoticeKind::AgentStopped => agent_stopped(*since, zone),
+                    PopoverNoticeKind::AgentSilent => agent_silent(*since, zone),
+                };
+                surface_values(Some((*kind, notice)), frozen.clone())
             }
         }
     }

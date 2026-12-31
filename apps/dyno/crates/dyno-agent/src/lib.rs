@@ -372,12 +372,14 @@ impl Running {
                 .map_err(|e| format!("could not start the issue reader: {e}"))?,
         );
         let s = shared.clone();
+        // Taken here, so that a test which brings its own afterwards isn't asked for the last start.
+        let (tools, os) = (s.extras.tools(), s.extras.os());
         threads.push(
             std::thread::Builder::new()
                 .name("dyno-extras".into())
                 .spawn(move || {
                     dyno_platform::priority::lower_current_thread();
-                    extras::run(&s)
+                    extras::run(&s, tools, os)
                 })
                 .map_err(|e| format!("could not start the extras: {e}"))?,
         );

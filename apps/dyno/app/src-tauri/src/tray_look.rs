@@ -227,7 +227,7 @@ impl OpenAlarms {
         };
     }
 
-    fn metrics(&self) -> Vec<Metric> {
+    pub(crate) fn metrics(&self) -> Vec<Metric> {
         let mut out: Vec<Metric> = Vec::new();
         for m in self.open.values() {
             if !out.contains(m) {
@@ -579,6 +579,7 @@ mod tests {
             first_seen: dyno_core::time::Timestamp(1),
             last_seen: dyno_core::time::Timestamp(1),
             repeat_count: 1,
+            times_begun: 1,
             current_value: None,
             metric,
             notes: vec![],
@@ -588,6 +589,8 @@ mod tests {
             muted: false,
             chattering: false,
             expires_at: None,
+            not_known_since: None,
+            shelved_at: None,
         }
     }
 

@@ -37,7 +37,8 @@ pub fn current_os() -> Os {
 
 struct State {
     baseline: Baseline,
-    startup: Option<(Instant, Vec<StartupObs>)>,
+    /// The list as it was read last. `None` in it: it could not be read.
+    startup: Option<(Instant, Option<Vec<StartupObs>>)>,
 }
 
 /// The baseline and its schedule.
@@ -82,7 +83,7 @@ impl UnusualCentre {
         }
         let seen = observed(&processes, &shared.network.connection_counts());
         let startup = self.startup_entries(shared);
-        // Signatures of programs the baseline has not seen, outside the baseline's lock (a check can take seconds), in one call
+        // Signatures of new programs that nobody checked yet, a few per look, outside the baseline's lock (a check can take seconds), in one call
         // of the shared signature port: never through the details port, whose lock a person's process details wait on (rule 85;
         // ADR 0108 DY-5).
         let learning = lock(&self.state).baseline.learning(t, &settings).active;
@@ -94,7 +95,7 @@ impl UnusualCentre {
                 processes
                     .iter()
                     .map(|p| (program_key(&p.name, p.exe.as_deref()), p))
-                    .filter(|(k, _)| st.baseline.is_new(k) && keys.insert(k.clone()))
+                    .filter(|(k, _)| st.baseline.needs_signature(k) && keys.insert(k.clone()))
                     .take(MAX_SIGNATURE_CHECKS)
                     .collect()
             };
@@ -104,7 +105,9 @@ impl UnusualCentre {
         let (outcome, overview) = {
             let mut st = lock(&self.state);
             let baseline_before = st.baseline.clone();
-            let outcome = st.baseline.observe(t, &settings, current_os(), &seen, &startup, &signatures);
+            let outcome = st
+                .baseline
+                .observe(t, &settings, current_os(), &seen, startup.as_deref(), &signatures);
             during();
             if let Err(e) = core.store.apply_baseline(&outcome.changes) {
                 // Not stored, so not kept or announced (Dyno ADR 0008, "Store writers"): the next look sees the same programs again.
@@ -133,29 +136,30 @@ impl UnusualCentre {
         }
     }
 
-    fn startup_entries(&self, shared: &Shared) -> Vec<StartupObs> {
+    /// What starts at login. Nothing: the list could not be read.
+    fn startup_entries(&self, shared: &Shared) -> Option<Vec<StartupObs>> {
         if let Some((at, list)) = &lock(&self.state).startup {
             if at.elapsed() < STARTUP_TTL {
                 return list.clone();
             }
         }
-        let listed = match lock(&shared.ports.startup).list() {
-            Ok(listed) => listed,
-            Err(why) => {
-                // Not kept: the next look asks again.
-                log::warn!("dyno-agent: this look at the programs is without what starts with the computer: {why}");
-                return lock(&self.state).startup.as_ref().map(|(_, list)| list.clone()).unwrap_or_default();
+        let read = lock(&shared.ports.startup).list();
+        let list = match read {
+            Ok(list) => Some(
+                list.into_iter()
+                    .filter(|e| e.state != StartupState::Disabled)
+                    .map(|e| StartupObs {
+                        id: e.id,
+                        name: e.name,
+                        exe: e.exe,
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                log::warn!("dyno-agent: what starts at login could not be read ({e}): it is not compared until the next read");
+                None
             }
         };
-        let list: Vec<StartupObs> = listed
-            .into_iter()
-            .filter(|e| e.state != StartupState::Disabled)
-            .map(|e| StartupObs {
-                id: e.id,
-                name: e.name,
-                exe: e.exe,
-            })
-            .collect();
         lock(&self.state).startup = Some((Instant::now(), list.clone()));
         list
     }
@@ -307,7 +311,7 @@ mod budget_tests {
     use dyno_core::process::{ProcessDetails, ProcessRef};
     use dyno_core::time::Timestamp;
     use dyno_core::unusual::baseline::Baseline;
-    use dyno_platform::fake::{process, Fake, FakeOp};
+    use dyno_platform::fake::{process, Fake};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -341,8 +345,8 @@ mod budget_tests {
         lock(&shared.core).latest.processes = vec![fresh];
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], vec![]),
-                startup: Some((Instant::now(), vec![])),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
         let core_store = |f: &dyn Fn(&crate::store::Store)| f(&lock(&shared.core).store);
@@ -382,8 +386,8 @@ mod budget_tests {
         // A baseline that finished learning long ago, so new programs are checked.
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], vec![]),
-                startup: Some((Instant::now(), vec![])),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
         centre.look(&shared);
@@ -391,9 +395,9 @@ mod budget_tests {
         assert_eq!(fake.signature_counts(), (1, 3), "three new programs, one signature call");
     }
 
-    /// An empty list kept for minutes would say that nothing starts with the computer (R28).
+    /// A burst of new programs: each one's turn comes, none is left out for good.
     #[test]
-    fn a_startup_list_that_could_not_be_read_is_asked_for_again_and_the_last_one_counts() {
+    fn a_signature_that_had_no_turn_is_checked_in_a_later_look() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let fake = Fake::new();
         let (shared, _, _) = Shared::build(
@@ -403,21 +407,23 @@ mod budget_tests {
             Box::new(|_| Ok(())),
         )
         .unwrap();
-        let known = StartupObs {
-            id: "a".into(),
-            name: "A".into(),
-            exe: None,
-        };
+        lock(&shared.core).latest.processes = (0..MAX_SIGNATURE_CHECKS as u32 + 2)
+            .map(|i| {
+                let mut p = process(100 + i, &format!("new{i}"), 1.0);
+                p.exe = Some(format!("/opt/new{i}/new{i}"));
+                p
+            })
+            .collect();
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(None, vec![], vec![]),
-                startup: Instant::now().checked_sub(STARTUP_TTL).map(|old| (old, vec![known.clone()])),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
-        fake.fail(FakeOp::StartupList, dyno_core::ports::PlatformError::Failed("no list".into()));
-        assert_eq!(centre.startup_entries(&shared).len(), 1);
-        let kept_at = lock(&centre.state).startup.as_ref().map(|(at, _)| *at);
-        assert!(kept_at.is_some_and(|at| at.elapsed() >= STARTUP_TTL), "the next look asks again");
+        for _ in 0..3 {
+            centre.look(&shared);
+        }
+        assert_eq!(fake.signature_counts(), (2, MAX_SIGNATURE_CHECKS + 2), "each program once");
     }
 
     /// Whether `m` is locked by someone (a `try_lock` that would block).
@@ -442,8 +448,8 @@ mod budget_tests {
         lock(&shared.core).latest.processes = vec![process(100, "newcomer", 1.0)];
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], vec![]),
-                startup: Some((Instant::now(), vec![])),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
         let held = std::cell::Cell::new(None);

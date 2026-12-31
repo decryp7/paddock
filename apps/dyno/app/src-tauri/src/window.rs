@@ -92,7 +92,7 @@ impl Main {
         let Some(place) = act.place() else { return };
         self.go(place.id, window, cx);
         self.focus.focus(window, cx);
-        act.on(&self.page, cx);
+        act.on(&self.page, window, cx);
     }
 
     fn open(&mut self, place: &'static Place, window: &mut Window, cx: &mut Context<Self>) {

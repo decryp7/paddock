@@ -3,7 +3,7 @@
 
 use crate::args::TopBy;
 use crate::connection::AgentInfo;
-use dyno_core::alarms::{Alarm, AlarmState};
+use dyno_core::alarms::{AlarmList, AlarmState};
 use dyno_core::counters::{CounterHit, CounterObject, CounterObjectList, CounterReading, CounterUnit};
 use dyno_core::diagnosis::Diagnosis;
 use dyno_core::grouping::AppGroup;
@@ -225,19 +225,23 @@ fn severity(s: Severity) -> &'static str {
 }
 
 /// Alarms as a list.
-pub fn alarms_text(alarms: &[Alarm]) -> String {
-    if alarms.is_empty() {
+pub fn alarms_text(list: &AlarmList) -> String {
+    if list.alarms.is_empty() {
         return "No alarms need attention.\n".into();
     }
     let mut out = String::new();
-    for a in alarms {
+    for a in &list.alarms {
         let state = match a.state {
             AlarmState::Active => "active",
             AlarmState::Acknowledged => "acknowledged",
             AlarmState::Cleared => "cleared",
             AlarmState::ClearedUnacknowledged => "cleared, not acknowledged",
         };
-        out += &format!("#{:<5} {:<9} {} ({state})\n", a.id, severity(a.severity), a.title);
+        let known = a.not_known_since.map_or("", |_| "; not known whether it still is");
+        out += &format!("#{:<5} {:<9} {} ({state}{known})\n", a.id, severity(a.severity), a.title);
+    }
+    for why in &list.not_read {
+        out += &format!("{why}\n");
     }
     out
 }
@@ -505,7 +509,22 @@ mod tests {
 
     #[test]
     fn alarms_and_counters_read_as_lines() {
-        assert!(alarms_text(&[]).contains("No alarms"));
+        assert!(alarms_text(&AlarmList::default()).contains("No alarms"));
+        let mut e = dyno_core::alarms::AlarmEngine::new(Default::default(), dyno_core::time::FixedZone::shared(0));
+        let seen = |condition| {
+            let o = dyno_core::alarms::feed::from_threshold("busy", condition);
+            o.into_event(Timestamp(1))
+        };
+        e.apply(seen(dyno_core::alarms::feed::Condition::Holds));
+        e.apply(seen(dyno_core::alarms::feed::Condition::NotKnown));
+        let partly = alarms_text(&AlarmList {
+            alarms: e.alarms(),
+            not_read: vec!["Damaged: 1.".into()],
+        });
+        assert!(
+            partly.contains("(active; not known whether it still is)") && partly.ends_with("Damaged: 1.\n"),
+            "{partly}"
+        );
         let objects = CounterObjectList {
             objects: vec![CounterObjectSummary {
                 name: "Memory".into(),

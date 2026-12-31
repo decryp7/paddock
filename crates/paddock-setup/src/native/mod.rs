@@ -93,20 +93,24 @@ impl Sink for Shared<'_> {
     }
 }
 
+/// The proof that libraries which are loaded later come only from Windows' own folder. [`main`] asks for it, so no program can forget it.
+#[derive(Debug)]
+pub struct OnlySystemLibraries(());
+
 /// Looks for libraries that are loaded later only in Windows' own folder. The first call of the program; for those at the start see build.rs.
-pub fn only_system_libraries() -> std::io::Result<()> {
+pub fn only_system_libraries() -> std::io::Result<OnlySystemLibraries> {
     use windows_sys::Win32::System::LibraryLoader::{
         LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
     };
     // SAFETY: the call takes a documented number and no memory of ours.
     match unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
         0 => Err(std::io::Error::last_os_error()),
-        _ => Ok(()),
+        _ => Ok(OnlySystemLibraries(())),
     }
 }
 
 /// Runs a command line; returns the process exit code.
-pub fn main(argv: &[String]) -> i32 {
+pub fn main(argv: &[String], _: OnlySystemLibraries) -> i32 {
     #[cfg(feature = "test-seams")]
     if let Err(e) = test_seams::apply() {
         eprintln!("paddock-setup: {e}");

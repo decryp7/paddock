@@ -166,6 +166,10 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::Settings => Ok(Reply::Settings(Box::new(lock(&shared.core).settings.clone()))),
         Request::SaveSettings { settings, base_revision } => save_settings(shared, settings, base_revision, &|| {}),
         Request::UpsertAlertRule { rule } => {
+            // A new rule may get the id of one that was deleted, but never its mute: nobody would hear of it.
+            if lock(&shared.core).settings.custom_alerts.iter().all(|r| r.id != rule.id) {
+                unmute_own(shared, &rule.id)?;
+            }
             let mut core = lock(&shared.core);
             core.change_settings(&shared.dirs, |settings| {
                 settings.revision += 1;
@@ -184,6 +188,10 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
             })?;
             let s = core.settings.clone();
             drop(core);
+            unmute_own(shared, &id).map_err(|e| AgentError {
+                message: format!("The rule is deleted, but it is still in the list of muted rules. {}", e.message),
+                ..e
+            })?;
             shared.wake_sampler();
             Ok(Reply::Settings(Box::new(s)))
         }
@@ -313,11 +321,11 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::ForgetBaseline => shared.unusual.forget(shared).map(|o| Reply::Unusual(Box::new(o))),
         Request::Alarms { filter } => {
             let t = now();
-            Ok(Reply::Alarms(lock(&shared.core).alarms.list(&filter, t)))
+            Ok(Reply::AlarmList(lock(&shared.core).alarms.list(&filter, t)))
         }
         Request::AlarmStats => {
-            let t = now();
-            Ok(Reply::AlarmStats(Box::new(lock(&shared.core).alarms.stats(t))))
+            let core = lock(&shared.core);
+            Ok(Reply::AlarmStats(Box::new(core.alarms.stats(&core.settings.custom_alerts))))
         }
         Request::OldHistory => Ok(Reply::OldHistory(Box::new(lock(&shared.core).old_history.clone()))),
         Request::OldHistorySeen => {
@@ -575,6 +583,17 @@ pub(crate) fn follow_saved_maps(shared: &Shared, s: dyno_core::disk::settings::S
     }
 }
 
+/// Takes the mute of the person's own rule away, when there is one.
+fn unmute_own(shared: &Shared, id: &str) -> Result<(), AgentError> {
+    use dyno_core::alarms::feed::{from_threshold, Condition};
+    let rule = from_threshold(id, Condition::Over).rule();
+    let is_muted = lock(&shared.core).alarms.stats(&[]).muted.contains(&rule);
+    if is_muted {
+        alarm_event(shared, AlarmEvent::Mute { rule, muted: false })?;
+    }
+    Ok(())
+}
+
 /// Applies an alarm event, pushes its changes and answers the changed alarms.
 fn alarm_event(shared: &Shared, event: AlarmEvent) -> Answer {
     alarm_event_with(shared, event, &|| {})
@@ -587,7 +606,9 @@ fn alarm_event_with(shared: &Shared, event: AlarmEvent, between: &dyn Fn()) -> A
     let changes = {
         let mut core = lock(&shared.core);
         let core = &mut *core;
-        core.alarms.apply(&core.store, event)
+        core.alarms
+            .try_apply(&core.store, event)
+            .map_err(|e| internal(format!("The change of the alarm could not be saved: {e}")))?
     };
     between();
     let alarms: Vec<Alarm> = changes.iter().map(|c| c.alarm.clone()).collect();
@@ -649,7 +670,7 @@ fn history(shared: &Shared, range: dyno_core::history::HistoryRange, end: Option
             let issues = s.issues(w.from, w.to, 20_000).map_err(internal)?;
             let days = dyno_core::issues::crash_days(&issues, w.from, w.to, core.zone.as_ref());
             let any = days.iter().any(|d| d.crashes > 0);
-            dyno_core::issues::crashes_counted(days, any, &shared.issues.snapshot().0)
+            crashes(shared, s, days, any, w.from, w.to)?
         },
         core_points: {
             let raw = s.core_points(w.tier, w.from, w.to).map_err(internal)?;
@@ -701,6 +722,20 @@ pub(crate) fn facts(shared: &Shared, wants: Wants) -> Result<ReadAt<SystemFacts>
     shared.facts.get(wants, |_| Ok(lock(&shared.ports.facts).facts()))
 }
 
+/// App crashes that the store has for `[from, to)`, and what of that time was not read.
+fn crashes<T>(
+    shared: &Shared,
+    store: &crate::store::Store,
+    seen: T,
+    any: bool,
+    from: Timestamp,
+    to: Timestamp,
+) -> Result<Reading<dyno_core::issues::Counted<T>>, AgentError> {
+    let read = store.issues_read(now()).map_err(internal)?;
+    let (logs, _) = shared.issues.snapshot();
+    Ok(dyno_core::issues::crashes_counted(seen, any, &logs, &read, from, to))
+}
+
 /// Something of the store that the health score needs, or its gap among `unread`.
 fn or_unread<T: Default>(what: &'static str, read: Result<T, AgentError>, unread: &mut Vec<(&'static str, String)>) -> T {
     read.unwrap_or_else(|e| {
@@ -748,6 +783,9 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
         },
         t,
     );
+    if !alarms.not_read.is_empty() {
+        unread.push(("Open alarms", alarms.not_read.join(" ")));
+    }
     let report = assess(&HealthInput {
         now: t,
         sample: &sample,
@@ -756,14 +794,20 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
         forecasts: &trends,
         anomalies: &anomalies,
         crashes_7d: match core.store.count_issues(dyno_core::issues::IssueKind::AppCrash, t.minus(7 * DAY), t) {
-            Ok(n) => dyno_core::issues::crashes_counted(n, n > 0, &shared.issues.snapshot().0),
+            Ok(n) => crashes(shared, &core.store, n, n > 0, t.minus(7 * DAY), t).unwrap_or_else(|e| {
+                log::error!(
+                    "dyno-agent: health could not read from the store which logs were read: {}",
+                    e.message
+                );
+                Reading::unavailable(crate::store::UNREAD)
+            }),
             Err(e) => {
                 log::error!("dyno-agent: health could not read the crashes from the store: {e}");
                 Reading::unavailable(crate::store::UNREAD)
             }
         },
         lifespans: &lifespans,
-        alarms: &alarms,
+        alarms: &alarms.alarms,
         unread,
     });
     // Bookkeeping for the weekly report's trend (one row per hour; a failed write loses one point, nothing else).
@@ -824,7 +868,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         })
         .collect();
     let seen = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
-    let crashes = dyno_core::issues::crashes_counted(seen, seen > 0, &shared.issues.snapshot().0);
+    let crashes = crashes(shared, s, seen, seen > 0, from, to)?;
     let disks = s
         .disk_free(from.minus(14 * DAY), to)
         .map_err(internal)?
@@ -967,7 +1011,7 @@ mod tests {
     use dyno_core::settings::Settings;
     use dyno_core::widgets::dashboard::{Thresholds, ValueTone};
     use dyno_core::widgets::{DashboardKind, DashboardWidget, Metric};
-    use paddock_widgets::Edit;
+    use paddock_widgets::{Edit, Widget};
 
     /// Dyno ADR 0034, P2-3: a request that read an alarm's change before another request changed and pushed it must not push it over
     /// the newer change: what a connected app is told last for the alarm is the state the engine ended in.
@@ -1014,9 +1058,78 @@ mod tests {
         assert!(first.is_ok());
         let (told, _) = pending.alarms.take();
         let ended = lock(&shared.core).alarms.list(&AlarmFilter::default(), Timestamp(2_000_000));
-        assert_eq!(ended.len(), 1);
+        assert_eq!(ended.alarms.len(), 1);
         let last = told.last().expect("the app was told");
-        assert_eq!(last.alarm.state, ended[0].state, "the app ends in the state the engine ended in");
+        assert_eq!(
+            last.alarm.state, ended.alarms[0].state,
+            "the app ends in the state the engine ended in"
+        );
+    }
+
+    /// A person's change that was not saved is an error for them, never "done". And while the saved alarms can't be read, nobody says that
+    /// there are none.
+    #[test]
+    fn unsaved_changes_and_unread_alarms_are_said() {
+        use dyno_core::widgets::popover::PopoverKind;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _sensors, _processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let mute = |rule: &str| AlarmEvent::Mute {
+            rule: rule.into(),
+            muted: true,
+        };
+        let commits = lock(&shared.core).store.count_commits();
+        commits.fail(true);
+        let refused = alarm_event(&shared, mute("alert:a")).unwrap_err();
+        assert!(
+            refused.message.starts_with("The change of the alarm could not be saved"),
+            "{refused:?}"
+        );
+        commits.fail(false);
+        alarm_event(&shared, mute("alert:a")).unwrap();
+
+        let popup = || {
+            let placements = lock(&shared.core).settings.popover.layout().placements.clone();
+            let alarms = placements.iter().find(|p| p.widget.kind() == PopoverKind::ActiveAlarms).unwrap();
+            let states = crate::popover::values(&shared, std::slice::from_ref(&alarms.id)).unwrap();
+            format!("{states:?}")
+        };
+        assert!(popup().contains("All clear."), "{}", popup());
+        let has_history = || {
+            let files = crate::diagnostics::collect(&shared);
+            (files.files.iter().any(|f| f.name.contains("alarms/history")), files.notes)
+        };
+        let health_unread = || {
+            lock(&shared.core).recent.push_back(dyno_platform::fake::quiet_sample(now()));
+            let report = health(&shared, Wants::WhatIsKept).unwrap();
+            format!("{report:?}")
+        };
+        assert!(!health_unread().contains("Open alarms"));
+        let about_alarms = |notes: Vec<String>| notes.into_iter().filter(|n| n.contains("alarms")).collect::<Vec<_>>();
+        assert_eq!(about_alarms(has_history().1), Vec::<String>::new());
+        {
+            let mut core = lock(&shared.core);
+            let core = &mut *core;
+            core.store
+                .exec_for_test("ALTER TABLE alarms RENAME TO away; ALTER TABLE alarm_events RENAME TO away_too");
+            core.alarms.reload(&core.store);
+        }
+        assert!(!popup().contains("All clear.") && popup().contains("read alarms"), "{}", popup());
+        assert!(
+            health_unread().contains("Open alarms"),
+            "health says that alarms are missing from its judgement"
+        );
+        let (there, notes) = has_history();
+        assert!(
+            !there && notes.iter().any(|n| n.contains("changes of the alarms could not be read")),
+            "the problem report says it: {notes:?}"
+        );
     }
 
     /// Whether `m` is locked by someone (a `try_lock` that would block).
