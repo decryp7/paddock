@@ -57,8 +57,10 @@ An app on the kit has no gates workflow of its own and no copy of a kit script. 
    `textAudits` (`[{ package, test, reads }]`, user decision 270: the app's tests that read the source text of files outside the app, with the files (paths or globs, repository-relative) they read; read through `tools/paddock-dev/src/text_audits.rs`. The planner puts the ones a change reaches into the plan, `./dev plan --ci` names each one of an inactive app NOT MEASURED, the push check runs them in the `text-audits` row, and conformance C189 finds an undeclared one.)
    An app with host legs needs `include = [{ path = "ci.toml", optional = true }]` in its `.cargo/config.toml` and `.cargo/ci.toml`
    in its `.gitignore` (`build-folder` fails the leg otherwise).
-2. **An app releases nothing until its GPUI version (roadmap 1706):** it has no release workflow. One that has a workflow of its
-   own says so in its contract (`releaseProof` `{"none": "<why>"}`), and `./dev ci rule54` leaves it out with that reason. The workflow's name marks only that app in the plan (`appOfWorkflow`).
+2. **An app gets its release workflow, `<app>-release.yml`, with its GPUI version (roadmap 1706);** Dyno has one, and its contract's
+   `releaseProof` names the jobs that must have passed. Until then an app releases nothing. An app that has a workflow for its
+   gates but no release yet (Debrief) says so in its contract (`releaseProof` `{"none": "<why>"}`), and `./dev ci rule54` leaves it out with
+   that reason; its first release replaces the entry. The workflow's name marks only that app in the plan (`appOfWorkflow`).
 3. **Delete the copies**, after checking each is the kit's (diff it; port any behaviour the copy has and the kit lacks into the kit as a
    parameter or a default, with a test in `conformance/test/`, never keep the copy): `scripts/commit-lint.mjs`
    (`./dev conformance commit-lint`, run by the push gate and by C23 in `ci.yml`'s conformance job), `scripts/export-diagrams.sh`

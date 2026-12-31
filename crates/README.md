@@ -101,7 +101,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
 | `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
-| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS, Windows and Linux built, the AppImage not packed yet |
+| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS, Windows and Linux |
 | `paddock-codesign` | the seal of an app for macOS: seals from the inside out with Apple's `codesign`, reads what a seal says (roadmap 1928) | yes (every GPUI app); without an identity so far |
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, trial, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-run` | runs one command and says what became of it: run log, end record, hang detector, record of its programs, secrets masked in everything written; and the front of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng`, by the name the program is called as. Knows nothing of the project around it; its smallest program is `run` | yes (`./dev run`, the push gate, `./dev ci step`); built |
@@ -1866,7 +1866,12 @@ anything: "profile `dist` is not defined". Packages are never built incrementall
   them from `Spec::updates`), `paddock-setup` in its `self-test` for its key. A package without a key or an address is refused, and so is a `paddock-setup` that has another key than the app, that was
   built for another app or that has the feature `test-seams`.
 - A package is made for a release or to try (`Purpose`). One to try never has the key for updates, also when the job has one, and its file is called
-  `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY` isn't built.
+  `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY`, or without its commit in
+  `PADDOCK_BUILD_COMMIT`, isn't built.
+- The compiler writes the names of the build's folders into a program. Every package is built with other names for them (`/cargo`, `/rust`, `/paddock`, `/paddock-target`), and a program that
+  still holds the name of a person's folder on the building computer goes into no package.
+- Windows opens a console window for some programs. `windows.console` in `bundle.toml` names those side programs; any other one that opens one is a fault, and so is a
+  named one that has none.
 - A release for macOS is sealed with our certificate, else it is refused: macOS knows an app by its name and its certificate, so an updated one keeps the
   rights that a person gave the last one. The certificate lies on the Mac runner; `tools/mac-ci-signing.sh unlock` names it to the bundler.
 - `macos.helper` names the side program that an administrator's right installs. On a Mac it is built and sealed before everything else, and every other

@@ -17,6 +17,8 @@ helper = "paddock-dyno-helper"
 
 [windows]
 icon = "icons/icon.ico"
+# The agent isn't one of them: it starts at every login, and its window would stay as long as it runs.
+console = ["dyno", "paddock-dyno-bench", "paddock-dyno-bench-gpu", "paddock-dyno-helper"]
 
 [windows.helper]
 program = "paddock-dyno-helper"

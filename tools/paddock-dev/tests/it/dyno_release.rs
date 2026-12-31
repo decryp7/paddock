@@ -189,6 +189,30 @@ fn the_signing_job_names_its_image_by_hash() {
     }
 }
 
+/// `./dev bundle make` and `finish` build the bundler. In a job's own checkout they know no folder for it, unless the job made one
+/// (run 15038: packed and signed, and then the last look could not start).
+#[test]
+fn every_job_that_starts_the_bundler_has_a_build_folder_first() {
+    let doc = parse(&text());
+    let mut asked = Vec::new();
+    for (id, job) in doc["jobs"].as_hash().unwrap() {
+        let starts = |step: &Yaml| {
+            let run = step["run"].as_str().unwrap_or_default();
+            run.contains("./dev bundle make") || run.contains("./dev bundle finish")
+        };
+        let Some(first) = steps(job).iter().position(starts) else {
+            continue;
+        };
+        let id = id.as_str().unwrap();
+        let folder = steps(job)[..first]
+            .iter()
+            .any(|step| step["uses"].as_str() == Some("./.gitea/actions/build-folder"));
+        assert!(folder, "{id} starts the bundler without the action build-folder before it");
+        asked.push(id);
+    }
+    assert_eq!(asked, ["bundle", "check"]);
+}
+
 /// What in the actions and workflows below `steps` takes over a file that an earlier run kept, also in a run for a tag. `asked` is whether a
 /// step around it is left out there already.
 fn kept(steps: &[Yaml], at: &str, asked: bool, seen: &mut BTreeSet<String>) -> Vec<String> {

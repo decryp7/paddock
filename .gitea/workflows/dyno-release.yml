@@ -310,6 +310,7 @@ jobs:
         run: |
           # A pasted secret often ends with a line break.
           PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
+          PADDOCK_BUILD_COMMIT=$(git rev-parse --verify 'HEAD^{commit}'); export PADDOCK_BUILD_COMMIT
           if ./dev bundle make --release apps/dyno/app/src-tauri "$RUNNER_TEMP/unsealed" > "$RUNNER_TEMP/unsealed.log" 2>&1; then
             echo "::error::A release for macOS was made without our seal."
             exit 1
@@ -326,6 +327,9 @@ jobs:
         run: |
           # A pasted secret often ends with a line break.
           PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
+          # Dyno names its commit in the About window and in a problem report, and `dyno agent --version` prints it. Asked of the checkout that is
+          # built: in a run for a tag, the server's own word for it could be the number of the tag.
+          PADDOCK_BUILD_COMMIT=$(git rev-parse --verify 'HEAD^{commit}'); export PADDOCK_BUILD_COMMIT
           ./dev bundle make --release apps/dyno/app/src-tauri "$RUNNER_TEMP/packages"
 
       # Also when a step above failed or the job was cancelled. Both are tried, whatever the other one said. When the runner itself was killed,
@@ -547,6 +551,15 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
+      # The conformance tests ask for it before a build folder. On Linux it does nothing.
+      - uses: ./.gitea/actions/stable-workspace
+
+      # `./dev bundle finish` builds the bundler there.
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+          name: dyno-check
+
       - name: Receive the signed packages
         env:
           SUMS: ${{ needs.sign.outputs.sums }}
@@ -602,7 +615,7 @@ jobs:
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: dyno-texts
-          path: release/*
+          path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/release/*
           if-no-files-found: error
           retention-days: 7
 
@@ -723,6 +736,16 @@ jobs:
             done
           fi
           echo "$TAG has its page."
+
+          # The addresses that installed copies download from, asked as they do it, for the first byte. A version to try is asked too: so it shows
+          # a wrong address before the first version for everybody.
+          addresses=$(jq -er '.platforms[].url' texts/latest.json | sort -u)
+          while read -r address; do
+            if ! curl -sSL --fail --max-time 60 --range 0-0 -o /dev/null "$address"; then
+              echo "::error::publish: nobody can download $address, and installed copies would try to. They were told nothing of $VERSION. Next: look at the page of $TAG. If a file has another name there, repair the cause and release a higher number. If not, run this job again."
+              exit 1
+            fi
+          done <<< "$addresses"
 
           if [ "$whole" = false ]; then
             echo "::notice::$TAG is a version to try: it has its page, and no installed copy updates to it."

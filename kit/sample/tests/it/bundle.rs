@@ -56,17 +56,26 @@ fn built(folder: &Path) -> std::path::PathBuf {
 #[cfg(windows)]
 #[test]
 fn the_built_program_goes_into_a_folder_without_a_fault() {
+    use paddock_bundle::check::Fault;
     use paddock_bundle::{stage, windows};
+    // Three findings are true of programs that are built for a test. The sample has a console in a debug build. And `paddock-setup` is a
+    // program of the sample's own crate here, so both its version text and its numbers are the sample's.
+    let of_a_test_build = [
+        (Fault::Console, "paddock-sample.exe"),
+        (Fault::Version, "paddock-setup.exe"),
+        (Fault::Version, "paddock-setup.exe"),
+    ];
     let (mut source, folder) = (source(), paddock_testkit::tempdir());
     let programs = built(folder.path());
     let package = folder.path().join("package");
     stage::write(&windows::items(&source).unwrap(), &programs, &package).unwrap();
-    assert_eq!(windows::start(&package, &source).unwrap(), []);
+    let found = windows::start(&package, &source).unwrap();
+    let kinds: Vec<_> = found.iter().map(|f| (f.fault, f.place.as_str())).collect();
+    assert_eq!(kinds, of_a_test_build, "{found:?}");
     source.purpose = Purpose::Release;
-    asked_for_a_key(
-        &windows::start(&package, &source).unwrap(),
-        &["paddock-sample.exe", "paddock-setup.exe"],
-    );
+    let mut found = windows::start(&package, &source).unwrap();
+    found.retain(|f| !of_a_test_build.contains(&(f.fault, f.place.as_str())));
+    asked_for_a_key(&found, &["paddock-sample.exe", "paddock-setup.exe"]);
 }
 
 /// One `bundle.toml` serves every system. `paddock-setup` installs updates where that needs an administrator, and the bundler brings it

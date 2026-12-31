@@ -98,6 +98,36 @@ The rules below still hold. The program that applied them, `scripts/bench/busy-h
 
 ## Results of shared tooling
 
+### 2027-01-01, Dyno's packages with the profile `dist` (feat/dyno-release-lines, roadmap 1597)
+
+- **Commit:** before: run 14944, which built with `release`. After: runs 15038 (tree f6854f9c1a), 15066 (a9e72714ce) and 15084 (f48541387d),
+  all with `dist`: optimised across crates (`lto = "thin"`, one code unit per crate) and stripped.
+- **Machine:** the Linux and the Windows runner of dyno-release.yml.
+- **Load:** the runners' other jobs ran beside them and were not recorded. On Windows the nightly backup of its host ran during 15084.
+- **Build:** the version 1.2.0 to try, with a throw-away update key. No macOS package in any of these runs.
+- **Command:** `./dev bundle make` in the job `bundle`; the times are Cargo's own `Finished` lines.
+- **Runs:** one of each. "Cold" means that the compiler cache could not know the settings yet, "warm" that a run before had filled it.
+- **Numbers:**
+
+  | Measure | 14944, `release` | 15038, `dist`, cold | 15066, `dist`, warm | 15084, `dist` with the folders renamed, cold |
+  |---|---|---|---|---|
+  | Linux: Dyno | 3 min 46 s | 7 min 49 s | 6 min 54 s | 7 min 41 s |
+  | Linux: `paddock-setup` | 24.5 s | 19.7 s | 15 s | 1 min 4 s |
+  | Linux: whole job | 7 min 27 s | 9 min 42 s | 9 min 20 s | 10 min 52 s |
+  | Linux: Rust answers from the cache | not read | 29.5 % | 99.2 % | 13.5 % |
+  | Windows: Dyno | 19 min 38 s | 14 min 55 s | 10 min 39 s | 13 min 52 s |
+  | Windows: `paddock-setup` | 1 min 50 s | 51 s | 16.7 s | 1 min |
+  | Windows: whole job | 44 min 45 s (red) | 23 min 39 s | 21 min 51 s | 20 min 36 s |
+  | Windows: Rust answers from the cache | not read | 0 % | 93.7 % | 0 % |
+  | Linux packages together, bytes | 90,017,506 | 76,816,221 | 76,821,591 | 76,819,942 |
+  | AppImage, bytes | not read | 41,576,952 | 41,576,952 | 41,572,856 |
+  | `.deb`, bytes | not read | 31,086,720 | 31,094,316 | 31,092,028 |
+  | Windows installer, bytes | none, the run was red | 25,569,755 | 25,576,070 | 25,574,203 |
+
+- **Notes:** the Linux packages are 15 % smaller, and Linux builds Dyno about twice as long. That a warm run is only 1 to 4 minutes faster fits the
+  last step, the optimising across crates, which no cache keeps. The shorter Windows times are not a gain of the profile: 14944 ran beside other
+  work that was not recorded. The size of the Windows installer before the profile is not measured.
+
 ### 2026-12-27, one small file flushed to the disk (feat/record-machine-at-red, roadmap 1830)
 
 - **Commit:** a program of its own, written before the code on 4c828ee225; it does what `answers` in `crates/paddock-run/src/launch/disk.rs` does.

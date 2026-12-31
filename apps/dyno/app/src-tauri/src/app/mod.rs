@@ -19,7 +19,7 @@ use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Entity, Global, Result, SharedString};
-use paddock_desktop::about::About;
+use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
@@ -291,14 +291,16 @@ fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
 }
 
 fn start_about(new: NewVersions, cx: &mut App) -> Result<()> {
-    let facts = |records| {
-        let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
-        for (id, title, text) in LEGAL {
-            facts = facts.legal(id, title, text)?;
-        }
-        Ok(facts)
-    };
-    new.start(facts, cx)
+    new.start(|records| about(crate::BUILD_COMMIT, records), cx)
+}
+
+/// What the About window says about a program that was built from `commit`.
+fn about(commit: Option<&str>, records: Arc<RecordStore>) -> Result<About> {
+    let mut facts = About::new(names::NAME, VERSION, records).build(commit, None).changelog(CHANGELOG);
+    for (id, title, text) in LEGAL {
+        facts = facts.legal(id, title, text)?;
+    }
+    Ok(facts)
 }
 
 /// The app's own folders. `dyno mcp` looks in them for the way to this window, so the agent's folder below them would not do.

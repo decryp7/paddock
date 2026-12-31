@@ -31,7 +31,8 @@ Each package holds the window, the agent, the command `dyno`, the two benchmark 
 (`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage can't install the helper: Dyno says so and names the .deb.
 
 **A package to try,** made by hand: `./dev bundle make` builds Dyno for the system it runs on, and `./dev bundle tools` fetches what that needs. It needs no key. Its
-name has `.dev` in it, and it can't update itself. Only `./dev bundle make --release` makes packages for everybody; that needs the public key and, on a Mac, our seal.
+name has `.dev` in it, and it can't update itself. Only `./dev bundle make --release` makes packages for everybody; that needs the public key, the
+commit in `PADDOCK_BUILD_COMMIT` (`git rev-parse HEAD`) and, on a Mac, our seal.
 
 **macOS: the seal.** Dyno is sealed with our own certificate, which lives in the keychain of the Mac that builds ([dev-setup.md](../../../docs/dev-setup.md)). Every version has the same
 seal, so macOS keeps the rights that a person gave Dyno when it updates itself. A release without this seal is refused. Apple doesn't know the certificate, so the first start needs
@@ -87,7 +88,8 @@ Only the release bot may make a tag, so the workflow can't make this release its
 In this order, on one commit. A later commit begins again at step 3.
 
 1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section and date it to the day of the tag: `## [1.2.0] - <date>`. It becomes the text of the
-   release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code.
+   release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code. It
+   names no roadmap number and no name that only the code knows. `./dev branches open` shows no repair of Dyno that hasn't landed.
 2. Set the version in `apps/dyno/Cargo.toml`, renew the lock files and the status line of the README. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
    does nothing for Dyno, and the release ends red. `main` is green.
 3. Rehearse: `./dev ci dispatch dyno-release.yml --ref main --input gates=true --max 3h`. Every job but `publish` has to be green.
@@ -102,8 +104,8 @@ In this order, on one commit. A later commit begins again at step 3.
 - **macOS, the agent's view** (ADR [0026](adr/0026-macos-sockets-from-the-kernel-list.md)), in your own login session, because CI's Mac has none (ADR 0120, ER-60): install Dyno, let the
   start at login start the agent, open Network and see a connection of a program other than Dyno, and no "only its own sockets" message. Only this proves that the installed agent sees the
   whole list; a start from a terminal doesn't count.
-- **`paddock-setup.exe`:** take it out of the rehearsal's installer with 7-Zip. Its properties, page "Details", name the version of its crate and Paddock. Look for folders of the build
-  machine in it with `strings`, and write down what you find. That doesn't block the tag, but its SHA-256 then differs from machine to machine ("Windows Security false positives" below).
+- **The commit:** with each installed package, `dyno agent --version` and Dyno's About window name the rehearsal's commit. Where `dyno` lies on each system: [cli.md](cli.md).
+- **Starts and quits**, on each system: start Dyno, open a few pages, choose "Quit and stop measuring". No program of Dyno is left, and the next start reports no crash.
 - **Benchmarks on Linux:** the benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
 - **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file). A failure blocks the tag.
 - **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those packages, in the
@@ -128,9 +130,9 @@ to keep its bytes:
 - **Its own version.** `paddock-setup` has the version of its crate (`crates/paddock-setup/Cargo.toml`), not the app's. `FileVersion` and the
   installer's `check-version` use it (read from the embedded file at compile time, include v5). Change the crate version only when the program's
   code or constants change; an app release alone leaves the hash as it was.
-- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; CI replaces only the name of its build folder
-  (`--remap-path-prefix`). **Nothing checks the finished program for this today:** the scripts that replaced the other folders and looked at the version resource, the `asInvoker`
-  manifest and build paths went with the web apps (last at commit `d4a3f7b985`). Look by hand, under "Checks by hand" above.
+- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`. In every program that people get, the bundler gives other names to the folders of the build
+  (`--remap-path-prefix`: `/cargo`, `/rust`, `/paddock`, `/paddock-target`), and it refuses a program that still holds the name of a person's folder on the computer that built it. It also compares the
+  finished program's version and product name. **Nothing compares its bytes from release to release today.**
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
   whenever the toolchain does): the same commit built three times from clean target folders, with app versions 1.1.1, 1.2.0 and 1.3.0, gave the same
   sha256 (see the commit body of the change). One of the three was built from a second checkout path. **Not measured:** the Windows runner
