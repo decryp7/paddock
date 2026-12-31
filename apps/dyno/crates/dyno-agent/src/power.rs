@@ -760,11 +760,9 @@ pub fn run(shared: &Arc<Shared>) {
 mod tests {
     use super::*;
     use dyno_core::power::timed::{Repeat, TimedAction};
+    use paddock_testkit::HANG_GUARD;
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
-
-    /// A guard against a hung run, never the expected wait.
-    const HANG_GUARD: Duration = Duration::from_secs(30);
 
     /// "While a program runs" follows the very program that was chosen. Another one with its number isn't it.
     #[test]

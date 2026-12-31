@@ -449,6 +449,7 @@ mod tests {
 
     /// DY-2 (ADR 0108, guard D): the account list is read once, not twice per sweep (every page of the Processes list and both
     /// sweeps of a Traffic answer took one): `dscl` starts twice on the first read, then not again until the list may have changed.
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_account_list_is_read_once_and_again_when_it_may_have_changed() {
         use crate::runner::Counted;
@@ -516,6 +517,7 @@ mod tests {
     /// P1 of the DY-2 review (redaction): a person whose account is not in the kept list (made since it was read; Windows has
     /// no account database to watch, and macOS misses an edit in place) makes the list be read again at once, within the TTL,
     /// so their paths are never shown to another account unredacted.
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn an_owner_missing_from_the_kept_list_reads_it_again_at_once() {
         use paddock_proc::starts::{assert_starts, at_most_or_none};
@@ -582,6 +584,7 @@ mod tests {
 
     /// Second review P2-a: the P1 fix on a Windows host, where no account database tells the cache it is stale: an owner with a
     /// new profile's SID forces exactly one `reg` run, and its home is in the list. Pure, so it runs on every OS.
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn a_windows_owner_missing_from_the_kept_profile_list_reads_it_again_once() {
         use paddock_proc::starts::{assert_starts, at_most_or_none};
@@ -636,6 +639,7 @@ mod tests {
     }
 
     fn filetime_plus(t: SystemTime) -> SystemTime {
+        // clock: data — a later time of a file
         t + Duration::from_secs(10)
     }
 

@@ -945,7 +945,7 @@ mod tests {
             total_bytes: None,
             live: Arc::new(LiveWorkers::default()),
             spawn: os_spawn,
-            stat_limit: std::time::Duration::from_secs(30),
+            stat_limit: paddock_testkit::HANG_GUARD,
             listing_progress_every: LISTING_PROGRESS_EVERY,
             reasons: ReasonContext {
                 os: Os::MacOs,
@@ -1589,11 +1589,7 @@ mod tests {
         let c = std::thread::spawn(move || cancelling.cancel());
         // Let the retry go on only once the cancel has begun (it flags the stop, then waits for the gate the held retry owns): a cancel
         // that arrives after the pass ended is rightly a no-op, which is not what this test is about.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !w2.stopped.load(Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < deadline, "the cancel never began");
-            std::thread::yield_now();
-        }
+        paddock_testkit::wait_until("the cancel to begin", || w2.stopped.load(Ordering::SeqCst));
         hold2.open();
         t.join().unwrap().unwrap();
         c.join().unwrap();

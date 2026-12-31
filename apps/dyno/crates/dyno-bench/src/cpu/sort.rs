@@ -112,6 +112,7 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn a_short_run_reports_a_positive_rate() {
         assert!(mega_elements_per_second(Duration::from_millis(5), 4096) > 0.0);

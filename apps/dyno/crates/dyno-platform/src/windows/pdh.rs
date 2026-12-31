@@ -283,6 +283,7 @@ mod tests {
     fn reads_counters_on_this_machine() {
         let mut s = SysinfoSensors::new(Box::new(WinProbe::new()));
         let _ = s.sample(Timestamp(0)).unwrap();
+        // clock: data — the time between two readings
         std::thread::sleep(std::time::Duration::from_millis(300));
         let x = s.sample(Timestamp(1)).unwrap();
         let c = x.memory.commit.value().expect("commit");

@@ -308,6 +308,7 @@ mod tests {
         assert_eq!(key_build("1.1.0"), None);
     }
 
+    // clock: data — time that the test adds up itself
     #[test]
     fn the_wait_ends_at_its_deadline_even_when_every_sleep_overshoots() {
         use std::cell::Cell;

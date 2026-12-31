@@ -759,6 +759,7 @@ mod tests {
                 std::thread::spawn(move || {
                     parked.wait();
                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        // clock: data — how often it looks whether it may end
                         std::thread::park_timeout(Duration::from_millis(20));
                     }
                 })

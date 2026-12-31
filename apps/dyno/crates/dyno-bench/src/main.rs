@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn go_is_waited_for_and_anything_else_is_refused() {
-        let t = Duration::from_secs(10);
+        let t = paddock_testkit::HANG_GUARD;
         assert!(wait_for_go(|| Ok("go\n".to_string()), t).is_ok());
         assert!(wait_for_go(|| Ok("nope\n".to_string()), t)
             .unwrap_err()
@@ -209,6 +209,7 @@ mod tests {
         let (keep, rx) = std::sync::mpsc::channel::<()>();
         let err = wait_for_go(
             move || rx.recv().map(|()| String::new()).map_err(std::io::Error::other),
+            // clock: expires — an input that says nothing
             Duration::from_millis(50),
         )
         .unwrap_err();

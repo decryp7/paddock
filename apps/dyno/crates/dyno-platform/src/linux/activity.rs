@@ -126,6 +126,7 @@ mod tests {
     use super::*;
 
     fn idle_since_secs_ago(secs: u64) -> String {
+        // clock: data — a time in the answer of `loginctl`
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros() as u64;
         format!("IdleHint=yes\nIdleSinceHint={}\n", now - secs * 1_000_000)
     }

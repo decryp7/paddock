@@ -16,7 +16,6 @@ use dyno_core::time::{day_start, local_minute, next_day_start, to_local, FixedZo
 use dyno_platform::fake::{process, quiet_sample, Fake};
 use paddock_ipc::BodyPeer;
 use std::sync::Arc;
-use std::time::Duration;
 
 mod common;
 use common::{full_disk_sample, wait_for_alarm};
@@ -274,18 +273,12 @@ fn baselines_learn_and_judge_by_the_local_hour() {
         }
     }
     let peer = h.client();
-    let mut last = None;
-    for _ in 0..100 {
+    let cpu = paddock_testkit::wait_for("a CPU item", || {
         let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {
             panic!("baselines")
         };
-        last = o.items.into_iter().find(|i| i.subject == "System" && i.label == "CPU");
-        if last.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let cpu = last.expect("a CPU item");
+        o.items.into_iter().find(|i| i.subject == "System" && i.label == "CPU")
+    });
     assert_eq!(cpu.judgement.state, State::Usual, "busy is usual at this local hour: {cpu:?}");
     // The words name the local weekday and part of the day. Learning and judging in UTC would cancel out in the
     // numbers, but not in the words: eight hours always change the part of the day (the longest, nights, is seven).

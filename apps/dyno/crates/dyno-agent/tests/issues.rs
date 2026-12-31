@@ -14,17 +14,11 @@ use dyno_core::time::day_start;
 use dyno_core::time::{Timestamp, HOUR, MINUTE};
 use dyno_platform::fake::{process, Fake};
 use paddock_ipc::BodyPeer;
-use paddock_testkit::wait_until;
+use paddock_testkit::{wait_until, HANG_GUARD};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 fn real_now() -> Timestamp {
-    Timestamp(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64,
-    )
+    dyno_agent::agent::now()
 }
 
 /// A source that returns what the test put in it, and counts how often it was read.
@@ -135,7 +129,7 @@ fn crash_today(order: i64, app: &str, key: &str) -> Issue {
 fn overview(peer: &BodyPeer<Message>, rescan: bool) -> dyno_core::issues::IssuesOverview {
     let query = IssuesQuery { days: 14 };
     if rescan {
-        let JobOutput::Issues(o) = run_job(peer, JobSpec::RescanIssues { query }, Duration::from_secs(30)).unwrap() else {
+        let JobOutput::Issues(o) = run_job(peer, JobSpec::RescanIssues { query }, HANG_GUARD).unwrap() else {
             panic!("issues")
         };
         return *o;
@@ -280,15 +274,10 @@ fn crashes_fill_the_history_chart_the_health_reason_and_the_weekly_report() {
         hist.crashes
     );
     // Health: wait for the first sample, then the "crashing apps" reason is there.
-    let mut report = None;
-    for _ in 0..100 {
-        if let Ok(Reply::Health(r)) = ask(&peer, Request::Health) {
-            report = Some(r);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let report = report.expect("a health report");
+    let report = paddock_testkit::wait_for("a health report", || match ask(&peer, Request::Health) {
+        Ok(Reply::Health(r)) => Some(r),
+        _ => None,
+    });
     assert!(
         report
             .reasons
@@ -520,7 +509,7 @@ fn a_new_program_after_learning_is_listed_with_reasons_and_can_be_protected_igno
     assert_eq!(lines.len(), 1);
     // The window is told at once, not only when it reads the log.
     loop {
-        match pushes.recv_timeout(Duration::from_secs(30)).expect("the activity row is pushed") {
+        match pushes.recv_timeout(HANG_GUARD).expect("the activity row is pushed") {
             Message::Activity(e) if e.title == "Unusual program: helper" => break,
             _ => {}
         }
@@ -587,17 +576,10 @@ fn the_baseline_survives_an_agent_restart() {
     fake.add_process(process(100, "calm", 1.0));
     let start = || Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
     let r = start();
-    for _ in 0..200 {
-        if dyno_agent::agent::lock(&r.shared.core)
-            .latest
-            .processes
-            .iter()
-            .any(|p| p.name == "calm")
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the first list of programs", || {
+        let core = dyno_agent::agent::lock(&r.shared.core);
+        core.latest.processes.iter().any(|p| p.name == "calm")
+    });
     r.shared.unusual.look(&r.shared);
     let known = r.shared.unusual.overview(&r.shared).known;
     assert_eq!(known, 1);

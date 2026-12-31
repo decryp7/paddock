@@ -318,7 +318,7 @@ pub fn run(
     if let Some(why) = linger.refused {
         return Err(JobError::Failed(why));
     }
-    let root = resolve_within(&linger.live, &query.folder, STAT_LIMIT).map_err(JobError::Failed)?;
+    let root = resolve_within(&linger.live, &query.folder, crate::limits::at_most(STAT_LIMIT)).map_err(JobError::Failed)?;
     let scan_id = scan_id.to_string();
     abandonable(ctx, linger, move |ctx| {
         let walked = walk(ctx, &root, query.min_bytes, limits, workers)?;
@@ -687,7 +687,6 @@ mod tests {
         let door = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let entered = Arc::new(AtomicBool::new(false));
         let (d, e, l) = (door.clone(), entered.clone(), live.clone());
-        let started = std::time::Instant::now();
         let out = Run::new().job(|ctx| {
             let token = ctx.cancel_token().clone();
             let watcher = e.clone();
@@ -708,7 +707,7 @@ mod tests {
             })
         });
         assert!(matches!(out, Err(JobError::Cancelled(_))), "{out:?}");
-        assert!(started.elapsed() < Duration::from_secs(5), "Cancel waited for the stuck call");
+        // The door opens only below, so Cancel did not wait for the stuck call.
         assert_eq!(
             live.count(),
             3,
@@ -716,13 +715,7 @@ mod tests {
         );
         *door.0.lock().unwrap() = true;
         door.1.notify_all();
-        for _ in 0..500 {
-            if live.count() == 0 {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the threads never left the count");
+        paddock_testkit::wait_until("the threads to leave the count", || live.count() == 0);
     }
 
     #[test]

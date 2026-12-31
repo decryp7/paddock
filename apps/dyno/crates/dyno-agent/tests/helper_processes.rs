@@ -164,6 +164,7 @@ fn measure_a_real_sweep() {
     for round in 0..3 {
         let t = std::time::Instant::now();
         let sweep = sweeper.sweep().unwrap();
+        // clock: data — a measurement
         let swept = t.elapsed();
         let t = std::time::Instant::now();
         let mut pages = 0;

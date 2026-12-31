@@ -192,6 +192,7 @@ mod tests {
         }
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn a_failed_read_is_reused_for_five_minutes_then_read_again() {
         let cache = Mutex::new(None);

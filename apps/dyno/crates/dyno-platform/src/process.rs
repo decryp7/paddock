@@ -347,7 +347,6 @@ pub(crate) fn truncate(s: &str, max: usize) -> String {
 pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
-    use std::time::Instant;
 
     pub(crate) fn shell(script: &str) -> Command {
         if cfg!(windows) {
@@ -363,6 +362,7 @@ pub(crate) mod tests {
 
     /// For a tool that ends by itself, where time is not what the test is about: longer than nextest lets a test run, so a stalled
     /// machine only makes it slow (CI run 14470: `echo` took over 20 s).
+    // clock: data — longer than any test may run
     const NO_LIMIT: Duration = Duration::from_secs(3600);
 
     #[test]
@@ -378,14 +378,14 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_text_that_is_cut_is_an_error_and_the_status_stays_known() {
-        let much = |to: &str| run_with_timeout(shell(&format!("head -c 5000000 /dev/zero {to}")), Duration::from_secs(60)).unwrap();
+        let much = |to: &str| run_with_timeout(shell(&format!("head -c 5000000 /dev/zero {to}")), NO_LIMIT).unwrap();
         let (out, err) = (much(""), much("1>&2"));
         assert!(out.status.success() && err.status.success());
         assert!(matches!(out.stdout(), Err(PlatformError::Failed(m)) if m.contains("sh printed more than")));
         assert!(matches!(err.stderr(), Err(PlatformError::Failed(m)) if m.contains("error output")));
         assert_eq!((out.stderr().unwrap(), err.stdout().unwrap()), (String::new(), String::new()));
         assert!(err.stderr_shown().contains("not all of it"));
-        let why = output_text(shell("head -c 5000000 /dev/zero"), Duration::from_secs(60));
+        let why = output_text(shell("head -c 5000000 /dev/zero"), NO_LIMIT);
         assert!(matches!(&why, Err(PlatformError::Failed(_))));
     }
 
@@ -397,21 +397,21 @@ pub(crate) mod tests {
 
     #[test]
     fn stops_a_tool_that_hangs() {
-        let hang = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
-        let started = Instant::now();
+        // It ends long after the test, so an answer at all says that it was stopped.
+        let hang = if cfg!(windows) { "ping -n 601 127.0.0.1 >nul" } else { "sleep 600" };
+        // clock: expires — a tool that does not end
         let err = run_with_timeout(shell(hang), Duration::from_millis(300)).unwrap_err();
         assert!(
             matches!(&err, PlatformError::Timeout(why) if why.contains("took longer than 0.3 seconds, so Dyno stopped it.")),
             "{err:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]
     fn a_missing_program_is_unsupported_and_names_no_arguments() {
         let mut cmd = command("dyno-no-such-program");
         cmd.args(["--token", "SECRET"]);
-        let err = run_with_timeout(cmd, Duration::from_secs(5)).unwrap_err();
+        let err = run_with_timeout(cmd, NO_LIMIT).unwrap_err();
         assert!(matches!(&err, PlatformError::Unsupported(m) if !m.contains("SECRET")), "{err:?}");
         assert_eq!(truncate("abcdef", 3), "abc");
     }
@@ -463,24 +463,21 @@ pub(crate) mod tests {
     fn cancel_kills_a_streamed_tool_that_is_silent() {
         let hand = std::sync::Arc::new(Hand::default());
         let h = hand.clone();
+        let (says, first) = std::sync::mpsc::channel();
         let canceller = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            first.recv().unwrap();
             h.cancel();
         });
-        let started = Instant::now();
         let mut lines = 0;
-        let err = run_streaming(shell("echo first && sleep 30"), Duration::from_secs(60), hand.as_ref(), |_| {
-            lines += 1
+        // It ends long after the test, so an answer at all says that Cancel did not wait for it.
+        let err = run_streaming(shell("echo first && sleep 600"), NO_LIMIT, hand.as_ref(), |_| {
+            lines += 1;
+            says.send(()).unwrap();
         })
         .unwrap_err();
         canceller.join().unwrap();
         assert_eq!(lines, 1, "the line that arrived before the cancel was handed over");
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("stopped")), "{err:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "Cancel did not wait for the tool: {:?}",
-            started.elapsed()
-        );
     }
 
     /// Its helper keeps the output open: only the end of the whole tree ends the run.
@@ -490,38 +487,30 @@ pub(crate) mod tests {
         let hand = std::sync::Arc::new(Hand::default());
         let h = hand.clone();
         let canceller = std::thread::spawn(move || {
-            while h.stop.lock().unwrap().is_none() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            paddock_testkit::wait_until("the program to run", || h.stop.lock().unwrap().is_some());
             h.cancel();
         });
-        let started = Instant::now();
         let end = |r: Result<Ran, PlatformError>| r.map(|_| ()).unwrap_err().to_string();
         let said = end(run_until(
-            shell("sleep 30 & wait"),
-            Duration::from_secs(60),
+            // It ends long after the test, so an answer at all says that it was stopped.
+            shell("sleep 600 & wait"),
+            NO_LIMIT,
             AtStop::Ended,
             hand.as_ref(),
         ));
         canceller.join().unwrap();
         assert!(said.contains("was stopped"), "{said}");
-        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
-        let said = end(run_until(
-            command("/no/such/tool"),
-            Duration::from_secs(60),
-            AtStop::Ended,
-            hand.as_ref(),
-        ));
+        let said = end(run_until(command("/no/such/tool"), NO_LIMIT, AtStop::Ended, hand.as_ref()));
         assert!(said.contains("was stopped"), "a cancelled read starts nothing: {said}");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_streamed_tool_that_hangs_is_stopped_at_its_timeout() {
-        let started = Instant::now();
-        let err = run_streaming(shell("sleep 30"), Duration::from_millis(300), &Hand::default(), |_| {}).unwrap_err();
+        // It ends long after the test, so an answer at all says that it was stopped.
+        // clock: expires — a tool that does not end
+        let err = run_streaming(shell("sleep 600"), Duration::from_millis(300), &Hand::default(), |_| {}).unwrap_err();
         assert!(matches!(err, PlatformError::Timeout(_)), "{err:?}");
-        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[cfg(unix)]
@@ -530,8 +519,7 @@ pub(crate) mod tests {
         // The tool says the pid of its helper as its first line; Cancel comes when that line has been handed over.
         let hand = Hand::default();
         let mut helper: Option<paddock_proc::ProcessId> = None;
-        let started = Instant::now();
-        let err = run_streaming(shell("sleep 30 & echo $!; wait"), Duration::from_secs(60), &hand, |line| {
+        let err = run_streaming(shell("sleep 600 & echo $!; wait"), NO_LIMIT, &hand, |line| {
             // Read while the helper lives: the identity (pid and start time), never the bare pid (rule 53).
             // conformance: recorded-pid — read in the line callback while the tool still `wait`s on its helper
             helper = line.trim().parse().ok().and_then(paddock_proc::ProcessId::of);
@@ -539,16 +527,8 @@ pub(crate) mod tests {
         })
         .unwrap_err();
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("stopped")), "{err:?}");
-        assert!(started.elapsed() < Duration::from_secs(10));
         let helper = helper.expect("the first line was the pid of a running helper");
-        let pid = helper.pid();
-        for _ in 0..200 {
-            if helper.has_ended() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("the tool's helper process {pid} is still running after Cancel");
+        paddock_testkit::wait_until("the tool's helper to end after Cancel", || helper.has_ended());
     }
 
     static KILLED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());

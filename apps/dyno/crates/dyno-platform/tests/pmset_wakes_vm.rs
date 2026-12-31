@@ -7,11 +7,10 @@
 use dyno_core::wake::{WakeScheduler, WakeTag};
 use dyno_platform::runner::{tool, SystemRunner, ToolRunner};
 use dyno_platform::wakes::{pmset_date, system_offset_at, PmsetWakes};
-use std::time::Duration;
 
 fn sched() -> String {
     SystemRunner
-        .run_tool(&tool("/usr/bin/pmset", &["-g", "sched"]), Duration::from_secs(15))
+        .run_tool(&tool("/usr/bin/pmset", &["-g", "sched"]), paddock_testkit::HANG_GUARD)
         .unwrap()
         .stdout
 }
@@ -23,6 +22,7 @@ fn dynos_wake_is_the_only_one_listed_and_cancelled() {
         eprintln!("skipped: PADDOCK_VM is not 1");
         return;
     }
+    // clock: data — the time of day
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -31,7 +31,10 @@ fn dynos_wake_is_the_only_one_listed_and_cancelled() {
     let offset = |t: i64| system_offset_at(t).expect("the zone of this machine");
     // A wake that Dyno did not make.
     let foreign = tool("/usr/bin/pmset", &["schedule", "wake", &pmset_date(foreign_at, offset(foreign_at))]);
-    assert!(SystemRunner.run_tool(&foreign, Duration::from_secs(15)).unwrap().ok, "needs root");
+    assert!(
+        SystemRunner.run_tool(&foreign, paddock_testkit::HANG_GUARD).unwrap().ok,
+        "needs root"
+    );
     let wakes = PmsetWakes::new(Box::new(SystemRunner), Box::new(system_offset_at));
     let tag = WakeTag::parse("dyno-1").unwrap();
     wakes.schedule(&tag, dyno_at).unwrap();
@@ -55,5 +58,5 @@ fn dynos_wake_is_the_only_one_listed_and_cancelled() {
         "/usr/bin/pmset",
         &["schedule", "cancel", "wake", &pmset_date(foreign_at, offset(foreign_at))],
     );
-    let _ = SystemRunner.run_tool(&cancel, Duration::from_secs(15));
+    let _ = SystemRunner.run_tool(&cancel, paddock_testkit::HANG_GUARD);
 }

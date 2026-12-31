@@ -15,10 +15,10 @@ use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{ErrorCode, Message, Reply, Request};
 use dyno_platform::fake::Fake;
 use paddock_ipc::{BodyOptions, BodyPeer};
+use paddock_testkit::HANG_GUARD;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// One invented volume: the temp folder of the test. No test lists the machine's mounts or runs `diskutil` (ER-14).
 struct OneVolume(PathBuf);
@@ -222,7 +222,7 @@ fn a_folder_scan_is_pushed_and_read_one_level_at_a_time() {
 fn unknown_scans_and_bad_folders_answer_with_typed_errors() {
     let (running, dirs, _tmp, _) = start();
     let peer = connect(&dirs).unwrap().0;
-    let code = |r: Request| match peer.call(Message::request(r), Duration::from_secs(15)) {
+    let code = |r: Request| match peer.call(Message::request(r), HANG_GUARD) {
         Ok(Message::Reply(reply)) => (*reply).unwrap_err().code,
         other => panic!("expected an error reply, got {other:?}"),
     };
@@ -305,7 +305,7 @@ fn a_node_is_revealed_by_id_and_only_a_node_of_a_kept_scan_can_be() {
         Reply::Ok
     ));
     assert_eq!(*shown.lock().unwrap(), vec![work.join("big")], "the path is the scan's own");
-    let err = |r: Request| match peer.call(Message::request(r), Duration::from_secs(15)) {
+    let err = |r: Request| match peer.call(Message::request(r), HANG_GUARD) {
         Ok(Message::Reply(reply)) => (*reply).unwrap_err().code,
         other => panic!("expected an error reply, got {other:?}"),
     };

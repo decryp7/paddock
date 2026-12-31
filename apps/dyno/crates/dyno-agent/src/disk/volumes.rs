@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn an_answer_in_time_is_returned() {
         assert_eq!(
-            within(Duration::from_secs(30), dyno_platform::priority::ThreadRole::Live, || 7),
+            within(paddock_testkit::HANG_GUARD, dyno_platform::priority::ThreadRole::Live, || 7),
             Some(7)
         );
     }
@@ -258,9 +258,7 @@ mod tests {
     fn a_call_that_never_returns_is_given_up() {
         let (release, wait) = channel::<()>();
         assert_eq!(
-            within(Duration::from_millis(0), dyno_platform::priority::ThreadRole::Live, move || wait
-                .recv()
-                .ok()),
+            within(Duration::ZERO, dyno_platform::priority::ThreadRole::Live, move || wait.recv().ok()),
             None
         );
         release.send(()).unwrap();
@@ -314,7 +312,7 @@ mod tests {
                 ..MediaTraits::default()
             },
             |m| Some((1000, if m == "/" { 250 } else { 900 })),
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
             &InFlight::default(),
         );
         let names: Vec<&str> = listed.iter().map(|l| l.volume.id.as_str()).collect();
@@ -348,7 +346,7 @@ mod tests {
                 let _ = wait.lock().unwrap().recv();
                 Some((1, 1))
             },
-            Duration::from_millis(0),
+            Duration::ZERO,
             &InFlight::default(),
         );
         assert!(!listed[0].volume.reachable);
@@ -367,7 +365,7 @@ mod tests {
                 both.wait();
                 Some((10, 5))
             },
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
             &InFlight::default(),
         );
         assert!(listed.iter().all(|l| l.volume.reachable && l.volume.capacity == Some(10)));
@@ -389,14 +387,14 @@ mod tests {
             vec![raw("/Volumes/media", "smbfs")],
             |_| MediaTraits::default(),
             asked.clone(),
-            Duration::from_millis(0),
+            Duration::ZERO,
             &inflight,
         );
         let second = list_mounts(
             vec![raw("/Volumes/media", "smbfs")],
             |_| MediaTraits::default(),
             asked,
-            Duration::from_millis(0),
+            Duration::ZERO,
             &inflight,
         );
         assert!(!first[0].volume.reachable && !second[0].volume.reachable);
@@ -427,7 +425,7 @@ mod tests {
     fn probes_run_as_live_work() {
         use dyno_platform::priority::{current_role, ThreadRole};
         assert_eq!(
-            within(Duration::from_secs(20), ThreadRole::Live, current_role),
+            within(paddock_testkit::HANG_GUARD, ThreadRole::Live, current_role),
             Some(Some(ThreadRole::Live))
         );
         let inflight = InFlight::default();

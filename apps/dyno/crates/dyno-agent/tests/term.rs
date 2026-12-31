@@ -1,21 +1,15 @@
 //! TERM ends the real `dyno-agent` (macOS sends it at logout and shutdown, launchd at unload). The first VM run found an agent
 //! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`PADDOCK_DYNO_DATA_DIR`), send TERM and
-//! wait for it to exit; the wait is the family hang guard of 40 s, which only keeps a broken agent from hanging the test.
+//! wait for it to exit; the shared hang guard only keeps a broken agent from hanging the test.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_proc::ProcessId;
-use paddock_testkit::{TestChild, TestCommand};
+use paddock_testkit::{TestChild, TestCommand, HANG_GUARD};
 use std::process::Stdio;
 use std::sync::mpsc::channel;
 use std::time::Duration;
-
-const HANG_GUARD: Duration = Duration::from_secs(40);
-/// How long a start may take before the agent counts as hung. Readiness waits on the discovery file and on the child being alive, so
-/// a healthy agent returns at once; the guard only ends a hung one. It is long because a loaded shared CI host can starve a fresh
-/// process for tens of seconds (CI run 7918: 40 s was not enough with three runners busy); the nextest waiver covers it.
-const READY_GUARD: Duration = Duration::from_secs(120);
 
 /// An agent this test started. It is ended and reaped when dropped, so a failed assertion never leaves one running; a test that
 /// stops it itself takes the child out with [`Agent::into_child`].
@@ -50,23 +44,14 @@ impl Drop for Agent {
 /// Waits until `ready` holds. It stops at once, saying how, when the agent has exited (it will never be ready), and after `guard`
 /// when it is still running (hung or starved); both messages say which, so a failure explains itself (ER-27).
 fn wait_ready(agent: &mut Agent, mut ready: impl FnMut() -> bool, guard: Duration) -> Result<(), String> {
-    let began = std::time::Instant::now();
-    loop {
+    paddock_testkit::poll_for(guard, || {
         if ready() {
-            return Ok(());
+            return Some(Ok(()));
         }
-        if let Some(status) = agent.exited() {
-            return Err(format!(
-                "the agent exited before it was ready ({status:?}, after {:?})",
-                began.elapsed()
-            ));
-        }
-        if began.elapsed() >= guard {
-            return Err(format!("the agent was still running but not ready after {guard:?}"));
-        }
-        // pace: how often the file and the child are looked at; the guard above is the harness's bound.
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        let status = agent.exited()?;
+        Some(Err(format!("the agent exited before it was ready ({status:?})")))
+    })
+    .unwrap_or_else(|| Err(format!("the agent was still running but not ready after {guard:?}")))
 }
 
 fn start(dir: &std::path::Path) -> Agent {
@@ -134,7 +119,7 @@ fn ready(agent: &mut Agent, dirs: &dyno_agent::paths::Dirs) {
     wait_ready(
         agent,
         || dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some(),
-        READY_GUARD,
+        HANG_GUARD,
     )
     .unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
 }
@@ -313,7 +298,7 @@ fn a_refused_second_agent_logs_why_who_holds_the_folder_and_exit_code_3() {
 
 fn waits(agent: &mut Agent, dirs: &dyno_agent::paths::Dirs) {
     let said = || evidence(dirs).contains("Agent waits: another agent holds the data folder");
-    wait_ready(agent, said, READY_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
+    wait_ready(agent, said, HANG_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
 }
 
 fn is_the_agent(agent: &Agent, dirs: &dyno_agent::paths::Dirs) -> bool {
@@ -335,7 +320,7 @@ fn the_services_agent_waits_while_another_runs_and_then_takes_over() {
     let took_over = wait_ready(
         &mut services,
         || dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some(),
-        READY_GUARD,
+        HANG_GUARD,
     );
     assert!(
         took_over.is_ok() && is_the_agent(&services, &dirs),
@@ -432,7 +417,7 @@ fn app_and_service_starting_together_end_with_one_agent() {
                 refused = apps.exited();
                 refused.is_some() || is_the_agent(&apps, &dirs)
             },
-            READY_GUARD,
+            HANG_GUARD,
         )
         .unwrap_or_else(|why| panic!("{why}{}", evidence(&dirs)));
         match refused {
@@ -445,7 +430,7 @@ fn app_and_service_starting_together_end_with_one_agent() {
         let took_over = wait_ready(
             &mut services,
             || dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some(),
-            READY_GUARD,
+            HANG_GUARD,
         );
         assert!(
             took_over.is_ok() && is_the_agent(&services, &dirs),
@@ -509,15 +494,10 @@ fn fake_agent(script: &str) -> Agent {
 #[test]
 fn the_wait_for_ready_reports_an_agent_that_exited_at_once() {
     let mut agent = fake_agent("exit 7");
-    let began = std::time::Instant::now();
-    let why = wait_ready(&mut agent, || false, Duration::from_secs(30)).unwrap_err();
+    let why = wait_ready(&mut agent, || false, HANG_GUARD).unwrap_err();
+    // The message is the one of an exit, so the wait did not go on to the guard.
     assert!(why.contains("exited before it was ready"), "{why}");
     assert!(why.contains('7'), "the exit code is in the message: {why}");
-    assert!(
-        began.elapsed() < Duration::from_secs(20),
-        "an exited agent is not waited for to the guard: {:?}",
-        began.elapsed()
-    );
 }
 
 /// A hung or starved agent that never writes its file is reported after the guard as still running, and ending the wait's owner ends
@@ -526,6 +506,7 @@ fn the_wait_for_ready_reports_an_agent_that_exited_at_once() {
 fn the_wait_for_ready_names_a_hung_agent_and_dropping_it_ends_the_process() {
     let mut agent = fake_agent("sleep 300");
     let pid = agent.id();
+    // clock: expires — the stand-in, which is never ready
     let why = wait_ready(&mut agent, || false, Duration::from_millis(300)).unwrap_err();
     assert!(why.contains("still running but not ready"), "{why}");
     assert!(ProcessId::of(pid).is_some(), "the stand-in is still running before the drop");
@@ -544,7 +525,7 @@ fn the_wait_for_ready_returns_when_the_file_appears() {
             looks += 1;
             looks > 3
         },
-        Duration::from_secs(30),
+        HANG_GUARD,
     )
     .unwrap();
 }

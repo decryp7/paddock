@@ -213,7 +213,7 @@ mod tests {
             ],
         );
         tree(dir.path(), 4343, &[("3", &plain)]);
-        let scan = ProcHolders::at(dir.path(), Duration::from_secs(5)).sockets().unwrap();
+        let scan = ProcHolders::at(dir.path(), paddock_testkit::HANG_GUARD).sockets().unwrap();
         assert_eq!(scan.holders.len(), 1);
         assert_eq!(
             (scan.holders[0].pid, scan.holders[0].sockets.clone(), scan.holders[0].name.as_str()),
@@ -239,9 +239,11 @@ mod tests {
             format!("1: POSIX  ADVISORY  WRITE 5003 {major:02x}:{minor:02x}:{} 0 EOF\n", m.ino()),
         )
         .unwrap();
-        let scan = ProcHolders::at(dir.path(), Duration::from_secs(5)).file(m.dev(), m.ino()).unwrap();
+        let scan = ProcHolders::at(dir.path(), paddock_testkit::HANG_GUARD)
+            .file(m.dev(), m.ino())
+            .unwrap();
         assert_eq!(scan.holders.iter().map(|h| h.pid).collect::<Vec<_>>(), [5001, 5003]);
-        let none = ProcHolders::at(dir.path(), Duration::from_secs(5))
+        let none = ProcHolders::at(dir.path(), paddock_testkit::HANG_GUARD)
             .file(m.dev(), m.ino() + 9_999)
             .unwrap();
         assert!(none.holders.is_empty());
@@ -249,7 +251,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_process_list_is_an_error_in_words() {
-        let e = ProcHolders::at("/definitely/not/here", Duration::from_secs(1))
+        let e = ProcHolders::at("/definitely/not/here", paddock_testkit::HANG_GUARD)
             .sockets()
             .unwrap_err();
         assert!(e.to_string().contains("could not be read"));

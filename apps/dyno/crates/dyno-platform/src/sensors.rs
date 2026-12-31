@@ -511,6 +511,7 @@ mod tests {
     fn samples_this_machine() {
         let mut s = SysinfoSensors::new(Box::new(Mark));
         let first = s.sample(Timestamp(1)).unwrap();
+        // clock: data — the time between two readings
         std::thread::sleep(std::time::Duration::from_millis(250));
         let second = s.sample(Timestamp(2)).unwrap();
         assert_eq!(second.at, Timestamp(2));

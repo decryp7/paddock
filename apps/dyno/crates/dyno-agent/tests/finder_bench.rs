@@ -82,6 +82,7 @@ fn the_finder_on_a_generated_tree() {
                     })
                     .unwrap();
                 assert_eq!(result.duplicates.len(), 100);
+                // clock: data — a measurement
                 started.elapsed().as_secs_f32()
             })
             .collect();

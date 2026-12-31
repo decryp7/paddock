@@ -679,6 +679,7 @@ mod tests {
                 let t = Timestamp(t0 + i * 1_000);
                 let started = Instant::now();
                 sampler.record_for_test(&shared, &quiet_sample(t), overhead, t);
+                // clock: data — a measurement
                 started.elapsed()
             })
             .collect();
@@ -690,6 +691,7 @@ mod tests {
                 assert!(!state.touched_alarms());
                 let crate::agent::Core { alarms, store, .. } = &mut *core;
                 alarms.reload(store);
+                // clock: data — a measurement
                 started.elapsed()
             })
             .collect();
@@ -699,6 +701,7 @@ mod tests {
                 let t = Timestamp(t0 + i * 1_000);
                 let started = Instant::now();
                 sampler.record_for_test(&shared, &quiet_sample(t), overhead, t);
+                // clock: data — a measurement
                 started.elapsed()
             })
             .collect();

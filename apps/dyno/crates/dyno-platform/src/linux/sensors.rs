@@ -416,6 +416,7 @@ mod tests {
             "{:?}",
             s.disk_io
         );
+        // clock: data — the time that the busy share is measured over; the longer, the smaller
         std::thread::sleep(std::time::Duration::from_millis(60));
         w(d.path(), "proc/diskstats", "8 0 sda 1 0 1 1 1 0 1 1 0 130 160 0 0 0 0\n");
         let mut s = base_sample();

@@ -17,13 +17,11 @@ use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::read_via::ReadVia;
 use dyno_platform::fake::Fake;
-use std::time::Duration;
+use paddock_testkit::HANG_GUARD;
 
 #[path = "common/helper_rig.rs"]
 mod helper_rig;
 use helper_rig::{dispatcher, wiring, Caller, DispatcherTransport, Readers};
-
-const SLOW: Duration = Duration::from_secs(60);
 
 fn process(pid: u32, owner: RawOwner) -> RawProcess {
     RawProcess {
@@ -116,14 +114,14 @@ impl Rig {
     /// The network snapshot once the background traffic read has filled it (the first answer says it is still reading).
     fn network(&self) -> NetworkSnapshot {
         let mut last = None;
-        let _ = paddock_testkit::poll_until_within(Duration::from_secs(30), || {
+        let _ = paddock_testkit::poll_until_within(HANG_GUARD, || {
             let peer = connect(&self.dirs).unwrap().0;
             let reply = ask_within(
                 &peer,
                 Request::Network {
                     query: NetworkQuery::default(),
                 },
-                SLOW,
+                HANG_GUARD,
             );
             // A dropped peer keeps its connection open: a polling loop would pile them up (CI run 7763).
             peer.close();

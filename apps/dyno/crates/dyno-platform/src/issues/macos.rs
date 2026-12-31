@@ -960,11 +960,13 @@ mod tests {
         let (program, args, timeout) = calls.calls.lock().unwrap()[0].clone();
         assert_eq!(program, "/usr/bin/log", "run at lower priority by the runner, not through nice(1)");
         assert!(args.contains(&"show".to_string()) && args.contains(&"ndjson".to_string()));
+        // clock: data — an argument of `log show`
         assert!(args.iter().any(|a| a == "2h"), "{args:?}");
         assert_eq!(timeout, std::time::Duration::from_secs(60));
         let err = log.read(t.minus(3 * 86_400_000), t).unwrap_err();
         assert!(matches!(err, PlatformError::Timeout(_)));
         let (_, args, timeout) = calls.calls.lock().unwrap()[1].clone();
+        // clock: data — an argument of `log show`
         assert!(args.iter().any(|a| a == "72h"), "capped at three days: {args:?}");
         assert_eq!(timeout, std::time::Duration::from_secs(120));
         let quiet = log.read(t.minus(8 * 86_400_000), t).unwrap();

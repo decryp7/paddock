@@ -622,6 +622,7 @@ mod tests {
             "  |     \"IOUserClientCreator\" = \"pid 433, WindowServer\"\n  |     \"AppUsage\" = ({\"accumulatedGPUTime\"=1000000000})\n";
         let io2 =
             "  |     \"IOUserClientCreator\" = \"pid 433, WindowServer\"\n  |     \"AppUsage\" = ({\"accumulatedGPUTime\"=1200000000})\n";
+        // clock: data — the time between two scripted readings
         let g = gpu_report(&Scripted::new(vec![ok(io1), ok(io2)]), "macos", Duration::from_millis(20));
         assert_eq!(g.processes.len(), 1);
         assert!(g.processes[0].gpu_percent > 0.0);
