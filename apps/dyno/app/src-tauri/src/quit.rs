@@ -1349,11 +1349,10 @@ mod tests {
             crate::testrig::noted(&log).iter().any(|l| l == "first-run service install")
         });
         let quits = std::thread::spawn(move || quit_plainly(&mut steps, StopTimings::default()));
-        paddock_testkit::wait::wait_until("Quit waits for it", || ops.known() == 0 || quits.is_finished());
-        assert!(
-            !quits.is_finished() && rig.link.connected(),
-            "Quit went on while the system registers the service"
-        );
+        paddock_testkit::wait::wait_until("Quit waits for it, and the agent is there", || {
+            (ops.known() == 0 && rig.link.connected()) || quits.is_finished()
+        });
+        assert!(!quits.is_finished(), "Quit went on while the system registers the service");
         assert!(ops.begin().is_none());
         over.store(true, std::sync::atomic::Ordering::SeqCst);
         registers.join().unwrap();
