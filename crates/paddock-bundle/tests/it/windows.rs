@@ -1,6 +1,6 @@
 //! The folder that goes into Program Files. Nothing here needs Windows: the programs are only read.
 
-use crate::exe::{NUMBERS, from_beside, numbered, program};
+use crate::exe::{NUMBERS, from_beside, numbered, of_kind, program};
 use crate::support::{MANIFEST, Try, drawing, ico};
 #[cfg(windows)]
 use crate::support::{Place, broken_in_every_way, without_self_test};
@@ -222,6 +222,32 @@ fn a_package_of_another_version_is_red() {
     }
 }
 
+/// `windows.console` of `bundle.toml` names the programs that open a console window. Every other one, `paddock-setup` included, opens none.
+#[test]
+fn a_console_window_that_nobody_expects_and_a_missing_one_are_red() {
+    for (name, kind, named, red) in [
+        ("try-agent", 2, false, false),
+        ("try-agent", 3, false, true),
+        ("try-agent", 3, true, false),
+        ("try-agent", 2, true, true),
+        ("try-agent", 1, false, true),
+        ("try", 3, false, true),
+        ("paddock-setup", 3, false, true),
+    ] {
+        let found = faults(|app| {
+            let built = std::fs::read(app.built(name)).unwrap();
+            std::fs::write(app.built(name), of_kind(built, kind)).unwrap();
+            if named {
+                let part = "[windows]\nconsole = [\"try-agent\"]\n";
+                let text = format!("{MANIFEST}{PART}").replacen("[windows]\n", part, 1);
+                app.put("bundle.toml", text);
+            }
+        });
+        let expected = red.then(|| (Fault::Console, format!("{name}.exe")));
+        assert_eq!(found, Vec::from_iter(expected), "{name} {kind} {named}");
+    }
+}
+
 /// Its texts come from its own build script, which only warns when it can't write them.
 #[test]
 fn a_setup_of_another_app_or_another_version_is_red() {
@@ -430,7 +456,7 @@ fn started(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
 #[cfg(windows)]
 fn check((app, to): &(Try, PathBuf)) -> Vec<Finding> {
     let mut found = start(to, &app.source()).unwrap();
-    found.retain(|f| !matches!(f.fault, Fault::Version | Fault::Icon));
+    found.retain(|f| !matches!(f.fault, Fault::Version | Fault::Icon | Fault::Console));
     found
 }
 

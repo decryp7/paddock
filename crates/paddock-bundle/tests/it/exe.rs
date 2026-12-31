@@ -50,6 +50,14 @@ pub fn program(now: &[&str], later: &[&str], texts: &[(&str, &str)]) -> Vec<u8> 
     numbered(now, later, texts, NUMBERS)
 }
 
+const SUBSYSTEM: usize = 0x58 + 68;
+
+/// `program` of another kind: 3 opens a console window.
+pub fn of_kind(mut program: Vec<u8>, kind: u8) -> Vec<u8> {
+    put(&mut program, SUBSYSTEM, &[kind, 0]);
+    program
+}
+
 /// The version 1.2.3 in Microsoft's two numbers.
 pub const NUMBERS: [u32; 2] = [0x0001_0002, 0x0003_0000];
 
@@ -128,6 +136,8 @@ pub fn numbered(
     put(&mut file, 0x3c, &number(0x40));
     put(&mut file, 0x40, b"PE\0\0");
     put(&mut file, 0x46, &[1, 0]);
+    // `Subsystem`: a program with windows of its own.
+    put(&mut file, SUBSYSTEM, &[2, 0]);
     // The size of the second head: 112 bytes and the 16 parts.
     put(&mut file, 0x54, &[240, 0]);
     put(&mut file, 0x58, &[0x0b, 0x02]);
@@ -159,6 +169,7 @@ fn a_program_says_its_libraries_and_its_version() {
     assert!(said.icon);
     let bare = Exe {
         only_system_libraries: true,
+        console: Some(false),
         ..Exe::default()
     };
     assert_eq!(read(&program(&[], &[], &[])), Ok(bare));
@@ -195,6 +206,19 @@ fn a_program_says_where_windows_looks_for_its_libraries() {
     assert!(!says(&small));
     put(&mut small, FILE + CONFIG + 54, &[0, 8]);
     assert!(says(&small));
+}
+
+#[test]
+fn a_program_says_whether_it_opens_a_console() {
+    let says = |kind| {
+        read(&of_kind(program(&[], &[], &[]), kind))
+            .unwrap()
+            .console
+    };
+    assert_eq!(
+        [2, 3, 1, 0].map(says),
+        [Some(false), Some(true), None, None]
+    );
 }
 
 #[test]

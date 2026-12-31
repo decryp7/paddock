@@ -1866,7 +1866,10 @@ anything: "profile `dist` is not defined". Packages are never built incrementall
   them from `Spec::updates`), `paddock-setup` in its `self-test` for its key. A package without a key or an address is refused, and so is a `paddock-setup` that has another key than the app, that was
   built for another app or that has the feature `test-seams`.
 - A package is made for a release or to try (`Purpose`). One to try never has the key for updates, also when the job has one, and its file is called
-  `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY` isn't built.
+  `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY`, or without its commit in
+  `PADDOCK_BUILD_COMMIT`, isn't built.
+- Windows opens a console window for some programs. `windows.console` in `bundle.toml` names those side programs; any other one that opens one is a fault, and so is a
+  named one that has none.
 - A release for macOS is sealed with our certificate, else it is refused: macOS knows an app by its name and its certificate, so an updated one keeps the
   rights that a person gave the last one. The certificate lies on the Mac runner; `tools/mac-ci-signing.sh unlock` names it to the bundler.
 - `macos.helper` names the side program that an administrator's right installs. On a Mac it is built and sealed before everything else, and every other

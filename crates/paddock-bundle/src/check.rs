@@ -37,6 +37,8 @@ pub enum Fault {
     Preview,
     /// An installed copy could not update itself, or a test could change how it does.
     Updates,
+    /// A program for Windows that opens a console window where nobody expects one, or that has none and should.
+    Console,
     /// No program knows the helper in the app, so it could never be turned on.
     Helper,
 }

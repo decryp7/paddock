@@ -108,6 +108,22 @@ fn the_helper_is_a_side_program_with_a_service() {
 }
 
 #[test]
+fn only_a_side_program_is_named_for_a_console() {
+    let named = |name: &str| {
+        let part = format!("[windows]\nicon = \"icon.ico\"\nconsole = [\"{name}\"]\n");
+        Manifest::parse(&format!("{MANIFEST}{part}"))
+    };
+    assert_eq!(
+        named("try-agent").unwrap().windows.unwrap().console,
+        ["try-agent"]
+    );
+    for name in ["try", "other", ""] {
+        let why = named(name).unwrap_err().to_string();
+        assert!(why.contains("windows.console: `"), "{name}: {why}");
+    }
+}
+
+#[test]
 fn the_programs_are_the_main_one_and_those_beside_it() {
     let manifest = Manifest::parse(MANIFEST).unwrap();
     assert_eq!(
