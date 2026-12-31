@@ -14,6 +14,7 @@ use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestA
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::Memory;
+use paddock_desktop::windows::Ended;
 use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -184,6 +185,12 @@ impl Stage {
         Self::made(cx, true, &serde_json::json!({}), |_, _| {}, Some(new))
     }
 
+    /// The same, and a service runs the agent, so it isn't the window's own.
+    pub(super) fn that_updates_beside_a_service(cx: &TestAppContext, new: NewVersions) -> Self {
+        let serves = |_: &std::path::Path, login: &FakeLogin| *login.state.lock().unwrap() = Ok(SUPERVISED);
+        Self::made(cx, true, &serde_json::json!({}), serves, Some(new))
+    }
+
     /// Without `new` it never looks for another version, also in a build with the real key.
     fn made(
         cx: &TestAppContext,
@@ -202,6 +209,9 @@ impl Stage {
         left(&tmp.path().join("data"), &login);
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
+        if login.supervises() {
+            login.runs(agent.clone());
+        }
         let toaster = Arc::new(FakeToaster::default());
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         // The agent, the link and the questions run on threads of their own.
@@ -607,18 +617,25 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+const SUPERVISED: crate::link::ServiceState = crate::link::ServiceState {
+    installed: true,
+    supervises: true,
+    pending: false,
+};
+
 /// Counts how often Dyno begins to end.
 pub(super) fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
     let ends = Arc::new(Mutex::new(0));
     let count = ends.clone();
     stage.cx.update(|cx| {
-        windows::before_end("the count", cx, move |_| {
+        windows::before_end("the count", cx, move |_, _| {
             *count.lock().unwrap() += 1;
             LastWork {
                 limit: END,
-                task: gpui::Task::ready(Ok(())),
+                task: gpui::Task::ready(Ok(Ended::Everything)),
                 must_end: false,
                 if_stays: None,
+                if_ends: None,
             }
         });
     });
@@ -669,13 +686,14 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     let stayed = Arc::new(Mutex::new(false));
     let note = stayed.clone();
     stage.cx.update(|cx| {
-        windows::before_end("whether it stays", cx, move |_| {
+        windows::before_end("whether it stays", cx, move |_, _| {
             let note = note.clone();
             LastWork {
                 limit: END,
-                task: Task::ready(Ok(())),
+                task: Task::ready(Ok(Ended::Everything)),
                 must_end: false,
                 if_stays: Some(Box::new(move |_, _| *note.lock().unwrap() = true)),
+                if_ends: None,
             }
         });
     });
@@ -720,9 +738,16 @@ fn a_stop_that_is_not_proven_gives_the_reason_and_the_next_step() {
 fn a_program_that_stays_says_whether_something_still_measures() {
     let title = |worked, left| stays(&worked, left).0;
     let not_known = "It is not known whether Dyno still measures";
-    assert_eq!(title(Worked::Done, Some(Left::Nothing)), "Dyno no longer measures");
-    assert_eq!(title(Worked::Done, Some(Left::TheService)), "Dyno shows nothing new");
+    assert_eq!(
+        title(Worked::Done(Ended::Everything), Some(Left::Nothing(quit::AllGone::MADE_UP))),
+        "Dyno no longer measures"
+    );
+    assert_eq!(
+        title(Worked::Done(Ended::SomethingRunsOn), Some(Left::TheService)),
+        "Dyno shows nothing new"
+    );
     assert_eq!(title(Worked::TooLate, None), not_known);
+    assert_eq!(title(Worked::Done(Ended::SomethingRunsOn), Some(Left::Perhaps)), not_known);
     let (failed, text) = stays(&Worked::Failed("The agent still answers.".into()), None);
     assert_eq!(failed, not_known);
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");

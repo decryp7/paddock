@@ -26,12 +26,12 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
-use paddock_desktop::windows::{self, LastWork, Showing, Worked};
+use paddock_desktop::windows::{self, Follows, LastWork, Showing, Worked};
 use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod new_versions;
@@ -133,7 +133,7 @@ struct Dyno {
 impl Global for Dyno {}
 
 /// The stop of everything that measures, for all who wait for it.
-type Stop = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
+type Stop = futures::future::Shared<futures::future::BoxFuture<'static, Result<Left, String>>>;
 
 /// The agent's jobs, for a page or a dialog that begins one.
 pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
@@ -369,9 +369,10 @@ pub fn link(cx: &App) -> Arc<AgentLink> {
     cx.global::<Dyno>().started.link.clone()
 }
 
-/// Quit ends the agent, unless a service keeps it measuring.
+/// Quit ends the agent, unless a service keeps it measuring. Before an update the service's agent ends too, because it runs from the files that
+/// are replaced. The new version brings the service back, or Dyno itself when it stays or ends without a new start.
 fn end_with_the_agent(cx: &mut App) {
-    windows::before_end("the agent", cx, |cx| {
+    windows::before_end("the agent", cx, |follows, cx| {
         // An end of its own would find a service that still runs, and leave the stop half done.
         if let Some(stop) = cx.try_global::<Dyno>().and_then(|dyno| dyno.stops.clone()) {
             return after_the_stop(stop, cx);
@@ -382,47 +383,88 @@ fn end_with_the_agent(cx: &mut App) {
             ..StopTimings::default()
         };
         let (tell, told) = futures::channel::oneshot::channel();
-        let left: Arc<OnceLock<Left>> = Arc::default();
-        let note = left.clone();
         // On a thread of its own, because it waits for other programs.
         let runs = crate::background::run("dyno-quit", move || {
             // Nobody listens any more when the limit is over.
-            let _ = tell.send(quit::quit_plainly(&mut steps, timings));
-        });
-        let task = cx.background_spawn(told.map(move |ended| {
-            let ended = ended.unwrap_or_else(|_| {
-                Err(if runs {
-                    "the work for it stopped".into()
-                } else {
-                    "the computer has no room for one more thread".into()
-                })
+            let _ = tell.send(match follows {
+                Follows::Nothing => quit::quit_plainly(&mut steps, timings),
+                Follows::AnUpdate => quit::stop_all(&mut steps),
             });
-            ended
-                .map(|left| {
-                    note.get_or_init(|| left);
+        });
+        let ended = told.map(move |ended| {
+            ended.unwrap_or_else(|_| {
+                Err(if runs {
+                    "The work for it broke off.".into()
+                } else {
+                    "The computer has no room for one more thread.".into()
                 })
-                .map_err(|why| std::io::Error::other(why).into())
-        }));
-        LastWork {
-            limit: quit::longest_quit(timings) + Duration::from_secs(2),
-            task,
-            must_end: false,
-            if_stays: Some(Box::new(move |worked, cx| has_stayed(&worked, left.get().copied(), cx))),
-        }
+            })
+        });
+        let limit = match follows {
+            Follows::Nothing => quit::longest_quit(timings) + Duration::from_secs(2),
+            Follows::AnUpdate => quit::longest_stop(),
+        };
+        last_work(ended.boxed().shared(), limit, follows, cx)
     });
 }
 
-/// The last work of a plain Quit during "Quit and stop measuring": that stop. When it fails Dyno stays, and the stop itself says why.
-fn after_the_stop(stop: Stop, cx: &mut App) -> LastWork {
+/// The program's last work: `stop`. When the program stays, a message says how it stands.
+fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWork {
+    let left = stop.clone();
+    let ended = stop.map(|ended| ended.map(Into::into).map_err(|why| std::io::Error::other(why).into()));
+    let updates = follows == Follows::AnUpdate;
     LastWork {
-        limit: quit::longest_stop(),
-        task: cx.background_spawn(stop.map(|ended| ended.map_err(|why| std::io::Error::other(why).into()))),
+        limit,
+        task: cx.background_spawn(ended),
+        must_end: false,
+        if_stays: Some(Box::new(move |worked, cx| {
+            let left = left.now_or_never().and_then(Result::ok);
+            if !updates {
+                return has_stayed(&worked, left, cx);
+            }
+            let back = service_comes_back(cx);
+            cx.spawn(async move |cx| {
+                let left = if back.await { Some(Left::TheService) } else { left };
+                cx.update(|cx| has_stayed(&worked, left, cx));
+            })
+            .detach();
+        })),
+        if_ends: updates.then(|| -> windows::IfEnds {
+            Box::new(|cx| {
+                let back = service_comes_back(cx);
+                cx.background_spawn(back.map(drop))
+            })
+        }),
+    }
+}
+
+/// Starts the service again that was stopped for an update. True: it measures.
+fn service_comes_back(cx: &App) -> impl std::future::Future<Output = bool> + Send + use<> {
+    let steps = cx.global::<Dyno>().started.stop_steps();
+    // Before anybody can quit again: the next quit has to wait for it.
+    let work = steps.ops.begin_again();
+    let (tell, told) = futures::channel::oneshot::channel();
+    let runs = crate::background::run("dyno-service-back", move || {
+        // Nobody listens any more when the program has gone.
+        let _ = tell.send(quit::bring_back(&steps, &work));
+    });
+    if !runs {
+        log::error!("the computer has no room for one more thread, so the service comes back at the next start");
+    }
+    told.map(|back| back.unwrap_or(false))
+}
+
+/// The last work of a plain Quit during "Quit and stop measuring": that stop. When it fails Dyno stays, and the stop itself says why.
+fn after_the_stop(stop: Stop, cx: &App) -> LastWork {
+    let left = stop.clone();
+    LastWork {
         must_end: true,
         if_stays: Some(Box::new(|worked, cx| {
-            if worked == Worked::Done {
-                has_stayed(&worked, Some(Left::Nothing), cx);
+            if matches!(worked, Worked::Done(_)) {
+                has_stayed(&worked, left.now_or_never().and_then(Result::ok), cx);
             }
         })),
+        ..last_work(stop, quit::longest_stop(), Follows::Nothing, cx)
     }
 }
 
@@ -471,7 +513,7 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
             cx.global_mut::<Dyno>().stops = None;
             notices::resolve(STOPS, cx);
             match stopped {
-                Ok(()) => windows::quit(cx),
+                Ok(_) => windows::quit(cx),
                 Err(why) => {
                     let (title, text) = not_stopped(&why);
                     let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Error, title, NoticeScope::App);
@@ -493,16 +535,16 @@ fn not_stopped(why: &str) -> (&'static str, String) {
 fn stays(worked: &Worked, left: Option<Left>) -> (&'static str, String) {
     const NEXT: &str = "Quit Dyno and open it again.";
     match (worked, left) {
-        (Worked::Done, Some(Left::Nothing)) => (
+        (Worked::Done(_), Some(Left::Nothing(_))) => (
             "Dyno no longer measures",
             format!("Its agent has ended already, because Dyno was about to quit. {NEXT}"),
         ),
-        (Worked::Done, Some(Left::TheService)) => (
+        (_, Some(Left::TheService)) => (
             "Dyno shows nothing new",
             format!("Its service goes on measuring, but the window let go of it, because Dyno was about to quit. {NEXT}"),
         ),
         (Worked::Failed(why), _) => ("It is not known whether Dyno still measures", format!("{why} {NEXT}")),
-        (Worked::Done, None) | (Worked::TooLate, _) => (
+        (Worked::Done(_), _) | (Worked::TooLate, _) => (
             "It is not known whether Dyno still measures",
             format!("Its agent did not end in time when Dyno was about to quit. {NEXT}"),
         ),

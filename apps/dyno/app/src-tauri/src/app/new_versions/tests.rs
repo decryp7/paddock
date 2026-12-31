@@ -1,14 +1,18 @@
 //! Dyno's updates over a network that is in memory. No address is ever asked, and what installs only notes that it was called.
 
-use super::super::tests::Stage;
+use super::super::tests::{ended, plans, Stage};
 use super::*;
+use crate::quit;
 use crate::testrig::InProcess;
 use crate::{UPDATE_FEED, VERSION};
 use dyno_core::names;
+use dyno_core::power::idle::IdleAction;
+use dyno_core::power::timed::TimedEnd;
 use gpui::test_support::Page;
 use gpui::{OwnedMenuItem, TestAppContext};
 use paddock_desktop::settings;
 use paddock_desktop::updates::{Error, Installer, Installs, Product, UpdateKey, UpdaterConfig};
+use paddock_desktop::windows::{Ended, LastWork};
 use paddock_download::{Config as Fetching, Get, Response, Transport, TransportError};
 use paddock_updater::{Package, Target};
 use std::path::PathBuf;
@@ -127,6 +131,10 @@ impl Installer for Notes {
 
 /// An update that is ready, for a program that installs with [`Notes`].
 fn ready(cx: &TestAppContext, folder: &Path) -> (Stage, Page, Arc<Mutex<Vec<bool>>>) {
+    ready_in(cx, folder, Stage::that_updates)
+}
+
+fn ready_in(cx: &TestAppContext, folder: &Path, make: fn(&TestAppContext, NewVersions) -> Stage) -> (Stage, Page, Arc<Mutex<Vec<bool>>>) {
     let shelf = Shelf::default();
     let channels = vec![Channel::new("stable", "Stable", UPDATE_FEED)];
     let key = UpdateKey::parse(&text("key.pub")).unwrap();
@@ -144,7 +152,7 @@ fn ready(cx: &TestAppContext, folder: &Path) -> (Stage, Page, Arc<Mutex<Vec<bool
         downloader: shelf.downloader(),
         records: Arc::new(RecordStore::new(Some(folder))),
     };
-    let stage = Stage::that_updates(cx, new);
+    let stage = make(cx, new);
     *notes.agent.lock().unwrap() = Some(stage.agent.clone());
     let page = choose_check(&stage);
     for button in ["updates-download", "updates-restart"] {
@@ -168,6 +176,57 @@ fn the_agent_has_ended_before_an_update_is_installed(cx: &mut TestAppContext) {
     page.click("updates-restart");
     stage.until("it is installed", || !ran.lock().unwrap().is_empty());
     assert_eq!(*ran.lock().unwrap(), [false]);
+}
+
+/// The service would keep the agent, and with it the warning of a planned shutdown that nobody could stop any more. It is called off and
+/// told, and the service is noted for the start of the new version.
+#[gpui::test]
+fn the_agent_of_the_service_ends_too_before_an_update(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("the warning stands there", || stage.main().shows("Dyno is about to shut down"));
+    page.click("updates-restart");
+    stage.until("it is installed", || !ran.lock().unwrap().is_empty());
+    assert_eq!(*ran.lock().unwrap(), [false], "no agent runs");
+    assert_eq!(ended(&shared), Some(TimedEnd::Missed));
+    let root = stage.link().dirs.root().to_path_buf();
+    assert!(quit::peek_marker(&root).is_some(), "the next start brings the service back");
+}
+
+/// Quit promises to go on measuring, and no new version starts after it. So the service comes back by itself, after the install.
+#[gpui::test]
+fn the_service_goes_on_after_an_install_at_quit(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
+    page.click("updates-on-quit");
+    stage.cx.update(paddock_desktop::windows::quit);
+    stage.until("the service measures again", || {
+        !ran.lock().unwrap().is_empty() && stage.agent.runs() && stage.login.supervises()
+    });
+    assert_eq!(*ran.lock().unwrap(), [false], "it had ended before");
+    let root = stage.link().dirs.root().to_path_buf();
+    stage.until("nothing is left to do for the next start", || quit::peek_marker(&root).is_none());
+}
+
+/// Something else of Dyno's may still run, so nothing is installed and Dyno stays. The service comes back at once, and the message says so.
+#[gpui::test]
+fn the_service_comes_back_when_the_update_is_refused(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
+    stage.cx.update(|cx| {
+        paddock_desktop::windows::before_end("another part", cx, |_, _| LastWork {
+            limit: std::time::Duration::from_secs(1),
+            task: gpui::Task::ready(Ok(Ended::SomethingRunsOn)),
+            must_end: false,
+            if_stays: None,
+            if_ends: None,
+        });
+    });
+    page.click("updates-restart");
+    stage.until("it is said", || stage.main().shows("Dyno shows nothing new"));
+    assert!(stage.agent.runs() && stage.login.supervises());
+    assert!(ran.lock().unwrap().is_empty());
 }
 
 /// Whether a service keeps the agent is not known, so it may still run. Nothing is replaced under it, and the page says why.
