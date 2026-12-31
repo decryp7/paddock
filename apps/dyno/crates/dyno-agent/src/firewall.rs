@@ -308,7 +308,7 @@ impl FirewallCentre {
                 has_helper_sources: std::sync::atomic::AtomicBool::new(!helper_sources.is_empty()),
                 helper_sources: Mutex::new(helper_sources_over(&helper_sources, &off)),
                 helper_port: Mutex::new(off),
-                kept: Keeps::new(REUSE),
+                kept: Keeps::new(dyno_core::limits::at_most(REUSE)),
             }),
             wait: Mutex::new(wait),
         }

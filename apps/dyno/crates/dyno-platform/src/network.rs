@@ -295,9 +295,10 @@ mod tests {
         // SAFETY: `dup` of an open descriptor; the copy has no close-on-exec flag, so the child keeps it after exec.
         let inherited = unsafe { libc::dup(listener.as_raw_fd()) };
         assert!(inherited >= 0);
+        // Longer than nextest lets a test run: a child that has ended would leave the parent as the only owner too.
         let child = Child(
             crate::process::command("/bin/sleep")
-                .arg("60")
+                .arg("3600")
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .unwrap(),

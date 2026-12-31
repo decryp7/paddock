@@ -1408,6 +1408,13 @@ fn removing_the_own_tool_answers_at_once_and_reads_the_ssd_wear_again_in_the_bac
     assert!(reason(&peer).contains("Not read yet"), "nothing has read the wear yet");
     // The read is blocked, yet Remove answers: the request does not wait for it.
     assert_eq!(ask(&peer, Request::RemoveTool).unwrap(), Reply::Ok);
+    // Remove has begun that read, so another one is refused. Judged before it may end: the agent also reads by itself, 20 s after its
+    // start, and that read would be taken for this one.
+    assert!(
+        // clock: data — the shortest time between two reads, longer than any test may run
+        !dyno_agent::hardware::request_reread(&s, std::time::Duration::from_secs(3600)),
+        "Remove began no read"
+    );
     assert!(reason(&peer).contains("Not read yet"), "the slow read has not ended");
     release.send(()).unwrap();
     paddock_testkit::wait_until("the background read to update the reading", || {

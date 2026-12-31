@@ -512,7 +512,8 @@ fn the_wait_for_ready_reports_an_agent_that_exited_at_once() {
 /// the agent: no process is left behind (ER-14).
 #[test]
 fn the_wait_for_ready_names_a_hung_agent_and_dropping_it_ends_the_process() {
-    let mut agent = fake_agent("sleep 300");
+    // Longer than nextest lets a test run: only the drop may end it.
+    let mut agent = fake_agent("sleep 3600");
     let pid = agent.id();
     // clock: expires — the stand-in, which is never ready
     let why = wait_ready(&mut agent, || false, Duration::from_millis(300)).unwrap_err();
