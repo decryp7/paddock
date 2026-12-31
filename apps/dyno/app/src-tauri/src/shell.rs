@@ -5,7 +5,7 @@ use crate::background;
 use crate::dto::AgentStatus;
 use crate::front::{Front, Push};
 use crate::health::Hub;
-use crate::link::{Agent, AgentLink, LiveVotes, Sink};
+use crate::link::{ask_for, Agent, AgentLink, LiveVotes, Sink};
 use crate::logging;
 use crate::login::{self, LoginSystem};
 use crate::pages::saved::change_with;
@@ -263,6 +263,8 @@ pub struct Shell {
     reads_alarms: Mutex<()>,
     /// It could not be read, so it is not known which alarms hold. The next reading of the agent tries it again.
     alarms_due: AtomicBool,
+    /// Why open alarms were missing in the last list. Empty: none was.
+    alarms_missing: Mutex<String>,
     /// Whether the agent goes on after a plain Quit. `None`: not known yet.
     keeps_measuring: Mutex<Option<bool>>,
 }
@@ -362,6 +364,7 @@ impl Shell {
             programs: Mutex::default(),
             reads_alarms: Mutex::default(),
             alarms_due: AtomicBool::new(false),
+            alarms_missing: Mutex::default(),
             keeps_measuring: Mutex::new(None),
         })
     }
@@ -726,11 +729,10 @@ impl Shell {
         let ask = lock(&self.popover).preview_ask();
         let link = lock(&self.agent).clone();
         if let (Some(ask), Some(link)) = (ask, link) {
-            match link.call(Request::PopoverValues { placements: ask.ids }) {
-                Ok(Reply::PopoverValues(values)) => {
-                    lock(&self.popover).on_slow(ask.generation, values.0);
+            match popover_values(&*link, ask.ids) {
+                Ok(values) => {
+                    lock(&self.popover).on_slow(ask.generation, values);
                 }
-                Ok(_) => {}
                 Err(e) => logging::warn(&format!("could not read the popup preview: {}", e.message)),
             }
         }
@@ -911,13 +913,10 @@ impl Shell {
             return;
         }
         let started = background::run("dyno-popover", move || {
-            let answer = link.call(Request::PopoverValues {
-                placements: ask.ids.clone(),
-            });
+            let answer = popover_values(&*link, ask.ids.clone());
             me.asking.store(false, Ordering::SeqCst);
             match answer {
-                Ok(Reply::PopoverValues(values)) => me.popover_answered(ask.generation, values.0),
-                Ok(_) => me.popover_failed(&ask, "The agent answered something else."),
+                Ok(values) => me.popover_answered(ask.generation, values),
                 Err(e) => me.popover_failed(&ask, &e.message),
             }
         });
@@ -947,10 +946,15 @@ impl Shell {
         }
         let Some(link) = lock(&self.agent).clone() else { return };
         let Some(me) = self.me.upgrade() else { return };
-        background::run("dyno-layout", move || match link.call(Request::WidgetLayout { surface }) {
-            Ok(Reply::WidgetLayout(view)) => me.layout_read(*view),
-            Ok(_) => {}
-            Err(e) => logging::warn(&format!("could not read the {surface:?} layout: {}", e.message)),
+        background::run("dyno-layout", move || {
+            let view = ask_for(&*link, Request::WidgetLayout { surface }, |reply| match reply {
+                Reply::WidgetLayout(view) => Some(*view),
+                _ => None,
+            });
+            match view {
+                Ok(view) => me.layout_read(view),
+                Err(e) => logging::warn(&format!("could not read the {surface:?} layout: {}", e.message)),
+            }
         });
     }
 
@@ -975,22 +979,23 @@ impl Shell {
             limit: 500,
             ..Default::default()
         };
-        let read = match link.call(Request::Alarms { filter }) {
-            Ok(Reply::AlarmList(list)) if list.alarms.is_empty() && !list.not_read.is_empty() => {
-                logging::warn(&format!("could not read the open alarms: {}", list.not_read.join(" ")));
-                None
-            }
-            Ok(Reply::AlarmList(list)) => Some(list.alarms),
-            Ok(_) => {
-                logging::warn("could not read the open alarms: the agent answered something else");
-                None
-            }
-            Err(e) => {
-                logging::warn(&format!("could not read the open alarms: {}", e.message));
-                None
-            }
+        let list = ask_for(link, Request::Alarms { filter }, |reply| match reply {
+            Reply::AlarmList(list) => Some(list),
+            _ => None,
+        });
+        // `why`: what is missing, and whether another answer can come.
+        let (read, why, again) = match list {
+            // Nothing could be read yet: what was known stays.
+            Ok(list) if list.tries_again && list.alarms.is_empty() => (None, list.not_read.join(" "), true),
+            Ok(list) => (Some(list.alarms), list.not_read.join(" "), list.tries_again),
+            Err(e) => (None, e.message, true),
         };
-        self.alarms_due.store(read.is_none(), Ordering::SeqCst);
+        self.alarms_due.store(again, Ordering::SeqCst);
+        // Asked again at each reading, and said once.
+        let before = std::mem::replace(&mut *lock(&self.alarms_missing), why.clone());
+        if !why.is_empty() && before != why {
+            logging::warn(&format!("not every open alarm could be read: {why}"));
+        }
         let mut open = lock(&self.open_alarms);
         let metrics = open.ends(read.as_deref());
         lock(&self.tray).set_alarmed(metrics);
@@ -1000,6 +1005,11 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn alarmed(&self) -> Vec<dyno_core::widgets::Metric> {
         lock(&self.open_alarms).metrics()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn asks_for_alarms_again(&self) -> bool {
+        self.alarms_due.load(Ordering::SeqCst)
     }
 
     /// The agent is not running: after [`crate::tray_away::AWAY_DELAY`], if it is still away, every item shows its unavailable frame.
@@ -1017,6 +1027,14 @@ impl Shell {
             shell.pixels.show_disconnected(&frames);
         });
     }
+}
+
+/// What the agent has for these widgets of the popup.
+fn popover_values(link: &dyn Agent, placements: Vec<paddock_widgets::PlacementId>) -> Result<Vec<PopoverState>, crate::dto::CommandError> {
+    ask_for(link, Request::PopoverValues { placements }, |reply| match reply {
+        Reply::PopoverValues(values) => Some(values.0),
+        _ => None,
+    })
 }
 
 impl Sink for Shell {
@@ -1075,16 +1093,22 @@ impl Sink for Shell {
             }
             // Both lists are merged by id on the page, so showing a row again changes nothing.
             if activity {
-                match link.call(Request::Activity { limit: 100 }) {
-                    Ok(Reply::Activities(rows)) => rows.into_iter().rev().for_each(|row| front.tell(Push::Activity(Box::new(row)))),
-                    Ok(_) => {}
+                let rows = ask_for(&*link, Request::Activity { limit: 100 }, |reply| match reply {
+                    Reply::Activities(rows) => Some(rows),
+                    _ => None,
+                });
+                match rows {
+                    Ok(rows) => rows.into_iter().rev().for_each(|row| front.tell(Push::Activity(Box::new(row)))),
                     Err(e) => logging::warn(&format!("could not read the activity log again: {}", e.message)),
                 }
             }
             if alerts {
-                match link.call(Request::Alerts { limit: 100 }) {
-                    Ok(Reply::Alerts(alerts)) => alerts.into_iter().rev().for_each(|alert| front.tell(Push::Alert(Box::new(alert)))),
-                    Ok(_) => {}
+                let alerts = ask_for(&*link, Request::Alerts { limit: 100 }, |reply| match reply {
+                    Reply::Alerts(alerts) => Some(alerts),
+                    _ => None,
+                });
+                match alerts {
+                    Ok(alerts) => alerts.into_iter().rev().for_each(|alert| front.tell(Push::Alert(Box::new(alert)))),
                     Err(e) => logging::warn(&format!("could not read the alerts again: {}", e.message)),
                 }
             }
@@ -1187,24 +1211,33 @@ impl Sink for Shell {
     fn connected(&self, link: &Arc<AgentLink>) {
         self.use_agent(link.clone());
         self.use_votes(link.clone());
-        match link.call(Request::PowerState) {
-            Ok(Reply::Power(v)) => self.power_changed(*v),
-            Ok(_) => {}
+        let power = ask_for(&**link, Request::PowerState, |reply| match reply {
+            Reply::Power(view) => Some(*view),
+            _ => None,
+        });
+        match power {
+            Ok(view) => self.power_changed(view),
             Err(e) => logging::warn(&format!("could not read the power state: {}", e.message)),
         }
-        match link.call(Request::WolDevices) {
-            Ok(Reply::Wol(v)) => self.wol_changed(*v),
-            Ok(_) => {}
+        let wol = ask_for(&**link, Request::WolDevices, |reply| match reply {
+            Reply::Wol(view) => Some(*view),
+            _ => None,
+        });
+        match wol {
+            Ok(view) => self.wol_changed(view),
             Err(e) => logging::warn(&format!("could not read the Wake-on-LAN list: {}", e.message)),
         }
         // Read what the shell itself needs: the tray's metrics and style, and whether launching at login is on.
-        match link.call(Request::Settings) {
-            Ok(Reply::Settings(s)) => {
+        let settings = ask_for(&**link, Request::Settings, |reply| match reply {
+            Reply::Settings(settings) => Some(settings),
+            _ => None,
+        });
+        match settings {
+            Ok(s) => {
                 if let Err(e) = self.settings_changed(&s, link) {
                     logging::warn(&format!("the settings were read, but start at login could not follow them: {e}"));
                 }
             }
-            Ok(_) => {}
             Err(e) => logging::warn(&format!("could not read the settings: {}", e.message)),
         }
         self.read_alarms(&**link);

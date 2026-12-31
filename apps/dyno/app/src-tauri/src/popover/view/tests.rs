@@ -82,6 +82,7 @@ fn alarms(count: u64, more: usize) -> State {
     ready(PopoverValue::ActiveAlarms {
         rows: (0..count).map(one).collect(),
         more: more.try_into().unwrap(),
+        not_read: vec![],
     })
 }
 
@@ -180,6 +181,25 @@ fn the_first_popup_shows_all_its_widgets_at_once(cx: &mut TestAppContext) {
     // It can see that something doesn't fit.
     shown.is_high(320.0);
     assert!(shown.scrolls() > 0.0);
+}
+
+/// 890: beside the alarms that are there stands that others could not be read, and why.
+#[gpui::test]
+fn alarms_that_could_not_be_read_are_named_beside_the_others(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shown = Shown::new(&stage);
+    shown.gives("active-alarms", alarms(2, 0));
+    assert!(!shown.page.shows("others-not-read") && shown.page.shows("2 active"));
+    let mut some = alarms(2, 0);
+    if let WidgetState::Ready {
+        value: PopoverValue::ActiveAlarms { not_read, .. },
+        ..
+    } = &mut some
+    {
+        not_read.push("One saved alarm is damaged.".into());
+    }
+    shown.gives("active-alarms", some);
+    assert!(shown.page.shows("There may be others: One saved alarm is damaged.") && shown.page.shows("at least 2 active"));
 }
 
 /// The Tab key goes through the widgets from the top, and then to the buttons.

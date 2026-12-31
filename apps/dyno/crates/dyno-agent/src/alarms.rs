@@ -331,6 +331,7 @@ impl AlarmCentre {
         AlarmList {
             alarms: filter.apply(self.engine.alarms(), now),
             not_read: self.unread.iter().chain(&self.damaged).cloned().collect(),
+            tries_again: self.unread.is_some(),
         }
     }
 
@@ -421,7 +422,12 @@ mod tests {
             said.len() == 2 && said[0].contains("1 of the saved alarms") && said[1].contains("muted"),
             "{said:?}"
         );
-        assert_eq!(run.list(&AlarmFilter::default(), Timestamp(1)).not_read, said[..1]);
+        let list = run.list(&AlarmFilter::default(), Timestamp(1));
+        assert_eq!(
+            (list.not_read.as_slice(), list.tries_again),
+            (&said[..1], false),
+            "damaged stays damaged"
+        );
         // A later run doesn't say it again, for a person can do nothing about it. The row stays.
         let mut next = load();
         assert_eq!((next.damaged(), next.stats(&[]).not_read.len()), (None, 1));
@@ -458,7 +464,7 @@ mod tests {
             assert!(c.try_apply(&s, mute("alert:b")).is_err());
             assert!(c.apply(&s, raise("alert:b")).is_empty());
             let list = c.list(&AlarmFilter::default(), Timestamp(2));
-            assert_eq!((list.alarms.len(), list.not_read.len()), (known, 1));
+            assert_eq!((list.alarms.len(), list.not_read.len(), list.tries_again), (known, 1, true));
         }
         s.exec_for_test("ALTER TABLE away RENAME TO alarms");
         assert_eq!(s.muted_rules().unwrap(), ["alert:a"]);

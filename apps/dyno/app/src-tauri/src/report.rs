@@ -35,19 +35,19 @@ pub trait AgentPort: Send + Sync {
 
 impl AgentPort for crate::link::AgentLink {
     fn files(&self) -> Result<DiagnosticsFiles, String> {
-        match self.call(dyno_core::protocol::Request::DiagnosticsFiles) {
-            Ok(dyno_core::protocol::Reply::DiagnosticsFiles(f)) => Ok(*f),
-            Ok(_) => Err("the agent answered with the wrong kind of reply".into()),
-            Err(e) => Err(e.message),
-        }
+        crate::link::ask_for(self, dyno_core::protocol::Request::DiagnosticsFiles, |reply| match reply {
+            dyno_core::protocol::Reply::DiagnosticsFiles(it) => Some(*it),
+            _ => None,
+        })
+        .map_err(|e| e.message)
     }
 
     fn helper_status(&self) -> Result<HelperStatus, String> {
-        match self.call(dyno_core::protocol::Request::HelperStatus) {
-            Ok(dyno_core::protocol::Reply::HelperStatus(s)) => Ok(*s),
-            Ok(_) => Err("the agent answered with the wrong kind of reply".into()),
-            Err(e) => Err(e.message),
-        }
+        crate::link::ask_for(self, dyno_core::protocol::Request::HelperStatus, |reply| match reply {
+            dyno_core::protocol::Reply::HelperStatus(it) => Some(*it),
+            _ => None,
+        })
+        .map_err(|e| e.message)
     }
 }
 

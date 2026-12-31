@@ -78,6 +78,14 @@ fn whole(printed: paddock_proc::Printed) -> Result<String, PlatformError> {
     printed.text().map_err(|cut| PlatformError::Failed(cut.to_string()))
 }
 
+/// Why a program of the system was ended, for a person: its bare name reads like a mistake ("log did not finish within 120 s.").
+fn too_slow(program: &str, limit: Duration) -> PlatformError {
+    PlatformError::Timeout(format!(
+        "The system's program “{program}” took longer than {} seconds, so Dyno stopped it. Try again when the computer is less busy.",
+        limit.as_secs_f32().max(0.1)
+    ))
+}
+
 /// Runs `cmd` to completion with stdin closed and stdout/stderr captured (each at most [`MAX_TOOL_OUTPUT`] bytes),
 /// ending its whole process tree after `timeout` (`paddock_proc::run_bounded`, the family's one implementation). A non-zero exit
 /// is not an error: callers look at [`Ran::status`].
@@ -92,10 +100,7 @@ pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Ran, Platform
     })?;
     match out.outcome {
         Outcome::Exited(status) => Ok(Ran { status, printed: out }),
-        Outcome::TimedOut | Outcome::OutputCap => Err(PlatformError::Timeout(format!(
-            "{program} did not finish within {} s.",
-            timeout.as_secs_f32().max(0.1)
-        ))),
+        Outcome::TimedOut | Outcome::OutputCap => Err(too_slow(&program, timeout)),
     }
 }
 
@@ -262,10 +267,7 @@ fn stream(
     let _ = done_tx.send(());
     paddock_proc::cleanup::join_warn("the tool watcher", watcher);
     if timed_out.load(Ordering::SeqCst) {
-        return Err(PlatformError::Timeout(format!(
-            "{program} did not finish within {} s.",
-            timeout.as_secs_f32().max(0.1)
-        )));
+        return Err(too_slow(&program, timeout));
     }
     if control.cancelled() {
         return Err(PlatformError::Failed(format!("{program} was stopped.")));
@@ -353,7 +355,10 @@ pub(crate) mod tests {
         let hang = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
         let started = Instant::now();
         let err = run_with_timeout(shell(hang), Duration::from_millis(300)).unwrap_err();
-        assert!(matches!(err, PlatformError::Timeout(_)), "{err:?}");
+        assert!(
+            matches!(&err, PlatformError::Timeout(why) if why.contains("took longer than 0.3 seconds, so Dyno stopped it. Try again")),
+            "{err:?}"
+        );
         assert!(started.elapsed() < Duration::from_secs(15));
     }
 
