@@ -597,14 +597,17 @@ mod page {
 
     #[gpui::test]
     fn the_bar_of_the_memory_is_as_long_as_its_part_of_the_largest(cx: &mut TestAppContext) {
-        let sized = |pid, name, memory| ProcessSample {
+        let sized = |pid, name, cpu, memory| ProcessSample {
             memory: Measured::Value(memory),
-            ..process(pid, name, 30.0)
+            ..process(pid, name, cpu)
         };
-        let (stage, main) = stage(cx, vec![sized(10, "editor", 8_000_000_000), sized(11, "player", 4_000_000_000)]);
-        let long = |name| main.bounds(&format!("bar memory {name}")).map(|bar| f32::from(bar.size.width));
-        stage.until("the list is there", || long("editor").is_some() && long("player").is_some());
-        let part = long("player").unwrap() / long("editor").unwrap();
+        let (stage, main) = stage(
+            cx,
+            vec![sized(10, "editor", 30.0, 8_000_000_000), sized(11, "player", 20.0, 4_000_000_000)],
+        );
+        let long = |row| main.bounds(&format!("bar-memory-{row}")).map(|bar| f32::from(bar.size.width));
+        stage.until("the list is there", || long(0).is_some() && long(1).is_some());
+        let part = long(1).unwrap() / long(0).unwrap();
         assert!((0.45..0.55).contains(&part), "{part}");
     }
 
