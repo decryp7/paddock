@@ -1,9 +1,9 @@
 //! An installed copy has to be able to update itself, and a package that can't says so.
 
 use crate::support::{MANIFEST, Try, without_self_test};
-use paddock_bundle::check::{Fault, Finding, Purpose, purpose_fits, start_all};
+use paddock_bundle::check::{Fault, Finding, start_all};
 use paddock_bundle::updates::{of_app, of_setup};
-use paddock_bundle::{Manifest, SETUP, macos};
+use paddock_bundle::{Manifest, Purpose, SETUP, Source, macos};
 use paddock_setup::Baked;
 use paddock_setup::selftest::{self, Published, report};
 
@@ -13,9 +13,13 @@ const OTHER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFgKUld
 const FROM: &str = "https://try.test/latest.json";
 const MAIN: &str = if cfg!(windows) { "try.exe" } else { "try" };
 
-fn manifest(updates: bool) -> Manifest {
-    let line = if updates { "" } else { "updates = false\n" };
-    Manifest::parse(&format!("{line}{MANIFEST}")).unwrap()
+fn made_for(purpose: Purpose) -> Source {
+    Source {
+        manifest: Manifest::parse(MANIFEST).unwrap(),
+        version: "1.2.3".parse().unwrap(),
+        folder: "/nowhere".into(),
+        purpose,
+    }
 }
 
 /// What an app prints, by its own writer.
@@ -40,33 +44,61 @@ fn setup(change: impl FnOnce(&mut Baked)) -> String {
 }
 
 #[test]
-fn the_app_can_update_itself_or_bundle_toml_says_that_it_can_not() {
+fn a_release_can_update_itself_and_a_package_to_try_never() {
     let good = app(Some(KEY));
     let with = |from: &str, to: &str| {
         assert!(good.contains(from));
         good.replace(from, to)
     };
-    for (updates, says, wrong) in [
-        (true, good.clone(), None),
-        (true, app(None), Some("without the update key")),
-        (true, app(Some("")), Some("without the update key")),
-        (true, with(FROM, "none"), Some("updates at \"none\"")),
-        (true, with(FROM, ""), Some("updates at \"\"")),
-        (true, with("https:", "http:"), Some("updates at \"http:")),
+    for (purpose, says, wrong) in [
+        (Purpose::Release, good.clone(), None),
+        (Purpose::Release, app(None), Some("without the update key")),
         (
-            true,
+            Purpose::Release,
+            app(Some("")),
+            Some("without the update key"),
+        ),
+        (
+            Purpose::Release,
+            with(FROM, "none"),
+            Some("updates at \"none\""),
+        ),
+        (Purpose::Release, with(FROM, ""), Some("updates at \"\"")),
+        (
+            Purpose::Release,
+            with("https:", "http:"),
+            Some("updates at \"http:"),
+        ),
+        (
+            Purpose::Release,
             with("example.try", "try"),
             Some("calls itself net.try"),
         ),
-        (true, with("identifier=", "id="), Some("doesn't say all")),
-        (true, with("key_fingerprint=", ""), Some("doesn't say all")),
-        (true, with("update_address=", ""), Some("doesn't say all")),
-        (false, app(None), None),
-        (false, good.clone(), Some("updates = false")),
-        (false, "ok executable\n".into(), Some("doesn't say all")),
+        (
+            Purpose::Release,
+            with("identifier=", "id="),
+            Some("doesn't say all"),
+        ),
+        (
+            Purpose::Release,
+            with("key_fingerprint=", ""),
+            Some("doesn't say all"),
+        ),
+        (
+            Purpose::Release,
+            with("update_address=", ""),
+            Some("doesn't say all"),
+        ),
+        (Purpose::Try, app(None), None),
+        (Purpose::Try, good.clone(), Some("a package to try")),
+        (
+            Purpose::Try,
+            "ok executable\n".into(),
+            Some("doesn't say all"),
+        ),
     ] {
-        let found = of_app(&manifest(updates), &says);
-        assert_eq!(found.is_some(), wrong.is_some(), "{updates} {says}");
+        let found = of_app(&made_for(purpose), &says);
+        assert_eq!(found.is_some(), wrong.is_some(), "{purpose:?} {says}");
         if let (Some(found), Some(wrong)) = (found, wrong) {
             assert!(found.contains(wrong), "{found}");
         }
@@ -75,7 +107,7 @@ fn the_app_can_update_itself_or_bundle_toml_says_that_it_can_not() {
 
 #[test]
 fn paddock_setup_belongs_to_the_app() {
-    let with_key = manifest(true);
+    let with_key = made_for(Purpose::Release);
     let of = |says: &str| of_setup(&with_key, Some(&app(Some(KEY))), says);
     assert_eq!(of(&setup(|_| {})), [""; 0]);
     type Change = fn(&mut Baked);
@@ -113,7 +145,7 @@ fn paddock_setup_belongs_to_the_app() {
 /// A package to try is built without the names too. The features for tests are refused there as well.
 #[test]
 fn a_package_to_try_needs_no_names_but_no_strange_ones() {
-    let without = manifest(false);
+    let without = made_for(Purpose::Try);
     let of = |says: &str| of_setup(&without, Some(&app(None)), says);
     let nothing = |b: &mut Baked| {
         *b = Baked {
@@ -134,23 +166,21 @@ fn a_package_to_try_needs_no_names_but_no_strange_ones() {
 }
 
 #[test]
-fn a_package_that_can_not_update_itself_says_so_and_is_no_release() {
+fn a_package_to_try_says_so_in_its_name() {
     let app = Try::new();
-    app.put("bundle.toml", format!("updates = false\n{MANIFEST}"));
-    let source = app.source();
-    assert_eq!(macos::folder(&source), "Try App (no updates).app");
-    #[rustfmt::skip]
-    let names = [
-        paddock_bundle::installer::name(&source),
-        paddock_bundle::deb::file_name(&source),
-        paddock_bundle::appimage::file_name(&source),
-    ];
-    for name in names {
-        assert!(name.starts_with("Try App (no updates)_1.2.3_"), "{name}");
+    for (purpose, called) in [(Purpose::Release, "Try App"), (Purpose::Try, "Try App.dev")] {
+        let source = app.source_for(purpose);
+        assert_eq!(macos::folder(&source), format!("{called}.app"));
+        #[rustfmt::skip]
+        let names = [
+            paddock_bundle::installer::name(&source),
+            paddock_bundle::deb::file_name(&source),
+            paddock_bundle::appimage::file_name(&source),
+        ];
+        for name in names {
+            assert!(name.starts_with(&format!("{called}_1.2.3_")), "{name}");
+        }
     }
-    let fits = |purpose| purpose_fits(&source.manifest, purpose).map(|f| f.fault);
-    assert_eq!(fits(Purpose::Release), Some(Fault::Preview));
-    assert_eq!(fits(Purpose::Try), None);
 }
 
 /// The programs of a package are asked, on every system in the same way.
@@ -166,21 +196,21 @@ fn the_programs_themselves_are_asked() {
             (file.as_path(), format!("in/it/{name}"))
         })
         .collect();
-    let found = |updates| {
+    let found = |purpose| {
         let mut found: Vec<Finding> = Vec::new();
-        start_all(&mut found, &manifest(updates), &programs).unwrap();
+        start_all(&mut found, &made_for(purpose), &programs).unwrap();
         found
     };
-    assert_eq!(found(true), []);
+    assert_eq!(found(Purpose::Release), []);
     // They were built with a key.
-    let wrong = found(false);
+    let wrong = found(Purpose::Try);
     assert!(
         matches!(&wrong[..], [one] if one.fault == Fault::Updates && one.place == programs[0].1),
         "{wrong:?}"
     );
     // Another app's tool.
-    let mut other = manifest(true);
-    other.name = "Other".into();
+    let mut other = made_for(Purpose::Release);
+    other.manifest.name = "Other".into();
     let mut wrong = Vec::new();
     start_all(&mut wrong, &other, &programs).unwrap();
     assert!(
@@ -189,7 +219,7 @@ fn the_programs_themselves_are_asked() {
     );
     // A tool that says nothing about itself was not looked at.
     without_self_test(&files[2]);
-    let wrong = found(true);
+    let wrong = found(Purpose::Release);
     assert!(
         matches!(&wrong[..], [one] if one.fault == Fault::Start && one.place == programs[2].1),
         "{wrong:?}"

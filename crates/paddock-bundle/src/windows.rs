@@ -4,7 +4,7 @@ use crate::check::{Fault, Finding, start_all, tree};
 use crate::exe;
 use crate::icon::{IcoPicture, Picture, ico, problems};
 use crate::manifest::{SETUP, inside, is_plain, wrong};
-use crate::stage::{BundleError, Content, Item, Source, files, unread, unwritten};
+use crate::stage::{BundleError, Content, Item, Purpose, Source, files, unread, unwritten};
 use paddock_setup::versioncheck::{VersionCheck, compare};
 use paddock_setup::versionres::{VersionInfo, resource, version_res};
 use paddock_updater::packaging::{NOTE, Packaging};
@@ -170,7 +170,7 @@ pub fn start(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     let programs: Vec<_> = places
         .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
         .collect();
-    start_all(&mut found, manifest, &programs)?;
+    start_all(&mut found, source, &programs)?;
     Ok(found)
 }
 
@@ -264,7 +264,8 @@ pub fn build_lines(
     let version = version
         .parse()
         .map_err(|e| BundleError::Refused(format!("{version} is no version: {e}")))?;
-    let source = Source::open(bundle, version)?;
+    // The version and the icon are the same for both.
+    let source = Source::open(bundle, version, Purpose::Release)?;
     let icon = source.folder.join(&part(&source)?.icon);
     lines.push(format!("rerun-if-changed={}", icon.display()));
     let made = PathBuf::from(asked("OUT_DIR")?).join("app.res");

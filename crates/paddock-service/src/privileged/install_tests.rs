@@ -4568,74 +4568,31 @@ fn a_copy_that_users_can_write_is_refused_after_it_was_written() {
     );
 }
 
-/// Accepts exactly one program with exactly one signature.
-struct ExpectSignature {
-    program: Vec<u8>,
-    signature: Vec<u8>,
-}
-
-impl SourceVerifier for ExpectSignature {
-    fn verify(&self, program: &[u8], signature: &[u8]) -> Result<String, String> {
-        if signature != self.signature {
-            Err("the signature is not the one this program was signed with; reinstall Dyno".into())
-        } else if program != self.program {
-            Err("the program does not match its signature; reinstall Dyno".into())
-        } else {
-            Ok("valid".into())
-        }
-    }
-}
-
-const SIG: &str = "/Applications/Dyno.app/Contents/Resources/dyno-helper.minisig";
-
-fn mac_install_signed(
-    files: &FakeFiles,
-    verifier: &ExpectSignature,
-) -> Result<Report, InstallError> {
+fn mac_install_only(files: &FakeFiles, program: &[u8]) -> Result<Report, InstallError> {
     let (mut f, mut b, mut s) = (
         files.clone(),
         Scripted::with(|s| s.starts_after_polls = Some(0)),
         FakeSystem::new(),
     );
     Installer::new(&layout_for(Os::MacOs), &mut f, &mut b, &mut s)
-        .with_signature(SignatureCheck {
-            verifier,
-            locations: vec![
-                PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-helper.minisig"),
-                PathBuf::from(SIG),
-            ],
-        })
+        .only(ProgramHash::of(program))
         .install(Path::new(SOURCE), Switch::TurnOn)
 }
 
 #[test]
-fn a_helper_with_the_right_signature_is_copied_and_the_verdict_is_reported() {
+fn only_the_expected_program_is_copied_and_for_another_one_nothing_is_written() {
     let files = mac_disk();
-    files.put_file(SIG, b"sig-1", 501, 0o644);
-    let v = ExpectSignature {
-        program: b"helper build 1".to_vec(),
-        signature: b"sig-1".to_vec(),
-    };
-    let report = mac_install_signed(&files, &v).unwrap();
-    assert_eq!(report.signature.as_deref(), Some("valid"));
+    let report = mac_install_only(&files, b"helper build 1").unwrap();
     assert_eq!(
         report.sha256.as_deref(),
         Some(crate::privileged::files::hash_bytes(b"helper build 1").as_str())
     );
-}
 
-#[test]
-fn a_helper_with_a_bad_or_missing_signature_is_refused_and_nothing_is_written() {
-    let v = ExpectSignature {
-        program: b"helper build 1".to_vec(),
-        signature: b"sig-1".to_vec(),
-    };
-    // A bad signature.
     let files = mac_disk();
-    files.put_file(SIG, b"forged", 501, 0o644);
-    let err = mac_install_signed(&files, &v).unwrap_err();
+    files.put_file(SOURCE, b"swapped helper", 501, 0o755);
+    let err = mac_install_only(&files, b"helper build 1").unwrap_err();
     assert!(
-        matches!(&err.cause, Cause::Refused(w) if w.contains("reinstall Dyno")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("not the program") && w.contains("official download")),
         "{err:?}"
     );
     assert!(
@@ -4644,39 +4601,32 @@ fn a_helper_with_a_bad_or_missing_signature_is_refused_and_nothing_is_written() 
         files.calls()
     );
     assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_none());
-    // A program that is not the signed one.
-    let files = mac_disk();
-    files.put_file(SOURCE, b"swapped helper", 501, 0o755);
-    files.put_file(SIG, b"sig-1", 501, 0o644);
-    let err = mac_install_signed(&files, &v).unwrap_err();
-    assert!(
-        matches!(&err.cause, Cause::Refused(w) if w.contains("does not match")),
-        "{err:?}"
-    );
-    assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_none());
-    // No signature file at all.
-    let files = mac_disk();
-    let err = mac_install_signed(&files, &v).unwrap_err();
-    assert!(
-        matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file") && w.contains("reinstall Dyno")),
-        "{err:?}"
-    );
-    assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_none());
 }
 
 #[test]
-fn the_bytes_that_are_signed_are_the_bytes_that_are_copied_even_if_the_path_is_swapped_after_the_check()
- {
-    // The user replaces the helper after it was checked. A copy that reopens the path would install the replacement; the
-    // installer writes the bytes it read through the handle it checked.
+fn a_hash_is_64_hex_digits_in_small_letters_and_nothing_else() {
+    let good = "0123456789abcdef".repeat(4);
+    assert_eq!(good.parse::<ProgramHash>().unwrap().to_string(), good);
+    for bad in [
+        "",
+        "abc",
+        &good[1..],
+        &format!("{good}0"),
+        &good.to_uppercase(),
+        &format!("{} ", &good[1..]),
+        &format!("g{}", &good[1..]),
+    ] {
+        assert!(bad.parse::<ProgramHash>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_bytes_that_are_compared_are_the_ones_that_are_copied_even_if_the_path_is_swapped_after_it() {
+    // The user replaces the helper after it was compared. A copy that reopens the path would install the replacement; the
+    // installer writes the bytes it read through the handle it compared.
     let files = mac_disk();
-    files.put_file(SIG, b"sig-1", 501, 0o644);
     files.swap_source_after_open(b"evil helper");
-    let v = ExpectSignature {
-        program: b"helper build 1".to_vec(),
-        signature: b"sig-1".to_vec(),
-    };
-    let report = mac_install_signed(&files, &v).unwrap();
+    let report = mac_install_only(&files, b"helper build 1").unwrap();
     assert_eq!(
         report.sha256.as_deref(),
         Some(crate::privileged::files::hash_bytes(b"helper build 1").as_str())
@@ -4700,70 +4650,6 @@ fn a_copy_without_a_checked_source_is_refused() {
         matches!(&err, Cause::Refused(w) if w.contains("was not checked")),
         "{err:?}"
     );
-}
-
-#[test]
-fn a_signature_location_that_cannot_be_read_is_skipped_and_the_next_one_is_used() {
-    struct DeniesFirst(FakeFiles);
-    impl ProtectedFiles for DeniesFirst {
-        fn facts(&mut self, p: &Path) -> std::io::Result<Option<crate::privileged::FileFacts>> {
-            self.0.clone().facts(p)
-        }
-        fn create_dir(&mut self, p: &Path, m: u32) -> std::io::Result<()> {
-            self.0.create_dir(p, m)
-        }
-        fn open_source(
-            &mut self,
-            p: &Path,
-            m: u64,
-        ) -> std::io::Result<Option<crate::privileged::HeldSource>> {
-            if p.ends_with("MacOS/dyno-helper.minisig") {
-                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-            }
-            self.0.open_source(p, m)
-        }
-        fn write_program(&mut self, b: &[u8], to: &Path, m: u32) -> std::io::Result<String> {
-            self.0.write_program(b, to, m)
-        }
-        fn sha256(&mut self, p: &Path) -> std::io::Result<String> {
-            self.0.sha256(p)
-        }
-        fn read_checked(
-            &mut self,
-            p: &Path,
-            m: u64,
-        ) -> std::io::Result<Option<(crate::privileged::FileFacts, String)>> {
-            self.0.read_checked(p, m)
-        }
-        fn remove_file(&mut self, p: &Path) -> std::io::Result<()> {
-            self.0.remove_file(p)
-        }
-        fn remove_dir(&mut self, p: &Path) -> std::io::Result<()> {
-            self.0.remove_dir(p)
-        }
-    }
-    let disk = mac_disk();
-    disk.put_file(SIG, b"sig-1", 501, 0o644);
-    let v = ExpectSignature {
-        program: b"helper build 1".to_vec(),
-        signature: b"sig-1".to_vec(),
-    };
-    let (mut f, mut b, mut s) = (
-        DeniesFirst(disk),
-        Scripted::with(|s| s.starts_after_polls = Some(0)),
-        FakeSystem::new(),
-    );
-    let report = Installer::new(&layout_for(Os::MacOs), &mut f, &mut b, &mut s)
-        .with_signature(SignatureCheck {
-            verifier: &v,
-            locations: vec![
-                PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-helper.minisig"),
-                PathBuf::from(SIG),
-            ],
-        })
-        .install(Path::new(SOURCE), Switch::TurnOn)
-        .unwrap();
-    assert_eq!(report.signature.as_deref(), Some("valid"));
 }
 
 #[test]
@@ -4840,17 +4726,10 @@ fn the_preparation_runs_only_for_an_install_that_goes_on_and_before_the_service_
     }
     // A program that may not be installed.
     let files = mac_disk();
-    let v = ExpectSignature {
-        program: b"helper build 1".to_vec(),
-        signature: b"sig-1".to_vec(),
-    };
     let (mut f, mut b, mut s) = (files.clone(), Scripted::default(), FakeSystem::new());
     let mut ran = false;
     let err = Installer::new(&layout_for(Os::MacOs), &mut f, &mut b, &mut s)
-        .with_signature(SignatureCheck {
-            verifier: &v,
-            locations: vec![PathBuf::from(SIG)],
-        })
+        .only(ProgramHash::of(b"another helper"))
         .with_preparation(&mut || {
             ran = true;
             Ok(())
@@ -4858,7 +4737,7 @@ fn the_preparation_runs_only_for_an_install_that_goes_on_and_before_the_service_
         .install(Path::new(SOURCE), Switch::TurnOn)
         .unwrap_err();
     assert!(
-        matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("not the program")),
         "{err:?}"
     );
     let changes = |c: &String| c.starts_with("write ") || c.starts_with("create_dir");

@@ -95,6 +95,16 @@ fn the_helper_is_a_side_program_with_a_service() {
             "{program} {service}: {why}"
         );
     }
+    let on_a_mac = |program: &str| {
+        let named = format!("[macos]\nhelper = \"{program}\"\n");
+        Manifest::parse(&MANIFEST.replacen("[macos]\n", &named, 1))
+    };
+    let named = on_a_mac("try-agent").unwrap();
+    assert_eq!(named.macos.helper.as_deref(), Some("try-agent"));
+    for program in ["try", "other", ""] {
+        let why = on_a_mac(program).unwrap_err().to_string();
+        assert!(why.contains("macos.helper: `"), "{program}: {why}");
+    }
 }
 
 #[test]

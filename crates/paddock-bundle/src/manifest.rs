@@ -9,7 +9,6 @@
 //! category = "developer-tools"
 //! side_programs = ["sample-agent"]              # they lie beside it and answer `--self-test`; `paddock-setup` isn't named, it comes by itself
 //! links = ["paddock-sample"]                    # `paddock-sample://...` opens the app
-//! updates = false                               # only for a try package: it can't update itself, its name says so, and it is never a release
 //!
 //! [[files]]                                     # `from` is seen from the folder of bundle.toml, `to` from the app's resources
 //! from = "THIRD-PARTY-NOTICES.md"
@@ -25,6 +24,7 @@
 //! least_system = "13.0"
 //! info = "macos/Info.plist"                     # more entries of the app's own
 //! launch_agents = ["macos/net.example.agent.plist"]
+//! helper = "sample-helper"                      # one of `side_programs` that installs itself with administrator rights ([`HELPER_NUMBER`])
 //!
 //! [windows]                                     # without it there is no package for Windows
 //! icon = "icons/icon.ico"
@@ -78,10 +78,6 @@ pub struct Manifest {
     /// What the app's links begin with, without `://`.
     #[serde(default)]
     pub links: Vec<String>,
-    /// Whether an installed copy can update itself. `false` is only for a package to try: it is built without the update key, its file name
-    /// says so ([`Manifest::package_name`]), and it is never a release.
-    #[serde(default = "yes")]
-    pub updates: bool,
     /// Files that the app reads.
     #[serde(default)]
     pub files: Vec<File>,
@@ -151,7 +147,14 @@ pub struct Macos {
     /// Property lists of programs that launchd starts.
     #[serde(default)]
     pub launch_agents: Vec<String>,
+    /// The side program that installs itself with administrator rights. It is built and sealed first, and [`HELPER_NUMBER`] says to the others which
+    /// one it is.
+    pub helper: Option<String>,
 }
+
+/// The variable with the SHA-256 of the finished `macos.helper`. The program that starts the helper's install reads it with `option_env!` and
+/// installs no other helper: the app belongs to its user on macOS, so nothing about its folder can vouch for the helper in it.
+pub const HELPER_NUMBER: &str = "PADDOCK_HELPER_SHA256";
 
 /// A version of macOS, such as `13.0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -185,10 +188,6 @@ impl SystemVersion {
     }
 }
 
-fn yes() -> bool {
-    true
-}
-
 impl Manifest {
     /// Reads and checks a `bundle.toml`.
     ///
@@ -216,13 +215,6 @@ impl Manifest {
         [&self.name, &self.program, &self.id]
             .iter()
             .any(|name| name.to_lowercase().contains("preview"))
-    }
-
-    /// The app's name as its packages carry it. One that can't update itself says so there, so nobody takes it for a release, and no updater
-    /// takes it for a package of the app.
-    pub fn package_name(&self) -> String {
-        let more = if self.updates { "" } else { " (no updates)" };
-        format!("{}{more}", self.name)
     }
 
     fn checked(self) -> Result<Manifest, String> {
@@ -276,6 +268,11 @@ impl Manifest {
         inside("macos.icon", &self.macos.icon)?;
         for path in self.macos.info.iter().chain(&self.macos.launch_agents) {
             inside("macos", path)?;
+        }
+        if let Some(helper) = &self.macos.helper
+            && !self.side_programs.contains(helper)
+        {
+            return Err(wrong("macos.helper", helper, "name one of side_programs"));
         }
         if let Some(windows) = &self.windows {
             windows.checked(&self.programs().collect::<Vec<_>>())?;

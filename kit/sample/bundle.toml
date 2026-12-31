@@ -6,8 +6,6 @@ publisher = "decryptology.net"
 summary = "Shows every part of the kit"
 category = "developer-tools"
 links = ["paddock-sample"]
-# Nobody publishes it, so it has no key for updates. Its packages say so in their names.
-updates = false
 
 [macos]
 icon = "icons/icon.icns"

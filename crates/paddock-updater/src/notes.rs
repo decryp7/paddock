@@ -137,7 +137,7 @@ pub fn parse(changelog: &str) -> Vec<ReleaseNotes> {
 }
 
 /// `[v]1.2.3[-pre]` with optional brackets, then an optional `(YYYY-MM-DD)` or `- YYYY-MM-DD`.
-fn heading(head: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn heading(head: &str) -> Option<(String, Option<String>)> {
     let head = head.trim();
     let (version, rest) = match head.strip_prefix('[') {
         Some(inner) => {
