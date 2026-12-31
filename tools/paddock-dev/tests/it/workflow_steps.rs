@@ -295,8 +295,8 @@ fn a_step_or_a_trigger_in_another_form_is_seen() {
 const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || ''";
 const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
 
-/// Whether `value` is `(inputs.<name> == '<text>' && '<image>' || '<image>')` with two images of our own registry under a numbered version. Either
-/// answer names an image then. The brackets are needed: without them the second image would also be the one of macOS and Windows. Several inputs
+/// Whether `value` is `(inputs.<name> == '<text>' && '<image>' || '<image>')`, or the same with `matrix.<name>`, with two images of our own registry
+/// under a numbered version. Either answer names an image then, also for a leg without that name. The brackets are needed: without them the second image would also be the one of macOS and Windows. Several inputs
 /// may ask for the first image, `(inputs.a == 'b' || inputs.a == 'c')`; they need brackets too, because `&&` binds first.
 fn is_choice_of_ours(value: &str) -> bool {
     let fixed = |text: &str| {
@@ -316,7 +316,8 @@ fn is_choice_of_ours(value: &str) -> bool {
             return false;
         };
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        input.strip_prefix("inputs.").is_some_and(|i| !i.is_empty() && i.chars().all(plain)) && fixed(text).is_some()
+        let name = input.strip_prefix("inputs.").or_else(|| input.strip_prefix("matrix."));
+        name.is_some_and(|n| !n.is_empty() && n.chars().all(plain)) && fixed(text).is_some()
     };
     let one_asks = |condition: &str| {
         let several = condition.strip_prefix('(').and_then(|c| c.strip_suffix(')'));
@@ -464,13 +465,14 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     ] {
         assert_eq!(job(&good), 0, "{good}");
     }
-    // One image for one workspace and another one for the rest (run-test.yml).
+    // One image for one workspace or app and another one for the rest (run-test.yml, the job app of ci.yml).
     let ours = crate::write_jobs::our_images();
     let choice = |asked: &str, yes: &str, no: &str| format!("{planned}{}", image(&format!("({asked} && {yes} || {no})")));
     let (asked, four, three) = ("inputs.a == 'b'", format!("'{ours}ci:v4'"), format!("'{ours}ci:v3'"));
     assert_eq!(job(&choice(asked, &four, &three)), 0, "two fixed images");
     let two = "(inputs.a == 'b' || inputs.a == 'c')";
     assert_eq!(job(&choice(two, &four, &three)), 0, "two inputs ask for the first one");
+    assert_eq!(job(&choice("matrix.app == 'b'", &four, &three)), 0, "the app of the leg");
     let nested = format!("({asked} && {four} || {three})");
     for bad in [
         choice(asked, &four, "''"),
@@ -488,6 +490,7 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
         choice(asked, "'paddock-ci:v4'", &three),
         choice(asked, &four, "'a/b:v1'"),
         choice("inputs.a", &four, &three),
+        choice("matrix.a", &four, &three),
         choice("inputs.a == inputs.b", &four, &three),
         choice("inputs.a == 'b' || inputs.c == 'd'", &four, &three),
         choice("(inputs.a == 'b' || inputs.c)", &four, &three),
