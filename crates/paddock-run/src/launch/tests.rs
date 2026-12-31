@@ -3754,11 +3754,17 @@ fn a_disk_hangs(asked: disk::tests::Asked) {
         };
         of.lines.iter().filter_map(open).collect()
     };
-    // Stopped once the disk was asked and two readings say that there is no answer yet. A reading can come just before the question.
+    // Stopped once two readings, one after the other, say that the question it hangs in has no answer for longer and longer. Those before
+    // it was asked don't count, and one more may have been on its way then.
+    let mut from = None;
     let mut stop = || {
+        if !disk::tests::is_met(dir.path()) {
+            return None;
+        }
         let seen = steps_so_far(dir.path(), "hangs");
-        let two = seen.first().is_some_and(|s| samples(s).len() >= 2);
-        (two && disk::tests::is_met(dir.path())).then_some(15)
+        let seen = seen.first().map(samples).unwrap_or_default();
+        let hangs = seen.get(*from.get_or_insert(seen.len() + 1)..);
+        (hangs.is_some_and(|s| s.windows(2).any(|w| w[0] < w[1]))).then_some(15)
     };
     let Ok(ended) = run(step, Some(record), &mut stop) else {
         panic!("it did not run")
@@ -3767,11 +3773,6 @@ fn a_disk_hangs(asked: disk::tests::Asked) {
     assert!(disk::tests::is_met(dir.path()), "the disk was asked");
     let record = steps(dir.path(), "hangs").remove(0);
     assert!(record.whole(), "{:?}", record.why);
-    let without = samples(&record);
-    assert!(
-        without.is_sorted() && without[0] < without[1],
-        "{without:?}"
-    );
     // It hung until here.
     drop(goes_on);
 }
