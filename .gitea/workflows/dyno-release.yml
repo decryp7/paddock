@@ -551,7 +551,7 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      # Every job with a build folder has this before it. On Linux it does nothing.
+      # The conformance tests ask for it before a build folder. On Linux it does nothing.
       - uses: ./.gitea/actions/stable-workspace
 
       # `./dev bundle finish` builds the bundler there.
