@@ -120,7 +120,7 @@ fn run(
             };
             match late.0 {
                 Ok(status) if status.success() => log::info!("the opener has ended"),
-                Ok(status) => log::warn!("a web address was not opened after all: {status}"),
+                Ok(status) => log::warn!("the opener ended late with {status}; whether the address was opened is not known"),
                 Err(e) => log::warn!("how the opener ended is not known: {e}"),
             }
         })
