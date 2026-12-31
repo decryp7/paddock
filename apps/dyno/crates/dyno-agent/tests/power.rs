@@ -490,7 +490,10 @@ impl Harness {
     /// The system says it, and the agent has heard it.
     fn system_says(&self, event: PowerEvent) {
         let (_w, pushed) = self.watcher();
-        assert!(self.events.emit(event));
+        // Nobody hears it before the power thread has subscribed.
+        while !self.events.emit(event) {
+            std::thread::yield_now();
+        }
         view_where(&pushed, "the end of the warning", |v| {
             !matches!(v.idle, IdleView::Countdown { .. }) && v.timed.snoozed.is_none()
         });
