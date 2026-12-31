@@ -4,8 +4,8 @@ use gpui::component::IconName;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled,
-    Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::board::{Board, InView, Keeper, Options, Tiles, View};
@@ -841,6 +841,87 @@ fn an_edit_on_an_old_arrangement_is_tried_once_more_on_the_new_one(cx: &mut Test
     assert_eq!(app.cells("load").0, 0);
     app.later();
     assert_eq!(app.cells("load").0, 0);
+}
+
+/// A dialog that closes only when its change is stored.
+#[gpui::test(iterations = 20)]
+fn whoever_changes_a_widget_hears_what_became_of_it(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    let told: Rc<RefCell<Vec<Result<(), SharedString>>>> = Rc::default();
+    let tries = |name: &str| {
+        let (told, widget) = (told.clone(), note(name));
+        let edit = Edit::Replace { id: id("note"), widget };
+        app.with(move |board, cx| {
+            let told_later = board.edit_or_why(edit, cx);
+            cx.spawn(async move |_, _| {
+                let how = told_later.await;
+                told.borrow_mut().push(how);
+            })
+            .detach();
+        });
+    };
+    let why = |n: usize| told.borrow()[n].clone().unwrap_err().to_string();
+    tries("too early");
+    assert_eq!(why(0), "Another change is still being stored. Try again.");
+    app.later();
+    // Somebody else was first, so it is tried once more on the new arrangement.
+    keeper.meanwhile.set(1);
+    tries("B");
+    assert_eq!(told.borrow().len(), 1, "nothing is said before it is stored");
+    tries("C");
+    assert_eq!(why(1), "Another change is still being stored. Try again.");
+    app.later();
+    assert_eq!(told.borrow()[2], Ok(()));
+    keeper.down.set(true);
+    tries("D");
+    app.later();
+    assert_eq!(why(3), "The agent is not running.");
+    keeper.down.set(false);
+    tries("E");
+    app.later();
+    assert_eq!(told.borrow()[4], Ok(()));
+}
+
+/// A page with the button beside its title.
+struct Titled(Entity<Board<Program>>);
+
+impl Render for Titled {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let edit = self.0.update(cx, |board, cx| board.edit_button(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().debug_selector(|| "title".into()).children(edit))
+            .child(div().flex_1().min_h(px(0.0)).child(self.0.clone()))
+    }
+}
+
+#[gpui::test]
+fn the_button_to_arrange_can_stand_in_the_title_of_the_page(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        drop(windows::show("main", WindowOptions::default(), cx, |_, cx| {
+            let board = cx.new(|cx| Board::kept("main", Program(Rc::default()), cx).with_edit_outside());
+            cx.new(|cx| {
+                cx.observe(&board, |_, _, cx| cx.notify()).detach();
+                Titled(board)
+            })
+        }));
+    });
+    cx.run_until_parked();
+    let page = Page::new("main", cx.read(|cx| windows::get("main", cx)).unwrap(), &cx);
+    page.resize(1000.0, 600.0);
+    let (title, button) = (page.bounds("title").unwrap(), page.bounds("board-edit").unwrap());
+    assert!(title.contains(&button.center()));
+    assert_eq!(page.bounds("board-scroll").unwrap().top(), title.bottom(), "no row of its own");
+    page.click("board-edit");
+    assert!(page.shows("board-done") && !page.shows("board-edit"));
+    page.press("escape");
+    assert!(!page.shows("board-done") && page.shows("board-edit"));
+    // The keyboard is on the button again.
+    page.press("enter");
+    assert!(page.shows("board-done"));
 }
 
 #[gpui::test(iterations = 20)]

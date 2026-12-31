@@ -18,6 +18,7 @@ pub use keeper::Keeper;
 
 use crate::state::Instead;
 use crate::{drag, layout};
+use futures::channel::oneshot;
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::scroll::ScrollableElement;
@@ -154,6 +155,8 @@ pub struct Board<T: Tiles> {
     asked: u64,
     /// An edit is on its way.
     busy: bool,
+    /// Who waits for what becomes of it.
+    tells: Option<oneshot::Sender<Result<(), SharedString>>>,
     editing: bool,
     /// The window has room for the arrangement that can be changed.
     wide: bool,
@@ -173,6 +176,8 @@ pub struct Board<T: Tiles> {
     reveal: Option<PlacementId>,
     go_to: Option<PlacementId>,
     in_view: Vec<PlacementId>,
+    /// The program draws the button "Edit layout" itself.
+    edit_outside: bool,
 }
 
 impl<T: Tiles> EventEmitter<InView> for Board<T> {}
@@ -230,6 +235,7 @@ impl<T: Tiles> Board<T> {
             trouble: None,
             asked: 0,
             busy: false,
+            tells: None,
             editing: false,
             wide: true,
             said: None,
@@ -246,6 +252,7 @@ impl<T: Tiles> Board<T> {
             reveal: None,
             go_to: None,
             in_view: Vec::new(),
+            edit_outside: false,
         };
         board.reload(cx);
         board
@@ -254,6 +261,12 @@ impl<T: Tiles> Board<T> {
     /// Shows times in this time zone, not in the computer's.
     pub fn in_zone(mut self, zone: TimeZone) -> Self {
         self.zone = zone;
+        self
+    }
+
+    /// The button "Edit layout" stands where the program puts [`Board::edit_button`], such as beside the title of the page.
+    pub fn with_edit_outside(mut self) -> Self {
+        self.edit_outside = true;
         self
     }
 
@@ -281,6 +294,29 @@ impl<T: Tiles> Board<T> {
     pub fn edit(&mut self, edit: Edit<WidgetOf<T>>, cx: &mut Context<Self>) {
         if !self.busy {
             self.send(edit, false, cx);
+        }
+    }
+
+    /// The same, and says what became of it: `Err` holds the reason in words. A dialog asks so and stays open until the change is stored.
+    pub fn edit_or_why(&mut self, edit: Edit<WidgetOf<T>>, cx: &mut Context<Self>) -> Task<Result<(), SharedString>> {
+        if self.busy || self.view.is_none() {
+            return Task::ready(Err(self.trouble.clone().unwrap_or_else(|| t("board-busy"))));
+        }
+        let (tells, told) = oneshot::channel();
+        self.tells = Some(tells);
+        self.send(edit, false, cx);
+        // Without an answer the board itself is gone, and the arrangement with it.
+        cx.foreground_executor()
+            .spawn(async move { told.await.unwrap_or_else(|_| Err(t("board-busy"))) })
+    }
+
+    /// The edit has ended.
+    fn ended(&mut self, how: Result<(), SharedString>) {
+        self.busy = false;
+        if let Some(tells) = self.tells.take()
+            && tells.send(how).is_err()
+        {
+            log::debug!("the dialog was closed before its change was stored");
         }
     }
 
@@ -333,7 +369,7 @@ impl<T: Tiles> Board<T> {
         self.preview = None;
         match answer {
             Ok(view) => {
-                self.busy = false;
+                self.ended(Ok(()));
                 self.cancel();
                 let Some(old) = self.put(view) else { return };
                 self.after(&edit, &old);
@@ -347,16 +383,18 @@ impl<T: Tiles> Board<T> {
                         board.send(edit, true, cx);
                     }
                     Err(e) => {
-                        board.busy = false;
-                        board.say(words::refused(&e, ""), true);
+                        let why = words::refused(&e, "");
+                        board.ended(Err(why.clone()));
+                        board.say(why, true);
                     }
                 };
                 self.ask(read, then, cx);
             }
             Err(e) => {
-                self.busy = false;
                 let title = about(&edit).map(|id| self.title(id)).unwrap_or_default();
-                self.say(words::refused(&e, &title), true);
+                let why = words::refused(&e, &title);
+                self.ended(Err(why.clone()));
+                self.say(why, true);
                 if e == WidgetError::Stale {
                     self.reload(cx);
                 }
