@@ -64,6 +64,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - The weekly report counts every alarm of the week and lists the newest 20, also those of your own rules and of the system's logs, such as an unexpected shutdown. Before, it knew only Dyno's own limits, and could say "Nothing needed attention this week." A week that is more than 30 days ago says that Dyno no longer has all of its alarms.
 - "Why slow" says that something has room to spare only when it was measured. It lists what could not be measured, with the reason, and is less sure then. Before, it could say with full confidence that the disk has room to spare when nobody had measured it.
 - When the processor is full and no single app causes it, "Why slow" says so. Before, it said "Found nothing that slows your computer down".
+- "Why slow" says "CPU (last minute)" only when its readings cover about a minute. Before, it said so of a single reading too, and of several minutes.
 - Settings > AI access describes in plain words what each tool gives. Before, it showed the text that is meant for programs.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any.
 - "Remove duplicates" of an IP list keeps your comments. A list that can't be saved says so, and a damaged file with the lists is kept.
