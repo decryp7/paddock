@@ -195,11 +195,7 @@ pub(crate) fn draw_score(id: &str, score: &Score, cx: &App) -> Div {
     let ring = Ring::new(name("ring"), score.said.clone(), Some(f64::from(score.score) / 100.0)).color(ink(score.tone, t));
     let middle = column(px(0.0))
         .items_center()
-        .child(
-            text(t.text.display)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(score.score.to_string()),
-        )
+        .child(parts::said(t.text.display, score.score.to_string()).font_weight(FontWeight::SEMIBOLD))
         .child(muted("of 100", cx));
     let who = column(t.space.s1)
         .flex_1()

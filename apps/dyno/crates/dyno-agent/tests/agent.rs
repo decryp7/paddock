@@ -1295,6 +1295,26 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
         dyno_agent::baselines::evaluate_alarms(&s);
     }
     assert!(alarm_rules(&peer).contains(&"baseline:cpu".to_string()), "{:?}", alarm_rules(&peer));
+
+    // 1.1.0 took a history that it could not read for one where nothing is unusual, and learned from that for half an hour.
+    let db = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    db.execute_batch("ALTER TABLE points RENAME TO away").unwrap();
+    s.baselines.forget();
+    assert!(ask(&peer, Request::Baselines).is_err());
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert!(
+        alarm_rules(&peer).contains(&"baseline:cpu".to_string()),
+        "nobody knows that it is usual again"
+    );
+    db.execute_batch("ALTER TABLE away RENAME TO points").unwrap();
+    let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {
+        panic!("baselines")
+    };
+    assert!(
+        o.items.iter().any(|i| i.label == "CPU"),
+        "and nothing of that was kept: {:?}",
+        o.items
+    );
 }
 
 /// Rule 52 (coordinator review, 2026-10-30): the sampler fills the live view, so it runs as live work (normal priority on

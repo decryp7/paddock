@@ -433,7 +433,11 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
             let overview = shared.hardware.lifespan_overview(&core.store, now()).map_err(internal)?;
             Ok(Reply::Lifespan(Box::new(overview)))
         }
-        Request::Baselines => Ok(Reply::Baselines(Box::new(shared.baselines.overview(shared)))),
+        Request::Baselines => shared
+            .baselines
+            .overview(shared)
+            .map(|o| Reply::Baselines(Box::new(o)))
+            .map_err(internal),
         r @ (Request::DiskVolumes
         | Request::StartDiskScan { .. }
         | Request::ForgetSavedDiskMap { .. }

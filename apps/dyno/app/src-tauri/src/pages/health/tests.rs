@@ -76,7 +76,7 @@ fn report(reasons: usize) -> HealthReport {
 fn the_number_has_all_its_reasons_and_says_what_was_not_checked(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, &[]);
     answers::<Now>(&stage, Ok(report(5)));
-    for part in ["health-ring", "Reason 1", "Reason 5", "Pending updates", "They did not answer."] {
+    for part in ["61", "Reason 1", "Reason 5", "Pending updates", "They did not answer."] {
         assert!(main.shows(part), "{part}");
     }
     // Without the last days the number stands all the same, and why nobody knows its change.

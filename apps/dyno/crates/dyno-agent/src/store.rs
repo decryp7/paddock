@@ -348,7 +348,8 @@ impl Store {
             .conn
             .prepare_cached("SELECT data FROM points WHERE tier = ?1 AND at >= ?2 AND at < ?3 ORDER BY at")?;
         let rows = st.query_map(params![tier_id(tier), from.millis(), to.millis()], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse(&s)).collect())
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.iter().filter_map(|s| parse(s)).collect())
     }
 
     /// Stores a per-core bucket of a tier.
@@ -400,7 +401,7 @@ impl Store {
                 memory: r.get::<_, i64>(3)?.max(0) as u64,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The minute rows of these apps only (at most 32 names), for learning per-app baselines.
@@ -423,7 +424,7 @@ impl Store {
                 memory: r.get::<_, i64>(3)?.max(0) as u64,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Stores a disk's free space.

@@ -4,7 +4,7 @@
 //! values from the store and the recent samples.
 
 use crate::agent::{lock, now, Shared};
-use crate::store::{Store, FIRST_SEEN_KEY};
+use crate::store::{Store, StoreError, FIRST_SEEN_KEY};
 use dyno_core::alarms::feed::from_baseline;
 use dyno_core::baseline::{
     judge, learn, learning_days, learning_status, ready_time, Baseline, BaselineItem, BaselineMetric, BaselineOverview, BaselineSettings,
@@ -119,17 +119,18 @@ impl BaselineCentre {
         *lock(&self.learned) = None;
     }
 
-    /// Learns from the store if the cache is stale. `apps` are the apps to learn per-app baselines for.
-    fn ensure(&self, store: &Store, apps: &[String], t: Timestamp, zone: &dyn LocalZone) {
+    /// Learns from the store if the cache is stale. `apps` are the apps to learn per-app baselines for. What can't be read is not learned as
+    /// "nothing is usual here": the cache stays as it was.
+    fn ensure(&self, store: &Store, apps: &[String], t: Timestamp, zone: &dyn LocalZone) -> Result<(), StoreError> {
         let mut cache = lock(&self.learned);
         let fresh = cache
             .as_ref()
             .is_some_and(|l| l.at.elapsed() < CACHE_FOR && apps.iter().all(|a| l.app_names.contains(a)));
         if fresh {
-            return;
+            return Ok(());
         }
         let from = t.minus(LEARN_DAYS * DAY);
-        let points = store.points(Tier::QuarterHour, from, t).unwrap_or_default();
+        let points = store.points(Tier::QuarterHour, from, t)?;
         let system = BaselineMetric::SYSTEM
             .iter()
             .map(|m| (*m, learn(&series(&points, *m), zone)))
@@ -137,7 +138,7 @@ impl BaselineCentre {
         let rows = if apps.is_empty() {
             Vec::new()
         } else {
-            store.app_minutes_named(apps, from, t).unwrap_or_default()
+            store.app_minutes_named(apps, from, t)?
         };
         let mut by_app: BTreeMap<&str, (Series, Series)> = BTreeMap::new();
         for r in &rows {
@@ -156,40 +157,44 @@ impl BaselineCentre {
             apps: learned,
             app_names: apps.to_vec(),
         });
+        Ok(())
     }
 
     /// The comparison of the last minutes with the baselines.
-    pub fn overview(&self, shared: &Shared) -> BaselineOverview {
+    ///
+    /// # Errors
+    /// The store could not be read. Nobody takes that for a computer where nothing is unusual.
+    pub fn overview(&self, shared: &Shared) -> Result<BaselineOverview, StoreError> {
         let t = now();
         let (settings, zone, first_seen, recent, rows) = {
             let core = lock(&shared.core);
-            let first = core.store.first_seen(t).ok();
+            let first = core.store.first_seen(t)?;
             let recent: Vec<SystemSample> = core
                 .recent
                 .iter()
                 .filter(|s| t.since(s.at) <= RECENT_MINUTES * MINUTE)
                 .cloned()
                 .collect();
-            let rows = core.store.app_minutes(t.minus(RECENT_MINUTES * MINUTE), t).unwrap_or_default();
+            let rows = core.store.app_minutes(t.minus(RECENT_MINUTES * MINUTE), t)?;
             (core.settings.baselines, core.zone.clone(), first, recent, rows)
         };
-        let learning = learning_status(&settings, first_seen, t, zone.as_ref());
+        let learning = learning_status(&settings, Some(first_seen), t, zone.as_ref());
         let mut overview = BaselineOverview {
             at: t,
             learning,
             items: Vec::new(),
         };
         if !matches!(learning, Learning::Ready { .. }) {
-            return overview;
+            return Ok(overview);
         }
         let current_apps = current_apps(&rows);
         let names: Vec<String> = current_apps.iter().map(|a| a.0.clone()).collect();
         {
             let core = lock(&shared.core);
-            self.ensure(&core.store, &names, t, zone.as_ref());
+            self.ensure(&core.store, &names, t, zone.as_ref())?;
         }
         let cache = lock(&self.learned);
-        let Some(l) = cache.as_ref() else { return overview };
+        let Some(l) = cache.as_ref() else { return Ok(overview) };
         let mut items = Vec::new();
         for (metric, baseline) in &l.system {
             if let Some(v) = system_value(&recent, *metric) {
@@ -214,7 +219,7 @@ impl BaselineCentre {
         });
         items.truncate(MAX_ITEMS);
         overview.items = items;
-        overview
+        Ok(overview)
     }
 
     /// Raises an alarm for each value that stayed strongly above its usual for [`ALARM_STREAK`] evaluations, and returns
@@ -228,7 +233,14 @@ impl BaselineCentre {
             }
             return;
         }
-        let o = self.overview(shared);
+        let o = match self.overview(shared) {
+            Ok(o) => o,
+            Err(e) => {
+                // What was raised stays, and what was counted: nobody knows whether the values are back.
+                log::error!("dyno-agent: the baselines could not be compared, because the store could not be read: {e}");
+                return;
+            }
+        };
         let t = now();
         let mut seen = Vec::new();
         for i in &o.items {
