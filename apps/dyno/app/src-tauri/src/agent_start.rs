@@ -104,7 +104,7 @@ pub struct Started {
 }
 
 impl Started {
-    /// What "Quit and stop measuring" works on ([`quit::quit_and_stop`]).
+    /// What "Quit and stop measuring" works on ([`quit::stop_all`]).
     pub fn stop_steps(&self) -> quit::ThisDyno {
         quit::ThisDyno {
             link: self.link.clone(),

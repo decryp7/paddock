@@ -243,6 +243,9 @@ impl AgentService for Item {
         self.did("repair");
         Ok(true)
     }
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        self.state().map(|_| None)
+    }
     fn resume(&mut self) -> Result<bool, String> {
         self.did("resume");
         Ok(true)

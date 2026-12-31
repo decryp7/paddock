@@ -291,9 +291,8 @@ mod tests {
                 }
             }
         }
-        // `STOP_BEGUN` is Quit's once-per-process claim and `FIRST_RUN_MARKER_PATH` the one folder the first run's marker is in: neither
-        // is the cancel of an operation.
-        let allowed = ["STOP_BEGUN", "FIRST_RUN_MARKER_PATH"];
+        // `FIRST_RUN_MARKER_PATH` is the one folder the first run's marker is in, not the cancel of an operation.
+        let allowed = ["FIRST_RUN_MARKER_PATH"];
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
             let tests_at = text.find("#[cfg(test)]").unwrap_or(text.len());

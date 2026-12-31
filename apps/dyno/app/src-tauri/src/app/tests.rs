@@ -291,6 +291,60 @@ fn quit_ends_the_agent_and_closing_the_window_does_not(cx: &mut TestAppContext) 
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+/// Counts how often Dyno begins to end.
+fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
+    let ends = Arc::new(Mutex::new(0));
+    let count = ends.clone();
+    stage.cx.update(|cx| {
+        windows::before_end("the count", cx, move |_| {
+            *count.lock().unwrap() += 1;
+            LastWork {
+                limit: END,
+                task: Task::ready(Ok(())),
+                must_end: false,
+                if_stays: None,
+            }
+        });
+    });
+    ends
+}
+
+/// The marker is what brings the service back at the next start.
+#[gpui::test]
+fn quit_and_stop_ends_the_agent_and_notes_it_for_the_next_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (root, ends) = (stage.link().dirs.root().to_path_buf(), ends(&stage));
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+    assert!(!stage.agent.runs() && quit::peek_marker(&root).is_some());
+}
+
+/// The system doesn't answer, so a service could start the agent again. Dyno stays and says so, and the next click works.
+#[gpui::test]
+fn a_stop_that_is_not_proven_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let ends = ends(&stage);
+    let known = stage.login.state.lock().unwrap().clone();
+    *stage.login.state.lock().unwrap() = Err("The system did not answer.".into());
+    stage.cx.update(quit_and_stop);
+    stage.until("it is said", || stage.main().shows("Dyno may still measure"));
+    assert_eq!(*ends.lock().unwrap(), 0, "Dyno stays");
+    *stage.login.state.lock().unwrap() = known;
+    // The second click comes too early and starts no second stop.
+    stage.cx.update(quit_and_stop);
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+}
+
+#[test]
+fn a_stop_that_is_not_proven_gives_the_reason_and_the_next_step() {
+    let (_, text) = not_stopped("Dyno could not confirm that the agent stopped. The system did not answer.");
+    assert_eq!(
+        text,
+        "Dyno could not confirm that the agent stopped. The system did not answer. This window shows nothing new until you quit Dyno and open it again."
+    );
+}
+
 #[test]
 fn a_program_that_stays_says_whether_something_still_measures() {
     let title = |worked, left| stays(&worked, left).0;
