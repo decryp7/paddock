@@ -196,8 +196,10 @@ impl BtmCache {
 struct Folder {
     /// Plist files looked at.
     files: usize,
-    /// Files that were not readable or not a launch agent.
-    skipped: usize,
+    /// Files that are no launch agent. They start nothing, so nothing is missing in the list.
+    others: usize,
+    /// Files that may be launch agents and could not be read, and why.
+    unread: Vec<(PathBuf, String)>,
     /// Why the folder itself could not be listed (not set when it does not exist).
     unreadable: Option<String>,
 }
@@ -248,24 +250,30 @@ impl LaunchAgents {
                 return folder;
             }
         };
-        for e in rd.flatten().take(MAX_AGENTS) {
-            let path = e.path();
+        for e in rd.take(MAX_AGENTS) {
+            let path = match e {
+                Ok(e) => e.path(),
+                Err(e) => {
+                    folder.unreadable = Some(e.to_string());
+                    break;
+                }
+            };
             if path.extension().and_then(|x| x.to_str()) != Some("plist") {
                 continue;
             }
             folder.files += 1;
-            let Ok(bytes) = std::fs::read(&path) else {
-                folder.skipped += 1;
-                continue;
+            let read = match std::fs::read(&path) {
+                Ok(bytes) => parse_launch_agent(&bytes),
+                // A link that leads nowhere, for example after its program was removed. Nothing starts from it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
             };
-            let Some(agent) = parse_launch_agent(&bytes) else {
-                folder.skipped += 1;
-                continue;
-            };
-            if !agent.starts_at_login() {
-                continue;
+            match read {
+                Ok(Some(agent)) if agent.starts_at_login() => out.push(entry_of(&agent, location.clone(), disabled)),
+                Ok(Some(_)) => {}
+                Ok(None) => folder.others += 1,
+                Err(why) => folder.unread.push((path, why)),
             }
-            out.push(entry_of(&agent, location.clone(), disabled));
         }
         folder
     }
@@ -341,15 +349,19 @@ impl StartupItems for LaunchAgents {
             let Some(d) = dir else { continue };
             let before = out.len();
             let f = Self::read_dir(d, location, disabled.as_deref(), &mut out);
-            log::info!(Source = what, Files = f.files, Skipped = f.skipped, Listed = out.len() - before; "Startup items: launch agent folder read");
+            log::info!(Source = what, Files = f.files, NoAgents = f.others, Unread = f.unread.len(), Listed = out.len() - before; "Startup items: launch agent folder read");
             if let Some(why) = f.unreadable {
                 log::warn!(Source = what, Error = why.as_str(); "Startup items: a launch agent folder could not be read");
                 let why = format!("The {what} folder could not be read: {why}");
                 unavailable.push(Unread::items(what, why.as_str()));
                 problems.push(PlatformError::Failed(why));
             }
-            if f.skipped > 0 {
-                log::warn!(Source = what, Skipped = f.skipped; "Startup items: some plist files were unreadable or not launch agents");
+            for (file, why) in f.unread {
+                log::warn!(Source = what, Error = why.as_str(); "Startup items: a file of a launch agent folder could not be read; the page names it");
+                let why = format!("{} could not be read: {why}.", file.display());
+                // A part of its own, so that the rest of the folder is still compared with the last time.
+                unavailable.push(Unread::items(file.to_string_lossy(), why.as_str()));
+                problems.push(PlatformError::Failed(why));
             }
         }
         let before = out.len();
@@ -639,6 +651,43 @@ mod tests {
         la.system_dir = Some(d.path().join("user").join("readme.txt"));
         assert_eq!(la.list().unwrap().len(), 3, "two agents and a login item");
         assert_eq!(Unread::parts(&la.unavailable()), ["system launch agents".to_string()].into());
+    }
+
+    /// Side 2 of the old faults: one file that can't be read was only in the log, and the list looked whole. A folder with a file's name can't
+    /// be read as a file, by an administrator either. `junk.plist` is no launch agent and starts nothing, so nobody misses it.
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_and_one_that_is_no_agent_is_not() {
+        let (d, mut la) = setup();
+        let user = d.path().join("user");
+        std::fs::create_dir(user.join("shut.plist")).unwrap();
+        std::os::unix::fs::symlink(user.join("gone"), user.join("leads-nowhere.plist")).unwrap();
+        let odd = plist("com.example.odd", true).replace("<true/>", "<string>yes</string>");
+        std::fs::write(user.join("odd.plist"), odd).unwrap();
+        assert_eq!(la.list().unwrap().len(), 4, "the others are still there");
+        let mut unread = la.unavailable();
+        unread.sort_by(|a, b| a.why.cmp(&b.why));
+        let parts = ["odd.plist", "shut.plist"].map(|file| user.join(file).to_string_lossy().into_owned());
+        assert_eq!(Unread::parts(&unread), parts.into());
+        for (unread, file, why) in [
+            (&unread[0], "odd.plist", "its settings are not understood"),
+            (&unread[1], "shut.plist", "Is a directory"),
+        ] {
+            let begins = format!("{} could not be read: {why}", user.join(file).display());
+            assert!(unread.why.starts_with(&begins), "{}", unread.why);
+        }
+    }
+
+    /// With nothing else to show, the file that could not be read is the answer, never "nothing starts".
+    #[test]
+    fn a_list_of_one_unread_file_is_not_empty() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        std::fs::create_dir(d.path().join("shut.plist")).unwrap();
+        let none = "Records for UID 501 : A\n Items:\n".to_string();
+        let mut la = agents(Some(d.path().into()), None, Ok(none));
+        match la.list() {
+            Err(PlatformError::Failed(why)) => assert!(why.contains("shut.plist could not be read"), "{why}"),
+            other => panic!("expected the reason, got {other:?}"),
+        }
     }
 
     /// The page must say that login items are missing, not present a partial list as everything.
