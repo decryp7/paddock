@@ -16,6 +16,7 @@ use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -74,6 +75,8 @@ pub struct NetCentre {
     rates: Arc<Mutex<TrafficTracker>>,
     /// One that failed is there too, with its reason, until the next one is read.
     traffic: Keeps<Traffic>,
+    /// A person has asked for the traffic, and no reading has begun since.
+    traffic_wanted: Arc<AtomicBool>,
     names: Names,
 }
 
@@ -100,6 +103,7 @@ impl NetCentre {
             owners: None,
             rates: Arc::new(Mutex::new(TrafficTracker::new())),
             traffic: Keeps::new(TRAFFIC_EVERY),
+            traffic_wanted: Arc::default(),
             names: Arc::default(),
         }
     }
@@ -163,11 +167,18 @@ impl NetCentre {
 
     /// Bytes per second per program, or why there are none. The OS tool can take seconds (macOS `nettop`), so this never waits for it: it
     /// gives the last reading with its time, and a stale one is read again meanwhile.
-    fn traffic(&self) -> Reading<ReadAt<Traffic>> {
-        let (source, rates) = (self.traffic_source.clone(), self.rates.clone());
-        let read = self
-            .traffic
-            .meanwhile("dyno-traffic", move |_| Ok(read_traffic(source.as_ref(), &rates)));
+    fn traffic(&self, wants: Wants) -> Reading<ReadAt<Traffic>> {
+        if wants == Wants::Anew {
+            // When one is being read already, the next one takes it.
+            self.traffic_wanted.store(true, Ordering::SeqCst);
+        }
+        let (source, rates, wanted) = (self.traffic_source.clone(), self.rates.clone(), self.traffic_wanted.clone());
+        let read = self.traffic.meanwhile("dyno-traffic", move |_| {
+            if wanted.swap(false, Ordering::SeqCst) {
+                source.retry_now();
+            }
+            Ok(read_traffic(source.as_ref(), &rates))
+        });
         read.map_or_else(
             |first| {
                 Reading::unavailable(match first {
@@ -199,7 +210,7 @@ impl NetCentre {
         };
         Ok(NetworkSnapshot {
             owners_via: sockets.into_value().owners_via,
-            traffic: self.traffic(),
+            traffic: self.traffic(wants),
             ..snapshot
         })
     }
@@ -468,12 +479,12 @@ mod tests {
 
     fn settled(c: &NetCentre) -> Traffic {
         assert_eq!(
-            c.traffic(),
+            c.traffic(Wants::WhatIsKept),
             Reading::unavailable(TRAFFIC_IS_READ),
             "the first call never waits for the OS"
         );
         assert!(c.traffic.is_quiet(Duration::from_secs(60)), "a hang guard");
-        match c.traffic() {
+        match c.traffic(Wants::WhatIsKept) {
             Reading::Available(read) => read.into_value(),
             Reading::Unavailable(why) => panic!("{why}"),
         }
@@ -607,5 +618,39 @@ mod tests {
             assert!(roles.iter().any(|(w, _)| *w == what), "{what} never ran: {roles:?}");
         }
         assert!(roles.iter().all(|(_, r)| *r == Some(ThreadRole::Live)), "{roles:?}");
+    }
+
+    /// The line of the traffic offers "Try again" when the helper was silent. A poll leaves the helper alone for a while then; a person's
+    /// click doesn't.
+    #[test]
+    fn try_again_on_the_traffic_asks_the_helper_now() {
+        use crate::helper_first::testkit::{centre as helper, port, Net};
+        use crate::helper_link::TransportError;
+        use dyno_core::helper_wire::HelperReply;
+        use dyno_core::network_traffic::TrafficAnswer;
+        let silent = Err(TransportError::Silent("no answer".into()));
+        let answer = TrafficAnswer {
+            counters: vec![],
+            others: None,
+        };
+        let net = Net::new(true, vec![silent, Ok(HelperReply::Traffic(answer))]);
+        let own = NoTraffic(Err(PlatformError::Unsupported("Traffic needs administrator rights".into())));
+        let helper = helper(&net, &paddock_jobs::time::FakeClock::new());
+        let traffic = crate::helper_readers::traffic::HelperTraffic::new(Box::new(own), port(&helper));
+        let refused = Refusing(PlatformError::Failed("nobody asks".into()));
+        let c = NetCentre::new(Box::new(refused), Arc::new(Dns(Arc::default())), Box::new(traffic));
+        // What is there, once that question has brought a newer one.
+        let asks = |wants| {
+            let there = c.traffic(wants);
+            assert!(c.traffic.is_quiet(Duration::from_secs(60)), "a hang guard");
+            there.value().map(|read| read.value().via.clone())
+        };
+        assert_eq!(asks(Wants::WhatIsKept), None);
+        let silent = asks(Wants::WhatIsKept).unwrap();
+        assert!(silent.asks_to_retry(), "{silent:?}");
+        assert_eq!(net.scripted_left(), 1, "the page's own question leaves it alone");
+        asks(Wants::Anew);
+        assert_eq!(net.scripted_left(), 0);
+        assert_eq!(asks(Wants::WhatIsKept), Some(ReadVia::Helper));
     }
 }
