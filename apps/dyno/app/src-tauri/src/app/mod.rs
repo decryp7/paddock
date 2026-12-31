@@ -439,12 +439,21 @@ fn stays(worked: &Worked, left: Option<Left>) -> (&'static str, String) {
     }
 }
 
+/// Quit in the menu bar. macOS names the whole app there, as each app does; the title bar of Windows and Linux says what the icon's menu says.
+fn quit_in_the_menu(macos: bool) -> String {
+    if macos {
+        format!("Quit {}", names::NAME)
+    } else {
+        quit::QUIT_LABEL.into()
+    }
+}
+
 fn menus(cx: &mut App) -> Result<()> {
     let name = names::NAME;
     let about = Command::new("about", format!("About {name}"), |cx| drop(about::show(cx)));
     let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let settings = Command::new("settings", "Settings...", |cx| engine_settings::show(None, cx)).keys("Mod+,");
-    let quit = Command::quit(format!("Quit {name}"), windows::quit);
+    let quit = Command::quit(quit_in_the_menu(cfg!(target_os = "macos")), windows::quit);
     let stop = Command::new(quit::QUIT_STOP_ID, quit::QUIT_STOP_LABEL, quit_and_stop);
     let close = Command::new("window.close", "Close window", |cx| {
         if let Some(window) = cx.active_window() {

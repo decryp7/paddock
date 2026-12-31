@@ -5,7 +5,7 @@
 //!   memory cap (256 MiB by default), and calls it with a timeout per request (sensors 2 s).
 //! - A crash, hang (the plugin is killed), garbage, panic or wrong manifest is an error **attributed to the plugin**
 //!   ([`HostError`]); it never panics the host. The plugin is restarted with exponential backoff and **quarantined**
-//!   after 3 failures in 10 minutes until the user clears it ([`PluginHost::unquarantine`]).
+//!   after 3 failures in 10 minutes until the agent starts the next time, or [`PluginHost::unquarantine`] is called.
 //! - Time ([`Clock`]) and process spawning ([`Launcher`]) are injectable, so backoff and quarantine are tested purely.
 //!
 //! Plugins contribute sensor readings only; nothing a plugin says can change the machine.

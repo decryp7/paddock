@@ -1018,3 +1018,10 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
     assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
     assert!(page.shows("Nothing listens, because AI access is off."));
 }
+
+/// The menu bar of macOS names the whole app; the title bar elsewhere and the icon's menu say it with one text.
+#[test]
+fn quit_in_the_menu_is_named_as_each_system_does_it() {
+    assert_eq!(quit_in_the_menu(true), "Quit Paddock Dyno");
+    assert_eq!(quit_in_the_menu(false), "Quit Dyno");
+}

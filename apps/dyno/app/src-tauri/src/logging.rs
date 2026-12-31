@@ -1,5 +1,5 @@
 //! Dyno's own lines (connecting, starting the agent, window and tray events) go to the same dated paddock-log file as the shared
-//! crates' lines (`dyno.<day>.log`, installed first in `run`): one CLEF file per process with microsecond stamps, the session
+//! crates' lines (`paddock-dyno.<day>.log`, installed first in `run`): one CLEF file per process with microsecond stamps, the session
 //! and process ids and the redaction layer, which the Report-a-problem bundle reads. The former `logs/app.log` writer is gone
 //! (rule 55: one implementation). Names, codes and millisecond counts only; never file contents or command lines.
 

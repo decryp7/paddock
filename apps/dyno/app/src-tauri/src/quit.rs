@@ -17,6 +17,9 @@ pub const QUIT_STOP_ID: &str = "dyno.quit-stop";
 /// The menu entry that stops the agent too.
 pub const QUIT_STOP_LABEL: &str = "Quit and stop measuring";
 
+/// Quit, where nothing is said about the measuring.
+pub const QUIT_LABEL: &str = "Quit Dyno";
+
 /// Whether the agent keeps running after a plain Quit: a service is installed and supervises it.
 pub fn keeps_measuring(service: ServiceState) -> bool {
     service.installed && service.supervises
@@ -27,7 +30,7 @@ pub fn quit_label(keeps: bool) -> &'static str {
     if keeps {
         "Quit Dyno (keeps measuring)"
     } else {
-        "Quit Dyno"
+        QUIT_LABEL
     }
 }
 

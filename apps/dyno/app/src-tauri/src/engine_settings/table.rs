@@ -181,7 +181,7 @@ const SECTIONS: &[Section] = &[
     Section {
         id: "ip-lookup",
         title: "Address lookup",
-        help: "\"Look up IP\" on the Network page opens this address in your browser with the remote address filled in. Dyno never fetches it, and only the address goes into it. Private and local addresses are never looked up.",
+        help: "\"Look up address in the browser\" on the Network page opens this address with the remote address filled in. Dyno never fetches it, and only the address goes into it. Private and local addresses are never looked up.",
         rows: &[
             row(SITE, "Lookup site", Site, "Pick one, or type your own address below."),
             row(IP, "Address", Address("ip", false), "It begins with https and has {ip} where the address goes."),
@@ -226,7 +226,7 @@ const SECTIONS: &[Section] = &[
                 "disk.savedMaps.refreshOnOpen",
                 "Refresh when opened",
                 OneOf(&[
-                    ("off", "Never (only when I press Rescan)"),
+                    ("off", "Never (only when I choose \"Scan again\")"),
                     ("olderThanDay", "When the map is more than a day old"),
                     ("olderThanWeek", "When the map is more than 7 days old"),
                 ]),
