@@ -606,9 +606,22 @@ mod tests {
         let rec = d.path().join("rec.json");
         let p = d.path().join(".paddock-dyno-bench-8");
         std::mem::forget(made(&p, &rec).unwrap());
-        std::fs::write(p.join("held"), b"x").unwrap();
-        let held = |p: &Path| remove_contents(p, |_| Err(io::Error::other("a program has it open")));
-        assert!(cleanup_with(&rec, &same_drive, held).is_empty());
+        // So many that the system doesn't list the number after all of them.
+        for n in 0..20 {
+            std::fs::write(p.join(format!("file-{n}")), b"x").unwrap();
+        }
+        let left = std::cell::Cell::new(20);
+        let last_is_held = |p: &Path| {
+            remove_contents(p, |entry| {
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    return Err(io::Error::other("a program has it open"));
+                }
+                std::fs::remove_file(entry.path())
+            })
+        };
+        assert!(cleanup_with(&rec, &same_drive, last_is_held).is_empty());
+        assert_eq!(left.get(), 0);
         assert_eq!(cleanup_leftovers(&rec, &same_drive), [p.to_string_lossy().into_owned()]);
         assert!(!p.exists() && !rec.exists());
     }
