@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=4ada9288 -->
+<!-- paddock:block rules rev=644ab83d -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -358,8 +358,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     landing that touches it (user, 2026-11-12).** The release path is the release workflow,
     the shared app-release workflow, the bundle and prepare steps, the app's packaging settings and its imports of shared
     crates.
-    **Today no app has a release workflow:** they went with the web apps, and the GPUI versions bring their own (roadmap 1706). Until then
-    nothing below can be dispatched, no installer is built and no app can be tagged.
+    **Today only Dyno has a release workflow (`dyno-release.yml`):** the others went with the web apps, and the GPUI versions bring their
+    own (roadmap 1706). Until then nothing below can be dispatched for those apps, no installer of theirs is built and none can be tagged.
     (a0) Narrowed (user, 2026-11-23): a check a release job runs (a `run:` step: the release preflight, a conformance check or
     a check script) is not the release path. A change that reaches only such a step selects the app's smoke set and its
     `checks` phase, not the installers (ADR 0117's `gate` reach; `docs/repo-graph.toml` `[ci] release_gate_phases`). The
@@ -479,8 +479,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     inside it the command that packs and signs the app and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, an install
     step, a prepare command or any other command that the packing starts before it signs; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
-    (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
-    names it while no app builds installers, roadmap 1706).
+    (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (today
+    the one step of `dyno-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag

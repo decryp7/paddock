@@ -9,9 +9,15 @@ Started by hand, the same workflow is a rehearsal: it goes the same way with a t
 | `bundle` | builds the packages of one system; on macOS it seals them with our own certificate | the key for updates |
 | `sign` | signs every package with the key for updates, with `minisign` and nothing of ours beside the key | our code |
 | `check` | looks at every signed file with the code that an installed Dyno uses, and writes the notes and `latest.json` | a key, a right to write |
-| `publish` | makes the release's page; `latest.json` comes last | the key |
+| `publish` | makes the release's page, hidden until every file is there; `latest.json` comes last | the key |
 
 Each job names its files by their SHA-256 for the next one, and a file that was changed on the way is refused.
+
+**When a job of a release is red:** repair the cause outside it and run the failed jobs of that same run again. A release starts from its tag alone; started by hand on a tag, the workflow
+refuses. A page that people have seen is never changed: a run that built other files ends red and says so. Then release a higher number.
+
+**The Mac:** one run at a time seals there. The job locks the keychain again and closes its disk images however it ended. When the runner itself was killed, do it by hand; the two commands
+stand in the workflow beside that step.
 
 ## What a release contains
 
