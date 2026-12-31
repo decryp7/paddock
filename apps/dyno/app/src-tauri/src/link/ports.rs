@@ -504,7 +504,7 @@ pub(super) fn deliver(sink: &dyn Sink, m: Message) {
         Message::Live(l) => sink.live(*l),
         Message::Alert(a) => sink.alert(a),
         Message::Activity(a) => sink.activity(a),
-        Message::Alarm(c) => sink.alarm(c),
+        Message::Alarm(c) => sink.alarm(*c),
         Message::DiskScan(s) => sink.disk_scan(*s),
         Message::Job(j) => sink.job(*j),
         Message::DiskVolumes(v) => sink.disk_volumes(v),

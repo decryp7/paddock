@@ -361,6 +361,7 @@ fn change_word(k: ChangeKind) -> &'static str {
         ChangeKind::Raised => "raised",
         ChangeKind::Repeated => "repeated",
         ChangeKind::Returned => "returned",
+        ChangeKind::NotKnown => "notKnown",
         ChangeKind::Acknowledged => "acknowledged",
         ChangeKind::Shelved => "shelved",
         ChangeKind::Unshelved => "unshelved",

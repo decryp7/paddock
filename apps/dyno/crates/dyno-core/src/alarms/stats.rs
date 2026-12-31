@@ -58,6 +58,10 @@ pub struct AlarmStats {
     pub median_time_to_acknowledge_ms: Option<i64>,
     /// Rules to tune or retire.
     pub suggestions: Vec<Suggestion>,
+    /// The muted rules, also those without an open alarm.
+    pub muted: Vec<String>,
+    /// Why alarms of an earlier run could not be read, one sentence each. Then the list may be missing some.
+    pub not_read: Vec<String>,
 }
 
 /// Computes the statistics from the alarm list, the per-rule occurrence counts and the acknowledge times.
@@ -128,6 +132,7 @@ pub fn compute(alarms: &[Alarm], raises: &HashMap<String, u32>, acks: &VecDeque<
         mean_time_to_acknowledge_ms: mean,
         median_time_to_acknowledge_ms: median,
         suggestions,
+        ..Default::default()
     }
 }
 

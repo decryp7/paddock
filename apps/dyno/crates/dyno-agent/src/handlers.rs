@@ -561,7 +561,9 @@ fn alarm_event_with(shared: &Shared, event: AlarmEvent, between: &dyn Fn()) -> A
     let changes = {
         let mut core = lock(&shared.core);
         let core = &mut *core;
-        core.alarms.apply(&core.store, event)
+        core.alarms
+            .try_apply(&core.store, event)
+            .map_err(|e| internal(format!("The change of the alarm could not be saved: {e}")))?
     };
     between();
     let alarms: Vec<Alarm> = changes.iter().map(|c| c.alarm.clone()).collect();

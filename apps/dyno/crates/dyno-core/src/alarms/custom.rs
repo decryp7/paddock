@@ -2,13 +2,14 @@
 //! passes each system sample and the time in; the evaluator returns the observations (raise and return) the alarm
 //! engine turns into alarms. Rules ship none and every rule can be switched off.
 
-use super::feed::{from_threshold, Observation};
+use super::feed::{from_threshold, Condition, Observation, Source};
+use super::Alarm;
 use crate::health::Severity;
 use crate::metrics::{MemoryPressure, SystemSample};
 use crate::time::{Timestamp, SECOND};
 use crate::widgets::Metric;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Most rules kept.
 pub const MAX_RULES: usize = 50;
@@ -121,6 +122,22 @@ impl CustomAlertRule {
             && self.limit.is_finite()
     }
 
+    /// What this rule says about its alarm.
+    fn seen(&self, value: Option<f64>, condition: Condition) -> Observation {
+        let side = match self.op {
+            CustomOp::Above => "above",
+            CustomOp::Below => "below",
+        };
+        Observation {
+            severity: self.severity,
+            title: format!("{} is {side} its limit", self.name),
+            detail: value.map_or_else(String::new, |v| format!("The value is {v:.1}; the limit is {:.1}.", self.limit)),
+            value,
+            metric: Some(self.metric.widget()),
+            ..from_threshold(&self.id, condition)
+        }
+    }
+
     fn crossed(&self, value: f64) -> bool {
         match self.op {
             CustomOp::Above => value > self.limit,
@@ -179,7 +196,7 @@ pub fn delete_rule(rules: &mut Vec<CustomAlertRule>, id: &str) -> Result<(), Str
 #[derive(Debug, Default, Clone)]
 pub struct CustomEvaluator {
     held_since: HashMap<String, Timestamp>,
-    raised: HashMap<String, f64>,
+    raised: HashSet<String>,
 }
 
 impl CustomEvaluator {
@@ -188,45 +205,65 @@ impl CustomEvaluator {
         CustomEvaluator::default()
     }
 
+    /// An evaluator that goes on after a restart: these alarms hold, so each of them can still return.
+    pub fn resume(alarms: &[Alarm]) -> CustomEvaluator {
+        let holding = alarms.iter().filter(|a| a.state.holds());
+        CustomEvaluator {
+            raised: holding
+                .filter_map(|a| Source::Threshold.name_in(&a.rule))
+                .map(str::to_string)
+                .collect(),
+            ..Default::default()
+        }
+    }
+
     /// The system could not be measured at this tick: whether a condition still holds is not known, so the time it must hold begins
-    /// again. What was raised stays raised; nobody saw it end.
-    pub fn not_measured(&mut self) {
+    /// again. What was raised stays raised, because nobody saw it end; the observations say so.
+    pub fn not_measured(&mut self, rules: &[CustomAlertRule]) -> Vec<Observation> {
         self.held_since.clear();
+        let raised = rules.iter().filter(|r| r.enabled && self.raised.contains(&r.id));
+        raised.map(|r| r.seen(None, Condition::NotKnown)).collect()
     }
 
     /// Evaluates `rules` against `sample` at `now`: a rule whose condition has held for its time raises (every tick,
     /// which the alarm engine counts as a repeat), one whose condition ended (or that was switched off or removed)
-    /// returns. A metric the machine does not report never raises.
+    /// returns. A value that can't be read never raises and never returns: what was raised is not known then.
     pub fn evaluate(&mut self, now: Timestamp, rules: &[CustomAlertRule], sample: &SystemSample) -> Vec<Observation> {
         let mut out = Vec::new();
         let mut active: Vec<&str> = Vec::new();
         for r in rules.iter().filter(|r| r.enabled) {
             active.push(&r.id);
-            let value = r.metric.value(sample);
-            let crossed = value.is_some_and(|v| r.crossed(v));
-            if crossed {
-                let since = *self.held_since.entry(r.id.clone()).or_insert(now);
-                if now.since(since) >= i64::from(r.for_secs) * SECOND {
-                    let v = value.unwrap_or_default();
-                    self.raised.insert(r.id.clone(), r.limit);
-                    out.push(from_threshold(&r.id, r.metric.widget(), r.severity, v, r.limit, true).titled(&r.name));
+            match r.metric.value(sample) {
+                Some(v) if r.crossed(v) => {
+                    let since = *self.held_since.entry(r.id.clone()).or_insert(now);
+                    if now.since(since) >= i64::from(r.for_secs) * SECOND {
+                        self.raised.insert(r.id.clone());
+                        out.push(r.seen(Some(v), Condition::Holds));
+                    }
                 }
-            } else {
-                self.held_since.remove(&r.id);
-                if self.raised.remove(&r.id).is_some() {
-                    let v = value.unwrap_or(r.limit);
-                    out.push(from_threshold(&r.id, r.metric.widget(), r.severity, v, r.limit, false).titled(&r.name));
+                Some(v) => {
+                    self.held_since.remove(&r.id);
+                    if self.raised.remove(&r.id) {
+                        out.push(r.seen(Some(v), Condition::Over));
+                    }
+                }
+                None => {
+                    self.held_since.remove(&r.id);
+                    if self.raised.contains(&r.id) {
+                        out.push(r.seen(None, Condition::NotKnown));
+                    }
                 }
             }
         }
         // Rules switched off or deleted while raised: let their alarms return.
-        let gone: Vec<String> = self.raised.keys().filter(|id| !active.contains(&id.as_str())).cloned().collect();
-        for id in gone {
-            if let Some(limit) = self.raised.remove(&id) {
-                out.push(from_threshold(&id, Metric::CpuTotal, Severity::Info, limit, limit, false));
+        self.held_since.retain(|id, _| active.contains(&id.as_str()));
+        self.raised.retain(|id| {
+            let stays = active.contains(&id.as_str());
+            if !stays {
+                out.push(from_threshold(id, Condition::Over));
             }
-            self.held_since.remove(&id);
-        }
+            stays
+        });
         out
     }
 }
@@ -319,7 +356,9 @@ mod tests {
         assert!(e.evaluate(Timestamp(9_000), &rules, &sample(95.0)).is_empty());
         let raised = e.evaluate(Timestamp(10_000), &rules, &sample(96.0));
         assert_eq!(raised.len(), 1);
-        assert!(raised[0].active && raised[0].title.contains("Rule hot-cpu"));
+        assert_eq!(raised[0].condition, Condition::Holds);
+        assert_eq!(raised[0].title, "Rule hot-cpu is above its limit");
+        assert_eq!(raised[0].detail, "The value is 96.0; the limit is 90.0.");
         assert_eq!(raised[0].value, Some(96.0));
         assert_eq!(
             e.evaluate(Timestamp(11_000), &rules, &sample(97.0)).len(),
@@ -328,7 +367,7 @@ mod tests {
         );
         let back = e.evaluate(Timestamp(12_000), &rules, &sample(10.0));
         assert_eq!(back.len(), 1);
-        assert!(!back[0].active);
+        assert_eq!(back[0].condition, Condition::Over);
         assert!(e.evaluate(Timestamp(13_000), &rules, &sample(10.0)).is_empty());
         // A dip resets the clock.
         e.evaluate(Timestamp(20_000), &rules, &sample(95.0));
@@ -341,14 +380,57 @@ mod tests {
         let rules = [rule("hot-cpu", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 10)];
         let mut e = CustomEvaluator::new();
         e.evaluate(Timestamp(0), &rules, &sample(95.0));
-        e.not_measured();
+        assert_eq!(e.not_measured(&rules), [], "nothing is raised yet");
         assert!(e.evaluate(Timestamp(11_000), &rules, &sample(95.0)).is_empty(), "it begins again");
         assert_eq!(e.evaluate(Timestamp(21_000), &rules, &sample(95.0)).len(), 1);
-        e.not_measured();
-        assert!(
-            !e.evaluate(Timestamp(22_000), &rules, &sample(10.0))[0].active,
+        assert_eq!(e.not_measured(&rules)[0].condition, Condition::NotKnown);
+        assert_eq!(
+            e.evaluate(Timestamp(22_000), &rules, &sample(10.0))[0].condition,
+            Condition::Over,
             "what was raised still returns"
         );
+    }
+
+    /// A sensor that stops answering is no sensor that says "normal".
+    #[test]
+    fn a_raised_rule_whose_value_cannot_be_read_is_not_known_and_not_over() {
+        let rules = [
+            rule("load", CustomMetric::GpuLoad, CustomOp::Below, 20.0, 0),
+            rule("off", CustomMetric::CpuTotal, CustomOp::Above, 1.0, 0),
+        ];
+        let gpu = |load| {
+            let mut s = sample(0.0);
+            s.gpu = Reading::Available(crate::metrics::GpuSample {
+                name: String::new(),
+                utilization: load,
+                memory_used: 0,
+                memory_total: 0,
+            });
+            s
+        };
+        let mut e = CustomEvaluator::new();
+        assert_eq!(e.evaluate(Timestamp(0), &rules, &sample(0.0)), [], "an unread value raises nothing");
+        assert_eq!(e.evaluate(Timestamp(1), &rules, &gpu(5.0))[0].title, "Rule load is below its limit");
+        for t in 2..4 {
+            let out = e.evaluate(Timestamp(t), &rules, &sample(0.0));
+            assert_eq!((out.len(), out[0].condition, out[0].value), (1, Condition::NotKnown, None));
+        }
+        assert_eq!(e.evaluate(Timestamp(5), &rules, &gpu(6.0))[0].condition, Condition::Holds);
+        assert_eq!(e.evaluate(Timestamp(6), &rules, &gpu(60.0))[0].condition, Condition::Over);
+    }
+
+    /// Without this the alarm would stay open for ever when its condition ended while Dyno didn't run.
+    #[test]
+    fn an_alarm_of_an_earlier_run_can_still_return() {
+        use crate::alarms::{AlarmConfig, AlarmEngine};
+        let rules = [rule("a", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 0)];
+        let mut engine = AlarmEngine::new(AlarmConfig::default(), crate::time::FixedZone::shared(0));
+        for o in CustomEvaluator::new().evaluate(Timestamp(0), &rules, &sample(95.0)) {
+            engine.apply(o.into_event(Timestamp(0)));
+        }
+        let mut next = CustomEvaluator::resume(&engine.alarms());
+        assert_eq!(next.evaluate(Timestamp(1), &rules, &sample(5.0))[0].condition, Condition::Over);
+        assert_eq!(next.evaluate(Timestamp(2), &rules, &sample(5.0)), []);
     }
 
     #[test]
@@ -376,12 +458,12 @@ mod tests {
         rules[0].enabled = false;
         let out = e.evaluate(Timestamp(1_000), &rules, &sample(50.0));
         assert_eq!(out.len(), 1);
-        assert!(!out[0].active);
+        assert_eq!(out[0].condition, Condition::Over);
         assert!(e.evaluate(Timestamp(2_000), &[], &sample(50.0)).is_empty());
         rules[0].enabled = true;
         e.evaluate(Timestamp(3_000), &rules, &sample(50.0));
         let out = e.evaluate(Timestamp(4_000), &[], &sample(50.0));
-        assert!(!out[0].active, "a deleted rule's alarm returns");
+        assert_eq!(out[0].condition, Condition::Over, "a deleted rule's alarm returns");
     }
 
     #[test]

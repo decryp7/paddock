@@ -14,7 +14,7 @@ use crate::widgets::Metric;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-pub use feed::Observation;
+pub use feed::{Condition, Observation};
 pub use stats::{AlarmStats, Suggestion, SuggestionKind};
 
 /// Longest key, rule, title, detail and note, in characters.
@@ -128,6 +128,8 @@ pub struct Alarm {
     pub chattering: bool,
     /// The agent clears the alarm itself at this time (for one-off events).
     pub expires_at: Option<Timestamp>,
+    /// The value can't be read since then, so nobody knows whether the condition still holds.
+    pub not_known_since: Option<Timestamp>,
 }
 
 impl Alarm {
@@ -249,6 +251,13 @@ pub enum AlarmEvent {
         /// When.
         at: Timestamp,
     },
+    /// Nobody can tell whether the condition still holds.
+    NotKnown {
+        /// The condition's identity.
+        key: String,
+        /// When.
+        at: Timestamp,
+    },
     /// Acknowledge these alarms.
     Acknowledge {
         /// The alarm ids.
@@ -303,6 +312,8 @@ pub enum ChangeKind {
     Repeated,
     /// The condition went away.
     Returned,
+    /// Its value can't be read any more: whether the condition holds is not known.
+    NotKnown,
     /// Acknowledged.
     Acknowledged,
     /// Shelved.
@@ -425,7 +436,10 @@ impl AlarmEngine {
 
     /// The statistics over what the engine knows.
     pub fn stats(&self, now: Timestamp) -> AlarmStats {
-        stats::compute(&self.alarms, &self.raises, &self.acks, now)
+        AlarmStats {
+            muted: self.muted_rules(),
+            ..stats::compute(&self.alarms, &self.raises, &self.acks, now)
+        }
     }
 
     fn note_ack(&mut self, rule: &str, ms: i64) {
@@ -475,6 +489,7 @@ impl AlarmEngine {
                 at,
             } => self.raise(rule, key, severity, title, detail, value, metric, ttl_ms, at),
             AlarmEvent::Return { key, at } => self.returned(&key, at),
+            AlarmEvent::NotKnown { key, at } => self.not_known(&key, at),
             AlarmEvent::Acknowledge { ids, at } => self.acknowledge(&ids, at),
             AlarmEvent::Shelve { id, how, at } => self.shelve(id, how, at),
             AlarmEvent::Unshelve { id } => self.unshelve(id),
@@ -524,6 +539,7 @@ impl AlarmEngine {
                 a.current_value = value.or(a.current_value);
                 a.metric = metric.or(a.metric.take());
                 a.expires_at = expires.or(a.expires_at);
+                a.not_known_since = None;
                 a.muted = muted;
                 if reactivated {
                     a.state = AlarmState::Active;
@@ -574,6 +590,7 @@ impl AlarmEngine {
                     muted,
                     chattering: chatter,
                     expires_at: expires,
+                    not_known_since: None,
                 };
                 let notify = self.may_notify(&a, at);
                 *self.raises.entry(rule).or_insert(0) += 1;
@@ -608,9 +625,22 @@ impl AlarmEngine {
             _ => AlarmState::ClearedUnacknowledged,
         };
         a.cleared_at = Some(at);
+        a.not_known_since = None;
         let snapshot = a.clone();
         self.record_transition(key, at);
         vec![Self::change(ChangeKind::Returned, &snapshot, false, at)]
+    }
+
+    /// The alarm stays as it is, and tells nobody anew. Only the first time is a change.
+    fn not_known(&mut self, key: &str, at: Timestamp) -> Vec<AlarmChange> {
+        let holding = self.alarms.iter_mut().find(|a| a.key == key && a.state.holds());
+        match holding {
+            Some(a) if a.not_known_since.is_none() => {
+                a.not_known_since = Some(at);
+                vec![Self::change(ChangeKind::NotKnown, a, false, at)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn acknowledge(&mut self, ids: &[u64], at: Timestamp) -> Vec<AlarmChange> {
@@ -861,6 +891,37 @@ mod tests {
 
     fn state(e: &AlarmEngine, id: u64) -> AlarmState {
         e.alarm(id).unwrap().state
+    }
+
+    /// Not known is not normal: the alarm stays open, is told to nobody anew, and says since when.
+    #[test]
+    fn an_alarm_whose_value_cannot_be_read_stays_and_says_since_when() {
+        let mut e = AlarmEngine::new(AlarmConfig::default(), utc());
+        let unread = |at| AlarmEvent::NotKnown {
+            key: "cpu:a".into(),
+            at: Timestamp(at),
+        };
+        assert!(e.apply(unread(1)).is_empty(), "no new alarm because of it");
+        e.apply(raise("cpu:a", Severity::Warning, 1_000));
+        let c = e.apply(unread(2_000));
+        assert_eq!((c.len(), c[0].kind, c[0].notify), (1, ChangeKind::NotKnown, false));
+        assert_eq!(
+            (c[0].alarm.state, c[0].alarm.not_known_since),
+            (AlarmState::Active, Some(Timestamp(2_000)))
+        );
+        assert!(e.apply(unread(3_000)).is_empty(), "said once, with its first moment");
+        assert_eq!(e.alarms()[0].not_known_since, Some(Timestamp(2_000)));
+        assert_eq!(e.apply(raise("cpu:a", Severity::Warning, 4_000))[0].alarm.not_known_since, None);
+        e.apply(unread(5_000));
+        let back = &e.apply(ret("cpu:a", 6_000))[0];
+        assert_eq!((back.kind, back.alarm.not_known_since), (ChangeKind::Returned, None));
+        assert!(e.apply(unread(7_000)).is_empty(), "it is over");
+        // A muted rule is known by its name when no alarm of it is open.
+        e.apply(AlarmEvent::Mute {
+            rule: "disk".into(),
+            muted: true,
+        });
+        assert_eq!(e.stats(Timestamp(8_000)).muted, ["disk"]);
     }
 
     #[test]

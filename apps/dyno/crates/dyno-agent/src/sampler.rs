@@ -151,8 +151,11 @@ impl Sampler {
         }
         self.missed = self.missed.saturating_add(1);
         let mut core = lock(&shared.core);
+        let core = &mut *core;
         core.alerts.not_measured();
-        core.custom.not_measured();
+        for o in core.custom.not_measured(&core.settings.custom_alerts) {
+            push_alarm_changes(shared, core.alarms.observe(&core.store, o, now()));
+        }
     }
 
     /// Gives the pinned performance counters history in the background (WP-12): a slow, bounded reading that never
@@ -503,6 +506,10 @@ mod tests {
         );
         assert_eq!(measured(&mut sampler, 61), 0, "nobody saw that it held for the minute");
         assert_eq!(measured(&mut sampler, 122), 1);
+        let unknown = || lock(&shared.core).alarms.all()[0].not_known_since;
+        assert_eq!(unknown(), None);
+        sampler.tick(&shared);
+        assert!(unknown().is_some(), "nobody can tell whether it still holds");
         fake.with(|f| f.no_sample = None);
         sampler.tick(&shared);
         assert_eq!(lock(&shared.core).recent.len(), before + 3);

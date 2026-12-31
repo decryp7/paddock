@@ -262,6 +262,7 @@ fn alarm(id: u64, rule: &str, title: &str) -> Alarm {
         muted: false,
         chattering: false,
         expires_at: None,
+        not_known_since: None,
     }
 }
 

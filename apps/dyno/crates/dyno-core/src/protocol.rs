@@ -1213,7 +1213,7 @@ pub enum Message {
     /// Agent → app: a new activity entry.
     Activity(ActivityEntry),
     /// Agent → app: an alarm changed (raised, acknowledged, cleared...). Appended.
-    Alarm(crate::alarms::AlarmChange),
+    Alarm(Box<crate::alarms::AlarmChange>),
     /// Agent → app: a disk scan's status changed (at most four per second per scan, a final one at the end). Appended.
     DiskScan(Box<crate::disk::scan::DiskScanStatus>),
     /// Agent → app: the volumes mounted now changed (one came, one went, one stopped answering). Appended.

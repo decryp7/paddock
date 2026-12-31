@@ -265,7 +265,7 @@ impl Pending {
         messages.extend(self.wakes.take().map(|v| Message::WakesChanged(Box::new(v))));
         messages.extend(self.layout.take().map(Message::WidgetLayoutChanged));
         let (alarms, lost_alarms) = self.alarms.take();
-        messages.extend(alarms.into_iter().map(Message::Alarm));
+        messages.extend(alarms.into_iter().map(|c| Message::Alarm(Box::new(c))));
         let (events, lost_activity, lost_alerts) = self.events.take();
         messages.extend(events);
         lost.alarms = lost_alarms;
@@ -745,7 +745,7 @@ impl Shared {
             store,
             settings,
             alerts: Alerts::new(),
-            custom: dyno_core::alarms::custom::CustomEvaluator::new(),
+            custom: dyno_core::alarms::custom::CustomEvaluator::resume(&alarms.all()),
             latest: Latest::default(),
             recent: VecDeque::new(),
             writer: HistoryWriter::default(),
@@ -1128,7 +1128,7 @@ impl Shared {
             |p| {
                 let _ = p.alarms.put(change.clone());
             },
-            &Message::Alarm(change.clone()),
+            &Message::Alarm(Box::new(change.clone())),
         );
     }
 

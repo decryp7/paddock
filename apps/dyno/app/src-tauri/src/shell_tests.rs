@@ -174,6 +174,7 @@ fn alarm(notify: bool, state: AlarmState) -> AlarmChange {
             muted: false,
             chattering: false,
             expires_at: None,
+            not_known_since: None,
         },
         notify,
         at: Timestamp(1),
