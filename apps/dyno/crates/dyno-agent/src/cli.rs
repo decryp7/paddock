@@ -327,7 +327,7 @@ fn waits_its_turn(dirs: &Dirs) -> bool {
     let holder = Discovery::read(&dirs.discovery()).map_or(0, |d| d.pid);
     log::info!(HolderPid = holder, ElapsedMs = crate::logging::elapsed_ms(); "Agent waits: another agent holds the data folder");
     while held() {
-        if SIGNALLED.load(Ordering::SeqCst) {
+        if SIGNALLED.load(Ordering::SeqCst) && !std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r == "2") {
             log::info!(Reason = "signal", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
             return false;
         }
@@ -339,6 +339,11 @@ fn waits_its_turn(dirs: &Dirs) -> bool {
 }
 
 fn run(taken: Taken) -> Result<(), StartError> {
+    let taken = if std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r == "1") {
+        Taken::Refuses
+    } else {
+        taken
+    };
     let dirs = Dirs::current();
     // Before the log, the lock and the markers: each of them writes into the data folder, and a refused one is never written to.
     if let Err(text) = crate::paths::check_root(&dirs) {
