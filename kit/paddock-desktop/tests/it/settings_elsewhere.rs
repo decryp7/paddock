@@ -5,7 +5,7 @@ use jiff::civil::date;
 use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SectionView, SettingField, Settings, SettingsSection};
 use paddock_desktop::settings::{self, Elsewhere, Refused};
 use paddock_desktop::state::{Reading, Trouble};
-use paddock_desktop::windows;
+use paddock_desktop::{dialogs, windows};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -266,15 +266,23 @@ fn whoever_types_reads_that_the_value_was_changed_elsewhere(cx: &mut TestAppCont
     write(&page, "measuring.cores", "9");
     app.service.values.borrow_mut()["cores"] = json!(6);
     app.tell(known());
-    assert!(page.shows("measuring.cores-wrong") && !page.shows("again-measuring.cores"));
-    page.press("enter");
+    assert!(page.shows("measuring.cores-wrong") && page.shows("again-measuring.cores"));
+    // Whoever only goes on hasn't agreed.
+    page.click("measuring.on");
     app.answers();
-    assert_eq!(app.heard(), [json!({ "cores": 9 })]);
+    app.answers();
+    assert_eq!(app.heard(), [json!({ "on": true })]);
+    page.click("measuring.cores").press("enter");
+    app.answers();
+    assert_eq!(app.heard(), [json!({ "on": true }), json!({ "cores": 9 })]);
     assert!(!page.shows("measuring.cores-wrong") && !page.shows("unsaved-measuring"));
-    // The person's own value that comes back is no change of somebody else.
+    // The person's own value that comes back, here before the answer, is no change of somebody else.
     write(&page, "measuring.cores", "3");
     page.press("enter");
     write(&page, "measuring.cores", "5");
+    app.service.values.borrow_mut()["cores"] = json!(3);
+    app.tell(known());
+    assert!(!page.shows("measuring.cores-wrong"));
     app.answers();
     assert_eq!(app.service.values.borrow()["cores"], json!(3));
     assert!(page.shows("unsaved-measuring") && !page.shows("measuring.cores-wrong"));
@@ -307,4 +315,28 @@ fn a_failure_goes_when_the_value_holds_after_all(cx: &mut TestAppContext) {
     app.tell(known());
     assert!(!page.shows("again-measuring.on") && !page.shows("again-measuring.cores"));
     assert!(!page.shows("measuring.cores-wrong") && !page.shows("unsaved-measuring"));
+}
+
+#[gpui::test]
+fn a_refused_value_is_not_stored_by_going_on(cx: &mut TestAppContext) {
+    let app = App::new(cx, known());
+    let page = app.page();
+    app.service.refuses.replace(Some(Refused::Now("Changed elsewhere.".into())));
+    write(&page, "measuring.cores", "9");
+    page.press("enter");
+    app.answers();
+    app.service.refuses.replace(None);
+    let sent = app.heard().len();
+    page.click("search");
+    app.answers();
+    let window = page.window();
+    page.click_close();
+    app.answers();
+    assert_eq!(app.heard().len(), sent, "neither by leaving the field nor by closing the window");
+    let asks = app.cx.read(|cx| dialogs::blocking(window.window_id(), cx));
+    Page::new("dialog", asks.expect("it asks"), &app.cx).press("escape");
+    app.answers();
+    page.click("again-measuring.cores");
+    app.answers();
+    assert_eq!(app.service.values.borrow()["cores"], json!(9));
 }

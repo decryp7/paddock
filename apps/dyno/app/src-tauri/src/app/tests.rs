@@ -6,6 +6,7 @@ use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
 use dyno_core::protocol::{Reply, Request};
+use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
@@ -19,6 +20,7 @@ use std::sync::Mutex;
 struct Door {
     front: Arc<dyn Front>,
     open: Arc<Mutex<bool>>,
+    newest: Arc<Mutex<Option<Timestamp>>>,
 }
 
 impl Front for Door {
@@ -31,8 +33,15 @@ impl Front for Door {
     fn tell(&self, push: Push) {
         // Held while it goes through, so nothing comes after the door is shut.
         let open = self.open.lock().unwrap();
-        if *open || !matches!(push, Push::Live(_)) {
+        let at = match &push {
+            Push::Live(update) => Some(update.system.at),
+            _ => None,
+        };
+        if *open || at.is_none() {
             self.front.tell(push);
+        }
+        if at.is_some() {
+            *self.newest.lock().unwrap() = at;
         }
     }
     fn post(&self, notice: NewNotice) {
@@ -76,6 +85,8 @@ pub(crate) struct Stage {
     earlier: usize,
     /// Whether the agent's own readings reach the windows.
     pub readings: Arc<Mutex<bool>>,
+    /// The moment of the last one that came as far as the windows.
+    pub newest: Arc<Mutex<Option<Timestamp>>>,
     pub login: FakeLogin,
     tmp: paddock_testkit::PrivateTemp,
 }
@@ -110,12 +121,14 @@ impl Stage {
         cx.executor().allow_parking();
         let readings = Arc::new(Mutex::new(true));
         let open = readings.clone();
+        let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
+        let sees = newest.clone();
         let parts = |front, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
-            front: Arc::new(Door { front, open }),
+            front: Arc::new(Door { front, open, newest: sees }),
             pixels: Arc::new(NoPixels),
             hub,
             jobs,
@@ -133,6 +146,7 @@ impl Stage {
             toaster,
             earlier: 0,
             readings,
+            newest,
             login,
             tmp,
         };
