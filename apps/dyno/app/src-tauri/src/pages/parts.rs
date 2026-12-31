@@ -27,6 +27,7 @@ pub(crate) fn said(size: TextSize, words: impl Into<SharedString>) -> Div {
 }
 
 /// The title of a page, with a line of words below it.
+#[expect(dead_code, reason = "the first page that uses it takes this line away")]
 pub(crate) fn heading(title: &'static str, about: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
     column(t.space.s0)
@@ -36,6 +37,7 @@ pub(crate) fn heading(title: &'static str, about: impl Into<SharedString>, cx: &
 }
 
 /// A frame around a part of a page.
+#[expect(dead_code, reason = "the first page that uses it takes this line away")]
 pub(crate) fn card(cx: &App) -> Div {
     let t = Theme::get(cx);
     column(t.space.s3)
@@ -47,6 +49,7 @@ pub(crate) fn card(cx: &App) -> Div {
 }
 
 /// The title of a part of a page.
+#[expect(dead_code, reason = "the first page that uses it takes this line away")]
 pub(crate) fn title(words: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
     said(t.text.subtitle, words).font_weight(FontWeight::SEMIBOLD)
