@@ -136,18 +136,23 @@ pub(super) enum Score {
     NotKnown(&'static str),
 }
 
+/// Why nothing at all is known of the logs. `None`: something was read.
+fn nothing_read(read: &IssuesOverview) -> Option<&'static str> {
+    let any = |is: fn(&SourceState) -> bool| read.sources.iter().any(|s| is(&s.state));
+    if read.sources.is_empty() {
+        Some("There is no log on this system that Dyno can read.")
+    } else if any(SourceState::is_read) {
+        None
+    } else if any(|state| *state == SourceState::Pending) {
+        Some("The system logs have not been read yet.")
+    } else {
+        Some("No system log could be read.")
+    }
+}
+
 pub(super) fn score(read: &IssuesOverview) -> Score {
     let Some((score, rating)) = read.score.zip(read.rating) else {
-        let any = |is: fn(&SourceState) -> bool| read.sources.iter().any(|s| is(&s.state));
-        return Score::NotKnown(if read.sources.is_empty() {
-            "There is no log on this system that Dyno can read."
-        } else if any(SourceState::is_read) {
-            "Today's logs have not been read yet."
-        } else if any(|state| *state == SourceState::Pending) {
-            "The system logs have not been read yet."
-        } else {
-            "No system log could be read."
-        });
+        return Score::NotKnown(nothing_read(read).unwrap_or("Today's logs have not been read yet."));
     };
     // What nobody read can only make it worse.
     let whole = has_all_logs(read) && read.daily.last().is_some_and(|today| today.known == Known::Whole);
@@ -161,8 +166,15 @@ pub(super) fn score(read: &IssuesOverview) -> Score {
     }
 }
 
-/// How many issues there were, and against the same time before.
-pub(super) fn trend(read: &IssuesOverview, region: &Region) -> String {
+/// How many issues there were, and against the same time before. Nothing when nobody knows of any and nothing was read.
+pub(super) fn trend(read: &IssuesOverview, region: &Region) -> Option<String> {
+    if read.total == 0 && nothing_read(read).is_some() {
+        return None;
+    }
+    Some(counted(read, region))
+}
+
+fn counted(read: &IssuesOverview, region: &Region) -> String {
     let (days, now, before) = (read.days, read.trend.current, read.trend.previous);
     let many = count(now.into(), "issue", "issues", region);
     if !is_whole(read) {
@@ -194,7 +206,7 @@ pub(super) fn logs(read: &IssuesOverview, now: Timestamp, region: &Region) -> St
         return "There is no log to read on this system.".into();
     }
     let Some(at) = read.scanned_at else {
-        return "The system logs have not been read yet. Dyno reads them soon after it starts, and then every 15 minutes.".into();
+        return "The system logs have not been read yet. Dyno reads them by itself.".into();
     };
     let known = read.sources.iter().filter(|s| s.is_readable()).count();
     let number = |n: usize| region.number(n as f64, 0);
@@ -203,10 +215,16 @@ pub(super) fn logs(read: &IssuesOverview, now: Timestamp, region: &Region) -> St
 }
 
 /// What stands in the place of a list without a row.
-pub(super) fn empty(read: &IssuesOverview, look: &Look) -> (&'static str, String, &'static str) {
-    if !read.issues.is_empty() || look.is_narrowed() {
-        let more = "Clear the search or the filter to see all of them.";
-        ("nothing-matches", "Nothing matches this filter".into(), more)
+pub(super) fn empty(read: &IssuesOverview, look: &Look, region: &Region) -> (&'static str, String, &'static str) {
+    if !read.issues.is_empty() && look.is_narrowed() {
+        let title = if is_cut(read) {
+            format!("None of the newest {} issues matches", region.number(read.issues.len() as f64, 0))
+        } else {
+            "Nothing matches this filter".into()
+        };
+        ("nothing-matches", title, "Clear the search or the filter to see all of them.")
+    } else if let Some(why) = nothing_read(read) {
+        ("nothing-read", "Nobody knows whether there were issues".into(), why)
     } else if is_whole(read) {
         let title = format!("No issues in the last {} days", read.days);
         ("no-issues", title, "The system logged no crash and no other problem.")
@@ -221,11 +239,16 @@ pub(super) fn empty(read: &IssuesOverview, look: &Look) -> (&'static str, String
     }
 }
 
+/// The list has only the newest of the issues.
+pub(super) fn is_cut(read: &IssuesOverview) -> bool {
+    read.issues.len() < read.total as usize
+}
+
 /// How many of the issues the list has when it has not all of them.
 pub(super) fn cut(read: &IssuesOverview, region: &Region) -> Option<String> {
     let number = |n: usize| region.number(n as f64, 0);
     let (shown, all) = (read.issues.len(), read.total as usize);
-    (shown < all).then(|| format!("The newest {} of {} issues are listed.", number(shown), number(all)))
+    is_cut(read).then(|| format!("The newest {} of {} issues are listed.", number(shown), number(all)))
 }
 
 /// What a read of the logs found.
@@ -244,8 +267,8 @@ pub(super) fn was_read(read: &IssuesOverview, region: &Region) -> (Tone, String)
         let many = many("no issue");
         let words = format!("Read the system logs: {many} in the last {days} days, in what was read of them.");
         (Tone::Good, words)
-    } else if !read.sources.iter().any(SourceStatus::is_readable) {
-        (Tone::Warning, "No system log could be read.".into())
+    } else if let Some(why) = nothing_read(read) {
+        (Tone::Warning, why.into())
     } else {
         let many = many("no issue");
         let words = format!("Not every system log could be read. The others tell of {many} in the last {days} days.");
@@ -302,6 +325,16 @@ pub(super) fn about(issue: &Issue) -> &str {
         &issue.title
     } else {
         &issue.app
+    }
+}
+
+/// What the system said, in one line: that tells two crashes of a program apart. Without it the title.
+pub(super) fn detail(issue: &Issue) -> &str {
+    let first = issue.evidence.lines().next().unwrap_or_default();
+    if first.is_empty() {
+        &issue.title
+    } else {
+        first
     }
 }
 

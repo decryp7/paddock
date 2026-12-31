@@ -50,6 +50,8 @@ pub(super) enum Key {
 /// The issues under their days.
 pub(super) struct Issues {
     issues: Vec<Issue>,
+    /// There are older ones, which are not listed.
+    is_cut: bool,
     pub look: Look,
     folded: HashSet<Option<Date>>,
     shown: Vec<Row>,
@@ -61,6 +63,7 @@ impl Issues {
     pub fn new(page: WeakEntity<Log>) -> Self {
         Self {
             issues: Vec::new(),
+            is_cut: false,
             look: Look::default(),
             folded: HashSet::new(),
             shown: Vec::new(),
@@ -69,8 +72,8 @@ impl Issues {
         }
     }
 
-    pub fn holds(&mut self, issues: Vec<Issue>) {
-        self.issues = issues;
+    pub fn holds(&mut self, issues: Vec<Issue>, is_cut: bool) {
+        (self.issues, self.is_cut) = (issues, is_cut);
         self.arrange();
     }
 
@@ -127,7 +130,13 @@ impl Rows for Issues {
             Some(Row::Day(day, many)) if column == "time" => {
                 let today = model::day(data::standing(cx).time(), &self.zone);
                 let named = model::day_named(day, today, region);
-                return format!("{named} · {}", count(many as u64, "issue", "issues", region)).into();
+                // Older issues of the last day that is listed may be missing.
+                let least = if self.is_cut && self.issues.last().is_some_and(|i| model::day(i.at, &self.zone) == day) {
+                    "at least "
+                } else {
+                    ""
+                };
+                return format!("{named} · {least}{}", count(many as u64, "issue", "issues", region)).into();
             }
             Some(Row::At(i)) => self.issues.get(i),
             _ => None,
@@ -140,8 +149,7 @@ impl Rows for Issues {
             "time" => moment(issue.at, issue.at, &self.zone, region).into(),
             "kind" => issue.kind.label().into(),
             "about" => model::about(issue).to_owned().into(),
-            "details" if issue.app.is_empty() => first_line(&issue.evidence),
-            "details" => issue.title.clone().into(),
+            "details" => model::detail(issue).to_owned().into(),
             _ => SharedString::default(),
         }
     }
@@ -193,11 +201,14 @@ impl Rows for Issues {
             .id(id)
         };
         let words = model::copied(issue, data::standing(cx).time(), &self.zone, Region::get(cx));
-        let about = SharedString::from(model::searched(issue));
+        let (about, text) = (
+            SharedString::from(model::about(issue).to_owned()),
+            SharedString::from(model::searched(issue)),
+        );
         let mut all = vec![
             copies("copy-issue", "Copy details", words),
             Entry::new("Search the web…", move |window, cx| {
-                crate::dialogs::search_the_web(about.clone(), window, cx)
+                crate::dialogs::search_the_web_for(about.clone(), text.clone(), window, cx)
             })
             .id("search-issue"),
         ];
@@ -213,10 +224,6 @@ impl Rows for Issues {
         all.push(only("only-kind", "Only this kind", Box::new(move |look| look.kind = Some(kind))));
         all
     }
-}
-
-fn first_line(text: &str) -> SharedString {
-    text.lines().next().unwrap_or_default().to_owned().into()
 }
 
 fn copies(id: &'static str, label: &'static str, words: String) -> Entry {

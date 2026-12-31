@@ -44,6 +44,8 @@ pub(super) struct Log {
     /// The issue whose details are open. What was logged doesn't change, so it stays when the list moves on.
     shown: Option<Issue>,
     axis: Entity<Axis>,
+    /// From when to when the chart goes.
+    days: Option<(i64, i64)>,
     chart: Entity<Chart>,
     _hears: [Subscription; 4],
     _sees: [Subscription; 2],
@@ -102,6 +104,7 @@ impl Log {
             search,
             shown: None,
             axis,
+            days: None,
             chart,
         };
         tab.sees(cx);
@@ -119,17 +122,17 @@ impl Log {
         cx.notify();
     }
 
-    /// The first click on a program shows only its issues, the second one all again.
+    /// Only the issues of the program. "Clear filter" shows all again.
     fn chooses_app(&mut self, line: usize, cx: &mut Context<Self>) {
         let app = answered(&self.read, cx)
             .and_then(|read| read.apps.get(line))
             .map(|app| app.name.clone());
-        self.looks(|look| look.app = app.clone().filter(|app| look.app.as_ref() != Some(app)), cx);
+        self.looks(|look| look.app.clone_from(&app), cx);
     }
 
     fn chooses_kind(&mut self, line: usize, cx: &mut Context<Self>) {
         let kind = answered(&self.read, cx).and_then(|read| read.kinds.get(line)).map(|kind| kind.kind);
-        self.looks(|look| look.kind = kind.filter(|kind| look.kind != Some(*kind)), cx);
+        self.looks(|look| look.kind = kind, cx);
     }
 
     /// The chosen program and the chosen kind are the marked rows.
@@ -162,12 +165,17 @@ impl Log {
         self.chart.update(cx, |chart, cx| chart.set(lines, cx));
         let first = read.daily.first().map_or(read.from.millis(), |day| day.day.millis());
         let last = read.daily.last().map_or(read.to.millis(), |day| day.day.millis() + DAY);
-        self.axis.update(cx, |axis, cx| {
-            axis.set_whole(first, last);
-            axis.show_whole();
-            cx.notify();
-        });
-        self.table.update(cx, |table, cx| table.change(cx, |rows| rows.holds(read.issues)));
+        // Whoever looks closer at some of the days goes on with that until the days are others.
+        if self.days.replace((first, last)) != Some((first, last)) {
+            self.axis.update(cx, |axis, cx| {
+                axis.set_whole(first, last);
+                axis.show_whole();
+                cx.notify();
+            });
+        }
+        let is_cut = model::is_cut(&read);
+        self.table
+            .update(cx, |table, cx| table.change(cx, |rows| rows.holds(read.issues, is_cut)));
         self.marks(cx);
         cx.notify();
     }
@@ -226,7 +234,7 @@ impl Log {
                     .child(said(t.text.title, score).font_weight(FontWeight::SEMIBOLD))
                     .child(said(t.text.body, means)),
             )
-            .child(quiet(model::trend(read, Region::get(cx))))
+            .children(model::trend(read, Region::get(cx)).map(quiet))
             .children(model::days_missed(read).map(quiet));
         let chart = (!read.daily.is_empty()).then(|| div().flex_1().min_w(px(260.0)).h(px(150.0)).child(self.chart.clone()));
         card(cx)
@@ -270,7 +278,7 @@ impl Log {
             .child(div().flex_1())
             .children(model::cut(read, Region::get(cx)).map(quiet));
         let inside = if self.table.read(cx).rows().is_empty() {
-            let (id, title, more) = model::empty(read, look);
+            let (id, title, more) = model::empty(read, look, Region::get(cx));
             Instead::nothing(id, title, more).into_any_element()
         } else {
             self.table.clone().into_any_element()
@@ -298,9 +306,12 @@ impl Log {
         let words = model::copied(issue, now, &zone, region);
         let copy = Button::new("copy-shown-issue", Kind::Ordinary, "Copy")
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(words.clone())));
-        let about = SharedString::from(model::searched(issue));
+        let (about, text_for) = (
+            SharedString::from(model::about(issue).to_owned()),
+            SharedString::from(model::searched(issue)),
+        );
         let web = Button::new("search-shown-issue", Kind::Quiet, "Search the web…")
-            .on_click(move |_, window, cx| crate::dialogs::search_the_web(about.clone(), window, cx));
+            .on_click(move |_, window, cx| crate::dialogs::search_the_web_for(about.clone(), text_for.clone(), window, cx));
         let only = (!issue.app.is_empty()).then(|| {
             let app = issue.app.clone();
             Button::new("only-shown-app", Kind::Quiet, "Only this app")

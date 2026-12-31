@@ -7,6 +7,7 @@ use asks::{Days, Programs, Works};
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::IconName;
 use gpui::number::Region;
+use gpui::prelude::FluentBuilder;
 use gpui::theme::Theme;
 use gpui::{div, px, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window};
 use std::time::Duration;
@@ -140,8 +141,8 @@ impl Render for Issues {
                     .flex_none()
                     .flex_wrap()
                     .child(div().flex_1().min_w(px(0.0)).child(heading("Issues", about, cx)))
-                    .child(export)
-                    .child(read),
+                    // They are about the logs, not about the programs.
+                    .when(self.tabs.now() == 0, |head| head.child(export).child(read)),
             )
             .child(
                 row(t.space.s3)
