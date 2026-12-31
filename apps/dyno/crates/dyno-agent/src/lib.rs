@@ -8,6 +8,7 @@ pub mod baselines;
 pub mod bench;
 pub mod bench_child;
 pub mod bench_disk_target;
+pub mod bench_records;
 pub mod bench_scratch;
 pub mod build_id;
 pub mod cache;

@@ -10,6 +10,7 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
+use crate::bench_records;
 use dyno_core::bench::unit::{self, UnitRecord};
 use dyno_core::bench::wire::{liveness, parse_line, Line, Liveness, PhaseProgress, WireError, MAX_LINE, MAX_LINES};
 use dyno_core::bench::{BenchKind, BenchStatus};
@@ -361,26 +362,6 @@ pub fn units_file(history: &Path) -> PathBuf {
     history.with_file_name("bench-units.json")
 }
 
-/// Reads the records; damage means none.
-pub fn read_records(file: &Path) -> Vec<UnitRecord> {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-/// Writes the records (removes the file when there are none).
-pub fn write_records(file: &Path, records: &[UnitRecord]) -> std::io::Result<()> {
-    if records.is_empty() {
-        return match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
-    }
-    let text = serde_json::to_string(records).map_err(std::io::Error::other)?;
-    std::fs::write(file, text)
-}
-
 /// What the agent needs of the user manager. A port: the real one runs `systemctl`, the tests a fake.
 pub trait UnitControl: Send + Sync {
     /// The benchmark units that exist, with their InvocationIDs.
@@ -395,7 +376,16 @@ pub trait UnitControl: Send + Sync {
 /// The restart cleanup: stops the leftover units that this agent recorded (name and InvocationID both match), leaves any other
 /// alone, and forgets the records. What could not be asked keeps its record for the next start. Returns the units it stopped and the ones it left.
 pub fn cleanup_leftovers(control: &dyn UnitControl, records_file: &Path) -> unit::Cleanup {
-    let records = read_records(records_file);
+    let records: Vec<UnitRecord> = match bench_records::read(records_file) {
+        Ok(records) => records,
+        Err(e) => {
+            log::warn!(
+                "dyno-agent: whether a benchmark unit was left behind is not known: {} can't be read: {e}. It stays as it is",
+                records_file.display()
+            );
+            return unit::Cleanup::default();
+        }
+    };
     if records.is_empty() {
         return unit::Cleanup::default();
     }
@@ -416,7 +406,7 @@ pub fn cleanup_leftovers(control: &dyn UnitControl, records_file: &Path) -> unit
     }
     let unread = |unit: &str| live.iter().any(|l| l.unit == unit && l.invocation_id.is_none());
     let kept: Vec<_> = records.into_iter().filter(|r| unread(&r.unit)).collect();
-    if let Err(e) = write_records(records_file, &kept) {
+    if let Err(e) = bench_records::write(records_file, &kept) {
         log::warn!("dyno-agent: could not clear the benchmark unit records: {e}");
     }
     decision
@@ -685,7 +675,7 @@ mod tests {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let file = units_file(&dir.path().join("benchmarks.json"));
         let mine = "0123456789abcdef0123456789abcdef";
-        write_records(
+        bench_records::write(
             &file,
             &[UnitRecord {
                 unit: "paddock-dyno-bench-1-cpu".into(),
@@ -711,13 +701,14 @@ mod tests {
         assert_eq!(d.stop, vec!["paddock-dyno-bench-1-cpu"]);
         assert_eq!(*control.stopped.lock().unwrap(), vec!["paddock-dyno-bench-1-cpu"]);
         assert!(!file.exists(), "the records are forgotten");
-        // A damaged file is no records: nothing is stopped.
+        // What a damaged list names is not known: nothing is stopped, and it stays.
         std::fs::write(&file, "{broken").unwrap();
         let control = FakeUnits {
             live: control.live.clone(),
             stopped: Mutex::new(Vec::new()),
         };
         assert!(cleanup_leftovers(&control, &file).stop.is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
     }
 
     /// Without its record nobody would ever stop it.
@@ -734,13 +725,18 @@ mod tests {
             invocation_id: None,
         };
         for live in [Err("the user manager does not answer".into()), Ok(vec![without_an_id])] {
-            write_records(&file, std::slice::from_ref(&record)).unwrap();
+            bench_records::write(&file, std::slice::from_ref(&record)).unwrap();
             let control = FakeUnits {
                 live,
                 stopped: Mutex::new(Vec::new()),
             };
             assert!(cleanup_leftovers(&control, &file).stop.is_empty());
-            assert_eq!(read_records(&file), std::slice::from_ref(&record), "{:?}", control.live);
+            assert_eq!(
+                bench_records::read::<UnitRecord>(&file).unwrap(),
+                std::slice::from_ref(&record),
+                "{:?}",
+                control.live
+            );
         }
     }
 

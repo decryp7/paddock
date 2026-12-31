@@ -13,6 +13,7 @@
 
 use crate::agent::{lock, now};
 use crate::bench_child::{self, ChildEvents, ChildProcess, ChildRequest, ProcessChild, Stop, UnitControl, UnitHandle};
+use crate::bench_records;
 use crate::bench_scratch::{self, NoFolder};
 use crate::files;
 use dyno_core::bench::unit::{self, UnitCommand, UnitRecord};
@@ -188,18 +189,16 @@ impl UnitHandle for UnitStopper {
 }
 
 fn remember_record(file: &Path, record: UnitRecord) {
-    let mut all = bench_child::read_records(file);
-    all.retain(|r| r.unit != record.unit);
-    all.push(record);
-    if let Err(e) = bench_child::write_records(file, &all) {
+    let unit = record.unit.clone();
+    if let Err(e) = bench_records::add(file, record, |r: &UnitRecord| r.unit == unit) {
         log::warn!("dyno-agent: could not record the benchmark unit: {e}");
     }
 }
 
 fn forget_record(file: &Path, unit_name: &str) {
-    let mut all = bench_child::read_records(file);
-    all.retain(|r| r.unit != unit_name);
-    let _ = bench_child::write_records(file, &all);
+    if let Err(e) = bench_records::forget(file, |r: &UnitRecord| r.unit == unit_name) {
+        log::warn!("dyno-agent: the benchmark unit {unit_name} stays in the records: {e}");
+    }
 }
 
 /// Whether the agent runs the benchmark child as a systemd user unit where a user manager exists. On since the B2 spike passed on a

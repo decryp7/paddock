@@ -4,6 +4,7 @@
 //! record's identity still matches what is on disk (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
 
+use crate::bench_records;
 use dyno_core::names::BENCHMARK_FOLDER;
 use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
@@ -42,24 +43,6 @@ pub fn identity_of(path: &Path) -> Option<String> {
         let _ = path;
         None
     }
-}
-
-/// Reads the records; damage means none.
-pub fn read_records(file: &Path) -> Vec<ScratchRecord> {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-fn write_records(file: &Path, records: &[ScratchRecord]) -> std::io::Result<()> {
-    if records.is_empty() {
-        return match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
-    }
-    std::fs::write(file, serde_json::to_string(records).map_err(std::io::Error::other)?)
 }
 
 /// Where the scratch folder of a drive goes: the system drive uses `scratch_root` (the temp folder: the volume the system
@@ -132,13 +115,11 @@ impl ScratchFolder {
             // Cannot be recorded, so a crash could not be cleaned up by identity: do not start (the drop removes the folder).
             return Err(io::Error::other("the new scratch folder's identity cannot be read").into());
         };
-        let mut all = read_records(records);
-        all.retain(|r| r.path != path.to_string_lossy());
-        all.push(ScratchRecord {
+        let record = ScratchRecord {
             path: path.to_string_lossy().into_owned(),
             identity,
-        });
-        write_records(records, &all)?;
+        };
+        bench_records::add(records, record, |r: &ScratchRecord| r.path == path.to_string_lossy())?;
         on.has(path)?;
         Ok(folder)
     }
@@ -171,11 +152,8 @@ impl Drop for ScratchFolder {
         let removed = std::fs::remove_dir_all(&self.path);
         log::info!("dyno-agent: scratch folder removed: {}", removed.is_ok());
         if removed.is_ok() || !self.path.exists() {
-            let mut all = read_records(&self.records);
-            let before = all.len();
-            all.retain(|r| r.path != self.path.to_string_lossy());
-            if all.len() != before {
-                let _ = write_records(&self.records, &all);
+            if let Err(e) = bench_records::forget(&self.records, |r: &ScratchRecord| r.path == self.path.to_string_lossy()) {
+                log::warn!("dyno-agent: the removed scratch folder stays in the records: {e}");
             }
         }
     }
@@ -190,9 +168,20 @@ pub fn cleanup_leftovers(records: &Path) -> Vec<String> {
 
 /// [`cleanup_leftovers`] over what removes a folder.
 fn cleanup_with(records: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> Vec<String> {
+    let all: Vec<ScratchRecord> = match bench_records::read(records) {
+        Ok(all) => all,
+        Err(e) => {
+            log::warn!(
+                "dyno-agent: whether an earlier benchmark left a scratch folder is not known: {} can't be read: {e}. It stays as it is. \
+                 A folder named {BENCHMARK_FOLDER}... that no benchmark uses can be deleted by hand",
+                records.display()
+            );
+            return Vec::new();
+        }
+    };
     let mut removed = Vec::new();
     let mut stay = Vec::new();
-    for r in read_records(records) {
+    for r in all {
         let p = Path::new(&r.path);
         let ours = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(BENCHMARK_FOLDER))
             && identity_of(p).as_deref() == Some(r.identity.as_str());
@@ -208,7 +197,7 @@ fn cleanup_with(records: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -
             log::info!("dyno-agent: a scratch folder record does not match what is on disk; the folder is left alone");
         }
     }
-    if let Err(e) = write_records(records, &stay) {
+    if let Err(e) = bench_records::write(records, &stay) {
         log::warn!("dyno-agent: the scratch folder records could not be written: {e}");
     }
     removed
@@ -217,6 +206,10 @@ fn cleanup_with(records: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_records(file: &Path) -> Vec<ScratchRecord> {
+        bench_records::read(file).unwrap()
+    }
 
     fn made(path: &Path, records: &Path) -> Result<ScratchFolder, NoFolder> {
         let on = OnDrive {
@@ -355,7 +348,7 @@ mod tests {
         // The identity of a recreated directory can repeat on some file systems (the inode is reused): make the record unmistakably stale.
         let mut all = read_records(&rec);
         all[0].identity = "0:0".into();
-        write_records(&rec, &all).unwrap();
+        bench_records::write(&rec, &all).unwrap();
         assert!(cleanup_leftovers(&rec).is_empty());
         assert!(p.join("theirs").exists());
         assert!(!rec.exists(), "the record is dropped either way");
@@ -367,7 +360,7 @@ mod tests {
         let rec = d.path().join("rec.json");
         let p = d.path().join("Documents");
         std::fs::create_dir(&p).unwrap();
-        write_records(
+        bench_records::write(
             &rec,
             &[ScratchRecord {
                 path: p.to_string_lossy().into_owned(),
@@ -380,11 +373,21 @@ mod tests {
     }
 
     #[test]
-    fn damaged_records_mean_none() {
+    fn a_damaged_list_of_leftover_folders_is_kept_and_a_test_still_runs() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        std::fs::write(&rec, b"not json").unwrap();
-        assert!(read_records(&rec).is_empty());
+        // Cut in the middle, as by a crash while it was written.
+        let damaged = r#"[{"path":"/Volumes/USB/.paddock-dyno-bench-7","ident"#;
+        std::fs::write(&rec, damaged).unwrap();
         assert!(cleanup_leftovers(&rec).is_empty());
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), damaged, "the clean-up wrote over it");
+        let p = d.path().join(".paddock-dyno-bench-1");
+        let folder = made(&p, &rec).unwrap();
+        assert_eq!(read_records(&rec).len(), 1);
+        drop(folder);
+        assert!(!p.exists() && !rec.exists());
+        let kept: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), damaged);
     }
 }
