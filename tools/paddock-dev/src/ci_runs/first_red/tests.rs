@@ -416,6 +416,45 @@ fn a_failed_test_speaks_for_itself_and_no_other_test_does() {
     assert!(cut.chars().count() <= WORDS + 3 && cut.ends_with("..."), "{cut}");
 }
 
+/// The jobs `crate` and `kit` go on with their tests after a red Clippy: whoever repairs only the test meets Clippy in the next run.
+#[test]
+fn an_error_before_the_red_test_is_told_with_it() {
+    const JOB: u64 = 98620;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runs")
+        .join(SIX_REDS);
+    let clippy = "2026-12-31T00:14:20.1000000Z error: unused variable: `x`\n\
+        2026-12-31T00:14:20.1000001Z   --> src/a.rs:3:9\n\
+        2026-12-31T00:14:20.2000000Z ##[error]Process completed with exit code 101.\n";
+    let log = std::fs::read_to_string(dir.join(format!("log-{JOB}.txt"))).unwrap();
+    let tests_begin = log.find("2026-12-31T00:14:31").unwrap();
+    let told = |clippy_is_red: bool| {
+        let mut fake = Fake::from_dir(&dir, REPO);
+        if clippy_is_red {
+            fake.log(JOB, &format!("{}{clippy}{}", &log[..tests_begin], &log[tests_begin..]));
+        }
+        let mut client = Client::new(&mut fake, SERVER, REPO, "t");
+        let run = client.run(14602).unwrap().unwrap();
+        let mut job = client.all_jobs(14602).unwrap().unwrap().into_iter().find(|j| j.id == JOB).unwrap();
+        if clippy_is_red {
+            let step = step_log::StepSpan {
+                name: "Clippy".into(),
+                started: Some("2026-12-31T00:14:20Z".into()),
+                completed: Some("2026-12-31T00:14:21Z".into()),
+            };
+            job.failed_steps.insert(0, step.name.clone());
+            job.failed_spans.insert(0, step);
+        }
+        what(&judge_job(&mut client, &mut infra::Classifier::default(), &run, &job).unwrap())
+    };
+    let test = "panicked at src/local_sccache.rs:3844:13: kit/Cargo.lock locks cc";
+    let both = told(true);
+    let first =
+        "first error: error: unused variable: `x` at src/a.rs:3:9; then a test panicked at src/local_sccache.rs:3844:13: kit/Cargo.lock";
+    assert!(both.contains(first), "{both}");
+    assert!(told(false).contains(&format!("first error: {test}")));
+}
+
 /// The control: a wait for the run's end is not told, so the time above is the telling's.
 #[test]
 fn a_wait_for_the_end_of_the_run_is_not_ended_by_a_red_job() {

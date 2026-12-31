@@ -37,7 +37,7 @@ pub struct Facts {
     pub blind: Option<String>,
     /// Whether only test steps failed; asked when no test failed both tries.
     pub only_tests: Result<(), StepProblem>,
-    /// The first error of its first failed step.
+    /// Why it is red: the error of its first failed step when that says why, then what the first failed test said.
     pub error: FirstError,
 }
 
@@ -465,9 +465,12 @@ fn judge_job(client: &mut Client, classifier: &mut infra::Classifier, run: &RunI
                 .and_then(|key| failure_is_tests(run.workflow(), &key, &job.failed_steps, log)),
         ),
     };
-    let error = match whole.and_then(|log| own_words(log, &findings.failed)) {
-        Some(words) => FirstError::Cause(words),
-        None => step_log::first_error(log.as_deref(), job.failed_spans.first()),
+    let of_step = step_log::first_error(log.as_deref(), job.failed_spans.first());
+    let error = match (of_step, whole.and_then(|log| own_words(log, &findings.failed))) {
+        // An earlier step, a lint for example, can be red as well: tests go on after it.
+        (FirstError::Cause(why), Some(words)) => FirstError::Cause(format!("{why}; then a test {words}")),
+        (_, Some(words)) => FirstError::Cause(words),
+        (of_step, None) => of_step,
     };
     Ok(judge(&Facts {
         shows,
