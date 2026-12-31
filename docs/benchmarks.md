@@ -100,10 +100,11 @@ The rules below still hold. The program that applied them, `scripts/bench/busy-h
 
 ### 2027-01-01, Dyno's packages with the profile `dist` (feat/dyno-release-lines, roadmap 1597)
 
-- **Commit:** before: run 14944, which built with `release`. After: runs 15038 (tree f6854f9c1a), 15066 (a9e72714ce) and 15084 (f48541387d),
+- **Commit:** before: run 14944, which built with `release`. After: runs 15038 (ac9b587901), 15066 (a2f743c8ea) and 15084 (f48541387d),
   all with `dist`: optimised across crates (`lto = "thin"`, one code unit per crate) and stripped.
 - **Machine:** the Linux and the Windows runner of dyno-release.yml.
-- **Load:** the runners' other jobs ran beside them and were not recorded. On Windows the nightly backup of its host ran during 15084.
+- **Load:** the runners' other jobs ran beside them and were not recorded. On Windows 15066 and 15084 fell in the planned hours of
+  its host's nightly backup.
 - **Build:** the version 1.2.0 to try, with a throw-away update key. No macOS package in any of these runs.
 - **Command:** `./dev bundle make` in the job `bundle`; the times are Cargo's own `Finished` lines.
 - **Runs:** one of each. "Cold" means that the compiler cache could not know the settings yet, "warm" that a run before had filled it.
@@ -119,14 +120,15 @@ The rules below still hold. The program that applied them, `scripts/bench/busy-h
   | Windows: `paddock-setup` | 1 min 50 s | 51 s | 16.7 s | 1 min |
   | Windows: whole job | 44 min 45 s (red) | 23 min 39 s | 21 min 51 s | 20 min 36 s |
   | Windows: Rust answers from the cache | not read | 0 % | 93.7 % | 0 % |
-  | Linux packages together, bytes | 90,017,506 | 76,816,221 | 76,821,591 | 76,819,942 |
+  | Linux: the job's upload (both packages and two source archives), bytes | 90,017,506 | 76,816,221 | 76,821,591 | 76,819,942 |
   | AppImage, bytes | not read | 41,576,952 | 41,576,952 | 41,572,856 |
   | `.deb`, bytes | not read | 31,086,720 | 31,094,316 | 31,092,028 |
   | Windows installer, bytes | none, the run was red | 25,569,755 | 25,576,070 | 25,574,203 |
 
-- **Notes:** the Linux packages are 15 % smaller, and Linux builds Dyno about twice as long. That a warm run is only 1 to 4 minutes faster fits the
-  last step, the optimising across crates, which no cache keeps. The shorter Windows times are not a gain of the profile: 14944 ran beside other
-  work that was not recorded. The size of the Windows installer before the profile is not measured.
+- **Notes:** the Linux upload is 15 % smaller, and Linux builds Dyno about twice as long. That a warm run is only 1 to 4 minutes faster fits the
+  last step, the optimising across crates, which no cache keeps. The shorter Windows times can't be put down to the profile: 14944 ran beside other
+  work that was not recorded. The whole Windows job also builds the bundler: 3 min 59 s, 20 s, 56 s and 16 s in the order of the table. In 15038 and
+  15084 it was built already in the kept folder; that is why 15084 is shorter than 15066, although its Dyno took longer. The size of the Windows installer before the profile is not measured.
 
 ### 2026-12-27, one small file flushed to the disk (feat/record-machine-at-red, roadmap 1830)
 
