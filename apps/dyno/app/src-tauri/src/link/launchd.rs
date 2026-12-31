@@ -683,6 +683,7 @@ mod tests {
     /// agent never opens another folder than the app's; nothing else is.
     #[test]
     fn the_agent_gets_the_apps_data_folder_and_nothing_else_of_its_environment() {
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         assert!(!job_plist(LABEL, Path::new("/x"), GRACE, &[]).contains("EnvironmentVariables"));
         let of = |name| paddock_testkit::path::abs([name]);
         let leak = |_: &str| Some(of("elsewhere").display().to_string());
@@ -690,6 +691,7 @@ mod tests {
         let variable = names::DATA_VARIABLE;
         let env = agent_env(&Dirs::at("/tmp/dyno <test> & data"), leak);
         assert_eq!(env, [(variable.to_string(), "/tmp/dyno <test> & data".to_string())]);
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         let text = job_plist(LABEL, Path::new("/x"), GRACE, &env);
         assert!(
             text.contains(&format!(
