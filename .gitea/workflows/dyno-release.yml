@@ -551,6 +551,12 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
+      # `./dev bundle finish` builds the bundler there.
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ github.workspace }}/crates
+          name: dyno-check
+
       - name: Receive the signed packages
         env:
           SUMS: ${{ needs.sign.outputs.sums }}
