@@ -214,7 +214,7 @@ impl Does {
             // conformance: dropped-error — the person left the page
             let _ = tab.update(cx, |tab: &mut V, cx| match answer {
                 Ok(Some(_)) if does(tab).begins() => {
-                    let done = |reply| matches!(reply, Reply::Wol(_) | Reply::PowerWakes(_)).then_some(());
+                    let done = |reply| matches!(reply, Reply::Wol(_) | Reply::PowerWakes(_) | Reply::Settings(_)).then_some(());
                     Self::waits(data::act(request, done, cx), does, |_, _, _| {}, cx);
                 }
                 Ok(_) => {}
