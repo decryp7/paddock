@@ -836,6 +836,26 @@ mod in_a_window {
         assert_eq!(main.bounds("search-issues"), before, "beside the list nothing moves");
     }
 
+    /// After the first click another issue stands under the pointer.
+    #[gpui::test]
+    fn a_double_click_shows_the_issue_that_was_clicked(cx: &mut TestAppContext) {
+        let (stage, main, _) = page_with_three(cx);
+        shows_the_first(&main, 900.0, 600.0);
+        let row = main.bounds("row-1").unwrap();
+        // The page stands one row above its end.
+        main.scroll_here(0.0, -2_000.0, gpui::Modifiers::default());
+        main.scroll_here(0.0, row.size.height.into(), gpui::Modifiers::default());
+        assert!(in_sight(&main, "row-1"));
+        // Its left part: over the right one a message can stand.
+        let at = main.bounds("row-1").unwrap().origin + point(px(100.0), row.size.height / 2.0);
+        main.click_at(at);
+        assert!(main.bounds("row-2").unwrap().contains(&at), "the second issue stands there now");
+        main.click_again_at(at);
+        // "Copy" stands further down in the details.
+        main.resize(900.0, 1600.0).click("copy-shown-issue");
+        assert!(copied(&stage).starts_with("App crash: Mail quit\n"));
+    }
+
     #[gpui::test]
     fn the_menu_of_a_row_does_the_same(cx: &mut TestAppContext) {
         let (stage, main, _) = page_with_three(cx);

@@ -11,6 +11,10 @@
 //! Every window hears the button through [`crate::focus::base`]. In a window without it these act at once.
 //!
 //! - [`Clicks`]: a click belongs to the thing that was pressed, also when that moved away meanwhile. It needs no more than itself.
+//!
+//! Between the two clicks of a double click something may well move: the first one opens details or another page. The second click counts only
+//! for a thing that the first one hit, so that it never presses what has come under the pointer since. This holds within one window. Of a window
+//! that opened under the pointer, such as a dialog, it can press something: on Windows GPUI counts the clicks of each window on their own.
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ContentMask, Context, DispatchPhase, Div, Element, ElementId, Entity, Global, GlobalElementId,
@@ -37,6 +41,27 @@ struct Press {
 struct Presses(HashMap<WindowId, Press>);
 
 impl Global for Presses {}
+
+/// What the last single press hit in each window: the thing itself, and whatever it stands in that hears a press too.
+#[derive(Default)]
+struct Firsts(HashMap<WindowId, Vec<String>>);
+
+impl Global for Firsts {}
+
+/// Whether the press counts for `thing`. A single press counts for whatever it hits. The second one of a double click, and each that follows
+/// as quickly, counts only for what the single one hit. The system takes presses at different places for single ones.
+pub(crate) fn counts(press: &MouseDownEvent, thing: String, window: &Window, cx: &mut App) -> bool {
+    let id = window.window_handle().window_id();
+    // Nobody hears the button for a window without a base.
+    let Some(first) = cx.default_global::<Firsts>().0.get_mut(&id) else {
+        return true;
+    };
+    if press.click_count > 1 {
+        return first.contains(&thing);
+    }
+    first.push(thing);
+    true
+}
 
 fn is_down(window: &Window, cx: &App) -> bool {
     let id = window.window_handle().window_id();
@@ -199,9 +224,15 @@ pub(crate) fn hears(window: &mut Window, cx: &mut App) -> impl IntoElement + use
     canvas(
         |_, _, _| {},
         move |_, (), window, _| {
-            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     let open: Vec<_> = cx.windows().into_iter().map(|w| w.window_id()).collect();
+                    let firsts = &mut cx.default_global::<Firsts>().0;
+                    firsts.retain(|w, _| *w == id || open.contains(w));
+                    let first = firsts.entry(id).or_default();
+                    if e.click_count < 2 {
+                        first.clear();
+                    }
                     let presses = &mut cx.default_global::<Presses>().0;
                     // A window may close under a button that is down.
                     presses.retain(|w, _| *w == id || open.contains(w));
@@ -248,7 +279,8 @@ pub trait Clicks: ParentElement + Sized {
     ///
     /// It counts when the pointer still stands where it was pressed, also when the thing itself has moved away, or when it is on the thing
     /// as before. It doesn't count when the pointer left it, when the thing is gone, or when it means something else now: `means` says what
-    /// a click does, in the words that stand there or by a name. One press is never two clicks. Whoever is off doesn't call this.
+    /// a click does, in the words that stand there or by a name. One press is never two clicks. Whoever is off doesn't call this. The second
+    /// click of a double click counts only when the first one hit the same thing.
     ///
     /// The thing is known by its id, with those of the things around it. In a list these are the names of what stands there, never places.
     fn clicks(self, means: impl Into<SharedString>, does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -264,6 +296,18 @@ pub trait Clicks: ParentElement + Sized {
     ) -> Self {
         let (others, ear) = click(means, does);
         self.others(others).child(Ear { edge, ..ear })
+    }
+
+    /// As [`Clicks::clicks`], for one of several of which the next comes to where the last one went, such as the crosses of messages: with quick
+    /// clicks on one spot the person means them one after the other. Those with the same `row` count as one for the second click.
+    fn clicks_in_a_row(
+        self,
+        row: &'static str,
+        means: impl Into<SharedString>,
+        does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let (others, ear) = click(means, does);
+        self.others(others).child(Ear { row: Some(row), ..ear })
     }
 }
 
@@ -291,6 +335,7 @@ pub(crate) fn click(
         does: Rc::new(does),
         by_mouse: Rc::default(),
         edge: px(0.0),
+        row: None,
     };
     let (does, by_mouse) = (ear.does.clone(), ear.by_mouse.clone());
     let others = move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -308,6 +353,8 @@ pub(crate) struct Ear {
     /// The mouse button goes up just now.
     by_mouse: Rc<Cell<bool>>,
     edge: Pixels,
+    /// For the second click it is one with the others of this row.
+    row: Option<&'static str>,
 }
 
 fn pressed(id: &GlobalElementId, window: &mut Window) -> Rc<RefCell<Pressed>> {
@@ -392,10 +439,13 @@ impl Element for Ear {
             cx.default_global::<Twins>().0.insert(id.to_string());
         }
         let (was, means, at) = (pressed.clone(), self.means.clone(), hitbox.clone());
-        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| match phase {
+        let thing = self.row.map_or_else(|| format!("{id} {nth}"), String::from);
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
             DispatchPhase::Capture => was.borrow_mut().one = None,
             DispatchPhase::Bubble if e.button == MouseButton::Left && at.is_hovered(window) => {
-                was.borrow_mut().one = Some((nth, means.clone(), e.clone()));
+                if counts(e, thing.clone(), window, cx) {
+                    was.borrow_mut().one = Some((nth, means.clone(), e.clone()));
+                }
             }
             DispatchPhase::Bubble => {}
         });

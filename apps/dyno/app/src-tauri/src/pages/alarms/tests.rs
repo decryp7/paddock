@@ -1,6 +1,6 @@
 //! The words and the form without a window, and the page in a window in memory with a real agent on a made-up computer.
 
-use super::model::{also, change, sentence, value, wrong_note, At, Clock, Draft};
+use super::model::{also, change, sentence, value, waits, wrong_note, At, Clock, Draft};
 use super::{asks, details, history, list, rule_window};
 use crate::app::tests::Stage;
 use crate::data::Asked;
@@ -18,7 +18,7 @@ use dyno_core::widgets::Metric;
 use gpui::number::Region;
 use gpui::table::Rows;
 use gpui::test_support::Page;
-use gpui::{AppContext, Context, Entity, TestAppContext, Window};
+use gpui::{px, AppContext, Context, Entity, TestAppContext, Window};
 use jiff::tz::TimeZone;
 
 const NOON: i64 = 1_798_718_400_000;
@@ -473,6 +473,39 @@ fn acknowledge_all_is_one_request(cx: &mut TestAppContext) {
     stage.until("all are acknowledged", || main.shows("3 open · 0 not acknowledged"));
     assert!(alarms(&stage).iter().all(|a| a.state == AlarmState::Acknowledged));
     assert!(!main.shows("acknowledge-all") && !main.shows("alarms-problem"));
+}
+
+/// The details take their place where rows stood, and the buttons in the rows move. A double click on an alarm presses none of them.
+#[gpui::test]
+fn a_double_click_on_an_alarm_only_shows_it(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, "tab-active");
+    for n in 0..30 {
+        happens(&stage, raise(&format!("n{n}"), Severity::Warning, ago(60 - n)));
+    }
+    let left = |n: usize| format!("30 open · {n} not acknowledged");
+    stage.until("the alarms are there", || main.shows(&left(30)));
+    main.resize(1280.0, 800.0);
+    // A button of the details, and the one in the row itself.
+    for (row, button, after) in [("row-6", "details-acknowledge", 29), ("row-0", "acknowledge-30", 28)] {
+        let before = main.bounds(row).unwrap();
+        main.click(row);
+        let both = main.bounds(button).unwrap().intersect(&before);
+        assert!(
+            both.size.width > px(4.0) && both.size.height > px(4.0),
+            "{button} comes to where the row was"
+        );
+        main.click("close-details");
+        let at = both.center();
+        main.click_at(at).click_again_at(at);
+        assert!(main.shows("details-acknowledge"), "the first click shows the alarm of {row}");
+        stage.until("nothing is on its way", || stage.cx.read(crate::pages::told::at_rest));
+        let waiting = alarms(&stage).iter().filter(|a| waits(a)).count();
+        assert_eq!(waiting, after + 1, "the second click presses {button}");
+        // A click of its own does.
+        main.click_at(at);
+        stage.until("this one is acknowledged", || main.shows(&left(after)));
+        main.click("close-details");
+    }
 }
 
 #[gpui::test]

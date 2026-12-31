@@ -565,7 +565,7 @@ fn cross(
         .hover(move |s| s.bg(c.hover).text_color(c.text))
         .active(move |s| s.bg(c.pressed))
         .child(Icon::new(IconName::Close).size(px(14.0)))
-        .clicks(label, does)
+        .clicks_in_a_row("notices", label, does)
         .children(ring)
 }
 

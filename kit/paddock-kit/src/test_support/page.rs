@@ -1,7 +1,7 @@
 use gpui::Window;
 use gpui::{
-    AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext,
+    AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext,
 };
 use gpui::{point, px, size};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
@@ -199,6 +199,25 @@ impl Page {
     /// Clicks a place in the window.
     pub fn click_at(&self, at: Point<Pixels>) -> &Self {
         self.visual().simulate_click(at, Modifiers::default());
+        self
+    }
+
+    /// Clicks a place once more, so soon that the system counts it as the second click of a double click.
+    pub fn click_again_at(&self, at: Point<Pixels>) -> &Self {
+        let (mut cx, button, modifiers) = (self.drawn(), MouseButton::Left, Modifiers::default());
+        cx.simulate_event(MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 2,
+        });
         self
     }
 
