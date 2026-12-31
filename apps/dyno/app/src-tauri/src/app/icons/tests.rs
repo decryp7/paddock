@@ -297,6 +297,18 @@ fn the_hint_comes_once_for_each_new_icon(cx: &mut TestAppContext) {
     );
 }
 
+/// Only Windows hides new icons, so only there somebody is told about those of a first start.
+#[gpui::test]
+fn only_windows_gets_the_hint_at_a_first_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    assert!(stage.icon.view.borrow().is_some());
+    assert_eq!(stage.cx.read(|cx| tray_hint::told_of(cx).is_empty()), !cfg!(windows));
+    // What it remembers can be damaged.
+    let damaged = serde_json::json!({ "icons": [1, "a"] }).as_object().unwrap().clone();
+    stage.cx.update(|cx| paddock_desktop::layout::remember("tray-hint", damaged, cx));
+    assert_eq!(stage.cx.read(tray_hint::told_of), ["a"]);
+}
+
 /// Elsewhere than on Windows there are no such settings, so its button fails, and that is said.
 #[cfg(not(windows))]
 #[gpui::test]
