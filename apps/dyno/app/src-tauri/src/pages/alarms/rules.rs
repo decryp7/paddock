@@ -198,7 +198,10 @@ impl Rules {
                 .child(Self::quiet_words(format!("×{}", region.number(r.occurrences.into(), 0)), cx))
                 .child(does)
         });
-        let none = stats.noisiest.is_empty().then(|| Self::quiet_words("No rule has fired yet.", cx));
+        let none = stats
+            .noisiest
+            .is_empty()
+            .then(|| Self::quiet_words("No rule has fired lately.", cx));
         card(cx)
             .child(title("Noisiest rules", cx))
             .child(Self::quiet_words(acknowledged, cx))

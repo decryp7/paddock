@@ -168,6 +168,7 @@ fn alarm(notify: bool, state: AlarmState) -> AlarmChange {
             first_seen: Timestamp(1),
             last_seen: Timestamp(1),
             repeat_count: 1,
+            times_begun: 1,
             current_value: Some(95.0),
             metric: Some(Metric::CpuTotal),
             notes: vec![],
