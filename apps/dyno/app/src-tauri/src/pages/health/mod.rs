@@ -1,6 +1,7 @@
 //! How the computer is, as a number with its reasons, and what starts when somebody signs in.
 
 use super::dashboard;
+use super::earlier::Earlier;
 use super::lines::{answered, fixed, list, wide, Holds, List};
 use super::parts::{column, heading, row, said, title};
 use super::source::source;
@@ -22,7 +23,6 @@ use paddock_desktop::layout;
 use paddock_desktop::state::Instead;
 use std::time::Duration;
 
-mod earlier;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -117,13 +117,13 @@ pub struct Health {
     days: Entity<Asked<LastDays>>,
     startup: Entity<Asked<Startup>>,
     entries: List,
-    earlier: Entity<earlier::Earlier>,
+    earlier: Entity<Earlier>,
     _asks: [Task<()>; 2],
     _hears: [Subscription; 4],
 }
 
 /// Asks this, or the same again when the page is opened once more.
-fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut App) {
+pub(super) fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut App) {
     asked.update(cx, |asked, cx| {
         if asked.chosen() == Some(&question) {
             asked.again_quietly(cx);
@@ -134,7 +134,7 @@ fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut App) {
 }
 
 /// Asks this again so often while the page is open.
-fn looks<V: 'static, Q: Question>(each: Duration, of: fn(&V) -> &Entity<Asked<Q>>, cx: &Context<V>) -> Task<()> {
+pub(super) fn looks<V: 'static, Q: Question>(each: Duration, of: fn(&V) -> &Entity<Asked<Q>>, cx: &Context<V>) -> Task<()> {
     cx.spawn(async move |page, cx| loop {
         cx.background_executor().timer(each).await;
         let again = |page: &mut V, cx: &mut Context<V>| of(page).clone().update(cx, Asked::again_quietly);
@@ -167,7 +167,7 @@ impl Health {
         asks(&startup, Startup(filter), cx);
         let mut page = Self {
             entries: list(columns, Some(by_name), "", cx),
-            earlier: cx.new(earlier::Earlier::new),
+            earlier: cx.new(Earlier::new),
             _asks: [looks(EACH, |page: &Self| &page.now, cx), looks(DAYS, |page: &Self| &page.days, cx)],
             _hears: [
                 cx.observe(&now, |_, _, cx| cx.notify()),

@@ -824,6 +824,7 @@ fn old_files() -> TakenFiles {
         switched_off: vec![SwitchedOff::PlannedWakes],
         lists_without_key: 1,
         plugins: Some(2),
+        plugins_go_to: "/own/plugins".into(),
     }
 }
 
@@ -931,6 +932,7 @@ fn reply_samples() -> Vec<Reply> {
             set_aside: vec!["dyno.damaged-7".into()],
             wakes: 2,
             wol_devices: 3,
+            muted: 4,
             files: old_files(),
             seen: true,
         }))),

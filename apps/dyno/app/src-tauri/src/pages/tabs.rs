@@ -79,6 +79,11 @@ impl<P: 'static> Tabs<P> {
     }
 }
 
+/// The page `P` shows this tab when it is opened next.
+pub(crate) fn turns_to<P: 'static>(tab: usize, cx: &mut App) {
+    kept::<Left<P>>(cx).update(cx, |left, _| left.0 = tab);
+}
+
 struct Kept<T>(Entity<T>);
 
 impl<T: 'static> Global for Kept<T> {}

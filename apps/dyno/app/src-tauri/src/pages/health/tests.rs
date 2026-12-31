@@ -1,16 +1,16 @@
 //! The page in a window in memory, with made-up answers and with a real agent on a made-up computer.
 
-use super::earlier::tests::{failed, taken};
-use super::earlier::Before;
 use super::model::tests::{all, starts};
 use super::{LastDays, Now, Startup};
 use crate::app::tests::Stage;
 use crate::data::{Asked, Question};
 use crate::dto::CommandError;
+use crate::pages::earlier::tests::{failed, taken};
+use crate::pages::earlier::Before;
 use crate::pages::lines::answered;
 use dyno_core::health::{Grade, HealthReason, HealthReport, NotChecked, NotCheckedKind, Severity};
 use dyno_core::metrics::Reading;
-use dyno_core::old_history::OldHistory;
+use dyno_core::old_history::{OldHistory, SwitchedOff};
 use dyno_core::ports::PlatformError;
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
@@ -227,10 +227,17 @@ fn what_came_from_the_earlier_dyno_is_told_until_it_is_closed(cx: &mut TestAppCo
     found(&stage, taken());
     assert!(main.shows("earlier-dyno"));
     for line in taken().to_tell() {
-        assert!(main.shows(&format!("• {line}")), "{line}");
+        assert!(main.shows(&format!("• {}", line.what)), "{line:?}");
     }
-    main.click("close-earlier");
+    // Who never opens this page learns of it on the dashboard.
+    main.click("dashboard");
+    let line = "Some things from the earlier Dyno are switched off or stayed behind.";
+    assert!(main.shows(line) && !main.shows("earlier-dyno"));
+    main.click("show-earlier").click("close-earlier");
     stage.until("it is gone", || !main.shows("earlier-dyno"));
+    main.click("dashboard");
+    assert!(!main.shows("earlier-line"));
+    main.click("health");
     // The agent has noted it, also for its next start.
     assert!(stage.agent.shared().core.lock().unwrap().old_history.to_tell().is_empty());
     reads(&stage);
@@ -246,7 +253,9 @@ fn a_history_that_was_not_copied_says_why(cx: &mut TestAppContext) {
     assert!(main.shows("earlier-dyno") && main.shows(next));
     main.click("close-earlier");
     assert!(!main.shows("earlier-dyno"));
-    main.click("dashboard").click("health");
+    main.click("dashboard");
+    assert!(!main.shows("earlier-line"));
+    main.click("health");
     stage.until("it is asked again", || !asks::<Before>(&stage));
     assert!(!main.shows("earlier-dyno"));
     // Another reason is news.
@@ -266,10 +275,59 @@ fn what_nobody_knows_of_the_earlier_dyno_is_said(cx: &mut TestAppContext) {
     let shared = stage.agent.shared();
     // No answer comes before the test has one of its own.
     let held = shared.core.lock().unwrap();
+    // The dashboard has asked already.
+    stage
+        .cx
+        .update(|cx| Asked::<Before>::kept(cx).update(cx, |asked, cx| *asked = Asked::new(cx)));
     main.click("health");
     answers::<Before>(&stage, Err(CommandError::internal("The note is locked.")));
     assert!(main.shows("earlier-not-known") && !main.shows("earlier-dyno"));
     drop(held);
     main.click("earlier-again");
     stage.until("it is known", || !main.shows("earlier-not-known"));
+}
+
+/// Each button leads to the place that it names.
+#[gpui::test]
+fn what_is_set_again_has_a_button_to_its_place(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, &[]);
+    let OldHistory::TakenOver(mut all) = taken() else { panic!() };
+    all.files.switched_off = vec![SwitchedOff::StartAtLogin, SwitchedOff::SleepWhenIdle];
+    all.files.lists_without_key = 1;
+    found(&stage, OldHistory::TakenOver(all));
+    let pages = [
+        (
+            "Power > Wake devices",
+            "Wake computers on your network that are asleep or off, by sending them a Wake-on-LAN packet.",
+        ),
+        (
+            "Power > Schedule",
+            "Wake this computer at a time you choose, and then stay awake, wake other computers or run a job.",
+        ),
+        (
+            "Power > Sleep and shut down",
+            "Sleep, hibernate or shut down when you are away, with a warning and a Cancel first. Off until you turn it on.",
+        ),
+        ("IP lists", "add-list"),
+    ];
+    let goes = |name| {
+        if !main.shows(name) {
+            main.scroll("Power > Wake devices", 0.0, -400.0);
+        }
+        main.click(name);
+    };
+    for (name, there) in pages {
+        goes(name);
+        stage.until(name, || main.shows(there) && !main.shows("earlier-dyno"));
+        main.click("health");
+    }
+    for (name, there) in [
+        ("Settings > Start at login", "login-switch"),
+        ("Settings > AI access", "ai-key-make"),
+    ] {
+        goes(name);
+        let settings = stage.window("settings");
+        stage.until(name, || settings.shows(there));
+        settings.vanish();
+    }
 }

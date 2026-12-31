@@ -781,7 +781,6 @@ mod page {
         assert!(!main.shows(&row("editor", "30")) && main.shows(&row("player", "5")));
     }
 
-    /// At many places from the top to the end, with a list as long as a large server has.
     /// Who read the list, with the way out that each reason has (610).
     #[gpui::test]
     fn the_line_about_the_helper_leads_to_what_helps(cx: &mut TestAppContext) {
@@ -846,6 +845,7 @@ mod page {
         inside("row-199");
     }
 
+    /// At many places from the top to the end, with a list as long as a large server has.
     #[gpui::test]
     fn ten_thousand_processes_scroll_without_a_gap(cx: &mut TestAppContext) {
         const ALL: usize = 10_000;

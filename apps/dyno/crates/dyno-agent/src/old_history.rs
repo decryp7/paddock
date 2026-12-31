@@ -62,7 +62,10 @@ pub fn seen(store: &Store, history: &mut OldHistory) -> Result<bool, String> {
 /// [`at_start`] from the folder `old`.
 fn take_over(old: &Path, dirs: &Dirs, store: &Store, now: Timestamp) -> OldHistory {
     let started = std::time::Instant::now();
-    let answer = answer(old, dirs, store, now);
+    let mut answer = answer(old, dirs, store, now);
+    if let Some(files) = answer.files_mut() {
+        files.plugins_go_to = dirs.plugins().display().to_string();
+    }
     let ms = started.elapsed().as_millis() as u64;
     match &answer {
         OldHistory::NotLooked | OldHistory::NoOldDyno => log::info!(Ms = ms; "Earlier Dyno: no history to copy"),
@@ -161,6 +164,7 @@ fn copy_as(before: Look, database: &Path, store: &Store, now: Timestamp, files: 
         set_aside,
         wakes: copied.wakes,
         wol_devices: copied.wol_devices,
+        muted: copied.muted,
         files: files.clone(),
         seen: false,
     };

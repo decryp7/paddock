@@ -46,6 +46,9 @@ pub struct TakenOver {
     pub wakes: u32,
     /// How many Wake-on-LAN devices the earlier Dyno has. They stay with it.
     pub wol_devices: u32,
+    /// How many rules of alarms the user silenced in the earlier Dyno. They stay silent here.
+    #[serde(default)]
+    pub muted: u32,
     /// What became of the files beside the database.
     pub files: TakenFiles,
     /// Whether the user has seen [`OldHistory::to_tell`].
@@ -74,6 +77,8 @@ pub struct TakenFiles {
     pub lists_without_key: u32,
     /// How many plugins the earlier Dyno had: they are programs of others and stay behind. `None`: not known.
     pub plugins: Option<u32>,
+    /// This Dyno's own folder for plugins.
+    pub plugins_go_to: String,
 }
 
 /// A file that comes along.
@@ -115,15 +120,75 @@ pub enum SwitchedOff {
 }
 
 impl SwitchedOff {
-    /// With the place where it is switched on.
-    const fn words(self) -> &'static str {
-        match self {
-            SwitchedOff::StartAtLogin => "start at login (Settings > Start at login)",
-            SwitchedOff::SleepWhenIdle => "sleep when idle (Power > Sleep and shut down)",
-            SwitchedOff::SleepAtATime => "sleep at a time of day (Power > Sleep and shut down)",
-            SwitchedOff::PlannedWakes => "planned wakes (Power > Schedule)",
+    fn tell(self) -> Behind {
+        let (what, again) = match self {
+            SwitchedOff::StartAtLogin => ("Start at login", Again::StartAtLogin),
+            SwitchedOff::SleepWhenIdle => ("Sleep when idle", Again::SleepAndShutDown),
+            SwitchedOff::SleepAtATime => ("Sleep at a time of day", Again::SleepAndShutDown),
+            SwitchedOff::PlannedWakes => ("Waking at planned times", Again::Schedule),
+        };
+        Behind::at(
+            again,
+            format!("{what} was on in the earlier Dyno. It is off here until you switch it on."),
+        )
+    }
+}
+
+/// Something that stayed behind or is switched off now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Behind {
+    /// What it is, and what the user can do.
+    pub what: String,
+    /// Where it is set again.
+    pub again: Option<Again>,
+}
+
+impl Behind {
+    fn at(again: Again, what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            again: Some(again),
         }
     }
+
+    fn only(what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            again: None,
+        }
+    }
+}
+
+/// A place in Dyno where something is set again. The window knows the way there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// Whether Dyno starts at login.
+    StartAtLogin,
+    /// When the computer sleeps or shuts down.
+    SleepAndShutDown,
+    /// The planned wakes.
+    Schedule,
+    /// The computers that Dyno wakes.
+    WakeDevices,
+    /// The keys of AI programs.
+    AiAccess,
+    /// The lists of internet addresses.
+    IpLists,
+    /// The rules of the alarms.
+    AlarmRules,
+}
+
+impl Again {
+    /// Every place.
+    pub const ALL: [Again; 7] = [
+        Again::StartAtLogin,
+        Again::SleepAndShutDown,
+        Again::Schedule,
+        Again::WakeDevices,
+        Again::AiAccess,
+        Again::IpLists,
+        Again::AlarmRules,
+    ];
 }
 
 /// A history that is there and was not copied.
@@ -170,18 +235,32 @@ pub struct Told {
 impl OldHistory {
     /// Everything that stayed behind or is switched off now, in sentences: the one place for it. Health shows it until the user has seen it;
     /// from then on it is empty.
-    pub fn to_tell(&self) -> Vec<String> {
+    pub fn to_tell(&self) -> Vec<Behind> {
         let mut tell = Vec::new();
-        let files = match self {
+        let (files, folder) = match self {
             OldHistory::TakenOver(taken) if !taken.seen => {
                 taken.tell(&mut tell);
-                &taken.files
+                (&taken.files, &taken.folder)
             }
-            OldHistory::Failed(failed) => &failed.files,
+            OldHistory::Failed(failed) => {
+                tell.push(Behind::only(
+                    "Planned wakes, Wake-on-LAN devices, silenced alarms and keys of AI programs did not come along either.",
+                ));
+                (&failed.files, &failed.folder)
+            }
             _ => return tell,
         };
-        files.tell(&mut tell);
+        files.tell(folder, &mut tell);
         tell
+    }
+
+    /// What became of the files, where there is something to say of them.
+    pub fn files_mut(&mut self) -> Option<&mut TakenFiles> {
+        match self {
+            OldHistory::TakenOver(taken) => Some(&mut taken.files),
+            OldHistory::Failed(failed) => Some(&mut failed.files),
+            _ => None,
+        }
     }
 
     /// What the user has to know. `None`: nothing is wrong.
@@ -223,58 +302,88 @@ impl OldHistory {
 }
 
 impl TakenOver {
-    fn tell(&self, tell: &mut Vec<String>) {
+    fn tell(&self, tell: &mut Vec<Behind>) {
         if !self.set_aside.is_empty() {
-            tell.push(format!(
+            tell.push(Behind::only(format!(
                 "A part of the earlier Dyno's history did not come along, because it is damaged. The earlier Dyno put it aside as {} in {}.",
                 self.set_aside.join(", "),
                 self.folder
-            ));
+            )));
         }
         const STAYS: &str = "Wake-on-LAN devices and their passwords stay with the earlier Dyno.";
         tell.push(match self.wol_devices {
-            0 => format!("{STAYS} It has no such devices."),
-            1 => format!("{STAYS} It has 1 such device. Add it again under Power > Wake devices."),
-            n => format!("{STAYS} It has {n} such devices. Add them again under Power > Wake devices."),
+            0 => Behind::only(format!("{STAYS} It has no such devices.")),
+            1 => Behind::at(Again::WakeDevices, format!("{STAYS} It has 1 such device. Add it here again.")),
+            n => Behind::at(Again::WakeDevices, format!("{STAYS} It has {n} such devices. Add them here again.")),
         });
-        tell.push(
-            "Keys that AI programs used stay with the earlier Dyno. If you use any, make new ones under Settings > AI access.".into(),
-        );
+        tell.push(Behind::at(
+            Again::AiAccess,
+            "Keys that AI programs used stay with the earlier Dyno. If you use any, make new ones.",
+        ));
         match self.wakes {
             0 => {}
-            1 => tell.push("1 planned wake came along, switched off and without the devices it woke. Switch it on under Power > Schedule if you want it.".into()),
-            n => tell.push(format!(
-                "{n} planned wakes came along, switched off and without the devices they woke. Switch on those you want under Power > Schedule."
+            1 => tell.push(Behind::at(
+                Again::Schedule,
+                "1 planned wake came along, switched off and without the devices it woke. Switch it on if you want it.",
+            )),
+            n => tell.push(Behind::at(
+                Again::Schedule,
+                format!("{n} planned wakes came along, switched off and without the devices they woke. Switch on those you want."),
+            )),
+        }
+        match self.muted {
+            0 => {}
+            1 => tell.push(Behind::at(Again::AlarmRules, "1 alarm rule that you silenced stays silent.")),
+            n => tell.push(Behind::at(
+                Again::AlarmRules,
+                format!("{n} alarm rules that you silenced stay silent."),
             )),
         }
     }
 }
 
 impl TakenFiles {
-    fn tell(&self, tell: &mut Vec<String>) {
-        if !self.switched_off.is_empty() {
-            let off: Vec<_> = self.switched_off.iter().map(|off| off.words()).collect();
-            tell.push(format!(
-                "These were on in the earlier Dyno and are off here until you switch them on: {}.",
-                off.join(", ")
-            ));
-        }
+    fn tell(&self, folder: &str, tell: &mut Vec<Behind>) {
+        tell.extend(self.switched_off.iter().map(|off| off.tell()));
+        // Settings only shows plugins; they are added by hand (docs/plugins.md).
+        let copies = |what: &str| {
+            format!(
+                "To have {what} here, copy its folder from the folder plugins in {folder} to {}, and start Dyno again.",
+                self.plugins_go_to
+            )
+        };
         match self.plugins {
             Some(0) => {}
-            Some(1) => tell.push("The earlier Dyno had 1 plugin, which did not come along. Install it again under Settings > Plugins if you want it.".into()),
-            Some(n) => tell.push(format!(
-                "The earlier Dyno had {n} plugins, which did not come along. Install them again under Settings > Plugins if you want them."
-            )),
-            None => tell.push("Plugins of the earlier Dyno don't come along, and it is not known whether it had any. Install them again under Settings > Plugins if you want them.".into()),
+            Some(1) => tell.push(Behind::only(format!(
+                "The earlier Dyno had 1 plugin, which did not come along. {}",
+                copies("it")
+            ))),
+            Some(n) => tell.push(Behind::only(format!(
+                "The earlier Dyno had {n} plugins, which did not come along. {}",
+                copies("one")
+            ))),
+            None => tell.push(Behind::only(format!(
+                "Plugins of the earlier Dyno don't come along, and it is not known whether it had any. {}",
+                copies("one")
+            ))),
         }
         match self.lists_without_key {
             0 => {}
-            1 => tell.push("1 list of addresses is off, because the address to fetch it from may have held a key. Enter that address again under IP lists.".into()),
-            n => tell.push(format!("{n} lists of addresses are off, because the addresses to fetch them from may have held a key. Enter those addresses again under IP lists.")),
+            1 => tell.push(Behind::at(
+                Again::IpLists,
+                "1 list of addresses is off, because the address to fetch it from may have held a key. Add the list again with its whole address, and remove the one that is off.",
+            )),
+            n => tell.push(Behind::at(
+                Again::IpLists,
+                format!("{n} lists of addresses are off, because the addresses to fetch them from may have held a key. Add the lists again with their whole addresses, and remove those that are off."),
+            )),
         }
         for file in &self.files {
             if let FileBecame::Unusable(why) = &file.became {
-                tell.push(format!("The earlier Dyno's file {} did not come along: {why}", file.name));
+                tell.push(Behind::only(format!(
+                    "The earlier Dyno's file {} did not come along: {why}",
+                    file.name
+                )));
             }
         }
     }
@@ -295,8 +404,10 @@ mod tests {
             set_aside: Vec::new(),
             wakes: 0,
             wol_devices: 0,
+            muted: 0,
             files: TakenFiles {
                 plugins: Some(0),
+                plugins_go_to: "/own/plugins".into(),
                 ..Default::default()
             },
             seen: false,
@@ -311,83 +422,110 @@ mod tests {
         })
     }
 
+    /// What is told of a history with this change.
+    fn tell(change: impl Fn(&mut TakenOver)) -> Vec<Behind> {
+        let mut taken = taken();
+        change(&mut taken);
+        OldHistory::TakenOver(taken).to_tell()
+    }
+
     #[test]
-    fn what_did_not_come_along_is_named_with_its_number() {
-        let tell = |change: fn(&mut TakenOver)| {
-            let mut taken = taken();
-            change(&mut taken);
-            OldHistory::TakenOver(taken).to_tell()
-        };
-        let devices = "Wake-on-LAN devices and their passwords stay with the earlier Dyno. It has";
+    fn what_did_not_come_along_is_named_with_its_number_and_its_place() {
         let always = tell(|_| {});
-        assert_eq!(always[0], format!("{devices} no such devices."));
-        assert!(always[1].starts_with("Keys that AI programs used") && always[1].ends_with("under Settings > AI access."));
-        assert_eq!(always.len(), 2);
-        let again = "again under Power > Wake devices.";
-        assert_eq!(tell(|t| t.wol_devices = 1)[0], format!("{devices} 1 such device. Add it {again}"));
-        assert_eq!(
-            tell(|t| t.wol_devices = 4)[0],
-            format!("{devices} 4 such devices. Add them {again}")
-        );
-        assert_eq!(OldHistory::NoOldDyno.to_tell().len(), 0);
-        let last = |change| tell(change).pop().unwrap();
-        assert!(last(|t| t.wakes = 1).starts_with("1 planned wake came along, switched off"));
-        assert!(last(|t| t.wakes = 2).starts_with("2 planned wakes came along, switched off"));
-        assert!(last(|t| t.files.plugins = Some(1)).contains("had 1 plugin,"));
-        assert!(last(|t| t.files.plugins = Some(3)).contains("had 3 plugins,"));
-        assert!(last(|t| t.files.plugins = None).contains("not known whether it had any"));
-        assert!(last(|t| t.files.lists_without_key = 1).starts_with("1 list of"));
-        assert!(last(|t| t.files.lists_without_key = 2).starts_with("2 lists of"));
-        assert_eq!(
-            last(|t| {
-                t.files.switched_off = vec![
-                    SwitchedOff::StartAtLogin,
-                    SwitchedOff::SleepWhenIdle,
-                    SwitchedOff::SleepAtATime,
-                    SwitchedOff::PlannedWakes,
-                ];
-            }),
-            "These were on in the earlier Dyno and are off here until you switch them on: start at login (Settings > Start at login), sleep when idle (Power > Sleep and shut down), sleep at a time of day (Power > Sleep and shut down), planned wakes (Power > Schedule)."
-        );
-        let aside = tell(|t| t.set_aside = vec!["dyno.damaged-7".into()]);
+        let devices = "Wake-on-LAN devices and their passwords stay with the earlier Dyno. It has";
+        assert_eq!(always[0], Behind::only(format!("{devices} no such devices.")));
+        assert!(always[1].what.starts_with("Keys that AI programs used"));
+        assert_eq!((always[1].again, always.len()), (Some(Again::AiAccess), 2));
+        for (count, words) in [(1, "1 such device."), (4, "4 such devices.")] {
+            let told = &tell(|t| t.wol_devices = count)[0];
+            assert!(told.what.starts_with(&format!("{devices} {words}")), "{told:?}");
+            assert_eq!(told.again, Some(Again::WakeDevices));
+        }
+        assert_eq!(OldHistory::NoOldDyno.to_tell(), []);
+        type Change = fn(&mut TakenOver, u32);
+        let counted: [(Change, [&str; 2], Option<Again>); 4] = [
+            (
+                |t, n| t.wakes = n,
+                ["1 planned wake came", "2 planned wakes came"],
+                Some(Again::Schedule),
+            ),
+            (
+                |t, n| t.muted = n,
+                ["1 alarm rule that", "2 alarm rules that"],
+                Some(Again::AlarmRules),
+            ),
+            (
+                |t, n| t.files.lists_without_key = n,
+                ["1 list of", "2 lists of"],
+                Some(Again::IpLists),
+            ),
+            (
+                |t, n| t.files.plugins = Some(n),
+                ["The earlier Dyno had 1 plugin,", "The earlier Dyno had 2 plugins,"],
+                None,
+            ),
+        ];
+        for (change, words, again) in counted {
+            for (n, words) in [1, 2].into_iter().zip(words) {
+                let told = tell(|t| change(t, n));
+                assert_eq!((told.len(), told[2].again), (3, again));
+                assert!(told[2].what.starts_with(words), "{told:?}");
+            }
+        }
+        for plugins in [Some(1), Some(2), None] {
+            let told = tell(|t| t.files.plugins = plugins).remove(2);
+            let way = "from the folder plugins in /earlier to /own/plugins, and start Dyno again.";
+            assert!(told.what.ends_with(way), "{told:?}");
+            assert_eq!(plugins.is_none(), told.what.contains("not known whether it had any"));
+        }
+        let aside = tell(|t| t.set_aside = vec!["dyno.damaged-7".into()]).remove(0).what;
         assert!(
-            aside[0].contains("damaged") && aside[0].ends_with("as dyno.damaged-7 in /earlier."),
-            "{aside:?}"
+            aside.contains("damaged") && aside.ends_with("as dyno.damaged-7 in /earlier."),
+            "{aside}"
         );
+        let file = |name: &str, became| TakenFile { name: name.into(), became };
         let damaged = tell(|t| {
-            t.files.files = vec![
-                TakenFile {
-                    name: "a.json".into(),
-                    became: FileBecame::Copied,
-                },
-                TakenFile {
-                    name: "b.json".into(),
-                    became: FileBecame::Unusable("it is damaged".into()),
-                },
-            ];
+            let why = FileBecame::Unusable("it is damaged".into());
+            t.files.files = vec![file("a.json", FileBecame::Copied), file("b.json", why)];
         });
-        assert_eq!(damaged[2..], ["The earlier Dyno's file b.json did not come along: it is damaged"]);
+        let why = "The earlier Dyno's file b.json did not come along: it is damaged";
+        assert_eq!(damaged[2..], [Behind::only(why)]);
+    }
+
+    #[test]
+    fn each_thing_that_is_switched_off_has_the_place_where_it_is_switched_on() {
+        let all = [
+            (SwitchedOff::StartAtLogin, "Start at login", Again::StartAtLogin),
+            (SwitchedOff::SleepWhenIdle, "Sleep when idle", Again::SleepAndShutDown),
+            (SwitchedOff::SleepAtATime, "Sleep at a time of day", Again::SleepAndShutDown),
+            (SwitchedOff::PlannedWakes, "Waking at planned times", Again::Schedule),
+        ];
+        let told = tell(|t| t.files.switched_off = all.map(|(off, ..)| off).to_vec());
+        let off = all.map(|(_, what, again)| {
+            let what = format!("{what} was on in the earlier Dyno. It is off here until you switch it on.");
+            Behind::at(again, what)
+        });
+        assert_eq!(told[2..], off);
     }
 
     #[test]
     fn what_was_seen_is_not_told_again() {
-        let mut all = taken();
-        all.wakes = 2;
-        all.files.plugins = Some(1);
-        assert_eq!(OldHistory::TakenOver(all.clone()).to_tell().len(), 4);
-        all.seen = true;
-        assert_eq!(OldHistory::TakenOver(all).to_tell().len(), 0);
+        assert_eq!(tell(|t| (t.wakes, t.files.plugins) = (2, Some(1))).len(), 4);
+        assert_eq!(tell(|t| (t.wakes, t.files.plugins, t.seen) = (2, Some(1), true)), []);
     }
 
     /// The files come along also when the database can't yet.
     #[test]
-    fn a_history_that_was_not_copied_names_what_is_switched_off_already() {
+    fn a_history_that_was_not_copied_names_what_is_missing_and_what_is_off_already() {
         let OldHistory::Failed(mut all) = failed(NotTaken::Newer(9)) else {
             unreachable!()
         };
-        assert_eq!(OldHistory::Failed(all.clone()).to_tell().len(), 0);
         all.files.switched_off = vec![SwitchedOff::StartAtLogin];
-        assert_eq!(OldHistory::Failed(all).to_tell().len(), 1);
+        let told = OldHistory::Failed(all).to_tell();
+        assert!(told[0]
+            .what
+            .starts_with("Planned wakes, Wake-on-LAN devices, silenced alarms and keys"));
+        assert_eq!((told.len(), told[1].again), (2, Some(Again::StartAtLogin)));
     }
 
     #[test]
