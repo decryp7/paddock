@@ -328,11 +328,11 @@ jobs:
           # with its own program typeperf. It only reads. Program names only: no command lines, no paths, no name of the PC or of an account.
           raw="$RUNNER_TEMP/load.raw"; stopit="$RUNNER_TEMP/load.stop"; rm -f "$raw" "$stopit"
           if [ "$RUNNER_OS" = Windows ]; then
-            ( until [ -e "$stopit" ]; do
+            ( unset PADDOCK_DEV_TOKEN BUILD_INPUTS_TOKEN; until [ -e "$stopit" ]; do
                 typeperf -si 3 -sc 1 '\Processor(_Total)\% Processor Time' '\Processor(_Total)\% Privileged Time' '\System\Processor Queue Length' '\Memory\Available MBytes' '\Memory\Pages/sec' '\PhysicalDisk(_Total)\% Idle Time' '\PhysicalDisk(_Total)\Current Disk Queue Length' '\PhysicalDisk(_Total)\Disk Writes/sec' '\PhysicalDisk(_Total)\Disk Reads/sec' '\PhysicalDisk(_Total)\Disk Write Bytes/sec' '\PhysicalDisk(_Total)\Avg. Disk sec/Write' '\PhysicalDisk(_Total)\Avg. Disk sec/Read' '\Process(*)\% Processor Time' '\Process(*)\IO Data Operations/sec' '\Process(*)\IO Data Bytes/sec' || { echo "typeperf ended with $?"; sleep 3; }
               done > "$raw" 2>&1 ) < /dev/null &
             sampler=$!
-            trap 'touch "$stopit"; wait "$sampler"; bash "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/tools/load-table.sh" "$raw"; rm -f "$raw" "$stopit"' EXIT
+            trap 'touch "$stopit"; wait "$sampler"; env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN bash "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/tools/load-table.sh" "$raw"; rm -f "$raw" "$stopit"' EXIT
           fi
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
