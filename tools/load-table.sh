@@ -5,8 +5,8 @@ awk '
 function trim(s) { gsub(/^"|"$|"?,?\r?$/, "", s); return s }
 /^"\(PDH-CSV/ { n = split($0, h, /","/); hl = length($0); delete head; for (i = 2; i <= n; i++) { s = trim(h[i]); sub(/^\\\\[^\\]+\\/, "", s); head[i] = s }; next }
 /^"[0-9][0-9]\/[0-9][0-9]\/[0-9]+ / {
-  m = split($0, v, /","/); proc = (head[2] ~ /^Process\(/); io = (head[2] ~ /Operations/)
-  if (m != n) { odd[proc + io]++; if (shown++ < 4) print "load: a line with " m " fields under a head with " n " (" hl " characters), first counter " (proc ? (io ? "operations" : "processor") : "totals"); if (proc && m < n) next; if (!proc) next }
+  m = split($0, v, /","/); proc = (head[2] ~ /^Process\(/ && 1); io = (head[2] ~ /Operations/)
+  if (m != n) { odd[proc + io]++; if (shown++ < 4) print "load: a line with " m " fields under a head with " n " (" hl " characters), first counter " (proc ? (io ? "operations" : "processor") : "totals"); next }
   k[proc + io]++; split(trim(v[1]), when, " "); line = substr(when[2], 1, 8)
   for (i = 2; i <= n; i++) {
     x = trim(v[i]) + 0; s = head[i]

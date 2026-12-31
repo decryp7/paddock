@@ -331,7 +331,7 @@ jobs:
             ( unset PADDOCK_DEV_TOKEN BUILD_INPUTS_TOKEN; k=0
               until [ -e "$stopit" ]; do
                 k=$((k + 1))
-                typeperf -si 3 -sc 1 '\Processor(_Total)\% Processor Time' '\Processor(_Total)\% Privileged Time' '\System\Processor Queue Length' '\Memory\Available MBytes' '\Memory\Pages/sec' '\PhysicalDisk(_Total)\% Idle Time' '\PhysicalDisk(_Total)\Current Disk Queue Length' '\PhysicalDisk(_Total)\Disk Writes/sec' '\PhysicalDisk(_Total)\Disk Reads/sec' '\PhysicalDisk(_Total)\Disk Write Bytes/sec' '\PhysicalDisk(_Total)\Avg. Disk sec/Write' '\PhysicalDisk(_Total)\Avg. Disk sec/Read' > "$raw.t" 2>&1 &
+                typeperf -si 3 -sc 1 '\Processor(_Total)\% Processor Time' '\Processor(_Total)\% Privileged Time' '\System\Processor Queue Length' '\Memory\Available MBytes' '\Memory\Pages/sec' '\PhysicalDisk(_Total)\% Idle Time' '\PhysicalDisk(_Total)\Current Disk Queue Length' '\PhysicalDisk(_Total)\Disk Writes/sec' '\PhysicalDisk(_Total)\Disk Reads/sec' '\PhysicalDisk(_Total)\Disk Write Bytes/sec' '\PhysicalDisk(_Total)\Avg. Disk sec/Write' '\PhysicalDisk(_Total)\Avg. Disk sec/Read' '\Process(MsMpEng)\% Processor Time' '\Process(MsMpEng)\IO Data Operations/sec' '\System\Processes' > "$raw.t" 2>&1 &
                 typeperf -si 3 -sc 1 '\Process(*)\% Processor Time' > "$raw.c" 2>&1 &
                 typeperf -si 3 -sc 1 '\Process(*)\IO Data Operations/sec' > "$raw.o" 2>&1 &
                 wait
