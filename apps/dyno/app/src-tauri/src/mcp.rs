@@ -247,7 +247,7 @@ pub fn for_the_person(tool: &str) -> Option<&'static str> {
         "network_summary" => {
             "How much is sent and received, and how many connections there are. No addresses, ports or names of programs."
         },
-        "alarms" => "Dyno's alarms: what is wrong now, and what happened lately. An alarm can name a program.",
+        "alarms" => "Dyno's alarms: those that still go on, and what happened lately. An alarm can name a program.",
         "history" => "How one reading, for example the processor's temperature, went over the last hour, day, week or month.",
         "sensors" => "Temperatures, fan speeds, the battery and the graphics card.",
         "power_state" => "Whether Dyno keeps the computer awake.",
