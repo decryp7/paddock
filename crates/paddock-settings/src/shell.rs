@@ -77,7 +77,7 @@ pub fn appearance() -> SettingsSection {
 /// The id of the shell's Updates section (the update preferences; its page is the Updates dialog's settings).
 pub const UPDATES: &str = "pd.updates";
 
-/// The update preferences: automatic checks (off by default; nothing is downloaded without asking) and the release
+/// The update preferences: automatic checks (on by default, and with this switch; nothing is downloaded without asking) and the release
 /// channel, one of `channels` (`(id, label)`, the first is the default). The settings are the preferences' one writer
 /// and source: `paddock-shell` applies this section to `paddock-updater` and stores the Updates dialog's changes here.
 /// `None` without a channel (a build without updates has nothing to choose).
@@ -95,10 +95,10 @@ pub fn updates(channels: &[(&str, &str)]) -> Option<SettingsSection> {
                     "autoCheck",
                     "Check for updates automatically",
                     FieldKind::Bool,
-                    false,
+                    true,
                 )
                 .describe(
-                    "A minute after start and then daily. Nothing is downloaded without asking.",
+                    "A minute after start and then daily. The release server is asked for the newest version and hears nothing about you. Nothing is downloaded without asking.",
                 ),
             )
             .field(
@@ -149,7 +149,8 @@ mod tests {
         assert_eq!(s.id, UPDATES);
         assert_eq!(
             s.find("autoCheck").map(|f| f.default.clone()),
-            Some(serde_json::json!(false))
+            Some(serde_json::json!(true)),
+            "useful, and it sends nothing about the person"
         );
         assert_eq!(
             s.find("channel").map(|f| f.default.clone()),
