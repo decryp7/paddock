@@ -251,4 +251,34 @@ mod tests {
         let why = ends.take().unwrap().unwrap_err().message;
         assert_eq!(why, "The part of the program that did this work was started again meanwhile.");
     }
+
+    /// A short job is over before the agent's answer to its beginning is here.
+    #[gpui::test]
+    fn an_end_that_came_before_the_answer_is_not_missed(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let job = |state, seq| JobSnapshot {
+            id: JobId(77),
+            kind: paddock_jobs::JobKind("sleep-blockers".into()),
+            title: "Reading sleep blockers".into(),
+            subject: None,
+            state,
+            seq,
+            elapsed_ms: 0,
+            eta_ms: None,
+            cancellable: true,
+            not_cancellable_reason: None,
+        };
+        let (ended, _hears) = stage.cx.update(|cx| {
+            app::jobs(cx).update(cx, |jobs, cx| jobs.hear([job(JobState::Done, 5)], cx));
+            end_of(job(JobState::Queued, 1), cx)
+        });
+        let ends = hears(
+            stage
+                .cx
+                .update(|cx| cx.foreground_executor().spawn(async move { ended.await.map_err(|_| stopped()) })),
+            &stage.cx,
+        );
+        stage.cx.run_until_parked();
+        assert_eq!(ends.take(), Some(Ok(Ended::Done)));
+    }
 }
