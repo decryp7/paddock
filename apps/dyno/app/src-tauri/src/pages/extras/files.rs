@@ -96,7 +96,7 @@ pub(super) struct Files {
     wanted: Entity<Wanted>,
     list: List,
     /// The day that the times were written on.
-    today: Option<Date>,
+    pub(super) today: Option<Date>,
     _hears: [Subscription; 3],
 }
 

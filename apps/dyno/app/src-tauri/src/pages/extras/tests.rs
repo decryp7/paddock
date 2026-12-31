@@ -462,3 +462,26 @@ fn a_search_that_does_not_begin_says_why(cx: &mut TestAppContext) {
     stage.until("it is refused", || main.shows("Try again"));
     assert!(!main.shows("Cancel") && !main.shows("no-files"));
 }
+
+/// "Today" stands in rows that are made when an answer comes. Past midnight they are made again, though nobody asked.
+#[gpui::test]
+fn on_another_day_the_rows_are_made_again(cx: &mut TestAppContext) {
+    let (stage, _) = extras(cx);
+    let mut cx = stage.cx.clone();
+    let (changes, _) = cx.add_window_view(|_, cx| super::changes::Changes::new(cx));
+    let (files, _) = cx.add_window_view(|_, cx| super::files::Files::new(cx));
+    let days = |cx: &mut TestAppContext| (changes.read_with(cx, |tab, _| tab.today), files.read_with(cx, |tab, _| tab.today));
+    let today = days(&mut cx);
+    assert!(today.0.is_some() && today.0 == today.1);
+    let yesterday = today.0.and_then(|day| day.yesterday().ok());
+    changes.update(&mut cx, |tab, cx| {
+        tab.today = yesterday;
+        cx.notify();
+    });
+    files.update(&mut cx, |tab, cx| {
+        tab.today = yesterday;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(days(&mut cx), today);
+}

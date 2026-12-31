@@ -25,7 +25,7 @@ pub(super) struct Changes {
     read: Entity<Asked<Past>>,
     list: List,
     /// The day that the headings were made on.
-    today: Option<Date>,
+    pub(super) today: Option<Date>,
     _hears: [Subscription; 2],
 }
 
