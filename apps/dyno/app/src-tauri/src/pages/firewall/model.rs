@@ -4,7 +4,7 @@ use crate::pages::lines::{file, marked, short, words, Cell, Line};
 use crate::pages::parts::Tone;
 use crate::pages::words::{count, list, Short};
 use dyno_core::firewall::{
-    FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, LeftOut, Networks, RuleAction, RuleDirection, RuleSource,
+    FirewallProfile, FirewallRule, FirewallSource, FirewallSwitch, LeftOut, Networks, RuleAction, RuleDirection, RuleLimit, RuleSource,
 };
 use dyno_core::metrics::Reading;
 use dyno_core::read_via::ReadVia;
@@ -157,7 +157,23 @@ pub(super) fn line(rule: &FirewallRule) -> Line {
         ports(rule),
         known(&rule.addresses, |a| words(a.clone().unwrap_or_else(|| "Any".into()))),
         known(&rule.networks, |of| words(networks(*of))),
+        known(&rule.limits, |all| match all[..] {
+            [] => short(Short::Nothing),
+            _ => words(all.iter().map(limit).collect::<Vec<_>>().join("; ")),
+        }),
     ]
+}
+
+/// What a rule asks for that has no column of its own.
+fn limit(of: &RuleLimit) -> String {
+    match of {
+        RuleLimit::Account(who) => format!("programs of the account {who}"),
+        RuleLimit::LocalAddresses(which) => format!("this computer's addresses {which}"),
+        RuleLimit::InterfaceTypes(which) => format!("connections of the type {which}"),
+        RuleLimit::Interfaces => "some network connections of this computer".into(),
+        RuleLimit::IcmpTypes(which) => format!("ICMP messages of the type {which}"),
+        RuleLimit::Identity => "accounts or computers that say who they are".into(),
+    }
 }
 
 fn known<T>(reading: &Reading<T>, says: impl FnOnce(&T) -> Cell) -> Cell {
@@ -171,8 +187,20 @@ fn not_known(why: &str) -> Cell {
     short(Short::NotKnown(why.to_owned().into()))
 }
 
-/// A rule can hold for one service only, also of a program that runs many.
+/// A rule can hold for one app package or one service only, also of a program that runs many.
 fn program(rule: &FirewallRule) -> Cell {
+    let names_none = rule.program == Reading::Available(None) && rule.service == Reading::Available(None);
+    match &rule.package {
+        Reading::Available(None) => {}
+        Reading::Available(Some(id)) if names_none => return words(format!("One Windows app ({id})")),
+        Reading::Unavailable(why) if names_none => return not_known(why),
+        Reading::Available(Some(id)) => return words(format!("{}, only in the Windows app {id}", program_or_service(rule).says())),
+        Reading::Unavailable(_) => return words(format!("{} (Windows app not known)", program_or_service(rule).says())),
+    }
+    program_or_service(rule)
+}
+
+fn program_or_service(rule: &FirewallRule) -> Cell {
     known(&rule.program, |program| match (program, &rule.service) {
         (Some(path), Reading::Available(None)) => file(path),
         (Some(path), Reading::Available(Some(service))) => words(format!("The service {service} in {path}")),
@@ -266,7 +294,10 @@ mod tests {
     #[test]
     fn a_rule_whose_program_is_not_known_is_not_for_every_program() {
         let rule = || FirewallRule::new(RuleSource::WindowsFirewall, "Made up", RuleDirection::In, RuleAction::Allow);
-        assert_eq!(says(&rule()), "Made up | Incoming | Allow | Yes | Any | Any | Any | All networks");
+        assert_eq!(
+            says(&rule()),
+            "Made up | Incoming | Allow | Yes | Any | Any | Any | All networks | –"
+        );
         let unknown = FirewallRule {
             direction: unknown(),
             action: unknown(),
@@ -275,6 +306,7 @@ mod tests {
             ports: unknown(),
             addresses: unknown(),
             networks: unknown(),
+            limits: unknown(),
             ..rule()
         };
         let cells = line(&unknown);
@@ -295,7 +327,7 @@ mod tests {
         };
         assert_eq!(
             says(&narrow),
-            r"Made up | Both | Block | No | C:\made up\player.exe | 443 (TCP) | LocalSubnet | Domain and private networks"
+            r"Made up | Both | Block | No | C:\made up\player.exe | 443 (TCP) | LocalSubnet | Domain and private networks | –"
         );
     }
 
@@ -324,6 +356,30 @@ mod tests {
         let protocol = |protocol| ports(&FirewallRule { protocol, ..rule() });
         assert_eq!(protocol(Reading::Available(Some("icmp".into()))).says(), "Any (ICMP)");
         assert_eq!(protocol(unknown()).says(), "Any (protocol not known)");
+    }
+
+    /// Windows makes rules for its Store apps that name no program.
+    #[test]
+    fn a_rule_for_one_app_is_not_for_every_program() {
+        let of = |package, path: Option<&str>| {
+            let program = Reading::Available(path.map(String::from));
+            let rule = FirewallRule::new(RuleSource::WindowsFirewall, "Made up", RuleDirection::In, RuleAction::Allow);
+            super::program(&FirewallRule { package, program, ..rule })
+        };
+        let app = || Reading::Available(Some("S-1-15-2-7".to_string()));
+        assert_eq!(of(app(), None).says(), "One Windows app (S-1-15-2-7)");
+        assert_eq!(of(unknown(), None), not_known(WHY));
+        assert_eq!(of(app(), Some("a.exe")).says(), "a.exe, only in the Windows app S-1-15-2-7");
+        assert_eq!(of(unknown(), Some("a.exe")).says(), "a.exe (Windows app not known)");
+    }
+
+    #[test]
+    fn a_rule_names_every_other_limit() {
+        let rule = FirewallRule {
+            limits: Reading::Available(vec![RuleLimit::InterfaceTypes("Wireless".into()), RuleLimit::Interfaces]),
+            ..FirewallRule::new(RuleSource::WindowsFirewall, "Made up", RuleDirection::In, RuleAction::Allow)
+        };
+        assert!(says(&rule).ends_with(" | connections of the type Wireless; some network connections of this computer"));
     }
 
     /// All three kinds for a rule that holds in two would be too much, the first of them alone too little.

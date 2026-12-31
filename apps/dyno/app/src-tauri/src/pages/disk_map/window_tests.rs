@@ -621,6 +621,7 @@ fn a_volume_is_chosen_in_the_menu_and_one_without_an_answer_is_not_scanned(cx: &
 /// In a small window the page scrolls, and nothing is cut at its side.
 #[gpui::test]
 fn the_last_row_is_reached_in_a_small_window(cx: &mut TestAppContext) {
+    const LOW: f32 = 440.0;
     for view in [View::Rings, View::Table] {
         let mut status = scanned(1);
         (status.progress.unreadable, status.truncated) = (2, true);
@@ -628,15 +629,18 @@ fn the_last_row_is_reached_in_a_small_window(cx: &mut TestAppContext) {
         let asks = model.set_view(view);
         super::tests::read(&mut model, asks);
         let map = alone(cx, model);
-        map.page.resize(900.0, 600.0);
+        map.page.resize(900.0, LOW);
         for part in ["scan-again", "as-table", "read-again"] {
             assert!(map.page.bounds(part).unwrap().right() <= px(900.0), "{view:?} {part}");
         }
+        let last = format!("thing-{:?}", What::Node(id("Photos")));
+        // Nothing shows that the page scrolls when it all fits.
+        let hidden = map.page.bounds(&last).is_none_or(|row| row.bottom() > px(LOW));
+        assert!(hidden, "{view:?}: it fits");
         map.page.scroll("pick-volume", 0.0, -5000.0);
-        let last = What::Node(id("Photos"));
-        let row = map.page.bounds(&format!("thing-{last:?}")).unwrap();
+        let row = map.page.bounds(&last).unwrap();
         assert!(
-            row.top() >= px(0.0) && row.bottom() <= px(600.0) && row.right() <= px(900.0),
+            row.top() >= px(0.0) && row.bottom() <= px(LOW) && row.right() <= px(900.0),
             "{view:?} {row:?}"
         );
         map.page.vanish();
