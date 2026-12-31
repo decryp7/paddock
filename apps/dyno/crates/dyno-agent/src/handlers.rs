@@ -292,6 +292,15 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             let t = now();
             Ok(Reply::AlarmStats(Box::new(lock(&shared.core).alarms.stats(t))))
         }
+        Request::OldHistory => Ok(Reply::OldHistory(Box::new(lock(&shared.core).old_history.clone()))),
+        Request::OldHistorySeen => {
+            let core = &mut *lock(&shared.core);
+            match crate::old_history::seen(&core.store, &mut core.old_history) {
+                Ok(true) => Ok(Reply::OldHistory(Box::new(core.old_history.clone()))),
+                Ok(false) => Err(bad("Nothing was copied from an earlier Dyno.")),
+                Err(e) => Err(internal(format!("It could not be noted that this was seen: {e}"))),
+            }
+        }
         Request::AcknowledgeAlarms { ids } => {
             if ids.is_empty() || ids.len() > 500 {
                 return Err(bad("Choose between 1 and 500 alarms to acknowledge."));

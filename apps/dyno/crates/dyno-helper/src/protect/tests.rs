@@ -6,8 +6,8 @@ use paddock_service::privileged::trust::{right, Ace, Security, Style, SID_USERS}
 use paddock_service::privileged::trust_fake::*;
 use std::sync::{Arc, Mutex};
 
-const DATA: &str = "C:\\ProgramData\\Paddock Dyno\\Helper";
-const STAGING: &str = "C:\\ProgramData\\Paddock Dyno\\Helper\\staging";
+const DATA: &str = "C:\\ProgramData\\Dyno\\Helper";
+const STAGING: &str = "C:\\ProgramData\\Dyno\\Helper\\staging";
 
 /// The fake machine shared between the guard and the test.
 #[derive(Clone)]
@@ -294,8 +294,8 @@ fn a_foreign_entry_in_the_vendor_folder_is_refused_at_start_and_moved_aside_by_a
         if let Security::Windows(d) = &mut evil.security {
             d.owner = user.into();
         }
-        m.put("C:\\ProgramData\\Paddock Dyno\\Evil", evil.clone());
-        m.put("C:\\ProgramData\\Paddock Dyno\\Evil\\deep", evil);
+        m.put("C:\\ProgramData\\Dyno\\Evil", evil.clone());
+        m.put("C:\\ProgramData\\Dyno\\Evil\\deep", evil);
         m
     };
     let (g, machine) = guard(make(), HelperHost::Windows, None);
@@ -323,6 +323,30 @@ fn a_foreign_entry_in_the_vendor_folder_is_refused_at_start_and_moved_aside_by_a
     assert!(c.contains(&"sweep_aside c:\\programdata\\dyno evil 2".to_string()), "{c:?}");
 }
 
+/// The pretended machine of the other tests has a folder of its own. This one holds that the folder of the real layout is checked.
+#[test]
+fn a_foreign_entry_in_the_folder_that_the_helper_really_uses_is_refused() {
+    let roots = dyno_core::helper_paths::WindowsRoots {
+        program_files: "C:\\Program Files".into(),
+        program_data: "C:\\ProgramData".into(),
+        system_root: "C:\\Windows".into(),
+    };
+    let data = dyno_core::helper_paths::HelperPaths::for_host(HelperHost::Windows, &roots).data_dir;
+    let mut m = windows_machine(|_| locked());
+    let mut evil = locked();
+    if let Security::Windows(d) = &mut evil.security {
+        d.owner = "S-1-5-21-111-222-333-1001".into();
+    }
+    m.put("C:\\ProgramData\\Paddock Dyno", inherited_from_program_data());
+    m.put("C:\\ProgramData\\Paddock Dyno\\Evil", evil);
+    let (g, machine) = guard(m, HelperHost::Windows, None);
+    let e = g.ensure_root(&data, OnUntrusted::Refuse).unwrap_err().to_string();
+    assert!(e.to_lowercase().contains("evil") && e.contains("owner"), "{e}");
+    assert!(calls(&machine).is_empty(), "{:?}", calls(&machine));
+    g.ensure_root(&data, OnUntrusted::Purge).unwrap();
+    assert!(calls(&machine).contains(&"lock_dir C:\\ProgramData\\Paddock Dyno".to_string()));
+}
+
 #[test]
 fn a_planted_file_and_a_junction_in_the_vendor_folder_are_removed_by_name_and_the_repair_finishes() {
     // In an unlocked Dyno a user left a file and a junction. Moved aside they cannot be locked as folders; kept, they would
@@ -337,8 +361,8 @@ fn a_planted_file_and_a_junction_in_the_vendor_folder_are_removed_by_name_and_th
         }
         let mut junction = locked();
         junction.kind = paddock_service::privileged::files::FileKind::Symlink;
-        m.put("C:\\ProgramData\\Paddock Dyno\\planted.txt", planted);
-        m.put("C:\\ProgramData\\Paddock Dyno\\junction", junction);
+        m.put("C:\\ProgramData\\Dyno\\planted.txt", planted);
+        m.put("C:\\ProgramData\\Dyno\\junction", junction);
         // What a junction points at is not under Dyno and must never be touched.
         m.put("C:\\Users\\Eve\\target", locked());
         m
@@ -368,7 +392,7 @@ fn a_planted_file_and_a_junction_in_the_vendor_folder_are_removed_by_name_and_th
 fn user_made_tree() -> FakePort {
     let user = "S-1-5-21-111-222-333-1001";
     let mut m = windows_machine(|_| locked());
-    for d in [DATA, TOOLS, "C:\\ProgramData\\Paddock Dyno\\Helper\\tools\\smartmontools-7.5"] {
+    for d in [DATA, TOOLS, "C:\\ProgramData\\Dyno\\Helper\\tools\\smartmontools-7.5"] {
         let mut n = inherited_from_program_data();
         if let Security::Windows(sd) = &mut n.security {
             sd.owner = user.into();
@@ -506,7 +530,7 @@ fn a_user_owned_entry_deep_in_a_locked_tools_folder_makes_the_folder_untrusted()
     if let Security::Windows(d) = &mut bin.security {
         d.owner = user.into();
     }
-    m.put("C:\\ProgramData\\Paddock Dyno\\Helper\\tools\\smartmontools-7.5\\bin", bin);
+    m.put("C:\\ProgramData\\Dyno\\Helper\\tools\\smartmontools-7.5\\bin", bin);
     let (g, machine) = guard(m, HelperHost::Windows, None);
     let e = g.ensure_root(Path::new(TOOLS), OnUntrusted::Refuse).unwrap_err().to_string();
     assert!(e.contains("bin") && e.contains("owner"), "{e}");

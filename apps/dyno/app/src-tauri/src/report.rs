@@ -624,7 +624,7 @@ mod tests {
     use crate::front::fake::FakeDesk;
     use dyno_core::diagnostics::DiagnosticsFile;
     use dyno_core::helper_wire::HelperState;
-    use paddock_diag::{AppInfo, Collected, Redactor};
+    use paddock_diag::{Collected, Redactor};
     use paddock_env::{AppDirs, AppId, MapVars, Os};
     use std::sync::Mutex;
 
@@ -683,7 +683,7 @@ mod tests {
     }
 
     fn collect(sections: Vec<Arc<dyn Section>>, root: &Path) -> Collected {
-        let info = AppInfo::new("dyno", "Dyno", "1.1.0", "abc1234");
+        let info = app_info();
         let now = jiff::Timestamp::from_second(1_762_333_200).unwrap();
         Collected::collect(&info, &dirs(root), &sections, &Redactor::new(), now)
     }
@@ -953,13 +953,20 @@ mod tests {
             "{:?}",
             none.notes()
         );
-        for (folder, file) in [(window.logs(), "dyno.2026-11-05.log"), (&agent.logs(), "dyno-agent.2026-11-05.log")] {
+        for (folder, file) in [
+            (window.logs(), "paddock-dyno.2026-11-05.log"),
+            (&agent.logs(), "paddock-dyno-agent.2026-11-05.log"),
+        ] {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join(file), "{\"@t\":\"2026-11-05T09:00:00Z\",\"@m\":\"here\"}\n").unwrap();
         }
         std::fs::write(agent.root().join("crash-agent.json"), mark).unwrap();
         let c = collect(asked(), root.path());
-        for file in ["logs/dyno.2026-11-05.log", "logs/dyno-agent.2026-11-05.log", "crash-agent.json"] {
+        for file in [
+            "logs/paddock-dyno.2026-11-05.log",
+            "logs/paddock-dyno-agent.2026-11-05.log",
+            "crash-agent.json",
+        ] {
             assert!(file_text(&c, file).is_some(), "{file}");
         }
     }
@@ -974,7 +981,7 @@ mod tests {
             std::fs::create_dir_all(p).unwrap();
         }
         std::fs::write(
-            d.logs().join("dyno.2026-11-05.log"),
+            d.logs().join("paddock-dyno.2026-11-05.log"),
             "{\"@t\":\"2026-11-05T09:00:00Z\",\"@m\":\"Helper state\",\"State\":\"NotRunning\",\"Why\":\"opened /Users/sam/x token=hunter2hunter2\"}\n",
         )
         .unwrap();
@@ -1019,7 +1026,7 @@ mod tests {
             &MapVars::new().with("USER", "sam").with("HOME", "/Users/sam"),
             Some("sams-mac.local"),
         );
-        let info = AppInfo::new("dyno", "Dyno", "1.1.0", "abc1234");
+        let info = app_info();
         let dest = root.path().join("bundle.zip");
         let now = jiff::Timestamp::from_second(1_762_333_200).unwrap();
         let saved = paddock_diag::export::write(&info, &d, &sections, &redactor, &dest, now).unwrap();
@@ -1031,7 +1038,7 @@ mod tests {
         for want in [
             "manifest.json",
             "system-info.json",
-            "logs/dyno.2026-11-05.log",
+            "logs/paddock-dyno.2026-11-05.log",
             "crash-agent.json",
             "system/inventory.json",
             "helper/status.json",

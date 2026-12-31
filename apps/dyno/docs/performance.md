@@ -521,3 +521,11 @@ the pipe). The period is a constant, not yet a Setting with an "Auto" default (t
 - **Reading:** the walk and the first WMI call are tens of seconds and seconds on a cold first read: neither runs on the sampling path, and the startup source
   needs a time bound, progress and Cancel (ADR 0033 WP-5). The timed code is PowerShell calling the Task Scheduler COM service and WMI (native on Arm64), so these are
   neither upper nor lower bounds for the Rust reader; a used machine has more tasks. Re-measure from the reader itself, interactively, in WP-3 and WP-5.
+
+## The earlier Dyno's history, copied once (roadmap 937, 2026-12-31)
+
+- **Commit:** `feat/dyno-gpui-history` (the commit that adds this block).
+- **Machine:** Mac mini M4 Pro, macOS 27.3, 1-minute load about 60 to 100 from other agents (an indication only); debug test build, one sample.
+- **What:** `old_history::take_over` from a made-up database of 134 MiB: 17,280 raw, 20,160 minute, 8,760 quarter-hour and 17,520 hour points of
+  600 bytes, as many rows with cores, 800,000 app minutes and 20 recordings of 1 MB.
+- **Result:** **0.67 s**, in one transaction. So it runs at the agent's start, before the first measurement, without a phase of its own.

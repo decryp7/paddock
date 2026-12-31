@@ -1,4 +1,4 @@
-//! The agent's own log: one dated paddock-log file per process (`dyno-agent.<day>.log` in the agent's log folder, which the
+//! The agent's own log: one dated paddock-log file per process (`paddock-dyno-agent.<day>.log` in the agent's log folder, which the
 //! Report-a-problem bundle reads beside the window's), with the panic hook and a crash marker the diagnostics section reads.
 //! A process started by launchd has no stderr anyone reads; this file is what a person has. Names, codes and millisecond counts
 //! only (the logging rules): no paths of the user's files, no content.

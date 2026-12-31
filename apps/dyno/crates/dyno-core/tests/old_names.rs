@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 
 /// The files that speak of the installed Dyno.
-const ALLOWED: [&str; 6] = [
+const ALLOWED: [&str; 7] = [
     "app/src-tauri/src/old_app_folders.rs",
+    "crates/dyno-agent/src/old_history/place.rs",
     "crates/dyno-agent/src/paths.rs",
     "crates/dyno-agent/src/service/tests.rs",
     "crates/dyno-core/src/names.rs",

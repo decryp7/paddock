@@ -227,7 +227,7 @@ mod windows_tests {
     use paddock_service::privileged::trust_fake::*;
     use paddock_service::testing::FakeFiles;
 
-    const DATA: &str = "C:\\ProgramData\\Paddock Dyno\\Helper";
+    const DATA: &str = "C:\\ProgramData\\Dyno\\Helper";
 
     #[test]
     fn the_data_folder_the_unfixed_helper_left_is_not_reported_protected() {
@@ -236,7 +236,7 @@ mod windows_tests {
         files.put_file("C:\\Program Files\\Paddock Dyno Helper\\paddock-dyno-helper.exe", b"x", 0, 0o755);
         files
             .put_dir(DATA, 0, 0o700)
-            .put_file("C:\\ProgramData\\Paddock Dyno\\Helper\\config.json", b"{}", 0, 0o600);
+            .put_file("C:\\ProgramData\\Dyno\\Helper\\config.json", b"{}", 0, 0o600);
         let mut files = files;
         let mut m = windows_machine(|_| locked());
         m.put("C:\\Program Files", from_sddl(FileKind::Dir, SDDL_PROGRAM_FILES))
@@ -249,9 +249,9 @@ mod windows_tests {
                 from_sddl(FileKind::File, SDDL_PROGRAM_FILES_DYNO),
             )
             .put(DATA, from_sddl(FileKind::Dir, SDDL_DYNO_HELPER_UNFIXED))
-            .put("C:\\ProgramData\\Paddock Dyno\\Helper\\config.json", file(locked()));
+            .put("C:\\ProgramData\\Dyno\\Helper\\config.json", file(locked()));
         let program = Path::new("C:\\Program Files\\Paddock Dyno Helper\\paddock-dyno-helper.exe");
-        let config = Path::new("C:\\ProgramData\\Paddock Dyno\\Helper\\config.json");
+        let config = Path::new("C:\\ProgramData\\Dyno\\Helper\\config.json");
         let v = verdicts(&mut files, &mut m, program, Path::new(DATA), config, &[]);
         let folder = v.iter().find(|v| v.what == "the data folder").unwrap();
         assert!(folder.result.as_ref().unwrap_err().contains("add file"), "{folder:?}");
