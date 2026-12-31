@@ -243,8 +243,8 @@ pub(super) fn cell(slot: &Slot, column: &str, region: &Region) -> Short {
             m.running_mts().filter(|n| *n > 0).map(|_| kind_and_speed(m)),
             "The computer doesn't tell how fast this module runs.",
         ),
-        "maker" => Short::or(m.manufacturer.clone(), "This module doesn't tell who made it."),
-        _ => Short::or(m.part_number.clone(), "This module doesn't tell its part number."),
+        "maker" => Short::or(m.manufacturer.clone(), "The computer doesn't tell who made this module."),
+        _ => Short::or(m.part_number.clone(), "The computer doesn't tell the part number of this module."),
     }
 }
 

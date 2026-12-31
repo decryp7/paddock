@@ -270,8 +270,13 @@ fn a_cell_tells_not_known_from_there_is_none() {
             Some("The computer doesn't tell how fast this module runs."),
             None,
         ),
-        ("maker", "Example", Some("This module doesn't tell who made it."), None),
-        ("part", "EX-16", Some("This module doesn't tell its part number."), None),
+        ("maker", "Example", Some("The computer doesn't tell who made this module."), None),
+        (
+            "part",
+            "EX-16",
+            Some("The computer doesn't tell the part number of this module."),
+            None,
+        ),
     ] {
         let cell = |module| cell(&of(module), column, &british());
         assert_eq!(cell(Some(stick("DIMM_A1", 16))).text().replace('\u{a0}', " "), told);

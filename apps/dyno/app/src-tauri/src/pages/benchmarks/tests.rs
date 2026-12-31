@@ -1024,16 +1024,22 @@ fn a_folder_can_be_on_the_drive_with_the_system(cx: &mut TestAppContext) {
     // The folder for temporary files is there, and so is the folder that the person takes.
     let system = OnWork::system();
     let main = OnWork::page(&stage, true, &system, vec![system.clone()]);
+    let measures = Measures::at_once(100.0);
+    stage.agent.bench_with(measures.clone());
     main.click("preset Quick");
     // Before the drives are known the button says so.
     stage.until("the dialog is open", || {
         main.click("folder 0");
         stage.cx.did_prompt_for_paths()
     });
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
     while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
     let result = &runs_of(&stage)[0].results[0];
     assert!(matches!(result.status, BenchStatus::Done { .. }), "{result:?}");
+    // Not beside it in the folder for temporary files.
+    let written = measures.scratch.lock().unwrap().clone();
+    let chosen = folder.canonicalize().unwrap();
+    assert!(written.len() == 1 && written[0].starts_with(&chosen), "{written:?} in {chosen:?}");
 }
 
 /// The agent finds another list, and the page hears of it without a question of its own.
