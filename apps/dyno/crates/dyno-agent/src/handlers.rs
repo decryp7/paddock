@@ -380,6 +380,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             .map(|r| Reply::Energy(Box::new(r)))
             .map_err(internal),
         Request::PowerIdleCancel => Ok(Reply::Power(Box::new(shared.power.idle_cancel(shared)))),
+        Request::PowerCountdownSeen { deadline } => Ok(Reply::Power(Box::new(shared.power.countdown_seen(shared, deadline)))),
         Request::PowerIdleSnooze { minutes } => Ok(Reply::Power(Box::new(shared.power.idle_snooze(shared, minutes)))),
         Request::PowerStopKeepAwake => Ok(Reply::Power(Box::new(shared.power.stop(shared)))),
         Request::WolDevices => shared.wol.view(shared).map(|v| Reply::Wol(Box::new(v))),
@@ -506,19 +507,8 @@ fn save_settings(
     // The alert rules change only through `UpsertAlertRule` and `DeleteAlertRule`, whatever a window's copy holds.
     incoming.custom_alerts = core.settings.custom_alerts.clone();
     incoming.revision = core.settings.revision + 1;
-    // What the timed actions did (last day run, done) is the agent's own: a window's copy never rewinds it.
-    for e in &mut incoming.power.timed.entries {
-        if let Some(cur) = core
-            .settings
-            .power
-            .timed
-            .entries
-            .iter()
-            .find(|c| c.id == e.id && c.at_minute == e.at_minute && c.repeat == e.repeat)
-        {
-            (e.last_day, e.done) = (cur.last_day, cur.done);
-        }
-    }
+    // When the timed actions come next and how they went is the agent's own: a window's copy never rewinds it.
+    incoming.power.timed.keep_notes(&core.settings.power.timed);
     core.change_settings(&shared.dirs, |settings| {
         *settings = incoming;
         Ok(())

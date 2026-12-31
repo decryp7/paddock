@@ -15,6 +15,7 @@ use args::{Command, Invocation};
 use dyno_core::metrics::Reading;
 use dyno_core::names::MCP_KEY_VARIABLE;
 use dyno_core::protocol::{LiveDetail, Reply, Request};
+use dyno_core::time::Timestamp;
 use std::io::Write;
 
 /// The arguments for the agent's own command line when `args` is `agent ...` (`dyno agent --version`): the agent program is
@@ -200,6 +201,15 @@ fn execute(agent: &dyn Agent, i: &Invocation) -> Result<String, Problem> {
     }
 }
 
+/// The computer's clock.
+fn now() -> Timestamp {
+    // A clock before 1970 has no better answer.
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Timestamp(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
 /// `dyno idle`: what the sleep and shut down rules are doing, Cancel and Snooze.
 fn idle(agent: &dyn Agent, cmd: args::IdleCmd, json: bool) -> Result<String, Problem> {
     let request = match cmd {
@@ -208,7 +218,14 @@ fn idle(agent: &dyn Agent, cmd: args::IdleCmd, json: bool) -> Result<String, Pro
         args::IdleCmd::Snooze(minutes) => Request::PowerIdleSnooze { minutes },
     };
     match agent.call(request)? {
-        Reply::Power(v) => Ok(data(json, &v.idle, || render::idle_text(&v.idle))),
+        Reply::Power(v) => Ok(data(
+            json,
+            &render::RulesJson {
+                idle: &v.idle,
+                timed: &v.timed,
+            },
+            || render::idle_text(&v.idle) + &render::timed_text(&v.timed, now()),
+        )),
         _ => Err(unexpected()),
     }
 }

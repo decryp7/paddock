@@ -142,6 +142,11 @@
       }
     },
     {
+      "powerCountdownSeen": {
+        "deadline": 1700000060000
+      }
+    },
+    {
       "energyReport": {
         "days": 7
       }
@@ -263,9 +268,41 @@
     "atMinute": 1380,
     "done": false,
     "id": 3,
-    "lastDay": null,
+    "lastRun": null,
+    "nextAt": null,
     "repeat": {
       "weekdays": 31
+    }
+  },
+  "timedView": {
+    "entries": [
+      {
+        "action": "hibernate",
+        "atMinute": 1380,
+        "done": false,
+        "id": 3,
+        "lastRun": {
+          "at": 1700000000000,
+          "end": "notSeen",
+          "words": "Nobody could see the warning."
+        },
+        "nextAt": 1700100000000,
+        "repeat": "daily"
+      }
+    ],
+    "idleMissed": {
+      "at": 1700000000000,
+      "end": "notSeen",
+      "words": "Nobody could see the warning."
+    },
+    "snoozed": {
+      "action": "shutDown",
+      "until": 1700000600000
+    },
+    "waiting": {
+      "action": "sleep",
+      "until": 1700000700000,
+      "why": "The disk is full."
     }
   },
   "views": {
@@ -281,7 +318,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "ended": {
       "awake": {
@@ -296,7 +339,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "holding": {
       "awake": {
@@ -321,7 +370,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "holdingBusy": {
       "awake": {
@@ -358,7 +413,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "holdingForever": {
       "awake": {
@@ -379,7 +440,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "holdingQuiet": {
       "awake": {
@@ -416,7 +483,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "off": {
       "awake": "off",
@@ -426,7 +499,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     },
     "waiting": {
       "awake": {
@@ -450,7 +529,13 @@
         "shutDown": "known",
         "sleep": "known"
       },
-      "idle": "disabled"
+      "idle": "disabled",
+      "timed": {
+        "entries": [],
+        "idleMissed": null,
+        "snoozed": null,
+        "waiting": null
+      }
     }
   }
 }

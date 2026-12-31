@@ -567,6 +567,84 @@ fn a_countdown_stands_in_the_window_until_it_is_over(cx: &mut TestAppContext) {
     stage.until("it is over", || !stage.main().shows(title));
 }
 
+/// The agent plans `action`, and its time comes. Nothing of this computer is asked: the agent's power is a stand-in.
+fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -> Arc<dyno_agent::agent::Shared> {
+    use dyno_core::power::timed::{Repeat, TimedAction};
+    let shared = stage.agent.shared();
+    {
+        let mut core = shared.core.lock().unwrap();
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction::new(7, action, 12 * 60, Repeat::Daily)];
+    }
+    shared.power.configure_idle(&shared);
+    let next = shared.power.view().timed.entries[0].next_at.unwrap();
+    shared.power.skew_clock(next.since(dyno_agent::agent::now()));
+    shared.power.idle_tick(&shared);
+    shared
+}
+
+/// Lets a minute pass for the agent.
+fn a_minute_passes(shared: &Arc<dyno_agent::agent::Shared>) {
+    for _ in 0..13 {
+        shared.power.skew_clock(5_000);
+        shared.power.idle_tick(shared);
+    }
+}
+
+fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::power::timed::TimedEnd> {
+    shared.power.view().timed.entries[0].last_run.as_ref().map(|run| run.end)
+}
+
+/// With every window closed the warning of a shutdown could not be seen, so a window opens for it. Only then the agent goes on.
+#[gpui::test]
+fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("a window shows the warning", || {
+        stage.cx.read(|cx| windows::get("main", cx).is_some()) && stage.main().shows("Dyno is about to shut down")
+    });
+    stage.until("the agent knows that it is seen", || {
+        stage.cx.executor().advance_clock(Duration::from_millis(500));
+        shared.power.countdown_is_seen()
+    });
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
+/// A window that is open behind another program's comes to the front with it.
+#[gpui::test]
+fn the_window_comes_to_the_front_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    let is_in_front = || stage.cx.read(|cx| cx.active_window()) == Some(main.window());
+    gpui::VisualTestContext::from_window(main.window(), &stage.cx).deactivate_window();
+    stage.cx.run_until_parked();
+    assert!(!is_in_front());
+    plans(&stage, IdleAction::ShutDown);
+    stage.until("it is in front", is_in_front);
+}
+
+/// Sleep keeps the open work: the system's message is enough, and no window jumps up.
+#[gpui::test]
+fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let shared = plans(&stage, IdleAction::Sleep);
+    stage.until("the system shows it", || stage.toasts() == ["Dyno is about to sleep"]);
+    stage.cx.executor().advance_clock(Duration::from_secs(1));
+    stage.cx.run_until_parked();
+    assert!(stage.cx.read(|cx| windows::get("main", cx).is_none()));
+    assert!(!shared.power.countdown_is_seen());
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
 /// Nobody may believe that the computer stays on when it doesn't.
 #[gpui::test]
 fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {

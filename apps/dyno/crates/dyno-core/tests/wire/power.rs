@@ -6,8 +6,9 @@
 
 use dyno_core::power::awake::{AwakeScope, AwakeSpec, AwakeUntil, AwakeView, BusyCond, BusyNow};
 use dyno_core::power::energy::{report, EnergySettings, PowerLogEntry, PowerLogKind};
-use dyno_core::power::idle::{Blocker, BlockerKind, Cause, IdleAction, IdleView, Repeat, TimedAction};
+use dyno_core::power::idle::{Blocker, BlockerKind, Cause, IdleAction, IdleView};
 use dyno_core::power::settings::PowerSettings;
+use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedRun, TimedSnooze, TimedView, TimedWait};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::{Reply, Request};
@@ -75,6 +76,7 @@ fn sample() -> Value {
             to_value(Request::PowerStopKeepAwake).unwrap(),
             to_value(Request::PowerIdleCancel).unwrap(),
             to_value(Request::PowerIdleSnooze { minutes: 30 }).unwrap(),
+            to_value(Request::PowerCountdownSeen { deadline: Timestamp(1_700_000_060_000) }).unwrap(),
             to_value(Request::EnergyReport { days: 7 }).unwrap(),
         ],
         "views": {
@@ -117,7 +119,22 @@ fn sample() -> Value {
             "acting": to_value(IdleView::Acting { action: IdleAction::Sleep, since: Timestamp(1_700_000_000_000) }).unwrap(),
             "stopped": to_value(IdleView::Stopped { why: "Shutdown did not happen: an app may be asking you to save".into() }).unwrap(),
         },
-        "timed": to_value(TimedAction { id: 3, action: IdleAction::Hibernate, at_minute: 1380, repeat: Repeat::Weekdays(31), last_day: None, done: false }).unwrap(),
+        "timed": to_value(TimedAction::new(3, IdleAction::Hibernate, 1380, Repeat::Weekdays(31))).unwrap(),
+        "timedView": to_value(TimedView {
+            entries: vec![TimedAction {
+                next_at: Some(Timestamp(1_700_100_000_000)),
+                last_run: Some(TimedRun {
+                    at: Timestamp(1_700_000_000_000),
+                    end: TimedEnd::NotSeen,
+                    words: "Nobody could see the warning.".into(),
+                }),
+                ..TimedAction::new(3, IdleAction::Hibernate, 1380, Repeat::Daily)
+            }],
+            snoozed: Some(TimedSnooze { action: IdleAction::ShutDown, until: Timestamp(1_700_000_600_000) }),
+            waiting: Some(TimedWait { action: IdleAction::Sleep, why: "The disk is full.".into(), until: Timestamp(1_700_000_700_000) }),
+            idle_missed: Some(TimedRun { at: Timestamp(1_700_000_000_000), end: TimedEnd::NotSeen, words: "Nobody could see the warning.".into() }),
+        })
+        .unwrap(),
         "settings": to_value(PowerSettings::default()).unwrap(),
         "energy": {
             "notSet": Reply::Energy(Box::new(report(&energy_log(), 2, Timestamp(1_700_100_000_000), &dyno_core::time::FixedZone::UTC, &EnergySettings::default()))).into_json().unwrap(),

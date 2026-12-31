@@ -149,11 +149,12 @@ fn alone<V: gpui::Render>(
     let made = std::rc::Rc::new(std::cell::RefCell::new(None));
     let keeps = made.clone();
     stage.cx.update(|cx| {
-        paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
+        // The window is asked for below.
+        let _opening = paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
             let view = cx.new(|cx| make(window, cx));
             keeps.replace(Some(view.clone()));
             view
-        })
+        });
     });
     stage.cx.run_until_parked();
     let page = stage.window("alone");
@@ -303,10 +304,68 @@ fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) 
     assert!(!settings(&stage).power.timed.enabled, "it doesn't run yet");
     main.click("run-timed");
     stage.until("it runs", || settings(&stage).power.timed.enabled);
+    // The button is off as long as the switch above is being saved, and gone as soon as the entry is.
     stage.until("it is gone", || {
-        main.click("remove-timed-1");
+        if let Some(button) = main.bounds("remove-timed-1") {
+            main.click_at(button.center());
+        }
         entries().is_empty()
     });
+}
+
+/// A shutdown that was put off for half an hour must not come without a way to stop it.
+#[gpui::test]
+fn a_snoozed_action_and_one_that_cannot_begin_are_said(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedRun, TimedSnooze, TimedView, TimedWait};
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("save-rule"));
+    let soon = Timestamp(jiff::Timestamp::now().as_millisecond() + 600_000);
+    let says = |timed: TimedView| {
+        told(&stage).power_changed(PowerView { timed, ..has(&stage) });
+        stage.cx.run_until_parked();
+    };
+    says(TimedView {
+        snoozed: Some(TimedSnooze {
+            action: IdleAction::ShutDown,
+            until: soon,
+        }),
+        ..TimedView::default()
+    });
+    assert!(main.shows("Cancel shut down"));
+    main.click("cancel-snoozed");
+    stage.until("the agent has it", || !main.shows("problem"));
+
+    says(TimedView {
+        entries: vec![TimedAction {
+            next_at: Some(soon),
+            last_run: Some(TimedRun {
+                at: soon.minus(1_200_000),
+                end: TimedEnd::NotSeen,
+                words: "Nobody could see it.".into(),
+            }),
+            ..TimedAction::new(1, IdleAction::ShutDown, 60, Repeat::Daily)
+        }],
+        waiting: Some(TimedWait {
+            action: IdleAction::ShutDown,
+            why: "The disk is full.".into(),
+            until: soon,
+        }),
+        ..TimedView::default()
+    });
+    assert!(!main.shows("cancel-snoozed") && main.shows("timed-state"));
+    assert!(main.shows("Remove Shut down at 01:00"));
+}
+
+/// Only what can cost open work needs Dyno to be running, and the page says so before.
+#[gpui::test]
+fn a_shutdown_says_that_dyno_has_to_be_running(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("add-timed"));
+    let words = super::sleep_model::needs_a_window(dyno_core::power::idle::IdleAction::ShutDown).unwrap();
+    assert!(!main.shows(words));
+    main.click("timed-action-2");
+    assert!(main.shows(words));
 }
 
 /// Turns the log on or off and gives the numbers, as the settings window does.
@@ -339,10 +398,11 @@ fn the_energy_tab_shows_what_dyno_saw_and_other_ranges(cx: &mut TestAppContext) 
     };
     let mut two_days = super::energy_model::tests::two_days(&own);
     two_days.cpu_via = dyno_core::read_via::ReadVia::needs_admin("The helper reads the processor's energy");
-    stage.cx.update(|cx| {
-        let read = crate::data::Asked::<super::energy::Days>::kept(cx);
-        read.update(cx, |read, cx| read.answer(Ok(two_days), cx));
-    });
+    // The real agent's answer would take the place of the made-up one.
+    told(&stage);
+    let read = stage.cx.update(crate::data::Asked::<super::energy::Days>::kept);
+    stage.until("the days are not asked for", || !stage.cx.read(|cx| read.read(cx).is_asking()));
+    stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Ok(two_days), cx)));
     assert!(main.shows("By day") && main.shows("Hours per day") && !main.shows("no-energy"));
     assert!(main.shows("The helper reads the processor's energy.") && main.shows("energy-source-step"));
     main.click("7 days");

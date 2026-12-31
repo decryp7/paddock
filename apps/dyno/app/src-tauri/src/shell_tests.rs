@@ -546,6 +546,51 @@ fn the_message_about_a_countdown_says_when_and_not_how_long() {
     assert_eq!(text(i64::MAX), "Dyno will sleep this computer. The time is not known.");
 }
 
+/// The person may believe that the computer was shut down. It is said when Dyno opens and when it happens, once, and not days later.
+#[test]
+fn what_was_planned_and_not_carried_out_is_told_once() {
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedRun, TimedView};
+    let now = Timestamp(jiff::Timestamp::now().as_millisecond());
+    let run = |ago: i64, end| TimedRun {
+        at: now.minus(ago),
+        end,
+        words: "Nobody could see the warning.".into(),
+    };
+    let entry = |id: u32, run| TimedAction {
+        last_run: Some(run),
+        ..TimedAction::new(id, IdleAction::ShutDown, 1410, Repeat::Daily)
+    };
+    let view = |entries, idle_missed| PowerView {
+        timed: TimedView {
+            entries,
+            idle_missed,
+            ..TimedView::default()
+        },
+        ..PowerView::default()
+    };
+    let s = stage();
+    let titles = || {
+        s.front
+            .posted
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|n| n.title.shown().to_string())
+            .collect::<Vec<_>>()
+    };
+    let entries = vec![
+        entry(1, run(60_000, TimedEnd::NotSeen)),
+        entry(2, run(70_000, TimedEnd::Asked)),
+        entry(3, run(2 * 24 * 3_600_000, TimedEnd::Missed)),
+    ];
+    s.shell.power_changed(view(entries.clone(), None));
+    assert_eq!(titles(), ["Shut down at 23:30 was not carried out"]);
+    s.shell.power_changed(view(entries.clone(), None));
+    assert!(titles().is_empty());
+    s.shell.power_changed(view(entries, Some(run(1_000, TimedEnd::NotSeen))));
+    assert_eq!(titles(), ["The idle rule was not carried out"]);
+}
+
 /// Two actions can be due at the same time: once the first is stopped, the other one counts. The news that the first is over may be missing.
 #[test]
 fn another_countdown_has_a_message_of_its_own() {
