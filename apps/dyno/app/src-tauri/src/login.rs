@@ -1544,6 +1544,9 @@ mod tests {
                 measures(Output::code(5)),
                 Err("The system did not say whether the service runs.".into())
             );
+            let refused = Output::ok("\tstate = spawn scheduled\n\tlast exit code = 78: EX_CONFIG\n");
+            let held = "The system holds the service, and whether it runs is not known.";
+            assert_eq!(measures(refused), Err(held.into()));
         }
 
         #[test]

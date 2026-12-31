@@ -469,8 +469,8 @@ pub(crate) fn measures_now(service: &mut dyn crate::login::AgentService) -> Resu
     let not_said = "The system did not say whether the service runs.";
     match service.stop_mechanism() {
         Ok(None) => Ok(false),
-        // Held, but not as a service that goes on: switched off and still running, for example.
-        Ok(Some(_)) => Err(not_said.into()),
+        // Switched off and still running, for example, or a job that launchd can't start.
+        Ok(Some(_)) => Err("The system holds the service, and whether it runs is not known.".into()),
         // Its text tells how to stop the service, and nobody wants that here.
         Err(why) => {
             log::warn!(Error = why.as_str(); "Whether the service runs is not known");
