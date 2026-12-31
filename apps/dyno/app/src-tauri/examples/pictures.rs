@@ -4,7 +4,7 @@
 //! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:[<width>x]<height>][@<x>,<y>]...]...`, by default the dashboard.
 //! `settings/<id>` is a section of the settings. The points are clicked first, one after the other, such as a tab. With `--laptop` the
 //! computer is another one: its memory is soldered, its benchmarks went wrong and its history is short. A page that needs more of the
-//! computer gets it in [`computer`], [`TOOLS`], [`past`] or [`hardware`].
+//! computer gets it in [`computer`], [`TOOLS`], [`past`], [`hardware`] or [`issues`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -38,8 +38,10 @@ use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
 use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
+use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
 use dyno_core::metrics::{CoreKind, DiskRates, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::network_traffic::TrafficCounter;
+use dyno_core::ports::PlatformError;
 use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
@@ -900,6 +902,7 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
         lives(&mut studio, 1);
     }
     hardware(&agent, machine, Timestamp(jiff::Timestamp::now().as_millisecond()));
+    issues(&agent, Timestamp(jiff::Timestamp::now().as_millisecond()));
     agent.tools("linux", testrig::Tools::new(TOOLS));
     take(&mut studio, &icon, &agent);
     let link = studio.update(|cx| app::link(cx));
@@ -923,6 +926,90 @@ fn messages(studio: &mut Studio) {
         studio.update(|cx| notices::post(NewNotice::new(title, "pictures", severity, title, NoticeScope::App).body(body), cx));
         lives(studio, 1);
     }
+}
+
+/// A log of this computer that is made up.
+struct Log(IssueSourceId, Vec<Issue>);
+
+impl IssueSource for Log {
+    fn id(&self) -> IssueSourceId {
+        self.0
+    }
+
+    fn read(&self, from: Timestamp, _: Timestamp) -> Result<LogRead, PlatformError> {
+        LogRead::of(self.1.clone(), from, Begins::At(Timestamp(from.millis() - DAY)))
+    }
+}
+
+/// The problems of the last two weeks. The page reads them from the logs of the system.
+fn issues(agent: &testrig::InProcess, now: Timestamp) {
+    use IssueKind::{AppCrash, AppHang, BadShutdown, DiskError, ServiceFailure, StoppedFromOutside};
+    let of = |log, back: i64, kind, app: &str, title: &str, says: &str| {
+        Issue::new(log, Timestamp(now.millis() - back), kind, app, title, says, &format!("{back}"))
+    };
+    let crash = |back, app: &str, says: &str| {
+        of(
+            IssueSourceId::MacReports,
+            back,
+            AppCrash,
+            app,
+            &format!("{app} quit unexpectedly"),
+            says,
+        )
+    };
+    let mut reports = vec![
+        crash(8 * MINUTE, "Notes", "Version 4.11. Exception EXC_CRASH (SIGABRT)."),
+        crash(47 * MINUTE, "Notes", "Version 4.11. Exception EXC_BAD_ACCESS (SIGSEGV)."),
+        crash(9 * DAY, "Browser", "Version 128.0.1. Exception EXC_CRASH (SIGABRT)."),
+        of(
+            IssueSourceId::MacReports,
+            DAY,
+            AppHang,
+            "Browser",
+            "Browser stopped responding",
+            "The main thread did not answer for 12 seconds.",
+        ),
+        of(
+            IssueSourceId::MacReports,
+            5 * DAY,
+            StoppedFromOutside,
+            "Studio",
+            "Studio was stopped from outside",
+            "Signal SIGTERM",
+        ),
+    ];
+    reports.extend((0..4).map(|n| crash(4 * DAY + n * 9 * MINUTE, "Music", "Version 2.14.0.")));
+    let log = |back, kind, app, title, says| of(IssueSourceId::MacLog, back, kind, app, title, says);
+    let system = vec![
+        log(
+            DAY + HOUR,
+            BadShutdown,
+            "",
+            "The Mac shut down without warning (cause 0)",
+            "AppleSMC: Previous shutdown cause: 0",
+        ),
+        log(
+            2 * DAY,
+            ServiceFailure,
+            "backup",
+            "backup failed",
+            "Service exited with abnormal code: 78",
+        ),
+        log(
+            3 * DAY,
+            DiskError,
+            "",
+            "A disk reported an input/output error",
+            "disk4s1: I/O error.",
+        ),
+    ];
+    let shared = agent.shared();
+    let logs: [Box<dyn IssueSource>; 2] = [
+        Box::new(Log(IssueSourceId::MacReports, reports)),
+        Box::new(Log(IssueSourceId::MacLog, system)),
+    ];
+    shared.issues.read_with(logs.into());
+    shared.issues.scan(&shared, None).unwrap();
 }
 
 /// The page asks and the agent measures while the seconds go by.
