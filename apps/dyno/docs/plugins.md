@@ -46,22 +46,27 @@ Copy `plugin.toml` and the executable into `<Dyno data dir>/plugins/<id>/`:
 
 - Windows: `%LOCALAPPDATA%\Paddock Dyno\agent\plugins\<id>\`
 - macOS: `~/Library/Application Support/Paddock Dyno/agent/plugins/<id>/`
+- Linux: `~/.local/share/paddock-dyno/agent/plugins/<id>/`
 
-Restart Dyno. The plugin appears in the plugin list as stopped, starts on first use, and then runs. Settings a plugin
-needs come from its environment or a file in its folder: Dyno starts it with its folder as the working directory and
-sets `DYNO_PLUGIN_ID` and `DYNO_PLUGIN_DIR`. The example plugin reads `DYNO_EXAMPLE_TMP_DIR`.
+Then choose **Quit and stop measuring** in the menu of Dyno's icon and open Dyno again: the agent looks for plugins when it starts. The
+plugin stands in the settings under **Plugins**.
+
+**Settings of a plugin go into a file in its folder.** Dyno starts the plugin with that folder as the working directory. An environment
+variable that you set does not reach it: Dyno passes on only a short list (`PATH`, the temporary and home folders, the language and a few
+that the system needs) and adds `DYNO_PLUGIN_ID` and `DYNO_PLUGIN_DIR`.
 
 Running a plugin by hand only prints that Dyno starts it itself.
 
 ## How Dyno runs a plugin
 
 - **Out of process, always.** Dyno creates a private endpoint (a randomly named, owner-only, local-only named pipe
-  on Windows; a socket in a fresh `0700` directory on macOS) and a 256-bit random token, starts the plugin with no
+  on Windows; a socket in a fresh `0700` directory on macOS and Linux) and a 256-bit random token, starts the plugin with no
   console window and passes both on its **stdin** as one JSON line. The plugin connects and presents the token; Dyno
   checks it in constant time, checks the protocol version and that the connecting process is the one it started.
 - **The lifeline.** stdin stays open; when Dyno exits or stops the plugin, stdin closes and the plugin exits. On
-  Windows the plugin also runs in a job object that is killed with Dyno and caps its memory (256 MiB by default);
-  past the cap its allocations fail and it stops.
+  Windows the plugin also runs in a job object that is killed with Dyno.
+- **Memory.** A plugin may use 256 MiB. On Windows an allocation past that fails. On macOS and Linux Dyno watches the memory and stops a
+  plugin that uses more.
 - **The wire.** Frames of a 4-byte little-endian length and a [postcard](https://docs.rs/postcard) body, at most
   4 MiB. The body is `dyno_plugin_api::PluginMessage`: `PluginRequest` from Dyno, `PluginReply` from the plugin.
   Both enums are append-only, so adding a request does not break older plugins; anything incompatible is a new
@@ -69,7 +74,8 @@ Running a plugin by hand only prints that Dyno starts it itself.
 - **Failures are the plugin's.** A panic, a hang (killed after the timeout), an exit, garbage on the wire or a
   manifest that disagrees with `plugin.toml` is reported as an error of that plugin; every other plugin and Dyno
   keep working. Dyno restarts a failed plugin with exponential backoff (1 s, 2 s, 4 s, … up to 60 s) and
-  **quarantines** it after 3 failures in 10 minutes. A quarantined plugin stays off until the user clears it.
+  **quarantines** it after 3 failures in 10 minutes. It then stays off until the agent starts the next time. There is no button for
+  it: repair the plugin, choose **Quit and stop measuring** and open Dyno again.
 
 ## Testing a plugin
 
