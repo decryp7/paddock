@@ -338,7 +338,7 @@ impl MacLog {
     /// The log begins with its oldest file. `log show` doesn't tell: a time that the log doesn't have any more looks like a quiet one. A Mac
     /// under load keeps only some hours (31 December 2026: `log show --last 72h` began at 09:19, as the oldest of 51 files did).
     fn begins(&self) -> Begins {
-        let of = |name: &str| std::fs::metadata(self.files.join(name)).and_then(|about| about.created());
+        let of = |name: &str| std::fs::metadata(self.files.join(name)).and_then(|about| Ok(about.created()?.min(about.modified()?)));
         let oldest = std::fs::read_dir(&self.files).and_then(|files| {
             let mut oldest = None;
             for file in files {
@@ -383,9 +383,8 @@ impl IssueSource for MacLog {
     /// Streams `log show`: every record parsed so far is reported, and Cancel kills the child process at once.
     fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
         let since = since.max(until.minus(self.reaches_back()));
-        let begins = self.begins();
         // Nothing is asked for from before the log begins: that only takes time.
-        let first = match begins {
+        let first = match self.begins() {
             Begins::At(at) => since.max(at),
             Begins::NotKnown(_) => since,
         };
@@ -420,7 +419,8 @@ impl IssueSource for MacLog {
             return Err(PlatformError::Failed(not_understood("log")));
         }
         let missing = (unread > 0).then(|| format!("{unread} of {records} records could not be understood."));
-        Ok(LogRead::of(out, since, begins)?.without(missing))
+        // Asked again: while it was read, which can take more than a minute, the system may have removed the oldest file.
+        Ok(LogRead::of(out, since, self.begins())?.without(missing))
     }
 }
 
@@ -874,12 +874,12 @@ mod tests {
         assert_eq!(bad.at.millis() % 1000, 123);
     }
 
-    /// The folder of the system log, with a file that was made at each of these times. Only macOS can set that; elsewhere they are new.
+    /// The folder of the system log, with a file that was made at each of these times.
     fn log_files(made: &[Timestamp]) -> paddock_testkit::PrivateTemp {
         let dir = paddock_testkit::private_tempdir().unwrap();
         for (n, at) in made.iter().enumerate() {
             let file = std::fs::File::create(dir.path().join(format!("{n:016x}.tracev3"))).unwrap();
-            // Setting an earlier time of change moves the time of making back too (APFS, HFS+).
+            // A file is as old as its last change at least, so the reader takes this time on every system.
             file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at.millis() as u64))
                 .unwrap();
         }
@@ -887,7 +887,6 @@ mod tests {
     }
 
     /// 832: `log show` prints what is there, whatever time it was asked for.
-    #[cfg(target_os = "macos")]
     #[test]
     fn the_log_begins_with_its_oldest_file() {
         let t = parse_timestamp("2026-10-22T12:48:57Z").unwrap();
@@ -914,6 +913,21 @@ mod tests {
         let now = now.unwrap();
         assert_eq!((now.from, now.missing), (t.minus(5 * HOUR), None));
         assert_eq!(asked, "5h", "nothing is asked for from before it");
+        // 835: the system removes the oldest file while the log is read.
+        struct Removes(PathBuf);
+        impl ToolRunner for Removes {
+            fn run_tool(&self, _: &crate::runner::Tool, _: std::time::Duration) -> Result<crate::runner::ToolOutput, PlatformError> {
+                std::fs::remove_file(&self.0).unwrap();
+                Ok(crate::runner::ToolOutput {
+                    ok: true,
+                    stdout: r#"{"count":0,"finished":1}"#.into(),
+                    error: String::new(),
+                })
+            }
+        }
+        let oldest = files.path().join(format!("{:016x}.tracev3", 1));
+        let meanwhile = MacLog::new(Box::new(Removes(oldest)), files.path().into()).read(t.minus(2 * DAY), t);
+        assert_eq!(meanwhile.unwrap().from, t.minus(3 * HOUR));
         // Nobody can say where it begins: with the first event that was found, or nothing was read.
         let nothing = files.path().join("nope");
         let (now, asked) = read(&nothing, event(HOUR));
