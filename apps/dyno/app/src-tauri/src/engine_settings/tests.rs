@@ -1,11 +1,13 @@
 use super::*;
 use crate::app::tests::Stage;
-use crate::data::tests::tell;
+use crate::data::tests::{catch_jobs, tell};
 use crate::dto::{AgentState, AgentStatus};
 use crate::front::Push;
 use dyno_core::helper::HelperHost;
-use dyno_core::helper_wire::{AuditEntry, AuditVerdict, HelperState, HelperStatus};
+use dyno_core::helper_requests::ToolKind;
+use dyno_core::helper_wire::{AuditEntry, AuditVerdict, HelperAction, HelperState, HelperStatus};
 use dyno_core::intel_lists::IntelEdit;
+use dyno_core::jobs::JobSpec;
 use dyno_core::tool_offer::{smartmontools_offer, PinFacts};
 use dyno_core::widgets::popover_values::Navigate;
 use gpui::test_support::Page;
@@ -268,6 +270,27 @@ fn the_helper_is_turned_on_and_a_failure_is_said(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn each_button_of_the_helper_asks_for_its_own_action(cx: &mut TestAppContext) {
+    use HelperAction::{Repair, TurnOff, TurnOn, Update};
+    let stage = Stage::new(cx);
+    let page = page(&stage, "helper");
+    stage.until("the engine said how the helper is", || page.shows(NO_HELPER));
+    assert!(catch_jobs(&stage).is_empty());
+    for (state, button, action) in [
+        (HelperState::Off, "Turn on administrator readings", TurnOn),
+        (HelperState::Missing, "Repair the helper", Repair),
+        (HelperState::Outdated, "Update the helper", Update),
+        (HelperState::Ready, "Turn off administrator readings", TurnOff),
+    ] {
+        stage.cx.update(|cx| helper::answers(helper(state), cx));
+        page.click(button);
+        assert_eq!(catch_jobs(&stage), [JobSpec::Helper { action }], "{button}");
+        // It ended, and the engine is asked how the helper is.
+        stage.until("it was read again", || page.shows(NO_HELPER));
+    }
+}
+
+#[gpui::test]
 fn what_the_helper_did_and_its_details_are_folded_in(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = page(&stage, "helper");
@@ -312,6 +335,10 @@ fn the_tool_is_offered_with_its_publisher(cx: &mut TestAppContext) {
     assert!(page.shows("Not installed") && page.shows("tool-install"));
     page.click("tool-source");
     assert_eq!(stage.cx.opened_url().as_deref(), Some("https://example.org/key"));
+    assert!(catch_jobs(&stage).is_empty());
+    page.click("tool-install");
+    let tool = ToolKind::Smartmontools;
+    assert_eq!(catch_jobs(&stage), [JobSpec::InstallTool { tool }]);
     // An installation is over, however it ended: the engine is asked again, and it has nothing to offer here.
     stage.cx.update(tool::is_over);
     stage.until("it was asked again", || page.shows("tool-again") && !page.shows("tool-install"));
