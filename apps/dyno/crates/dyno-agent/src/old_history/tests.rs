@@ -1,5 +1,5 @@
-//! Every history here is made up, in folders of the test. The real one of this computer is never opened (ER-14): [`super::at_start`] is
-//! only called with a folder that was named for it.
+//! Every history here is made up, in folders of the test. The real one of this computer is never opened (ER-14): the folders of a test know
+//! no earlier Dyno but the one that the test gives them.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
@@ -8,7 +8,8 @@ use crate::store::UNUSUAL_SINCE_KEY;
 use dyno_core::history::{HistoryPoint, Tier};
 use dyno_core::intel_lists::{ListSource, UserList, UserLists};
 use dyno_core::intel_sub::Schedule;
-use dyno_core::old_history::FileBecame;
+use dyno_core::old_history::{FileBecame, SwitchedOff, TakenFile};
+use dyno_core::power::schedule::{Repeat, WakeSchedule};
 use dyno_core::settings::Settings;
 use dyno_core::time::{HOUR, MINUTE};
 use paddock_testkit::TestCommand;
@@ -41,11 +42,12 @@ const ONE_OF_EACH: [&str; 22] = [
     "issues VALUES ('i', 1000, 'crash', '{}')",
     "baseline VALUES ('editor', 1000, '{}')",
     "baseline_startup VALUES ('editor', 1000)",
+    // What the earlier Dyno writes for a planned wake.
+    r#"wake_schedules VALUES (5, '{"id":5,"name":"Backup","minuteOfDay":420,"repeat":{"days":{"mask":31}},"stayAwakeMinutes":60,"wakeDevices":[1],"job":"backupCheck","enabled":true,"nextAt":9000,"lastRun":null}')"#,
     r#"alarms VALUES (3, 'lowDisk', 'lowDisk:d', 'active', 1000, '{"id":3,"rule":"lowDisk"}')"#,
     r#"alarm_events (alarm_id, at, kind, data) VALUES (3, 1000, 'raised', '{"alarm":{"id":3}}')"#,
     "recorder_snapshots (at, reason, bytes, data) VALUES (1000, '\"manual\"', 2, '{}')",
     "wol_devices VALUES (1, '{}')",
-    "wake_schedules VALUES (1, '{}')",
 ];
 
 struct Try {
@@ -118,6 +120,13 @@ fn taken(answer: OldHistory) -> TakenOver {
     }
 }
 
+fn not_taken(answer: OldHistory) -> NotTaken {
+    match answer {
+        OldHistory::Failed(failed) => failed.why,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn rows(store: &Store) -> BTreeMap<String, i64> {
     store.row_counts_for_test().into_iter().collect()
 }
@@ -140,11 +149,12 @@ fn measurements_and_notes_come_along_and_the_old_files_are_the_same_bytes_afterw
     assert!(t.files() == before, "a file of the earlier Dyno changed");
     assert_eq!((taken.at, taken.until), (NOW, Some(Timestamp(1000))));
     assert_eq!((taken.missing.len(), taken.unknown.len()), (0, 0));
+    assert_eq!((taken.wakes, taken.wol_devices), (1, 1));
     assert_eq!(taken.rows.len(), 20);
     assert!(taken.rows.iter().all(|table| table.rows == 1), "{:?}", taken.rows);
     let rows = rows(&own);
     for (table, count) in &rows {
-        let stays = ["wol_devices", "wake_schedules"].contains(&table.as_str());
+        let stays = table == "wol_devices";
         if table != "meta" {
             assert_eq!(*count, i64::from(!stays), "{table}");
         }
@@ -255,7 +265,7 @@ fn changes_that_only_the_earlier_dyno_can_read_are_not_left_out_in_silence() {
     std::fs::remove_file(t.old().join("dyno.db-shm")).unwrap();
     let before = t.files();
     let own = t.own();
-    assert_eq!(t.take(&own), OldHistory::Failed(NotTaken::NotFinished));
+    assert_eq!(not_taken(t.take(&own)), NotTaken::NotFinished);
     assert!(t.files() == before);
     assert_eq!(rows(&own)["points"], 0);
 }
@@ -270,12 +280,21 @@ fn a_file_that_changed_while_it_was_read_is_not_kept() {
     let more = "INSERT INTO scores WITH RECURSIVE n(i) AS (SELECT 2000 UNION ALL SELECT i + 1 FROM n WHERE i < 9000) SELECT i, 1 FROM n";
     t.earlier().exec_for_test(more);
     let own = t.own();
-    let files = files::copy(&t.old(), &t.dirs()).unwrap();
-    assert_eq!(copy_as(before, &database, &own, NOW, &files).unwrap(), None);
+    assert_eq!(copy_as(before, &database, &own, NOW, &TakenFiles::default()).unwrap(), None);
     assert_eq!((rows(&own)["scores"], own.meta(DONE).unwrap()), (0, None));
     // The next try sees one state.
     taken(t.take(&own));
     assert_eq!(rows(&own)["scores"], 7002);
+}
+
+/// A stop between the two deletes at the end of the earlier Dyno, or somebody who deleted the file.
+#[test]
+fn a_shared_file_alone_gets_no_second_one_beside_it() {
+    let t = Try::new();
+    std::fs::write(t.old().join("dyno.db-shm"), [0; 32768]).unwrap();
+    let before = t.files();
+    taken(t.take(&t.own()));
+    assert!(t.files() == before, "{:?}", t.names());
 }
 
 /// Nothing there may be written, and nothing has to be.
@@ -307,9 +326,10 @@ fn an_old_file_that_is_damaged_stays_where_it_is() {
         let before = t.files();
         let own = t.own();
         let answer = t.take(&own);
-        assert!(matches!(answer, OldHistory::Failed(NotTaken::Damaged(_))), "{from}: {answer:?}");
+        assert!(matches!(not_taken(answer), NotTaken::Damaged(_)), "{from}");
         assert!(t.files() == before);
-        assert!(rows(&own).values().all(|rows| *rows <= 1), "only this Dyno's own form is noted");
+        assert!(rows(&own).iter().all(|(table, rows)| *rows == 0 || table == "meta"));
+        assert_eq!(own.meta(DONE).unwrap(), None);
     }
 }
 
@@ -318,7 +338,7 @@ fn a_newer_old_file_is_refused_with_its_number() {
     let t = Try::new();
     t.earlier().set_meta("schema", "7").unwrap();
     let own = t.own();
-    assert_eq!(t.take(&own), OldHistory::Failed(NotTaken::Newer(7)));
+    assert_eq!(not_taken(t.take(&own)), NotTaken::Newer(7));
     assert_eq!(rows(&own)["points"], 0);
 }
 
@@ -335,7 +355,7 @@ fn a_file_without_the_number_of_its_form_is_refused() {
         t.earlier().exec_for_test(sql);
         let own = t.own();
         let answer = t.take(&own);
-        assert!(matches!(answer, OldHistory::Failed(NotTaken::OtherForm(_))), "{sql}: {answer:?}");
+        assert!(matches!(not_taken(answer), NotTaken::OtherForm(_)), "{sql}");
         assert_eq!(rows(&own)["points"], 0);
     }
 }
@@ -349,6 +369,7 @@ fn a_table_that_the_earlier_dyno_did_not_have_is_named() {
     let taken = taken(t.take(&t.own()));
     assert_eq!(taken.missing, ["power_events"]);
     assert_eq!(taken.rows.len(), 19);
+    assert_eq!((taken.wakes, taken.wol_devices), (0, 0));
 }
 
 #[test]
@@ -364,16 +385,22 @@ fn a_table_that_is_new_is_not_taken_by_itself() {
 #[test]
 fn a_stop_in_the_middle_leaves_nothing() {
     let t = Try::new();
-    for row in ONE_OF_EACH.iter().take(20) {
+    for row in ONE_OF_EACH.iter().take(21) {
         let table = row.split(' ').next().unwrap();
         let own = Store::memory().unwrap();
+        // What became of the files is noted before, and stays.
+        let rows = |own| {
+            let mut rows = rows(own);
+            rows.remove("meta");
+            rows
+        };
         let before = rows(&own);
         own.exec_for_test(&format!(
             "CREATE TEMP TRIGGER cut AFTER INSERT ON main.{table} BEGIN SELECT RAISE(ABORT, 'cut'); END"
         ));
         let answer = t.take(&own);
         assert!(matches!(&answer, OldHistory::Failed(_)), "{table}: {answer:?}");
-        assert_eq!(rows(&own), before, "{table}");
+        assert_eq!((rows(&own), own.meta(DONE).unwrap()), (before, None), "{table}");
         // The next start copies all of it.
         own.exec_for_test("DROP TRIGGER cut");
         assert_eq!(taken(t.take(&own)).rows.len(), 20);
@@ -412,7 +439,7 @@ fn the_time_of_learning_comes_along_and_the_rest_of_the_marks_stays() {
     for key in since {
         t.earlier().set_meta(key, "500").unwrap();
     }
-    for key in ["alarm.mutedRules", "changes.software", "changes.startup"] {
+    for key in ["changes.software", "changes.startup"] {
         t.earlier().set_meta(key, "[]").unwrap();
     }
     for (own_since, expected) in [(None, "500"), (Some("900"), "500"), (Some("100"), "100")] {
@@ -471,6 +498,201 @@ fn a_later_try_takes_only_what_is_older_than_the_own_history() {
     assert_eq!(own.meta("rollup.60000").unwrap(), None);
 }
 
+const EVERYTHING_OFF: [SwitchedOff; 4] = [
+    SwitchedOff::StartAtLogin,
+    SwitchedOff::SleepWhenIdle,
+    SwitchedOff::SleepAtATime,
+    SwitchedOff::PlannedWakes,
+];
+
+/// The user goes on planning wakes here, so the numbers of both must not meet.
+#[test]
+fn planned_wakes_come_along_switched_off_and_without_a_time_or_a_device() {
+    let t = Try::new();
+    let own = t.own();
+    let mut here = WakeSchedule {
+        name: "Here".into(),
+        ..Default::default()
+    };
+    own.put_wake_schedule(&mut here).unwrap();
+    assert_eq!(taken(t.take(&own)).wakes, 1);
+    let came = WakeSchedule {
+        id: 2,
+        name: "Backup".into(),
+        minute_of_day: 420,
+        repeat: Repeat::Days { mask: 31 },
+        stay_awake_minutes: Some(60),
+        wake_devices: Vec::new(),
+        job: None,
+        enabled: false,
+        next_at: None,
+        last_run: None,
+    };
+    assert_eq!(own.wake_schedules().unwrap(), [here, came]);
+}
+
+#[test]
+fn an_alarm_that_was_silenced_stays_silent() {
+    for (earlier, here, both) in [
+        (Some(r#"["a","b"]"#), &[][..], &["a", "b"][..]),
+        (Some(r#"["a","b"]"#), &["c", "b"], &["c", "b", "a"]),
+        (None, &["c"], &["c"]),
+        // The earlier Dyno reads this as none, too.
+        (Some("junk"), &["c"], &["c"]),
+    ] {
+        let t = Try::new();
+        if let Some(earlier) = earlier {
+            t.earlier().set_meta("alarm.mutedRules", earlier).unwrap();
+        }
+        let own = t.own();
+        let here: Vec<_> = here.iter().map(|rule| rule.to_string()).collect();
+        own.set_muted_rules(&here).unwrap();
+        taken(t.take(&own));
+        assert_eq!(own.muted_rules().unwrap(), both, "{earlier:?}");
+    }
+}
+
+/// The way that the package expects most: stopped hard, so the first start can only take the files.
+#[test]
+fn a_second_try_still_says_what_became_of_the_files() {
+    let t = stopped_hard();
+    let shared = t.old().join("dyno.db-shm");
+    let set_away = t.folder.path().join("shm");
+    std::fs::rename(&shared, &set_away).unwrap();
+    let settings = Settings {
+        launch_at_login: true,
+        ..Default::default()
+    };
+    crate::files::save(&t.old().join("settings.json"), &settings).unwrap();
+    std::fs::write(t.old().join("benchmarks.json"), "{damaged").unwrap();
+    std::fs::write(
+        t.old().join("intel-lists.json"),
+        r#"{"version":1,"lists":[{"id":"list-1","name":"n","enabled":true,"source":{"url":{"url":"https://lists.example/a?key=x","schedule":"manual"}},"text":""}]}"#,
+    )
+    .unwrap();
+    let own = t.own();
+    let OldHistory::Failed(first) = t.take(&own) else { panic!() };
+    assert_eq!(first.why, NotTaken::NotFinished);
+    assert_eq!(
+        (first.files.switched_off.as_slice(), first.files.lists_without_key),
+        (&EVERYTHING_OFF[..1], 1)
+    );
+    // The user has results of his own by now.
+    std::fs::write(t.dirs().benchmarks(), "{}").unwrap();
+    std::fs::rename(&set_away, &shared).unwrap();
+    let second = taken(t.take(&own)).files;
+    assert_eq!(second, first.files);
+    assert!(
+        matches!(
+            &second.files[1],
+            TakenFile {
+                became: FileBecame::Unusable(_),
+                ..
+            }
+        ),
+        "{second:?}"
+    );
+    assert_eq!(own.meta(FILES).unwrap(), None);
+}
+
+/// The earlier Dyno puts a file that it can't read aside and begins an empty one.
+#[test]
+fn an_empty_history_beside_a_damaged_one_does_not_count() {
+    let t = Try::without_history();
+    std::fs::write(t.old().join("dyno.db"), "damaged").unwrap();
+    let (earlier, note) = Store::open(&t.old().join("dyno.db"), Timestamp(7)).unwrap();
+    assert!(note.is_some());
+    let own = t.own();
+    for _ in 0..2 {
+        assert_eq!(not_taken(t.take(&own)), NotTaken::SetAside(vec!["dyno.damaged-7".into()]));
+    }
+    // It has measured again since: that comes along, and the other one is named.
+    earlier.put_point(Tier::Raw, &point(900)).unwrap();
+    let taken = taken(t.take(&own));
+    assert_eq!(
+        (taken.until, taken.set_aside),
+        (Some(Timestamp(900)), vec!["dyno.damaged-7".into()])
+    );
+}
+
+/// A backup that the user puts back is taken at the next start.
+#[test]
+fn a_history_that_could_not_be_read_is_tried_again() {
+    let t = Try::new();
+    let database = t.old().join("dyno.db");
+    let good = std::fs::read(&database).unwrap();
+    std::fs::write(&database, "damaged").unwrap();
+    let own = t.own();
+    assert!(matches!(not_taken(t.take(&own)), NotTaken::Damaged(_)));
+    std::fs::write(&database, good).unwrap();
+    taken(t.take(&own));
+    assert_eq!(rows(&own)["points"], 1);
+}
+
+/// The first start failed and the earlier Dyno went on: it saw its programs again, later than this Dyno began.
+#[test]
+fn a_program_that_the_earlier_dyno_knows_is_not_new() {
+    let t = Try::new();
+    t.earlier().exec_for_test(
+        "UPDATE baseline SET last_seen = 9000; UPDATE baseline_startup SET at = 9000; INSERT INTO baseline VALUES ('both', 1, 'old')",
+    );
+    let own = t.own();
+    own.put_point(Tier::Raw, &point(5000)).unwrap();
+    own.exec_for_test("INSERT INTO baseline VALUES ('both', 6000, 'own')");
+    taken(t.take(&own));
+    assert_eq!(
+        text(
+            &own,
+            "SELECT group_concat(key || ':' || data, ' ') FROM (SELECT * FROM baseline ORDER BY key)"
+        ),
+        "both:own editor:{}"
+    );
+    assert_eq!(rows(&own)["baseline_startup"], 1);
+}
+
+#[test]
+fn what_was_seen_is_noted_for_the_next_start() {
+    let t = Try::new();
+    let own = t.own();
+    let mut answer = t.take(&own);
+    assert!(!answer.to_tell().is_empty());
+    assert_eq!(seen(&own, &mut answer), Ok(true));
+    assert!(answer.to_tell().is_empty());
+    assert_eq!(t.take(&own), answer);
+    assert_eq!(seen(&own, &mut OldHistory::NoOldDyno), Ok(false));
+}
+
+/// The whole way, as at a user's first start: the agent looks before it reads its settings, and the window gets the answer.
+#[test]
+fn an_agent_starts_with_the_settings_of_the_earlier_dyno() {
+    use dyno_core::protocol::{Reply, Request};
+    let t = Try::new();
+    let mut settings = Settings::default();
+    settings.notifications = !settings.notifications;
+    crate::files::save(&t.old().join("settings.json"), &settings).unwrap();
+    let conn = crate::handlers::Conn {
+        detail: Default::default(),
+    };
+    let start = || {
+        let fake = dyno_platform::fake::Fake::new();
+        let dirs = t.dirs().with_earlier(t.old());
+        crate::agent::Shared::build(dirs, fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap()
+    };
+    let (shared, _sensors, _processes) = start();
+    let ask = |shared: &_, request| match crate::handlers::handle(shared, &conn, request) {
+        Ok(Reply::OldHistory(answer)) => *answer,
+        other => panic!("{other:?}"),
+    };
+    assert!(!ask(&shared, Request::OldHistory).to_tell().is_empty());
+    match crate::handlers::handle(&shared, &conn, Request::Settings) {
+        Ok(Reply::Settings(in_force)) => assert_eq!(in_force.notifications, settings.notifications),
+        other => panic!("{other:?}"),
+    }
+    assert!(ask(&shared, Request::OldHistorySeen).to_tell().is_empty());
+    drop(shared);
+    assert!(ask(&start().0, Request::OldHistory).to_tell().is_empty());
+}
+
 #[test]
 fn the_settings_and_the_benchmarks_come_along_and_nothing_starts_by_itself() {
     let t = Try::new();
@@ -485,14 +707,16 @@ fn the_settings_and_the_benchmarks_come_along_and_nothing_starts_by_itself() {
     crate::files::save(&t.old().join("settings.json"), &settings).unwrap();
     crate::files::save(&t.old().join("benchmarks.json"), &dyno_core::bench::BenchHistory::default()).unwrap();
     let before = t.files();
-    let taken = taken(t.take(&t.own()));
-    let became: Vec<_> = taken.files.iter().map(|file| (file.name.as_str(), &file.became)).collect();
+    let own_store = t.own();
+    let taken = taken(t.take(&own_store));
+    let became: Vec<_> = taken.files.files.iter().map(|file| (file.name.as_str(), &file.became)).collect();
     let expected = [
         ("settings.json", &FileBecame::Copied),
         ("benchmarks.json", &FileBecame::Copied),
         ("intel-lists.json", &FileBecame::NotThere),
     ];
     assert_eq!(became, expected);
+    assert_eq!(taken.files.switched_off, EVERYTHING_OFF);
     assert!(t.files() == before);
     let (own, warning) = crate::files::load(&t.dirs().settings(), dyno_core::settings::parse);
     assert_eq!(warning, None);
@@ -508,7 +732,7 @@ fn the_settings_and_the_benchmarks_come_along_and_nothing_starts_by_itself() {
 #[test]
 fn settings_that_cannot_be_used_are_named_and_the_own_ones_stay() {
     let became = |t: &Try| {
-        let files = taken(t.take(&t.own())).files;
+        let files = taken(t.take(&t.own())).files.files;
         files.into_iter().find(|file| file.name == "settings.json").unwrap().became
     };
     assert_eq!(became(&Try::new()), FileBecame::NotThere);
@@ -572,7 +796,7 @@ fn the_lists_of_addresses_come_along_without_a_key_and_the_plugins_are_counted()
     std::fs::create_dir(t.old().join("plugins/empty")).unwrap();
     std::fs::write(t.old().join("plugins/note.txt"), "").unwrap();
     let taken = taken(t.take(&t.own()));
-    assert_eq!((taken.lists_without_key, taken.plugins), (1, Some(2)));
+    assert_eq!((taken.files.lists_without_key, taken.files.plugins), (1, Some(2)));
     let mut expected = lists;
     expected.lists[1] = list("list-2", "https://lists.example/v4.txt");
     expected.lists[1].enabled = false;
@@ -590,7 +814,7 @@ fn the_lists_of_addresses_come_along_without_a_key_and_the_plugins_are_counted()
 fn plugins_that_cannot_be_counted_are_not_none() {
     let t = Try::new();
     std::fs::write(t.old().join("plugins"), "").unwrap();
-    assert_eq!(taken(t.take(&t.own())).plugins, None);
+    assert_eq!(taken(t.take(&t.own())).files.plugins, None);
 }
 
 /// A file stands where the folder should be. Windows says "not found" for that.
@@ -615,6 +839,6 @@ fn a_note_that_cannot_be_read_is_not_an_empty_one() {
     let t = Try::new();
     let own = t.own();
     own.set_meta(DONE, "junk").unwrap();
-    assert!(matches!(t.take(&own), OldHistory::Failed(NotTaken::Other(_))));
+    assert!(matches!(not_taken(t.take(&own)), NotTaken::Other(_)));
     assert_eq!(rows(&own)["points"], 0);
 }

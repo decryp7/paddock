@@ -1,6 +1,7 @@
 //! The rows that come along: a list of what is taken, never "all but".
 
 use super::why;
+use crate::store::{Store, StoreError};
 use dyno_core::old_history::{NotTaken, TableRows};
 use dyno_core::time::Timestamp;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,12 +10,17 @@ use rusqlite::{params, Connection, OptionalExtension};
 struct Table {
     name: &'static str,
     columns: &'static str,
-    /// The column with a row's time.
-    time: &'static str,
+    /// The column with a row's time. `None`: a row is about a program, so all come along, and this Dyno's own row stays.
+    time: Option<&'static str>,
 }
 
 const fn table(name: &'static str, columns: &'static str, time: &'static str) -> Table {
+    let time = Some(time);
     Table { name, columns, time }
+}
+
+const fn about_programs(name: &'static str, columns: &'static str) -> Table {
+    Table { name, columns, time: None }
 }
 
 /// Measurements first, then what Dyno noted by itself. The alarms and the recordings carry numbers and are copied apart.
@@ -34,40 +40,55 @@ const TABLES: [Table; 17] = [
     table("alerts", "id, at, data", "at"),
     table("snapshots", "id, at, info, data", "at"),
     table("issues", "id, at, kind, data", "at"),
-    table("baseline", "key, last_seen, data", "last_seen"),
-    table("baseline_startup", "id, at", "at"),
+    about_programs("baseline", "key, last_seen, data"),
+    about_programs("baseline_startup", "id, at"),
 ];
 const ALARMS: &str = "alarms";
 const ALARM_EVENTS: &str = "alarm_events";
 const RECORDINGS: &str = "recorder_snapshots";
-/// Known and never taken: `meta` holds marks, of which [`marks`] takes some, and the others name computers and times to act on.
-const STAYS: [&str; 3] = ["meta", "wol_devices", "wake_schedules"];
+/// `meta` holds marks, of which [`marks`] takes some.
+const META: &str = "meta";
+/// Its devices stay with the earlier Dyno and are counted.
+const DEVICES: &str = "wol_devices";
+const WAKES: &str = "wake_schedules";
 
 /// What was copied.
 pub struct Copied {
     pub until: Option<Timestamp>,
+    /// Whether the earlier Dyno measured anything, whenever that was.
+    pub measured: bool,
+    pub wakes: u32,
+    pub wol_devices: u32,
     pub rows: Vec<TableRows>,
     pub missing: Vec<String>,
     pub unknown: Vec<String>,
 }
 
-/// Copies from the attached database `old`, inside the caller's transaction.
-pub fn copy(conn: &Connection) -> Result<Copied, NotTaken> {
+/// Copies from the attached database `old`, inside the caller's transaction `conn` on `store`.
+pub fn copy(conn: &Connection, store: &Store) -> Result<Copied, NotTaken> {
     let there = tables(conn).map_err(why)?;
+    let has = |table: &str| there.iter().any(|found| found == table);
     form(conn, &there)?;
     // This Dyno has measured already when an earlier start could not copy. From then on its own rows count.
     let own_start: Option<i64> = conn
         .query_row("SELECT MIN(at) FROM main.points", [], |row| row.get(0))
         .map_err(why)?;
     let before = own_start.unwrap_or(i64::MAX);
-    let until: Option<i64> = match there.iter().any(|name| name == "points") {
+    let (until, measured): (Option<i64>, bool) = match has("points") {
         true => conn
-            .query_row("SELECT MAX(at) FROM old.points WHERE at < ?1", [before], |row| row.get(0))
+            .query_row(
+                "SELECT (SELECT MAX(at) FROM old.points WHERE at < ?1), EXISTS (SELECT 1 FROM old.points)",
+                [before],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .map_err(why)?,
-        false => None,
+        false => (None, false),
     };
     let mut copied = Copied {
         until: until.map(Timestamp),
+        measured,
+        wakes: if has(WAKES) { wakes(store)? } else { 0 },
+        wol_devices: if has(DEVICES) { count(conn, DEVICES).map_err(why)? } else { 0 },
         rows: Vec::new(),
         missing: Vec::new(),
         unknown: Vec::new(),
@@ -80,7 +101,7 @@ pub fn copy(conn: &Connection) -> Result<Copied, NotTaken> {
     ];
     let own_alarms = highest_own_alarm(conn).map_err(why)?;
     for (name, sql) in plain.chain(numbered) {
-        if !there.iter().any(|found| found == name) {
+        if !has(name) {
             copied.missing.push(name.into());
             continue;
         }
@@ -92,10 +113,9 @@ pub fn copy(conn: &Connection) -> Result<Copied, NotTaken> {
         let mut copy = conn.prepare(&sql).map_err(why)?;
         let rows = match name {
             // An event is kept longer than its alarm, so both are told apart by the alarms that are there.
-            ALARM_EVENTS if !there.iter().any(|found| found == ALARMS) => {
-                return Err(NotTaken::OtherForm("it has events of alarms and no alarms".into()))
-            }
+            ALARM_EVENTS if !has(ALARMS) => return Err(NotTaken::OtherForm("it has events of alarms and no alarms".into())),
             ALARMS | ALARM_EVENTS => copy.execute(params![before, own_alarms]),
+            _ if copy.parameter_count() == 0 => copy.execute([]),
             _ => copy.execute([before]),
         };
         copied.rows.push(TableRows {
@@ -104,8 +124,9 @@ pub fn copy(conn: &Connection) -> Result<Copied, NotTaken> {
         });
     }
     marks(conn, own_start.is_none()).map_err(why)?;
+    mutes(store)?;
     let known =
-        |name: &str| STAYS.contains(&name) || TABLES.iter().any(|t| t.name == name) || [ALARMS, ALARM_EVENTS, RECORDINGS].contains(&name);
+        |name: &str| TABLES.iter().any(|t| t.name == name) || [META, DEVICES, WAKES, ALARMS, ALARM_EVENTS, RECORDINGS].contains(&name);
     copied.unknown = there.into_iter().filter(|name| !known(name)).collect();
     Ok(copied)
 }
@@ -135,7 +156,8 @@ fn form(conn: &Connection, there: &[String]) -> Result<(), NotTaken> {
 
 fn copy_plain(table: &Table) -> String {
     let Table { name, columns, time } = table;
-    format!("INSERT OR IGNORE INTO main.{name} ({columns}) SELECT {columns} FROM old.{name} WHERE {time} < ?1")
+    let older = time.map(|time| format!(" WHERE {time} < ?1")).unwrap_or_default();
+    format!("INSERT OR IGNORE INTO main.{name} ({columns}) SELECT {columns} FROM old.{name}{older}")
 }
 
 /// What is added to the number of an earlier alarm: 0 while this Dyno has none. The number stands in the row and in its text.
@@ -169,6 +191,47 @@ fn number_behind(conn: &Connection, table: &str, number: &str) -> rusqlite::Resu
         "UPDATE main.{table} SET {number} = -{number} - (SELECT COALESCE(MAX({number}), 0) FROM old.{table});
          UPDATE main.{table} SET {number} = -{number} WHERE {number} < 0;"
     ))
+}
+
+fn count(conn: &Connection, table: &str) -> rusqlite::Result<u32> {
+    conn.query_row(&format!("SELECT COUNT(*) FROM old.{table}"), [], |row| row.get(0))
+}
+
+fn stored(e: StoreError) -> NotTaken {
+    match e {
+        StoreError::Sql(e) => why(e),
+        other => NotTaken::Other(other.to_string()),
+    }
+}
+
+/// The planned wakes, each switched off, so nothing of them reaches the system before the user switches one on. The devices they woke stay
+/// with the earlier Dyno. Each gets a number behind this Dyno's own.
+fn wakes(store: &Store) -> Result<u32, NotTaken> {
+    let mut count = 0;
+    // per-item: at most 8 of them (`MAX_ENTRIES`)
+    for mut wake in store.earlier_wake_schedules().map_err(stored)? {
+        wake.id = 0;
+        wake.enabled = false;
+        wake.next_at = None;
+        wake.wake_devices.clear();
+        store.put_wake_schedule(&mut wake).map_err(stored)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// An alarm that the user has silenced stays silent, beside those that were silenced here.
+fn mutes(store: &Store) -> Result<(), NotTaken> {
+    let mut muted = store.muted_rules().map_err(stored)?;
+    for rule in store.earlier_muted_rules().map_err(stored)? {
+        if !muted.contains(&rule) {
+            muted.push(rule);
+        }
+    }
+    if !muted.is_empty() {
+        store.set_muted_rules(&muted).map_err(stored)?;
+    }
+    Ok(())
 }
 
 /// Since when Dyno learns, and how far the measurements were summed up.

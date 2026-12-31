@@ -39,7 +39,7 @@ fn before_a_key(url: &str) -> &str {
         return "";
     };
     let host = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if rest[..host].contains('@') {
+    if rest[..host].contains('@') || rest[..host].split('.').any(looks_like_chance) {
         return "https://";
     }
     let path = rest[host..].find(['?', '#']).map_or(rest.len(), |at| host + at);
@@ -53,10 +53,15 @@ fn before_a_key(url: &str) -> &str {
     &url[.."https://".len() + path]
 }
 
-/// 16 or more letters and digits without a pause, and both kinds among them: as keys are written, and names seldom.
+/// As keys are written, and names seldom: 16 or more letters and digits without a pause and both kinds among them, or 32 of them with hyphens
+/// or underscores between, as in a random id.
 fn looks_like_chance(part: &str) -> bool {
-    part.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|run| run.len() >= 16 && run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic()))
+    let both = |run: &str| run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
+    let long = |run: &str, least| both(run) && run.chars().filter(char::is_ascii_alphanumeric).count() >= least;
+    part.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| long(run, 16))
+        || part
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|run| long(run, 32))
 }
 
 #[cfg(test)]
@@ -78,6 +83,21 @@ mod tests {
             ("https://lists.example/a#x", "https://lists.example/a"),
             ("https://me:x@lists.example/a", "https://"),
             ("http://lists.example/a", ""),
+            (
+                "https://lists.example/feed/3f2b8c1a-9d4e-4f6a-8b1c-2d3e4f5a6b7c/list.txt",
+                "https://lists.example/feed/",
+            ),
+            (
+                "https://lists.example/3f2b8c1a_9d4e4f6a_8b1c2d3e_4f5a6b7c",
+                "https://lists.example/",
+            ),
+            ("https://3f2b8c1a-9d4e-4f6a-8b1c-2d3e4f5a6b7c.lists.example/v4.txt", "https://"),
+            ("https://ab12ab12ab12ab12ab12.lists.example/v4.txt", "https://"),
+            // 31 letters and digits: a long name with a number.
+            (
+                "https://lists.example/abcdefg-abcdefgh-abcdefgh-abcdefg4",
+                "https://lists.example/abcdefg-abcdefgh-abcdefgh-abcdefg4",
+            ),
         ] {
             assert_eq!(before_a_key(url), kept);
         }

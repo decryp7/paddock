@@ -2,7 +2,7 @@
 //! never write one file. A variable names another folder, which is how tests stay out of the real profile.
 
 use dyno_core::names::{self, AGENT_FOLDER};
-use paddock_env::{AppDirs, AppId, Part, Source, Vars};
+use paddock_env::{AppDirs, AppId, FolderNotKnown, Os, Part, ProcessVars, Source, Vars};
 use std::path::{Path, PathBuf};
 
 /// The one check of the agent's folders before anything is opened or written in them (ADR 0092, revised 2026-11-12): the agent's `run`,
@@ -139,6 +139,9 @@ fn part(app: &AppId) -> Part<'_> {
 #[derive(Debug, Clone)]
 pub struct Dirs {
     places: AppDirs,
+    /// The folder of the Dyno that was installed before, or why it isn't known. `None`: these are not the user's own folders, and whoever
+    /// runs on them has no business in that one (ER-14).
+    earlier: Option<Result<PathBuf, FolderNotKnown>>,
 }
 
 impl Dirs {
@@ -161,7 +164,7 @@ impl Dirs {
     /// # Errors
     /// No per-user folder is known and the private fallback cannot be made or is not safe to use.
     pub fn try_current() -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(part(&app_id()).current())
+        Dirs::chosen(part(&app_id()).current(), &ProcessVars)
     }
 
     /// The same choice from an injected environment and temp folder (tests).
@@ -169,10 +172,10 @@ impl Dirs {
     /// # Errors
     /// See [`Dirs::try_current`].
     pub fn resolve(vars: &dyn Vars, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(part(&app_id()).resolve(vars, None, true, temp))
+        Dirs::chosen(part(&app_id()).resolve(vars, None, true, temp), vars)
     }
 
-    fn chosen(places: Result<AppDirs, paddock_env::EnvError>) -> Result<Dirs, paddock_env::EnvError> {
+    fn chosen(places: Result<AppDirs, paddock_env::EnvError>, vars: &dyn Vars) -> Result<Dirs, paddock_env::EnvError> {
         match &places {
             Ok(places) if places.source() == Source::Fallback => {
                 log::warn!("No home folder is known; using the private per-user fallback data folder")
@@ -180,14 +183,36 @@ impl Dirs {
             Ok(_) => {}
             Err(e) => log::error!(Why = why(e); "The data folder is not known"),
         }
-        Ok(Dirs { places: places? })
+        let mut dirs = Dirs {
+            places: places?,
+            earlier: None,
+        };
+        if dirs.is_users_own() {
+            dirs.earlier = Some(crate::old_history::place::old_folder(Os::current(), vars));
+        }
+        Ok(dirs)
     }
 
     /// A folder chosen by the caller.
     pub fn at(root: impl Into<PathBuf>) -> Dirs {
         Dirs {
             places: AppDirs::named(&app_id(), root),
+            earlier: None,
         }
+    }
+
+    /// These folders with a made-up one of an earlier Dyno.
+    #[cfg(test)]
+    pub(crate) fn with_earlier(self, folder: PathBuf) -> Dirs {
+        Dirs {
+            earlier: Some(Ok(folder)),
+            ..self
+        }
+    }
+
+    /// The folder of the Dyno that was installed before, when these are the user's own folders.
+    pub fn earlier(&self) -> Option<Result<&Path, &FolderNotKnown>> {
+        self.earlier.as_ref().map(|known| known.as_deref())
     }
 
     /// The folders by their kind.
@@ -518,6 +543,24 @@ mod tests {
         assert!(!of(&same).is_users_own() && !Dirs::at("/x").is_users_own());
         let moved = app_id().home_var();
         assert!(!of(&home.with(&moved, "/moved")).is_users_own());
+    }
+
+    /// Nobody but the user's own agent reads the history of the user's earlier Dyno (ER-14).
+    #[test]
+    fn only_the_users_own_folders_know_the_earlier_dyno() {
+        let home = MapVars::new()
+            .with("HOME", "/u")
+            .with("USERPROFILE", "C:\\u")
+            .with("LOCALAPPDATA", "C:\\u\\Local")
+            .with("APPDATA", "C:\\u\\Roaming");
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let of = |vars: &MapVars| Dirs::resolve(vars, Path::new("/none")).unwrap();
+        let expected = crate::old_history::place::old_folder(Os::current(), &home).unwrap();
+        assert_eq!(of(&home).earlier(), Some(Ok(expected.as_path())));
+        assert_ne!(of(&home).root(), expected);
+        assert_eq!(of(&home.clone().with(names::DATA_VARIABLE, "/named")).earlier(), None);
+        assert_eq!(of(&home.with(&app_id().home_var(), "/moved")).earlier(), None);
+        assert_eq!(Dirs::at("/x").earlier(), None);
     }
 
     #[test]

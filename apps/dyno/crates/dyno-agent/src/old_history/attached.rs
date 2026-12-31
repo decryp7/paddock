@@ -8,7 +8,8 @@
 //! - The `-shm` file is there, so the earlier Dyno runs or was stopped hard: `readonly_shm=1` only reads it. While a program holds it, SQLite
 //!   takes part in the locks, so a writer goes on and we see one state. When nobody holds it, SQLite builds the index in memory.
 //! - It isn't there and no changes wait: nobody has the file open. `immutable=1` reads `dyno.db` alone. This takes no locks, so the file is
-//!   looked at again before anything is kept.
+//!   looked at again before anything is kept. The same when only the `-shm` file is there, left over from a stop: with the other way SQLite
+//!   would make the missing `-wal` file.
 //! - It isn't there and changes wait: only SQLite with the right to write could read them. That is refused, not read without them.
 
 use super::why;
@@ -24,8 +25,8 @@ use std::time::SystemTime;
 pub struct Look {
     /// The size of `dyno.db` and when it was written.
     main: (u64, SystemTime),
-    /// Whether changes wait in `dyno.db-wal`.
-    changes_wait: bool,
+    /// The size of `dyno.db-wal`, where changes wait. `None`: it isn't there.
+    changes: Option<u64>,
     /// Whether `dyno.db-shm` is there.
     shared: bool,
 }
@@ -33,7 +34,12 @@ pub struct Look {
 impl Look {
     /// Whether nothing happened since `before` that could make a look at the database fail. While it is shared, SQLite's locks see to that.
     pub fn same_state(&self, before: &Look) -> bool {
-        (self.shared && before.shared) || self == before
+        (self.is_open() && before.is_open()) || self == before
+    }
+
+    /// Whether the earlier Dyno may have it open: both files are there then.
+    fn is_open(&self) -> bool {
+        self.shared && self.changes.is_some()
     }
 }
 
@@ -47,7 +53,7 @@ pub fn look(database: &Path) -> io::Result<Look> {
     };
     Ok(Look {
         main: (main.len(), main.modified()?),
-        changes_wait: beside("-wal")?.is_some_and(|len| len > 0),
+        changes: beside("-wal")?,
         shared: beside("-shm")?.is_some(),
     })
 }
@@ -70,13 +76,13 @@ pub struct OldDatabase<'a> {
 
 impl<'a> OldDatabase<'a> {
     pub fn attach(conn: &'a Connection, database: &'a Path, found: Look) -> Result<Self, NotTaken> {
-        let how = match found {
-            Look { shared: true, .. } => "mode=ro&readonly_shm=1",
-            Look { changes_wait: false, .. } => "mode=ro&immutable=1",
-            Look { .. } => return Err(NotTaken::NotFinished),
+        let how = match found.changes {
+            _ if found.is_open() => "mode=ro&readonly_shm=1",
+            None | Some(0) => "mode=ro&immutable=1",
+            Some(_) => return Err(NotTaken::NotFinished),
         };
         #[cfg(windows)]
-        let shared = match found.shared {
+        let shared = match found.is_open() {
             true => Some(hold(&beside(database, "-shm")).map_err(|e| NotTaken::Other(e.to_string()))?),
             false => None,
         };
@@ -84,7 +90,7 @@ impl<'a> OldDatabase<'a> {
         conn.execute("ATTACH DATABASE ?1 AS old", [address]).map_err(why)?;
         Ok(OldDatabase {
             conn,
-            unlocked: (!found.shared).then_some((database, found)),
+            unlocked: (!found.is_open()).then_some((database, found)),
             #[cfg(windows)]
             _shared: shared,
         })

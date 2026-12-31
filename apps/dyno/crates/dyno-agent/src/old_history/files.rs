@@ -4,8 +4,9 @@
 use super::lists;
 use crate::files;
 use crate::paths::Dirs;
+use crate::store::Store;
 use dyno_core::bench::BenchHistory;
-use dyno_core::old_history::{FileBecame, NotTaken, TakenFile};
+use dyno_core::old_history::{FileBecame, NotTaken, SwitchedOff, TakenFile, TakenFiles};
 use dyno_core::settings::Settings;
 use paddock_env::{there, There};
 use serde::Serialize;
@@ -14,26 +15,24 @@ use std::path::Path;
 /// The largest file with settings or benchmarks. The agent's own limit.
 const SMALL: u64 = files::MAX_BYTES;
 
-/// What was copied.
-pub struct Copied {
-    pub files: Vec<TakenFile>,
-    pub lists_without_key: u32,
-    pub plugins: Option<u32>,
-}
-
-/// Copies each file that this Dyno doesn't have, and counts the plugins.
+/// Copies each file that this Dyno doesn't have, and counts the plugins. `taken` holds what earlier starts did, and is noted after each file:
+/// at the next try a copied file is this Dyno's own, and nobody could tell any more what was switched off in it.
 ///
 /// # Errors
-/// A file can't be read or written. Nothing is noted then, so the next start tries again; what was copied before is this Dyno's own by then.
-pub fn copy(old: &Path, dirs: &Dirs) -> Result<Copied, NotTaken> {
-    let mut lists_without_key = 0;
+/// A file can't be read or written. The next start tries again.
+pub fn copy(old: &Path, dirs: &Dirs, store: &Store, taken: &mut TakenFiles) -> Result<(), NotTaken> {
     let settings = one(
         &old.join("settings.json"),
         &dirs.settings(),
         SMALL,
         dyno_core::settings::parse,
-        quiet,
+        |settings| {
+            let (quiet, off) = quiet(settings);
+            taken.switched_off = off;
+            quiet
+        },
     )?;
+    note(store, taken, "settings.json", settings)?;
     let benchmarks = one(
         &old.join("benchmarks.json"),
         &dirs.benchmarks(),
@@ -41,33 +40,38 @@ pub fn copy(old: &Path, dirs: &Dirs) -> Result<Copied, NotTaken> {
         BenchHistory::parse,
         |all| all,
     )?;
+    note(store, taken, "benchmarks.json", benchmarks)?;
     let lists = one(
         &old.join("intel-lists.json"),
         &dirs.intel_lists(),
         crate::intel_centre::MAX_FILE,
         lists::parse,
         |mut lists| {
-            lists_without_key = lists::without_keys(&mut lists);
+            taken.lists_without_key = lists::without_keys(&mut lists);
             lists
         },
     )?;
-    let named = |name: &str, became| TakenFile { name: name.into(), became };
-    let plugins = match plugins(&old.join("plugins")) {
+    note(store, taken, "intel-lists.json", lists)?;
+    taken.plugins = match plugins(&old.join("plugins")) {
         Ok(count) => Some(count),
         Err(why) => {
             log::warn!(Why = why.to_string().as_str(); "Earlier Dyno: its plugins can't be counted");
             None
         }
     };
-    Ok(Copied {
-        files: vec![
-            named("settings.json", settings),
-            named("benchmarks.json", benchmarks),
-            named("intel-lists.json", lists),
-        ],
-        lists_without_key,
-        plugins,
-    })
+    Ok(())
+}
+
+/// Notes what became of a file, in `taken` and in the database.
+fn note(store: &Store, taken: &mut TakenFiles, name: &str, became: FileBecame) -> Result<(), NotTaken> {
+    match taken.files.iter_mut().find(|file| file.name == name) {
+        // It is this Dyno's own since the earlier start, or the user made one after the earlier Dyno's could not be used.
+        Some(before) if became == FileBecame::OwnKept && before.became != FileBecame::NotThere => return Ok(()),
+        Some(before) => before.became = became,
+        None => taken.files.push(TakenFile { name: name.into(), became }),
+    }
+    let note = serde_json::to_string(taken).map_err(|e| NotTaken::Other(e.to_string()))?;
+    store.set_meta(super::FILES, &note).map_err(|e| NotTaken::Other(e.to_string()))
 }
 
 /// How many plugins there are: a folder with a `plugin.toml` each.
@@ -91,12 +95,18 @@ fn plugins(folder: &Path) -> std::io::Result<u32> {
 }
 
 /// The settings without what starts, stops or wakes something by itself. The earlier Dyno may still do that, and two would meet.
-fn quiet(mut settings: Settings) -> Settings {
-    settings.launch_at_login = false;
-    settings.power.idle.enabled = false;
-    settings.power.timed.enabled = false;
-    settings.power.wake.enabled = false;
-    settings
+fn quiet(mut settings: Settings) -> (Settings, Vec<SwitchedOff>) {
+    let power = &mut settings.power;
+    let off = [
+        (&mut settings.launch_at_login, SwitchedOff::StartAtLogin),
+        (&mut power.idle.enabled, SwitchedOff::SleepWhenIdle),
+        (&mut power.timed.enabled, SwitchedOff::SleepAtATime),
+        (&mut power.wake.enabled, SwitchedOff::PlannedWakes),
+    ]
+    .into_iter()
+    .filter_map(|(on, what)| std::mem::take(on).then_some(what))
+    .collect();
+    (settings, off)
 }
 
 fn one<T: Serialize>(

@@ -5,7 +5,7 @@
 use super::{json, parse, Result, Store};
 use dyno_core::alarms::{Alarm, AlarmChange};
 use dyno_core::time::{Timestamp, DAY};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 /// The DDL for the alarm tables.
 pub(super) const SCHEMA_SQL: &str = "
@@ -111,6 +111,15 @@ impl Store {
     /// The muted rules.
     pub fn muted_rules(&self) -> Result<Vec<String>> {
         Ok(self.meta(MUTED_KEY)?.and_then(|s| parse::<Vec<String>>(&s)).unwrap_or_default())
+    }
+
+    /// Those of the earlier Dyno, whose database is attached as `old` ([`crate::old_history`]).
+    pub(crate) fn earlier_muted_rules(&self) -> Result<Vec<String>> {
+        let rules: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM old.meta WHERE key = ?1", [MUTED_KEY], |row| row.get(0))
+            .optional()?;
+        Ok(rules.and_then(|s| parse::<Vec<String>>(&s)).unwrap_or_default())
     }
 
     /// Stores the muted rules.

@@ -677,6 +677,9 @@ pub enum Request {
     },
     /// What became of the history of the Dyno that was installed before. Appended.
     OldHistory,
+    /// The user has seen what stayed behind or is switched off. Answers [`Reply::OldHistory`], or `BadRequest` when nothing was copied.
+    /// Appended.
+    OldHistorySeen,
 }
 
 /// Dyno's own cost.
@@ -999,7 +1002,7 @@ pub enum Reply {
     WolReadiness(Box<crate::wol::ThisPcWol>),
     /// The scheduled wakes.
     PowerWakes(Box<crate::power::schedule::WakesView>),
-    /// The answer to [`Request::OldHistory`]. Appended.
+    /// The answer to [`Request::OldHistory`] and [`Request::OldHistorySeen`]. Appended.
     OldHistory(Box<crate::old_history::OldHistory>),
 }
 
