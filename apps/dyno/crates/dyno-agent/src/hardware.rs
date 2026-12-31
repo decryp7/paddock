@@ -460,9 +460,11 @@ pub fn settle_throttling(shared: &Arc<Shared>, t: Timestamp) {
     }
 }
 
-/// Whether a disk or battery needs attention. A forecast that could not be made says neither yes nor no.
+/// Whether a disk or battery needs attention. A forecast that could not be made says neither yes nor no, but what stood for the part before it
+/// ended with that part.
 fn needs(f: &LifeForecast) -> Condition {
     match f.outcome {
+        LifeOutcome::TooLittleHistory { .. } if f.restarted_at.is_some() => Condition::Over,
         LifeOutcome::Unavailable { .. } | LifeOutcome::TooLittleHistory { .. } => Condition::NotKnown,
         _ => f.needs_attention().into(),
     }
@@ -737,6 +739,39 @@ mod tests {
         assert_eq!(looks(0..60, 1_650), (false, false), "still slowed down");
         assert_eq!(looks(1_000..1_015, 3_000), (false, false), "too early to say");
         assert_eq!(looks(1_015..1_030, 3_000), (true, false));
+    }
+
+    /// A Mac calls every battery "battery", so a new one only shows as a jump in the readings. What the old one was warned for is over.
+    #[test]
+    fn the_alarm_of_an_old_battery_ends_with_the_first_reading_of_a_new_one() {
+        let holds = |full| BatteryCapacity {
+            id: "battery".into(),
+            design: 5_000,
+            full,
+            cycles: None,
+            rated_cycles: None,
+        };
+        let after = |full| {
+            let h = HardwareCentre::new(
+                Box::new(FakeThrottle(vec![])),
+                Box::new(FakeWear(Reading::unavailable("no smartctl"))),
+                Box::new(FakeBattery(Reading::Available(holds(full)))),
+            );
+            let (_tmp, shared) = earlier_alarm(&h, "lifespan:battery", "lifespan:battery:Battery");
+            {
+                let core = lock(&shared.core);
+                for days in 1..=40 {
+                    let at = now().minus(days * DAY);
+                    core.store
+                        .put_hardware_reading(hardware_kind::BATTERY, "battery", at, &holds(3_600))
+                        .unwrap();
+                }
+            }
+            slow_cycle(&shared);
+            stands(&shared)
+        };
+        assert_eq!(after(3_600), (false, false), "the old one is still in it");
+        assert_eq!(after(5_000), (true, false));
     }
 
     /// An SSD that was taken out has no forecast any more, and a reader that fails says nothing about it.
