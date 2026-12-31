@@ -13,7 +13,7 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 
 </div>
 
-![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=3af1d14e)
+![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=62e715fa)
 
 
 > **Status.** The newest published version is 1.1.0. This source is the version after it, with a new window and under the new name Paddock Dyno;
@@ -27,8 +27,6 @@ New here? The [user guide](docs/user-guide.md) begins with the first ten minutes
 ![The page Alarms with four open alarms](docs/screenshots/window/alarms.png)
 
 ## At a glance
-
-![Dyno at a glance, as version 1.1.0 was built (the window has no web shell any more; the rest is the same): a window and tray and the dyno command line talk over one local IPC to a per-user agent that samples, answers requests, hosts sensor plugins, runs benchmarks in a child process on a click and keeps SQLite history, alarms, issues and a flight recorder; platform adapters for Windows, macOS and Linux sit around it; a pure Rust core holds every decision](diagrams/dyno-overview.svg)
 
 A per-user **agent** measures and keeps the history whether or not the window is open; an unprivileged **app** (window
 and tray) shows it and sends requests over one local IPC; a pure Rust **core** holds every rule (grouping, diagnosis,
@@ -52,7 +50,7 @@ does the second:
 
 ![Dyno features](docs/images/dyno-features.svg?v=be3ece4f)
 
-![How Dyno works](docs/images/dyno-how-it-works.svg?v=30359563)
+![How Dyno works](docs/images/dyno-how-it-works.svg?v=930f1cc0)
 
 Every feature, with its state, is in [docs/features.md](docs/features.md). Built today:
 
@@ -85,11 +83,13 @@ Every feature, with its state, is in [docs/features.md](docs/features.md). Built
     ([ADR 0007](docs/adr/0007-extensibility-three-tiers.md), [docs/plugins.md](docs/plugins.md)).
 13. **Power:** keep awake, sleep, hibernate (Windows and Linux) or shut down after idle or at a set time, scheduled
     wakes and Wake-on-LAN, each only when you use it or turn it on ([ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)).
-14. **AI access** (off by default): a local MCP client reads eight reading tools and two power readings; it can wake a
+14. **Updates** from inside Dyno: it looks when you ask, or once a day if you turn that on. It downloads and installs nothing without
+    asking, and only what is signed for Dyno ([Updates](docs/user-guide.md#updates)).
+15. **AI access** (off by default): a local MCP client reads eight reading tools and two power readings; it can wake a
     saved computer or keep this one awake for up to 12 hours only if you allow each action. Dyno must be open; `dyno mcp`
     bridges a client that starts commands.
 
-Later (see the roadmap): updates from inside Dyno; "start as administrator at login"; declarative read-only packs, an optional local web API, "Explain this",
+Later (see the roadmap): "start as administrator at login"; declarative read-only packs, an optional local web API, "Explain this",
 suite tie-ins, session recording, a multi-PC view.
 
 ### Screenshots
@@ -97,12 +97,12 @@ suite tie-ins, session recording, a multi-PC view.
 | | |
 | --- | --- |
 | ![Network](docs/screenshots/window/network.png) | ![Inventory](docs/screenshots/window/inventory.png) |
-| ![Firewall](docs/screenshots/window/firewall.png) | ![Lifespan](docs/screenshots/window/lifespan.png) |
+| ![IP lists](docs/screenshots/window/ip-lists.png) | ![Lifespan](docs/screenshots/window/lifespan.png) |
 
 ## Quick start
 
-The packages of this version aren't published yet. The steps below are for them. Their names begin with `Paddock Dyno`; as long as a
-package can't update itself, `(no updates)` stands behind the name.
+The packages of this version aren't published yet. The steps below are for them. Their names begin with `Paddock Dyno`. Later versions come
+from inside Dyno, when you ask for them: [Updates](docs/user-guide.md#updates).
 
 **You have Dyno 1.x already?** The new Dyno copies its history and settings at the first start and changes nothing in the old files. On
 Debian and Ubuntu remove the old package first. On macOS and Windows both can be installed.
@@ -144,7 +144,7 @@ The icon needs a desktop that shows such icons; GNOME needs the extension AppInd
 | Platform adapters | macOS and Linux: sensors, details, locks, startup, facts, user activity (macOS tested on a real Mac, Linux in CI's Linux job). Windows: the same but for the details of a process and the locks of a file, which are not wired yet. |
 | App | A new window, drawn with GPUI: 20 pages, settings, icons with menu and popup. It has no web page inside. |
 | Privileges | Everything runs with your own rights; unreadable figures say why and other users' processes are one "Other users" row. The administrator helper is optional (ADR 0027); "start as administrator at login" comes later. |
-| Installers | 1.1.0 is published. Those of this version (Windows installer, macOS app, `.deb`, AppImage) are built, not published, and can't update themselves yet. |
+| Installers | 1.1.0 is published. Those of this version (Windows installer, macOS app, `.deb`, AppImage) are built, not published. |
 
 ## Roadmap
 
