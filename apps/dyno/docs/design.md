@@ -21,7 +21,7 @@ The README's hero, social card and feature panels are drawn illustrations. Its p
 
 ![System context](../diagrams/svg/c4-1-context.svg)
 
-The PC owner uses Dyno; Dyno reads the operating system through ports and checks Dyno's own release host for opt-in
+The PC owner uses Dyno; Dyno reads the operating system through ports and checks Dyno's own release host for
 updates. Debrief (open a time window) and Pitwall (explain on click) are planned integrations and never get data unless the user clicks; any local MCP client can read Dyno once AI access is on, and Dyno wakes saved computers on the LAN when asked.
 
 ### Level 2 — containers

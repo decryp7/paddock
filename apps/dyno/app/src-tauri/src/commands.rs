@@ -152,7 +152,7 @@ impl Commands {
         self.desk.open_url(url).map_err(|e| {
             CommandError::new(
                 ErrorCode::Unsupported,
-                format!("Dyno could not open the browser ({e}). Copy the address instead."),
+                format!("Dyno could not open the browser ({e}). Open this address in one yourself: {url}"),
             )
         })
     }
@@ -674,7 +674,7 @@ mod tests {
             ..FakeDesk::default()
         };
         let d = desktop(refuses, |_| Some(Reply::Url("https://example.com/".into())));
-        assert!(d.commands.ask(look_up()).unwrap_err().message.contains("Copy the address"));
+        assert!(d.commands.ask(look_up()).unwrap_err().message.ends_with("https://example.com/"));
     }
 
     #[test]

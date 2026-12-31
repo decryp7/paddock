@@ -22,7 +22,9 @@ use dyno_core::time::{Timestamp, DAY};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 mod alarms;
 mod extras;
@@ -196,6 +198,36 @@ fn parse<T: DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_str(s).ok()
 }
 
+/// The document in this column. `None`: this Dyno can't understand it.
+fn document<T: DeserializeOwned>(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<T>> {
+    Ok(parse(&row.get::<_, String>(column)?))
+}
+
+/// What the rows say. When this Dyno can't understand any of them, that is an error, because "nothing" would be wrong.
+fn understood<T>(what: &'static str, rows: impl Iterator<Item = rusqlite::Result<Option<T>>>) -> Result<Vec<T>> {
+    match some_understood(what, rows)? {
+        (read, damaged) if read.is_empty() && damaged > 0 => Err(StoreError::Damaged(what)),
+        (read, _) => Ok(read),
+    }
+}
+
+/// The rows that this Dyno understands and the number of the others, which the log names once for each `what`. A database that fails, also half
+/// way, is an error and no shorter list.
+fn some_understood<T>(what: &'static str, rows: impl Iterator<Item = rusqlite::Result<Option<T>>>) -> Result<(Vec<T>, usize)> {
+    static SAID: Mutex<BTreeSet<&str>> = Mutex::new(BTreeSet::new());
+    let (mut read, mut damaged) = (Vec::new(), 0_usize);
+    for row in rows {
+        match row? {
+            Some(one) => read.push(one),
+            None => damaged += 1,
+        }
+    }
+    if damaged > 0 && SAID.lock().unwrap_or_else(PoisonError::into_inner).insert(what) {
+        log::warn!(damaged = damaged, read = read.len(); "dyno-agent: some of the saved {what} can't be understood; they are left out");
+    }
+    Ok((read, damaged))
+}
+
 /// Whether `e` says another connection holds the database (not that the file is damaged).
 fn is_busy(e: &StoreError) -> bool {
     matches!(
@@ -350,9 +382,8 @@ impl Store {
         let mut st = self
             .conn
             .prepare_cached("SELECT data FROM points WHERE tier = ?1 AND at >= ?2 AND at < ?3 ORDER BY at")?;
-        let rows = st.query_map(params![tier_id(tier), from.millis(), to.millis()], |r| r.get::<_, String>(0))?;
-        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows.iter().filter_map(|s| parse(s)).collect())
+        let rows = st.query_map(params![tier_id(tier), from.millis(), to.millis()], |r| document(r, 0))?;
+        understood("measurements", rows)
     }
 
     /// Stores a per-core bucket of a tier.
@@ -369,12 +400,10 @@ impl Store {
             .conn
             .prepare_cached("SELECT at, data FROM core_points WHERE tier = ?1 AND at >= ?2 AND at < ?3 ORDER BY at")?;
         let rows = st.query_map(params![tier_id(tier), from.millis(), to.millis()], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            let at = Timestamp(r.get(0)?);
+            Ok(document(r, 1)?.map(|cores| CoreBucket { at, cores }))
         })?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(at, s)| parse(&s).map(|cores| CoreBucket { at: Timestamp(at), cores }))
-            .collect())
+        understood("measurements of the cores", rows)
     }
 
     /// Stores one minute's top apps.
@@ -452,7 +481,8 @@ impl Store {
             ))
         })?;
         let mut out: Vec<(String, u64, Vec<DiskTrendPoint>)> = Vec::new();
-        for (disk, at, total, free) in rows.filter_map(|r| r.ok()) {
+        for row in rows {
+            let (disk, at, total, free) = row?;
             let p = DiskTrendPoint {
                 at: Timestamp(at),
                 free: free.max(0) as u64,
@@ -483,18 +513,10 @@ impl Store {
             .conn
             .prepare_cached("SELECT at, kind, label FROM events WHERE at >= ?1 AND at < ?2 ORDER BY at DESC LIMIT 2000")?;
         let rows = st.query_map(params![from.millis(), to.millis()], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            let (at, label) = (Timestamp(r.get(0)?), r.get(2)?);
+            Ok(kind_from(&r.get::<_, String>(1)?).map(|kind| TimelineEvent { at, kind, label }))
         })?;
-        let mut out: Vec<TimelineEvent> = rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(at, k, label)| {
-                Some(TimelineEvent {
-                    at: Timestamp(at),
-                    kind: kind_from(&k)?,
-                    label,
-                })
-            })
-            .collect();
+        let mut out = understood("events", rows)?;
         out.reverse();
         Ok(out)
     }
@@ -513,8 +535,8 @@ impl Store {
         let mut st = self
             .conn
             .prepare_cached("SELECT entry FROM activity ORDER BY at DESC, rowid DESC LIMIT ?1")?;
-        let rows = st.query_map([i64::from(limit.min(1_000))], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|e| parse(&e)).collect())
+        let rows = st.query_map([i64::from(limit.min(1_000))], |r| document(r, 0))?;
+        understood("activity", rows)
     }
 
     /// Notes a power event (the energy report reads them back).
@@ -530,23 +552,21 @@ impl Store {
 
     /// The power events at or after `since`, oldest first, and the one note before it (it says what the state was at `since`).
     pub fn power_events(&self, since: Timestamp) -> Result<Vec<dyno_core::power::energy::PowerLogEntry>> {
-        let parse_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String)> { Ok((r.get(0)?, r.get(1)?)) };
-        let mut rows: Vec<(i64, String)> = Vec::new();
+        let entry = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Option<dyno_core::power::energy::PowerLogEntry>> {
+            let (at, kind) = (Timestamp(r.get(0)?), serde_json::Value::String(r.get(1)?));
+            // conformance: dropped-error — a kind that this Dyno doesn't know; `understood` counts and says it
+            let kind = serde_json::from_value(kind).ok();
+            Ok(kind.map(|kind| dyno_core::power::energy::PowerLogEntry { at, kind }))
+        };
         let mut before = self
             .conn
             .prepare_cached("SELECT at, kind FROM power_events WHERE at < ?1 ORDER BY at DESC LIMIT 1")?;
-        rows.extend(before.query_map([since.millis()], parse_row)?.filter_map(|r| r.ok()));
         let mut st = self
             .conn
             .prepare_cached("SELECT at, kind FROM power_events WHERE at >= ?1 ORDER BY at ASC, rowid ASC LIMIT 200000")?;
-        rows.extend(st.query_map([since.millis()], parse_row)?.filter_map(|r| r.ok()));
-        Ok(rows
-            .into_iter()
-            .filter_map(|(at, kind)| {
-                let kind = serde_json::from_value(serde_json::Value::String(kind)).ok()?;
-                Some(dyno_core::power::energy::PowerLogEntry { at: Timestamp(at), kind })
-            })
-            .collect())
+        let before = before.query_map([since.millis()], entry)?;
+        let from = st.query_map([since.millis()], entry)?;
+        understood("power events", before.chain(from))
     }
 
     /// Stores an alert.
@@ -561,8 +581,8 @@ impl Store {
     /// The latest alerts, newest first.
     pub fn alerts(&self, limit: u32) -> Result<Vec<Alert>> {
         let mut st = self.conn.prepare_cached("SELECT data FROM alerts ORDER BY at DESC LIMIT ?1")?;
-        let rows = st.query_map([i64::from(limit.min(1_000))], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse(&s)).collect())
+        let rows = st.query_map([i64::from(limit.min(1_000))], |r| document(r, 0))?;
+        understood("alerts", rows)
     }
 
     /// The alerts after `from` and up to `to`, newest first: how many there are, and those that can be read among the newest `limit`.
@@ -571,11 +591,13 @@ impl Store {
             .conn
             .prepare_cached("SELECT data FROM alerts WHERE at > ?1 AND at <= ?2 ORDER BY at DESC LIMIT ?3")?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = st.query_map(params![from.millis(), to.millis(), limit], |r| r.get::<_, String>(0))?;
-        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let alerts = understood(
+            "alerts",
+            st.query_map(params![from.millis(), to.millis(), limit], |r| document(r, 0))?,
+        )?;
         let count = "SELECT COUNT(*) FROM alerts WHERE at > ?1 AND at <= ?2";
         let count = self.conn.query_row(count, params![from.millis(), to.millis()], |r| r.get(0))?;
-        Ok((count, rows.iter().filter_map(|s| parse(s)).collect()))
+        Ok((count, alerts))
     }
 
     /// Alerts since `from`.
@@ -602,8 +624,8 @@ impl Store {
     /// Snapshot headers, newest first.
     pub fn snapshots(&self) -> Result<Vec<SnapshotInfo>> {
         let mut st = self.conn.prepare_cached("SELECT info FROM snapshots ORDER BY at DESC")?;
-        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse(&s)).collect())
+        let rows = st.query_map([], |r| document(r, 0))?;
+        understood("snapshots", rows)
     }
 
     /// One snapshot.
@@ -612,7 +634,10 @@ impl Store {
             .conn
             .query_row("SELECT data FROM snapshots WHERE id = ?1", [id], |r| r.get(0))
             .optional()?;
-        Ok(s.and_then(|s| parse(&s)))
+        match s {
+            None => Ok(None),
+            Some(s) => parse(&s).map(Some).ok_or(StoreError::Damaged("snapshot")),
+        }
     }
 
     /// Records a boot (once per boot time).
@@ -645,7 +670,7 @@ impl Store {
                 ready_secs: r.get::<_, Option<f64>>(2)?.map(|v| v as f32),
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Records the health score (one per hour is plenty).
@@ -668,10 +693,8 @@ impl Store {
         let mut st = self
             .conn
             .prepare_cached("SELECT at, score FROM scores WHERE at >= ?1 AND at < ?2 ORDER BY at")?;
-        let rows = st.query_map(params![from.millis(), to.millis()], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?))
-        })?;
-        Ok(rows.filter_map(|r| r.ok()).map(|(at, s)| (Timestamp(at), s)).collect())
+        let rows = st.query_map(params![from.millis(), to.millis()], |r| Ok((Timestamp(r.get(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// A small value by key.
@@ -812,6 +835,69 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list that ends where the database failed is not the whole list, and one that nobody can read is not an empty one.
+    #[test]
+    fn what_cannot_be_read_is_not_missing() {
+        const ALL: (Timestamp, Timestamp) = (Timestamp(0), Timestamp(HOUR));
+        type Reads = fn(&Store) -> Result<usize>;
+        let readers: [(&str, &str, &str, Reads); 17] = [
+            ("points", "(0, 5, ", ")", |s| Ok(s.points(Tier::Raw, ALL.0, ALL.1)?.len())),
+            ("core_points", "(0, 5, ", ")", |s| Ok(s.core_points(Tier::Raw, ALL.0, ALL.1)?.len())),
+            ("disk_free", "(", ", 5, 1, 1)", |s| Ok(s.disk_free(ALL.0, ALL.1)?.len())),
+            ("events", "(5, ", ", 'a')", |s| Ok(s.events(ALL.0, ALL.1)?.len())),
+            ("activity", "('a', 5, ", ")", |s| Ok(s.activity(9)?.len())),
+            ("alerts", "('a', 5, ", ")", |s| Ok(s.alerts(9)?.len())),
+            ("alerts", "('a', 5, ", ")", |s| Ok(s.alerts_between(ALL.0, ALL.1, 9)?.1.len())),
+            ("snapshots", "('a', 5, ", ", '')", |s| Ok(s.snapshots()?.len())),
+            ("power_events", "(5, ", ")", |s| Ok(s.power_events(ALL.0)?.len())),
+            ("changes", "(5, ", ", 'a', 'b')", |s| Ok(s.changes(ALL.0, ALL.1)?.len())),
+            ("throttle_episodes", "(5, ", ")", |s| Ok(s.throttle_episodes(ALL.0)?.len())),
+            ("issues", "('a', 5, 'b', ", ")", |s| Ok(s.issues(ALL.0, ALL.1, 9)?.len())),
+            ("baseline", "('a', 5, ", ")", |s| Ok(s.load_baseline()?.1.len())),
+            ("recorder_snapshots", "(1, 5, ", ", 1, '')", |s| Ok(s.recorder_snapshots()?.len())),
+            ("wake_schedules", "(1, ", ")", |s| Ok(s.wake_schedules()?.len())),
+            ("wol_devices", "(1, ", ")", |s| Ok(s.wol_devices()?.len())),
+            ("hardware_readings", "('ssd', 'a', 5, ", ")", |s| {
+                Ok(s.hardware_readings::<serde_json::Map<_, _>>("ssd", "a")?.len())
+            }),
+        ];
+        for (table, before, after, reads) in readers {
+            let store = Store::memory().unwrap();
+            assert_eq!(reads(&store).unwrap(), 0, "{table}: nothing is there");
+            for bad in ["X'00'", "'?'"] {
+                store.exec_for_test(&format!("DELETE FROM {table}; INSERT INTO {table} VALUES {before}{bad}{after}"));
+                let read = reads(&store);
+                // The name of a disk is only a name, and to these two lists others can still be added.
+                let one = match table {
+                    _ if bad.starts_with('X') => None,
+                    "disk_free" => Some(1),
+                    "wake_schedules" | "wol_devices" => Some(0),
+                    _ => None,
+                };
+                assert_eq!(read.as_ref().ok(), one.as_ref(), "{table}, {bad}: {read:?}");
+            }
+        }
+        let store = Store::memory().unwrap();
+        for (table, row) in [("scores", "(5, 'a')"), ("boots", "(5, 'a', 1)"), ("baseline_startup", "(X'00', 5)")] {
+            store.exec_for_test(&format!("INSERT INTO {table} VALUES {row}"));
+        }
+        assert!(store.scores(ALL.0, ALL.1).is_err() && store.boots(ALL.0, ALL.1).is_err() && store.load_baseline().is_err());
+    }
+
+    /// One row of a newer Dyno doesn't hide the others.
+    #[test]
+    fn a_row_that_is_not_understood_hides_no_other() {
+        let store = Store::memory().unwrap();
+        let e = TimelineEvent {
+            at: Timestamp(5),
+            kind: TimelineEventKind::Boot,
+            label: "Started".into(),
+        };
+        store.put_event(&e).unwrap();
+        store.exec_for_test("INSERT INTO events VALUES (6, 'of tomorrow', 'a')");
+        assert_eq!(store.events(Timestamp(0), Timestamp(9)).unwrap(), [e]);
+    }
     use dyno_core::activity::ActivityKind;
     use dyno_core::alerts::AlertKind;
 

@@ -80,6 +80,38 @@ pub struct DiskWear {
     pub power_on_hours: Option<u64>,
 }
 
+/// What one look at the drives of this computer found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DrivesRead {
+    /// Those that say how worn they are.
+    pub ssds: Vec<DiskWear>,
+    /// The names of those that answered and say nothing about wear, such as hard disks.
+    pub without_wear: Vec<String>,
+    /// Whether a drive that the system lists gave no answer, or was not asked. Nobody knows which one it is.
+    pub some_silent: bool,
+}
+
+impl DrivesRead {
+    /// Whether an SSD of this name, which used to say how worn it is, is no longer in this computer. `None`: that is not known, because it can
+    /// be the drive that gave no answer, or answers without its wear. A failing disk does both.
+    pub fn is_gone(&self, name: &str) -> Option<bool> {
+        if self.ssds.iter().any(|d| d.name == name) {
+            return Some(false);
+        }
+        (!self.some_silent && self.without_wear.iter().all(|n| n != name)).then_some(true)
+    }
+}
+
+impl From<Vec<DiskWear>> for DrivesRead {
+    /// Every drive answered, and these are all of them.
+    fn from(ssds: Vec<DiskWear>) -> DrivesRead {
+        DrivesRead {
+            ssds,
+            ..DrivesRead::default()
+        }
+    }
+}
+
 /// Capacity of the battery in whatever unit the OS gives (mWh, mAh or a percentage); only ratios are used.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

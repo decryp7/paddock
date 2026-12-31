@@ -326,11 +326,13 @@ fn what_is_set_again_has_a_button_to_its_place(cx: &mut TestAppContext) {
         ("IP lists", "add-list"),
         ("Alarms > Rules", "add-rule"),
     ];
+    // Not by its words: the sidebar has an entry with the same ones.
     let goes = |name| {
-        if !main.shows(name) {
-            main.scroll("Power > Wake devices", 0.0, -400.0);
+        let button = format!("again-{name}");
+        if !main.shows(&button) {
+            main.scroll("again-Power > Wake devices", 0.0, -400.0);
         }
-        main.click(name);
+        main.click(&button);
     };
     for (name, there) in pages {
         goes(name);

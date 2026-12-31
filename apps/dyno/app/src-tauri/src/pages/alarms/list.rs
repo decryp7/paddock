@@ -3,7 +3,7 @@
 use super::active::Active;
 use super::model::{self, also, waits, Clock};
 use crate::data;
-use crate::pages::parts::{row, said};
+use crate::pages::parts::{row, said, text};
 use crate::pages::told::{last_sent, Told};
 use dyno_core::alarms::custom::CustomAlertRule;
 use dyno_core::alarms::names;
@@ -60,7 +60,7 @@ pub(super) fn columns() -> Vec<Column> {
             .sorts(Order::Up)
             .from_width(1_450.0),
         fixed("rule", "Rule", 170.0).sorts(Order::Up).from_width(1_000.0),
-        fixed("state", "State", 196.0).sorts(Order::Up),
+        fixed("state", "State", 188.0).sorts(Order::Up),
         // Room for a date with its year and time.
         fixed("first", "First seen", 148.0).number().sorts(Order::Down).from_width(1_260.0),
         fixed("last", "Last seen", 148.0).number().sorts(Order::Down),
@@ -108,7 +108,7 @@ pub(super) fn state(state: AlarmState, cx: &App) -> Div {
     row(t.space.s2)
         .min_w(px(0.0))
         .child(dot(color, filled))
-        .child(div().min_w(px(0.0)).truncate().child(model::state(state)))
+        .child(said(t.text.body, model::state(state)).min_w(px(0.0)).truncate())
 }
 
 pub(super) struct List {
@@ -286,7 +286,16 @@ impl List {
             .min_w(px(0.0))
             .tooltip(tip(self.text(place, "alarm", cx)))
             .child(div().flex_none().w(px(8.0)).children(mark))
-            .child(div().min_w(px(0.0)).truncate().child(alarm.title.clone()))
+            .child(
+                text(t.text.body)
+                    .debug_selector({
+                        let title = alarm.title.clone();
+                        move || format!("title {title}")
+                    })
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(alarm.title.clone()),
+            )
             .children(also)
             .into_any_element()
     }

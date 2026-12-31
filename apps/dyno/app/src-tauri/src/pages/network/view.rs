@@ -41,6 +41,8 @@ pub(super) const PAUSE: Duration = Duration::from_millis(200);
 const BESIDE: f32 = 1_100.0;
 const DETAILS: f32 = 360.0;
 
+const FINDS: &str = "Finds a port, an address or a program.";
+
 const NAMES_TELL: &str =
     "Dyno asks your name server for the name of each address, so the name server learns them. This is off at every start.";
 
@@ -113,7 +115,7 @@ impl Network {
         let read = Asked::<Sockets>::kept(cx);
         let typed = look.search.clone();
         let search = cx.new(|cx| {
-            let input = InputState::new(window, cx).placeholder("Port, address or program");
+            let input = InputState::new(window, cx).placeholder("Search");
             input.default_value(typed)
         });
         let link = data::link(cx).clone();
@@ -413,7 +415,8 @@ impl Network {
         });
         let exposed = (!connections).then(|| tick("exposed-only", "Exposed only", look.exposed, |look, on| look.exposed = on));
         let quiet = |words: &'static str| said(t.text.label, words).text_color(t.colors.text_muted);
-        row(t.space.s3)
+        // Above the ports all of it shares one row from a window of 1240 on.
+        row(t.space.s2)
             .flex_none()
             .flex_wrap()
             .child(
@@ -421,7 +424,15 @@ impl Network {
                     .child(tab("tab-connections", "Connections", Tab::Connections))
                     .child(tab("tab-listening", "Listening", Tab::Listening)),
             )
-            .child(div().w(px(220.0)).child(field))
+            .child(
+                div()
+                    .id("finds")
+                    .tooltip(tip(FINDS))
+                    .flex_auto()
+                    .w(px(140.0))
+                    .max_w(px(220.0))
+                    .child(field),
+            )
             .child(row(t.space.s1).children([
                 choice("proto-all", "All", look.proto.is_none(), |look| look.proto = None),
                 choice("proto-tcp", "TCP", look.proto == Some(Proto::Tcp), |look| {

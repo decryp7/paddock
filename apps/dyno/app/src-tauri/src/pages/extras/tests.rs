@@ -81,6 +81,19 @@ fn each_tab_shows_what_the_agent_found(cx: &mut TestAppContext) {
     }
 }
 
+/// The page doesn't jump when the person changes the tab.
+#[gpui::test]
+fn the_tables_are_as_wide_on_every_tab(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.resize(1920.0, 1080.0);
+    let widths = ["tab-sleep", "tab-boot", "tab-gpu", "tab-inventory"].map(|tab| {
+        main.click(tab);
+        stage.until(tab, || main.shows("row-0") && !main.shows("table-loading"));
+        f32::from(main.bounds("table").unwrap().size.width)
+    });
+    assert!(widths.iter().all(|width| (width - widths[0]).abs() < 1.0), "{widths:?}");
+}
+
 /// Without its program a tab says why, and what is there is shown.
 #[gpui::test]
 fn a_tab_whose_program_is_missing_says_why(cx: &mut TestAppContext) {

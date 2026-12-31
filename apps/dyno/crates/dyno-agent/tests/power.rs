@@ -631,8 +631,9 @@ fn a_battery_that_cannot_be_read_is_not_plugged_in() {
 fn an_exception_that_holds_or_cannot_be_read_blocks_and_says_which() {
     let h = Harness::start();
     h.idle_on(|_| {});
-    h.fake.with(|s| s.idle_secs = Some(500));
+    // The sound first: a round of the power thread between the two would find nothing that blocks, and start the countdown.
     h.signals.set(|r| r.audio = dyno_core::metrics::Reading::Available(true));
+    h.fake.with(|s| s.idle_secs = Some(500));
     let IdleView::Watching { blockers, .. } = h.tick(1_000) else {
         panic!("not watching")
     };

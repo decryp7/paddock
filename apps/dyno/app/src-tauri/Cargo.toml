@@ -93,6 +93,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 dyno-platform = { workspace = true, features = ["test-support"] }
 # Its benchmarks run through a stand-in there.
 dyno-agent = { workspace = true, features = ["test-support"] }
+# Throw-away keys, for a release that is signed in a test.
+paddock-updater = { path = "../../../../crates/paddock-updater", features = ["test-support"] }
 tempfile.workspace = true
 # Writes the PNGs of the tray style sheet (examples/tray_style_sheet.rs).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }

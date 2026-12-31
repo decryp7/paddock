@@ -2,7 +2,7 @@
 //! kind, device and time, the JSON document in `data`) and `throttle_episodes` (one row per finished throttling
 //! episode). Added with `IF NOT EXISTS` like the other late tables.
 
-use super::{json, parse, Result, Store};
+use super::{document, json, understood, Result, Store};
 use dyno_core::throttle::ThrottleEpisode;
 use dyno_core::time::{Timestamp, DAY};
 use rusqlite::{params, OptionalExtension};
@@ -57,13 +57,10 @@ impl Store {
             "SELECT at, data FROM (SELECT at, data FROM hardware_readings WHERE kind = ?1 AND device = ?2 ORDER BY at DESC LIMIT ?3) ORDER BY at",
         )?;
         let rows = st.query_map(params![kind, device, MAX_READINGS], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            let at = Timestamp(r.get(0)?);
+            Ok(document(r, 1)?.map(|read| (at, read)))
         })?;
-        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(at, s)| parse::<T>(&s).map(|d| (Timestamp(at), d)))
-            .collect())
+        understood("readings of the disks and the battery", rows)
     }
 
     /// When the newest reading of a device was stored.
@@ -94,19 +91,12 @@ impl Store {
         let mut st = self
             .conn
             .prepare("SELECT data FROM throttle_episodes WHERE start >= ?1 ORDER BY start DESC")?;
-        let rows = st.query_map([from.millis()], |r| r.get::<_, String>(0))?;
-        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows
-            .iter()
-            .filter_map(|s| parse::<ThrottleEpisode>(s))
-            .map(|mut e| {
-                // Rows saved before episodes had an id get theirs from when they began.
-                if e.id.is_empty() {
-                    e.id = ThrottleEpisode::id_for(e.start);
-                }
-                e
-            })
-            .collect())
+        let mut episodes: Vec<ThrottleEpisode> = understood("throttling", st.query_map([from.millis()], |r| document(r, 0))?)?;
+        // Rows saved before episodes had an id get theirs from when they began.
+        for e in episodes.iter_mut().filter(|e| e.id.is_empty()) {
+            e.id = ThrottleEpisode::id_for(e.start);
+        }
+        Ok(episodes)
     }
 
     /// When Dyno first saw this machine: stored on the first call, the same afterwards.

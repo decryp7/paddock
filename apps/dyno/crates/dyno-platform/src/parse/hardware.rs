@@ -142,6 +142,15 @@ pub fn parse_smartctl_ssd(json: &str) -> Option<DiskWear> {
     (wear.percent_used.is_some() || wear.bytes_written.is_some()).then_some(wear)
 }
 
+/// The name of a drive whose answer smartctl could read. `None`: it gave none.
+pub fn parse_smartctl_name(json: &str) -> Option<String> {
+    if smartctl_refusal_kind(json).is_some() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(json).ok()?;
+    Some(v["model_name"].as_str()?.trim().to_owned())
+}
+
 /// `None`: the key is not in it, or no number follows.
 fn first_number(text: &str, key: &str) -> Option<u64> {
     let pat = format!("\"{key}\" = ");
