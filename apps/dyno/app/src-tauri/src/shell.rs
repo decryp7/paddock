@@ -8,6 +8,7 @@ use crate::health::Hub;
 use crate::link::{Agent, AgentLink, LiveVotes, Sink};
 use crate::logging;
 use crate::login::{self, LoginSystem};
+use crate::pages::saved::change_with;
 use crate::popover::{Ask, PopoverModel};
 use crate::tray_model::{items_from_settings, parse_items, Throttle, TrayItems};
 use dyno_core::activity::ActivityEntry;
@@ -134,6 +135,8 @@ pub struct Shell {
     updates: AtomicU64,
     /// `launchAtLogin` as last applied (None until the agent has told us).
     launch_at_login: Arc<Mutex<Option<bool>>>,
+    #[cfg(test)]
+    knows_the_agent: AtomicBool,
     /// Applies the Start-at-login switch off the calling thread.
     login_switch: login::SwitchWorker,
     /// The last agent status, replayed to windows that opened after it was pushed.
@@ -248,6 +251,8 @@ impl Shell {
             throttle: Mutex::new(Throttle::new(TRAY_INTERVAL)),
             updates: AtomicU64::new(0),
             launch_at_login: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            knows_the_agent: AtomicBool::new(false),
             login_switch: login::SwitchWorker::default(),
             status: Mutex::new(None),
             notifications: std::sync::atomic::AtomicBool::new(true),
@@ -420,6 +425,11 @@ impl Shell {
         self.updates.load(Ordering::SeqCst)
     }
 
+    /// Somebody saved the settings: every page that shows one hears it.
+    pub(crate) fn settings_saved(&self, settings: &Settings) {
+        self.front.tell(Push::Settings(Box::new(settings.clone())));
+    }
+
     /// The agent's settings are known (at connect, and after every save): the tray follows them, and a changed
     /// `launchAtLogin` registers or removes the login items. The first sight only records the value: Dyno never
     /// registers itself unasked.
@@ -495,23 +505,24 @@ impl Shell {
         login::undo_if_refused(started, &value, wanted, previous)
     }
 
+    /// Whether the agent's first answers were heard: power, Wake-on-LAN, settings, and what follows from them at a start.
+    #[cfg(test)]
+    pub(crate) fn knows_the_agent(&self) -> bool {
+        self.knows_the_agent.load(Ordering::SeqCst)
+    }
+
     /// Start at login as the person's switch wants it, with its end. Blocking: it asks the agent and waits for the system.
     ///
     /// # Errors
     /// Why it was not changed.
     pub fn switch_login(&self, on: bool, commands: &crate::commands::Commands, link: &Arc<AgentLink>) -> Result<(), String> {
         let ended = self.login_switch.outcome();
-        let ask = |request| commands.ask(request).map_err(|e| e.message);
-        let not_an_answer = || "Dyno's agent gave another answer than its settings. Quit Dyno and open it again.".to_string();
-        let Reply::Settings(mut settings) = ask(Request::Settings)? else {
-            return Err(not_an_answer());
-        };
         // Saved first: the service's own manager reads there whether it is wanted.
-        if settings.launch_at_login != on {
+        let wants = |settings: &mut Settings| {
             settings.launch_at_login = on;
-            let base_revision = Some(settings.revision);
-            ask(Request::SaveSettings { settings, base_revision })?;
-        }
+            Ok(())
+        };
+        change_with(commands, wants).map_err(|e| e.message)?;
         if !self.login_switch.busy() {
             if let Ok(ended) = ended.try_recv() {
                 return ended;
@@ -928,6 +939,8 @@ impl Sink for Shell {
             Ok(_) => {}
             Err(e) => logging::warn(&format!("could not read the settings: {}", e.message)),
         }
+        #[cfg(test)]
+        self.knows_the_agent.store(true, Ordering::SeqCst);
     }
 }
 

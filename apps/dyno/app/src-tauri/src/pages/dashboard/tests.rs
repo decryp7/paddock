@@ -6,9 +6,15 @@ use super::source::Source;
 use super::view::Dashboard;
 use crate::app::tests::Stage;
 use crate::data;
+use crate::data::tests::{shut, tell};
 use crate::dto::CommandError;
+use crate::front::Push;
+use crate::testrig::live;
+use dyno_core::diagnosis::Diagnosis;
 use dyno_core::history::HistoryRange;
+use dyno_core::metrics::Reading;
 use dyno_core::protocol::{History, Reply};
+use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit, SurfaceView};
 use gpui::test_support::Page;
@@ -400,6 +406,48 @@ fn the_choices_and_the_last_check_survive_a_change_of_the_page(cx: &mut TestAppC
     let chosen = again.known(&stage, |known, _| known.chosen.range);
     assert_eq!(chosen, HistoryRange::Week);
     stage.until("the last check is there", || again.page.shows("Check again"));
+}
+
+/// The figures beside the last verdict are those of now, so the verdict says from when it is.
+#[gpui::test]
+fn the_last_check_says_when_it_was_made(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    stage.until("it can be asked", || dash.page.shows("Check now"));
+    shut(&stage);
+    let nine = Timestamp(1_800_003_600_000);
+    let headline = "Nothing slows it down".into();
+    let verdict = Diagnosis {
+        at: nine,
+        window_secs: 60,
+        headline,
+        causes: Vec::new(),
+    };
+    let source = dash.source(&stage);
+    let answer = Ok(Found::Diagnosis(verdict));
+    stage
+        .cx
+        .update(|cx| source.update(cx, |s, cx| s.answer(Topic::Diagnosis, answer, cx)));
+    let mut later = live(5.0);
+    later.system.at = Timestamp(nine.0 + 5 * 3_600_000);
+    tell(&stage, Push::Live(Box::new(later)));
+    assert!(dash.page.shows("Checked at 09:00"));
+}
+
+/// What only the helper reads leads to the helper.
+#[gpui::test]
+fn a_temperature_leads_to_the_helper(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::Temperature);
+    let (span, at) = (None, None);
+    dash.edit(&stage, Edit::Add { widget, span, at });
+    shut(&stage);
+    let mut update = live(5.0);
+    update.system.temperatures = Reading::unavailable("off");
+    update.via.temperatures = ReadVia::needs_admin("The sensors");
+    tell(&stage, Push::Live(Box::new(update)));
+    stage.until("the way to it is there", || dash.page.shows("whence-step"));
 }
 
 /// What was typed stays until the agent has stored it.

@@ -1,9 +1,11 @@
 //! The window with the settings.
 
-use super::{AddedPart, OpenPart, Parts, Started, change, get, values, waiting};
+use super::elsewhere::{self, Others};
+use super::{AddedPart, OpenPart, Parts, Started, change, overview, values, waiting};
 use crate::dialogs::{Choice as Answer, Question, ask};
 use crate::ending::{self, Way};
 use crate::frame::Frame;
+use crate::state::Shows;
 use crate::windows;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState, TextareaState};
@@ -37,8 +39,11 @@ enum Control {
 }
 
 struct Row {
+    kind: FieldKind,
     control: Control,
     wrong: Option<SharedString>,
+    /// What could not be stored just now, though it is allowed.
+    again: Option<Value>,
     _heard: Option<Subscription>,
 }
 
@@ -89,19 +94,16 @@ pub(super) struct View {
     said: SharedString,
     /// Why a change could not be stored.
     failed: Option<SharedString>,
-    _heard: [Subscription; 2],
+    _heard: [Subscription; 3],
 }
 
 impl View {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let shown = get(cx).map(|s| s.overview()).unwrap_or_else(|| SettingsOverview {
-            sections: Vec::new(),
-            restart_pending: false,
-            problem: None,
-        });
+        let shown = overview(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-search")));
         let heard = [
             cx.observe_global_in::<Started>(window, Self::look_again),
+            cx.observe_global_in::<Others>(window, Self::look_again),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
         let mut view = Self {
@@ -118,20 +120,13 @@ impl View {
                 .collect(),
             advanced: false,
             search,
-            focus: shown.sections.iter().map(|s| (s.section.id.clone(), cx.focus_handle())).collect(),
+            focus: HashMap::new(),
             said: t("settings-hint"),
             failed: None,
             shown,
             _heard: heard,
         };
-        for SectionView { section, values } in view.shown.sections.clone() {
-            for field in section.fields {
-                let value = values.get(&field.key).cloned().unwrap_or_default();
-                let name = (section.id.clone(), field.key.clone());
-                let row = Self::row(&name, &field, &value, window, cx);
-                view.rows.insert(name, row);
-            }
-        }
+        view.make_rows(window, cx);
         view.section = view.places().first().map(|s| s.section.id.clone()).unwrap_or_default();
         view.turn(window, cx);
         let this = cx.weak_entity();
@@ -140,6 +135,21 @@ impl View {
             this.update(cx, |view, cx| view.finish_all(window, cx)).unwrap_or(None)
         });
         view
+    }
+
+    /// Makes what is missing for the sections of now. A choice between other values is another row.
+    fn make_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for SectionView { section, values } in self.shown.sections.clone() {
+            self.focus.entry(section.id.clone()).or_insert_with(|| cx.focus_handle());
+            for field in section.fields {
+                let name = (section.id.clone(), field.key.clone());
+                if self.rows.get(&name).is_none_or(|row| row.kind != field.kind) {
+                    let value = values.get(&field.key).cloned().unwrap_or_default();
+                    let row = Self::row(&name, &field, &value, window, cx);
+                    self.rows.insert(name, row);
+                }
+            }
+        }
     }
 
     fn row(name: &Name, field: &SettingField, value: &Value, window: &mut Window, cx: &mut Context<Self>) -> Row {
@@ -176,8 +186,10 @@ impl View {
             }
         };
         Row {
+            kind: field.kind.clone(),
             control,
             wrong: None,
+            again: None,
             _heard: heard,
         }
     }
@@ -188,6 +200,7 @@ impl View {
                 // The person repairs it.
                 if let Some(row) = self.rows.get_mut(name) {
                     row.wrong = None;
+                    row.again = None;
                 }
                 cx.notify();
             }
@@ -219,18 +232,19 @@ impl View {
     /// Stores a value; `null` is the default. The change is made also when the task is dropped, but its end shows only while it is kept.
     fn store(&mut self, name: &Name, value: Value, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let (sent, key) = (self.rows.get(name).and_then(|r| r.text(cx)), name.1.clone());
-        let changing = change(&name.0, json!({ key: value }), cx);
+        let changing = change(&name.0, json!({ key: value.clone() }), cx);
         let name = name.clone();
         cx.spawn_in(window, async move |view, cx| {
             let result = changing.await;
             // The window may be closed by now; the change is made all the same.
-            gpui::if_there(view.update_in(cx, |view, window, cx| view.stored(&name, sent, result, window, cx)));
+            gpui::if_there(view.update_in(cx, |view, window, cx| view.stored(&name, value, sent, result, window, cx)));
         })
     }
 
     fn stored(
         &mut self,
         name: &Name,
+        value: Value,
         sent: Option<String>,
         result: Result<paddock_settings::SetResult, SettingsError>,
         window: &mut Window,
@@ -239,6 +253,7 @@ impl View {
         self.look_again(window, cx);
         let Some((field, now)) = self.find(name) else { return };
         // Without the changes that other settings of the same save caused, there is one error at most; a set as a whole has no key.
+        let mut again = None;
         let wrong = match result {
             Ok(result) => {
                 let wrong = result.errors.into_iter().next().map(|e| e.message);
@@ -254,6 +269,10 @@ impl View {
                 self.said = SharedString::default();
                 None
             }
+            Err(SettingsError::Apply { message, .. }) => {
+                again = Some(value);
+                Some(message)
+            }
             Err(e) => Some(e.to_string()),
         };
         let Some(row) = self.rows.get_mut(name) else { return };
@@ -262,12 +281,14 @@ impl View {
         if let Some(wrong) = wrong {
             if still {
                 row.wrong = Some(wrong.into());
+                row.again = again;
             }
             if sent.is_none() {
                 row.set(&field.kind, &now, window, cx);
             }
         } else {
             row.wrong = None;
+            row.again = None;
             if still {
                 row.set(&field.kind, &now, window, cx);
             }
@@ -277,7 +298,7 @@ impl View {
 
     /// Takes over what changed, here or elsewhere. What the person is typing stays.
     fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new) = get(cx).map(|s| s.overview()) else { return };
+        let new = overview(cx);
         for SectionView { section, values } in &new.sections {
             for field in &section.fields {
                 let name = (section.id.clone(), field.key.clone());
@@ -293,6 +314,7 @@ impl View {
             }
         }
         self.shown = new;
+        self.make_rows(window, cx);
         self.turn(window, cx);
         cx.notify();
     }
@@ -539,7 +561,22 @@ impl View {
         let t = Theme::get(cx);
         let found = self.found(asked);
         let nothing = found.is_empty() && !asked.is_empty();
+        // Said once, also when the search finds several such sections.
+        let first = found
+            .iter()
+            .find(|(s, fields, _)| !fields.is_empty() && elsewhere::known(&s.section.id, cx).is_some());
+        let first = first.map(|(s, ..)| s.section.id.clone());
         let sections = found.into_iter().map(|(s, fields, parts)| {
+            let known = elsewhere::known(&s.section.id, cx);
+            let shows = known.map(|k| k.shows());
+            let is_now = matches!(shows, None | Some(Shows::Value(()) | Shows::Again(..)));
+            let state = known.filter(|_| !is_now && first.as_ref() == Some(&s.section.id));
+            let state = state.map(|k| k.draw("elsewhere", |_, _, cx| elsewhere::again(cx), None, |()| div(), cx));
+            let fields: Vec<_> = match shows {
+                _ if is_now => fields.into_iter().map(|f| self.setting(s, f, cx).into_any_element()).collect(),
+                Some(Shows::Old(..)) => fields.into_iter().map(|f| Self::only_seen(s, f, cx).into_any_element()).collect(),
+                _ => Vec::new(),
+            };
             let title = div()
                 .text_size(t.text.title.size)
                 .line_height(t.text.title.line)
@@ -555,7 +592,8 @@ impl View {
                         .child(title)
                         .children(about.map(|a| div().text_color(t.colors.text_muted).child(a))),
                 )
-                .children(fields.into_iter().map(|f| self.setting(s, f, cx)))
+                .children(state)
+                .children(fields)
                 .children(
                     parts
                         .into_iter()
@@ -576,6 +614,19 @@ impl View {
                     .child(text)
             }))
             .children(sections)
+    }
+
+    /// A setting with a value that may not be the one of now.
+    fn only_seen(s: &SectionView, field: &SettingField, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = Theme::get(cx);
+        let value = s.values.get(&field.key).cloned().unwrap_or_default();
+        let id = format!("seen-{}.{}", s.section.id, field.key);
+        div()
+            .debug_selector(move || id)
+            .flex()
+            .gap(t.space.s4)
+            .child(div().flex_1().min_w(px(0.0)).child(field.label.clone()))
+            .child(div().text_color(t.colors.text_muted).child(values::words(&field.kind, &value)))
     }
 
     fn setting(&self, s: &SectionView, field: &SettingField, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -661,7 +712,17 @@ impl View {
             let click = cx.listener(move |view: &mut Self, _, window, cx| view.store(&name, Value::Null, window, cx).detach());
             Button::new(SharedString::from(format!("reset-{id}")), Kind::Quiet, label).on_click(click)
         });
-        let more = !badges.is_empty() || reset.is_some();
+        let again = row.and_then(|r| r.again.clone()).map(|value| {
+            let to = (s.section.id.clone(), field.key.clone());
+            let click = cx.listener(move |view: &mut Self, _, window, cx| view.store(&to, value.clone(), window, cx).detach());
+            Button::new(
+                SharedString::from(format!("again-{id}")),
+                Kind::Ordinary,
+                gpui::text::t("state-again"),
+            )
+            .on_click(click)
+        });
+        let more = !badges.is_empty() || reset.is_some() || again.is_some();
         div().flex().flex_col().gap(t.space.s1).child(control).when(more, |d| {
             d.child(
                 div()
@@ -669,6 +730,7 @@ impl View {
                     .items_center()
                     .gap(t.space.s2)
                     .children(badges)
+                    .children(again)
                     .child(div().flex_1())
                     .children(reset),
             )

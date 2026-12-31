@@ -35,6 +35,7 @@ use dyno_core::disk::volume::{freshness_of, Freshness, Volume};
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Overhead, Reply, Request};
+use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -103,6 +104,7 @@ tells!(
     Answer<DiskScanStatus>,
     Answer<PopoverSurfaceValues>,
     Answer<PowerView>,
+    Answer<Settings>,
     Answer<Vec<Volume>>,
     Answer<WakesView>,
     Answer<WolView>,
@@ -206,6 +208,12 @@ impl Link {
         self.bridge.clone()
     }
 
+    /// Whether the windows have heard that the agent answers.
+    #[cfg(test)]
+    pub(crate) fn knows_the_agent(&self) -> bool {
+        self.known.is_some()
+    }
+
     fn hears(&mut self, waiting: Waiting, cx: &mut Context<Self>) {
         for (push, from) in waiting.newest.into_iter().chain(waiting.in_order) {
             self.hear(push, from, cx);
@@ -257,6 +265,7 @@ impl Link {
             Push::Wakes(x) => tell!(*x),
             Push::WidgetLayout(x) => cx.emit(x),
             Push::Navigate(x) => cx.emit(x),
+            Push::Settings(x) => tell!(*x),
             Push::Tray(x) => cx.emit(x),
         }
     }
@@ -588,4 +597,4 @@ pub(crate) fn said<T>(said: Result<T, CommandError>, cx: &App) -> Answer<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
