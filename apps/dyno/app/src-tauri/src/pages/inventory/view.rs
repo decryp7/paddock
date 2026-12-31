@@ -4,7 +4,7 @@ use super::model::{cell, cores, drive, facts, hint_tone, maker, slots, speed, ta
 use crate::data::{Asked, Came, Counts, From, How, Question};
 use crate::pages::parts::{badge, card, column, heading, in_place, note, row, said, text, title, Tone};
 use crate::pages::source::source;
-use crate::pages::words::{memory, Short};
+use crate::pages::words::memory;
 use dyno_core::inventory::{FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, SystemInventory};
 use dyno_core::protocol::{Reply, Request};
 use gpui::button::{Button, Kind};
@@ -76,10 +76,7 @@ impl Rows for Modules {
     }
 
     fn cell(&self, place: u64, column: &'static str, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        match cell(self.0 .0.get(place as usize)?, column, Region::get(cx)) {
-            Short::Says(_) => None,
-            sign => Some(sign.draw(cx)),
-        }
+        cell(self.0 .0.get(place as usize)?, column, Region::get(cx)).cell(cx)
     }
 }
 

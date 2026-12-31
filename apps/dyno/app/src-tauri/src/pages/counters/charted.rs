@@ -123,6 +123,7 @@ impl Rows for Charts {
                     .tooltip(tip(whole));
                 Some(cell.into_any_element())
             }
+            // A number with its unit is never cut in this column.
             "value" => {
                 let value = line.value(Region::get(cx));
                 let named = match &value {

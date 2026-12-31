@@ -314,16 +314,16 @@ fn a_set_is_saved_and_comes_back_after_its_deletion(cx: &mut TestAppContext) {
     main.click("chart \\Memory\\Free").click("as-set");
     main.type_text("My disks").click("save-set");
     stage.until("it is saved", || main.shows("Saved the set “My disks”"));
-    main.click("chart-none").click("counter-sets");
-    stage.until("it is in the list", || main.shows("My disks (1)"));
-    main.click("My disks (1)");
+    stage.until("it is counted", || main.shows("Sets (1) ▾"));
+    main.click("chart-none").click("counter-sets").click("My disks (1)");
     assert!(main.shows("1 of 32"));
     main.click("counter-sets").click("Delete “My disks”");
-    stage.until("it is gone", || main.shows("Deleted the set “My disks”"));
+    stage.until("it is gone", || main.shows("Deleted the set “My disks”") && main.shows("Sets ▾"));
     main.click("undo");
     stage.until("it is back", || main.shows("Restored the set “My disks”"));
+    stage.until("it is counted again", || main.shows("Sets (1) ▾"));
     main.click("counter-sets");
-    stage.until("it is in the list again", || main.shows("My disks (1)"));
+    assert!(main.shows("My disks (1)"));
 }
 
 /// The charted values are asked for again when another agent answers, and what the person charted and opened stays. The list of counters may
@@ -432,21 +432,26 @@ fn a_page_that_was_left_reads_nothing(cx: &mut TestAppContext) {
         main.shows("No alerts, restarts or network changes in this window.")
     });
     let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
-    // So often it is read while some seconds go by for the windows, with an answer of the agent in each of them.
-    let reads = || {
-        let before = stage.agent.fake.counters.reads();
-        for _ in 0..6 {
-            stage.cx.executor().advance_clock(Duration::from_secs(2));
-            stage.cx.run_until_parked();
-            commands.ask(Request::Settings).unwrap();
-        }
-        stage.agent.fake.counters.reads() - before
+    let reads = || stage.agent.fake.counters.reads();
+    // Some seconds go by for the windows, and the agent has the time to answer.
+    let goes_by = || {
+        stage.cx.executor().advance_clock(Duration::from_secs(2));
+        stage.cx.run_until_parked();
+        commands.ask(Request::Settings).unwrap();
+        stage.cx.run_until_parked();
     };
-    let there = reads();
-    assert!(there >= 2, "{there}");
+    let before = reads();
+    stage.until("it is read again and again", || {
+        goes_by();
+        reads() >= before + 3
+    });
     main.click("lifespan");
+    let before = reads();
+    for _ in 0..30 {
+        goes_by();
+    }
     // One may still have been on its way.
-    let gone = reads();
+    let gone = reads() - before;
     assert!(gone <= 1, "{gone} readings after the page was left");
 }
 
