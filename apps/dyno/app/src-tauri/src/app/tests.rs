@@ -1,4 +1,5 @@
 use super::*;
+use crate::background::in_test::under_way;
 use crate::front::Push;
 use crate::link::ports::Launcher;
 use crate::link::Sink;
@@ -15,7 +16,7 @@ use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::Memory;
 use paddock_desktop::windows::Ended;
-use paddock_testkit::wait::wait_until;
+use paddock_testkit::wait::{wait_for_seen, wait_until};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
@@ -421,8 +422,55 @@ impl Drop for Stage {
         if !std::thread::panicking() {
             let same = self.cx.update(gpui::press::twins);
             assert_eq!(same, Vec::<String>::new(), "things to click with one id");
+            // An answer that comes when the program is gone would end the test. The end closes what a thread may still wait for.
+            self.cx.quit();
+            wait_for_seen("the end of what the test began on other threads", || {
+                let runs = under_way();
+                self.cx.run_until_parked();
+                (runs.is_empty() && under_way().is_empty()).then_some(()).ok_or(runs)
+            });
         }
     }
+}
+
+/// The last press of a test may still be under way when the test is over.
+#[gpui::test]
+fn a_test_ends_after_the_work_that_it_began(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (lets_go, holds) = std::sync::mpsc::channel::<()>();
+    let went_on = Rc::new(std::cell::Cell::new(false));
+    let notes = went_on.clone();
+    stage.until("nothing is under way", || under_way().is_empty());
+    let from = stage.cx.update(|cx| {
+        // It lets go only when the program ends, as an open dialog does.
+        let mut lets_go = Some(lets_go);
+        cx.on_app_quit(move |_| {
+            drop(lets_go.take());
+            std::future::ready(())
+        })
+        .detach();
+        let (from, asked) = (line!(), data::beside(cx, move || Ok(holds.recv().is_err())));
+        cx.spawn(async move |cx| {
+            let ended = asked.await.unwrap();
+            cx.update(|_| notes.set(ended));
+        })
+        .detach();
+        from
+    });
+    let runs = under_way();
+    assert!(runs.len() == 1 && runs[0].contains(&format!("tests.rs:{from}:")), "{runs:?}");
+    drop(stage);
+    assert!(went_on.get());
+}
+
+/// The wait at the end of a test hides nothing that stays for ever.
+#[gpui::test]
+fn a_handle_that_nobody_drops_still_ends_a_test(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    std::mem::forget(stage.cx.update(|cx| cx.new(|_| ())));
+    let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(stage)));
+    let why = ends.unwrap_err().downcast::<String>().unwrap();
+    assert!(why.contains("leaked handles"), "{why}");
 }
 
 /// For a refused folder nothing runs that would read or write in it.
