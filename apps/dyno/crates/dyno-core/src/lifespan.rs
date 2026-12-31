@@ -198,6 +198,8 @@ pub struct BatteryFacts<'a> {
     pub name: &'a str,
     /// The maker's rated cycles, when known.
     pub rated_cycles: Option<u32>,
+    /// Which battery it is, when the computer has several.
+    pub place: Option<crate::hardware::BatteryPlace>,
 }
 
 fn days_between(a: Timestamp, b: Timestamp) -> f64 {
@@ -500,14 +502,20 @@ pub fn battery_life(facts: &BatteryFacts<'_>, readings: &[CapacityPoint], now: T
         );
     };
     let span = seg.first().map_or(0.0, |f| days_between(f.at, last.at));
-    let note = restart_note(restarted, "battery");
+    let mut note = restart_note(restarted, "battery");
+    if let Some(place) = facts.place {
+        note += &format!(
+            " This is battery {} of {}. Dyno does not forecast the others.",
+            place.number, place.of
+        );
+    }
     let mut f = LifeForecast {
         subject: LifeSubject::Battery,
         name: facts.name.into(),
         outcome: LifeOutcome::NoWearDetected,
         confidence: Confidence::Low,
         headline: String::new(),
-        explanation: String::new(),
+        explanation: note.trim_start().into(),
         basis: vec![Evidence::new(
             "Holds",
             format!("{:.0}% of its original charge", last.health_percent),
@@ -806,6 +814,7 @@ mod tests {
         BatteryFacts {
             name: "Battery",
             rated_cycles: rated,
+            place: None,
         }
     }
 
@@ -863,6 +872,25 @@ mod tests {
             battery_life(&bat(None), &nan, t(0.0)).outcome,
             LifeOutcome::Unavailable { .. }
         ));
+    }
+
+    /// Whatever the forecast says, nobody may take it for that of all batteries.
+    #[test]
+    fn one_of_several_batteries_is_named_as_such() {
+        let two = BatteryFacts {
+            place: crate::hardware::BatteryPlace::among(1, 2),
+            ..bat(None)
+        };
+        let now = t(224.0);
+        for points in [cap(8, 96.0, 0.5), cap(8, 84.0, 1.0), cap(8, 95.0, 0.0), cap(0, 99.0, 0.0)] {
+            let said = |facts: &BatteryFacts<'_>| battery_life(facts, &points, now).explanation;
+            assert!(
+                said(&two).ends_with("This is battery 1 of 2. Dyno does not forecast the others."),
+                "{}",
+                said(&two)
+            );
+            assert!(!said(&bat(None)).contains("This is battery"));
+        }
     }
 
     #[test]

@@ -39,6 +39,7 @@ impl std::fmt::Display for FirewallParseError {
     }
 }
 
+/// Empty is an answer: it is only shown, in the message that a text was not understood.
 fn first_line(text: &str) -> String {
     text.lines()
         .map(str::trim)
@@ -176,6 +177,8 @@ pub fn alf_view(
 // ---------------------------------------------------------------- pf
 
 /// `pfctl -s info`: "Status: Enabled for 0 days ..." or "Status: Disabled".
+///
+/// `None`: it says neither.
 pub fn parse_pf_status(text: &str) -> Option<bool> {
     let line = text.lines().map(str::trim).find(|l| l.starts_with("Status:"))?;
     let rest = line.trim_start_matches("Status:").trim().to_ascii_lowercase();
@@ -287,6 +290,8 @@ const PF_OTHER_LINES: [&str; 9] = [
 
 /// `pfctl -a '*' -s rules`: one rule per line, those of an anchor in a block of braces, and how many rules are not understood or stand in
 /// a block that holds only for some traffic.
+///
+/// Empty is an answer: `pfctl` prints nothing without rules, and every line that is not understood is counted.
 pub fn parse_pf_rules(text: &str) -> (Vec<FirewallRule>, u32) {
     let (mut out, mut left_out) = (Vec::new(), 0_u32);
     // For each block around this line, whether its rules hold for all traffic.

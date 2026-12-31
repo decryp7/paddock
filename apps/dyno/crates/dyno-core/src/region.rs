@@ -17,6 +17,8 @@ pub fn country_from_locale(locale: &str) -> Option<String> {
 }
 
 /// The country in the output of `reg query "HKCU\Control Panel\International\Geo" /v Name` (`    Name    REG_SZ    SG`).
+///
+/// `None`: it names no country with two letters.
 pub fn country_from_windows_geo(output: &str) -> Option<String> {
     output
         .lines()

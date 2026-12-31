@@ -15,7 +15,7 @@ pub mod linux;
 pub mod spec;
 
 use dyno_core::names::{self, AGENT_FOLDER, LOGIN};
-use dyno_platform::process::{command, run_with_timeout};
+use dyno_platform::process::{command, run_to_its_end};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ impl Runner for SystemRunner {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<(bool, String), String> {
         let mut cmd = command(program);
         cmd.args(args);
-        let out = run_with_timeout(cmd, Duration::from_secs(20)).map_err(|e| e.to_string())?;
+        let out = run_to_its_end(cmd, Duration::from_secs(20)).map_err(|e| e.to_string())?;
         Ok((out.status.success(), out.stdout().map_err(|e| e.to_string())?))
     }
 }
@@ -111,7 +111,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
     if in_bundle {
         return Err(
             "this paddock-dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
-             (System Settings > General > Login Items, or Dyno's Settings > Launch at login); `service` commands would \
+             (System Settings > General > Login Items, or Dyno's settings, Start at login); `service` commands would \
              conflict with that registration, so they are not available here"
                 .into(),
         );
@@ -277,7 +277,7 @@ impl Service {
             }
             Status::NotKnown(why) => Err(format!(
                 "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
-                 `paddock-dyno-agent service install` registers it again."
+                 `dyno agent service install` registers it again."
             )),
             _ => Ok(false),
         }

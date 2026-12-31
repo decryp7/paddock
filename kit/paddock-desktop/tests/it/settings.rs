@@ -5,7 +5,7 @@ use gpui::{AppContext, Task, TestAppContext, VisualTestContext};
 use paddock_desktop::settings::Part;
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
 use paddock_desktop::system::{self, Seen};
-use paddock_desktop::windows::LastWork;
+use paddock_desktop::windows::{Ended, LastWork};
 use paddock_desktop::{dialogs, settings, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -695,17 +695,18 @@ fn quit_with_a_second_of_work(app: &App) {
     let second = Duration::from_secs(1);
     let ended = app.restarted.clone();
     app.cx.update(|cx| {
-        windows::before_end("the agent", cx, move |cx| LastWork {
+        windows::before_end("the agent", cx, move |_, cx| LastWork {
             limit: second * 5,
             task: {
                 let timer = cx.background_executor().timer(second);
                 cx.background_spawn(async move {
                     timer.await;
-                    Ok(())
+                    Ok(Ended::Everything)
                 })
             },
             must_end: false,
             if_stays: None,
+            if_ends: None,
         });
         windows::end(cx, move |_| ended.set(true));
     });

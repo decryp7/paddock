@@ -9,7 +9,7 @@ use crate::counters::Entry;
 use crate::{HardwareReaders, NetworkPorts, Platform};
 use dyno_core::counters::{CounterKind, CounterUnit};
 use dyno_core::facts::SystemFacts;
-use dyno_core::metrics::{CpuSample, DiskIo, MemoryPressure, MemorySample, Reading, SystemSample};
+use dyno_core::metrics::{CpuSample, DiskIo, DiskRates, MemoryPressure, MemorySample, Reading, SystemSample};
 use dyno_core::ports::{
     FactsSource, FileLocks, NetworkLinks, NetworkSockets, PlatformError, ProcessSource, ProcessTraffic, ReverseDns, StartupItems,
     SystemSensors, Unread, UserActivity,
@@ -580,12 +580,11 @@ pub fn quiet_sample(at: Timestamp) -> SystemSample {
         },
         disks: Vec::new(),
         disk_io: DiskIo {
-            read_bps: 0.0,
-            write_bps: 0.0,
+            rates: Reading::Available(DiskRates::default()),
             queue: Reading::unavailable("Fake"),
             busy: Reading::unavailable("Fake"),
         },
-        network: Vec::new(),
+        network: Reading::Available(Vec::new()),
         gpu: Reading::unavailable("Fake"),
         battery: Reading::Available(None),
         temperatures: Reading::unavailable("Fake"),

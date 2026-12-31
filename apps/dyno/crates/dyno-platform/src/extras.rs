@@ -141,6 +141,8 @@ pub struct BootFacts {
 }
 
 /// A time in the log of Windows. One that can't be read is counted by whoever asks.
+///
+/// `None`: it is not a time.
 fn windows_time(text: &str) -> Option<Timestamp> {
     // conformance: dropped-error — the page says how many could not be read
     let at = text.trim().parse::<jiff::Timestamp>().ok()?;

@@ -106,9 +106,8 @@ pub fn words(e: &ServiceError) -> String {
     match e {
         ServiceError::SwitchedOff => format!(
             "The agent's unit is switched off ({unit}.service is disabled). Dyno never switches it back on for you: run \
-             `systemctl --user enable --now {unit}.service`, or turn Launch at login off and on in Settings after removing it with \
-             `{} service uninstall`",
-            names::AGENT,
+             `systemctl --user enable --now {unit}.service`, or remove it with `dyno agent service uninstall` and turn Start at \
+             login off and on in the settings",
             unit = LOGIN.unit,
         ),
         other => other.to_string(),

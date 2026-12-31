@@ -1,7 +1,7 @@
 //! Parsers for what the OS and its tools say about CPU speed limits, SSD wear and battery capacity: `pmset -g therm`,
 //! `smartctl -j`, `ioreg -rn AppleSmartBattery` and `powercfg /batteryreport /xml`. Pure, compiled on every OS.
 
-use dyno_core::hardware::{BatteryCapacity, DiskWear, OsThrottle};
+use dyno_core::hardware::{BatteryCapacity, BatteryPlace, DiskWear, OsThrottle};
 use dyno_core::metrics::not_understood;
 use serde_json::Value;
 
@@ -89,6 +89,8 @@ pub fn smartctl_refusal(json: &str) -> Option<String> {
 }
 
 /// The version in `smartctl --version` output (`smartctl 7.5 2025-04-30 r5714 [x86_64-w64-mingw32-...]`).
+///
+/// `None`: it is not the output of smartctl.
 pub fn parse_smartctl_version(text: &str) -> Option<String> {
     let first = text.lines().find(|l| l.trim_start().starts_with("smartctl "))?;
     let v = first.trim_start().strip_prefix("smartctl ")?.split_whitespace().next()?;
@@ -140,6 +142,7 @@ pub fn parse_smartctl_ssd(json: &str) -> Option<DiskWear> {
     (wear.percent_used.is_some() || wear.bytes_written.is_some()).then_some(wear)
 }
 
+/// `None`: the key is not in it, or no number follows.
 fn first_number(text: &str, key: &str) -> Option<u64> {
     let pat = format!("\"{key}\" = ");
     let start = text.find(&pat)? + pat.len();
@@ -160,6 +163,7 @@ pub fn parse_mac_battery(text: &str) -> Result<Option<BatteryCapacity>, String> 
     mac_battery(text).map(Some).ok_or_else(|| not_understood("ioreg"))
 }
 
+/// `None`: one of the two capacities is missing.
 fn mac_battery(text: &str) -> Option<BatteryCapacity> {
     let design = first_number(text, "DesignCapacity").filter(|d| *d > 100)?;
     let full = first_number(text, "AppleRawMaxCapacity")
@@ -173,9 +177,11 @@ fn mac_battery(text: &str) -> Option<BatteryCapacity> {
         rated_cycles: first_number(text, "DesignCycleCount9C")
             .filter(|c| *c > 0)
             .and_then(|c| u32::try_from(c).ok()),
+        place: None,
     })
 }
 
+/// `None`: there is no such element.
 fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let start = xml.find(&open)? + open.len();
@@ -195,17 +201,20 @@ pub fn parse_powercfg_battery(xml: &str) -> Result<Option<BatteryCapacity>, Stri
     powercfg_battery(xml).map(Some).ok_or_else(|| not_understood("powercfg"))
 }
 
+/// `None`: one of the two capacities is missing.
 fn powercfg_battery(xml: &str) -> Option<BatteryCapacity> {
     let battery = xml_tag(xml, "Battery")?;
     let num = |t: &str| xml_tag(&battery, t).and_then(|s| s.parse::<u32>().ok());
     let design = num("DesignCapacity").filter(|d| *d > 0)?;
     let full = num("FullChargeCapacity")?;
+    let installed = xml_tag(xml, "Batteries").map_or(1, |all| all.matches("<Battery>").count());
     Some(BatteryCapacity {
         id: xml_tag(&battery, "Id").unwrap_or_else(|| "battery".into()),
         design,
         full,
         cycles: num("CycleCount").filter(|c| *c > 0),
         rated_cycles: None,
+        place: BatteryPlace::among(1, installed),
     })
 }
 
@@ -350,6 +359,10 @@ mod tests {
         let no_cycles = xml.replace("<CycleCount>150</CycleCount>", "<CycleCount>0</CycleCount>");
         assert_eq!(parse_powercfg_battery(&no_cycles).unwrap().unwrap().cycles, None);
         assert_eq!(parse_powercfg_battery("<BatteryReport></BatteryReport>"), Ok(None));
+        assert_eq!(b.place, None, "the only one");
+        let two = xml.replace("</Batteries>", "<Battery><Id>DELL 5678</Id></Battery></Batteries>");
+        let first = parse_powercfg_battery(&two).unwrap().unwrap();
+        assert_eq!((first.id.as_str(), first.place), ("DELL 1234", BatteryPlace::among(1, 2)));
         for unread in [
             "",
             "garbage",

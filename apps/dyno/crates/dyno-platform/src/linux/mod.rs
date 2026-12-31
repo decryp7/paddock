@@ -64,7 +64,7 @@ pub fn reveal(path: &Path) -> Result<(), PlatformError> {
     let dir = path.parent().unwrap_or(path);
     let mut cmd = crate::process::command("xdg-open");
     cmd.arg(dir);
-    crate::process::run_with_timeout(cmd, Duration::from_secs(10)).map(|_| ())
+    crate::process::run_to_its_end(cmd, Duration::from_secs(10)).map(|_| ())
 }
 
 #[cfg(test)]
@@ -89,7 +89,7 @@ mod tests {
         let _ = p.sensors.sample(Timestamp(1)).unwrap();
         let s = p.sensors.sample(Timestamp(2)).unwrap();
         assert!(s.memory.total > 0);
-        assert!(s.network.iter().all(|n| n.name != "lo"));
+        assert!(s.network.value().into_iter().flatten().all(|n| n.name != "lo"));
         let procs = p.processes.processes();
         let me = procs.iter().find(|x| x.pid == std::process::id()).expect("own process listed");
         let d = p.processes.details(me.reference()).unwrap();

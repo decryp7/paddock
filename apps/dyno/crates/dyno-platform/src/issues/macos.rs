@@ -274,6 +274,8 @@ pub fn report_issue(file_name: &str, mtime: Timestamp, head: &[u8], complete: bo
 }
 
 /// The signal named in the `Exception Type:  EXC_CRASH (SIGKILL)` line of a text report.
+///
+/// `None`: the report names no signal.
 fn text_report_signal(text: &str) -> Option<String> {
     let line = text.lines().find(|l| l.trim_start().starts_with("Exception Type:"))?;
     let inner = line.rsplit_once('(')?.1.split(')').next()?;

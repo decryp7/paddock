@@ -38,7 +38,7 @@ use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
 use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
-use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
+use dyno_core::metrics::{CoreKind, DiskRates, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
@@ -55,7 +55,7 @@ use dyno_platform::fake::{process, quiet_sample, Fake};
 use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
-use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
 use paddock_proc::Leftover;
@@ -140,14 +140,16 @@ fn sample(at: Timestamp) -> SystemSample {
         disk("System", "/", 1_000, 312, false),
         disk("Archive", "/Volumes/Archive", 4_000, 640, true),
     ];
-    s.disk_io.read_bps = f64::from(busy * busy) * 180e6;
-    s.disk_io.write_bps = f64::from(busy) * 42e6;
+    s.disk_io.rates = Reading::Available(DiskRates {
+        read_bps: f64::from(busy * busy) * 180e6,
+        write_bps: f64::from(busy) * 42e6,
+    });
     s.disk_io.busy = Reading::Available(busy * 60.0);
-    s.network = vec![NetworkSample {
+    s.network = Reading::Available(vec![NetworkSample {
         name: "Wi-Fi".into(),
         rx_bps: f64::from(load(at.millis() * 3)) * 9e6,
         tx_bps: f64::from(load(at.millis() * 5)) * 1.1e6,
-    }];
+    }]);
     s.gpu = Reading::Available(GpuSample {
         name: "Graphics".into(),
         utilization: load(at.millis() * 2) * 80.0,
@@ -469,6 +471,7 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
             full: 6_960 + week as u32 * 14,
             cycles: Some(412 - week as u32 * 5),
             rated_cycles: Some(1_000),
+            place: None,
         };
         store.put_hardware_reading("battery", &battery.id, at, &battery).unwrap();
     }
@@ -499,6 +502,7 @@ fn too_little_wear(store: &Store, end: i64) {
             full: 5_950,
             cycles: Some(21 - day as u32),
             rated_cycles: Some(1_000),
+            place: None,
         };
         store.put_hardware_reading("battery", &battery.id, at, &battery).unwrap();
     }
@@ -879,7 +883,14 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
     };
     let icon = Rc::new(Memory::default());
     studio.update(|cx| {
-        app::start(parts, Arc::new(FakeToaster::default()), icon.give(), cx).unwrap();
+        app::start(
+            app::NewVersions::none().unwrap(),
+            parts,
+            Arc::new(FakeToaster::default()),
+            icon.give(),
+            cx,
+        )
+        .unwrap();
         drop(app::show(cx));
         settings::change_look(look, cx);
         cx.set_reduce_motion(true);
@@ -894,6 +905,24 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
     let link = studio.update(|cx| app::link(cx));
     drop(studio);
     link.quit();
+}
+
+/// What Dyno told.
+fn messages(studio: &mut Studio) {
+    use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
+    let told = [
+        (NoticeSeverity::Info, "Saved the report", "report-2026-12.pdf"),
+        (
+            NoticeSeverity::Warning,
+            "The disk \"Data\" is almost full",
+            "12 GB of 1 TB are free.",
+        ),
+        (NoticeSeverity::Error, "The benchmark ended early", "The computer went to sleep."),
+    ];
+    for (severity, title, body) in told {
+        studio.update(|cx| notices::post(NewNotice::new(title, "pictures", severity, title, NoticeScope::App).body(body), cx));
+        lives(studio, 1);
+    }
 }
 
 /// The page asks and the agent measures while the seconds go by.
@@ -1009,6 +1038,9 @@ fn main() {
                     Some(section) => drop(settings::show_at(section.to_owned().leak(), cx)),
                     None => pages::go(id, cx),
                 });
+                if id == "messages" {
+                    messages(studio);
+                }
                 lives(studio, 1);
                 let (name, width) = section.map_or(("main", 1440.0), |_| ("settings", 900.0));
                 let width = own_width.map_or(width, |width| width.parse().expect("a width in units of length"));

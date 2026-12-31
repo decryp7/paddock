@@ -100,6 +100,8 @@ pub fn parse_print_disabled(text: &str) -> Result<Vec<(String, bool)>, String> {
 }
 
 /// `diskutil info` output → the SMART status line (`Verified`, `Failing`, `Not Supported`).
+///
+/// `None`: the drive's answer has no such line.
 pub fn parse_smart_status(text: &str) -> Option<String> {
     text.lines()
         .find_map(|l| l.trim().strip_prefix("SMART Status:").map(|v| v.trim().to_string()))

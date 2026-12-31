@@ -1841,6 +1841,7 @@ dependencies = [
  "paddock-bundle",
  "paddock-desktop",
  "paddock-diag",
+ "paddock-download",
  "paddock-env",
  "paddock-health",
  "paddock-ipc",

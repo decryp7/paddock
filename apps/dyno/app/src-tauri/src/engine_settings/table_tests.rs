@@ -45,6 +45,16 @@ fn set(settings: &Settings, key: &str, value: impl Into<Value>) -> Result<Settin
     Ok(new)
 }
 
+/// A settings text that names a button names the one that is on the page.
+#[test]
+fn a_text_names_the_button_as_the_page_does() {
+    let help = |id| SECTIONS.iter().find(|s| s.id == id).unwrap().help;
+    assert!(help("ip-lookup").contains(crate::pages::network::LOOK_UP));
+    let (_, row) = rows().find(|(_, r)| r.key == "disk.savedMaps.refreshOnOpen").unwrap();
+    let OneOf(choices) = row.shape else { panic!("it is a choice") };
+    assert!(choices[0].1.contains(crate::pages::disk_map::SCAN_AGAIN), "{choices:?}");
+}
+
 /// The keys of all settings, down to those that hold a value.
 fn keys(at: &Value, within: &str, found: &mut Vec<String>) {
     match at {

@@ -40,11 +40,12 @@ pub fn systemd_schedule(tag: &WakeTag, at_utc: i64) -> Tool {
             "/bin/true",
         ],
     )
+    .to_its_end()
 }
 
 /// The command that cancels a wake.
 pub fn systemd_cancel(tag: &WakeTag) -> Tool {
-    tool(SYSTEMCTL, &["stop", &format!("{}{}.timer", HELPER.wake_unit, tag.as_str())])
+    tool(SYSTEMCTL, &["stop", &format!("{}{}.timer", HELPER.wake_unit, tag.as_str())]).to_its_end()
 }
 
 /// Dyno's timers in `systemctl list-timers --all --output=json`: only units named `dyno-wake-<tag>.timer`, the next elapse in
@@ -201,6 +202,7 @@ pub fn pmset_schedule(tag: &WakeTag, at_utc: i64, local_offset_secs: i64) -> Too
             &format!("{}{}", HELPER.wake_owner, tag.as_str()),
         ],
     )
+    .to_its_end()
 }
 
 /// The command that cancels a wake owned by Dyno.
@@ -215,6 +217,7 @@ pub fn pmset_cancel(tag: &WakeTag, at_utc: i64, local_offset_secs: i64) -> Tool 
             &format!("{}{}", HELPER.wake_owner, tag.as_str()),
         ],
     )
+    .to_its_end()
 }
 
 /// `pmset -g sched`: lines like `[0] wake at 11/05/2026 03:00:00 by 'net.decryptology.paddock.dyno.wake.nightly'`. Only events owned by Dyno are
@@ -329,6 +332,21 @@ mod tests {
 
     // 2026-11-05 03:00:00 UTC
     const AT: i64 = 1_793_847_600;
+
+    /// Ended half way, a wake could be gone from the system and still stand in Dyno, or the other way round.
+    #[test]
+    fn a_stop_of_dyno_lets_a_wake_be_set_and_taken_back() {
+        let t = tag("a");
+        let changes = [
+            systemd_schedule(&t, AT),
+            systemd_cancel(&t),
+            pmset_schedule(&t, AT, 0),
+            pmset_cancel(&t, AT, 0),
+        ];
+        for tool in changes {
+            assert_eq!(tool.at_stop, crate::running_tools::AtStop::Finishes, "{tool:?}");
+        }
+    }
 
     #[test]
     fn linux_commands_are_fixed_and_carry_only_a_valid_tag_and_a_calendar() {
