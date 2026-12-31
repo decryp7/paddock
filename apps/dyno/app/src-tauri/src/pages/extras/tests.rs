@@ -143,6 +143,35 @@ fn the_software_is_searched_and_its_report_is_saved_only_where_the_person_says(c
     stage.cx.simulate_new_path_selection(|_| None);
     stage.until("nothing was saved", || main.shows("Export report…"));
     assert!(!main.shows("report-saved") && !main.shows("report-refused"));
+
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let wanted = tmp.path().join("software.md");
+    main.click("export").click("Markdown (readable)");
+    stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
+    stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
+    stage.until("it is said where it is", || main.shows("report-saved"));
+    assert!(std::fs::read_to_string(&wanted).unwrap().contains("plotter"));
+    let there: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(there, [wanted], "nothing else is written");
+}
+
+/// A job runs a program of the system, and another connection is no reason for that. A question is asked again.
+#[gpui::test]
+fn another_connection_begins_no_job_again(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-sleep");
+    stage.until("it is read", || main.shows("row-0"));
+    let ours = dyno_core::jobs::JobKind::SleepBlockers.slug();
+    let begun = || stage.agent.shared().jobs.statuses().iter().filter(|j| j.kind == ours).count();
+    assert_eq!(begun(), 1);
+    let before = stage.link().connection();
+    stage.cx.update(crate::data::again);
+    let ask = || stage.link().call(dyno_core::protocol::Request::Maintenance);
+    stage.until("the agent is there again", || stage.link().connection() != before && ask().is_ok());
+    stage.cx.run_until_parked();
+    // The agent answers in the order it was asked, so a job begun by now is in its list.
+    ask().unwrap();
+    assert_eq!(begun(), 1);
 }
 
 #[gpui::test]
