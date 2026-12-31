@@ -135,6 +135,7 @@ pub(crate) struct Tools {
     says: Vec<(&'static str, String)>,
     /// They answer when the other end is dropped.
     waits: Mutex<Option<Receiver<()>>>,
+    begun: AtomicBool,
 }
 
 impl Tools {
@@ -142,7 +143,13 @@ impl Tools {
         Arc::new(Tools {
             says: says.map(|(program, words)| (program, words.to_string())).into(),
             waits: Mutex::new(None),
+            begun: AtomicBool::new(false),
         })
+    }
+
+    /// Somebody runs one of them, or has.
+    pub(crate) fn have_begun(&self) -> bool {
+        self.begun.load(Ordering::SeqCst)
     }
 
     /// These answer only once the sender is dropped.
@@ -156,6 +163,7 @@ impl Tools {
 
 impl ToolRunner for Tools {
     fn run_tool(&self, tool: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+        self.begun.store(true, Ordering::SeqCst);
         if let Some(waits) = &*self.waits.lock().unwrap() {
             // An error is that the other end went, and that is what it waits for.
             let _ = waits.recv();

@@ -1,0 +1,583 @@
+//! Something that is asked for: the question, its newest answer, and whether one is on its way.
+
+use super::live::{all, Again, Live};
+use super::{job, standing, Answer, Asker, Counts, Outcome};
+use crate::app;
+use crate::dto::CommandError;
+use crate::pages::trouble::trouble;
+use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::protocol::{Reply, Request};
+use dyno_core::time::Timestamp;
+use gpui::button::{Button, Kind};
+use gpui::number::Region;
+use gpui::theme::Theme;
+use gpui::{
+    div, px, AnyElement, App, AppContext, Context, Entity, EventEmitter, Global, IntoElement, ParentElement, SharedString, Styled, Task,
+};
+use paddock_desktop::jobs::{JobId, One};
+use paddock_desktop::state::Trouble;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// A question to the agent. All that the answer depends on is in it, because the request is made of nothing else.
+pub trait Question: Clone + PartialEq + 'static {
+    /// What the agent answers.
+    type Answer: Send + 'static;
+    /// How long an answer counts as what is so now.
+    const COUNTS: Counts;
+
+    /// How it is asked for.
+    fn how(&self) -> How<Self::Answer>;
+
+    /// What was asked, for "This is the earlier result for ...": "A, both kinds, 100 MB".
+    fn words(&self, region: &Region) -> String;
+
+    /// From when the answer is.
+    fn from(answer: &Self::Answer) -> From;
+}
+
+/// How something is asked for.
+pub enum How<T> {
+    /// The agent answers at once.
+    Ask(Request, fn(Reply) -> Option<T>),
+    /// It takes a while: the job shows how far it is and can be cancelled.
+    Job(JobSpec, fn(JobOutput) -> Option<T>),
+}
+
+/// From when an answer is.
+pub enum From {
+    /// The agent looked when it was asked.
+    Asked,
+    /// From an earlier time, and there is no newer one.
+    Then(Timestamp),
+    /// From an earlier time, and the agent is reading a newer one.
+    ReadsAnother(Timestamp),
+}
+
+/// How often it is asked whether the newer one is there, and how long.
+const LOOKS: Duration = Duration::from_secs(2);
+const LONGEST: Duration = Duration::from_secs(300);
+const TOO_LONG: &str = "Dyno's agent has not finished the newer one in 5 minutes. Try again later.";
+
+/// An answer came, or why there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Came;
+
+/// The question that is chosen, and what is known of it. When another one is chosen, the earlier answer stays only under its own name.
+pub struct Asked<Q: Question> {
+    live: Live<Q::Answer>,
+    chosen: Option<Q>,
+    /// The question that the value answers.
+    answered: Option<Q>,
+    asker: Asker,
+    /// The question that waits, or the time until the next one. Dropped, its answer is not taken.
+    waits: Option<Task<()>>,
+    job: Option<(JobId, Entity<One>)>,
+    /// What waits is a job.
+    is_job: bool,
+    /// The person wants something else than the running job looks for. It begins when that one has ended, because the agent does one job of
+    /// a kind at a time.
+    another: bool,
+    /// Since when a newer one is waited for.
+    since: Option<Instant>,
+}
+
+impl<Q: Question> EventEmitter<Came> for Asked<Q> {}
+
+impl<Q: Question> Asked<Q> {
+    /// Nothing is asked yet.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let mut live = Live::counting(Q::COUNTS);
+        let again: Again = Rc::new(move |cx| {
+            // conformance: dropped-error — whoever asked is gone
+            let _ = this.update(cx, Self::again);
+        });
+        live.again = Some(again);
+        Self {
+            live,
+            chosen: None,
+            answered: None,
+            asker: Asker::new(cx, Self::anew),
+            waits: None,
+            job: None,
+            is_job: false,
+            another: false,
+            since: None,
+        }
+    }
+
+    /// The one of this program, made when somebody first wants it. It outlives its page: whoever comes back sees what is there.
+    pub fn kept(cx: &mut App) -> Entity<Self> {
+        struct Kept<Q: Question>(Entity<Asked<Q>>);
+        impl<Q: Question> Global for Kept<Q> {}
+        if let Some(kept) = cx.try_global::<Kept<Q>>() {
+            return kept.0.clone();
+        }
+        let new = cx.new(Self::new);
+        cx.set_global(Kept(new.clone()));
+        new
+    }
+
+    /// Asks this when nobody has asked anything yet.
+    pub fn first(&mut self, question: Q, cx: &mut Context<Self>) {
+        if self.chosen.is_none() {
+            self.ask(question, cx);
+        }
+    }
+
+    /// This is the question from now on. The answer to an earlier one is not waited for, and an earlier job is cancelled.
+    pub fn ask(&mut self, question: Q, cx: &mut Context<Self>) {
+        self.chosen = Some(question);
+        self.since = None;
+        self.live.asks();
+        if self.is_job {
+            self.another = true;
+            self.cancels(cx);
+        } else {
+            self.begins(cx);
+        }
+        self.names(cx);
+        cx.notify();
+    }
+
+    /// Asks the same once more, because the person wants it.
+    pub fn again(&mut self, cx: &mut Context<Self>) {
+        // What is on its way already brings it.
+        if let Some(chosen) = self.chosen.clone().filter(|_| self.waits.is_none()) {
+            self.ask(chosen, cx);
+        } else {
+            self.live.asks();
+            cx.notify();
+        }
+    }
+
+    /// The same without a word on the page, for a question that is asked every few seconds or when its page is opened again.
+    pub fn again_quietly(&mut self, cx: &mut Context<Self>) {
+        if self.waits.is_none() && self.chosen.is_some() {
+            self.live.asks_quietly();
+            self.begins(cx);
+            cx.notify();
+        }
+    }
+
+    /// The question that is asked, or was last.
+    pub fn chosen(&self) -> Option<&Q> {
+        self.chosen.as_ref()
+    }
+
+    /// Whether an answer is on its way.
+    pub fn is_asking(&self) -> bool {
+        self.waits.is_some()
+    }
+
+    /// The value with its state, for [`all`].
+    pub(super) fn live(&self) -> &Live<Q::Answer> {
+        &self.live
+    }
+
+    /// The person changed the value: `change` puts in what they got. `None`: that didn't work, or nothing is there to change.
+    pub fn takes<U, R>(&mut self, outcome: Outcome<U>, change: impl FnOnce(&mut Q::Answer, U) -> R) -> Option<R> {
+        self.live.takes(outcome, change)
+    }
+
+    fn begins(&mut self, cx: &mut Context<Self>) {
+        let Some(chosen) = &self.chosen else { return };
+        self.is_job = false;
+        self.waits = Some(match chosen.how() {
+            How::Ask(request, read) => {
+                let answer = self.asker.ask(request, read, cx);
+                cx.spawn(async move |this, cx| {
+                    let answer = answer.await;
+                    // conformance: dropped-error — nobody waits for the answer any more
+                    let _ = this.update(cx, |this, cx| this.ends(Ok(Some(answer)), cx));
+                })
+            }
+            How::Job(spec, read) => {
+                self.is_job = true;
+                let begun = job::run(spec, read, cx);
+                cx.spawn(async move |this, cx| {
+                    let answer = match begun.await {
+                        Ok(begun) => {
+                            // conformance: dropped-error — nobody looks at the job any more
+                            let _ = this.update(cx, |this, cx| this.began(begun.id, cx));
+                            Ok(begun.ends.await)
+                        }
+                        Err(e) => Err(e),
+                    };
+                    // conformance: dropped-error — nobody waits for the answer any more
+                    let _ = this.update(cx, |this, cx| this.ends(answer, cx));
+                })
+            }
+        });
+    }
+
+    fn began(&mut self, id: JobId, cx: &mut Context<Self>) {
+        let jobs = app::jobs(cx);
+        self.job = Some((id, cx.new(|cx| One::new(&jobs, id, cx))));
+        if self.another {
+            self.cancels(cx);
+        }
+        cx.notify();
+    }
+
+    fn cancels(&self, cx: &mut Context<Self>) {
+        if let Some((id, _)) = self.job {
+            app::jobs(cx).update(cx, |jobs, cx| jobs.cancel(id, cx));
+        }
+    }
+
+    /// Another agent came, or news was lost. A job is begun again only by the person.
+    fn anew(&mut self, cx: &mut Context<Self>) {
+        let asks = |q: &Q| matches!(q.how(), How::Ask(..));
+        if self.chosen.as_ref().is_some_and(asks) {
+            self.live.asks_quietly();
+            self.begins(cx);
+        }
+    }
+
+    /// Every question ends here. `Ok(None)`: somebody cancelled the job. An error: it did not begin.
+    fn ends(&mut self, answer: Result<Option<Answer<Q::Answer>>, CommandError>, cx: &mut Context<Self>) {
+        (self.job, self.waits, self.is_job) = (None, None, false);
+        if std::mem::take(&mut self.another) {
+            self.begins(cx);
+            return cx.notify();
+        }
+        match answer {
+            Ok(Some(answer)) => self.takes_answer(answer, cx),
+            Ok(None) => self.live.stopped(),
+            Err(e) => self.live.troubled(trouble(&e)),
+        }
+        self.names(cx);
+        cx.emit(Came);
+        cx.notify();
+    }
+
+    fn takes_answer(&mut self, answer: Answer<Q::Answer>, cx: &mut Context<Self>) {
+        let from = answer.said().map(Q::from);
+        if from.is_some() {
+            self.answered.clone_from(&self.chosen);
+        }
+        match from {
+            None | Some(From::Asked) => self.live.came(answer),
+            Some(From::Then(at)) => self.live.came(answer.dated(at)),
+            Some(From::ReadsAnother(at)) => {
+                self.live.came(answer.dated(at));
+                return self.looks_again(cx);
+            }
+        }
+        self.since = None;
+    }
+
+    /// The agent reads a newer one, and tells nobody when it is there.
+    fn looks_again(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if now.saturating_duration_since(*self.since.get_or_insert(now)) >= LONGEST {
+            self.since = None;
+            return self.live.troubled(Trouble::Failed(TOO_LONG.into()));
+        }
+        self.live.asks();
+        self.waits = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOOKS).await;
+            // conformance: dropped-error — nobody waits for the newer one any more
+            let _ = this.update(cx, Self::begins);
+        }));
+    }
+
+    /// Says beside a value that it answers an earlier question.
+    fn names(&mut self, cx: &App) {
+        let earlier = self.answered.as_ref().filter(|q| Some(*q) != self.chosen.as_ref());
+        self.live.earlier = earlier.map(|q| SharedString::from(q.words(Region::get(cx))));
+    }
+
+    /// The job while there is one, and below it the value, or why there is none.
+    pub fn draw<E: IntoElement>(&self, id: &'static str, draw: impl FnOnce(&Q::Answer) -> E, cx: &App) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h(px(0.0))
+            .gap(Theme::get(cx).space.s3)
+            .children(self.job.as_ref().map(|(_, one)| one.clone()))
+            .child(div().flex_1().min_h(px(0.0)).child(all(self).draw(id, draw, cx)))
+            .into_any_element()
+    }
+
+    /// The button that asks the same once more.
+    pub fn refresh(&self, id: &'static str) -> Button {
+        let again = self.live.again.clone();
+        Button::new(id, Kind::Ordinary, "Read again")
+            .off(self.is_asking() || self.chosen.is_none())
+            .on_click(move |_, _, cx| {
+                if standing(cx).away().is_some() {
+                    super::again(cx);
+                } else if let Some(again) = &again {
+                    again(cx);
+                }
+            })
+    }
+}
+
+/// So that a test can put an answer where the engine has none.
+#[cfg(test)]
+impl<Q: Question> Asked<Q> {
+    pub(crate) fn answer(&mut self, said: Result<Q::Answer, CommandError>, cx: &mut Context<Self>) {
+        self.ends(Ok(Some(super::said(said, cx))), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::Stage;
+    use crate::data::{act, Shows};
+    use crate::link::ports::Launcher;
+    use crate::testrig::Tools;
+    use dyno_core::extras::sleep::SleepReport;
+    use gpui::test_support::Page;
+    use gpui::{InteractiveElement, Render, TestAppContext, Window, WindowOptions};
+    use paddock_desktop::windows;
+
+    const BLOCKER: &str = "WHO UID USER PID COMM WHAT WHY MODE\nPlayer 1000 sam 2210 player sleep Playing audio block\n";
+
+    /// How many alerts there are, at most so many.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Alerts(u32);
+
+    impl Question for Alerts {
+        type Answer = usize;
+        const COUNTS: Counts = Counts::Once;
+        fn how(&self) -> How<usize> {
+            let read = |reply| match reply {
+                Reply::Alerts(all) => Some(all.len()),
+                _ => None,
+            };
+            How::Ask(Request::Alerts { limit: self.0 }, read)
+        }
+        fn words(&self, _: &Region) -> String {
+            format!("at most {}", self.0)
+        }
+        // More than a hundred stand for a list that the agent has only kept.
+        fn from(answer: &usize) -> From {
+            match answer {
+                100.. => From::ReadsAnother(Timestamp(1000)),
+                50.. => From::Then(Timestamp(1000)),
+                _ => From::Asked,
+            }
+        }
+    }
+
+    /// What keeps the computer awake. The name makes two different questions of one job.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Awake(&'static str);
+
+    impl Question for Awake {
+        type Answer = SleepReport;
+        const COUNTS: Counts = Counts::Once;
+        fn how(&self) -> How<SleepReport> {
+            let read = |output| match output {
+                JobOutput::Sleep(report) => Some(*report),
+                _ => None,
+            };
+            How::Job(JobSpec::SleepBlockers, read)
+        }
+        fn words(&self, _: &Region) -> String {
+            self.0.into()
+        }
+        fn from(_: &SleepReport) -> From {
+            From::Asked
+        }
+    }
+
+    fn named(name: String) -> impl IntoElement {
+        div().debug_selector(move || name.clone()).child("value")
+    }
+
+    struct Probe(Entity<Asked<Alerts>>);
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let asked = self.0.read(cx);
+            let draw = |n: &usize| named(format!("{n} alerts"));
+            div()
+                .size_full()
+                .child(asked.refresh("read-again"))
+                .child(asked.draw("alerts", draw, cx))
+        }
+    }
+
+    fn shown(stage: &Stage) -> (Entity<Asked<Alerts>>, Page) {
+        let asked = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
+        let of = asked.clone();
+        drop(
+            stage
+                .cx
+                .update(|cx| windows::show("probe", WindowOptions::default(), cx, |_, cx| cx.new(|_| Probe(of)))),
+        );
+        (asked, stage.window("probe"))
+    }
+
+    fn change<Q: Question, R>(stage: &Stage, of: &Entity<Asked<Q>>, f: impl FnOnce(&mut Asked<Q>, &mut Context<Asked<Q>>) -> R) -> R {
+        stage.cx.update(|cx| of.update(cx, f))
+    }
+
+    fn state<Q: Question>(stage: &Stage, of: &Entity<Asked<Q>>) -> Shows<()> {
+        stage.cx.read(|cx| all(of.read(cx)).shows(&standing(cx)).map(|_| ()))
+    }
+
+    /// A folder was searched, the person chooses another one, and that search has no answer.
+    #[gpui::test]
+    fn an_answer_stays_only_under_its_own_question(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let (asked, page) = shown(&stage);
+        change(&stage, &asked, |a, cx| a.first(Alerts(5), cx));
+        change(&stage, &asked, |a, cx| a.answer(Ok(3), cx));
+        assert!(page.shows("3 alerts") && page.shows("alerts-time"));
+        change(&stage, &asked, |a, cx| a.ask(Alerts(7), cx));
+        let earlier = |shows: &Shows<()>| matches!(shows, Shows::Earlier(_, e) if &*e.about == "at most 5");
+        assert!(earlier(&state(&stage, &asked)), "while the new one is on its way");
+        change(&stage, &asked, |a, cx| a.answer(Err(CommandError::internal("No answer.")), cx));
+        assert!(earlier(&state(&stage, &asked)));
+        assert!(page.shows("3 alerts") && page.shows("alerts-reason"));
+        change(&stage, &asked, |a, cx| a.answer(Ok(4), cx));
+        assert!(matches!(state(&stage, &asked), Shows::Then(..)));
+        // The first question again: nothing was asked, but the answer is not the one to it.
+        change(&stage, &asked, |a, cx| a.ask(Alerts(5), cx));
+        assert!(matches!(state(&stage, &asked), Shows::Earlier(_, e) if &*e.about == "at most 7"));
+        page.vanish();
+    }
+
+    /// The agent gives a kept list and reads the new one, or never gets there.
+    #[gpui::test]
+    fn an_answer_that_is_being_renewed_is_asked_for_again_until_an_end(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let asked = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
+        change(&stage, &asked, |a, cx| a.ask(Alerts(5), cx));
+        change(&stage, &asked, |a, cx| a.answer(Ok(100), cx));
+        assert!(matches!(state(&stage, &asked), Shows::Renews((), at) if at.as_second() == 1));
+        stage.cx.executor().advance_clock(LOOKS);
+        stage.until(
+            "it was asked again, and the agent has the new one",
+            || matches!(state(&stage, &asked), Shows::Then((), at) if at.as_second() > 1),
+        );
+        // One from an earlier time that nobody renews.
+        change(&stage, &asked, |a, cx| a.answer(Ok(50), cx));
+        assert!(matches!(state(&stage, &asked), Shows::Then((), at) if at.as_second() == 1));
+        assert!(!change(&stage, &asked, |a, _| a.is_asking()));
+        // The agent goes on giving the kept list.
+        change(&stage, &asked, |a, cx| a.answer(Ok(100), cx));
+        change(&stage, &asked, |a, _| {
+            a.since = a.since.map(|since| since.checked_sub(LONGEST).unwrap())
+        });
+        change(&stage, &asked, |a, cx| a.answer(Ok(100), cx));
+        assert!(matches!(state(&stage, &asked), Shows::Old((), _, Trouble::Failed(why)) if why == TOO_LONG));
+        assert!(!change(&stage, &asked, |a, _| a.is_asking()));
+    }
+
+    #[gpui::test]
+    fn a_question_is_asked_again_by_the_person_and_for_another_agent(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let (asked, page) = shown(&stage);
+        change(&stage, &asked, |a, cx| a.first(Alerts(5), cx));
+        stage.until("it is answered", || matches!(state(&stage, &asked), Shows::Then(..)));
+        change(&stage, &asked, |a, cx| a.first(Alerts(9), cx));
+        assert_eq!(
+            change(&stage, &asked, |a, _| a.chosen().cloned()),
+            Some(Alerts(5)),
+            "only the first time"
+        );
+        change(&stage, &asked, |a, cx| a.answer(Err(CommandError::internal("No answer.")), cx));
+        assert!(page.shows("alerts-reason"));
+        page.click("alerts-again");
+        stage.until("the reason is gone", || matches!(state(&stage, &asked), Shows::Then(..)));
+        change(&stage, &asked, |a, cx| a.answer(Ok(3), cx));
+        page.click("read-again");
+        stage.until("it is read again", || !page.shows("3 alerts"));
+        change(&stage, &asked, |a, cx| a.answer(Ok(3), cx));
+        stage.agent.finish(Duration::ZERO);
+        stage.until("the new agent was asked", || {
+            matches!(state(&stage, &asked), Shows::Then(..)) && !page.shows("3 alerts")
+        });
+        page.vanish();
+    }
+
+    /// The person chooses another folder while the first is searched, and then cancels.
+    #[gpui::test]
+    fn a_job_gives_way_to_the_newer_question_and_its_cancel_is_told(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let (tools, goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+        stage.agent.tools("linux", tools.clone());
+        let asked = stage.cx.update(Asked::<Awake>::kept);
+        assert_eq!(asked, stage.cx.update(Asked::<Awake>::kept), "there is one");
+        let runs = |asked: &Entity<Asked<Awake>>| change(&stage, asked, |a, _| a.job.as_ref().map(|(id, _)| *id));
+        change(&stage, &asked, |a, cx| a.ask(Awake("A"), cx));
+        stage.until("it runs", || runs(&asked).is_some() && tools.have_begun());
+        let first = runs(&asked);
+        change(&stage, &asked, |a, cx| a.ask(Awake("B"), cx));
+        // The agent begins another one only when the first is cancelled. That is then the one that "B" gets.
+        let (tools, second_goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+        stage.agent.tools("linux", tools);
+        let shared = stage.agent.shared();
+        let begins = || JobId(shared.jobs.start(&shared, JobSpec::SleepBlockers).unwrap().id);
+        stage.until("the first one is cancelled", || Some(begins()) != first);
+        drop(goes_on);
+        stage.until("the other one runs", || runs(&asked).is_some_and(|id| Some(id) != first));
+        assert!(matches!(state(&stage, &asked), Shows::Waiting));
+        let id = runs(&asked).unwrap().0;
+        let heard = std::rc::Rc::new(std::cell::Cell::new(false));
+        let cancels = stage
+            .cx
+            .read(|cx| act(Request::CancelJob { id }, |r| matches!(r, Reply::JobCancelled(_)).then_some(()), cx));
+        let tells = heard.clone();
+        let waits = async move |_: &mut gpui::AsyncApp| tells.set(cancels.await.problem().is_none());
+        stage.cx.update(|cx| cx.spawn(waits).detach());
+        stage.until("the agent has heard it", || heard.get());
+        drop(second_goes_on);
+        stage.until("the end is told", || matches!(state(&stage, &asked), Shows::Unknown(_)));
+        assert!(!change(&stage, &asked, |a, _| a.is_asking()));
+        change(&stage, &asked, |a, cx| a.again(cx));
+        stage.until("it is read", || matches!(state(&stage, &asked), Shows::Then(..)));
+    }
+
+    /// Two questions of one page: only the one that failed is asked again.
+    #[gpui::test]
+    fn try_again_asks_exactly_what_failed(cx: &mut TestAppContext) {
+        struct Both(Entity<Asked<Alerts>>, Entity<Asked<Alerts>>);
+        impl Render for Both {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let both = all((self.0.read(cx), self.1.read(cx)));
+                div()
+                    .size_full()
+                    .child(both.draw("both", |(a, b)| named(format!("{a} and {b}")), cx))
+            }
+        }
+        let stage = Stage::new(cx);
+        let [a, b] = [(); 2].map(|()| stage.cx.update(|cx| cx.new(Asked::<Alerts>::new)));
+        for (n, one) in [(5, &a), (7, &b)] {
+            change(&stage, one, |one, cx| one.ask(Alerts(n), cx));
+            change(&stage, one, |one, cx| one.answer(Ok(n as usize), cx));
+        }
+        let of = (a.clone(), b.clone());
+        drop(
+            stage
+                .cx
+                .update(|cx| windows::show("both", WindowOptions::default(), cx, |_, cx| cx.new(|_| Both(of.0, of.1)))),
+        );
+        let page = stage.window("both");
+        assert!(page.shows("5 and 7"));
+        change(&stage, &b, |b, cx| b.answer(Err(CommandError::internal("No answer.")), cx));
+        assert!(page.shows("5 and 7") && page.shows("both-reason"));
+        let came = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        stage.cx.update(|cx| {
+            for (name, one) in [("a", &a), ("b", &b)] {
+                let to = came.clone();
+                cx.subscribe(one, move |_, Came, _| to.borrow_mut().push(name)).detach();
+            }
+        });
+        page.click("both-again");
+        stage.until("the reason is gone", || !page.shows("both-reason"));
+        stage.cx.run_until_parked();
+        assert_eq!(*came.borrow(), ["b"]);
+        page.vanish();
+    }
+}

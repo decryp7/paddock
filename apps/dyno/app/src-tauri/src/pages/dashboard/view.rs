@@ -5,7 +5,7 @@ use super::model::{self, Tone, Usual};
 use super::options;
 use super::source::Source;
 use super::tiles::{ink, sign, Charts, DynoTiles, CPU_VIEW};
-use crate::data::{self, Asker, Shows};
+use crate::data::{self, Asker};
 use crate::pages;
 use crate::pages::parts::{column, row, text};
 use dyno_core::widgets::DynoSurface;
@@ -101,7 +101,9 @@ impl Dashboard {
     }
 
     fn is_usual(&self, cx: &App) -> Option<Usual> {
-        let shows = self.source.read(cx).known.usual.shows(&data::standing(cx)).map(|v| &**v);
+        let shows = data::all(&self.source.read(cx).known.usual)
+            .shows(&data::standing(cx))
+            .map(|v| &**v);
         model::is_usual(shows, &self.zone, Region::get(cx))
     }
 
@@ -152,8 +154,8 @@ impl Render for Dashboard {
         let t = *Theme::get(cx);
         // Without a reading nothing is there that can be arranged.
         let is_there = {
-            let shows = self.source.read(cx).known.now.shows(&data::standing(cx));
-            matches!(shows, Shows::Now(_) | Shows::Renews(..) | Shows::Old(..))
+            let now = &self.source.read(cx).known.now;
+            data::all(now).shows(&data::standing(cx)).however_old().is_some()
         };
         let edit = self.board.update(cx, |board, cx| board.edit_button(cx)).filter(|_| is_there);
         let now = &self.source.read(cx).known.now;
@@ -162,7 +164,7 @@ impl Render for Dashboard {
             Some(Usual::Unusual(items)) => (None, Some(items)),
             None => (None, None),
         };
-        let mut about = model::about(now.shows(&data::standing(cx)), Region::get(cx));
+        let mut about = model::about(data::all(now).shows(&data::standing(cx)), Region::get(cx));
         about.extend(line);
         let title = div()
             .flex_1()
@@ -179,6 +181,6 @@ impl Render for Dashboard {
             .size_full()
             .p(t.space.s6)
             .child(row(t.space.s4).child(title).child(processes).children(edit))
-            .child(div().flex_1().min_h(px(0.0)).child(now.draw("now", board, cx)))
+            .child(div().flex_1().min_h(px(0.0)).child(now.draw("readings", board, cx)))
     }
 }

@@ -1,7 +1,7 @@
 //! How each widget stands, from what is known, in the words that it shows. The engine has decided everything before.
 
 use super::facts::{measures, Known, Topic};
-use crate::data::{Shows, Standing};
+use crate::data::{all, Shows, Standing};
 use crate::pages::cores::{self, Cores};
 use crate::pages::words;
 use dyno_core::activity::{ActivityEntry, ActivityKind};
@@ -227,10 +227,10 @@ pub(super) fn by_memory(metric: &Metric) -> bool {
 /// How this widget stands. `None`: nothing is known yet.
 pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing, zone: &TimeZone, region: &Region) -> Stands {
     // Without a reading the page says why, in the place of all widgets.
-    let (update, old) = match known.now.shows(standing) {
-        Shows::Now(update) | Shows::Renews(update, _) => (update, None),
-        Shows::Old(update, at, _) => (update, Some(at)),
-        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => return None,
+    let (update, old) = match all(&known.now).shows(standing) {
+        Shows::Now(update) => (update, None),
+        Shows::Then(update, at) | Shows::Renews(update, at) | Shows::Old(update, at, _) => (update, Some(at)),
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) | Shows::Earlier(..) => return None,
     };
     // What comes from the readings.
     let ready = |value| Some(ready(value, known, old));
@@ -244,7 +244,7 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing
             None => Some(empty("Not available on this computer", "The system does not tell the load of each core.").into()),
         },
         DashboardKind::TopProcesses => ready(Shown::Apps(busiest(update, by_memory(&widget.metric), APPS, region))),
-        DashboardKind::Issues => answered(known.anomalies.shows(standing), known, &[Topic::Anomalies], |found| {
+        DashboardKind::Issues => answered(all(&known.anomalies).shows(standing), known, &[Topic::Anomalies], |found| {
             if found.is_empty() {
                 return Err(calm(
                     "Nothing unusual found",
@@ -274,8 +274,8 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing
                     .collect(),
             ))
         }),
-        DashboardKind::Health => answered(known.health.shows(standing), known, &[Topic::Health, Topic::Week], |report| {
-            let week = known.week.shows(standing).map(|v| &**v);
+        DashboardKind::Health => answered(all(&known.health).shows(standing), known, &[Topic::Health, Topic::Week], |report| {
+            let week = all(&known.week).shows(standing).map(|v| &**v);
             Ok(Shown::Health(Box::new(score(report, week, update.system.at, region))))
         }),
         DashboardKind::Cpu => {
@@ -382,7 +382,10 @@ fn answered<T>(shows: Shows<T>, known: &Known, topics: &'static [Topic], show: i
         Shows::Unasked | Shows::Waiting => return None,
         Shows::Unknown(why) => failed(&why, topics),
         Shows::Now(value) => show(value).map_or_else(Into::into, |value| ready(value, known, None)),
-        Shows::Renews(value, at) => show(value).map_or_else(Into::into, |value| ready(value, known, Some(at))),
+        // Nobody knows whether there is still nothing: the newer answer says so.
+        Shows::Then(value, at) | Shows::Renews(value, at) => return show(value).ok().map(|value| ready(value, known, Some(at))),
+        // No widget has a question that can be chosen.
+        Shows::Earlier(..) => return None,
         Shows::Old(value, at, why) => match show(value) {
             Ok(value) => ready(is_old(value, &why, topics), known, Some(at)),
             Err(_) => failed(&why, topics),
@@ -447,9 +450,9 @@ fn power(widget: &DashboardWidget, update: &LiveUpdate) -> Option<&'static str> 
 /// A widget with a counter of Windows.
 fn counter(widget: &DashboardWidget, path: &str, known: &Known, standing: &Standing, region: &Region) -> Stands {
     let find = |readings: &Vec<CounterReading>| readings.iter().position(|r| r.path == path);
-    let shows = known.counters.shows(standing);
+    let shows = all(&known.counters).shows(standing);
     // It was put on the dashboard after the last answer.
-    if matches!(&shows, Shows::Now(r) | Shows::Renews(r, _) | Shows::Old(r, ..) if find(r).is_none()) {
+    if shows.clone().however_old().is_some_and(|r| find(r).is_none()) {
         return None;
     }
     answered(shows, known, &[Topic::Counters], |readings| {
@@ -630,13 +633,13 @@ fn score(report: &HealthReport, week: Shows<&WeeklyReport>, now: dyno_core::time
         n => format!(", {} not checked", words::count(n as u64, "fact", "facts", region)),
     };
     let change = match week {
-        Shows::Now(week) | Shows::Renews(week, _) => week
+        Shows::Now(week) | Shows::Then(week, _) | Shows::Renews(week, _) => week
             .score
             .map(|_| format!("{} vs last week", words::signed(week.score_change.into()))),
         Shows::Unknown(Trouble::Failed(why)) | Shows::Old(_, _, Trouble::Failed(why)) => {
             Some(format!("The change since last week is not known: {}", why.trim_end_matches('.')))
         }
-        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) | Shows::Old(..) => None,
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) | Shows::Old(..) | Shows::Earlier(..) => None,
     };
     let held = report.capped_by.map(|by| {
         let by = severity_word(by).to_lowercase();
@@ -685,7 +688,7 @@ fn diagnosis(
         ),
         ("Busiest app", busiest),
     ];
-    let shows = known.diagnosis.shows(standing).map(|d| {
+    let shows = all(&known.diagnosis).shows(standing).map(|d| {
         Some(Rc::new(Verdict {
             checked: format!("Checked at {}", words::moment(d.at, system.at, zone, region)),
             headline: d.headline.clone(),
@@ -695,10 +698,7 @@ fn diagnosis(
         }))
     });
     if known.is_asking(Topic::Diagnosis) {
-        let last = match shows {
-            Shows::Now(last) | Shows::Renews(last, _) | Shows::Old(last, ..) => last,
-            Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => None,
-        };
+        let last = shows.however_old().flatten();
         return Some(WidgetState::Working {
             title: "Looking for what slows the computer".into(),
             phase: String::new(),
@@ -711,11 +711,15 @@ fn diagnosis(
     if matches!(shows, Shows::Unasked | Shows::Waiting | Shows::Unknown(Trouble::Away(_))) {
         return Some(ready(Shown::Diagnosis(None, figures), known, old));
     }
-    answered(shows, known, &[Topic::Diagnosis], |verdict| Ok(Shown::Diagnosis(verdict, figures)))
+    match shows {
+        // It says itself when it was checked.
+        Shows::Then(verdict, _) => Some(ready(Shown::Diagnosis(verdict, figures), known, old)),
+        shows => answered(shows, known, &[Topic::Diagnosis], |verdict| Ok(Shown::Diagnosis(verdict, figures))),
+    }
 }
 
 fn events(known: &Known, standing: &Standing, update: &LiveUpdate) -> Stands {
-    let both = known.activities.with(&known.alerts, standing);
+    let both = all((&known.activities, &known.alerts)).shows(standing);
     answered(both, known, &[Topic::Activities, Topic::Alerts], |(activities, alerts)| {
         happens(activities, alerts, update)
     })
@@ -835,7 +839,7 @@ pub(super) struct Unusual {
 /// stands above the page.
 pub(super) fn is_usual(shows: Shows<&BaselineOverview>, zone: &TimeZone, region: &Region) -> Option<Usual> {
     match shows {
-        Shows::Now(overview) | Shows::Renews(overview, _) => usual(overview, zone, region),
+        Shows::Now(overview) => usual(overview, zone, region),
         Shows::Old(_, at, Trouble::Failed(why) | Trouble::Never(why)) => {
             let at = region.date_time(at.to_zoned(zone.clone()).datetime());
             Some(Usual::Line(format!("Whether this is usual is not known since {at}: {why}")))
@@ -843,13 +847,15 @@ pub(super) fn is_usual(shows: Shows<&BaselineOverview>, zone: &TimeZone, region:
         Shows::Unknown(Trouble::Failed(why) | Trouble::Never(why)) => {
             Some(Usual::Line(format!("Whether this is usual is not known: {why}")))
         }
+        // The newer answer is about to say it.
+        Shows::Then(..) | Shows::Renews(..) | Shows::Earlier(..) => None,
         Shows::Unasked | Shows::Waiting | Shows::Unknown(Trouble::Away(_)) | Shows::Old(_, _, Trouble::Away(_)) => None,
     }
 }
 
 /// What stands below the title of the page: how long the computer is on, and what Dyno itself needs.
 pub(super) fn about(shows: Shows<&LiveUpdate>, region: &Region) -> Vec<String> {
-    let (Shows::Now(update) | Shows::Renews(update, _)) = shows else {
+    let Shows::Now(update) = shows else {
         return Vec::new();
     };
     let own = &update.overhead;
@@ -907,6 +913,7 @@ fn usual(overview: &BaselineOverview, zone: &TimeZone, region: &Region) -> Optio
         };
         Unusual {
             title: format!("{name}: {}", i.judgement.phrase),
+            // now: only an answer that counts as now gets here.
             more: format!("{} now, usually {}", i.current, i.judgement.usual),
             why: i.judgement.explanation.clone(),
             strong: *strong,

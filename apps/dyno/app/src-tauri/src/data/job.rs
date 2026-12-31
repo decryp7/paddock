@@ -372,8 +372,11 @@ mod tests {
     #[gpui::test]
     fn a_cancelled_job_brings_nothing(cx: &mut TestAppContext) {
         let stage = Stage::new(cx);
-        let goes_on = held(&stage);
+        let (tools, goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+        stage.agent.tools("linux", tools.clone());
         let begun = told(&stage, begins(&stage)).unwrap();
+        // Cancelled before that, the job would end at once.
+        stage.until("the tool runs", || tools.have_begun());
         let (id, ends) = (begun.id, hears(begun.ends, &stage.cx));
         stage.cx.update(|cx| app::jobs(cx).update(cx, |jobs, cx| jobs.cancel(id, cx)));
         stage.until("the agent heard of it", || is_cancelled(&stage, id.0));
@@ -477,7 +480,10 @@ mod tests {
         assert_eq!(first.id, second.id, "the agent does it once");
         drop(first);
         stage.cx.run_until_parked();
-        assert!(!is_cancelled(&stage, second.id.0), "the other one still waits");
+        // A wrong cancel may still be on its way to the agent, so it is looked for where it begins.
+        let cancels = stage.cx.update(|cx| waits(cx, |waits| waits.cancelled.len()));
+        assert_eq!(cancels, 0, "the other one still waits");
+        assert!(!is_cancelled(&stage, second.id.0));
         let ends = hears(second.ends, &stage.cx);
         drop(goes_on);
         stage.until("it ended", || ends.borrow().is_some());
