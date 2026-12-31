@@ -98,6 +98,10 @@ pub trait ProcessTraffic: Send + Sync {
             via: crate::read_via::ReadVia::Local,
         }
     }
+
+    /// A person wants it now: the next read also asks a helper that is left alone after a failure. A reader without a helper has nothing
+    /// to do.
+    fn retry_now(&self) {}
 }
 
 /// The OS's performance counters (WP-12): what exists and what they read now. Observe-only. Reading is bounded by a
@@ -120,7 +124,10 @@ pub trait SystemSensors: Send {
         std::any::type_name::<Self>()
     }
     /// Measures everything at `now`. Rates (CPU, disk, network) cover the time since the previous call.
-    fn sample(&mut self, now: Timestamp) -> SystemSample;
+    ///
+    /// # Errors
+    /// The system did not tell its processors or its memory, and why. There is no sample then: a load of 0 would look measured.
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError>;
 }
 
 /// The process table.
@@ -175,7 +182,7 @@ pub trait StartupItems: Send {
     fn adapter(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
-    /// Everything that starts at login (impact is filled in by the agent from its measurements).
+    /// Everything that starts at login.
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError>;
     /// Forgets anything cached, so the next [`StartupItems::list`] reads the OS again (an explicit refresh; sources that are slow
     /// to read keep their answer between refreshes).
@@ -183,11 +190,6 @@ pub trait StartupItems: Send {
     /// What the last [`StartupItems::list`] could not read, one sentence each, for the page to show next to a partial list.
     fn unavailable(&self) -> Vec<String> {
         Vec::new()
-    }
-    /// Whether this reader gives entries a publisher (`StartupEntry::publisher`). `false` makes the page disable "Hide signed apps"
-    /// (ADR 0033 D8); the Windows reader does not read signers in 1.1.1.
-    fn signer_read(&self) -> bool {
-        true
     }
     /// What the list covers and does not, one sentence for the page to show under the list (`None`: nothing to add).
     fn coverage(&self) -> Option<String> {
@@ -199,6 +201,10 @@ pub trait StartupItems: Send {
     /// Who read the login items and background tasks of the last [`StartupItems::list`] (macOS); everything else needs no helper.
     fn btm_via(&self) -> crate::read_via::ReadVia {
         crate::read_via::ReadVia::Local
+    }
+    /// When they were read, for a source that keeps them between two lists (macOS). `None`: with the rest of the list.
+    fn btm_at(&self) -> Option<Timestamp> {
+        None
     }
 }
 
@@ -214,15 +220,17 @@ pub trait FactsSource: Send {
 
 // ---- throttling and hardware life (WP-23, WP-24) ----
 
-/// What the OS itself says about limits on the CPU's speed. Cheap enough to call every few seconds; a system that does
-/// not say answers an unavailable reading with the reason.
+/// What the OS itself says about limits on the CPU's speed. Cheap enough to call every few seconds.
 pub trait ThrottleSignals: Send {
     /// The concrete adapter behind this port (for the wiring test and the agent's start log). Nobody overrides it.
     fn adapter(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
     /// The OS's current speed limit and its reasons.
-    fn read(&mut self) -> crate::metrics::Reading<crate::hardware::OsThrottle>;
+    ///
+    /// # Errors
+    /// The OS does not say, or it could not be read this time.
+    fn read(&mut self) -> Result<crate::hardware::OsThrottle, crate::hardware::NoLimit>;
 }
 
 /// SSD wear counters (SMART / NVMe health log). Slow and possibly privileged: called every few hours off the sampling

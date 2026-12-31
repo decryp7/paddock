@@ -1,6 +1,6 @@
 //! The package for Debian and Ubuntu. The system's `dpkg-deb` makes it and takes it apart again.
 
-use crate::check::{Fault, Finding, Purpose, purpose_fits, tree};
+use crate::check::{Fault, Finding, purpose_fits, tree};
 use crate::elf::{self, Glibc, Needs};
 use crate::linux::{self, LIBC, Linux, home, make_links, of, open_folders, take_links};
 use crate::manifest::SETUP;
@@ -45,7 +45,7 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
 
 /// The package's file name, such as `Paddock Sample_1.2.0_amd64.deb`.
 pub fn file_name(source: &Source) -> String {
-    Packaging::Deb.file_name(&source.manifest.package_name(), &source.version)
+    Packaging::Deb.file_name(&source.package_name(), &source.version)
 }
 
 /// Makes the package in the folder `output` from `folder`, which holds the [`items`]. The folder is used up: what the system has to know
@@ -87,12 +87,7 @@ pub fn pack(folder: &Path, source: &Source, output: &Path) -> Result<PathBuf, Bu
 ///
 /// # Errors
 /// There is no such package, or something could not be looked at. Then nothing is known about it.
-pub fn check(
-    package: &Path,
-    source: &Source,
-    purpose: Purpose,
-    into: &Path,
-) -> Result<Vec<Finding>, BundleError> {
+pub fn check(package: &Path, source: &Source, into: &Path) -> Result<Vec<Finding>, BundleError> {
     let linux = of(&source.manifest)?;
     std::fs::create_dir(into).map_err(unwritten(into))?;
     let work = into;
@@ -107,7 +102,7 @@ pub fn check(
     asked.arg("--contents").arg(package).env("LC_ALL", "C");
     let listed = dpkg_deb(asked, work, "list the package")?;
 
-    let mut found = Vec::from_iter(purpose_fits(&source.manifest, purpose));
+    let mut found = Vec::from_iter(purpose_fits(source));
     let name = package.file_name().unwrap_or_default().to_string_lossy();
     if name != file_name(source) {
         let what = format!("it has to be called {}", file_name(source));

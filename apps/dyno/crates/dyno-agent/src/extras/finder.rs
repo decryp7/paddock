@@ -14,6 +14,7 @@ use crate::disk::engine::{LiveGuard, LiveWorkers};
 use dyno_core::extras::files::{
     duplicate_groups, largest, same_size_groups, FinderLimit, FinderMode, FinderQuery, FinderResult, LimitHit, Walked,
 };
+use dyno_core::extras::Cut;
 use dyno_core::time::Timestamp;
 use paddock_jobs::{
     copy_hashed, par_map_ordered, par_walk, CancelReason, Decision, EntryKind, HashingWriter, JobContext, JobError, Phase, SymlinkPolicy,
@@ -334,23 +335,27 @@ pub fn run(
         let mut limit = walked.limit;
         let files = walked.files;
         let large = if query.mode == FinderMode::Duplicates {
-            Vec::new()
+            Cut::default()
         } else {
             largest(&files, query.min_bytes, &scan_id)
         };
         let duplicates = if query.mode == FinderMode::Large {
-            Vec::new()
+            Cut::default()
         } else {
             let (hashed, cut) = find_duplicates(ctx, &files, query.min_bytes, limits, workers)?;
             limit = limit.or(cut);
             duplicate_groups(&files, &hashed, &scan_id)
         };
-        let wasted_bytes = duplicates.iter().fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
+        let wasted_bytes = duplicates.rows.iter().fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
         Ok(FinderResult {
             scan_id,
             folder: root.to_string_lossy().into_owned(),
-            large,
-            duplicates,
+            mode: query.mode,
+            min_bytes: query.min_bytes,
+            large: large.rows,
+            large_left_out: large.left_out,
+            duplicates: duplicates.rows,
+            duplicates_left_out: duplicates.left_out,
             scanned: walked.scanned,
             unreadable: walked.unreadable,
             limit: limit.map(|l| LimitHit::new(l, &limits)),

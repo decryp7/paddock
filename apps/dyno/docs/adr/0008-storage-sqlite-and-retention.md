@@ -75,3 +75,35 @@ Checked by `dyno-agent/src/store_contract.rs`:
   by hand, 2026-11-19).
 
 The unusual look and the recorder have tests of their own (`unusual::budget_tests`, `recorder::tests`).
+
+## Amendment, proposed: an earlier Dyno's database is read without a change in its folder (roadmap 937, 2026-12-31)
+
+The new Dyno copies the history of the installed one once. The installed one may be running and writing. Opened in the usual way,
+even only to read, SQLite makes or changes `dyno.db-shm`, the file through which programs that have a WAL database open agree.
+So `dyno-agent/src/old_history/attached.rs` attaches it to this Dyno's connection in one of two ways:
+
+1. **`dyno.db-shm` and `dyno.db-wal` are there** (the earlier Dyno runs, or was stopped hard): `mode=ro&readonly_shm=1`. SQLite only reads that file.
+   While a program holds it, SQLite takes part in the locks, so the writer goes on and the copy is one state of the data. That a WAL
+   database can be read when both files exist and are readable stands in SQLite's
+   [Write-Ahead Logging, "Read-Only Databases"](https://www.sqlite.org/wal.html#readonly). The switch `readonly_shm` itself is only
+   described in SQLite's source (`os_unix.c` and `os_win.c`, version 3.54.1), so an update of SQLite has to keep the tests green.
+2. **One of them is missing and no changes wait** (the earlier Dyno has quit; with only `dyno.db-shm` there, the first way would make
+   the other file): `mode=ro&immutable=1`, described in
+   [Uniform Resource Identifiers](https://www.sqlite.org/uri.html#uriimmutable). It takes no locks, so the file is looked at again
+   before anything is kept, and the copy starts again when it changed.
+
+When changes wait in `dyno.db-wal` and `dyno.db-shm` is missing, only a program that may write there can read them. Dyno says so
+("Start the earlier Dyno once and quit it") and copies nothing, instead of leaving them out in silence.
+
+Copying the three files first was the other way. It was not taken: they change while they are copied, so the copy can be damaged.
+
+A file that can't be read is never replaced and never counts as copied: Dyno tries again at each start. It says where the file lies and
+gives no advice about it: the earlier Dyno would put it aside and begin an empty one, and a backup put in its place can be damaged by an
+old `dyno.db-wal`. An empty one beside a `dyno.damaged-…` file counts as nothing either.
+
+Known limit: when somebody puts a backup of `dyno.db` beside a `dyno.db-wal` of another state, SQLite lays that file's pages over the
+backup, and Dyno can copy too few rows without noticing. The two files hold nothing that says whether they belong together
+([File Format, "The Write-Ahead Log"](https://www.sqlite.org/fileformat2.html#the_write_ahead_log): the salts stand only in the `-wal` file).
+
+Everything is copied in one transaction with the note that it is done. Checked by `dyno-agent/src/old_history/tests.rs`: the files
+are the same bytes afterwards, a second process that writes keeps all its rows, a stop at any table leaves nothing.

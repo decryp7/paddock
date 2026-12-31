@@ -12,6 +12,8 @@ use std::collections::HashSet;
 pub const MAX_TEXT: usize = 80;
 /// The longest tooltip, in characters.
 pub const MAX_TOOLTIP: usize = 120;
+/// How deep submenus stand in each other: "Keep awake", "Until a program quits", and in that the programs.
+pub const MAX_DEPTH: usize = 2;
 /// The most entries a menu (with its submenus) has.
 pub const MAX_ENTRIES: usize = 64;
 /// The longest item id.
@@ -124,7 +126,7 @@ pub enum MenuProblem {
     /// An enabled item without an id, or an id that is not printable ASCII of 1 to [`MAX_ID`] characters.
     BadId(String),
     DuplicateId(String),
-    /// A submenu inside a submenu.
+    /// A submenu below [`MAX_DEPTH`] others.
     TooDeep,
 }
 
@@ -134,7 +136,9 @@ impl std::fmt::Display for MenuProblem {
             MenuProblem::TooMany => write!(f, "the tray menu has more than {MAX_ENTRIES} entries"),
             MenuProblem::BadId(id) => write!(f, "the tray menu item id {id:?} is not valid"),
             MenuProblem::DuplicateId(id) => write!(f, "the tray menu lists {id:?} twice"),
-            MenuProblem::TooDeep => f.write_str("the tray menu nests a submenu in a submenu"),
+            MenuProblem::TooDeep => {
+                f.write_str("the tray menu has submenus more than two levels deep")
+            }
         }
     }
 }
@@ -143,11 +147,11 @@ fn valid_id(id: &str) -> bool {
     (1..=MAX_ID).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Checks a menu: at most [`MAX_ENTRIES`] entries, unique valid ids on enabled items, submenus one level deep.
+/// Checks a menu: at most [`MAX_ENTRIES`] entries, unique valid ids on enabled items, submenus at most [`MAX_DEPTH`] deep.
 pub fn validate(menu: &[TrayEntry]) -> Result<(), MenuProblem> {
     fn walk<'a>(
         entries: &'a [TrayEntry],
-        nested: bool,
+        depth: usize,
         seen: &mut HashSet<&'a str>,
         count: &mut usize,
     ) -> Result<(), MenuProblem> {
@@ -167,14 +171,16 @@ pub fn validate(menu: &[TrayEntry]) -> Result<(), MenuProblem> {
                         return Err(MenuProblem::DuplicateId(id.clone()));
                     }
                 }
-                TrayEntry::Submenu { .. } if nested => return Err(MenuProblem::TooDeep),
-                TrayEntry::Submenu { items, .. } => walk(items, true, seen, count)?,
+                TrayEntry::Submenu { .. } if depth == MAX_DEPTH => {
+                    return Err(MenuProblem::TooDeep);
+                }
+                TrayEntry::Submenu { items, .. } => walk(items, depth + 1, seen, count)?,
                 _ => {}
             }
         }
         Ok(())
     }
-    walk(menu, false, &mut HashSet::new(), &mut 0)
+    walk(menu, 0, &mut HashSet::new(), &mut 0)
 }
 
 /// What a menu choice asks for.
@@ -267,7 +273,11 @@ mod tests {
             Err(MenuProblem::BadId("a b".into()))
         );
         assert_eq!(
-            validate(&[submenu("a", vec![submenu("b", vec![])])]),
+            validate(&[submenu("a", vec![submenu("b", vec![item("x", "x")])])]),
+            Ok(())
+        );
+        assert_eq!(
+            validate(&[submenu("a", vec![submenu("b", vec![submenu("c", vec![])])])]),
             Err(MenuProblem::TooDeep)
         );
         let many: Vec<TrayEntry> = (0..=MAX_ENTRIES).map(|_| TrayEntry::Separator).collect();

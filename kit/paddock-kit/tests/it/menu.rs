@@ -1,10 +1,11 @@
 use gpui::field::{self, Choice, Chosen, Field};
 use gpui::menu::{self, At, Entry, Event};
+use gpui::press::Clicks;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, TestAppContext, Window, WindowHandle, div, point, px,
+    Render, Styled, TestAppContext, Window, WindowHandle, div, point, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -64,7 +65,7 @@ impl Render for Main {
                     .debug_selector(|| "below".into())
                     .track_focus(&self.other)
                     .size(px(100.0))
-                    .on_click(move |_, _, _| below.borrow_mut().push("below".into())),
+                    .clicks("below", move |_, _, _| below.borrow_mut().push("below".into())),
             )
             .children(menu::shown(&self.menu))
     }
@@ -284,4 +285,35 @@ fn a_field_with_a_few_entries_opens_a_menu_of_its_width(cx: &mut TestAppContext)
     assert!(!page.shows("chosen-f"));
     page.press("enter down enter");
     assert!(page.shows("chosen-c"));
+}
+
+/// The running programs, for example: others are there after a while, and the one that the person chose stays chosen.
+#[gpui::test]
+fn a_field_that_is_offered_other_entries_keeps_the_chosen_one(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let entries = |all: &[&str]| {
+        let entry = |value: &&str| field::Entry {
+            value: (*value).into(),
+            label: (*value).to_owned().into(),
+        };
+        all.iter().map(entry).collect::<Vec<_>>()
+    };
+    let first = entries(&["a", "b"]);
+    let window = crate::open(&cx, |cx| Form(cx.new(|cx| Choice::new(first, "b", cx))));
+    let page = Page::new("form", window.into(), &cx);
+    let offers = |all: &[&str]| {
+        let all = entries(all);
+        window
+            .update(&mut cx.clone(), |form, _, cx| {
+                form.0.update(cx, |c, cx| {
+                    c.offer(all, cx);
+                    c.chosen().map(str::to_owned)
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(offers(&["c", "b", "a"]).as_deref(), Some("b"));
+    assert!(page.shows("chosen-b"));
+    assert_eq!(offers(&["c", "a"]), None);
+    assert!(!page.shows("chosen-c") && !page.shows("chosen-a"), "none is chosen in its place");
 }

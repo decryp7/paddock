@@ -6,9 +6,11 @@
 //! the machine.
 
 use crate::agent::{lock, now, Shared};
+use dyno_core::helper_wire::HelperAction;
 use dyno_core::issues::ReadControl;
 use dyno_core::jobs::{JobKind, JobOutput, JobSpec, KEPT_FINISHED};
 use dyno_core::protocol::{AgentError, ErrorCode};
+use dyno_core::read_at::Wants;
 use paddock_jobs::wire::WireSnapshot;
 use paddock_jobs::{EventSink, JobContext, JobError, JobId, JobPool, JobRegistry, JobSnapshot, Phase, Workers};
 use std::collections::{HashMap, VecDeque};
@@ -17,7 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 #[derive(Default)]
 struct Book {
     /// Jobs that have not ended, with what they were asked to do (a second start of the same work answers the first).
-    active: Vec<(u64, JobSpec)>,
+    active: Vec<(u64, JobSpec, Wants)>,
     /// The last jobs that ended, oldest first.
     finished: VecDeque<WireSnapshot>,
     /// What the done ones among them produced.
@@ -36,7 +38,7 @@ impl EventSink for Journal {
         let wire = WireSnapshot::from(snapshot);
         if wire.is_terminal() {
             let mut book = lock(&self.book);
-            book.active.retain(|(id, _)| *id != wire.id);
+            book.active.retain(|(id, ..)| *id != wire.id);
             book.finished.push_back(wire.clone());
             while book.finished.len() > KEPT_FINISHED {
                 if let Some(old) = book.finished.pop_front() {
@@ -76,6 +78,12 @@ impl JobCentre {
     /// job; a search or log read while another of its kind runs is refused (`Busy`), because the person has to
     /// choose which to keep.
     pub fn start(&self, shared: &Arc<Shared>, spec: JobSpec) -> Result<WireSnapshot, AgentError> {
+        self.start_as(shared, spec, Wants::WhatIsKept)
+    }
+
+    /// The same, with what the asker wants. A running job that may give a kept answer doesn't bring what a person wants who reads again, so
+    /// theirs begins beside it.
+    pub fn start_as(&self, shared: &Arc<Shared>, spec: JobSpec, wants: Wants) -> Result<WireSnapshot, AgentError> {
         // No job starts once the agent stops.
         let Some(_pass) = shared.stop_gate.enter() else {
             return Err(AgentError::new(
@@ -89,12 +97,17 @@ impl JobCentre {
             // A rebuild of the match index that is running covers a second request only while it is still in its loop and not
             // cancelled; one that has decided to end, or whose job was cancelled, does not, and a new job starts beside it (Dyno ADR 0034).
             let covered = !matches!(spec, JobSpec::RebuildIntel)
-                || !book.active.iter().any(|(_, s)| *s == spec)
+                || !book.active.iter().any(|(_, s, _)| *s == spec)
                 || shared.intel.coalesce_into_running();
             if !covered {
                 log::info!(target: "dyno::jobs", "the running index rebuild is ending; starting another");
             }
-            if let Some((id, _)) = book.active.iter().find(|(_, s)| *s == spec).filter(|_| covered) {
+            if let Some((id, ..)) = book
+                .active
+                .iter()
+                .find(|(_, s, brings)| *s == spec && (*brings == wants || wants == Wants::WhatIsKept))
+                .filter(|_| covered)
+            {
                 let id = *id;
                 drop(book);
                 return self
@@ -104,7 +117,7 @@ impl JobCentre {
             // A file hash and a wake are per item: several may run at once (two computers woken together).
             if covered
                 && !matches!(spec.kind(), JobKind::FileHash | JobKind::WolWake)
-                && book.active.iter().any(|(_, s)| s.kind() == spec.kind())
+                && book.active.iter().any(|(_, s, _)| s.kind() == spec.kind() && *s != spec)
             {
                 return Err(AgentError::new(
                     ErrorCode::Busy,
@@ -114,7 +127,7 @@ impl JobCentre {
             let ctx = self
                 .registry
                 .register(spec.kind().slug(), &title_of(&spec), subject_of(shared, &spec).as_deref());
-            book.active.push((ctx.id().0, spec.clone()));
+            book.active.push((ctx.id().0, spec.clone(), wants));
             ctx
         };
         // Everything that ended is in the book; the registry need not keep it.
@@ -125,7 +138,7 @@ impl JobCentre {
         let spawned = self.pool.spawn_job(ctx.clone(), move |ctx| {
             // The pool's workers are `paddock-jobs` threads at the default class: lowered gently, once each (rule 52).
             dyno_platform::priority::lower_current_thread_once();
-            let output = execute(&shared2, ctx, spec)?;
+            let output = execute(&shared2, ctx, spec, wants)?;
             lock(&book).outputs.insert(id, output);
             Ok(())
         });
@@ -170,7 +183,7 @@ impl JobCentre {
     pub fn cancel(&self, id: u64) -> bool {
         let found = self.registry.cancel(JobId(id));
         if found {
-            lock(&self.book).active.retain(|(i, _)| *i != id);
+            lock(&self.book).active.retain(|(i, ..)| *i != id);
         }
         found
     }
@@ -195,7 +208,7 @@ impl JobCentre {
 impl Drop for JobCentre {
     fn drop(&mut self) {
         // Stop what runs so the pool joins quickly when the agent quits.
-        let ids: Vec<u64> = lock(&self.book).active.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<u64> = lock(&self.book).active.iter().map(|(id, ..)| *id).collect();
         for id in ids {
             self.registry.cancel(JobId(id));
         }
@@ -271,7 +284,7 @@ pub fn tool_step<T>(ctx: &JobContext, id: &str, label: &str, read: impl FnOnce()
 }
 
 /// Runs the work of `spec`; the output is stored only if this returns `Ok`.
-fn execute(shared: &Arc<Shared>, ctx: &JobContext, spec: JobSpec) -> Result<JobOutput, JobError> {
+fn execute(shared: &Arc<Shared>, ctx: &JobContext, spec: JobSpec, wants: Wants) -> Result<JobOutput, JobError> {
     match spec {
         JobSpec::FindFiles { query } => {
             let id = shared.extras.next_scan_id(now());
@@ -314,12 +327,22 @@ fn execute(shared: &Arc<Shared>, ctx: &JobContext, spec: JobSpec) -> Result<JobO
             .map_err(|e| JobError::Failed(e.message)),
         JobSpec::AppUsage => tool_step(ctx, "usage", "Reading network and energy use", || crate::extras::app_usage(shared))
             .map(|r| JobOutput::AppUsage(Box::new(r))),
-        JobSpec::Helper { action } => shared.helper.run(ctx, action).map(|s| JobOutput::Helper(Box::new(s))),
+        JobSpec::Helper { action } => {
+            let work = || shared.helper.run(ctx, action);
+            let status = match action {
+                HelperAction::TurnOff => shared.wakes.without_any(shared, shared.helper.is_there(), work),
+                _ => work(),
+            };
+            // What is planned is set by the helper that is there now, also by one that stayed because its removal failed.
+            shared.wakes.sync_all(shared);
+            status.map(|s| JobOutput::Helper(Box::new(s)))
+        }
         JobSpec::InstallTool { tool } => crate::tool_download::install(shared, ctx, tool).map(|s| JobOutput::Tool(Box::new(s))),
         JobSpec::SoftwareInventory => tool_step(ctx, "software", "Listing installed software", || {
-            crate::extras::software_for_page(shared)
-        })
-        .map(|r| JobOutput::Software(Box::new(r))),
+            crate::extras::software_for_page(shared, wants)
+        })?
+        .map(|r| JobOutput::Software(Box::new(r)))
+        .map_err(JobError::Failed),
         JobSpec::UpdateList { id } => {
             shared.intel.update_list(ctx, &id)?;
             Ok(JobOutput::Intel(Box::new(shared.intel.status())))

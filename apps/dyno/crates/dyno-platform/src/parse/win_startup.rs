@@ -7,7 +7,7 @@
 
 use crate::parse::lnk::parse_lnk;
 use crate::parse::startup_approved::approved_state;
-use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use std::collections::HashMap;
 
 /// At most this many values are read from one Run key; the rest are counted as skipped.
@@ -346,14 +346,6 @@ pub fn expand_env(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<St
     push(&mut out, rest).then_some(out)
 }
 
-fn not_measured() -> StartupImpact {
-    StartupImpact {
-        cpu_secs: 0.0,
-        disk_bytes: 0,
-        rating: ImpactRating::NotMeasured,
-    }
-}
-
 fn approved_state_of(reads: &Reads, hive: Hive, key: Option<ApprovedKey>, name: &str) -> StartupState {
     let Some(key) = key else { return StartupState::Enabled };
     let Some(Ok(values)) = reads.approved.get(&(hive, key)) else {
@@ -401,8 +393,6 @@ fn registry_entries(
             command,
             location: src.location(),
             state: approved_state_of(reads, src.hive, src.approved_key(), &value.name),
-            publisher: None,
-            impact: not_measured(),
         });
     }
     entries.sort_by_cached_key(|e| e.name.to_lowercase());
@@ -438,8 +428,6 @@ fn folder_entries(reads: &Reads, kind: FolderKind, read: &FolderRead) -> (Vec<St
             exe,
             location: kind.location(),
             state: approved_state_of(reads, kind.approved_hive(), Some(ApprovedKey::StartupFolder), &file.name),
-            publisher: None,
-            impact: not_measured(),
         });
     }
     entries.sort_by_cached_key(|e| e.name.to_lowercase());
@@ -582,8 +570,6 @@ mod tests {
         assert_eq!(e.exe.as_deref(), Some("C:\\Apps\\Spotify.exe"));
         assert_eq!(e.location, StartupLocation::UserRunKey);
         assert_eq!(e.state, StartupState::Enabled);
-        assert_eq!(e.publisher, None, "signers are not read in 1.1.1");
-        assert_eq!(e.impact.rating, ImpactRating::NotMeasured);
         assert!(a.unavailable.is_empty() && !a.all_failed);
         assert_eq!(a.sources.len(), RegSource::ALL.len() + FolderKind::ALL.len());
     }
@@ -649,7 +635,7 @@ mod tests {
     #[test]
     fn hkcu_values_seen_through_both_views_are_one_entry() {
         let mut r = quiet();
-        let same = vec![s("Dyno", "\"C:\\Dyno\\dyno-agent.exe\"")];
+        let same = vec![s("Dyno", "\"C:\\Dyno\\paddock-dyno-agent.exe\"")];
         r.registry.insert(HKCU_RUN, key(same.clone()));
         r.registry.insert(HKCU_RUN32, key(same));
         let a = assemble(&r, &env);

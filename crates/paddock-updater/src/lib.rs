@@ -60,6 +60,7 @@ pub use paddock_download::human_bytes;
 pub mod limits;
 pub mod next;
 pub mod refusal;
+pub mod release;
 pub use error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError, UpdateErrorDto, UpdateErrorKind};
 pub use install::{
     ADMINISTRATOR_NOTICE, ElevatedHandoff, ElevatedOutcome, Elevator, InstallInfo, InstallScope,

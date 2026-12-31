@@ -6,7 +6,7 @@ use super::tools::Tools;
 use crate::parse::desktop_entry::{self, DesktopEntry};
 use crate::parse::linux_tools::unit_files;
 use dyno_core::ports::{PlatformError, StartupItems};
-use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,12 +102,6 @@ impl LinuxStartup {
             command,
             location,
             state: if enabled { StartupState::Enabled } else { StartupState::Disabled },
-            publisher: None,
-            impact: StartupImpact {
-                cpu_secs: 0.0,
-                disk_bytes: 0,
-                rating: ImpactRating::NotMeasured,
-            },
         }
     }
 

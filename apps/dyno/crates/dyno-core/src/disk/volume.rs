@@ -60,10 +60,18 @@ pub enum Freshness {
 pub fn freshness(measured_at: Option<i64>, now_ms: i64, interval_secs: u32) -> Freshness {
     let Some(at) = measured_at else { return Freshness::Fresh };
     let age = u64::try_from(now_ms.saturating_sub(at)).unwrap_or(0);
-    let interval = u64::from(interval_secs.max(1)) * 1000;
-    if age > 5 * interval {
+    freshness_of(
+        std::time::Duration::from_millis(age),
+        std::time::Duration::from_secs(u64::from(interval_secs.max(1))),
+    )
+}
+
+/// The freshness of something that came `age` ago and is meant to come every `interval`. The age is counted by whoever waits, so a clock
+/// that was set changes nothing.
+pub fn freshness_of(age: std::time::Duration, interval: std::time::Duration) -> Freshness {
+    if age > interval * 5 {
         Freshness::Stale
-    } else if age > 2 * interval {
+    } else if age > interval * 2 {
         Freshness::Late
     } else {
         Freshness::Fresh
@@ -90,6 +98,10 @@ pub struct Volume {
     pub free: Option<u64>,
     /// Whether it is a spinning disk (`None` when unknown).
     pub rotational: Option<bool>,
+    /// The volume's own identity, read from its mount point for this list. The id, a drive letter and the name may be another drive's a moment
+    /// later. `None` where the system tells none (a drive in memory) or it could not be read.
+    #[serde(default)]
+    pub identity: Option<String>,
     /// Whether it is mounted read-only.
     pub read_only: bool,
     /// False when a network volume did not answer within the limit.
@@ -132,6 +144,8 @@ pub struct RawMount {
     pub scan_root: Option<String>,
     /// The volume's own name when the mount point doesn't carry it (macOS startup disk).
     pub name: Option<String>,
+    /// The volume's own identity where the system tells it with the list (Windows).
+    pub identity: Option<String>,
 }
 
 /// What the platform knows about the medium behind a mount.
@@ -145,8 +159,8 @@ pub struct MediaTraits {
     pub rotational: Option<bool>,
     /// The bus, "USB" or "Thunderbolt".
     pub bus: Option<String>,
-    /// What tells this disk from another mounted at the same place later: the volume UUID (macOS, Linux) or the volume GUID
-    /// path (Windows). `None` where the OS gives none (network shares), which is never read as a different disk.
+    /// What tells this disk from another mounted at the same place later. `None` where the OS gives none (a drive in memory), which is never read
+    /// as a different disk.
     pub identity: Option<String>,
 }
 
@@ -210,6 +224,57 @@ pub fn host_of(source: &str) -> String {
     host.rsplit('@').next().unwrap_or("").to_string()
 }
 
+/// Which share this is, by its kind, its server and its name: "smb nas.local/media", "nfs nas/export/films". It has no user name and no password
+/// from the address. `None` when the address can't be read for sure: a part of it may then be a secret, so it must not be written down either.
+pub fn share_identity(fs: &str, source: &str) -> Option<String> {
+    let protocol = network_protocol(fs)?;
+    let source = source.trim();
+    let (server, path) = if let Some(rest) = source.strip_prefix("\\\\") {
+        // Windows writes no user into it. An "@" belongs to the server there ("nas@SSL").
+        rest.split_once('\\')?
+    } else {
+        let address = source.split_once("://").map(|(_, rest)| rest).or_else(|| source.strip_prefix("//"));
+        let (server, path) = match address {
+            // A password with a "/" in it would go on in the path.
+            Some(address) => address.split_once('/').filter(|(_, path)| !path.contains(['@', '?', '#']))?,
+            None => source.split_once(":/")?,
+        };
+        (server.rsplit('@').next()?, path)
+    };
+    let (name, port) = match server.rsplit_once(':') {
+        Some((name, port)) if !server.ends_with(']') => (name, port),
+        _ => (server, "0"),
+    };
+    let is_name = |c: char| c.is_alphanumeric() || "-._@".contains(c);
+    let is_ip6 = name.starts_with('[') && name.ends_with(']');
+    let readable = !name.is_empty() && (is_ip6 || name.chars().all(is_name)) && port.parse::<u16>().is_ok();
+    if !readable {
+        return None;
+    }
+    let server = server.to_lowercase();
+    if protocol == NetworkProtocol::Smb {
+        // The share is what the server has; a folder in it is no other drive.
+        let share = path.split(['/', '\\']).next().filter(|share| !share.is_empty())?;
+        return Some(format!("smb {server}/{}", share.to_lowercase()));
+    }
+    Some(format!("{} {server}/{}", fs.to_ascii_lowercase(), path.trim_end_matches('/')))
+}
+
+/// The folder in a Windows share that is mounted, when it is not the whole share: "films" of `\\nas\media\films`. The drive is the same with
+/// another folder of it, what is seen there is not. Any other kind of network drive has its folder in [`share_identity`].
+pub fn share_folder(fs: &str, source: &str) -> Option<String> {
+    if network_protocol(fs)? != NetworkProtocol::Smb {
+        return None;
+    }
+    // What has no identity for sure may have a secret in its path.
+    share_identity(fs, source)?;
+    let source = source.trim();
+    let address = source.split_once("://").map_or(source, |(_, rest)| rest);
+    // The server and the share stand first.
+    let folders: Vec<&str> = address.split(['/', '\\']).filter(|part| !part.is_empty()).skip(2).collect();
+    (!folders.is_empty()).then(|| folders.join("/").to_lowercase())
+}
+
 /// A display name for a mount point: its last folder, or the whole thing for a drive letter or the root.
 pub fn name_of_mount(mount: &str) -> String {
     let trimmed = mount.trim_end_matches(['/', '\\']);
@@ -267,6 +332,7 @@ pub fn classify(m: &RawMount, traits: &MediaTraits, capacity: Option<(u64, u64)>
         capacity: capacity.map(|(t, _)| t),
         free: capacity.map(|(t, f)| f.min(t)),
         rotational: traits.rotational,
+        identity: traits.identity.clone(),
         read_only: m.read_only,
         reachable,
         whole_volume,
@@ -278,6 +344,12 @@ pub fn classify(m: &RawMount, traits: &MediaTraits, capacity: Option<(u64, u64)>
 /// Parses `/proc/self/mountinfo`: one [`RawMount`] per line, lines it cannot read are skipped.
 pub fn parse_mountinfo(text: &str) -> Vec<RawMount> {
     text.lines().filter_map(parse_mountinfo_line).collect()
+}
+
+/// The mount with this id (the first field of `/proc/self/mountinfo`, `mnt_id` of an open file).
+pub fn mount_with_id(text: &str, id: &str) -> Option<RawMount> {
+    let line = text.lines().find(|l| l.split(' ').next() == Some(id))?;
+    parse_mountinfo_line(line)
 }
 
 fn parse_mountinfo_line(line: &str) -> Option<RawMount> {
@@ -296,6 +368,7 @@ fn parse_mountinfo_line(line: &str) -> Option<RawMount> {
         device: Some((*device).to_string()),
         scan_root: None,
         name: None,
+        identity: None,
     })
 }
 
@@ -326,6 +399,49 @@ fn unescape_octal(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_share_is_its_server_and_its_name_and_never_a_user_or_a_password() {
+        for (fs, source, is) in [
+            ("smbfs", "//alex@NAS.local/Media", Some("smb nas.local/media")),
+            ("smbfs", "//home;alex:secret@nas.local/Media/films", Some("smb nas.local/media")),
+            ("cifs", "//nas/media", Some("smb nas/media")),
+            ("smb", r"\\NAS\Media", Some("smb nas/media")),
+            ("smb", r"\\nas@SSL\media", Some("smb nas@ssl/media")),
+            ("nfs4", "nas:/export/Films/", Some("nfs4 nas/export/Films")),
+            ("nfs", "nas:/export/@home", Some("nfs nas/export/@home")),
+            ("nfs", "[fd00::1]:/export", Some("nfs [fd00::1]/export")),
+            ("nfs", "nas:/", Some("nfs nas/")),
+            ("fuse.sshfs", "alex@nas:/home/alex", Some("fuse.sshfs nas/home/alex")),
+            ("webdav", "https://alex:secret@nas:8443/dav/", Some("webdav nas:8443/dav")),
+            // A password with a "/" that is not written as such: nothing of it may be kept.
+            ("webdav", "https://alex:sec/ret@nas/dav", None),
+            ("webdav", "https://alex:12/ret@nas/dav", None),
+            ("webdav", "https://nas/dav?token=secret", None),
+            ("smbfs", "//nas/", None),
+            ("smbfs", "nas", None),
+            ("nfs", "", None),
+            ("apfs", "/dev/disk3s1", None),
+        ] {
+            assert_eq!(share_identity(fs, source).as_deref(), is, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_a_share_is_told_beside_the_share() {
+        for (fs, source, is) in [
+            ("smbfs", "//alex@nas/Media/Films/New/", Some("films/new")),
+            ("smb", r"\\nas\media\films", Some("films")),
+            ("smb", r"\\nas\media", None),
+            ("smbfs", "smb://nas/media/films", Some("films")),
+            // Its folder is in its identity.
+            ("nfs", "nas:/export/films", None),
+            ("smbfs", "//alex:sec/ret@nas/media/films", None),
+            ("apfs", "/dev/disk3s1", None),
+        ] {
+            assert_eq!(share_folder(fs, source).as_deref(), is, "{source}");
+        }
+    }
+
+    #[test]
     fn freshness_is_late_after_twice_and_stale_after_five_times_the_interval() {
         use super::{freshness, Freshness::*};
         let at = Some(1_000_000);
@@ -336,6 +452,15 @@ mod tests {
         assert_eq!(freshness(None, i64::MAX, 60), Fresh, "never stamped");
         assert_eq!(freshness(at, 0, 60), Fresh, "a clock that went back");
         assert_eq!(freshness(at, 1_000_000 + 21_000, 10), Late, "a 10 s interval is late after 20 s");
+    }
+
+    #[test]
+    fn an_age_that_somebody_counted_has_the_same_two_limits() {
+        use super::{freshness_of, Freshness::*};
+        let ms = std::time::Duration::from_millis;
+        for (age, want) in [(0, Fresh), (1_000, Fresh), (1_001, Late), (2_500, Late), (2_501, Stale)] {
+            assert_eq!(freshness_of(ms(age), ms(500)), want, "{age} ms with one each 500 ms");
+        }
     }
 
     use super::*;

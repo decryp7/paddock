@@ -1,7 +1,7 @@
 //! What the shell does with what the agent tells it and with what the person chooses, each seen from outside: the windows are a
 //! [`FakeFront`], the tray writes down what it was asked to draw, the agent is a script or runs in this process.
 
-use crate::dto::{AgentState, AgentStatus, CommandError};
+use crate::dto::{AgentState, AgentStatus};
 use crate::front::fake::FakeFront;
 use crate::front::Push;
 use crate::health::Hub;
@@ -9,7 +9,7 @@ use crate::link::AgentLink;
 use crate::link::{LiveVotes, Sink};
 use crate::service_ops::ServiceOps;
 use crate::shell::*;
-use crate::testrig::{connected_to, note, noted, FakeLogin, Log, Scripted};
+use crate::testrig::{alert, connected_to, note, noted, FakeLogin, Log, Scripted};
 use crate::tray_model::{Frame, Glyph, ItemSpec};
 use dyno_core::alarms::{Alarm, AlarmChange, AlarmState, ChangeKind};
 use dyno_core::health::Severity;
@@ -18,21 +18,23 @@ use dyno_core::power::PowerView;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, LostEvents, Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, Page};
+use dyno_core::widgets::popover_values::{Navigate, Page, PopoverNoticeKind};
 use dyno_core::widgets::{DynoSurface, JsonOnLink, Metric, ReadingQuery, Thresholds};
 use dyno_core::wol::WolView;
+use paddock_health::notify::os::OsLevel;
 use paddock_jobs::FakeClock;
 use paddock_testkit::wait::wait_until;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A tray that writes down what it was asked.
 #[derive(Default)]
 struct Pixels(Log);
 
 impl TrayPixels for Pixels {
-    fn sync_items(&self, specs: &[ItemSpec], _: &[(String, Frame)]) -> Result<(), String> {
+    fn sync_items(&self, specs: &[ItemSpec], _: &[(String, Frame)]) {
         note(&self.0, format!("sync {}", specs.len()));
-        Ok(())
     }
     fn paint(&self, item: &str, frame: &Frame) {
         note(&self.0, format!("paint {item}: {}", frame.tooltip));
@@ -135,7 +137,9 @@ impl Stage {
 }
 
 fn update(cpu: f32) -> LiveUpdate {
-    let mut system = dyno_platform::fake::quiet_sample(Timestamp(1_000));
+    // Each is of a moment of its own, as real ones are.
+    static AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1_000);
+    let mut system = dyno_platform::fake::quiet_sample(Timestamp(AT.fetch_add(1, Ordering::Relaxed)));
     system.cpu.total = cpu;
     LiveUpdate {
         system,
@@ -164,6 +168,7 @@ fn alarm(notify: bool, state: AlarmState) -> AlarmChange {
             first_seen: Timestamp(1),
             last_seen: Timestamp(1),
             repeat_count: 1,
+            times_begun: 1,
             current_value: Some(95.0),
             metric: Some(Metric::CpuTotal),
             notes: vec![],
@@ -173,6 +178,8 @@ fn alarm(notify: bool, state: AlarmState) -> AlarmChange {
             muted: false,
             chattering: false,
             expires_at: None,
+            not_known_since: None,
+            shelved_at: None,
         },
         notify,
         at: Timestamp(1),
@@ -198,9 +205,8 @@ fn countdown() -> PowerView {
 struct Votes(Mutex<Vec<(String, Option<LiveDetail>)>>);
 
 impl LiveVotes for Votes {
-    fn set_vote(&self, voter: &str, detail: Option<LiveDetail>) -> Result<(), CommandError> {
+    fn vote(self: Arc<Self>, voter: &str, detail: Option<LiveDetail>) {
         self.0.lock().unwrap().push((voter.to_string(), detail));
-        Ok(())
     }
 }
 
@@ -295,14 +301,64 @@ fn the_popups_values_are_sent_only_while_it_is_open() {
     let s = stage();
     s.shell.live(update(11.0));
     assert!(values(&s.front).is_empty());
-    s.front.show_popover(true);
+    s.shell.popover_shown(true);
     s.shell.live(update(77.0));
     let sent = values(&s.front);
     assert_eq!(sent.len(), 1);
     assert!(sent[0].to_string().contains(r#""cpuPercent":77.0"#), "{}", sent[0]);
-    s.front.show_popover(false);
+    s.shell.popover_shown(false);
     s.shell.live(update(12.0));
     assert!(values(&s.front).is_empty());
+}
+
+/// What could not be read says so and why, with a way to try again.
+#[test]
+fn a_slow_widget_that_was_not_answered_says_why() {
+    let s = stage();
+    s.asks(|_| None);
+    s.shell.live(update(5.0));
+    s.shell.popover_shown(true);
+    wait_until("it is said", || {
+        let shown = s.shell.popover_snapshot();
+        let state = shown.placements.iter().find(|p| p.id.as_str() == "active-alarms").map(|p| &p.state);
+        matches!(
+            state,
+            Some(paddock_widgets::WidgetState::Error {
+                cause: Some(_),
+                next: Some(_),
+                ..
+            })
+        )
+    });
+    assert!(s.shell.popover_refresh_wanted());
+}
+
+/// The age of the newest reading counts, not the connection. The agent slows down by itself when the last window closes, and that is no
+/// silence.
+#[test]
+fn readings_that_stop_are_said_once_by_the_icons_and_the_popup() {
+    let s = stage();
+    let silent = || s.shell.popover_snapshot().notice_kind == Some(PopoverNoticeKind::AgentSilent);
+    let away = || s.drew().iter().filter(|d| d.starts_with("away")).count();
+    s.shell.agent(AgentStatus::new(AgentState::Running, None));
+    let last = update(5.0);
+    s.shell.live(last.clone());
+    away();
+    s.clock.advance(Duration::from_secs(10));
+    s.shell.looks();
+    assert!(!silent() && away() == 0);
+    s.clock.advance(Duration::from_secs(1));
+    s.shell.looks();
+    s.shell.looks();
+    assert!(silent());
+    assert_eq!(away(), 1);
+    // The person opens the popup, and the agent sends its newest reading once more: that is nothing new.
+    s.shell.popover_shown(true);
+    s.shell.live(last);
+    assert!(silent());
+    assert_eq!(s.drew(), Vec::<String>::new(), "the icons stay as they are");
+    s.shell.live(update(6.0));
+    assert!(s.shell.popover_snapshot().notice.is_none());
 }
 
 /// An open popup counts as visible at once and gets what is known; it does not wait for the next tick.
@@ -310,7 +366,8 @@ fn the_popups_values_are_sent_only_while_it_is_open() {
 fn opening_the_popup_returns_the_values_known_now() {
     let s = stage();
     s.shell.live(update(42.0));
-    let v = s.shell.popover_opened();
+    s.shell.popover_shown(true);
+    let v = s.shell.popover_snapshot();
     assert!(v.notice.is_none());
     assert!(v.placements.iter().any(|p| p.id.as_str() == "cpu-memory"), "{v:?}");
 }
@@ -329,7 +386,7 @@ fn a_snapshot_or_a_preview_never_opens_the_popup() {
         matches!(&agent.asked()[..], [Request::PopoverValues { .. }]),
         "the slow widgets are asked for"
     );
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     assert!(s.shell.popover_wants_values());
 }
 
@@ -339,7 +396,7 @@ fn opening_the_popup_asks_for_the_slow_widgets_and_sends_the_answer() {
     let s = stage();
     let agent = s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     wait_until("the agent was asked", || !agent.asked().is_empty());
     // conformance: ordered — the shell takes the wish back before it sends the answer
     wait_until("the answer was sent", || !values(&s.front).is_empty());
@@ -351,11 +408,13 @@ fn opening_the_popup_asks_for_the_slow_widgets_and_sends_the_answer() {
 fn the_popup_says_that_the_agent_is_away_until_it_is_back() {
     let s = stage();
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     let is = |state| AgentStatus::new(state, None);
     s.shell.agent(is(AgentState::Restarting));
     assert!(s.shell.popover_snapshot().notice.is_some());
     s.shell.agent(is(AgentState::Running));
+    assert!(s.shell.popover_snapshot().notice.is_some(), "what it holds is from before");
+    s.shell.live(update(6.0));
     assert!(s.shell.popover_snapshot().notice.is_none());
     assert!(s.shell.popover_refresh_wanted());
 }
@@ -376,10 +435,10 @@ fn the_slow_widgets_are_asked_for_one_question_at_a_time() {
     });
     let begun = || begun.load(std::sync::atomic::Ordering::SeqCst);
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     wait_until("the agent was asked", || begun() == 1);
     s.shell.popover_changed();
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     // conformance: ordered — opening the popup decides this before it returns
     assert!(s.shell.popover_refresh_wanted(), "the wish stays");
     go.send(()).unwrap();
@@ -392,10 +451,10 @@ fn the_slow_widgets_are_asked_for_one_question_at_a_time() {
 fn a_question_without_an_answer_is_asked_again() {
     let s = stage();
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     assert!(s.shell.popover_refresh_wanted(), "there is no agent yet");
     let agent = s.asks(|_| None);
-    s.front.show_popover(true);
+    s.shell.popover_shown(true);
     s.shell.live(update(6.0));
     wait_until("the agent was asked", || agent.asked().len() == 1);
     wait_until("the wish is back", || s.shell.popover_refresh_wanted());
@@ -463,21 +522,21 @@ fn an_ai_client_never_gets_an_old_reading_as_the_current_one() {
 // ------------------------------------------------------------------------------------------------------- what the agent pushes
 
 #[test]
-fn an_alarm_is_posted_and_notified_and_the_window_is_told() {
+fn an_alarm_is_posted_and_the_window_is_told() {
     let s = stage();
     s.shell.alarm(alarm(true, AlarmState::Active));
-    assert_eq!(s.front.posted.lock().unwrap()[0].title, "CPU is busy");
-    assert_eq!(
-        *s.front.notified.lock().unwrap(),
-        [("CPU is busy".to_string(), "95% for 5 minutes".to_string())]
-    );
+    {
+        let posted = s.front.posted.lock().unwrap();
+        assert_eq!(
+            (posted[0].title.shown(), posted[0].body.shown()),
+            ("CPU is busy", "95% for 5 minutes")
+        );
+        assert_eq!(posted[0].system, Some(OsLevel::All));
+    }
     assert!(s.front.take().iter().any(|p| matches!(p, Push::Alarm(c) if c.alarm.id == 7)));
     // A change that isn't to be announced only reaches the list of the windows.
     s.shell.alarm(alarm(false, AlarmState::Active));
-    assert_eq!(
-        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
-        (1, 1)
-    );
+    assert_eq!(s.front.posted.lock().unwrap().len(), 1);
     assert_eq!(s.front.take().len(), 1);
 }
 
@@ -492,10 +551,8 @@ fn with_notifications_off_an_alarm_is_only_in_dynos_own_list() {
     };
     s.shell.settings_changed(&quiet, &link).unwrap();
     s.shell.alarm(alarm(true, AlarmState::Active));
-    assert_eq!(
-        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
-        (1, 0)
-    );
+    let posted = s.front.posted.lock().unwrap();
+    assert_eq!(posted.iter().map(|n| n.system).collect::<Vec<_>>(), [Some(OsLevel::Off)]);
 }
 
 /// The warning before the computer sleeps comes once, when the countdown begins, and the menu shows how to stop it.
@@ -504,16 +561,138 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
     let s = stage();
     s.shell.power_changed(countdown());
     s.shell.power_changed(countdown());
-    let said = s.front.notified.lock().unwrap().clone();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(
-        said[0].0.starts_with("Dyno is about to") && said[0].1.contains("choose Cancel"),
-        "{said:?}"
-    );
+    {
+        let posted = s.front.posted.lock().unwrap();
+        assert!(posted[0].title.shown().starts_with("Dyno is about to") && posted[0].body.shown().contains("choose Cancel"));
+        assert_eq!(posted[0].system, None, "no switch holds it back");
+    }
+    let posted: Vec<_> = s
+        .front
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| (n.severity, n.cause.clone()))
+        .collect();
+    let critical = paddock_health::notify::centre::NoticeSeverity::Critical;
+    let cause = format!("dy.power.countdown.{}", i64::MAX / 2);
+    assert_eq!(posted, [(critical, cause.clone())]);
+    assert!(s.front.over.lock().unwrap().is_empty());
     assert_eq!(s.drew(), ["power menu: countdown only", "power menu: countdown only"]);
     assert_eq!(s.front.take().iter().filter(|p| matches!(p, Push::Power(_))).count(), 2);
     s.shell.power_changed(PowerView::default());
+    assert_eq!(
+        *s.front.over.lock().unwrap(),
+        [cause, format!("dy.power.countdown-may-go-on.{}", i64::MAX / 2)],
+        "and its messages go with it"
+    );
     assert_eq!(s.drew(), ["power menu: none"]);
+}
+
+/// Whoever reads it late must not be told the seconds of its first moment.
+#[test]
+fn the_message_about_a_countdown_says_when_and_not_how_long() {
+    let s = stage();
+    let mut view = countdown();
+    if let IdleView::Countdown { deadline, .. } = &mut view.idle {
+        *deadline = Timestamp(1_760_000_000_000);
+    }
+    s.shell.power_changed(view);
+    let said = s.front.posted.lock().unwrap()[0].body.shown().to_string();
+    assert!(said.contains(" at ") && !said.contains("seconds"), "{said}");
+    let text = |at| crate::shell::countdown_text("sleep", Timestamp(at), &jiff::tz::TimeZone::UTC);
+    assert_eq!(text(1_760_000_000_000), "Dyno will sleep this computer at 08:53:20.");
+    assert_eq!(text(i64::MAX), "Dyno will sleep this computer. The time is not known.");
+}
+
+/// The person may believe that the computer was shut down. It is said when Dyno opens and when it happens, once, and not days later.
+#[test]
+fn what_was_planned_and_not_carried_out_is_told_once() {
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedRun, TimedView};
+    let now = Timestamp(jiff::Timestamp::now().as_millisecond());
+    let run = |ago: i64, end| TimedRun {
+        at: now.minus(ago),
+        end,
+        words: "Nobody could see the warning.".into(),
+    };
+    let entry = |id: u32, run| TimedAction {
+        last_run: Some(run),
+        ..TimedAction::new(id, IdleAction::ShutDown, 1410, Repeat::Daily)
+    };
+    let view = |entries, idle_missed| PowerView {
+        timed: TimedView {
+            entries,
+            idle_missed,
+            ..TimedView::default()
+        },
+        ..PowerView::default()
+    };
+    let s = stage();
+    let titles = || {
+        s.front
+            .posted
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|n| n.title.shown().to_string())
+            .collect::<Vec<_>>()
+    };
+    let entries = vec![
+        entry(1, run(60_000, TimedEnd::NotShown)),
+        entry(2, run(70_000, TimedEnd::Asked)),
+        entry(3, run(2 * 24 * 3_600_000, TimedEnd::Missed)),
+    ];
+    s.shell.power_changed(view(entries.clone(), None));
+    assert_eq!(titles(), ["Shut down at 23:30 was not carried out"]);
+    s.shell.power_changed(view(entries.clone(), None));
+    assert!(titles().is_empty());
+    s.shell.power_changed(view(entries, Some(run(1_000, TimedEnd::NotShown))));
+    assert_eq!(titles(), ["The idle rule was not carried out"]);
+}
+
+/// Two actions can be due at the same time: once the first is stopped, the other one counts. The news that the first is over may be missing.
+#[test]
+fn another_countdown_has_a_message_of_its_own() {
+    let s = stage();
+    let ends = |at| {
+        let mut view = countdown();
+        if let IdleView::Countdown { deadline, .. } = &mut view.idle {
+            *deadline = Timestamp(at);
+        }
+        s.shell.power_changed(view);
+    };
+    ends(1000);
+    ends(2000);
+    let posted: Vec<_> = s.front.posted.lock().unwrap().iter().map(|n| n.cause.clone()).collect();
+    assert_eq!(posted, ["dy.power.countdown.1000", "dy.power.countdown.2000"]);
+    let over = s.front.over.lock().unwrap().clone();
+    assert_eq!(over, ["dy.power.countdown.1000", "dy.power.countdown-may-go-on.1000"]);
+}
+
+/// The answer can come after the countdown has ended, and then nothing would take the message away again.
+#[test]
+fn a_countdown_that_is_over_does_not_go_on() {
+    let s = stage();
+    let said = || {
+        s.shell
+            .countdown_not_stopped("It gave no answer.")
+            .map(|n| n.title.shown().to_string())
+    };
+    assert_eq!(said(), None);
+    s.shell.power_changed(countdown());
+    assert_eq!(said().as_deref(), Some("The countdown may go on"));
+    s.shell.power_changed(PowerView::default());
+    assert_eq!(said(), None);
+}
+
+/// Quiet hours and the limits of messages let only critical ones through.
+#[test]
+fn a_critical_alarm_stays_critical() {
+    use dyno_core::health::Severity::{Critical, Info, Warning};
+    use paddock_health::notify::centre::NoticeSeverity as Said;
+    for (alarm, said) in [(Info, Said::Info), (Warning, Said::Warning), (Critical, Said::Critical)] {
+        assert_eq!(crate::shell::notice_severity(alarm), said);
+    }
 }
 
 fn job() -> paddock_jobs::wire::WireSnapshot {
@@ -579,7 +758,7 @@ fn the_other_pushes_reach_the_windows_and_the_menu() {
         rows: vec![],
         route: dyno_core::power::schedule::WakeRouteState::HelperReady,
     });
-    s.shell.disk_volumes(vec![]);
+    s.shell.disk_volumes(dyno_core::process::ListOrReason::capped(vec![]));
     s.shell.alert(alert("a"));
     s.shell.activity(row("b"));
     s.shell.job(job());
@@ -621,7 +800,7 @@ fn lost_events_are_read_again() {
     assert_eq!(agent.asked().len(), 1, "the alerts lost nothing");
 }
 
-/// The lists that lost something are read again; a lost alarm change is only logged.
+/// The lists that lost something are read again.
 #[test]
 fn lost_alerts_are_read_again() {
     let s = stage();
@@ -634,18 +813,7 @@ fn lost_alerts_are_read_again() {
     // conformance: ordered — the two that came are what is looked at
     wait_until("both alerts came", || s.front.told.lock().unwrap().len() == 2);
     assert!(matches!(&s.front.take()[..], [Push::Alert(a), Push::Alert(b)] if a.id == "old" && b.id == "new"));
-    assert_eq!(agent.asked(), [Request::Alerts { limit: 100 }]);
-}
-
-fn alert(id: &str) -> dyno_core::alerts::Alert {
-    dyno_core::alerts::Alert {
-        id: id.into(),
-        at: Timestamp(1),
-        kind: dyno_core::alerts::AlertKind::LowDisk,
-        severity: Severity::Warning,
-        title: String::new(),
-        detail: String::new(),
-    }
+    assert!(agent.asked().contains(&Request::Alerts { limit: 100 }));
 }
 
 /// An alarm, a job and a disk that came or went may change what the slow widgets show: they are asked for again.
@@ -655,13 +823,13 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
     let pushes: [(&str, Told); 3] = [
         ("an alarm", |s, _| s.alarm(alarm(false, AlarmState::Active))),
         ("a job", |s, job| s.job(job)),
-        ("the disks", |s, _| s.disk_volumes(vec![])),
+        ("the disks", |s, _| s.disk_volumes(dyno_core::process::ListOrReason::capped(vec![]))),
     ];
     for (what, push) in pushes {
         let s = stage();
         s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
         s.shell.live(update(5.0));
-        let _ = s.shell.popover_opened();
+        s.shell.popover_shown(true);
         // conformance: ordered — the shell takes the wish back before it sends the answer
         wait_until("the first answer is there", || {
             s.front.told.lock().unwrap().iter().any(|p| matches!(p, Push::PopoverValues(_)))
@@ -672,11 +840,9 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
     }
 }
 
-/// An icon says "alert" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
-#[test]
-fn an_icon_follows_the_users_rules_and_their_alarms() {
+/// A rule of the user's own for a busy CPU.
+fn has_a_rule(s: &Stage) {
     use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
-    let s = stage();
     let ruled = Settings {
         custom_alerts: vec![CustomAlertRule {
             id: "busy".into(),
@@ -691,18 +857,158 @@ fn an_icon_follows_the_users_rules_and_their_alarms() {
         ..Settings::default()
     };
     s.shell.settings_changed(&ruled, &crate::testrig::idle_link(s.tmp.path())).unwrap();
+}
+
+/// An icon says "(alarm)" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
+#[test]
+fn an_icon_follows_the_users_rules_and_their_alarms() {
+    let s = stage();
+    has_a_rule(&s);
     s.shell.live(update(50.0));
     let drawn = s.drew();
     assert!(
-        drawn.iter().any(|d| d.starts_with("paint ")) && !drawn.iter().any(|d| d.contains("alert")),
+        drawn.iter().any(|d| d.starts_with("paint ")) && !drawn.iter().any(|d| d.contains("(alarm)")),
         "{drawn:?}"
     );
     s.shell.alarm(alarm(false, AlarmState::Active));
     // The tray draws at most twice a second, so the next pictures may take a moment.
-    wait_until("the icon says alert", || {
+    wait_until("the icon says alarm", || {
         s.shell.live(update(50.0));
-        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("alert"))
+        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("(alarm)"))
     });
+}
+
+/// Until `list` is the answer, the list of the alarms can't be read.
+fn alerts_from_the_list(news: impl Fn(&Stage)) {
+    let s = stage();
+    has_a_rule(&s);
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_ready = ready.clone();
+    let agent = s.asks(move |asked| match asked {
+        Request::Alarms { filter } => {
+            assert_eq!(filter.states, [AlarmState::Active, AlarmState::Acknowledged]);
+            let is_ready = is_ready.load(std::sync::atomic::Ordering::SeqCst);
+            Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+                alarms: is_ready.then(|| alarm(false, AlarmState::Active).alarm).into_iter().collect(),
+                not_read: (!is_ready).then(|| "The store is locked.".into()).into_iter().collect(),
+                tries_again: !is_ready,
+            }))
+        }
+        _ => Some(Reply::Ok),
+    });
+    news(&s);
+    wait_until("the list was asked for", || {
+        agent.asked().iter().any(|r| matches!(r, Request::Alarms { .. }))
+    });
+    assert!(!s.drew().iter().any(|d| d.contains("(alarm)")), "it is not known yet");
+    ready.store(true, std::sync::atomic::Ordering::SeqCst);
+    // One that failed is tried again with the next reading.
+    wait_until("the icon says alarm", || {
+        s.shell.live(update(5.0));
+        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("(alarm)"))
+    });
+    let asked = agent.asked().len();
+    s.shell.live(update(5.0));
+    assert_eq!(agent.asked().len(), asked, "it is asked for once");
+}
+
+/// News tells only what changes. What began while nobody listened is in the list.
+#[test]
+fn lost_alarm_news_is_read_again() {
+    alerts_from_the_list(|s| {
+        s.shell.events_lost(LostEvents {
+            activity: 0,
+            alerts: 0,
+            alarms: 3,
+        });
+    });
+}
+
+/// 846: a saved alarm that is damaged stays so. The others are known, so a mark goes when its alarm is over, and nobody asks for ever.
+#[test]
+fn a_damaged_alarm_neither_keeps_a_mark_nor_has_the_list_asked_for_again() {
+    let s = stage();
+    has_a_rule(&s);
+    let agent = s.asks(|asked| match asked {
+        Request::Alarms { .. } => Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+            alarms: vec![],
+            not_read: vec!["One saved alarm is damaged.".into()],
+            tries_again: false,
+        })),
+        _ => Some(Reply::Ok),
+    });
+    s.shell.alarm(alarm(false, AlarmState::Active));
+    assert_eq!(s.shell.alarmed().len(), 1);
+    // That it is over was among the news that got lost.
+    s.shell.events_lost(LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    });
+    wait_until("the mark is gone", || s.shell.alarmed().is_empty());
+    assert!(!s.shell.asks_for_alarms_again(), "written before the mark goes");
+    for _ in 0..3 {
+        s.shell.live(update(5.0));
+    }
+    let lists = agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
+    assert_eq!(lists, 1);
+}
+
+/// 851: the thread that reads the list says whether it has to be read again. It may have ended before whoever started it goes on.
+#[test]
+fn what_a_fast_reading_of_the_alarms_says_is_not_written_over() {
+    use crate::background::in_test::{with, Start};
+    let s = stage();
+    let agent = s.asks(|asked| match asked {
+        Request::Alarms { .. } => Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+            alarms: vec![],
+            not_read: vec!["The store is locked.".into()],
+            tries_again: true,
+        })),
+        _ => Some(Reply::Ok),
+    });
+    let lists = || agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
+    let lost = LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    };
+    with(Start::Never, || s.shell.events_lost(lost));
+    assert!(lists() == 0 && s.shell.asks_for_alarms_again(), "the thread didn't start");
+    with(Start::Never, || s.shell.live(update(5.0)));
+    assert!(lists() == 0 && s.shell.asks_for_alarms_again(), "nor did the next one");
+    for n in 1..3 {
+        with(Start::EndsFirst, || s.shell.live(update(5.0)));
+        assert_eq!(lists(), n);
+        assert!(s.shell.asks_for_alarms_again(), "the agent tries again, so another answer can come");
+    }
+}
+
+/// The same with the real agent, whose answer the made-up one above only repeats.
+#[gpui::test]
+fn the_icons_mark_the_alarms_of_the_real_list(cx: &mut gpui::TestAppContext) {
+    use dyno_core::alarms::feed::{from_threshold, Condition, Observation};
+    let stage = crate::app::tests::Stage::new(cx);
+    let shell = stage.shell();
+    assert_eq!(shell.alarmed(), []);
+    {
+        let shared = stage.agent.shared();
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        let core = &mut *core;
+        let memory = Observation {
+            title: "Memory is over its limit".into(),
+            metric: Some(Metric::Memory),
+            ..from_threshold("memory", Condition::Holds)
+        };
+        // Nobody is told of it.
+        assert_eq!(core.alarms.observe(&core.store, memory, dyno_agent::agent::now()).len(), 1);
+    }
+    shell.events_lost(LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    });
+    stage.until("the icon marks it", || shell.alarmed() == [Metric::Memory]);
 }
 
 /// "Keep awake" is in the tray menu while its setting is on.
@@ -798,10 +1104,32 @@ fn an_entry_of_the_tray_menu_reaches_the_agent() {
     }
     chosen(crate::wol_menu::MANAGE, &s.shell);
     assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Power))]));
-    assert_eq!(chosen(paddock_window::tray::SHOW_ID, &s.shell), Some(Act::Open));
-    assert_eq!(chosen(paddock_window::tray::QUIT_ID, &s.shell), Some(Act::Quit));
     assert_eq!(chosen(crate::quit::QUIT_STOP_ID, &s.shell), Some(Act::QuitAndStop));
     assert_eq!(agent.asked().len(), 4);
+}
+
+/// The menu closes at the click. What did not work has to say so somewhere, also when the agent's answer takes a while.
+#[test]
+fn what_the_tray_menu_could_not_do_is_said() {
+    for (entry, title) in [
+        (crate::power_menu::CANCEL_IDLE, "The countdown may go on"),
+        (crate::power_menu::SNOOZE_IDLE, "The countdown may go on"),
+        (crate::power_menu::STOP, "Keep awake was not turned off"),
+    ] {
+        let s = stage();
+        s.shell.power_changed(countdown());
+        let before = s.front.posted.lock().unwrap().len();
+        let (answers, waits) = std::sync::mpsc::channel::<()>();
+        let waits = Mutex::new(waits);
+        // The answer comes only after the click is over.
+        s.asks(move |_| waits.lock().unwrap().recv().ok().and(None));
+        s.shell.power_menu_chosen(entry);
+        answers.send(()).unwrap();
+        let new = || s.front.posted.lock().unwrap()[before..].to_vec();
+        wait_until("it is said", || !new().is_empty());
+        let titles: Vec<_> = new().iter().map(|n| n.title.shown().to_string()).collect();
+        assert_eq!(titles, [title], "{entry}");
+    }
 }
 
 /// "Keep the display on" is only a choice for the next start: the menu is drawn again and the agent isn't asked.
@@ -835,6 +1163,7 @@ fn the_display_tick_changes_the_menu_and_the_next_request() {
 #[test]
 fn the_first_settings_run_the_first_registration_once() {
     let s = stage();
+    crate::testrig::at_login(&s.tmp.path().join("data"));
     s.saves(true).unwrap();
     let log = noted(&s.login.log);
     assert_eq!(log.iter().filter(|l| l.contains("install")).count(), 1, "{log:?}");
@@ -1008,4 +1337,15 @@ fn a_new_connection_reads_what_the_shell_draws() {
     s.shell
         .set_items(vec![ItemSpec::new("p", Metric::Process("busy".into()), Glyph::Number)]);
     assert_eq!(rig.link.wanted_detail(), LiveDetail::Summary);
+}
+
+/// An AppImage may lie in another place at each start, or have the next version's name.
+#[test]
+fn at_the_start_the_login_entry_follows_an_appimage_that_was_moved() {
+    for (in_appimage, on, follows) in [(true, true, true), (true, false, false), (false, true, false)] {
+        let s = stage_with(|login| FakeLogin { in_appimage, ..login });
+        s.saves(on).unwrap();
+        let did = |what: &str| crate::testrig::noted(&s.login.log).iter().any(|l| l == what);
+        assert_eq!(did("app item follow"), follows, "in an AppImage: {in_appimage}, on: {on}");
+    }
 }

@@ -1,7 +1,7 @@
 //! An app to pack: "Try App", with one side program.
 
-use paddock_bundle::Source;
 use paddock_bundle::check::{Fault, Finding};
+use paddock_bundle::{Purpose, Source};
 use semver::Version;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +47,17 @@ pub struct Try {
 }
 
 impl Try {
+    /// With a third program: a helper that installs itself with administrator rights on macOS.
+    pub fn with_helper() -> Try {
+        let made = Try::new();
+        let text = MANIFEST
+            .replace("[\"try-agent\"]", "[\"try-agent\", \"try-helper\"]")
+            .replace("[macos]\n", "[macos]\nhelper = \"try-helper\"\n");
+        made.put("bundle.toml", text);
+        made.program("try-helper");
+        made
+    }
+
     pub fn new() -> Try {
         let made = Try {
             dir: tempfile::tempdir().unwrap(),
@@ -79,6 +90,12 @@ impl Try {
         std::fs::copy(from, self.built(name)).unwrap();
     }
 
+    /// Makes it an app that was built to try.
+    pub fn to_try(&self) -> Source {
+        without_key(&self.built("try"));
+        self.source_for(Purpose::Try)
+    }
+
     pub fn programs(&self) -> PathBuf {
         self.dir.path().join("programs")
     }
@@ -87,9 +104,14 @@ impl Try {
         self.dir.path().join("out/Try App.app")
     }
 
+    /// It is made for everybody.
     pub fn source(&self) -> Source {
+        self.source_for(Purpose::Release)
+    }
+
+    pub fn source_for(&self, purpose: Purpose) -> Source {
         let bundle = self.dir.path().join("bundle.toml");
-        Source::open(&bundle, Version::new(1, 2, 3)).unwrap()
+        Source::open(&bundle, Version::new(1, 2, 3), purpose).unwrap()
     }
 }
 
@@ -186,14 +208,37 @@ pub fn broken_in_every_way<P>(
 
 /// Makes the built `program` one that knows no self-test, as one is that nobody gave it to. It stays a program of this system.
 pub fn without_self_test(program: &Path) {
+    write_over(program, b"self-test", b'S', 1);
+}
+
+/// Makes the built `program` one without the key for updates, as one is that is built to try.
+pub fn without_key(program: &Path) {
+    // The first letters of every such key. Spaces are no key.
+    write_over(program, b"dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWdu", b' ', 160);
+}
+
+/// Puts `number` into the built `program`, as if it had been built with it. The place for it has as many letters.
+pub fn with_number(program: &Path, number: &str) {
     let mut bytes = std::fs::read(program).unwrap();
-    let word = b"self-test";
+    let empty = b"no-number-of-a-helper-was-given";
+    let at = bytes.windows(empty.len()).position(|part| part == empty);
+    let at = at.unwrap();
+    bytes[at..at + 64].copy_from_slice(number.as_bytes());
+    std::fs::write(program, bytes).unwrap();
+}
+
+/// Writes `with` over the first `most` letters wherever `program` holds a text that begins with `word`. It ends at the text's last letter.
+fn write_over(program: &Path, word: &[u8], with: u8, most: usize) {
+    let mut bytes = std::fs::read(program).unwrap();
     let places: Vec<usize> = (0..bytes.len() - word.len())
         .filter(|at| bytes[*at..].starts_with(word))
         .collect();
     assert!(!places.is_empty());
     for at in places {
-        bytes[at] = b'S';
+        let text = bytes[at..].iter_mut().take(most);
+        for letter in text.take_while(|b| b.is_ascii_alphanumeric() || **b == b'-') {
+            *letter = with;
+        }
     }
     std::fs::write(program, bytes).unwrap();
 }

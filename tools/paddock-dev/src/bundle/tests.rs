@@ -211,13 +211,8 @@ fn the_list_in_the_repository_is_one_that_this_reader_takes() {
 fn made(code: i32) -> (Result<i32, String>, String) {
     let scene = Scene::new("");
     let dir = scene.dir.path();
-    let folders = Folders {
-        root: dir.join("repo"),
-        app: dir.join("app"),
-        out: dir.join("out"),
-        build: dir.join("build"),
-    };
-    std::fs::create_dir_all(folders.root.join("crates")).unwrap();
+    let (root, build) = (dir.join("repo"), dir.join("build"));
+    std::fs::create_dir_all(root.join("crates")).unwrap();
     let bundler = format!("#!/bin/sh\\nenv > {0}/env\\necho $* > {0}/given\\nexit {code}\\n", dir.display());
     let cargo = format!(
         "#!/bin/sh\nenv > {0}/cargo-env\necho \"$PWD $*\" > {0}/cargo-was\nmkdir -p {0}/build/bundler/debug\nprintf '{bundler}' > {0}/build/bundler/debug/paddock-bundle\n\
@@ -228,7 +223,7 @@ fn made(code: i32) -> (Result<i32, String>, String) {
     let mut env = scene.env.clone();
     env.insert("PADDOCK_MAKENSIS".into(), "/m".into());
     env.insert("PADDOCK_UPDATE_PUBKEY".into(), "public".into());
-    let got = make_with(&folders, &env, &mut Vec::new());
+    let got = started(&root, &build, vec!["--release".into(), "AT/app".into()], &env, &mut Vec::new());
     let given = scene.read("cargo-env") + &scene.read("env") + &scene.read("given") + &scene.read("cargo-was");
     (
         got,
@@ -243,7 +238,7 @@ fn the_bundler_is_built_and_started_and_its_answer_is_the_answer() {
     for code in [0, 1, 6] {
         let (got, given) = made(code);
         assert_eq!(got, Ok(code), "{given}");
-        assert!(given.contains("AT/app AT/repo/crates/paddock-setup AT/build AT/out\n"), "{given}");
+        assert!(given.contains("--release AT/app\n"), "{given}");
         assert!(given.contains("AT/repo/crates build --locked -p paddock-bundle"), "{given}");
         assert!(given.contains("PADDOCK_MAKENSIS=/m\n"), "{given}");
         // Both the app and `paddock-setup` are built with it.

@@ -21,6 +21,7 @@ use dyno_core::helper_wire::{HelperMessage, HelperReply, HelperRequest};
 use dyno_core::history::HistoryRange;
 use dyno_core::issues::IssuesQuery;
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::old_history::{Failed, FileBecame, NotTaken, OldHistory, SwitchedOff, TableRows, TakenFile, TakenFiles, TakenOver};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::*;
 use dyno_core::settings::Settings;
@@ -86,7 +87,7 @@ fn tag_live_detail(v: &LiveDetail) -> &'static str {
 
 fn tag_message(v: &Message) -> &'static str {
     match v {
-        Message::Request(_) => "Request",
+        Message::Request { .. } => "Request",
         Message::Reply(_) => "Reply",
         Message::Live(_) => "Live",
         Message::Alert(_) => "Alert",
@@ -267,6 +268,9 @@ fn tag_request(v: &Request) -> &'static str {
         Request::HelperStatus => "HelperStatus",
         Request::PowerState => "PowerState",
         Request::PowerWakes => "PowerWakes",
+        Request::OldHistory => "OldHistory",
+        Request::OldHistorySeen => "OldHistorySeen",
+        Request::ImportList { .. } => "ImportList",
         Request::PowerSetWake { .. } => "PowerSetWake",
         Request::PowerCancelWake { .. } => "PowerCancelWake",
         Request::WolDevices => "WolDevices",
@@ -279,6 +283,7 @@ fn tag_request(v: &Request) -> &'static str {
         Request::PowerStopKeepAwake => "PowerStopKeepAwake",
         Request::PowerIdleCancel => "PowerIdleCancel",
         Request::PowerIdleSnooze { .. } => "PowerIdleSnooze",
+        Request::PowerCountdownShown { .. } => "PowerCountdownShown",
         Request::EnergyReport { .. } => "EnergyReport",
         Request::SaveBenchmarks { .. } => "SaveBenchmarks",
         Request::BenchGpuAdapters => "BenchGpuAdapters",
@@ -326,6 +331,7 @@ fn tag_reply(v: &Reply) -> &'static str {
         Reply::Plugins(_) => "Plugins",
         Reply::Inventory(_) => "Inventory",
         Reply::Alarms(_) => "Alarms",
+        Reply::AlarmList(_) => "AlarmList",
         Reply::AlarmStats(_) => "AlarmStats",
         Reply::AlarmChanges(_) => "AlarmChanges",
         Reply::Captured(_) => "Captured",
@@ -370,6 +376,7 @@ fn tag_reply(v: &Reply) -> &'static str {
         Reply::HelperStatus(_) => "HelperStatus",
         Reply::Power(_) => "Power",
         Reply::PowerWakes(_) => "PowerWakes",
+        Reply::OldHistory(_) => "OldHistory",
         Reply::Wol(_) => "Wol",
         Reply::WolCandidates(_) => "WolCandidates",
         Reply::WolReadiness(_) => "WolReadiness",
@@ -501,7 +508,7 @@ fn helper_reply_samples() -> Vec<HelperReply> {
         HelperReply::Entries(vec![]),
         HelperReply::Bye,
         HelperReply::Build("0123456789abcdef".into()),
-        HelperReply::Firewall(zero()),
+        HelperReply::Firewall(Box::new(zero())),
         HelperReply::Wakes(vec![]),
         HelperReply::WakeCancelled(true),
         HelperReply::Wol(zero()),
@@ -617,7 +624,10 @@ fn request_samples() -> Vec<Request> {
             phase: Some(bench::BenchPhase::Before),
             disk_mib: Some(64),
             allow_battery: true,
-            disk_volumes: vec![s("/")],
+            disk_volumes: vec![bench::ChosenDrive {
+                volume: s("/"),
+                identity: Some(s("one")),
+            }],
             allow_network_drives: true,
             disk_folders: vec![],
             gpu_adapter: Some(1),
@@ -705,6 +715,12 @@ fn request_samples() -> Vec<Request> {
         Request::HelperStatus,
         Request::PowerState,
         Request::PowerWakes,
+        Request::OldHistory,
+        Request::OldHistorySeen,
+        Request::ImportList {
+            name: "Made up".into(),
+            path: "/made/up/list.txt".into(),
+        },
         Request::PowerSetWake { entry: zero() },
         Request::PowerCancelWake { id: 2 },
         Request::WolDevices,
@@ -717,6 +733,7 @@ fn request_samples() -> Vec<Request> {
         Request::PowerStopKeepAwake,
         Request::PowerIdleCancel,
         Request::PowerIdleSnooze { minutes: 5 },
+        Request::PowerCountdownShown { deadline: Timestamp(5) },
         Request::EnergyReport { days: 30 },
         Request::IntelStatus,
         Request::IntelEdit { edit: zero() },
@@ -799,8 +816,21 @@ fn wire_job() -> paddock_jobs::wire::WireSnapshot {
     }
 }
 
+fn old_files() -> TakenFiles {
+    TakenFiles {
+        files: vec![TakenFile {
+            name: "settings.json".into(),
+            became: FileBecame::Unusable("damaged".into()),
+        }],
+        switched_off: vec![SwitchedOff::PlannedWakes],
+        lists_without_key: 1,
+        plugins: Some(2),
+        plugins_go_to: "/own/plugins".into(),
+    }
+}
+
 fn reply_samples() -> Vec<Reply> {
-    use dyno_core::{counters, extras, issues, recorder, report, widgets};
+    use dyno_core::{extras, issues, recorder, report, widgets};
     let index = dyno_core::disk::index::DiskIndex::new("r", dyno_core::disk::index::ScanLimits::default());
     vec![
         Reply::Ok,
@@ -824,10 +854,11 @@ fn reply_samples() -> Vec<Reply> {
             String::new(),
             None,
             zero(),
-            dyno_core::inventory::MemoryLayout::unified(1, zero(), None),
-            vec![],
+            dyno_core::metrics::Reading::Available(dyno_core::inventory::MemoryLayout::unified(1, zero(), None)),
+            zero(),
         ))),
         Reply::Alarms(vec![]),
+        Reply::AlarmList(zero()),
         Reply::AlarmStats(zero()),
         Reply::AlarmChanges(vec![]),
         Reply::Captured(zero()),
@@ -848,13 +879,8 @@ fn reply_samples() -> Vec<Reply> {
             bytes: 1,
         }),
         Reply::CounterObjects(zero()),
-        Reply::CounterObject(Box::new(counters::CounterObject {
-            name: "Memory".into(),
-            counters: vec![],
-            instances: vec![],
-            instances_total: 0,
-        })),
-        Reply::CounterHits(vec![]),
+        Reply::CounterObject(zero()),
+        Reply::CounterHits(zero()),
         Reply::CounterValues(vec![]),
         Reply::CounterHistory(zero()),
         Reply::Throttling(zero()),
@@ -865,6 +891,7 @@ fn reply_samples() -> Vec<Reply> {
             path: "/x.jsonl".into(),
             bytes: 1,
             count: 1,
+            left_out: Some("The journal was not read.".into()),
         }),
         Reply::Unusual(zero()),
         Reply::SearchSeed(dyno_core::weblinks::SearchSeed {
@@ -879,7 +906,7 @@ fn reply_samples() -> Vec<Reply> {
             bytes: 1,
         }),
         Reply::Maintenance(extras::maintenance::MaintenanceSettings::default().status(Timestamp(0), &dyno_core::time::FixedZone::UTC)),
-        Reply::DiskVolumes(vec![]),
+        Reply::DiskVolumes(zero()),
         Reply::DiskScan(Box::new(disk_status())),
         Reply::DiskScans(vec![disk_status()]),
         Reply::DiskChildren(Box::new(index.children(index.root(), 0, 10, 0.0).unwrap())),
@@ -894,6 +921,29 @@ fn reply_samples() -> Vec<Reply> {
         Reply::HelperStatus(Box::new(zero())),
         Reply::Power(Box::default()),
         Reply::PowerWakes(Box::new(zero())),
+        Reply::OldHistory(Box::default()),
+        Reply::OldHistory(Box::new(OldHistory::TakenOver(TakenOver {
+            at: Timestamp(2),
+            until: Some(Timestamp(1)),
+            rows: vec![TableRows {
+                table: "points".into(),
+                rows: 3,
+            }],
+            missing: vec!["power_events".into()],
+            unknown: vec![],
+            folder: "/earlier".into(),
+            set_aside: vec!["dyno.damaged-7".into()],
+            wakes: 2,
+            wol_devices: 3,
+            muted: 4,
+            files: old_files(),
+            seen: true,
+        }))),
+        Reply::OldHistory(Box::new(OldHistory::Failed(Failed {
+            why: NotTaken::Newer(2),
+            folder: "/earlier".into(),
+            files: old_files(),
+        }))),
         Reply::Wol(Box::new(zero())),
         Reply::WolCandidates(vec![]),
         Reply::WolReadiness(Box::new(zero())),
@@ -910,7 +960,7 @@ fn reply_samples() -> Vec<Reply> {
 
 fn message_samples() -> Vec<Message> {
     vec![
-        Message::Request(Box::new(Request::Health)),
+        Message::request(Request::Health),
         Message::Reply(Box::new(Ok(Reply::Ok))),
         Message::Reply(Box::new(Err(AgentError::new(ErrorCode::Busy, "busy")))),
         Message::Live(Box::new(LiveUpdate {
@@ -928,7 +978,7 @@ fn message_samples() -> Vec<Message> {
         Message::Activity(zero()),
         Message::Alarm(zero()),
         Message::DiskScan(Box::new(disk_status())),
-        Message::DiskVolumes(vec![]),
+        Message::DiskVolumes(zero()),
         Message::Job(Box::new(wire_job())),
         Message::WidgetLayoutChanged(dyno_core::widgets::DynoSurface::Popover),
         Message::PowerChanged(Box::default()),

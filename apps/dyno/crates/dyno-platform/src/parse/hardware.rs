@@ -2,6 +2,7 @@
 //! `smartctl -j`, `ioreg -rn AppleSmartBattery` and `powercfg /batteryreport /xml`. Pure, compiled on every OS.
 
 use dyno_core::hardware::{BatteryCapacity, DiskWear, OsThrottle};
+use dyno_core::metrics::not_understood;
 use serde_json::Value;
 
 /// `pmset -g therm`: the speed limit and whether a heat or power warning has been recorded. `None` when the output is
@@ -147,11 +148,19 @@ fn first_number(text: &str, key: &str) -> Option<u64> {
 }
 
 /// `ioreg -rn AppleSmartBattery`: capacities in mAh (Apple silicon reports the live maximum in
-/// `AppleRawMaxCapacity`; `MaxCapacity` there is a percentage). `None` when no battery is installed.
-pub fn parse_mac_battery(text: &str) -> Option<BatteryCapacity> {
-    if text.contains("\"BatteryInstalled\" = No") || !text.contains("AppleSmartBattery") {
-        return None;
+/// `AppleRawMaxCapacity`; `MaxCapacity` there is a percentage). `None` when no battery is installed:
+/// `ioreg` says nothing then, or a desktop Mac has an entry without a capacity.
+///
+/// # Errors
+/// There is one, and its capacities can't be read.
+pub fn parse_mac_battery(text: &str) -> Result<Option<BatteryCapacity>, String> {
+    if text.trim().is_empty() || text.contains("\"BatteryInstalled\" = No") || first_number(text, "DesignCapacity") == Some(0) {
+        return Ok(None);
     }
+    mac_battery(text).map(Some).ok_or_else(|| not_understood("ioreg"))
+}
+
+fn mac_battery(text: &str) -> Option<BatteryCapacity> {
     let design = first_number(text, "DesignCapacity").filter(|d| *d > 100)?;
     let full = first_number(text, "AppleRawMaxCapacity")
         .or_else(|| first_number(text, "NominalChargeCapacity"))
@@ -174,8 +183,19 @@ fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     Some(xml[start..start + end].trim().to_string())
 }
 
-/// `powercfg /batteryreport /xml`: the first battery's design and full-charge capacities (mWh) and cycle count.
-pub fn parse_powercfg_battery(xml: &str) -> Option<BatteryCapacity> {
+/// `powercfg /batteryreport /xml`: the first battery's design and full-charge capacities (mWh) and cycle count. `None` when the
+/// report names no battery.
+///
+/// # Errors
+/// It is no such report, or it names a battery without its capacities.
+pub fn parse_powercfg_battery(xml: &str) -> Result<Option<BatteryCapacity>, String> {
+    if xml.contains("<BatteryReport") && !xml.contains("<Battery>") {
+        return Ok(None);
+    }
+    powercfg_battery(xml).map(Some).ok_or_else(|| not_understood("powercfg"))
+}
+
+fn powercfg_battery(xml: &str) -> Option<BatteryCapacity> {
     let battery = xml_tag(xml, "Battery")?;
     let num = |t: &str| xml_tag(&battery, t).and_then(|s| s.parse::<u32>().ok());
     let design = num("DesignCapacity").filter(|d| *d > 0)?;
@@ -301,32 +321,43 @@ mod tests {
       "CycleCount" = 211
       "DesignCycleCount9C" = 1000
       "BatteryData" = {"DesignCapacity"=1}"#;
-        let b = parse_mac_battery(text).unwrap();
+        let b = parse_mac_battery(text).unwrap().unwrap();
         assert_eq!((b.design, b.full, b.cycles, b.rated_cycles), (6249, 5712, Some(211), Some(1000)));
         assert!((b.health_percent().unwrap() - 91.4).abs() < 0.1);
         // No battery installed (a desktop Mac).
-        assert!(parse_mac_battery("+-o AppleSmartBattery\n \"BatteryInstalled\" = No\n \"DesignCapacity\" = 0").is_none());
-        assert!(parse_mac_battery("").is_none());
+        assert_eq!(
+            parse_mac_battery("+-o AppleSmartBattery\n \"BatteryInstalled\" = No\n \"DesignCapacity\" = 0"),
+            Ok(None)
+        );
+        assert_eq!(parse_mac_battery(""), Ok(None));
+        for unread in ["garbage", "+-o AppleSmartBattery\n \"BatteryInstalled\" = Yes\n"] {
+            assert!(parse_mac_battery(unread).is_err(), "{unread:?}");
+        }
         // Older Intel Macs: MaxCapacity is the live mAh figure.
         let intel = "AppleSmartBattery\n \"BatteryInstalled\" = Yes\n \"DesignCapacity\" = 8440\n \"MaxCapacity\" = 7000\n";
-        assert_eq!(parse_mac_battery(intel).unwrap().full, 7000);
+        assert_eq!(parse_mac_battery(intel).unwrap().unwrap().full, 7000);
     }
 
     #[test]
     fn windows_battery_report() {
         let xml = "<BatteryReport><Batteries><Battery><Id>DELL 1234</Id><DesignCapacity>57000</DesignCapacity>\
                    <FullChargeCapacity>51300</FullChargeCapacity><CycleCount>150</CycleCount></Battery></Batteries></BatteryReport>";
-        let b = parse_powercfg_battery(xml).unwrap();
+        let b = parse_powercfg_battery(xml).unwrap().unwrap();
         assert_eq!(
             (b.id.as_str(), b.design, b.full, b.cycles),
             ("DELL 1234", 57_000, 51_300, Some(150))
         );
         let no_cycles = xml.replace("<CycleCount>150</CycleCount>", "<CycleCount>0</CycleCount>");
-        assert_eq!(parse_powercfg_battery(&no_cycles).unwrap().cycles, None);
-        assert!(parse_powercfg_battery("<BatteryReport></BatteryReport>").is_none());
-        assert!(
-            parse_powercfg_battery("<Battery><DesignCapacity>0</DesignCapacity><FullChargeCapacity>1</FullChargeCapacity></Battery>")
-                .is_none()
-        );
+        assert_eq!(parse_powercfg_battery(&no_cycles).unwrap().unwrap().cycles, None);
+        assert_eq!(parse_powercfg_battery("<BatteryReport></BatteryReport>"), Ok(None));
+        for unread in [
+            "",
+            "garbage",
+            &xml.replace("57000", "0"),
+            &xml.replace("FullCharge", "Other"),
+            &xml[..xml.len() / 2],
+        ] {
+            assert!(parse_powercfg_battery(unread).is_err(), "{unread:?}");
+        }
     }
 }

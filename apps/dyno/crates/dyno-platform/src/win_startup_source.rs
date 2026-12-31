@@ -127,11 +127,6 @@ impl<R: RegistryView, F: FolderList> StartupItems for WinStartup<R, F> {
         self.unavailable.clone()
     }
 
-    /// Publishers are not read on Windows in 1.1.1 (ADR 0033 D8), so "Hide signed apps" cannot work.
-    fn signer_read(&self) -> bool {
-        false
-    }
-
     fn coverage(&self) -> Option<String> {
         Some(COVERAGE.to_string())
     }
@@ -280,9 +275,8 @@ mod tests {
     }
 
     #[test]
-    fn it_says_it_reads_no_signer_and_what_it_covers() {
+    fn it_says_what_it_covers() {
         let (w, _, _) = reader();
-        assert!(!w.signer_read());
         let coverage = w.coverage().unwrap();
         assert!(coverage.contains("Run and RunOnce") && coverage.contains("Not listed"));
     }

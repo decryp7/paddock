@@ -106,6 +106,15 @@ pub struct NotificationCentre {
     file: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     pending: Mutex<Option<PendingOpen>>,
+    /// What [`NotificationCentre::dismiss_all`] removed last, for [`NotificationCentre::put_back`]. Locked after the lists.
+    removed: Mutex<Option<Removed>>,
+}
+
+/// The messages that went at once, and the window that removed them.
+struct Removed {
+    window: String,
+    project: Vec<Notice>,
+    app: Vec<Notice>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -147,6 +156,7 @@ impl NotificationCentre {
             file,
             clock,
             pending: Mutex::new(None),
+            removed: Mutex::new(None),
         }
     }
 
@@ -295,6 +305,7 @@ impl NotificationCentre {
     /// when one was removed.
     pub fn resolve(&self, cause: &str) -> bool {
         let mut any = false;
+        self.forget_removed(|n| n.cause == cause);
         {
             let mut projects = lock(&self.projects);
             for c in projects.values_mut() {
@@ -334,18 +345,57 @@ impl NotificationCentre {
 
     /// Removes every message the window sees (its project's and the app's) with an id at or below `up_to`, the newest
     /// one the user saw: a message that arrived meanwhile stays. Returns how many were removed.
+    /// [`NotificationCentre::put_back`] takes them back.
     pub fn dismiss_all(&self, window: &str, up_to: NoticeId) -> usize {
         let project = lock(&self.projects)
             .get_mut(window)
-            .map_or(0, |c| c.clear_up_to(up_to));
+            .map_or_else(Vec::new, |c| c.clear_up_to(up_to));
         let mut app = lock(&self.app);
         let from_app = app.clear_up_to(up_to);
-        if from_app > 0 {
+        if !from_app.is_empty() {
             self.save_app(&app);
         }
-        let removed = project + from_app;
-        self.changed_if(removed > 0);
-        removed
+        let count = project.len() + from_app.len();
+        if self.changed_if(count > 0) {
+            *lock(&self.removed) = Some(Removed {
+                window: window.to_string(),
+                project,
+                app: from_app,
+            });
+        }
+        count
+    }
+
+    /// These are over: [`NotificationCentre::put_back`] doesn't bring them back.
+    pub fn forget_removed(&self, over: impl Fn(&Notice) -> bool) {
+        if let Some(removed) = lock(&self.removed).as_mut() {
+            removed.project.retain(|n| !over(n));
+            removed.app.retain(|n| !over(n));
+        }
+    }
+
+    /// Undoes the last [`NotificationCentre::dismiss_all`] of this window, once; returns how many messages came back. One
+    /// whose cause is over, or has a newer message, stays away.
+    pub fn put_back(&self, window: &str) -> usize {
+        let Some(removed) = lock(&self.removed).take_if(|r| r.window == window) else {
+            return 0;
+        };
+        let project = if removed.project.is_empty() {
+            0
+        } else {
+            lock(&self.projects)
+                .entry(window.to_string())
+                .or_insert_with(|| Centre::new(self.caps.project))
+                .put_back(removed.project)
+        };
+        let mut app = lock(&self.app);
+        let to_app = app.put_back(removed.app);
+        if to_app > 0 {
+            self.save_app(&app);
+        }
+        let count = project + to_app;
+        self.changed_if(count > 0);
+        count
     }
 
     /// Marks the window's messages (its project's and the app's) read; returns how many were unread.

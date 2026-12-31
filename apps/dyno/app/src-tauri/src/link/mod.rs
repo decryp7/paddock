@@ -39,6 +39,7 @@ use crate::supervise::{run_owner, spawn_ticker, Transitions};
 use dyno_agent::discovery::Discovery;
 use dyno_agent::paths::Dirs;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::{activity::ActivityEntry, alerts::Alert};
 #[cfg(any(target_os = "macos", test))]
 pub use launchd::LaunchdLauncher;
@@ -49,7 +50,7 @@ pub use ports::{agent_exe, launch_route, Child, LaunchRoute, Launcher, ProcessLa
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Every request fails after this long.
@@ -88,7 +89,7 @@ pub trait Sink: Send + Sync {
     /// A disk scan's status changed (at most four per second, a final one at the end).
     fn disk_scan(&self, _status: dyno_core::disk::scan::DiskScanStatus) {}
     /// The volumes mounted now changed.
-    fn disk_volumes(&self, _volumes: Vec<dyno_core::disk::volume::Volume>) {}
+    fn disk_volumes(&self, _volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {}
     /// A job's status changed (the newest of each job; a final state always arrives). The shell relays it as `paddock://jobs`.
     fn job(&self, _status: paddock_jobs::wire::WireSnapshot) {}
     /// A surface's widget layout was edited (by any window).
@@ -123,6 +124,11 @@ pub trait Agent: Send + Sync {
     /// # Errors
     /// Why there is no answer, with the next step.
     fn call(&self, request: Request) -> Result<Reply, CommandError>;
+    /// The same, with what the asker wants. `only`: when it is this agent that would get it.
+    ///
+    /// # Errors
+    /// As [`Agent::call`], and when it is another one.
+    fn call_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError>;
     /// The same with a wait of at most `limit`.
     ///
     /// # Errors
@@ -132,9 +138,28 @@ pub trait Agent: Send + Sync {
     fn connected(&self) -> bool;
 }
 
+/// Asks for one kind of answer, which `take` takes out of the reply. The one way for whoever has no other use for another answer: that is
+/// an error too, with the names of what was asked and of what came.
+///
+/// # Errors
+/// As [`Agent::call`], and when the answer is of another kind.
+pub fn ask_for<T>(link: &dyn Agent, request: Request, take: impl FnOnce(Reply) -> Option<T>) -> Result<T, CommandError> {
+    let asked = steps::debug_variant_name(&request);
+    let reply = link.call(request)?;
+    let came = steps::debug_variant_name(&reply);
+    take(reply).ok_or_else(|| {
+        CommandError::internal(format!(
+            "The agent gave another kind of answer than the one asked for ({came} for {asked}). Restart Dyno."
+        ))
+    })
+}
+
 impl Agent for AgentLink {
     fn call(&self, request: Request) -> Result<Reply, CommandError> {
         AgentLink::call(self, request)
+    }
+    fn call_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        AgentLink::call_as(self, request, wants, only)
     }
     fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError> {
         AgentLink::call_within(self, request, limit)
@@ -280,8 +305,8 @@ impl DetailVotes {
 }
 /// Where a voice that is not a window's (the menu bar items) gives its live-detail wish: the link, or a fake in tests.
 pub trait LiveVotes: Send + Sync {
-    /// `Some` sets the wish of `voter`, `None` withdraws it.
-    fn set_vote(&self, voter: &str, detail: Option<LiveDetail>) -> Result<(), CommandError>;
+    /// `Some` sets the wish of `voter`, `None` withdraws it. Returns at once.
+    fn vote(self: Arc<Self>, voter: &str, detail: Option<LiveDetail>);
 }
 
 /// What to ask for instead when the agent refused `wanted` as unreadable: an agent older than the tray level cannot read
@@ -295,6 +320,40 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What the one thread knows that brings the subscription up to date. Whatever makes it due only marks it here ([`AgentLink::subscribe`]).
+#[derive(Debug, Default)]
+struct DetailWork {
+    due: bool,
+    /// On a new connection the agent knows of no subscription.
+    anew: bool,
+    /// The thread runs.
+    runs: bool,
+    /// So many requests failed one after the other.
+    failures: u32,
+}
+
+/// A connection to an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    /// The agent's private endpoint. Each agent makes one with a random name, so another agent has another one, and the same agent keeps it
+    /// over a new connection.
+    pub agent: AgentRun,
+    /// How many connections the link has made, this one included.
+    pub number: u64,
+}
+
+/// One run of the agent. Another run gives the same numbers to other things.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentRun(String);
+
+impl AgentRun {
+    /// Another one for each number.
+    #[cfg(test)]
+    pub(crate) fn made(n: u32) -> AgentRun {
+        AgentRun(format!("made-{n}"))
+    }
+}
+
 /// The connection manager: the facade over the supervisor. Its methods send an event to the owner thread or read what it
 /// published; none of them decides anything about the agent.
 pub struct AgentLink {
@@ -304,11 +363,13 @@ pub struct AgentLink {
     pub(crate) launcher: Arc<dyn Launcher>,
     /// What requests go to (set by the supervisor's `UsePeer`).
     pub(crate) peer: Mutex<Option<Arc<BodyPeer<Message>>>>,
+    /// The newest connection, also after its end.
+    pub(crate) connection: Mutex<Option<Connection>>,
     votes: Mutex<DetailVotes>,
     /// The detail last sent over the current connection.
     sent: Mutex<Option<LiveDetail>>,
-    /// Serialises the syncs of the subscription.
-    syncing: Mutex<()>,
+    detail: Mutex<DetailWork>,
+    detail_due: Condvar,
     /// The last failed request's name and code, so a repeat is not told again.
     fail_gate: Mutex<steps::KeyedGate>,
     probe: Mutex<Option<ServiceProbe>>,
@@ -318,6 +379,8 @@ pub struct AgentLink {
     inbox: Mutex<Option<Receiver<Event>>>,
     transitions: Transitions<Snapshot>,
     pace: Duration,
+    /// The first pause before a subscription that failed is tried again.
+    retry: Duration,
     tuning: machine::Tuning,
     /// `quit` was called (its answer is for the first call only).
     quit_called: AtomicBool,
@@ -358,9 +421,11 @@ impl AgentLink {
             sink,
             launcher: Arc::from(launcher),
             peer: Mutex::new(None),
+            connection: Mutex::new(None),
             votes: Mutex::new(DetailVotes::default()),
             sent: Mutex::new(None),
-            syncing: Mutex::new(()),
+            detail: Mutex::default(),
+            detail_due: Condvar::new(),
             fail_gate: Mutex::new(steps::KeyedGate::default()),
             probe: Mutex::new(None),
             before_first: Mutex::new(None),
@@ -368,6 +433,7 @@ impl AgentLink {
             inbox: Mutex::new(Some(inbox)),
             transitions: Transitions::new(Supervisor::new().snapshot_now()),
             pace,
+            retry: pace * machine::TICKS_PER_SECOND,
             tuning,
             quit_called: AtomicBool::new(false),
             wanted: Mutex::new(None),
@@ -481,6 +547,19 @@ impl AgentLink {
         driver::deliver(&self.events, Event::Retry { stall });
     }
 
+    /// Makes a new connection in the place of one that is open but silent. Without a connection it is [`AgentLink::retry`].
+    pub fn reconnect(&self) {
+        // Cloned out of the lock, because closing tells the supervisor.
+        let open = lock(&self.peer).clone().filter(|p| !p.is_closed());
+        match open {
+            Some(peer) => {
+                logging::info("the connection to the agent is closed on request, and a new one is made");
+                peer.close();
+            }
+            None => self.retry(),
+        }
+    }
+
     /// How to ask the OS about the login service. Without one, no service supervises the agent.
     pub fn set_service_probe(&self, probe: ServiceProbe) {
         *lock(&self.probe) = Some(probe);
@@ -506,6 +585,11 @@ impl AgentLink {
         self.transitions.current().started_by_this_app()
     }
 
+    /// The connection it has, or had last.
+    pub fn connection(&self) -> Option<Connection> {
+        lock(&self.connection).clone()
+    }
+
     /// Whether the link is connected.
     pub fn connected(&self) -> bool {
         self.transitions.current().connected()
@@ -519,7 +603,7 @@ impl AgentLink {
     // ------------------------------------------------------------------------------------------------ requests
 
     /// Sends one request and returns the reply. A `Subscribe` is not forwarded as is: it is a window's wish
-    /// ([`AgentLink::set_detail`]). Never call it on the owner thread: it may wait for the connection.
+    /// ([`AgentLink::wish`]). Never call it on the owner thread: it may wait for the connection.
     pub fn call(&self, request: Request) -> Result<Reply, CommandError> {
         let timeout = timeout_for(&request);
         self.call_within(request, timeout)
@@ -528,6 +612,17 @@ impl AgentLink {
     /// [`AgentLink::call`] with the caller's own time limit (an MCP tool must answer inside the server's call limit, or the server
     /// abandons the call and the thread stays blocked here).
     pub fn call_within(&self, request: Request, timeout: Duration) -> Result<Reply, CommandError> {
+        self.send(request, Wants::WhatIsKept, timeout, None)
+    }
+
+    /// [`AgentLink::call`] with what the asker wants. `only`: when the request goes to this agent, because its numbers mean something else
+    /// to another one.
+    pub fn call_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        let timeout = timeout_for(&request);
+        self.send(request, wants, timeout, only)
+    }
+
+    fn send(&self, request: Request, wants: Wants, timeout: Duration, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         debug_assert!(
             std::thread::current().name() != Some("dyno-link"),
             "a request on the supervisor's owner thread would block it"
@@ -536,8 +631,20 @@ impl AgentLink {
         let Some(peer) = self.peer_or_wait() else {
             return Err(self.failed(&name, CommandError::unavailable(), None));
         };
+        // Read after the connection was taken: the name of an agent is written before its connection can be had.
+        if only.is_some_and(|only| self.connection().is_none_or(|now| now.agent != *only)) {
+            let error = CommandError::new(
+                ErrorCode::NotFound,
+                "This is from before Dyno's agent was started again. Look again.",
+            );
+            return Err(self.failed(&name, error, None));
+        }
         let mut chain = None;
-        let result = match peer.call(Message::Request(Box::new(request)), timeout) {
+        let asks = Message::Request {
+            request: Box::new(request),
+            wants,
+        };
+        let result = match peer.call(asks, timeout) {
             Ok(Message::Reply(r)) => (*r).map_err(CommandError::from),
             Ok(_) => Err(CommandError::internal("The agent sent something unexpected.")),
             Err(IpcError::Timeout) => Err(CommandError::new(ErrorCode::Timeout, "The agent did not answer in time.")),
@@ -592,24 +699,70 @@ impl AgentLink {
         live()
     }
 
-    /// A window's wish for the live detail; the connection asks for the most any window wants.
-    pub fn set_detail(&self, window: &str, detail: LiveDetail) -> Result<(), CommandError> {
-        lock(&self.votes).set(window, detail);
-        self.sync_detail()
+    /// How much detail `voter` (a page, or the menu bar) wants, or nothing any more. Returns at once: the wish holds from now on, and the
+    /// agent hears of it from a thread beside.
+    pub fn wish(self: &Arc<Self>, voter: &str, detail: Option<LiveDetail>) {
+        match detail {
+            Some(detail) => lock(&self.votes).set(voter, detail),
+            None => lock(&self.votes).remove(voter),
+        }
+        self.subscribe(false);
     }
 
-    /// A window is gone: it no longer wants anything. Returns at once (it is called from the UI thread): the subscription is
-    /// brought up to date on a worker, because that is a request to the agent.
-    pub fn drop_window(self: &Arc<Self>, window: &str) {
-        lock(&self.votes).remove(window);
+    /// The person asks once more for what the windows have, over the same connection: the agent then asks its administrator helper again.
+    pub fn try_again(self: &Arc<Self>) {
+        self.subscribe(true);
+    }
+
+    /// The one mark that the subscription is due, whatever the reason: a wish, or a new connection or "Try again" (`anew`). The thread that reads it is
+    /// started when none runs, and is the only one that asks the agent; what it fails to bring about it tries again itself.
+    fn subscribe(self: &Arc<Self>, anew: bool) {
+        let mut work = lock(&self.detail);
+        work.due = true;
+        work.anew |= anew;
+        self.detail_due.notify_all();
+        if std::mem::replace(&mut work.runs, true) {
+            return;
+        }
         let me = self.clone();
-        let spawned = std::thread::Builder::new().name("dyno-detail".into()).spawn(move || {
-            if let Err(e) = me.sync_detail() {
-                logging::warn(&format!("the detail subscription could not be brought up to date: {}", e.message));
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("dyno-detail".into())
+            .spawn(move || me.subscribe_until_nothing_is_due());
         if let Err(e) = spawned {
+            work.runs = false;
             logging::warn(&format!("the detail thread could not be started: {e}"));
+        }
+    }
+
+    /// Of all wishes only the newest counts. A request that failed on a connection that stays open is tried again, each time after a longer
+    /// pause ([`backoff`]). When the connection is gone the thread ends; the next connection marks the subscription as due.
+    fn subscribe_until_nothing_is_due(&self) {
+        loop {
+            {
+                let mut work = lock(&self.detail);
+                if !std::mem::take(&mut work.due) {
+                    (work.runs, work.failures) = (false, 0);
+                    return;
+                }
+                if std::mem::take(&mut work.anew) {
+                    *lock(&self.sent) = None;
+                }
+            }
+            let Err(e) = self.sync_detail() else {
+                lock(&self.detail).failures = 0;
+                continue;
+            };
+            logging::warn(&format!("the detail subscription could not be brought up to date: {}", e.message));
+            let quits = || self.quit_called.load(Ordering::SeqCst);
+            let mut work = lock(&self.detail);
+            if self.connected() && !quits() {
+                let pause = self.retry * u32::try_from(backoff(work.failures).as_secs()).unwrap_or(u32::MAX);
+                work.failures += 1;
+                // A new wish, a new connection and Quit end the pause.
+                let waited = self.detail_due.wait_timeout_while(work, pause, |work| !work.due && !quits());
+                work = waited.unwrap_or_else(|e| e.into_inner()).0;
+                work.due = !quits();
+            }
         }
     }
 
@@ -619,10 +772,9 @@ impl AgentLink {
         lock(&self.votes).effective()
     }
 
-    /// Brings the agent's subscription up to what the windows want. Syncs are serialised (one request at a time, so two
-    /// cannot cross on the wire), but `sent` itself is held only to read or set it, never across the request (ER-17).
+    /// Brings the agent's subscription up to what the windows want, for [`Self::subscribe_until_nothing_is_due`] alone. No lock is held
+    /// across the request (ER-17).
     fn sync_detail(&self) -> Result<(), CommandError> {
-        let _one_at_a_time = lock(&self.syncing);
         let wanted = lock(&self.votes).effective();
         if *lock(&self.sent) == Some(wanted) {
             return Ok(());
@@ -643,11 +795,8 @@ impl AgentLink {
 
     /// A connection was made (run off the owner thread): the subscription starts anew, and the shell reads what it needs.
     pub(crate) fn on_connected(self: &Arc<Self>) {
-        *lock(&self.sent) = None;
         self.sink.connection_made();
-        if let Err(e) = self.sync_detail() {
-            logging::warn(&format!("could not subscribe: {}", e.message));
-        }
+        self.subscribe(true);
         self.sink.connected(self);
     }
 
@@ -658,6 +807,10 @@ impl AgentLink {
         if self.quit_called.swap(true, Ordering::SeqCst) {
             return false;
         }
+        // Under the lock, so that it can't come between that thread's look and its pause.
+        let work = lock(&self.detail);
+        self.detail_due.notify_all();
+        drop(work);
         if lock(&self.inbox).is_some() {
             return false; // never run: nothing to stop
         }
@@ -668,12 +821,7 @@ impl AgentLink {
 }
 
 impl LiveVotes for AgentLink {
-    /// Makes a request to the agent when the effective detail changes, so never call it on the UI thread.
-    fn set_vote(&self, voter: &str, detail: Option<LiveDetail>) -> Result<(), CommandError> {
-        match detail {
-            Some(d) => lock(&self.votes).set(voter, d),
-            None => lock(&self.votes).remove(voter),
-        }
-        self.sync_detail()
+    fn vote(self: Arc<Self>, voter: &str, detail: Option<LiveDetail>) {
+        self.wish(voter, detail);
     }
 }

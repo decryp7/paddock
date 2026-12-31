@@ -47,6 +47,16 @@ pub(crate) fn unwritten(path: &Path) -> impl FnOnce(std::io::Error) -> BundleErr
     }
 }
 
+/// What a package is made for. It decides whether the app and `paddock-setup` are built with the key for updates: a release has it, and a
+/// package to try never does. So nobody has to write that down a second time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Everybody gets it. An installed copy updates itself.
+    Release,
+    /// To try it. It can't update itself, and its name says that it is no release.
+    Try,
+}
+
 /// The app to pack.
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -56,20 +66,40 @@ pub struct Source {
     pub version: semver::Version,
     /// The folder of `bundle.toml`.
     pub folder: PathBuf,
+    /// What its packages are made for.
+    pub purpose: Purpose,
 }
+
+/// What stands behind the app's name in the name of a package to try.
+const TO_TRY: &str = ".dev";
 
 impl Source {
     /// Reads `bundle.toml` at `path`.
     ///
     /// # Errors
     /// It can't be read, or something in it is wrong.
-    pub fn open(path: &Path, version: semver::Version) -> Result<Source, BundleError> {
+    pub fn open(
+        path: &Path,
+        version: semver::Version,
+        purpose: Purpose,
+    ) -> Result<Source, BundleError> {
         let text = std::fs::read_to_string(path).map_err(unread(path))?;
         Ok(Source {
             manifest: Manifest::parse(&text)?,
             version,
             folder: path.parent().unwrap_or(Path::new("")).to_path_buf(),
+            purpose,
         })
+    }
+
+    /// The app's name as its packages carry it. One to try says so there: nobody takes it for a release, and no updater takes it for a
+    /// package of the app.
+    pub fn package_name(&self) -> String {
+        let more = match self.purpose {
+            Purpose::Release => "",
+            Purpose::Try => TO_TRY,
+        };
+        format!("{}{more}", self.manifest.name)
     }
 
     /// Reads a file that `bundle.toml` names.

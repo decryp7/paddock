@@ -450,7 +450,7 @@ pub(crate) fn programs(
     let programs: Vec<_> = programs
         .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
         .collect();
-    start_all(found, manifest, &programs)
+    start_all(found, source, &programs)
 }
 
 /// The name of one of the app's own kinds of file for the system.
@@ -571,6 +571,7 @@ conflicts = ["old-sample"]
             manifest: Manifest::parse(&format!("{TEXT}{more}")).unwrap(),
             version: "1.2.0".parse().unwrap(),
             folder: "/nowhere".into(),
+            purpose: crate::Purpose::Release,
         }
     }
 

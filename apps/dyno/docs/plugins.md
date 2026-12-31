@@ -44,8 +44,8 @@ cargo build --release
 
 Copy `plugin.toml` and the executable into `<Dyno data dir>/plugins/<id>/`:
 
-- Windows: `%LOCALAPPDATA%\Dyno\plugins\<id>\`
-- macOS: `~/Library/Application Support/Dyno/plugins/<id>/`
+- Windows: `%LOCALAPPDATA%\Paddock Dyno\agent\plugins\<id>\`
+- macOS: `~/Library/Application Support/Paddock Dyno/agent/plugins/<id>/`
 
 Restart Dyno. The plugin appears in the plugin list as stopped, starts on first use, and then runs. Settings a plugin
 needs come from its environment or a file in its folder: Dyno starts it with its folder as the working directory and

@@ -20,11 +20,12 @@ use dyno_core::health::Severity;
 use dyno_core::history::{HistoryPoint, HistoryRange};
 use dyno_core::inventory::SystemInventory;
 use dyno_core::lifespan::{LifeForecast, LifeOutcome, LifeSubject, LifespanOverview};
-use dyno_core::metrics::{MemoryPressure, PowerSource, Reading};
+use dyno_core::metrics::{MemoryPressure, Reading};
 use dyno_core::network::{Exposure, NetworkQuery, NetworkSnapshot, SocketState};
 use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::protocol::{History, LiveUpdate, Reply, Request};
 use dyno_core::read_via::{ReadVia, NEEDS_ADMIN};
+use dyno_core::time::Timestamp;
 use paddock_mcp::{CallCtx, ToolDef, ToolError, ToolOutput};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -55,6 +56,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "system_summary",
         "System summary",
+        // now: what the tool gives when it is called.
         "A short summary of this computer right now: operating system, uptime in seconds, CPU load in percent, memory use in percent and bytes, and swap in bytes. \
          Start here for a general question about how the computer is doing. A value that cannot be read says why instead of being left out.",
         none(),
@@ -82,6 +84,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "top_processes",
         "Top processes",
+        // now: what the tool gives when it is called.
         "The busiest programs right now, ranked by CPU or by memory. Each row is a program (all its processes added together) with its name, main process id, process count, \
          CPU in percent of the whole computer and resident memory in bytes. Never command lines, user names or paths. limit is 1 to 50 (default 10); \
          while Dyno's task manager is closed Dyno keeps only a short list, and the answer says how many it could rank.",
@@ -95,6 +98,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "network_summary",
         "Network summary",
+        // now: what the tool gives when it is called.
         "Network traffic now: bytes per second received and sent in total and per interface, and counts of listening ports (and how many listen on every network interface), \
          open connections and established connections. No addresses, ports or program names are given.",
         none(),
@@ -106,7 +110,8 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
         "Alarms",
         "Dyno's alarms: the active ones that still need attention (rule, severity, state, title, when first and last seen as epoch milliseconds, how often seen, latest value) \
          and the most recent changes (raised, acknowledged, returned to normal). active_limit is 1 to 50 (default 20), history_limit is 0 to 50 (default 10). \
-         No alarms is a normal answer.",
+         No alarms is a normal answer. When some could not be read, activeCount is null and mayBeMissing says why. notKnownSinceMs: since then nobody can tell whether \
+         the alarm's condition still holds.",
         json!({"type": "object", "properties": {
             "active_limit": {"type": "integer", "minimum": 1, "maximum": MAX_ROWS, "description": "How many active alarms to list (default 20)."},
             "history_limit": {"type": "integer", "minimum": 0, "maximum": MAX_ROWS, "description": "How many recent changes to list (default 10; 0 for none)."}
@@ -357,6 +362,7 @@ fn change_word(k: ChangeKind) -> &'static str {
         ChangeKind::Raised => "raised",
         ChangeKind::Repeated => "repeated",
         ChangeKind::Returned => "returned",
+        ChangeKind::NotKnown => "notKnown",
         ChangeKind::Acknowledged => "acknowledged",
         ChangeKind::Shelved => "shelved",
         ChangeKind::Unshelved => "unshelved",
@@ -402,7 +408,7 @@ fn system_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
     let inv = inventory(calls);
     let (os, cpu_name) = match &inv {
-        Ok(i) => (json!(clean(&i.os)), json!(clean(&i.cpu.name))),
+        Ok(i) => (json!(clean(&i.os)), reading(&i.cpu, |cpu| json!(clean(&cpu.name)))),
         Err(why) => (not_available(why), not_available(why)),
     };
     let s = &l.system;
@@ -475,7 +481,8 @@ fn lifespan(calls: &Arc<dyn AgentCalls>) -> Result<LifespanOverview, String> {
 fn health_row(f: &LifeForecast) -> Value {
     match &f.outcome {
         LifeOutcome::Unavailable { reason } => json!({"name": clean(&f.name), "available": false, "reason": clean(reason)}),
-        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence)}),
+        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence),
+            "readAtMs": f.last_at.map(Timestamp::millis)}),
     }
 }
 
@@ -491,6 +498,7 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
             let mut v = json!({
                 "name": clean(&d.name), "totalBytes": d.total, "freeBytes": d.free,
                 "usedBytes": used, "usedPercent": percent(used, d.total), "removable": d.removable,
+                "readAtMs": d.read_at.millis(),
             });
             if let Some(m) = public_mount(&d.mount) {
                 v["mount"] = json!(m);
@@ -650,6 +658,7 @@ fn alarm_row(a: &Alarm) -> Value {
         "id": a.id, "rule": clean(&a.rule), "severity": severity_word(a.severity), "state": state_word(a.state), "title": clean(&no_port(&a.title)),
         "firstSeenMs": a.first_seen.millis(), "lastSeenMs": a.last_seen.millis(), "repeatCount": a.repeat_count,
         "currentValue": a.current_value.map(r1), "muted": a.muted, "chattering": a.chattering,
+        "notKnownSinceMs": a.not_known_since.map(|t| t.millis()),
     })
 }
 
@@ -669,7 +678,7 @@ fn alarms(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError>
         ..AlarmFilter::default()
     };
     let active = match calls.call(Request::Alarms { filter }).map_err(ToolError)? {
-        Reply::Alarms(a) => a,
+        Reply::AlarmList(list) => list,
         _ => return Err(unexpected()),
     };
     let changes = if history_limit == 0 {
@@ -687,8 +696,9 @@ fn alarms(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError>
         }
     };
     Ok(json!({
-        "activeCount": active.len(),
-        "active": active.iter().take(active_limit).map(alarm_row).collect::<Vec<_>>(),
+        "activeCount": active.not_read.is_empty().then_some(active.alarms.len()),
+        "mayBeMissing": active.not_read.iter().map(|why| clean(why)).collect::<Vec<_>>(),
+        "active": active.alarms.iter().take(active_limit).map(alarm_row).collect::<Vec<_>>(),
         "recentChanges": changes.iter().take(history_limit).map(change_row).collect::<Vec<_>>(),
     }))
 }
@@ -841,10 +851,10 @@ fn sensors(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         }
         Reading::Unavailable(why) => not_available(&with_via(why, &l.via.temperatures)),
     };
-    let battery = reading(&s.battery, |b| {
+    let battery = s.battery().map_or_else(not_available, |b| {
         json!({
             "chargePercent": r1(f64::from(b.charge)),
-            "pluggedIn": b.source == PowerSource::Ac,
+            "pluggedIn": s.on_battery().value().map(|on| !on),
             "healthPercent": r1(f64::from(b.health)),
             "cycles": b.cycles,
             "secondsToEmpty": b.seconds_to_empty,

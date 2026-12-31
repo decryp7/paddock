@@ -15,6 +15,7 @@ fn failure(what: &str) -> PlatformError {
 }
 
 /// The effective user id of this process.
+#[cfg(test)]
 pub fn effective_uid() -> u32 {
     // SAFETY: geteuid has no arguments and cannot fail.
     unsafe { libc::geteuid() }

@@ -4,6 +4,7 @@
 //! they do not understand. Windows reads the table through the OS API and builds [`Neighbour`] directly.
 
 use super::mac::Mac;
+use crate::metrics::Reading;
 use serde::{Deserialize, Serialize};
 
 /// The most entries a read keeps.
@@ -29,6 +30,9 @@ pub enum NeighbourState {
     Unknown,
 }
 
+/// What stands for the name before anybody asked for it.
+pub const NAME_NOT_ASKED: &str = "Dyno has not asked for its name.";
+
 /// One neighbour table entry that has a hardware address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +45,8 @@ pub struct Neighbour {
     pub interface: String,
     /// How fresh it is.
     pub state: NeighbourState,
-    /// Its host name, when the agent's reverse-DNS cache or resolver knows one (filled for "Add from network" only).
-    #[serde(default)]
-    pub name: Option<String>,
+    /// Its host name. `None`: the name server knows none. Only "Add from network" asks.
+    pub name: Reading<Option<String>>,
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -97,7 +100,7 @@ pub fn parse_arp_an(text: &str) -> Vec<Neighbour> {
         push(
             &mut out,
             Neighbour {
-                name: None,
+                name: Reading::unavailable(NAME_NOT_ASKED),
                 mac,
                 ip,
                 interface,
@@ -130,7 +133,7 @@ pub fn parse_ndp_an(text: &str) -> Vec<Neighbour> {
         push(
             &mut out,
             Neighbour {
-                name: None,
+                name: Reading::unavailable(NAME_NOT_ASKED),
                 mac,
                 ip,
                 interface: parts[2].to_string(),
@@ -165,7 +168,7 @@ pub fn parse_proc_net_arp(text: &str) -> Vec<Neighbour> {
         push(
             &mut out,
             Neighbour {
-                name: None,
+                name: Reading::unavailable(NAME_NOT_ASKED),
                 mac,
                 ip,
                 interface: p[5].to_string(),
@@ -200,7 +203,7 @@ pub fn parse_ip_neigh(text: &str) -> Vec<Neighbour> {
         push(
             &mut out,
             Neighbour {
-                name: None,
+                name: Reading::unavailable(NAME_NOT_ASKED),
                 mac,
                 ip,
                 interface: (*dev).to_string(),
@@ -231,7 +234,7 @@ garbage line
         assert_eq!(
             n[0],
             Neighbour {
-                name: None,
+                name: Reading::unavailable(NAME_NOT_ASKED),
                 mac: Mac([2, 0, 0x5e, 0x10, 0, 1]),
                 ip: "192.0.2.1".into(),
                 interface: "en0".into(),

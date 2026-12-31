@@ -4,14 +4,26 @@
 //! [`ServiceOps`], app state, cancels the operations that are running and refuses new ones.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The cancel of one operation. Clones share it; the shared service manager takes it as `&AtomicBool`
 /// (`paddock_service` checks it between OS steps).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct OpCancel(Arc<AtomicBool>);
 
 impl OpCancel {
+    fn new() -> OpCancel {
+        OpCancel(Arc::default())
+    }
+
+    /// For whoever only asks the service something. Quit doesn't know of it and doesn't wait, so nothing may be changed with it: that takes
+    /// [`ServiceOps::begin`].
+    pub fn only_to_look() -> OpCancel {
+        OpCancel::new()
+    }
+
     /// The flag the service manager checks.
     pub fn flag(&self) -> &AtomicBool {
         &self.0
@@ -28,73 +40,87 @@ impl OpCancel {
     }
 }
 
+/// One operation, from [`ServiceOps::begin`] until it is dropped, however it ends (a panic included). Quit cancels it and waits for that
+/// end, so keep it for as long as something is changed.
+#[derive(Debug)]
+#[must_use = "the operation ends when it is dropped, and Quit no longer waits for it"]
+pub struct Operation {
+    cancel: OpCancel,
+    _ends: Sender<()>,
+}
+
+impl Operation {
+    /// The cancel to give to the work.
+    pub fn cancel(&self) -> OpCancel {
+        self.cancel.clone()
+    }
+}
+
+/// An operation as Quit sees it.
+struct Running {
+    cancel: OpCancel,
+    /// Closed when the [`Operation`] is dropped; nothing is ever sent.
+    ended: Receiver<()>,
+}
+
+#[derive(Default)]
+struct State {
+    quitting: bool,
+    running: Vec<Running>,
+}
+
 /// The running service operations and whether the app is quitting. Held as app state.
 #[derive(Default)]
 pub struct ServiceOps {
-    quitting: AtomicBool,
-    running: Mutex<Vec<Weak<AtomicBool>>>,
-    /// The ends of the operations Quit waits for (the start repair, the resume at start).
-    repair_done: Mutex<Vec<std::sync::mpsc::Receiver<()>>>,
+    /// Both under one lock, so that an operation is either refused or known to Quit.
+    state: Mutex<State>,
     /// Whether the first-run registration was tried in this app (an attempt is not repeated in the same run).
     first_run: crate::login::FirstRunAttempt,
 }
 
 impl ServiceOps {
-    fn running(&self) -> std::sync::MutexGuard<'_, Vec<Weak<AtomicBool>>> {
-        self.running.lock().unwrap_or_else(|p| p.into_inner())
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// A new operation's own cancel, or `None` once the app is quitting (nothing starts after Quit).
-    pub fn begin(&self) -> Option<OpCancel> {
-        if self.quitting.load(Ordering::SeqCst) {
+    /// The one way to start work on the service: Quit cancels what this returns and waits until it is dropped. `None` once the app is
+    /// quitting (nothing starts after Quit).
+    pub fn begin(&self) -> Option<Operation> {
+        let mut state = self.state();
+        if state.quitting {
             return None;
         }
-        let token = OpCancel::default();
-        let mut running = self.running();
-        running.retain(|w| w.strong_count() > 0);
-        running.push(Arc::downgrade(&token.0));
-        // Quit may have come between the check and the registration: a token born after it is cancelled at once.
-        if self.quitting.load(Ordering::SeqCst) {
-            token.cancel();
-        }
-        Some(token)
+        state.running.retain(|one| one.ended.try_recv() == Err(TryRecvError::Empty));
+        let (ends, ended) = std::sync::mpsc::channel();
+        let cancel = OpCancel::new();
+        state.running.push(Running {
+            cancel: cancel.clone(),
+            ended,
+        });
+        Some(Operation { cancel, _ends: ends })
     }
 
-    /// Registers the end of an operation Quit must wait for (the start repair, the resume at start): the returned sender is used by
-    /// its thread when it finishes, so Quit can wait for it (it never leaves one writing the record beside the stop marker). Every
-    /// registered operation is waited for, not only the last.
-    pub fn track_repair(&self) -> std::sync::mpsc::Sender<()> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.repair_done.lock().unwrap_or_else(|p| p.into_inner()).push(rx);
-        tx
+    /// Runs `work` as one operation ([`begin`](Self::begin)). `None`, and `work` does not run, once the app is quitting.
+    pub fn run<T>(&self, work: impl FnOnce(OpCancel) -> T) -> Option<T> {
+        let operation = self.begin()?;
+        Some(work(operation.cancel()))
     }
 
-    /// How many tracked operations a [`join_repair`](Self::join_repair) has not yet taken over (a test reads it to know that a
-    /// joiner has begun waiting: `join_repair` takes them all as its first step).
+    /// How many operations a [`wait`](Self::wait) has not yet taken over (a test reads it to know that somebody has begun waiting: `wait`
+    /// takes them all as its first step).
     #[cfg(test)]
-    pub(crate) fn tracked(&self) -> usize {
-        self.repair_done.lock().unwrap_or_else(|p| p.into_inner()).len()
+    pub(crate) fn known(&self) -> usize {
+        self.state().running.len()
     }
 
-    /// Waits up to `bound` in all for the tracked operations to end (after [`quit`](Self::quit)); `true` when they all ended or
-    /// none ran.
-    pub fn join_repair(&self, bound: std::time::Duration) -> bool {
-        let all = std::mem::take(&mut *self.repair_done.lock().unwrap_or_else(|p| p.into_inner()));
-        let deadline = std::time::Instant::now() + bound;
-        all.into_iter().all(|rx| {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            !matches!(rx.recv_timeout(left), Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+    /// Waits up to `bound` in all for the running operations to end (after [`quit`](Self::quit)); `true` when they all ended or none ran.
+    pub fn wait(&self, bound: Duration) -> bool {
+        let all = std::mem::take(&mut self.state().running);
+        let deadline = Instant::now() + bound;
+        all.into_iter().all(|one| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            one.ended.recv_timeout(left) != Err(RecvTimeoutError::Timeout)
         })
-    }
-
-    /// Runs `work` as an operation of its own that Quit cancels and joins: `None` (and `work` does not run) once the app is
-    /// quitting, so a resume that comes after "Quit and stop measuring" cannot register the service again.
-    pub fn run_tracked<T>(&self, work: impl FnOnce(OpCancel) -> T) -> Option<T> {
-        // Tracked first: a Quit between the two still finds the operation to wait for. The sender is dropped when the operation
-        // ends, however it ends (a panic included), which is the end the waiter sees.
-        let _done = self.track_repair();
-        let cancel = self.begin()?;
-        Some(work(cancel))
     }
 
     /// This app's first-run attempt.
@@ -104,9 +130,10 @@ impl ServiceOps {
 
     /// Quit: refuses new operations and asks the running ones to stop at their next step.
     pub fn quit(&self) {
-        self.quitting.store(true, Ordering::SeqCst);
-        for flag in self.running().iter().filter_map(Weak::upgrade) {
-            flag.store(true, Ordering::SeqCst);
+        let mut state = self.state();
+        state.quitting = true;
+        for one in &state.running {
+            one.cancel.cancel();
         }
     }
 }
@@ -119,21 +146,21 @@ mod tests {
     fn each_operation_has_its_own_cancel() {
         let ops = ServiceOps::default();
         let (first, second) = (ops.begin().unwrap(), ops.begin().unwrap());
-        first.cancel();
-        assert!(first.is_cancelled());
-        assert!(!second.is_cancelled(), "a cancel belongs to one operation");
-        assert!(!ops.begin().unwrap().is_cancelled(), "the next operation starts clean");
+        first.cancel().cancel();
+        assert!(first.cancel().is_cancelled());
+        assert!(!second.cancel().is_cancelled(), "a cancel belongs to one operation");
+        assert!(!ops.begin().unwrap().cancel().is_cancelled(), "the next operation starts clean");
     }
 
     #[test]
     fn the_flag_is_the_operations_own() {
-        let token = OpCancel::default();
+        let token = OpCancel::only_to_look();
         token.cancel();
         assert!(
             token.flag().load(Ordering::SeqCst),
             "the manager checks the flag the operation's cancel sets"
         );
-        assert!(!OpCancel::default().flag().load(Ordering::SeqCst));
+        assert!(!OpCancel::only_to_look().flag().load(Ordering::SeqCst));
     }
 
     #[test]
@@ -142,7 +169,7 @@ mod tests {
         let ended: Vec<_> = (0..3).map(|_| ops.begin().unwrap()).collect();
         drop(ended);
         let _live = ops.begin().unwrap();
-        assert_eq!(ops.running().len(), 1, "a finished operation stays in the list");
+        assert_eq!(ops.known(), 1, "a finished operation stays in the list");
     }
 
     #[test]
@@ -152,19 +179,19 @@ mod tests {
         let ended = ops.begin().unwrap();
         drop(ended);
         ops.quit();
-        assert!(running.is_cancelled());
+        assert!(running.cancel().is_cancelled());
         assert!(ops.begin().is_none(), "nothing starts after Quit");
     }
 
     #[test]
-    fn a_tracked_operation_is_joined_by_quit_and_none_starts_after_it() {
+    fn quit_waits_for_an_operation_and_none_starts_after_it() {
         let ops = std::sync::Arc::new(ServiceOps::default());
         let ended = std::sync::Arc::new(AtomicBool::new(false));
         let (began, wake) = std::sync::mpsc::channel::<()>();
         let (finish, wait) = std::sync::mpsc::channel::<()>();
         let (worker, flag) = (ops.clone(), ended.clone());
         let op = std::thread::spawn(move || {
-            worker.run_tracked(move |cancel| {
+            worker.run(move |cancel| {
                 began.send(()).unwrap();
                 wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
                 flag.store(true, Ordering::SeqCst);
@@ -174,14 +201,14 @@ mod tests {
         wake.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         ops.quit();
         let joiner = ops.clone();
-        let join = std::thread::spawn(move || joiner.join_repair(std::time::Duration::from_secs(5)));
+        let join = std::thread::spawn(move || joiner.wait(std::time::Duration::from_secs(5)));
         finish.send(()).unwrap();
         assert!(join.join().unwrap(), "quit's join gave up on a running operation");
         assert!(ended.load(Ordering::SeqCst), "quit's join returned before the operation ended");
         assert_eq!(op.join().unwrap(), Some(true), "the running operation saw Quit's cancel");
         let mut ran = false;
         assert_eq!(
-            ops.run_tracked(|_| ran = true),
+            ops.run(|_| ran = true),
             None,
             "nothing starts after Quit, so nothing registers again"
         );
@@ -189,20 +216,14 @@ mod tests {
     }
 
     #[test]
-    fn quit_waits_for_every_tracked_operation_not_only_the_last() {
+    fn quit_waits_for_every_operation_not_only_the_last() {
         let ops = ServiceOps::default();
-        let first = ops.track_repair();
-        let second = ops.track_repair();
-        second.send(()).unwrap();
-        first.send(()).unwrap();
-        assert!(ops.join_repair(std::time::Duration::from_secs(5)));
-        let _running = ops.track_repair();
-        let finished = ops.track_repair();
-        finished.send(()).unwrap();
-        assert!(
-            !ops.join_repair(std::time::Duration::from_millis(50)),
-            "the first of two is still running"
-        );
+        let (first, second) = (ops.begin().unwrap(), ops.begin().unwrap());
+        drop((second, first));
+        assert!(ops.wait(Duration::from_secs(5)));
+        let _running = ops.begin().unwrap();
+        drop(ops.begin().unwrap());
+        assert!(!ops.wait(Duration::from_millis(50)), "the first of two is still running");
     }
 
     /// The names of the process-wide items in `text`: any `static` item or `thread_local!` (a flag, an atomic, a `OnceLock`, a counter
@@ -270,9 +291,8 @@ mod tests {
                 }
             }
         }
-        // `STOP_BEGUN` is Quit's once-per-process claim and `FIRST_RUN_MARKER_PATH` the one folder the first run's marker is in: neither
-        // is the cancel of an operation.
-        let allowed = ["STOP_BEGUN", "FIRST_RUN_MARKER_PATH"];
+        // `FIRST_RUN_MARKER_PATH` is the one folder the first run's marker is in, not the cancel of an operation.
+        let allowed = ["FIRST_RUN_MARKER_PATH"];
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
             let tests_at = text.find("#[cfg(test)]").unwrap_or(text.len());

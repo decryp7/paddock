@@ -45,6 +45,7 @@ impl AgentCalls for Script {
             name: "Editor".into(),
             exe: Some("/Users/alice/bin/Editor --open /Users/alice/secret.txt".into()),
             pids: vec![321, 322],
+            started: None,
             cpu: Measured::Value(8.5),
             memory: Measured::Value(200 << 20),
             disk_bps: Measured::Value(0.0),

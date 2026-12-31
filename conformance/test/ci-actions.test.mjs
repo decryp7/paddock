@@ -866,7 +866,7 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
     for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh']) {
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
-    assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), false, `${app}: releases nothing until its GPUI version (roadmap 1706)`);
+    assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), app === 'dyno', `${app}: releases nothing until its GPUI version (roadmap 1706)`);
     // An app whose Tauri part is gone has no configuration, and with it no address, until its GPUI version (roadmap 1706).
     const file = join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json');
     if (!existsSync(file)) continue;
@@ -1071,7 +1071,7 @@ test('the temp-prefix scan reads a file item by item: a prefix below a test modu
 test("a kit app's host-cleanup temp sweep is <app>-it- and is a prefix of no temp folder its product creates at run time", () => {
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /uses: \.\/\.gitea\/actions\/host-cleanup\n(?:.*\n)*?\s+temp-prefix: \$\{\{ matrix\.app \}\}-it-\n/, 'ci.yml sweeps <app>-it-');
   const dyno = runtimeTempPrefixes('dyno').map(([, p]) => p);
-  assert.ok(dyno.includes('dyno-bench-'), `the scan finds Dyno's own scratch folders (${dyno})`);
+  assert.ok(dyno.includes('paddock-dyno-bench-'), `the scan finds Dyno's own scratch folders (${dyno})`);
   for (const app of KIT_APPS) {
     const sweep = `${app}-it-`;
     for (const [file, prefix] of runtimeTempPrefixes(app)) {

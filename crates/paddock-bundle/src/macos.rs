@@ -1,10 +1,11 @@
 //! The app folder for macOS: `Paddock Sample.app`.
 
 use crate::manifest::{Category, Role, wrong};
-use crate::stage::{BundleError, Content, Item, Source};
-use paddock_codesign::Part;
+use crate::stage::{BundleError, Content, Item, Source, unread};
+use paddock_codesign::{Part, Signer};
 use paddock_updater::packaging::{NOTE, Packaging};
 use plist::{Dictionary, Value};
+use sha2::{Digest as _, Sha256};
 use std::path::Path;
 
 /// The icon's name in the app.
@@ -14,7 +15,7 @@ const PROGRAMS: &str = "Contents/MacOS";
 
 /// The folder's name: `Paddock Sample.app`.
 pub fn folder(source: &Source) -> String {
-    format!("{}.app", source.manifest.package_name())
+    format!("{}.app", source.package_name())
 }
 
 /// Every file of the app but the seal.
@@ -56,22 +57,48 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
     Ok(items)
 }
 
-/// Seals `app` without an identity, the programs in it first.
+/// The number of a helper: its SHA-256, once it is sealed.
+pub(crate) fn number(helper: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(helper))
+}
+
+/// Seals the built `macos.helper` in the folder `programs` and gives its [`number`]. Nothing may change it after that, a new seal neither.
+///
+/// # Errors
+/// `codesign` refused, or the program can't be read.
+pub fn seal_helper(
+    programs: &Path,
+    name: &str,
+    source: &Source,
+    signer: &Signer,
+) -> Result<String, BundleError> {
+    let helper = programs.join(name);
+    paddock_codesign::seal(&helper, &identifier(source, name), &[], signer)?;
+    Ok(number(&std::fs::read(&helper).map_err(unread(&helper))?))
+}
+
+/// Seals `app` as `signer`, the programs in it first. The helper has its seal already ([`seal_helper`]).
 ///
 /// # Errors
 /// `codesign` refused.
-pub fn seal(app: &Path, source: &Source) -> Result<(), BundleError> {
+pub fn seal(app: &Path, source: &Source, signer: &Signer) -> Result<(), BundleError> {
     // The app's own seal is that of its main program.
     let parts: Vec<Part> = source
         .manifest
         .side_programs
         .iter()
+        .filter(|name| source.manifest.macos.helper.as_ref() != Some(name))
         .map(|name| Part {
             path: app.join(program(name)),
             identifier: identifier(source, name),
         })
         .collect();
-    Ok(paddock_codesign::seal(app, &source.manifest.id, &parts)?)
+    Ok(paddock_codesign::seal(
+        app,
+        &source.manifest.id,
+        &parts,
+        signer,
+    )?)
 }
 
 /// Where a program lies in the app.

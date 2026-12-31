@@ -5,7 +5,7 @@
 use crate::parse::win_facts::{classify_wmi_hresult, format_guid, DiskReadError, OsValues, Overlay, RawDisk};
 use crate::win_facts_source::{PowerRead, RestartKey, WinFacts, WinSystem};
 use std::path::PathBuf;
-use windows::core::{s, w, GUID, PCWSTR};
+use windows::core::{s, w, GUID, HSTRING, PCWSTR};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HLOCAL, WIN32_ERROR};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
@@ -101,12 +101,27 @@ fn reg_dword(hive: HKEY, subkey: PCWSTR, name: PCWSTR, flags: REG_ROUTINE_FLAGS)
     }
 }
 
+/// Whether the key is there, named as `reg` names it (`HKLM\\...`, `HKCU\\...`).
+pub(crate) fn has_key(key: &str) -> Result<bool, String> {
+    let (hive, subkey) = match key.split_once('\\') {
+        Some(("HKLM", subkey)) => (HKEY_LOCAL_MACHINE, subkey),
+        Some(("HKCU", subkey)) => (HKEY_CURRENT_USER, subkey),
+        _ => return Err(format!("Dyno does not know the registry key {key}.")),
+    };
+    let subkey = HSTRING::from(subkey);
+    key_exists(hive, PCWSTR(subkey.as_ptr()))
+}
+
 /// Whether a key under HKLM (64-bit view) exists.
-#[allow(unsafe_code)]
 fn hklm_key_exists(subkey: PCWSTR) -> Result<bool, String> {
+    key_exists(HKEY_LOCAL_MACHINE, subkey)
+}
+
+#[allow(unsafe_code)]
+fn key_exists(hive: HKEY, subkey: PCWSTR) -> Result<bool, String> {
     let mut key = HKEY::default();
     // SAFETY: the sub-key name is NUL-terminated and `key` is a valid out pointer; the key is closed below on success.
-    let rc = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, None, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &mut key) };
+    let rc = unsafe { RegOpenKeyExW(hive, subkey, None, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &mut key) };
     match rc {
         ERROR_SUCCESS => {
             // SAFETY: `key` was just opened and is closed once.

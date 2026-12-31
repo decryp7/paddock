@@ -4,6 +4,7 @@
 //!   ([`Vars`]) so every layout is testable everywhere; one override variable `<ID>_HOME` (debug builds and tests only,
 //!   ignored in release builds) and portable mode (a `portable.flag` beside the executable). Windows is `%LOCALAPPDATA%`
 //!   for everything; [`AppDirs::legacy_roaming_data`] names the old Roaming folder for the one-time move.
+//! - [`Part`]: the folders of an app's second program (an agent), below the app's own, so that two programs never write one file.
 //! - [`VersionedFile`]: a JSON state file with a `version`: atomic writes with fsync and a `.bak`, missing or damaged gives
 //!   defaults (the damaged file is kept as `.corrupt-<time>`, a valid `.bak` is used), a newer version is refused and left
 //!   untouched, older versions go through a migration chain once.
@@ -90,7 +91,7 @@ pub use atomic::{write_atomic, write_atomic_created};
 pub use command::{
     RESTRICTING, Restriction, clear_env, clear_env_from, clear_env_pinned_from, restricting_names,
 };
-pub use dirs::{AppDirs, MapVars, Os, PORTABLE_FLAG, ProcessVars, Source, Vars};
+pub use dirs::{AppDirs, MapVars, Os, PORTABLE_FLAG, Part, ProcessVars, Source, Vars};
 pub use duration::parse_duration;
 pub use error::{EnvError, Result};
 pub use folder::{

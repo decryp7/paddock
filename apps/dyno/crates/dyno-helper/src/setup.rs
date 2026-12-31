@@ -7,12 +7,15 @@ use crate::config::HelperConfig;
 use crate::elevate::{helper_paths, this_host};
 use crate::paths::HelperPaths;
 use crate::serve::os_of;
+use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::HelperUser;
-use dyno_helper_service::source_check::FamilyKey;
+use dyno_core::names::HELPER;
 use dyno_helper_service::{install_in_place, install_roots, uninstall_in_place, uninstall_self_in_place};
 use paddock_env::Os;
+use paddock_service::privileged::files::FileKind;
+use paddock_service::privileged::trust::{parent_of, verify_chain, TrustPort};
 use paddock_service::privileged::trust_real::RealTrust;
-use paddock_service::privileged::{OsKnownFolders, Prepare, ProtectedFiles, RealFiles, Report};
+use paddock_service::privileged::{OsKnownFolders, Prepare, ProgramHash, ProtectedFiles, RealFiles, Report};
 use paddock_service::{RealSystem, Switch, System};
 use std::path::Path;
 
@@ -44,7 +47,11 @@ fn make_lifecycle_folder_public(paths: &HelperPaths, files: &mut dyn ProtectedFi
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Some(parent) = paths.data_dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "Dyno")) else {
+        let Some(parent) = paths
+            .data_dir
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == HELPER.folder))
+        else {
             return;
         };
         let made = files
@@ -80,8 +87,8 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 ///
 /// # Errors
 /// What went wrong, with the next step.
-pub fn install(owner: HelperUser, switch: Switch) -> Result<Report, String> {
-    install_recorded(owner, None, switch)
+pub fn install(owner: HelperUser, switch: Switch, only: Option<ProgramHash>) -> Result<Report, String> {
+    install_recorded(owner, None, switch, only)
 }
 
 /// The version `config.json` names while an install runs: the one a refresh passes (what it replaces), else what is recorded
@@ -96,7 +103,7 @@ fn recorded_for_install(explicit: Option<&str>, existing: Option<String>) -> Str
 
 /// [`install`], recording `recorded` as the version in `config.json` until the install has succeeded (a refresh passes the
 /// version it replaces, so a failed refresh is tried again at the next update; a first install passes its own).
-fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -> Result<Report, String> {
+fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch, only: Option<ProgramHash>) -> Result<Report, String> {
     #[cfg(unix)]
     if !crate::sys::is_elevated() {
         return Err(
@@ -110,7 +117,6 @@ fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -
     let (host, paths) = (this_host(), helper_paths());
     // The folders come from the OS, never from the environment (an elevated process may inherit a user-writable one).
     let roots = install_roots(&OsKnownFolders).map_err(|e| e.to_string())?;
-    let verifier = FamilyKey::compiled_in();
     let recorded = || {
         // Repair: the data root and its tools and staging folders are locked first; one a user made is removed (links are
         // removed, never followed), so nothing in it is trusted. Then the configuration is written into the locked root.
@@ -138,7 +144,7 @@ fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -
                 configure,
                 &mut RealFiles,
                 &mut RealTrust,
-                &verifier,
+                only.clone(),
                 &system,
             )
             .map_err(|e| e.to_string())
@@ -212,8 +218,9 @@ pub fn refresh_decision(recorded: Option<&str>, this: &str) -> Refresh {
 
 /// The elevated refresh after an update (`dyno-helper refresh`, run by the installer from the newly installed copy): when the
 /// helper is installed and older than this program, installs this program over it for the owner recorded in `config.json`
-/// (the policy file and the data folder stay). Nothing recorded means nothing installed: nothing is done and the helper is not
-/// turned on; one that the person switched off is replaced and stays off. The same trust checks as `install` apply (the program must be in its place on Windows, signed on macOS).
+/// (the policy file and the data folder stay). Neither recorded nor registered means not installed: nothing is done and the helper is not
+/// turned on; one that the person switched off is replaced and stays off. The same trust checks as `install` apply. On macOS, where no installer runs it, it is refused, because nobody says which
+/// helper may be installed.
 ///
 /// # Errors
 /// What went wrong, with the next step; the installer logs it and carries on (a failed refresh never fails the update).
@@ -238,11 +245,17 @@ pub fn refresh() -> Result<Report, RefreshError> {
             Some(dyno_platform::build_id::own_build_id()),
         )
     };
+    let registered = || {
+        let roots = install_roots(&OsKnownFolders).map_err(|e| e.to_string())?;
+        let start = dyno_helper_service::registered_start(os_of(host), &roots, system());
+        start.map(|start| start.is_some())
+    };
     refresh_with(
         &trusted,
         &|| HelperConfig::load(&paths.config),
+        &registered,
         &builds,
-        &mut |owner, from, switch| install_recorded(owner, Some(from), switch),
+        &mut |owner, from, switch| install_recorded(owner, Some(from), switch, None),
     )
 }
 
@@ -251,6 +264,8 @@ pub fn refresh() -> Result<Report, RefreshError> {
 pub enum RefreshError {
     /// The helper's data folder is not protected, so `config.json` was not read and nothing was changed.
     Refused(String),
+    /// The service is there and its configuration isn't, so nobody knows whose helper it is. Nothing was changed.
+    NobodyRecorded(String),
     /// Anything else (a damaged configuration, a failed install).
     Failed(String),
 }
@@ -261,6 +276,10 @@ impl std::fmt::Display for RefreshError {
             RefreshError::Refused(why) => write!(
                 f,
                 "The helper was not refreshed: {why}. It is left as it is; Settings > Dyno > Administrator readings offers Update the helper, which repairs the folder."
+            ),
+            RefreshError::NobodyRecorded(why) => write!(
+                f,
+                "The helper was not refreshed, because its configuration is gone: {why} It is left as it is; turn it off and on again in Settings > Dyno > Administrator readings."
             ),
             RefreshError::Failed(why) => f.write_str(why),
         }
@@ -324,8 +343,9 @@ fn without_account_names(text: &str) -> String {
     out
 }
 
-/// [`refresh`] over its three steps, so each can be replaced in a test: the trust check of the data folder, the read of
-/// `config.json` (only after the check passed), the build ids of the installed and of this program, and the install.
+/// [`refresh`] over its steps, so each can be replaced in a test: the trust check of the data folder, the read of
+/// `config.json` (only after the check passed), whether the service is there without one, the build ids of the installed and of this
+/// program, and the install.
 ///
 /// # Errors
 /// [`RefreshError::Refused`] when the folder is not protected (distinct, so the installer's note can say so),
@@ -333,6 +353,7 @@ fn without_account_names(text: &str) -> String {
 pub fn refresh_with(
     trusted: &dyn Fn() -> Result<(), String>,
     load: &dyn Fn() -> Result<HelperConfig, crate::config::ConfigError>,
+    registered: &dyn Fn() -> Result<bool, String>,
     builds: &dyn Fn() -> (Option<String>, Option<String>),
     install: &mut dyn FnMut(HelperUser, &str, Switch) -> Result<Report, String>,
 ) -> Result<Report, RefreshError> {
@@ -341,11 +362,19 @@ pub fn refresh_with(
     }
     let recorded = match load() {
         Ok(c) => Some(c),
-        Err(crate::config::ConfigError::Unreadable(why)) => {
-            log::info!(why = why.as_str(); "refresh: no helper configuration, nothing to refresh");
-            None
-        }
-        Err(e @ crate::config::ConfigError::Invalid(_)) => {
+        Err(crate::config::ConfigError::Missing(why)) => match registered() {
+            Ok(false) => {
+                log::info!(why = why.as_str(); "refresh: no helper configuration, nothing to refresh");
+                None
+            }
+            Ok(true) => return Err(RefreshError::NobodyRecorded(why)),
+            Err(e) => {
+                return Err(RefreshError::NobodyRecorded(format!(
+                    "{why} Whether its service is there is not known: {e}"
+                )))
+            }
+        },
+        Err(e) => {
             return Err(RefreshError::Failed(format!(
                 "{e} The helper was left as it is; turn it off and on again in Settings > Dyno > Administrator readings."
             )));
@@ -400,11 +429,20 @@ fn audit_run(verb: &str, what: &str) {
     }
 }
 
+/// An elevated removal that is done: the service and the installed program are gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    /// Its steps.
+    pub report: Report,
+    /// What is still there of the helper's data, in sentences. It does no harm there, and nobody may read "done" as "all gone".
+    pub stays: Vec<String>,
+}
+
 /// The elevated removal (the daemon could not be asked).
 ///
 /// # Errors
 /// What went wrong.
-pub fn uninstall() -> Result<Report, String> {
+pub fn uninstall() -> Result<Removed, String> {
     #[cfg(unix)]
     if !crate::sys::is_elevated() {
         return Err(
@@ -422,14 +460,18 @@ pub fn uninstall() -> Result<Report, String> {
     .map_err(|e| e.to_string())?;
     // The program and the registration are gone: what the helper wrote next to them goes too (its log of the removal is the
     // installer's own phase list above, printed by the command).
-    match remove_data_folder(&helper_paths()) {
-        Ok(note) => log::info!(note = note.as_str(); "uninstall: the data folder"),
-        Err(why) => log::warn!(why = why.as_str(); "uninstall: the data folder was kept"),
-    }
-    if let Err(why) = remove_endpoint(&helper_paths()) {
-        log::warn!(why = why.as_str(); "uninstall: the endpoint was kept");
-    }
-    Ok(report)
+    let paths = helper_paths();
+    let stays = what_stays(remove_data_folder(&paths), remove_endpoint(&paths));
+    Ok(Removed { report, stays })
+}
+
+/// What is left after a removal, from what became of the data folder and of the endpoint.
+fn what_stays(data: Result<DataFolder, String>, endpoint: Result<String, String>) -> Vec<String> {
+    let data = match data {
+        Ok(DataFolder::Removed | DataFolder::WasNotThere) => None,
+        Ok(DataFolder::Stays(why)) | Err(why) => Some(why),
+    };
+    data.into_iter().chain(endpoint.err()).collect()
 }
 
 /// The helper's own files in its data folder (a name or a prefix of the rotated logs).
@@ -437,14 +479,25 @@ const OWN_FILES: [&str; 3] = ["config.json", "audit.jsonl", "helper.log"];
 /// The helper's own folders in its data folder (the installed tools and the install staging).
 const OWN_DIRS: [&str; 2] = ["tools", "staging"];
 
+/// What became of the helper's data folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataFolder {
+    /// It is gone.
+    Removed,
+    /// There was none.
+    WasNotThere,
+    /// Not all of it is gone. The text says what stays and why.
+    Stays(String),
+}
+
 /// Removes what the helper wrote into its data folder (`config.json`, the audit log, the logs, the tools and the staging
 /// folder) and then the folder itself when nothing else is in it. A folder that is a link is refused (never followed), anything
-/// else in it stays and is said so. Returns what happened in words for the log.
+/// else in it stays and is said so. On Windows nothing is removed unless only administrators can change the folder and the one above it.
 ///
 /// # Errors
 /// What could not be removed.
-pub fn remove_data_folder(paths: &HelperPaths) -> Result<String, String> {
-    remove_data_folder_with(paths, &crate::logfile::quiesce_installed)
+pub fn remove_data_folder(paths: &HelperPaths) -> Result<DataFolder, String> {
+    remove_data_folder_with(paths, &crate::logfile::quiesce_installed, &mut RealTrust)
 }
 
 /// [`remove_data_folder`] with the step that stops the helper's own log writing, which runs before anything is removed: a log
@@ -453,7 +506,10 @@ pub fn remove_data_folder(paths: &HelperPaths) -> Result<String, String> {
 ///
 /// # Errors
 /// What could not be removed.
-pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> Result<String, String> {
+pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn(), trust: &mut dyn TrustPort) -> Result<DataFolder, String> {
+    if paths.host == HelperHost::Windows && !is_our_folder(paths, trust)? {
+        return Ok(DataFolder::WasNotThere);
+    }
     quiesce_log();
     // The lifecycle file lives beside the data folder (macOS) or in the logs folder (Linux): it goes with the helper, before the
     // folder above it is tried.
@@ -461,7 +517,7 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
         // Best effort: a file that cannot be removed never stops the data folder and the audit log from going.
         match crate::lifecycle::remove(file) {
             Ok(()) => {
-                if let Some(parent) = file.parent().filter(|p| p.file_name().is_some_and(|n| n == "dyno-helper")) {
+                if let Some(parent) = file.parent().filter(|p| p.file_name().is_some_and(|n| n == HELPER.program)) {
                     // Linux: the unit's LogsDirectory (empty now); a folder with something else in it stays.
                     if let Err(e) = std::fs::remove_dir(parent) {
                         log::debug!(Error = e.to_string().as_str(); "Helper: the logs folder stays");
@@ -474,7 +530,7 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
     let dir = &paths.data_dir;
     let meta = match std::fs::symlink_metadata(dir) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("was not there".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DataFolder::WasNotThere),
         Err(e) => return Err(format!("{} cannot be read: {e}", dir.display())),
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -499,24 +555,56 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
     match std::fs::remove_dir(dir) {
         Ok(()) => {
             // `.../Dyno` holds the helper's folder and nothing else of ours: it goes when it is empty (never with something in it).
-            if let Some(parent) = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "Dyno")) {
+            if let Some(parent) = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == HELPER.folder)) {
                 let _ = std::fs::remove_dir(parent);
             }
-            Ok("removed".into())
+            Ok(DataFolder::Removed)
         }
-        Err(e) => Ok(left_in_place_note(dir, &e, std::fs::read_dir(dir).map(Iterator::count))),
+        Err(e) => Ok(DataFolder::Stays(why_it_stays(
+            dir,
+            &e,
+            std::fs::read_dir(dir).map(Iterator::count),
+        ))),
     }
+}
+
+/// Whether the data folder is there, on Windows. Everybody may make folders in `C:\ProgramData`, so what is removed with all rights has to be
+/// what the helper made: a real folder, that only administrators can change, below folders of the same kind. [`verify_chain`] looks at them all.
+///
+/// # Errors
+/// It is there and somebody else could change it, or that isn't known. Then it stays as it is.
+fn is_our_folder(paths: &HelperPaths, trust: &mut dyn TrustPort) -> Result<bool, String> {
+    let dir = paths.data_dir.to_string_lossy().into_owned();
+    let stays = |why: String| {
+        format!(
+            "The helper's data folder {dir} was not removed, because not only administrators can change it: {why} Look at it and delete it as an administrator."
+        )
+    };
+    let above = parent_of(&dir, trust.style());
+    for place in above.iter().chain([&dir]) {
+        match trust.node(place) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                return Err(format!(
+                    "The helper's data folder {dir} was not removed: {place} cannot be read: {e}"
+                ))
+            }
+        }
+    }
+    verify_chain(trust, &dir, FileKind::Dir, Some(&dir), false).map_err(|e| stays(e.describe()))?;
+    Ok(true)
 }
 
 /// What the log says when the data folder could not be removed: the real error, and whether the folder holds items (someone
 /// else's), is empty (a service sandbox with a read-only parent: the unit has the service manager remove it after the stop), or
 /// could not be listed (then nothing is claimed about its content).
-fn left_in_place_note(dir: &Path, err: &std::io::Error, remaining: std::io::Result<usize>) -> String {
+fn why_it_stays(dir: &Path, err: &std::io::Error, remaining: std::io::Result<usize>) -> String {
     let dir = dir.display();
     match remaining {
-        Ok(0) => format!("left in place: {dir} is empty but could not be removed from here ({err}); systemd removes it after the stop"),
-        Ok(n) => format!("left in place: {dir} holds {n} item(s) the helper did not write ({err})"),
-        Err(list) => format!("left in place: {dir} could not be removed ({err}) and could not be listed ({list})"),
+        Ok(0) => format!("{dir} stays: it is empty but could not be removed from here ({err}); systemd removes it after the stop"),
+        Ok(n) => format!("{dir} stays: it holds {n} item(s) the helper did not write ({err})"),
+        Err(list) => format!("{dir} stays: it could not be removed ({err}) and could not be listed ({list})"),
     }
 }
 
@@ -556,7 +644,7 @@ pub fn remove_endpoint(paths: &HelperPaths) -> Result<String, String> {
 pub fn uninstall_self(os: Os) -> Result<Report, String> {
     // The last step ends this process, so what the helper wrote goes first (a file this process holds open may stay: said in the log).
     match remove_data_folder(&helper_paths()) {
-        Ok(note) => log::info!(note = note.as_str(); "self-uninstall: the data folder"),
+        Ok(became) => log::info!(became = format!("{became:?}").as_str(); "self-uninstall: the data folder"),
         Err(why) => log::warn!(why = why.as_str(); "self-uninstall: the data folder was kept"),
     }
     // The stop that ends this process cannot unlink the socket it serves on: remove it now (the listener's next accept fails once).
@@ -570,6 +658,28 @@ pub fn uninstall_self(os: Os) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_service::privileged::trust;
+    use paddock_service::privileged::trust_fake::{self, FakePort};
+
+    fn why(became: Result<DataFolder, String>) -> String {
+        match became {
+            Ok(DataFolder::Stays(why)) => why,
+            other => panic!("it stays: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_is_left_after_a_removal_is_said() {
+        let fine = || Ok("removed".to_string());
+        for gone in [DataFolder::Removed, DataFolder::WasNotThere] {
+            assert_eq!(what_stays(Ok(gone), fine()), Vec::<String>::new());
+        }
+        assert_eq!(what_stays(Ok(DataFolder::Stays("two items".into())), fine()), ["two items"]);
+        assert_eq!(
+            what_stays(Err("not ours".into()), Err("no socket".into())),
+            ["not ours", "no socket"]
+        );
+    }
 
     #[test]
     fn a_note_for_the_os_log_names_no_account() {
@@ -581,7 +691,10 @@ mod tests {
             (r"C:\Users\Pat O'Neil\x.exe: denied", r"C:\Users\…\x.exe: denied"),
             ("'/Users/ann' is there", "'/Users/…' is there"),
             ("'/Users/ann'", "'/Users/…'"),
-            (r"C:\Program Files\Dyno Helper: é", r"C:\Program Files\Dyno Helper: é"),
+            (
+                r"C:\Program Files\Paddock Dyno Helper: é",
+                r"C:\Program Files\Paddock Dyno Helper: é",
+            ),
         ] {
             assert_eq!(for_the_os_log(text), noted);
         }
@@ -615,6 +728,87 @@ mod tests {
         p
     }
 
+    /// A Windows PC as the helper leaves it: only administrators can change its folders. Nothing of it is real.
+    fn windows_pc() -> (HelperPaths, FakePort) {
+        let roots = WindowsRoots {
+            program_files: PathBuf::from(r"C:\Program Files"),
+            program_data: PathBuf::from(r"C:\ProgramData"),
+            system_root: PathBuf::from(r"C:\Windows"),
+        };
+        let paths = HelperPaths::for_host(HelperHost::Windows, &roots);
+        assert_eq!(paths.data_dir, Path::new(DATA));
+        let mut pc = trust_fake::windows_machine(|_| trust_fake::locked());
+        pc.put(ABOVE, trust_fake::locked()).put(DATA, trust_fake::locked());
+        (paths, pc)
+    }
+
+    const ABOVE: &str = r"C:\ProgramData\Paddock Dyno";
+    const DATA: &str = r"C:\ProgramData\Paddock Dyno\Helper";
+
+    fn link() -> trust::Node {
+        trust::Node {
+            kind: FileKind::Symlink,
+            ..trust_fake::locked()
+        }
+    }
+
+    /// As everybody can make it in `C:\ProgramData`, with the rights that a folder gets there.
+    fn made_by_a_user() -> trust::Node {
+        let mut node = trust_fake::inherited_from_program_data();
+        if let trust::Security::Windows(security) = &mut node.security {
+            security.owner = "S-1-5-21-111-222-333-1001".into();
+        }
+        node
+    }
+
+    /// It belongs to the administrators, and everybody may still take away what is made in it.
+    fn users_may_delete_in_it() -> trust::Node {
+        let mut node = trust_fake::locked();
+        if let trust::Security::Windows(security) = &mut node.security {
+            let all = trust::Ace::allow(trust::SID_USERS, trust::right::DELETE_CHILD);
+            security.dacl.get_or_insert_default().push(all);
+        }
+        node
+    }
+
+    #[test]
+    fn only_a_data_folder_that_administrators_alone_can_change_is_removed() {
+        for (place, node, says) in [
+            (DATA, link(), "link"),
+            (ABOVE, link(), "link"),
+            (ABOVE, made_by_a_user(), ABOVE),
+            (DATA, made_by_a_user(), DATA),
+            (ABOVE, users_may_delete_in_it(), "FILE_DELETE_CHILD"),
+        ] {
+            let (paths, mut pc) = windows_pc();
+            pc.put(place, node);
+            let stopped = std::cell::Cell::new(false);
+            let why = remove_data_folder_with(&paths, &|| stopped.set(true), &mut pc).unwrap_err();
+            assert!(why.contains(says) && why.contains("was not removed"), "{why}");
+            assert!(why.contains("delete it as an administrator"), "{why}");
+            assert!(pc.calls.is_empty(), "{:?}", pc.calls);
+            assert!(!stopped.get(), "the log goes on while nothing is removed");
+        }
+        // Only the question: a removal would go to the real folder of the PC that runs this test.
+        let (paths, mut pc) = windows_pc();
+        assert_eq!(is_our_folder(&paths, &mut pc), Ok(true));
+    }
+
+    #[test]
+    fn a_data_folder_that_is_not_there_is_no_refusal() {
+        for gone in [&[DATA][..], &[ABOVE, DATA]] {
+            let (paths, mut pc) = windows_pc();
+            for place in gone {
+                let key = pc.key(place);
+                pc.nodes.remove(&key);
+            }
+            let stopped = std::cell::Cell::new(false);
+            let became = remove_data_folder_with(&paths, &|| stopped.set(true), &mut pc);
+            assert_eq!(became, Ok(DataFolder::WasNotThere));
+            assert!(!stopped.get());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_folder_above_the_private_one_is_readable_by_everyone_so_a_standard_user_can_read_the_lifecycle_file() {
@@ -622,9 +816,9 @@ mod tests {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
         // The macOS layout: /Library/Application Support/Dyno/Helper (private) beside Dyno/helper-lifecycle.log (public).
-        paths.data_dir = dir.path().join("Dyno").join("Helper");
+        paths.data_dir = dir.path().join(HELPER.folder).join("Helper");
         paths.config = paths.data_dir.join("config.json");
-        paths.lifecycle = Some(dir.path().join("Dyno").join("helper-lifecycle.log"));
+        paths.lifecycle = Some(dir.path().join(HELPER.folder).join("helper-lifecycle.log"));
         write_config(&paths, &HelperConfig::new(HelperUser::Uid(501), "1.1.0"), &mut RealFiles).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&paths.data_dir), 0o700, "the helper's own folder stays private");
@@ -650,7 +844,7 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("config.json"), "{}").unwrap();
         std::fs::write(paths.data_dir.join("audit.jsonl"), "").unwrap();
-        remove_data_folder_with(&paths, &|| {}).expect("a best-effort file never aborts the removal");
+        remove_data_folder_with(&paths, &|| {}, &mut RealTrust).expect("a best-effort file never aborts the removal");
         assert!(!paths.data_dir.exists(), "the data folder and the audit log still went");
     }
 
@@ -658,16 +852,16 @@ mod tests {
     fn the_logs_folder_the_unit_made_goes_with_the_lifecycle_file_but_not_with_another_file() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        let logs = dir.path().join("var-log").join("dyno-helper");
+        let logs = dir.path().join("var-log").join("paddock-dyno-helper");
         std::fs::create_dir_all(&logs).unwrap();
         paths.lifecycle = Some(logs.join("lifecycle.log"));
         std::fs::write(logs.join("lifecycle.log"), "t=1 stopped pid=1 version=1\n").unwrap();
-        remove_data_folder_with(&paths, &|| {}).unwrap();
-        assert!(!logs.exists(), "an empty dyno-helper logs folder is removed");
+        remove_data_folder_with(&paths, &|| {}, &mut RealTrust).unwrap();
+        assert!(!logs.exists(), "an empty paddock-dyno-helper logs folder is removed");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("lifecycle.log"), "x").unwrap();
         std::fs::write(logs.join("someone-elses.log"), "keep").unwrap();
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, &|| {}, &mut RealTrust).unwrap();
         assert!(
             logs.join("someone-elses.log").exists() && logs.exists(),
             "another file keeps the folder"
@@ -681,10 +875,10 @@ mod tests {
         let file = paths.lifecycle.clone().unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "t=1 stopped pid=1 version=1\n").unwrap();
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, &|| {}, &mut RealTrust).unwrap();
         assert!(!file.exists());
         // A missing file is fine (a second uninstall).
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, &|| {}, &mut RealTrust).unwrap();
     }
 
     #[test]
@@ -729,7 +923,7 @@ mod tests {
             return;
         }
         for switch in [Switch::Leave, Switch::TurnOn] {
-            assert!(install(HelperUser::Uid(1), switch).unwrap_err().contains("administrator"));
+            assert!(install(HelperUser::Uid(1), switch, None).unwrap_err().contains("administrator"));
         }
         assert!(uninstall().unwrap_err().contains("administrator"));
     }
@@ -779,10 +973,10 @@ mod tests {
                 assert!(waited.elapsed().as_secs() < 20, "the logging thread never wrote its file");
                 std::thread::yield_now();
             }
-            let note = remove_data_folder_with(&paths, &|| gate.quiesce()).unwrap();
+            let note = remove_data_folder_with(&paths, &|| gate.quiesce(), &mut RealTrust).unwrap();
             stop.store(true, Ordering::SeqCst);
             worker.join().unwrap();
-            assert_eq!(note, "removed", "round {round}");
+            assert_eq!(note, DataFolder::Removed, "round {round}");
             assert!(!paths.data_dir.exists(), "round {round}: the folder is gone");
         }
     }
@@ -802,10 +996,9 @@ mod tests {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
             return; // running as root: a read-only parent does not stop it
         }
-        let note = remove_data_folder_with(&paths, &|| {});
+        let note = remove_data_folder_with(&paths, &|| {}, &mut RealTrust);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let note = note.unwrap();
-        assert!(note.contains("left in place"), "{note}");
+        let note = why(note);
         assert!(!note.contains("holds something"), "the folder is empty: {note}");
         assert!(
             note.contains("empty") && note.contains("os error"),
@@ -815,16 +1008,17 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_listed_is_not_called_empty_and_an_empty_one_names_systemd() {
-        let dir = Path::new("/var/lib/dyno-helper");
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let dir = Path::new("/var/lib/paddock-dyno-helper");
         let err = std::io::Error::from_raw_os_error(30);
-        let unlisted = left_in_place_note(dir, &err, Err(std::io::Error::from_raw_os_error(13)));
+        let unlisted = why_it_stays(dir, &err, Err(std::io::Error::from_raw_os_error(13)));
         assert!(
             unlisted.contains("could not be listed") && !unlisted.contains("empty"),
             "{unlisted}"
         );
-        let empty = left_in_place_note(dir, &err, Ok(0));
+        let empty = why_it_stays(dir, &err, Ok(0));
         assert!(empty.contains("systemd removes it after the stop"), "{empty}");
-        assert!(left_in_place_note(dir, &err, Ok(2)).contains("holds 2 item(s)"));
+        assert!(why_it_stays(dir, &err, Ok(2)).contains("holds 2 item(s)"));
     }
 
     #[test]
@@ -833,8 +1027,7 @@ mod tests {
         let paths = paths_in(dir.path());
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("notes.txt"), b"someone else's").unwrap();
-        let note = remove_data_folder_with(&paths, &|| {}).unwrap();
-        assert!(note.contains("left in place"), "{note}");
+        why(remove_data_folder_with(&paths, &|| {}, &mut RealTrust));
     }
 
     #[test]
@@ -854,17 +1047,16 @@ mod tests {
             std::fs::write(paths.data_dir.join(f), b"x").unwrap();
         }
         std::fs::write(paths.data_dir.join("notes.txt"), b"someone else's").unwrap();
-        let note = remove_data_folder(&paths).unwrap();
-        assert!(note.contains("left in place"), "{note}");
+        why(remove_data_folder(&paths));
         let left: Vec<_> = std::fs::read_dir(&paths.data_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, ["notes.txt"], "only what the helper wrote went: {left:?}");
         std::fs::remove_file(paths.data_dir.join("notes.txt")).unwrap();
-        assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
+        assert_eq!(remove_data_folder(&paths), Ok(DataFolder::Removed));
         assert!(!paths.data_dir.exists());
-        assert_eq!(remove_data_folder(&paths).unwrap(), "was not there");
+        assert_eq!(remove_data_folder(&paths), Ok(DataFolder::WasNotThere));
     }
 
     #[cfg(unix)]
@@ -884,15 +1076,18 @@ mod tests {
     fn the_empty_dyno_parent_folder_goes_with_the_data_but_never_something_in_it() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        paths.data_dir = dir.path().join("Dyno").join("Helper");
+        paths.data_dir = dir.path().join(HELPER.folder).join("Helper");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("config.json"), b"x").unwrap();
-        assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
-        assert!(!dir.path().join("Dyno").exists(), "the empty parent went too");
+        assert_eq!(remove_data_folder(&paths), Ok(DataFolder::Removed));
+        assert!(!dir.path().join(HELPER.folder).exists(), "the empty parent went too");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
-        std::fs::write(dir.path().join("Dyno").join("Other app"), b"y").unwrap();
-        assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
-        assert!(dir.path().join("Dyno").join("Other app").exists(), "what else lives there stays");
+        std::fs::write(dir.path().join(HELPER.folder).join("Other app"), b"y").unwrap();
+        assert_eq!(remove_data_folder(&paths), Ok(DataFolder::Removed));
+        assert!(
+            dir.path().join(HELPER.folder).join("Other app").exists(),
+            "what else lives there stays"
+        );
     }
 
     #[cfg(unix)]
@@ -900,7 +1095,7 @@ mod tests {
     fn a_stale_socket_and_its_empty_folder_are_removed_but_a_file_that_is_not_a_socket_is_not() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        let run = dir.path().join("run").join("dyno-helper");
+        let run = dir.path().join("run").join("paddock-dyno-helper");
         std::fs::create_dir_all(&run).unwrap();
         paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
         paths.endpoint_dir = Some(run.clone());
@@ -985,6 +1180,7 @@ mod refresh_flow_tests {
                 loaded.set(true);
                 Ok(config("0.0.1"))
             },
+            &never,
             &|| (None, None),
             &mut |_, _, _| {
                 installed.set(true);
@@ -1025,10 +1221,16 @@ mod refresh_flow_tests {
     #[test]
     fn a_trusted_older_helper_is_refreshed_for_the_recorded_owner() {
         let seen = RefCell::new(None);
-        let r = refresh_with(&|| Ok(()), &|| Ok(config("0.0.1")), &|| (None, None), &mut |o, from, switch| {
-            *seen.borrow_mut() = Some((o, from.to_string(), switch));
-            Ok(Report::default())
-        });
+        let r = refresh_with(
+            &|| Ok(()),
+            &|| Ok(config("0.0.1")),
+            &never,
+            &|| (None, None),
+            &mut |o, from, switch| {
+                *seen.borrow_mut() = Some((o, from.to_string(), switch));
+                Ok(Report::default())
+            },
+        );
         assert!(r.is_ok());
         assert_eq!(seen.into_inner(), Some((HelperUser::Uid(501), "0.0.1".to_string(), Switch::Leave)));
     }
@@ -1039,6 +1241,7 @@ mod refresh_flow_tests {
         let r = refresh_with(
             &|| Ok(()),
             &|| Ok(config(crate::VERSION)),
+            &never,
             &|| (Some("aaaa".into()), Some("bbbb".into())),
             &mut |o, from, switch| {
                 *seen.borrow_mut() = Some((o, from.to_string(), switch));
@@ -1054,6 +1257,7 @@ mod refresh_flow_tests {
         let same = refresh_with(
             &|| Ok(()),
             &|| Ok(config(crate::VERSION)),
+            &never,
             &|| (Some("aaaa".into()), Some("aaaa".into())),
             &mut |_, _, _| {
                 installed.set(installed.get() + 1);
@@ -1061,6 +1265,24 @@ mod refresh_flow_tests {
             },
         );
         assert!(same.is_ok() && installed.get() == 0, "the same build installs nothing");
+    }
+
+    /// Asked only when there is no configuration.
+    fn never() -> Result<bool, String> {
+        panic!("the service is not asked about")
+    }
+
+    /// The installer refreshes only a helper whose service is there, so "nothing to do" would read as done.
+    #[test]
+    fn a_service_without_its_configuration_is_not_told_as_refreshed() {
+        for (registered, says) in [(Ok(true), "missing"), (Err("access denied".to_string()), "access denied")] {
+            let missing = || Err(ConfigError::Missing("missing.".into()));
+            let mut nothing = |_: HelperUser, _: &str, _: Switch| panic!("nobody knows for whom");
+            let why = refresh_with(&|| Ok(()), &missing, &|| registered.clone(), &|| (None, None), &mut nothing).unwrap_err();
+            assert!(matches!(why, RefreshError::NobodyRecorded(_)), "{why:?}");
+            let text = why.to_string();
+            assert!(text.contains(says) && text.contains("turn it off and on again"), "{text}");
+        }
     }
 
     #[test]
@@ -1072,21 +1294,22 @@ mod refresh_flow_tests {
         };
         assert!(refresh_with(
             &|| Ok(()),
-            &|| Err(ConfigError::Unreadable("missing".into())),
+            &|| Err(ConfigError::Missing("missing".into())),
+            &|| Ok(false),
             &|| (None, None),
             &mut count
         )
         .is_ok());
-        assert!(refresh_with(&|| Ok(()), &|| Ok(config(crate::VERSION)), &|| (None, None), &mut count).is_ok());
-        let e = refresh_with(
-            &|| Ok(()),
-            &|| Err(ConfigError::Invalid("damaged".into())),
-            &|| (None, None),
-            &mut count,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("damaged") && e.contains("Settings"), "{e}");
+        assert!(refresh_with(&|| Ok(()), &|| Ok(config(crate::VERSION)), &never, &|| (None, None), &mut count).is_ok());
+        // Nobody knows what stands in a file that can't be read, so it doesn't count as no helper.
+        for broken in [ConfigError::Invalid("damaged".into()), ConfigError::Unreadable("damaged".into())] {
+            let broken = std::cell::RefCell::new(Some(broken));
+            let load = || Err(broken.take().unwrap());
+            let e = refresh_with(&|| Ok(()), &load, &never, &|| (None, None), &mut count)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("damaged") && e.contains("Settings"), "{e}");
+        }
         assert_eq!(installed.get(), 0);
     }
 

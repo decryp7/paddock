@@ -170,7 +170,7 @@ fn a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one() {
     manager();
     let dir = paddock_testkit::private_tempdir().unwrap();
     let pid = std::process::id();
-    let (mine, foreign) = (format!("dyno-bench-t3a-{pid}"), format!("dyno-bench-t3b-{pid}"));
+    let (mine, foreign) = (format!("paddock-dyno-bench-t3a-{pid}"), format!("paddock-dyno-bench-t3b-{pid}"));
     for u in [&mine, &foreign] {
         let c = unit::UnitCommand {
             program: "systemd-run",

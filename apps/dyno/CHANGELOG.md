@@ -2,18 +2,64 @@
 
 ## [Unreleased]
 
+### Added
+
+- The new window has the disk map: rings or a table of what fills a volume or a folder, with the hidden space and what could not be read. A new scan leaves the old map in place until it is done.
+- The new window has the page Extras: what changed on this computer, what keeps it awake and what woke it, how long it took to start, use per app (energy only on macOS), the graphics processor, large files and copies in a folder that you choose, the installed software with a report, and maintenance windows.
+- The new window has the page Network: the connections and the listening ports, by program, by remote host or in one list, with the traffic of each program (on Windows only when Dyno has administrator rights). The chosen connection stays the chosen one while the list changes. Dyno asks the name server for host names only after you switch that on.
+- The new window has the page Firewall: the state of the system firewall, its defaults and its rules (those of pf on macOS and of nftables on Linux need the administrator helper). Rules that Dyno can't show as what they are get counted, with the reason. Dyno never changes a rule.
+- The new window has the page Issues: how steady the computer was on each day, the programs with the most trouble, and each crash or other problem that the system logged, under its day, with the system's own words. A day whose logs Dyno did not read has no score, and a log that can't be read is named with the reason. "New and unusual" lists the programs that are new here and why one may be worth a look.
+- The new window has the page Alarms: what is wrong now, with a button to acknowledge, shelve or mute, what happened before, your own rules, quiet hours, and which rules go off most often. An alarm whose value can't be read any more stays open and says so.
+- The new window has the page IP lists: lists that you type, import from a file or have fetched from an address, the allow list, and what Dyno may do online for them. A list can also be fetched only when you ask. A file over 16 MB is refused with its size. "Remove duplicates" says first what goes, and leaves your notes and lines that Dyno doesn't understand where they are.
+- The new window has the page Connections map: where in the world the connections go, as a map or a table with the same numbers. A click on a country, or Enter, shows its connections.
+- The new window has the page Throttling: whether the processor is slowed right now, by what and how sure Dyno is, and the slowdowns of the last 30 days.
+- The new window has the page Power: keep awake, sleep and shut down when nobody uses the computer or at a set time, scheduled wakes with a job, computers to wake over the network, and what the battery and the processor used.
+- The new window has the page Flight recorder: the last ten minutes, second by second, of an alarm or of the moment you chose, and who was busiest. A click in a chart chooses the second.
+- The new window has the page Reports: one of the last 12 weeks with its score, load, busiest apps, disks, issues and alarms, and the week as Markdown or a web page where you choose.
+- The new window has the page Health: the health score with every reason, what was not checked, and what starts when you sign in. The columns for what each start costs are gone, because Dyno has never measured that.
+- The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
+- With "Start at login" on, macOS and Linux no longer start an agent again and again while the app's own runs. The one that they start waits and takes over as soon as the first one ends.
+- On macOS, and with the AppImage, the settings have "Remove Paddock Dyno". It takes away the administrator helper, the wakes that it set, start at login and the agent, and names what is still there. Your data stays.
+
+### Changed
+
+- The AppImage sets up no service for the agent. With "Start at login" on, Dyno itself opens when you log in, and it measures only while it is open. Before, the service named a folder that is gone after the next login. After you moved the AppImage or replaced it by a newer one, open Dyno once: it then names the new file for the next login.
+- Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
+- When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
+- Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent.
+- What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state and the rules of a firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
+- Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
+- `dyno idle --json` answers `{"idle": ..., "timed": ...}`: the idle rule as before, and beside it the actions at a set time. Scripts that read the old form look one step deeper.
+
 ### Removed
 
-- The web window (roadmap 1706). From this source there is no app to install or start until the GPUI version. The agent, the command line and the administrator helper are unchanged. Version 1.1.0 stays on the releases page.
+- Dragging a row in the settings of the menu bar items and the popup. "Move up" and "Move down", or Alt with an arrow key, change the order there.
+- The switch "Hide signed apps" for startup entries, and their publisher. No system ever filled it in, so the switch hid nothing.
+- The web window. A new one, written in Rust, takes its place (roadmap 1706, 937). Version 1.1.0 stays on the releases page.
 
 ### Fixed
 
+- A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
+- Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
+- Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.
+- An alarm that you shelved until the next restart comes back after it. Before, it never did.
+- The advice for a rule that goes off often counts across restarts of Dyno. Before, it began at 0 with each start, so it hardly ever came.
+- An icon in the menu bar or the taskbar also marks an alarm that began before the window's program did, and its tip says "(alarm)". Before, the tip said "above its limit" for a value that was too low, too.
+- The popup no longer says "All clear" when some alarms could not be read. It says so beside the others, with the reason.
+- When a program of the system took too long, the message names it as one and says that Dyno stopped it. Before, it was "log did not finish within 120 s."
+- After a journey to another time zone a scheduled wake comes at the hour that you chose, in the new place. Before, it came once more at the hour of the old one.
+- When the system can't say its time zone for a moment, planned times stay where they are. Before, Dyno counted in UTC until it could read the zone again.
+- The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.
+- The weekly report no longer makes up what it does not know. A change of the score that can't be told was shown as "no change", a week without measurements as an average load of 0 %, and a score from months ago stood in for the week before. Each now says that it is not known, and why. Alarms of older weeks are counted fully, and a disk that was last seen before the week is no longer listed.
+- Throttling no longer says "No throttling" on a computer on which Dyno could not notice any. The sum of the last 30 days counts every slowdown, not only the newest 100.
 - Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.
 - An administrator helper that you switched off in the system's settings stays off when Dyno updates or repairs it. Only "Turn on" switches it on again. A helper that is switched off, or whose service is gone, now shows as "Off" with "Turn on" on every system; before, Windows and macOS said "Not running".
-- When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source DynoHelper. The helper writes it there, without the names of accounts.
+- When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source PaddockDynoHelper. The helper writes it there, without the names of accounts.
+- An IP list that can't be saved is refused with the reason; before, it looked saved and was gone after a restart. A damaged file with the lists is kept beside the new one and named on the page; before, the next change wrote over it.
+- "Remove duplicates" of an IP list no longer drops your comments and the lines that Dyno doesn't understand.
+- "Try again" beside the traffic of the programs asks the administrator helper at once. Before, the click did nothing for up to a minute.
 - A volume that is mounted just as Dyno finishes listing the volumes is no longer missed until the next listing (up to several minutes): the event that arrives at that moment lists them once more.
 - Editing an IP list right after you cancelled the rebuild of the match index now rebuilds it, instead of being counted as covered by the rebuild you cancelled.
-- Health: a click on "Hide system entries" or "Hide signed apps" while the page was still loading could be lost, because the health score appeared above them and pushed them down. They can now be used once the score is there.
 
 ### Security
 

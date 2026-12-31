@@ -4,12 +4,12 @@ set -e
 
 case "$1" in
     purge)
-        if [ -d /var/lib/dyno-helper ]; then
-            rm -r /var/lib/dyno-helper
+        if [ -d /var/lib/paddock-dyno-helper ]; then
+            rm -r /var/lib/paddock-dyno-helper
         fi
         # The logs folder the unit made (the lifecycle file lives there).
-        if [ -d /var/log/dyno-helper ]; then
-            rm -r /var/log/dyno-helper
+        if [ -d /var/log/paddock-dyno-helper ]; then
+            rm -r /var/log/paddock-dyno-helper
         fi
         ;;
 esac

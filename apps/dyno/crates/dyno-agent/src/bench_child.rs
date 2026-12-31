@@ -384,16 +384,29 @@ pub fn write_records(file: &Path, records: &[UnitRecord]) -> std::io::Result<()>
 /// What the agent needs of the user manager. A port: the real one runs `systemctl`, the tests a fake.
 pub trait UnitControl: Send + Sync {
     /// The benchmark units that exist, with their InvocationIDs.
-    fn live(&self) -> Vec<unit::LiveUnit>;
+    ///
+    /// # Errors
+    /// The user manager doesn't say.
+    fn live(&self) -> Result<Vec<unit::LiveUnit>, String>;
     /// Stops the unit.
     fn stop(&self, unit: &str);
 }
 
 /// The restart cleanup: stops the leftover units that this agent recorded (name and InvocationID both match), leaves any other
-/// alone, and forgets the records. Returns the units it stopped and the ones it left.
+/// alone, and forgets the records. What could not be asked keeps its record for the next start. Returns the units it stopped and the ones it left.
 pub fn cleanup_leftovers(control: &dyn UnitControl, records_file: &Path) -> unit::Cleanup {
     let records = read_records(records_file);
-    let decision = unit::cleanup(&records, &control.live());
+    if records.is_empty() {
+        return unit::Cleanup::default();
+    }
+    let live = match control.live() {
+        Ok(live) => live,
+        Err(e) => {
+            log::warn!("dyno-agent: whether a benchmark unit was left behind is not known, so the records stay for the next start: {e}");
+            return unit::Cleanup::default();
+        }
+    };
+    let decision = unit::cleanup(&records, &live);
     for u in &decision.stop {
         log::warn!("dyno-agent: a benchmark unit {u} was left behind by an earlier agent; stopping it");
         control.stop(u);
@@ -401,7 +414,9 @@ pub fn cleanup_leftovers(control: &dyn UnitControl, records_file: &Path) -> unit
     for u in &decision.left_alone {
         log::info!("dyno-agent: the unit {u} is not one this agent started (no matching invocation id); left alone");
     }
-    if let Err(e) = write_records(records_file, &[]) {
+    let unread = |unit: &str| live.iter().any(|l| l.unit == unit && l.invocation_id.is_none());
+    let kept: Vec<_> = records.into_iter().filter(|r| unread(&r.unit)).collect();
+    if let Err(e) = write_records(records_file, &kept) {
         log::warn!("dyno-agent: could not clear the benchmark unit records: {e}");
     }
     decision
@@ -650,12 +665,12 @@ mod tests {
     }
 
     struct FakeUnits {
-        live: Vec<unit::LiveUnit>,
+        live: Result<Vec<unit::LiveUnit>, String>,
         stopped: Mutex<Vec<String>>,
     }
 
     impl UnitControl for FakeUnits {
-        fn live(&self) -> Vec<unit::LiveUnit> {
+        fn live(&self) -> Result<Vec<unit::LiveUnit>, String> {
             self.live.clone()
         }
 
@@ -672,28 +687,28 @@ mod tests {
         write_records(
             &file,
             &[UnitRecord {
-                unit: "dyno-bench-1-cpu".into(),
+                unit: "paddock-dyno-bench-1-cpu".into(),
                 invocation_id: mine.into(),
             }],
         )
         .unwrap();
         assert!(file.exists());
         let control = FakeUnits {
-            live: vec![
+            live: Ok(vec![
                 unit::LiveUnit {
-                    unit: "dyno-bench-1-cpu".into(),
+                    unit: "paddock-dyno-bench-1-cpu".into(),
                     invocation_id: Some(mine.into()),
                 },
                 unit::LiveUnit {
-                    unit: "dyno-bench-2-cpu".into(),
+                    unit: "paddock-dyno-bench-2-cpu".into(),
                     invocation_id: Some("ffffffffffffffffffffffffffffffff".into()),
                 },
-            ],
+            ]),
             stopped: Mutex::new(Vec::new()),
         };
         let d = cleanup_leftovers(&control, &file);
-        assert_eq!(d.stop, vec!["dyno-bench-1-cpu"]);
-        assert_eq!(*control.stopped.lock().unwrap(), vec!["dyno-bench-1-cpu"]);
+        assert_eq!(d.stop, vec!["paddock-dyno-bench-1-cpu"]);
+        assert_eq!(*control.stopped.lock().unwrap(), vec!["paddock-dyno-bench-1-cpu"]);
         assert!(!file.exists(), "the records are forgotten");
         // A damaged file is no records: nothing is stopped.
         std::fs::write(&file, "{broken").unwrap();
@@ -702,6 +717,30 @@ mod tests {
             stopped: Mutex::new(Vec::new()),
         };
         assert!(cleanup_leftovers(&control, &file).stop.is_empty());
+    }
+
+    /// Without its record nobody would ever stop it.
+    #[test]
+    fn a_unit_that_could_not_be_asked_keeps_its_record_for_the_next_start() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let file = units_file(&dir.path().join("benchmarks.json"));
+        let record = UnitRecord {
+            unit: "paddock-dyno-bench-1-cpu".into(),
+            invocation_id: "0123456789abcdef0123456789abcdef".into(),
+        };
+        let without_an_id = unit::LiveUnit {
+            unit: record.unit.clone(),
+            invocation_id: None,
+        };
+        for live in [Err("the user manager does not answer".into()), Ok(vec![without_an_id])] {
+            write_records(&file, std::slice::from_ref(&record)).unwrap();
+            let control = FakeUnits {
+                live,
+                stopped: Mutex::new(Vec::new()),
+            };
+            assert!(cleanup_leftovers(&control, &file).stop.is_empty());
+            assert_eq!(read_records(&file), std::slice::from_ref(&record), "{:?}", control.live);
+        }
     }
 
     #[test]

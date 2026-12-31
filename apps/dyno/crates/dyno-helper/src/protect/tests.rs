@@ -323,6 +323,30 @@ fn a_foreign_entry_in_the_vendor_folder_is_refused_at_start_and_moved_aside_by_a
     assert!(c.contains(&"sweep_aside c:\\programdata\\dyno evil 2".to_string()), "{c:?}");
 }
 
+/// The pretended machine of the other tests has a folder of its own. This one holds that the folder of the real layout is checked.
+#[test]
+fn a_foreign_entry_in_the_folder_that_the_helper_really_uses_is_refused() {
+    let roots = dyno_core::helper_paths::WindowsRoots {
+        program_files: "C:\\Program Files".into(),
+        program_data: "C:\\ProgramData".into(),
+        system_root: "C:\\Windows".into(),
+    };
+    let data = dyno_core::helper_paths::HelperPaths::for_host(HelperHost::Windows, &roots).data_dir;
+    let mut m = windows_machine(|_| locked());
+    let mut evil = locked();
+    if let Security::Windows(d) = &mut evil.security {
+        d.owner = "S-1-5-21-111-222-333-1001".into();
+    }
+    m.put("C:\\ProgramData\\Paddock Dyno", inherited_from_program_data());
+    m.put("C:\\ProgramData\\Paddock Dyno\\Evil", evil);
+    let (g, machine) = guard(m, HelperHost::Windows, None);
+    let e = g.ensure_root(&data, OnUntrusted::Refuse).unwrap_err().to_string();
+    assert!(e.to_lowercase().contains("evil") && e.contains("owner"), "{e}");
+    assert!(calls(&machine).is_empty(), "{:?}", calls(&machine));
+    g.ensure_root(&data, OnUntrusted::Purge).unwrap();
+    assert!(calls(&machine).contains(&"lock_dir C:\\ProgramData\\Paddock Dyno".to_string()));
+}
+
 #[test]
 fn a_planted_file_and_a_junction_in_the_vendor_folder_are_removed_by_name_and_the_repair_finishes() {
     // In an unlocked Dyno a user left a file and a junction. Moved aside they cannot be locked as folders; kept, they would
@@ -579,16 +603,16 @@ fn unix_machine(owner: u32, mode: u32) -> FakePort {
             write_acl: false,
         },
     };
-    for d in ["/", "/var", "/var/lib", "/var/lib/dyno-helper"] {
+    for d in ["/", "/var", "/var/lib", "/var/lib/paddock-dyno-helper"] {
         p.put(d, dir(0, 0o755));
     }
-    p.put("/var/lib/dyno-helper/tools", dir(owner, mode));
+    p.put("/var/lib/paddock-dyno-helper/tools", dir(owner, mode));
     p
 }
 
 #[test]
 fn unix_folders_are_root_owned_0755_and_one_loose_or_somebody_elses_is_emptied() {
-    let tools = "/var/lib/dyno-helper/tools";
+    let tools = "/var/lib/paddock-dyno-helper/tools";
     let (g, machine) = guard(unix_machine(0, 0o755), HelperHost::Linux, None);
     g.ensure_root(Path::new(tools), OnUntrusted::Purge).unwrap();
     assert!(calls(&machine).contains(&format!("lock_dir {tools}")));
@@ -609,10 +633,14 @@ fn on_unix_a_program_behind_a_link_is_refused_except_the_os_s_own() {
     let (g, _m) = guard(
         unix_machine(0, 0o755),
         HelperHost::Macos,
-        Some("/private/var/lib/dyno-helper/tools/smartctl"),
+        Some("/private/var/lib/paddock-dyno-helper/tools/smartctl"),
     );
     let e = g
-        .open_checked("/var/lib/dyno-helper/tools/smartctl", Some(Path::new("/var/lib/dyno-helper/tools")))
+        .open_checked(
+            "/var/lib/paddock-dyno-helper/tools/smartctl",
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Some(Path::new("/var/lib/paddock-dyno-helper/tools")),
+        )
         .err()
         .unwrap();
     assert!(e.to_string().contains("leads somewhere else"), "{e}");

@@ -74,7 +74,7 @@ What the install does about what it can control (rule 55: one implementation, `p
   poisoned `SystemRoot` as an elevated administrator; `ProgramFiles` could not be shown to redirect the install (Windows sets it
   itself and the install still used `C:\Program Files`). The fix takes both from the OS regardless, since only the SystemRoot
   bypass was demonstrated.
-- The macOS helper signature is made under the file name `dyno-helper-<version>-<target triple>`, and the helper requires its own
+- The macOS helper signature is made under the file name `paddock-dyno-helper-<version>-<target triple>`, and the helper requires its own
   version and architecture in the signed trusted comment, so no older family-signed helper passes. The source and signature check
   runs before the helper prepares any folder or writes its configuration.
 
@@ -106,3 +106,22 @@ Until now every install ended with the helper switched on, also an update of one
 Checks: `dyno-helper-service` `turning_on_and_off_asks_once_through_the_os_prompt`, `dyno-helper` `cli::tests`, `dyno-agent`
 `the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on` and
 `a_helper_that_is_switched_off_can_be_removed`, `paddock-service` `an_update_that_is_cut_off_never_switches_a_service_on`.
+
+## Proposed, 31 December 2026 (roadmap 937, 1695): the helper is known by its hash, not by a signature
+
+It takes the place of two points above: "macOS verifies a minisign signature" in F2, and the one about the file name that the signature is made under.
+
+- **Why.** The signature was made in the job that built Dyno, so the update key had to be beside foreign build code. That key now lies only in one
+  step that builds and starts nothing. The helper is there before Dyno's own programs are built, so Dyno can simply know which one is its own.
+- **How.** On macOS the bundler builds the helper first, seals it and gives its SHA-256 to every other program as `PADDOCK_HELPER_SHA256`. The agent
+  holds that number. It compares the helper in the app before the password question, and gives the number to the helper as `--sha256`. The helper, with
+  administrator rights then, compares the bytes that it copies.
+- **A build without the number** installs no helper on macOS and says so. Windows and Linux ask for none: there the package puts the helper into a folder
+  that only an administrator can change, and that folder is checked as before.
+- **What it doesn't do.** Whoever can change the agent in the app can change the number too. The signature didn't stop that either: the changed agent could
+  have started something else. The seal of the app and the signature of the update protect the agent.
+- An older helper that is installed is replaced by the one of this build ("Update" and "Repair"); a number never makes an older one acceptable.
+
+Checks: `dyno-helper-service` `a_helper_changed_after_the_build_is_not_installed`, `a_build_without_the_number_installs_no_helper` and
+`an_older_installed_helper_is_replaced`; `paddock-service` `only_the_expected_program_is_copied_and_for_another_one_nothing_is_written`; `paddock-bundle`
+`a_release_without_a_checkable_helper_is_red`.

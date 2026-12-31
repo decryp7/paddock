@@ -41,11 +41,13 @@ pub mod sensors;
 pub mod signatures;
 pub mod smart_reader;
 pub mod smartctl_search;
+pub mod system_powershell;
 pub mod tool_install;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 pub mod unix_proc;
 pub mod unsupported;
+pub mod volume_identity;
 pub mod volumes;
 pub mod wakes;
 pub mod win_facts_source;

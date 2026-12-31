@@ -298,6 +298,53 @@ fn an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_setting
     assert_eq!(changed.sampling, before.sampling);
     let saved = std::fs::read_to_string(h.dirs.settings()).unwrap();
     assert!(saved.contains("\"busy\""));
+    // Advice about a rule calls it as the person does.
+    let named = CustomAlertRule {
+        name: "Übertemperatur".into(),
+        ..rule(80.0)
+    };
+    ask(&peer, Request::UpsertAlertRule { rule: named }).unwrap();
+    {
+        let shared = h.running.as_ref().unwrap().shared.clone();
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        let core = &mut *core;
+        for n in 0..dyno_core::alarms::stats::MIN_OCCURRENCES {
+            let raised = dyno_core::alarms::AlarmEvent::Raise {
+                rule: "threshold:busy".into(),
+                key: format!("threshold:busy:{n}"),
+                severity: Severity::Warning,
+                title: "t".into(),
+                detail: String::new(),
+                value: None,
+                metric: None,
+                ttl_ms: None,
+                at: dyno_agent::agent::now(),
+            };
+            core.alarms.try_apply(&core.store, raised).unwrap();
+        }
+    }
+    let Reply::AlarmStats(stats) = ask(&peer, Request::AlarmStats).unwrap() else {
+        panic!("stats")
+    };
+    let advice = &stats.suggestions[0].message;
+    assert!(advice.starts_with("“Übertemperatur” went off 10 times"), "the advice: {advice}");
+    // Its mute goes with it, and one that is left over from somewhere never silences a new rule.
+    let mute = || {
+        let rule = "threshold:busy".to_owned();
+        ask(&peer, Request::MuteRule { rule, muted: true }).unwrap();
+    };
+    let muted = || match ask(&peer, Request::AlarmStats).unwrap() {
+        Reply::AlarmStats(stats) => stats.muted,
+        other => panic!("{other:?}"),
+    };
+    mute();
+    ask(&peer, Request::UpsertAlertRule { rule: rule(70.0) }).unwrap();
+    assert_eq!(muted(), ["threshold:busy"], "a changed rule stays muted");
+    ask(&peer, Request::DeleteAlertRule { id: "busy".into() }).unwrap();
+    assert!(muted().is_empty());
+    mute();
+    ask(&peer, Request::UpsertAlertRule { rule: rule(80.0) }).unwrap();
+    assert!(muted().is_empty());
     let mut bad = rule(1.0);
     bad.id = "not valid".into();
     assert!(ask(&peer, Request::UpsertAlertRule { rule: bad }).is_err());
@@ -306,6 +353,62 @@ fn an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_setting
         panic!("settings")
     };
     assert!(gone.custom_alerts.is_empty());
+}
+
+/// The disk refuses the write. Whoever changed something hears that and why, and nothing works by a setting that is gone after a restart.
+#[test]
+fn a_change_that_cannot_be_written_to_disk_is_refused_and_changes_nothing() {
+    use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+    use dyno_core::widgets::SurfaceEdit;
+    use paddock_widgets::Edit;
+    let h = Harness::start();
+    let peer = h.client();
+    let settings = || match ask(&peer, Request::Settings).unwrap() {
+        Reply::Settings(s) => *s,
+        other => panic!("{other:?}"),
+    };
+    let rule = |id: &str| CustomAlertRule {
+        id: id.into(),
+        name: "Busy".into(),
+        metric: CustomMetric::CpuTotal,
+        op: CustomOp::Above,
+        limit: 90.0,
+        for_secs: 30,
+        severity: dyno_core::health::Severity::Warning,
+        enabled: true,
+    };
+    ask(&peer, Request::UpsertAlertRule { rule: rule("kept") }).unwrap();
+    let before = settings();
+    // A folder with something in it stands where the file belongs. No system writes a file over that.
+    let file = h.dirs.settings();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in the way"), "").unwrap();
+    let mut other = before.clone();
+    other.sampling.interval_ms = 700;
+    let id = paddock_widgets::PlacementId::new("cpu-memory").unwrap();
+    let changes = [
+        Request::SaveSettings {
+            settings: Box::new(other),
+            base_revision: None,
+        },
+        Request::UpsertAlertRule { rule: rule("new") },
+        Request::DeleteAlertRule { id: "kept".into() },
+        Request::EditWidgetLayout {
+            edit: SurfaceEdit::Popover(Edit::Remove { id }),
+            base_revision: None,
+        },
+    ];
+    for change in &changes {
+        let why = ask(&peer, change.clone()).unwrap_err();
+        assert!(why.starts_with("Dyno could not save the change, so nothing was changed: "), "{why}");
+        assert_eq!(settings(), before, "{change:?}");
+    }
+    std::fs::remove_dir_all(&file).unwrap();
+    for change in changes {
+        ask(&peer, change).unwrap();
+    }
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"intervalMs\": 700"));
 }
 
 /// Dyno ADR 0034: a window's copy of the settings, taken before an alert rule was added, is refused when it is saved with the revision it
@@ -386,6 +489,52 @@ fn history_comes_back_in_the_shape_the_app_expects() {
     };
     assert!(!hour.points.is_empty(), "the first tick wrote a raw point");
     let _ = Timestamp(0);
+}
+
+/// The place is that of the very process that was meant. A number that another process has by now leads nowhere.
+#[test]
+fn a_program_is_shown_in_its_folder_only_while_it_is_known() {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    let fake = Fake::new();
+    let (busy, calm) = (process(100, "busy", 60.0), process(101, "calm", 1.0));
+    let mut without = process(102, "launchd", 0.1);
+    without.exe = None;
+    let mut before = process(100, "older", 60.0);
+    before.started = dyno_core::process::Measured::Value(Timestamp(7));
+    let gone = process(103, "gone", 1.0);
+    let [calm_is, none_is, before_is, gone_is] = [&calm, &without, &before, &gone].map(|p| p.reference());
+    let place = PathBuf::from(calm.exe.clone().unwrap());
+    for one in [busy, calm, without] {
+        fake.add_process(one);
+    }
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let keeps = shown.clone();
+    let reveal = move |path: &std::path::Path| {
+        keeps.lock().unwrap().push(path.to_path_buf());
+        Ok(())
+    };
+    let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(reveal)).unwrap();
+    let mut h = Harness {
+        _log: LogOnFailure,
+        running: Some(running),
+        fake,
+        dirs,
+        _tmp: tmp,
+    };
+    let (peer, rx) = h.subscriber(LiveDetail::Processes);
+    let live = rx.recv_timeout(Duration::from_secs(60)).expect("a live update");
+    assert_eq!(live.processes.map(|p| p.len()), Some(3));
+    for target in [none_is, before_is, gone_is] {
+        assert_eq!(ask_code(&peer, Request::OpenLocation { target }), ErrorCode::NotFound, "{target:?}");
+    }
+    assert!(shown.lock().unwrap().is_empty());
+    ask(&peer, Request::OpenLocation { target: calm_is }).unwrap();
+    assert_eq!(*shown.lock().unwrap(), [place]);
+    drop((peer, rx));
+    h.running.take().unwrap().stop();
 }
 
 #[test]
@@ -494,7 +643,7 @@ fn the_inventory_is_read_once_and_cached() {
         panic!("inventory")
     };
     assert!(!a.os.is_empty());
-    assert!(a.memory.total() > 0);
+    assert!(a.memory.value().unwrap().total() > 0);
     let Reply::Inventory(b) = ask_within(&peer, Request::Inventory, SLOW).unwrap() else {
         panic!("inventory")
     };
@@ -566,7 +715,7 @@ fn a_low_disk_alert_raises_one_alarm_that_can_be_acknowledged_noted_shelved_and_
         },
     )
     .unwrap();
-    let Reply::Alarms(visible) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: visible, .. }) = ask(
         &peer,
         Request::Alarms {
             filter: AlarmFilter::default(),
@@ -577,7 +726,7 @@ fn a_low_disk_alert_raises_one_alarm_that_can_be_acknowledged_noted_shelved_and_
     };
     assert!(visible.is_empty());
     ask(&peer, Request::UnshelveAlarm { id: alarm.id }).unwrap();
-    let Reply::Alarms(visible) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: visible, .. }) = ask(
         &peer,
         Request::Alarms {
             filter: AlarmFilter::default(),
@@ -673,6 +822,80 @@ fn alarms_survive_an_agent_restart() {
     assert!(!log.is_empty());
 }
 
+/// An own rule whose value is normal again after a restart, and an alarm that was shelved until the computer restarts.
+#[test]
+fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
+    use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+    use dyno_core::alarms::{Alarm, AlarmState, Shelf, ShelveFor};
+    let mut h = Harness::start();
+    let mut busy = dyno_platform::fake::quiet_sample(Timestamp(0));
+    busy.cpu.total = 95.0;
+    h.fake.push_sample(busy);
+    let peer = h.client();
+    let rule = CustomAlertRule {
+        id: "busy".into(),
+        name: "Busy".into(),
+        metric: CustomMetric::CpuTotal,
+        op: CustomOp::Above,
+        limit: 90.0,
+        for_secs: 0,
+        severity: dyno_core::health::Severity::Warning,
+        enabled: true,
+    };
+    ask(&peer, Request::UpsertAlertRule { rule }).unwrap();
+    let before = wait_for_alarm(&peer);
+    assert_eq!(before.rule, "threshold:busy");
+    let until = ShelveFor::UntilReboot;
+    ask(&peer, Request::ShelveAlarm { id: before.id, until }).unwrap();
+    drop(peer);
+
+    // The next run finds the processor quiet. The computer was not started anew, so the alarm stays shelved.
+    let next = |h: &mut Harness| {
+        h.running.take().unwrap().stop();
+        wait_until_free(&h.dirs);
+    };
+    let begins = |h: &mut Harness, ends: &dyn Fn(&Alarm) -> bool| {
+        let fake = Fake::new();
+        fake.push_sample(dyno_platform::fake::quiet_sample(Timestamp(0)));
+        let running = Running::start(h.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        let shared = running.shared.clone();
+        h.running = Some(running);
+        paddock_testkit::wait_for_seen("the alarm to change", || {
+            let alarm = dyno_agent::agent::lock(&shared.core).alarms.all().remove(0);
+            if ends(&alarm) {
+                Ok(alarm)
+            } else {
+                Err((alarm.state, alarm.shelved))
+            }
+        })
+    };
+    next(&mut h);
+    let after = begins(&mut h, &|a| !a.state.holds());
+    assert_eq!((after.id, after.state), (before.id, AlarmState::ClearedUnacknowledged));
+    assert_eq!(after.shelved, Some(Shelf::UntilReboot));
+
+    // Shelved before this computer was started: it is back.
+    next(&mut h);
+    let (store, note) = dyno_agent::store::Store::open(&h.dirs.database(), dyno_agent::agent::now()).unwrap();
+    assert!(note.is_none(), "{note:?}");
+    let long_ago = Alarm {
+        shelved_at: Some(Timestamp(1)),
+        ..after
+    };
+    store.put_alarm(&long_ago).unwrap();
+    drop(store);
+    // And one more that is damaged: Dyno says so once, where it says what it did.
+    let raw = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    let junk = "INSERT INTO alarms (id, rule, key, state, last_seen, data) VALUES (99, 'r', 'k', 'active', 9, 'junk')";
+    raw.execute(junk, []).unwrap();
+    drop(raw);
+    begins(&mut h, &|a| a.shelved.is_none());
+    let shared = h.running.as_ref().unwrap().shared.clone();
+    let said = dyno_agent::agent::lock(&shared.core).store.activity(50).unwrap();
+    let damaged = said.iter().filter(|a| a.title == "Some saved alarms are damaged").count();
+    assert_eq!(damaged, 1, "what Dyno did: {said:?}");
+}
+
 #[test]
 fn the_flight_recorder_captures_on_request_and_when_an_alarm_fires() {
     let h = Harness::start();
@@ -748,8 +971,48 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
     let Reply::Report(old) = ask(&peer, Request::WeeklyReport { weeks_ago: 5 }).unwrap() else {
         panic!("report")
     };
-    assert!(old.nothing_to_report && old.score.is_none() && old.issues.is_empty());
+    assert!(old.nothing_to_report && old.score.value().is_none() && old.load.value().is_none() && old.issues.is_empty());
     assert!(old.to < now.from);
+    assert!(old.apps_left_out.is_some() && now.apps_left_out.is_none());
+    // What is from long before or after the week is not said of it, and a cut list says how much there was.
+    {
+        use dyno_core::time::DAY;
+        let shared = shared(&h);
+        let core = dyno_agent::agent::lock(&shared.core);
+        let before = |days: i64| now.to.minus(days * DAY);
+        core.store.put_score(before(60), 40).unwrap();
+        for days in [60, 38] {
+            let disk = if days == 60 { "/gone" } else { "/there" };
+            core.store.put_disk_free(disk, before(days), 1 << 40, 1 << 39).unwrap();
+        }
+        for n in 0..25 {
+            let alert = dyno_core::alerts::Alert {
+                id: format!("old-{n}"),
+                at: before(38).plus(n),
+                kind: dyno_core::alerts::AlertKind::LongHighCpu,
+                severity: dyno_core::health::Severity::Warning,
+                title: "Busy".into(),
+                detail: String::new(),
+            };
+            core.store.put_alert(&alert).unwrap();
+        }
+        // The store deletes the use per app only now and then, so a few minutes of the week can still be there.
+        let left = dyno_core::history::AppMinute {
+            at: before(38),
+            app: "Leftover".into(),
+            cpu: 90.0,
+            memory: 1,
+        };
+        core.store.put_app_minutes(&[left]).unwrap();
+    }
+    let Reply::Report(old) = ask(&peer, Request::WeeklyReport { weeks_ago: 5 }).unwrap() else {
+        panic!("report")
+    };
+    assert_eq!(old.score, dyno_core::metrics::Reading::unavailable(dyno_core::report::NO_SCORE));
+    assert_eq!((old.alerts, old.issues.len()), (25, 20));
+    assert!(old.top_apps.is_empty(), "{:?}", old.top_apps);
+    let disks: Vec<_> = old.disks.iter().map(|d| d.disk.as_str()).collect();
+    assert_eq!(disks, ["/there"]);
     assert!(ask(&peer, Request::WeeklyReport { weeks_ago: 53 })
         .unwrap_err()
         .contains("at most 52"));
@@ -774,7 +1037,7 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
         Request::SaveReport {
             path: html.to_string_lossy().into_owned(),
             format: dyno_core::report::ReportFormat::Html,
-            weeks_ago: 5,
+            weeks_ago: 20,
         },
     )
     .unwrap();
@@ -809,10 +1072,11 @@ fn the_counters_browser_lists_searches_reads_and_charts_the_platforms_counters()
             other => panic!("objects: {other:?}"),
         })
         .expect("the counters were listed");
-    assert!(objects.objects.iter().any(|o| o.name == "Memory" && o.counters > 0));
+    assert!(objects.value().objects.iter().any(|o| o.name == "Memory" && o.counters > 0));
     let Reply::CounterObject(memory) = ask_slow(Request::CounterObject { name: "Memory".into() }).unwrap() else {
         panic!("object")
     };
+    let memory = memory.into_value();
     let path = format!("\\Memory\\{}", memory.counters[0].name);
     let Reply::CounterHits(hits) = ask_slow(Request::CounterSearch {
         query: memory.counters[0].name.clone(),
@@ -821,7 +1085,7 @@ fn the_counters_browser_lists_searches_reads_and_charts_the_platforms_counters()
     .unwrap() else {
         panic!("hits")
     };
-    assert!(hits.iter().any(|x| x.path == path));
+    assert!(hits.value().iter().any(|x| x.path == path));
     for _ in 0..2 {
         let Reply::CounterValues(values) = ask_slow(Request::CounterValues { paths: vec![path.clone()] }).unwrap() else {
             panic!("values")
@@ -892,14 +1156,14 @@ fn shared(h: &Harness) -> std::sync::Arc<dyno_agent::agent::Shared> {
 
 /// The code the agent refused a request with.
 fn ask_code(peer: &BodyPeer<Message>, request: Request) -> dyno_core::protocol::ErrorCode {
-    match peer.call(Message::Request(Box::new(request)), Duration::from_secs(15)) {
+    match peer.call(Message::request(request), Duration::from_secs(15)) {
         Ok(Message::Reply(r)) => (*r).expect_err("the request is refused").code,
         other => panic!("not a reply: {other:?}"),
     }
 }
 
-fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
-    let Reply::Alarms(list) = ask(
+fn alarms(peer: &BodyPeer<Message>) -> Vec<dyno_core::alarms::Alarm> {
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: list, .. }) = ask(
         peer,
         Request::Alarms {
             filter: Default::default(),
@@ -908,7 +1172,12 @@ fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
     .unwrap() else {
         panic!("alarms")
     };
-    list.into_iter().map(|a| a.rule).collect()
+    list
+}
+
+/// Of every alarm that is kept, those that have ended too.
+fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
+    alarms(peer).into_iter().map(|a| a.rule).collect()
 }
 
 fn episode(start_ms: i64) -> dyno_core::throttle::ThrottleEpisode {
@@ -941,8 +1210,8 @@ fn a_throttling_episode_with_evidence_raises_an_alarm_and_is_remembered() {
     let Reply::Throttling(o) = ask(&peer, Request::Throttling).unwrap() else {
         panic!("throttling")
     };
-    assert_eq!(o.episodes.len(), 1);
-    assert_eq!(o.minutes_30d, 2);
+    let past = o.past.value().unwrap();
+    assert_eq!((past.newest.len(), past.count, past.total_ms), (1, 1, 120_000));
     assert_eq!(o.inputs.len(), 4);
 }
 
@@ -973,7 +1242,7 @@ fn throttling_alarms_can_be_switched_off_but_the_episode_is_still_recorded() {
     let Reply::Throttling(o) = ask(&peer, Request::Throttling).unwrap() else {
         panic!("throttling")
     };
-    assert_eq!(o.episodes.len(), 1);
+    assert_eq!(o.past.value().map(|p| p.count), Some(1));
 }
 
 #[test]
@@ -1002,7 +1271,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
         power_on_hours: None,
     };
     s.hardware.replace_sources(
-        Box::new(FakeThrottle(vec![Reading::unavailable("none")])),
+        Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
         Box::new(FakeWear(Reading::Available(vec![disk.clone()]))),
         Box::new(FakeBattery(Reading::Available(battery.clone()))),
     );
@@ -1062,7 +1331,7 @@ fn the_agent_records_and_logs_the_first_sighting_at_start_without_a_baselines_re
     let records = captured();
     assert!(
         records.iter().any(|r| r.contains("Baselines learning at start")
-            && r.contains("DataFolder=caller's folder")
+            && r.contains("DataFolder=named folder")
             && r.contains("Store=file")
             && r.contains("FirstSeenMs=")
             && r.contains("ReadyAtMs=")
@@ -1080,7 +1349,7 @@ fn removing_the_own_tool_answers_at_once_and_reads_the_ssd_wear_again_in_the_bac
     let s = shared(&h);
     let (release, gate) = std::sync::mpsc::channel();
     s.hardware.replace_sources(
-        Box::new(FakeThrottle(vec![Reading::unavailable("none")])),
+        Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
         Box::new(GatedWear(gate)),
         Box::new(FakeBattery(Reading::unavailable("none"))),
     );
@@ -1207,6 +1476,98 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
         dyno_agent::baselines::evaluate_alarms(&s);
     }
     assert!(alarm_rules(&peer).contains(&"baseline:cpu".to_string()), "{:?}", alarm_rules(&peer));
+
+    // 1.1.0 took a history that it could not read for one where nothing is unusual, and learned from that for half an hour.
+    let db = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    db.execute_batch("ALTER TABLE points RENAME TO away").unwrap();
+    s.baselines.forget();
+    assert!(ask(&peer, Request::Baselines).is_err());
+    dyno_agent::baselines::evaluate_alarms(&s);
+    let alarms = alarms(&peer);
+    assert!(
+        alarms.iter().any(|a| a.rule == "baseline:cpu" && a.state.holds()),
+        "nobody knows that it is usual again: {alarms:?}"
+    );
+    db.execute_batch("ALTER TABLE away RENAME TO points").unwrap();
+    let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {
+        panic!("baselines")
+    };
+    assert!(
+        o.items.iter().any(|i| i.label == "CPU"),
+        "and nothing of that was kept: {:?}",
+        o.items
+    );
+    // Two alarms of an earlier run: of an app that no longer runs, and of a value that this computer doesn't have.
+    use dyno_core::alarms::AlarmState;
+    use dyno_core::baseline::{BaselineMetric, Judgement};
+    let j = Judgement::not_judged("Higher than usual", "");
+    for (subject, metric) in [("Gone", BaselineMetric::AppCpu), ("System", BaselineMetric::Gpu)] {
+        let o = dyno_core::alarms::feed::from_baseline(subject, metric, 9.0, &j, true);
+        let mut core = dyno_agent::agent::lock(&s.core);
+        let core = &mut *core;
+        core.recent
+            .iter_mut()
+            .for_each(|sample| sample.gpu = dyno_core::metrics::Reading::unavailable("not here"));
+        core.alarms.observe(&core.store, o, dyno_agent::agent::now());
+    }
+    let of = |rule: &str| {
+        let all = dyno_agent::agent::lock(&s.core).alarms.all();
+        let a = all.into_iter().find(|a| a.rule == rule).unwrap();
+        (a.state, a.not_known_since.is_some())
+    };
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(of("baseline:appcpu"), (AlarmState::ClearedUnacknowledged, false));
+    assert_eq!(of("baseline:gpu"), (AlarmState::Active, true), "nobody could tell that it is over");
+    assert_eq!(of("baseline:cpu"), (AlarmState::Active, false));
+    // For a while nobody could tell how the CPU stands, and then Dyno starts anew, with no streak yet. The CPU is still far above its usual,
+    // so one look settles it: the streak is only for a new alarm.
+    let unknown = dyno_core::alarms::feed::Observation {
+        condition: dyno_core::alarms::feed::Condition::NotKnown,
+        ..dyno_core::alarms::feed::from_baseline("System", BaselineMetric::Cpu, 0.0, &j, false)
+    };
+    {
+        let mut core = dyno_agent::agent::lock(&s.core);
+        let core = &mut *core;
+        core.alarms.observe(&core.store, unknown, dyno_agent::agent::now());
+    }
+    assert_eq!(of("baseline:cpu"), (AlarmState::Active, true));
+    dyno_agent::baselines::BaselineCentre::default().evaluate_alarms(&s);
+    assert_eq!(
+        of("baseline:cpu"),
+        (AlarmState::Active, false),
+        "one look says that the value still stands"
+    );
+    // An app that runs, is at its usual and isn't among the biggest: its alarm ends too.
+    let app = paddock_testkit::wait_for("a running app", || {
+        dyno_agent::agent::lock(&s.core).latest.groups.first().map(|g| g.name.clone())
+    });
+    {
+        let mut core = dyno_agent::agent::lock(&s.core);
+        let core = &mut *core;
+        let now = dyno_agent::agent::now();
+        let row = |app: &str, at, memory| dyno_core::history::AppMinute {
+            app: app.into(),
+            at,
+            cpu: 5.0,
+            memory,
+        };
+        let mut rows: Vec<_> = (0..(28 * 96))
+            .map(|q| row(&app, now.minus(28 * DAY).plus(q * 15 * MINUTE), 1_000))
+            .collect();
+        rows.push(row(&app, now.minus(MINUTE), 1_000));
+        rows.extend((0..12).map(|n| row(&format!("Bigger {n}"), now.minus(MINUTE), u64::MAX / 1_000)));
+        core.store.put_app_minutes(&rows).unwrap();
+        let o = dyno_core::alarms::feed::from_baseline(&app, BaselineMetric::AppMemory, 9.0, &j, true);
+        core.alarms.observe(&core.store, o, now);
+    }
+    assert_eq!(of("baseline:appmemory"), (AlarmState::Active, false));
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(of("baseline:appmemory"), (AlarmState::ClearedUnacknowledged, false));
+    // Turned off, none of them stays open.
+    dyno_agent::agent::lock(&s.core).settings.baselines.alarms = false;
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(of("baseline:gpu"), (AlarmState::ClearedUnacknowledged, false));
+    assert_eq!(of("baseline:cpu"), (AlarmState::ClearedUnacknowledged, false));
 }
 
 /// Rule 52 (coordinator review, 2026-10-30): the sampler fills the live view, so it runs as live work (normal priority on
@@ -1607,7 +1968,7 @@ fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_eve
     let s = shared(&h);
     let reads = Arc::new(AtomicU32::new(0));
     s.hardware.replace_sources(
-        Box::new(FakeThrottle(vec![Reading::unavailable("none")])),
+        Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
         Box::new(Counting(reads.clone())),
         Box::new(FakeBattery(Reading::unavailable("none"))),
     );

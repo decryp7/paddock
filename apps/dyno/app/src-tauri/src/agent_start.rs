@@ -7,7 +7,7 @@ use crate::gate::StartGate;
 use crate::health::Hub;
 use crate::link::{self, AgentLink, Launcher, WantedKey};
 use crate::login::{self, LoginSystem};
-use crate::service_ops::ServiceOps;
+use crate::service_ops::{OpCancel, ServiceOps};
 use crate::shell::{self, Shell, TrayPixels};
 use crate::{logging, quit, VERSION};
 use dyno_agent::paths::Dirs;
@@ -35,6 +35,9 @@ impl Default for Paces {
     }
 }
 
+/// Dyno's own part of a problem report, for the agent's folders and what the agent says.
+pub type ReportSections = fn(&Dirs, Arc<dyn crate::report::AgentPort>) -> Vec<Arc<dyn paddock_diag::Section>>;
+
 /// What the start works with. [`Parts::installed`] fills in what belongs to the installed app.
 pub struct Parts {
     /// Dyno's data folder.
@@ -57,6 +60,8 @@ pub struct Parts {
     pub clock: Arc<dyn paddock_jobs::Clock>,
     /// When the work beside the link happens.
     pub paces: Paces,
+    /// What Dyno adds to a problem report.
+    pub report: ReportSections,
     /// The folder with `paddock-setup.exe` (Windows, when Dyno is installed).
     #[cfg(windows)]
     pub setup_dir: Option<std::path::PathBuf>,
@@ -85,6 +90,7 @@ impl Parts {
             jobs,
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: Paces::default(),
+            report: crate::report::sections,
             #[cfg(windows)]
             setup_dir: crate::per_machine::install_dir(),
         }
@@ -104,7 +110,7 @@ pub struct Started {
 }
 
 impl Started {
-    /// What "Quit and stop measuring" works on ([`quit::quit_and_stop`]).
+    /// What "Quit and stop measuring" works on ([`quit::stop_all`]).
     pub fn stop_steps(&self) -> quit::ThisDyno {
         quit::ThisDyno {
             link: self.link.clone(),
@@ -129,10 +135,9 @@ pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
         link::LaunchRoute::Launchd => Box::new(link::LaunchdLauncher::new(
             login::agent_program,
             link::launchd::Setup {
-                plist: dirs.root().join(link::launchd::PLIST_FILE),
+                dirs: dirs.clone(),
                 uid: paddock_service::native::current_uid(),
                 grace: link::driver::END_GRACE,
-                env: link::launchd::agent_env(|k| std::env::var(k).ok()),
                 sys: Box::new(paddock_service::system::RealSystem::new().with_timeout(Duration::from_secs(5))),
                 clock: Arc::new(paddock_jobs::SystemClock),
             },
@@ -146,9 +151,6 @@ pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
 
 /// Starts Dyno's own part and returns at once: the shell, the first tray icons, the link (which finds the agent or starts one), and
 /// beside them the words of Quit, the repeated status and one look at the service's registration.
-///
-/// On Linux the window layer calls [`crate::tray_host::start`] after this, because it looks whether the desktop shows the icons that are
-/// made here. Without that call a hidden start on a desktop without a tray stays invisible.
 ///
 /// # Errors
 /// The data folder is refused ([`StartGate::open`]; then nothing was read, written or started), or the link's thread could not start.
@@ -201,13 +203,13 @@ pub fn start(parts: Parts) -> std::io::Result<Started> {
 }
 
 /// Brings back an agent that was stopped on request ("Quit and stop measuring"), then registers the start at login on a first run.
-fn before_the_first_agent(ops: &ServiceOps, link: &AgentLink, login: &dyn LoginSystem) {
+pub(crate) fn before_the_first_agent(ops: &ServiceOps, link: &AgentLink, login: &dyn LoginSystem) {
     // An operation of its own: Quit cancels it and waits for it, and after Quit it does not run. It would register the service again
     // behind "Quit and stop measuring".
-    let ran = ops.run_tracked(|cancel| {
+    let ran = ops.run(|cancel| {
         quit::resume_at_start(
             link.dirs.root(),
-            &|| login.service(Default::default()).state(),
+            &|| login.service(OpCancel::only_to_look()).state(),
             login.location(),
             login.service(cancel).as_mut(),
         );
@@ -234,13 +236,7 @@ fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceO
     });
     let status = shell.clone();
     background::every("dyno-status-beat", paces.status, move || status.replay_status());
-    // Dyno 1.0 left `~/Library/LaunchAgents/Dyno.plist`; the system's own login item replaces it.
-    if cfg!(target_os = "macos") {
-        let login = login.clone();
-        background::run("dyno-login-migration", move || login.migrate_legacy());
-    }
-    // Windows has no repair here (it rewrote the app's logon entry in 1.0.0). The entry that 1.0.0 left is repaired once, with the
-    // switch, when the settings first arrive (`Shell::settings_changed`).
+    // Windows has no service: the app's own logon entry starts it, and `Shell::settings_changed` writes that one again.
     if !cfg!(windows) {
         repair_the_service(link.clone(), ops.clone(), login.clone(), paces.repair);
     }
@@ -250,19 +246,15 @@ fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceO
 /// registration is replaced once per version and whenever launchd says it is stale (`paddock_service::Manager::on_start`), so measuring
 /// goes on without the user's help.
 fn repair_the_service(link: Arc<AgentLink>, ops: Arc<ServiceOps>, login: Arc<dyn LoginSystem>, after: Duration) {
-    // Quit waits until this is dropped, however the thread ends.
-    let done = ops.track_repair();
     background::run("dyno-service-repair", move || {
-        let _done = done;
         std::thread::sleep(after);
-        let Some(cancel) = ops.begin() else {
-            logging::info("the service's registration is not looked at: the app is quitting");
-            return;
-        };
-        match login.service(cancel).repair(Arc::new(move || link.connected())) {
-            Ok(true) => logging::warn("registered the agent service again (a new version, or launchd refused the old registration)"),
-            Ok(false) => {}
-            Err(e) => logging::warn(&format!("the agent service could not be registered again: {e}")),
+        // Quit waits for it from here on, and not for the pause before.
+        let looked = ops.run(|cancel| login.service(cancel).repair(Arc::new(move || link.connected())));
+        match looked {
+            Some(Ok(true)) => logging::warn("registered the agent service again (a new version, or launchd refused the old registration)"),
+            Some(Ok(false)) => {}
+            Some(Err(e)) => logging::warn(&format!("the agent service could not be registered again: {e}")),
+            None => logging::info("the service's registration is not looked at: the app is quitting"),
         }
     });
 }
@@ -273,7 +265,7 @@ mod tests {
     use crate::front::fake::FakeFront;
     use crate::front::Push;
     use crate::link::machine::Phase;
-    use crate::testrig::{noted, FakeLogin, InProcess};
+    use crate::testrig::{at_login, noted, FakeLogin, InProcess};
     use paddock_testkit::wait::wait_until;
 
     /// Soon enough for a test, and never while something else is still being looked at.
@@ -303,7 +295,7 @@ mod tests {
     struct Words(std::sync::Mutex<Vec<bool>>, crate::testrig::Log);
 
     impl TrayPixels for Words {
-        fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
+        fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) {
             let ids: Vec<_> = specs.iter().map(|s| s.id.as_str()).collect();
             assert_eq!(
                 ids,
@@ -311,7 +303,6 @@ mod tests {
                 "a first picture for each"
             );
             crate::testrig::note(&self.1, format!("make {}", ids.join(" ")));
-            Ok(())
         }
         fn paint(&self, item: &str, _: &crate::tray_model::Frame) {
             crate::testrig::note(&self.1, format!("paint {item}"));
@@ -351,6 +342,7 @@ mod tests {
             jobs: jobs(),
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: SOON,
+            report: |_, _| Vec::new(),
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -383,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_first_run_registers_the_start_at_login_before_the_app_starts_an_agent_of_its_own() {
-        let rig = started_with(|_| (), |l| l);
+        let rig = started_with(at_login, |l| l);
         wait_until("the link is connected", || rig.started.link.connected());
         let log = noted(&rig.login.log);
         assert!(at(&log, "first-run service install") < at(&log, "agent launched"), "{log:?}");
@@ -514,46 +506,34 @@ mod tests {
         });
     }
 
-    /// Once per start on every system. On Windows the one look comes from the first settings ([`Shell::settings_changed`]) and the start
-    /// makes none; elsewhere it is the start's own.
+    /// Once per start where a service runs the agent. Windows has none; there the app's own entry is written by the first run and again when
+    /// the first settings come.
     #[test]
-    fn the_services_registration_is_looked_at_once_and_an_old_login_item_moves_on_macos() {
-        let rig = started_with(|_| (), |l| l);
+    fn the_services_registration_is_looked_at_once() {
+        let rig = started_with(at_login, |l| l);
         let count = |what: &str| noted(&rig.login.log).iter().filter(|l| *l == what).count();
-        // On Windows the app's own entry is written three times: by the first run, by the first settings, and again by them after the
-        // look, which is the last thing they do with the registration.
-        let (last, times) = if cfg!(windows) {
-            ("app item true", 3)
+        let (last, times, repairs) = if cfg!(windows) {
+            ("app item true", 2, 0)
         } else {
-            ("service repair", 1)
+            ("service repair", 1, 1)
         };
-        // conformance: ordered — join_repair is a wait of its own, with its own end
+        // conformance: ordered — ServiceOps::wait is a wait of its own, with its own end
         wait_until("the registration was looked at", || count(last) == times);
-        assert!(
-            rig.started.ops.join_repair(Duration::from_secs(30)),
-            "and Quit has nothing to wait for"
-        );
-        assert_eq!(count("service repair"), 1, "{:?}", noted(&rig.login.log));
-        if cfg!(target_os = "macos") {
-            wait_until("the old item was moved", || count("migrate legacy") == 1);
-        } else {
-            assert_eq!(count("migrate legacy"), 0);
-        }
+        assert!(rig.started.ops.wait(Duration::from_secs(30)), "and Quit has nothing to wait for");
+        assert_eq!(count("service repair"), repairs, "{:?}", noted(&rig.login.log));
     }
 
     #[test]
     fn a_repair_that_comes_after_quit_does_nothing_and_quit_does_not_wait_for_it() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let (login, ops) = (FakeLogin::new(tmp.path()), Arc::new(ServiceOps::default()));
+        let repair = |after| repair_the_service(crate::testrig::idle_link(tmp.path()), ops.clone(), Arc::new(login.clone()), after);
+        // It still pauses, for longer than this test takes.
+        repair(Duration::from_secs(3_600));
         ops.quit();
-        repair_the_service(
-            crate::testrig::idle_link(tmp.path()),
-            ops.clone(),
-            Arc::new(login.clone()),
-            Duration::ZERO,
-        );
-        assert_eq!(ops.tracked(), 1, "Quit knows of the repair before its thread has begun");
-        assert!(ops.join_repair(Duration::from_secs(30)));
+        assert_eq!(ops.known(), 0, "Quit would wait for the pause");
+        repair(Duration::ZERO);
+        wait_until("the second one has ended", || Arc::strong_count(&ops) == 2);
         assert!(noted(&login.log).is_empty());
     }
 

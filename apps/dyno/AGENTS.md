@@ -6,7 +6,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 the agent, tray, start at login, quit, commands). The web window is gone (roadmap 1706): until the GPUI version there is no app to start.
 See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=05e1435c -->
+<!-- paddock:block rules rev=4ada9288 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -113,7 +113,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     --strict` on the .app and the DMG; release verification runs it on the published DMG. While ad-hoc, the hardened
     runtime is off (ad-hoc code under it cannot load vendor-signed libraries: "different Team IDs"); every bundled
     Mach-O carries the same TeamIdentifier, and CI starts every sidecar from the built app (`--self-test`). The hardened
-    runtime comes back with a real signing identity.
+    runtime comes back with Apple's identity. A release is sealed with our own certificate, which has no team, so it stays off there too;
+    `./dev bundle make --release` refuses one without that seal.
 24. **Services survive updates:** re-register once per version change (unregister → `launchctl bootout` → wait →
     register) and repair a stale registration automatically.
 25. **Before tagging:** `cargo deny check advisories`, one CI build with bundles, the icon check, strip whitespace from
@@ -988,8 +989,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 - Prefer well-maintained, permissively licensed (MIT/Apache-2.0) dependencies (`deny.toml` lists the allowed
   licences). Commit `Cargo.lock`.
 - Renovate updates dependencies and pins CI actions to commit digests. Gitea Actions needs the v3 artifact actions.
-- Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`) so changelogs can be
-  generated (`cliff.toml`); `./dev conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
+- Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`); `./dev conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
   trailers. Releases are `dyno-v*` tags following semver (`docs/releasing.md`).
 - Record significant architecture decisions as ADRs in `docs/adr/` (numbered, with status, context, decision,
   consequences).

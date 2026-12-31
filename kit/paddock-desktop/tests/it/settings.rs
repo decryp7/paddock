@@ -150,6 +150,28 @@ fn a_refused_value_stays_with_its_reason_until_it_is_right(cx: &mut TestAppConte
     assert!(!page.shows("unsaved-scan"));
 }
 
+/// The press takes the keyboard from the field, and what was typed is stored then. Nothing moves away under the pointer because of it.
+#[gpui::test]
+fn the_click_that_leaves_a_field_arrives(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    for (field, text) in [
+        ("scan.every", "2"),
+        ("scan.threads", "9"),
+        ("scan.threads", "99"),
+        ("scan.threads", "8"),
+    ] {
+        let (before, at) = (app.value("links"), page.bounds("scan.links"));
+        write(&page, field, text);
+        page.hold("scan.links", 0.0, 0.0);
+        app.cx.run_until_parked();
+        assert_eq!(page.bounds("scan.links"), at, "it moved: {field} {text}");
+        page.release();
+        assert_ne!(app.value("links"), before, "the click is lost: {field} {text}");
+        assert_eq!(page.shows("scan.threads-wrong"), text == "99");
+    }
+}
+
 #[gpui::test]
 fn a_switch_and_a_choice_act_at_once(cx: &mut TestAppContext) {
     let app = App::in_memory(cx);

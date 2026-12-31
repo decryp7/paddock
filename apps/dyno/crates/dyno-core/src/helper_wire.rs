@@ -12,6 +12,7 @@ use crate::helper_policy::{RequestKind, Visibility};
 use crate::helper_requests::{
     validate_tool_bytes, CounterQuery, ExtrasKind, ProcessQuery, RequestError, SmartQuery, ToolKind, MAX_LOG_REPLY,
 };
+use crate::names::HELPER;
 use crate::network_traffic::TrafficAnswer;
 use crate::smart::SmartReply;
 use crate::wake::{IfName, WakeEntry, WakeTag, WolReply};
@@ -26,7 +27,10 @@ use serde::{Deserialize, Serialize};
 /// - 6: `HelperReply::Counters(Vec<TrafficCounter>)` became `Traffic(TrafficAnswer)` (helper-wiring plan, WP-TRF): the helper
 ///   scopes the counters to the asking account and adds the other accounts' programs as one total. A helper of API 5 would send a
 ///   reply the agent cannot read, so every dev machine with an older helper must Repair.
-pub const HELPER_API: u32 = 6;
+/// - 7: in `FirewallSource`, what could not be read is `Reading::Unavailable` instead of "off", "allow" or "names none", the rules and
+///   their number among it, and rules that nobody can show stand in `left_out` (roadmap 937).
+///   The helper of Dyno 1.1.0 has other names and is never asked, so only dev machines with an earlier helper of this Dyno must Repair.
+pub const HELPER_API: u32 = 7;
 
 /// The oldest helper build this Dyno accepts as `Ready`. Raised only when a helper fix must reach users (ADR 0027 section 4).
 pub const MIN_HELPER_VERSION: &str = "1.1.0";
@@ -175,7 +179,7 @@ pub enum HelperReply {
     /// Answer to `Audit`.
     Entries(Vec<AuditEntry>),
     /// Answer to `Firewall`, already reduced to what the caller may have.
-    Firewall(FirewallSource),
+    Firewall(Box<FirewallSource>),
     /// Answer to `ScheduleWake` and `ListWakes`: Dyno's pending wakes, soonest first.
     Wakes(Vec<WakeEntry>),
     /// Answer to `CancelWake`: whether there was one to cancel.
@@ -470,10 +474,10 @@ pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
 /// What the OS asks for on `host`, in words.
 pub fn prompt_text(host: HelperHost, verb: &str) -> String {
     match host {
-        HelperHost::Windows => {
-            "Windows will ask whether to let an app from an unknown publisher (dyno-helper.exe) make changes to your device. That is expected: Dyno's helper is not signed. Choose Yes."
-                .to_string()
-        }
+        HelperHost::Windows => format!(
+            "Windows will ask whether to let an app from an unknown publisher ({}.exe) make changes to your device. That is expected: Dyno's helper is not signed. Choose Yes.",
+            HELPER.program
+        ),
         HelperHost::Macos => format!("macOS asks for your account password, in a window titled by osascript, to let Dyno {verb} its helper."),
         HelperHost::Linux => format!("Your desktop asks you to authenticate (polkit) so Dyno can {verb} its helper."),
     }
@@ -699,13 +703,20 @@ impl StartFailure {
     /// Plain words with the next step.
     pub fn words(self) -> &'static str {
         match self {
-            StartFailure::Other => "the helper could not start (see the DynoHelper entries in the Windows Event Log)",
+            StartFailure::Other => &COULD_NOT_START,
             StartFailure::NotProtected => "a folder or file of the helper is not protected; Repair puts it right",
             StartFailure::BadConfig => "the helper's configuration is missing or damaged; Repair writes it again",
             StartFailure::Endpoint => "the helper could not open its endpoint; another program may hold it, Repair takes it back",
         }
     }
 }
+
+static COULD_NOT_START: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "the helper could not start (see the {} entries in the Windows Event Log)",
+        HELPER.service
+    )
+});
 
 /// [`StartFailure::words`] for a service-specific exit code the agent read from the Service Control Manager.
 pub fn start_exit_words(code: u32) -> Option<&'static str> {
@@ -806,7 +817,7 @@ mod tests {
             version: version.into(),
             api,
             host: HelperHost::Linux,
-            agent_exe: "/x/dyno-agent".into(),
+            agent_exe: "/x/paddock-dyno-agent".into(),
         }
     }
 

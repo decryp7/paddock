@@ -5,6 +5,7 @@
 use crate::parse::firewall::{alf_view, parse_nft, pf_view, FirewallParseError};
 use crate::runner::{tool, ToolOutput, ToolRunner};
 use dyno_core::firewall::{FirewallReader, FirewallSource};
+use dyno_core::metrics::Reading;
 use dyno_core::ports::PlatformError;
 use paddock_jobs::time::Clock;
 use std::sync::Arc;
@@ -57,7 +58,8 @@ fn parse_err(e: FirewallParseError) -> PlatformError {
 }
 
 fn log_view(what: &str, v: &FirewallSource) {
-    log::info!(Rules = v.rule_count, Truncated = v.truncated; "{what} read");
+    let left_out: Vec<_> = v.left_out.iter().map(|l| l.count).collect();
+    log::info!(Rules:? = v.rule_count, LeftOut:? = left_out; "{what} read");
 }
 
 /// The macOS Application Firewall, read by the agent as the user (WP-0: `socketfilterfw --get*` and `--listapps` exit 0).
@@ -74,10 +76,8 @@ impl FirewallReader for AlfReader {
     fn read(&self) -> Result<FirewallSource, PlatformError> {
         let hint = "The Application Firewall could not be read.";
         let global = self.0.run_ok(SOCKETFILTERFW, &["--getglobalstate"], hint)?;
-        let block = self.0.run_ok(SOCKETFILTERFW, &["--getblockall"], hint).unwrap_or_default();
-        let stealth = self.0.run_ok(SOCKETFILTERFW, &["--getstealthmode"], hint).unwrap_or_default();
-        let apps = self.0.run_ok(SOCKETFILTERFW, &["--listapps"], hint).unwrap_or_default();
-        let v = alf_view(&global, &block, &stealth, &apps).map_err(parse_err)?;
+        let ask = |what: &str| Reading::from_result(self.0.run_ok(SOCKETFILTERFW, &[what], hint));
+        let v = alf_view(&global, ask("--getblockall"), ask("--getstealthmode"), ask("--listapps")).map_err(parse_err)?;
         log_view("Application Firewall", &v);
         Ok(v)
     }
@@ -98,6 +98,7 @@ impl FirewallReader for PfReader {
         let hint = "pf can only be read with administrator rights; turn on administrator readings.";
         let info = self.0.run_ok(PFCTL, &["-s", "info"], hint)?;
         let mut rules = self.0.run_ok(PFCTL, &["-s", "rules"], hint)?;
+        let mut unread = None;
         // The rules macOS and other tools load into anchors (`com.apple/*` and the like) are not in the main set. Best effort: an
         // older pfctl without wildcard anchors leaves the main rules, and the failure is in the log.
         match self.0.run_ok(PFCTL, &["-a", "*", "-s", "rules"], hint) {
@@ -105,11 +106,30 @@ impl FirewallReader for PfReader {
                 rules.push('\n');
                 rules.push_str(&anchored);
             }
-            Err(e) => log::info!(Error = e.to_string().as_str(); "pf anchors not read; main rules only"),
+            Err(e) => {
+                log::info!(Error = e.to_string().as_str(); "pf anchors not read; main rules only");
+                unread = Some(format!("The rules in pf's anchors could not be read. {e}"));
+            }
         }
-        let v = pf_view(&info, &rules).map_err(parse_err)?;
+        let mut v = pf_view(&info, &rules).map_err(parse_err)?;
+        if let Some(why) = unread {
+            v = v.leaving_out(None, &why);
+        }
         log_view("pf", &v);
         Ok(v)
+    }
+}
+
+/// Who writes the rules of nftables here, as a sentence. `None`: nobody that this asks, or no answer. firewalld says that it runs to
+/// every account; `ufw status` needs root, so it is not asked.
+pub fn who_runs(tools: &dyn ToolRunner) -> Option<String> {
+    // Exit code 0 means active, by firewall-cmd(1).
+    match tools.run_tool(&tool("/usr/bin/firewall-cmd", &["--state"]), TIMEOUT) {
+        Ok(said) => said.ok.then(|| "firewalld runs this firewall.".into()),
+        Err(e) => {
+            log::debug!("firewalld gave no answer, so nothing is said about it: {e}");
+            None
+        }
     }
 }
 
@@ -146,7 +166,7 @@ impl FirewallReader for NftReader {
 mod tests {
     use super::*;
     use crate::runner::Tool;
-    use dyno_core::firewall::{FirewallSwitch, RuleSource};
+    use dyno_core::firewall::{FirewallSwitch, LeftOut, RuleSource};
     use paddock_jobs::time::FakeClock;
     use std::sync::Mutex;
 
@@ -175,6 +195,28 @@ mod tests {
     }
 
     #[test]
+    fn firewalld_is_named_only_when_it_says_that_it_runs() {
+        struct One(Result<ToolOutput, PlatformError>);
+        impl ToolRunner for One {
+            fn run_tool(&self, t: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+                assert_eq!(
+                    (t.program.as_str(), &t.args[..]),
+                    ("/usr/bin/firewall-cmd", &["--state".to_string()][..])
+                );
+                self.0.clone()
+            }
+        }
+        let stopped = ToolOutput {
+            ok: false,
+            stdout: String::new(),
+            error: "not running".into(),
+        };
+        assert_eq!(who_runs(&One(say("running\n"))).as_deref(), Some("firewalld runs this firewall."));
+        assert_eq!(who_runs(&One(Ok(stopped))), None);
+        assert_eq!(who_runs(&One(Err(PlatformError::Unsupported("not there".into())))), None);
+    }
+
+    #[test]
     fn the_application_firewall_is_four_fixed_commands() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let runner = Table(
@@ -190,8 +232,11 @@ mod tests {
             seen.clone(),
         );
         let v = AlfReader::new(Box::new(runner), clock()).read().unwrap();
-        assert_eq!((v.source, v.rule_count, v.switches.len()), (RuleSource::ApplicationFirewall, 1, 2));
-        assert_eq!(v.switches[1], (FirewallSwitch::Stealth, false));
+        assert_eq!(
+            (v.source, v.rule_count, v.switches.len()),
+            (RuleSource::ApplicationFirewall, Reading::Available(1), 2)
+        );
+        assert_eq!(v.switches[1], (FirewallSwitch::Stealth, Reading::Available(false)));
         assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
@@ -210,8 +255,8 @@ mod tests {
             seen.clone(),
         );
         let v = PfReader::new(Box::new(runner), clock()).read().unwrap();
-        assert_eq!(v.rule_count, 2, "the main rule set and the anchors' rules");
-        assert_eq!(v.rules[1].ports.as_deref(), Some("= 2222"));
+        assert_eq!(v.rule_count, Reading::Available(2), "the main rule set and the anchors' rules");
+        assert_eq!(v.rules.value().unwrap()[1].ports, Reading::Available(Some("port 2222".into())));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 3);
         assert!(seen.iter().all(|l| l.starts_with(PFCTL)), "{seen:?}");
@@ -234,7 +279,13 @@ mod tests {
             ],
             Arc::default(),
         );
-        assert_eq!(PfReader::new(Box::new(runner), clock()).read().unwrap().rule_count, 1);
+        let v = PfReader::new(Box::new(runner), clock()).read().unwrap();
+        assert_eq!(v.rule_count, Reading::Available(1));
+        assert!(
+            matches!(&v.left_out[..], [LeftOut { count: None, why }] if why.contains("anchors")),
+            "{:?}",
+            v.left_out
+        );
     }
 
     #[test]
@@ -261,7 +312,11 @@ mod tests {
             clock(),
         );
         let v = r.read().unwrap();
-        assert_eq!((v.source, v.rule_count, v.states[0].enabled), (RuleSource::Nftables, 0, false));
+        assert_eq!(
+            (v.source, v.rule_count, v.states[0].enabled.value()),
+            (RuleSource::Nftables, Reading::Available(0), None),
+            "nftables has no switch that could be off"
+        );
         let r = PfReader::new(
             Box::new(Table(
                 vec![("-s info", say("Status: Disabled")), ("-s rules", say(""))],
@@ -269,6 +324,6 @@ mod tests {
             )),
             clock(),
         );
-        assert!(!r.read().unwrap().states[0].enabled);
+        assert_eq!(r.read().unwrap().states[0].enabled, Reading::Available(false));
     }
 }
