@@ -215,6 +215,8 @@ pub struct NewNotice {
     pub once: bool,
     /// Listed without a toast (a warning that needs no action yet).
     pub quiet: bool,
+    /// The toast stays until the cause is over, as that of an error does: something is still going on.
+    pub until_over: bool,
 }
 
 impl NewNotice {
@@ -240,7 +242,15 @@ impl NewNotice {
             scope,
             once: false,
             quiet: false,
+            until_over: false,
         }
+    }
+
+    /// The toast stays until the cause is over.
+    #[must_use]
+    pub fn until_over(mut self) -> NewNotice {
+        self.until_over = true;
+        self
     }
 
     /// Listed in the centre without a toast.

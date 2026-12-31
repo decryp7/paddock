@@ -188,7 +188,7 @@ pub fn post(new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
         return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
-    let (seen, quiet) = (is_seen(cx), new.quiet);
+    let (seen, quiet, stays) = (is_seen(cx), new.quiet, new.until_over);
     let notices = cx.global_mut::<Notices>();
     let posted = notices.centre.post(None, new);
     if posted.unchanged {
@@ -201,7 +201,7 @@ pub fn post(new: NewNotice, cx: &mut App) {
     let notice = posted.notice;
     notices.showing.lost += posted.lost.len();
     if !notice.cause.starts_with(HEALTH) {
-        notices.showing.show(notice.id, notice.severity < NoticeSeverity::Error);
+        notices.showing.show(notice.id, !stays && notice.severity < NoticeSeverity::Error);
     }
     if notices.os.offer(&notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
         cx.global_mut::<Notices>().quiet = Some(after_quiet_hours(cx));
