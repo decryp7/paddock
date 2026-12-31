@@ -62,6 +62,8 @@ pub trait Front: Send + Sync {
     fn tell(&self, push: Push);
     /// Puts a message into the app's own list of notices.
     fn post(&self, notice: NewNotice);
+    /// What the message with this cause was about is over: the message goes.
+    fn over(&self, cause: &'static str);
     /// Shows a notification of the system.
     ///
     /// # Errors
@@ -115,6 +117,7 @@ pub(crate) mod fake {
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
         pub notified: Mutex<Vec<(String, String)>>,
+        pub over: Mutex<Vec<&'static str>>,
     }
 
     impl FakeFront {
@@ -144,6 +147,9 @@ pub(crate) mod fake {
         }
         fn post(&self, notice: NewNotice) {
             self.posted.lock().unwrap().push(notice);
+        }
+        fn over(&self, cause: &'static str) {
+            self.over.lock().unwrap().push(cause);
         }
         fn notify(&self, title: &str, body: &str) -> Result<(), String> {
             self.notified.lock().unwrap().push((title.into(), body.into()));

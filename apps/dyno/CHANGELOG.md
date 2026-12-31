@@ -8,6 +8,7 @@
 
 ### Changed
 
+- When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
 - Critical alarms are always announced, in quiet hours too. The setting that could silence them is gone; if you had switched it off, critical alarms are heard again.
 
 ### Removed

@@ -13,7 +13,7 @@ use crate::commands::Commands;
 use crate::dto::{AgentStatus, CommandError};
 use crate::front::{Desk, Front, Push};
 use crate::link::AgentLink;
-use bridge::Waiting;
+use bridge::{Message, Waiting};
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alarms::AlarmChange;
 use dyno_core::alerts::Alert;
@@ -145,8 +145,11 @@ impl Link {
             log::warn!("the window was too busy for all news: {:?}", waiting.missed);
             cx.emit(waiting.missed);
         }
-        for notice in waiting.notices {
-            notices::post(notice, cx);
+        for message in waiting.messages {
+            match message {
+                Message::Says(notice) => notices::post(notice, cx),
+                Message::Over(cause) => notices::resolve(cause, cx),
+            }
         }
     }
 

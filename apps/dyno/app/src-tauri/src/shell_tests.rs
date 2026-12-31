@@ -509,9 +509,25 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
         said[0].0.starts_with("Dyno is about to") && said[0].1.contains("choose Cancel"),
         "{said:?}"
     );
+    let posted: Vec<_> = s
+        .front
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| (n.severity, n.cause.clone()))
+        .collect();
+    let critical = paddock_health::notify::centre::NoticeSeverity::Critical;
+    assert_eq!(posted, [(critical, "dy.power.countdown".to_string())]);
+    assert!(s.front.over.lock().unwrap().is_empty());
     assert_eq!(s.drew(), ["power menu: countdown only", "power menu: countdown only"]);
     assert_eq!(s.front.take().iter().filter(|p| matches!(p, Push::Power(_))).count(), 2);
     s.shell.power_changed(PowerView::default());
+    assert_eq!(
+        *s.front.over.lock().unwrap(),
+        ["dy.power.countdown"],
+        "and its message goes with it"
+    );
     assert_eq!(s.drew(), ["power menu: none"]);
 }
 

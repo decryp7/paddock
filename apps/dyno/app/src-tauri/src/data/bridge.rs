@@ -2,7 +2,7 @@
 
 use crate::front::{Front, Push};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
-use paddock_desktop::notices::NewNotice;
+use paddock_desktop::notices::{NewNotice, NoticeSeverity};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,6 +23,14 @@ pub struct Missed {
     pub jobs: usize,
 }
 
+/// About the messages to the person.
+#[derive(Debug)]
+pub(crate) enum Message {
+    Says(NewNotice),
+    /// The one with this cause goes.
+    Over(&'static str),
+}
+
 /// What waited for the window.
 #[derive(Debug, Default)]
 pub(crate) struct Waiting {
@@ -30,7 +38,7 @@ pub(crate) struct Waiting {
     pub newest: Vec<Push>,
     /// These are news: each one counts, in its order.
     pub in_order: VecDeque<Push>,
-    pub notices: VecDeque<NewNotice>,
+    pub messages: VecDeque<Message>,
     pub missed: Missed,
     /// The window was told and hasn't looked yet.
     called: bool,
@@ -104,6 +112,14 @@ impl Waiting {
         }
     }
 
+    /// What waits about this cause is no longer true.
+    fn forget(&mut self, cause: &str) {
+        self.messages.retain(|m| match m {
+            Message::Says(old) => old.cause != cause,
+            Message::Over(old) => *old != cause,
+        });
+    }
+
     fn replace(&mut self, push: Push) {
         // It goes to the end: what the agent said last is also heard last.
         self.newest.retain(|old| !replaces(&push, old));
@@ -128,14 +144,26 @@ impl Front for Bridge {
     }
     fn post(&self, notice: NewNotice) {
         self.add(|waiting| {
-            if waiting.notices.len() < MOST {
-                waiting.notices.push_back(notice);
+            // Dyno has one critical message, and only its newest waits.
+            let critical = notice.severity == NoticeSeverity::Critical;
+            if critical {
+                waiting.forget(&notice.cause);
+            }
+            if critical || waiting.messages.len() < MOST {
+                waiting.messages.push_back(Message::Says(notice));
             } else {
                 log::error!(
                     "a message is not shown, because {MOST} others wait for the window: {}",
                     notice.cause
                 );
             }
+        });
+    }
+    fn over(&self, cause: &'static str) {
+        self.add(|waiting| {
+            // Also when much waits: a message that is over must not stay. One for each cause is all there can be.
+            waiting.forget(cause);
+            waiting.messages.push_back(Message::Over(cause));
         });
     }
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {
@@ -230,6 +258,25 @@ mod tests {
         let waited = bridge.take();
         assert_eq!((waited.in_order.len(), waited.missed.alerts, waited.newest.len()), (MOST, 3, 1));
         assert!(matches!(&waited.in_order[0], Push::Alert(a) if a.id == "0"), "in their order");
+    }
+
+    /// Much waits, and the computer is about to sleep: that comes through, and what is over does not come later.
+    #[test]
+    fn a_critical_message_waits_behind_nobody() {
+        use paddock_desktop::notices::NoticeScope;
+        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let post = |cause: &str, severity| bridge.post(NewNotice::new(cause, "x", severity, cause, NoticeScope::App));
+        for n in 0..MOST + 3 {
+            post(&n.to_string(), NoticeSeverity::Error);
+        }
+        post("sleep", NoticeSeverity::Critical);
+        post("sleep", NoticeSeverity::Critical);
+        let waited = bridge.take().messages;
+        assert_eq!(waited.len(), MOST + 1);
+        assert!(matches!(waited.back(), Some(Message::Says(n)) if n.cause == "sleep"));
+        post("sleep", NoticeSeverity::Critical);
+        bridge.over("sleep");
+        assert!(matches!(bridge.take().messages.make_contiguous(), [Message::Over("sleep")]));
     }
 
     #[test]

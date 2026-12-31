@@ -62,6 +62,24 @@ pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify:
     notice
 }
 
+/// What the message about a countdown is known by.
+const COUNTDOWN: &str = "dy.power.countdown";
+/// The kind of its button, which stops the countdown.
+pub(crate) const STOP_COUNTDOWN: &str = "dy.power.stop-countdown";
+
+/// A message about the countdown to sleep or shut down. It is critical, so nothing holds it back.
+fn countdown_notice(title: &str, text: String) -> paddock_health::notify::centre::NewNotice {
+    use paddock_health::notify::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
+    NewNotice::new(COUNTDOWN, "dy.power", NoticeSeverity::Critical, title, NoticeScope::App)
+        .body(text)
+        .primary(NoticeAction::new(STOP_COUNTDOWN))
+}
+
+/// Said when the person wanted to stop the countdown and that failed, with the reason `why`.
+pub(crate) fn still_counts(why: &str) -> paddock_health::notify::centre::NewNotice {
+    countdown_notice("The countdown goes on", format!("It could not be stopped. {why}"))
+}
+
 /// The tray items in the agent's saved settings file: the layout the person made. A missing, unreadable or damaged file gives the
 /// defaults, so a start never waits for the agent and a custom layout never flashes the default items first.
 pub fn saved_items(settings_file: &std::path::Path) -> Vec<crate::tray_model::ItemSpec> {
@@ -841,12 +859,19 @@ impl Sink for Shell {
         let was_counting = lock(&self.power)
             .as_ref()
             .is_some_and(|v| matches!(v.idle, dyno_core::power::idle::IdleView::Countdown { .. }));
+        if was_counting && !matches!(view.idle, dyno_core::power::idle::IdleView::Countdown { .. }) {
+            self.front.over(COUNTDOWN);
+        }
         if let (false, dyno_core::power::idle::IdleView::Countdown { action, deadline, .. }) = (was_counting, &view.idle) {
             // The warning before anything happens: what, how long, and where to cancel.
             let secs = (deadline.since(Timestamp(now_millis())) / 1000).max(0);
             let verb = action.verb();
             let body = format!("Dyno will {verb} this computer in {secs} seconds. Open Dyno's menu and choose Cancel {verb} to stop it.");
-            if let Err(e) = self.front.notify(&format!("Dyno is about to {verb}"), &body) {
+            let title = format!("Dyno is about to {verb}");
+            // Both: the window may be on another screen, and the system may show nothing.
+            self.front
+                .post(countdown_notice(&title, format!("It will {verb} this computer in {secs} seconds.")));
+            if let Err(e) = self.front.notify(&title, &body) {
                 logging::warn(&format!("could not show the countdown notification: {e}"));
             }
         }

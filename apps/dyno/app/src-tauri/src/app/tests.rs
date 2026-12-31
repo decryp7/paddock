@@ -1,6 +1,7 @@
 use super::*;
 use crate::front::Push;
 use crate::link::ports::Launcher;
+use crate::link::Sink;
 use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
@@ -33,6 +34,9 @@ impl Front for Door {
     }
     fn post(&self, notice: NewNotice) {
         self.front.post(notice);
+    }
+    fn over(&self, cause: &'static str) {
+        self.front.over(cause);
     }
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {
         self.front.notify(title, body)
@@ -355,6 +359,46 @@ fn a_program_that_stays_says_whether_something_still_measures() {
     let (failed, text) = stays(&Worked::Failed("The agent still answers.".into()), None);
     assert_eq!(failed, not_known);
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
+}
+
+fn counts() -> dyno_core::power::PowerView {
+    use dyno_core::power::idle::{Cause, IdleAction, IdleView};
+    dyno_core::power::PowerView {
+        idle: IdleView::Countdown {
+            action: IdleAction::Sleep,
+            deadline: dyno_core::time::Timestamp(i64::MAX / 2),
+            cause: Cause::Idle,
+        },
+        ..Default::default()
+    }
+}
+
+/// The system shows it too, although the window is in front: it may be on another screen.
+#[gpui::test]
+fn a_countdown_stands_in_the_window_until_it_is_over(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let title = "Dyno is about to sleep";
+    stage.shell().power_changed(counts());
+    stage.until("it is said", || stage.main().shows(title));
+    let shown: Vec<_> = stage.toaster.shown().iter().map(|t| t.title.shown().to_string()).collect();
+    assert_eq!(shown, [title]);
+    stage.shell().power_changed(Default::default());
+    stage.until("it is over", || !stage.main().shows(title));
+}
+
+/// Nobody may believe that the computer stays on when it doesn't.
+#[gpui::test]
+fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.shell().power_changed(counts());
+    stage.until("it is said", || stage.main().shows("Dyno is about to sleep"));
+    stage.link().quit();
+    stage.main().click("Don't do it");
+    stage.until("the countdown goes on", || {
+        ["The countdown goes on", "The countdown goes on (×2)"]
+            .iter()
+            .any(|t| stage.main().shows(t))
+    });
 }
 
 /// The shell decided already that the system shows it, so the window doesn't decide again.

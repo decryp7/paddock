@@ -202,7 +202,10 @@ fn start_about(cx: &mut App) -> Result<()> {
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
     let program = notices::Program {
         show: Box::new(|cx| drop(show(cx))),
-        actions: health::actions(faults).into_iter().chain([updates::action()]).collect(),
+        actions: health::actions(faults)
+            .into_iter()
+            .chain([updates::action(), stop_countdown()])
+            .collect(),
         // Dyno's shell decides itself what the system shows ([`crate::front::Front::notify`]).
         settings: SharedOsSettings::new(OsSettings {
             level: OsLevel::Off,
@@ -213,6 +216,21 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
         clock: Arc::new(SystemClock),
     };
     notices::start(program, toaster, cx);
+}
+
+/// The button of the message that the computer is about to sleep.
+fn stop_countdown() -> notices::Action {
+    notices::Action::new(crate::shell::STOP_COUNTDOWN, "Don't do it", |_, cx| {
+        let asked = data::ask(Request::PowerIdleCancel, |_| Some(()), cx);
+        cx.spawn(async move |cx| {
+            // When it worked, the countdown's end takes the message away. It may be seconds until the computer sleeps, so a failure is said.
+            if let Err(e) = asked.await {
+                cx.update(|cx| notices::post(crate::shell::still_counts(&e.message), cx));
+            }
+        })
+        .detach();
+        Ok(())
+    })
 }
 
 fn toast(toaster: Arc<dyn Toaster>) -> Toast {
