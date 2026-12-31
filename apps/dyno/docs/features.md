@@ -47,7 +47,7 @@ Update), the Linux journal and `coredumpctl`. Crashes, hangs, unexpected shutdow
 services, running out of memory, update and driver failures are normalised, stored in SQLite and shown with a daily
 **stability score** (0 to 100, a pure function of how often each kind happened), the apps and kinds with the most trouble, the
 trend against the period before and each event's own text. A log that cannot be read is listed as
-"could not be read: reason", never an error, and no score is claimed when none can be read. **Export for Debrief** saves the
+"could not be read: reason", never an error, and no score is claimed when none can be read, or for a day that nobody read. **Export for Debrief** saves the
 period as JSON lines. Serious issues raise alarms; a crash loop raises the crash-loop alert; the health reason "crashing apps"
 and the weekly report count crashes. See [ADR 0017](adr/0017-issues-and-the-program-baseline.md).
 
@@ -106,7 +106,7 @@ saying why, never an empty screen.
 ## Health and startup
 
 **Built** (view only). `Health` returns a score and grade with reasons (no fix buttons). `StartupEntries` lists what starts at
-login (Windows: the Run entries of the registry and the Startup folders; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
+login (Windows: Run and RunOnce entries and Startup folders, not sign-in tasks and Store apps; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
 the operating system's entries. Dyno does not enable or disable an entry.
 
 ## Throttling, hardware life and what is normal
@@ -159,8 +159,9 @@ shown at once as "last known", with their age, while Dyno reads them again. In t
 maps**; each map has **Forget this map**. Sixteen maps at most, one per volume or folder; a map of a different disk
 mounted under the same name is not shown.
 
-**Planned.** Tabs for the largest files, the oldest large files and duplicate hints, and the breakdown of hidden space
-(purgeable space, snapshots, other volumes). Refreshing a saved map by reading only what changed (macOS
+Hidden space is one number. The largest files and the copies in a folder are on the page Extras.
+
+**Planned.** What the hidden space is made of (purgeable space, snapshots, other volumes). Refreshing a saved map by reading only what changed (macOS
 file-system events; the Windows change journal once the helper exists).
 
 ## Alerts and reports
