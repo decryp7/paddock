@@ -436,7 +436,7 @@ fn without_the_settings_there_are_no_windows_to_change(cx: &mut TestAppContext) 
     stage.until("the changes are read", || main.shows("no-changes"));
     stage.agent_goes();
     main.click("tab-maintenance");
-    stage.cx.run_until_parked();
+    stage.until("the tab says why, with a way out", || main.shows("Try again"));
     assert!(!main.shows("only-in-windows") && !main.shows("save-windows"));
     stage.next_agent();
     stage.until("the windows are read", || main.shows("only-in-windows"));

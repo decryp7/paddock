@@ -542,16 +542,28 @@ fn a_right_click_on_the_rings_is_about_the_part_below_it(cx: &mut TestAppContext
 #[gpui::test]
 fn show_more_reads_on_and_dismiss_takes_the_note_away(cx: &mut TestAppContext) {
     let mut model = page(vec![scanned(1)]);
+    let long = |model: &mut Model, asks: Vec<Ask>| {
+        let [Ask::Level { read, offset: 0 }] = &asks[..] else {
+            panic!("{asks:?}")
+        };
+        model.level_came(read.clone(), says(Ok(super::tests::level(1..257, Some(256)))))
+    };
+    let asks = model.set_view(View::Table);
+    assert_eq!(long(&mut model, asks), []);
     model.done(Some("No.".into()));
-    model.seen.as_mut().unwrap().level.next_offset = Some(3);
     let map = alone(cx, model);
     map.page.click("dismiss");
-    assert!(!map.page.shows("trouble") && map.page.shows("rings"));
+    assert!(!map.page.shows("trouble"));
     map.page.click("more");
-    let asked = map.map.read_with(&map.cx, |page, _| page.asked.clone());
-    assert!(matches!(asked[0], Ask::Level { offset: 0, .. }), "{asked:?}");
-    map.asked();
-    assert!(!map.page.shows("more"), "that was all");
+    let (mut cx, mut next) = (map.cx.clone(), Vec::new());
+    map.map.update(&mut cx, |page, cx| {
+        let asks = std::mem::take(&mut page.asked);
+        page.changes(cx, |model| next = long(model, asks));
+    });
+    assert!(
+        matches!(next[..], [Ask::Level { offset: 256, .. }]),
+        "the rows after them: {next:?}"
+    );
 }
 
 /// Without the rings the list is there, and either can be asked for again.
@@ -631,35 +643,60 @@ fn the_last_row_is_reached_in_a_small_window(cx: &mut TestAppContext) {
     }
 }
 
-/// What the person asked for and the agent didn't do is said.
-#[gpui::test]
-fn a_refusal_of_the_agent_is_said(cx: &mut TestAppContext) {
-    use crate::link::Sink;
-    use dyno_core::disk::scan::ScanState;
+/// A folder that the agent of the window has scanned to its end.
+fn scanned_folder(cx: &TestAppContext, disk: &std::path::Path) -> (Stage, Page) {
     let stage = Stage::new(cx);
     let main = stage.main();
     main.resize(1100.0, 900.0);
     main.click("disk-map");
     stage.until("the page is ready", || main.shows("scan"));
-    // The agent has neither of these maps.
-    let running = super::tests::scan(900, 1, None, ScanState::Running);
-    let mut private = super::tests::scan(901, 1, None, ScanState::Done);
-    (private.name, private.needs_full_disk_access, private.progress.bytes) = ("private".into(), true, 0);
-    for status in [running, private] {
+    main.click("scan");
+    stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
+    stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.to_path_buf()]));
+    stage.until("the folder is scanned", || main.shows("scan-again") && main.shows("rings"));
+    (stage, main)
+}
+
+/// The answer shows that each button sent its own question, and a refusal is said (602, 627).
+#[gpui::test]
+fn each_button_sends_its_own_question_and_a_refusal_is_said(cx: &mut TestAppContext) {
+    use crate::link::Sink;
+    use dyno_core::disk::scan::ScanState;
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let disk = std::fs::canonicalize(tmp.path()).unwrap().join("made-up");
+    std::fs::create_dir(&disk).unwrap();
+    std::fs::write(disk.join("cut.mov"), vec![7; 4096]).unwrap();
+    let (stage, main) = scanned_folder(cx, &disk);
+    let real = stage.agent.shared().disk.scans().pop().unwrap();
+    let news = |later: u64, state: ScanState, no_access: bool, bytes: u64| {
+        let mut status = real.clone();
+        (status.seq, status.state) = (real.seq + later, state);
+        (status.needs_full_disk_access, status.progress.bytes, status.progress.unreadable) = (no_access, bytes, 2);
         stage.shell().disk_scan(status);
-    }
-    for (name, button) in [("up", "cancel"), ("private", "full-disk-access"), ("private", "read-again")] {
-        stage.until("the page has heard of it", || {
-            main.press("escape").click("pick-volume");
-            main.shows(name)
+    };
+    let settings = "This agent has no system to ask.";
+    let nothing = "Every folder of that scan was read; there is nothing to read again.";
+    // The settings can be opened where nothing was read, and beside the folders that were left out.
+    for (later, bytes, place) in [(100, 0, "no-map"), (101, 10, "unreadable")] {
+        news(later, ScanState::Done, true, bytes);
+        stage.until("the way to the settings is there", || {
+            main.shows(place) && main.shows("full-disk-access")
         });
-        main.click(name);
-        stage.until("its button is there", || main.shows(button));
-        assert!(!main.shows("trouble"));
-        main.click(button);
-        stage.until("it is said", || main.shows("trouble"));
+        main.click("full-disk-access");
+        stage.until("the agent refused the settings", || main.shows(settings));
+        main.click("dismiss").click("read-again");
+        stage.until("the agent has nothing to read again", || main.shows(nothing));
         main.click("dismiss");
+        assert!(!main.shows("trouble"));
     }
+    // To stop a scan that has ended is no fault: the answer takes the earlier trouble away.
+    main.click("read-again");
+    stage.until("there is trouble", || main.shows(nothing));
+    news(102, ScanState::Running, false, 10);
+    stage.until("it can be stopped", || main.shows("cancel"));
+    assert!(main.shows("trouble"));
+    main.click("cancel");
+    stage.until("the agent stopped it", || !main.shows("trouble"));
 }
 
 /// "Show in Finder" and "Copy path" are about the folder that is meant, and a folder that is gone is said.
@@ -669,15 +706,7 @@ fn a_folder_is_shown_by_the_system_and_its_path_is_copied(cx: &mut TestAppContex
     let disk = std::fs::canonicalize(tmp.path()).unwrap().join("made-up");
     std::fs::create_dir_all(disk.join("films")).unwrap();
     std::fs::write(disk.join("films").join("cut.mov"), vec![7; 4096]).unwrap();
-    let stage = Stage::new(cx);
-    let main = stage.main();
-    main.resize(1100.0, 900.0);
-    main.click("disk-map");
-    stage.until("the page is ready", || main.shows("scan"));
-    main.click("scan");
-    stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.clone()]));
-    stage.until("the folder is scanned", || main.shows("scan-again") && main.shows("rings"));
+    let (stage, main) = scanned_folder(cx, &disk);
     let shown = || {
         let log = crate::testrig::noted(&stage.agent.log);
         log.iter()

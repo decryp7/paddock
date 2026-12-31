@@ -586,7 +586,7 @@ fn the_small_things_of_a_folder_are_shown_alone() {
     assert!(model.leaves_out.is_empty(), "it is said of one folder only");
 }
 
-fn level(names: std::ops::Range<u32>, next: Option<u32>) -> DiskChildren {
+pub(super) fn level(names: std::ops::Range<u32>, next: Option<u32>) -> DiskChildren {
     DiskChildren {
         node: node(0, "top", NodeKind::Folder, 1000),
         children: names.map(|i| node(i, "x", NodeKind::File, 1)).collect(),
