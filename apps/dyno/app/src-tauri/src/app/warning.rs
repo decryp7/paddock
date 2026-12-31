@@ -8,7 +8,7 @@
 //! Each system may refuse the front to a program that nobody uses at that moment: macOS leaves the window where it is, Windows lets the button
 //! in the taskbar blink, and on Linux the desktop mostly marks the window as wanting something.
 
-use crate::data;
+use crate::data::{self, Outcome};
 use crate::pages::told::{last_sent, Told};
 use dyno_core::power::idle::{loses_open_work, IdleView};
 use dyno_core::power::PowerView;
@@ -81,9 +81,7 @@ impl Warning {
             let mut said = false;
             while cx.update(|cx| data::standing(cx).time()) < deadline {
                 if cx.update(|cx| notices::in_a_window(cx)) {
-                    let read = |reply| matches!(reply, Reply::Power(_)).then_some(());
-                    let told = cx.update(|cx| data::act(Request::PowerCountdownShown { deadline }, read, cx));
-                    match told.await.problem() {
+                    match cx.update(|cx| tells_the_agent(deadline, cx)).await.problem() {
                         None => return,
                         Some(why) if !std::mem::replace(&mut said, true) => {
                             log::warn!("the agent has not heard that the warning stands in a window: {}", why.message);
@@ -95,6 +93,28 @@ impl Warning {
             }
         }));
     }
+}
+
+fn tells_the_agent(deadline: Timestamp, cx: &mut App) -> Task<Outcome<()>> {
+    #[cfg(test)]
+    {
+        cx.default_global::<Said>().0 += 1;
+    }
+    let read = |reply| matches!(reply, Reply::Power(_)).then_some(());
+    data::act(Request::PowerCountdownShown { deadline }, read, cx)
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct Said(usize);
+
+#[cfg(test)]
+impl Global for Said {}
+
+/// So often the agent was told that a countdown stands in a window.
+#[cfg(test)]
+pub(super) fn said(cx: &App) -> usize {
+    cx.try_global::<Said>().map_or(0, |said| said.0)
 }
 
 /// Dyno's window can't be opened from now on, as without a screen.

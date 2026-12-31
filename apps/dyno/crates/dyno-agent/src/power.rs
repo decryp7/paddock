@@ -748,6 +748,31 @@ mod tests {
     /// A guard against a hung run, never the expected wait.
     const HANG_GUARD: Duration = Duration::from_secs(30);
 
+    /// "While a program runs" follows the very program that was chosen. Another one with its number isn't it.
+    #[test]
+    fn a_program_is_known_by_its_number_and_its_start() {
+        use dyno_core::process::ProcessRef;
+        let mut table = vec![dyno_platform::fake::process(100, "backup", 1.0)];
+        table[0].started = Measured::Value(Timestamp(7_000));
+        let of = |pid, started: Option<i64>| ProcessRef {
+            pid,
+            started: started.map(Timestamp),
+        };
+        for (what, chosen, expected) in [
+            ("it runs", of(100, Some(7_000)), Some(true)),
+            ("its number belongs to a later one", of(100, Some(6_000)), Some(false)),
+            ("its number belongs to nobody", of(101, Some(7_000)), Some(false)),
+            ("nobody knows when the chosen one began", of(100, None), None),
+        ] {
+            assert_eq!(alive(&table, chosen), expected, "{what}");
+        }
+        assert_eq!(alive(&[], of(100, Some(7_000))), None, "no table");
+        table[0].started = Measured::Unavailable {
+            reason: dyno_core::process::UnavailableReason::NotSupported,
+        };
+        assert_eq!(alive(&table, of(100, Some(7_000))), None, "nobody knows when this one began");
+    }
+
     /// Dyno ADR 0034: a hold starts and its view is read and stamped; before it is pushed, the hold is stopped and that (newer) view is
     /// pushed. The older view then arrives last and must be refused: the app ends with "not held", the state the agent ended in.
     #[test]

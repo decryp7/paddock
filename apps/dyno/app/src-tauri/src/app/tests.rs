@@ -164,6 +164,17 @@ impl Stage {
         stage
     }
 
+    /// No change of the settings can be saved until the answer is called: a folder with something in it stands where the file belongs, and no
+    /// system writes a file over that.
+    pub fn settings_cannot_be_written(&self) -> impl FnOnce() {
+        let file = Dirs::at(self.tmp.path().join("data")).settings();
+        // The agent may not have written it yet.
+        drop(std::fs::remove_file(&file));
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("in the way"), "").unwrap();
+        move || std::fs::remove_dir_all(&file).unwrap()
+    }
+
     /// The titles of what the system has shown since the test began.
     pub fn toasts(&self) -> Vec<String> {
         let shown = self.toaster.shown();
@@ -662,7 +673,7 @@ fn without_a_window_there_is_no_shutdown(cx: &mut TestAppContext) {
     stage.until("the system shows it", || stage.toasts() == ["Dyno is about to shut down"]);
     stage.cx.executor().advance_clock(Duration::from_secs(5));
     stage.cx.run_until_parked();
-    assert!(!shared.power.countdown_is_shown());
+    assert_eq!(stage.cx.read(warning::said), 0, "the agent is not told");
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::NotShown));
 }
@@ -687,6 +698,7 @@ fn a_window_that_the_system_calls_hidden_is_enough_for_a_shutdown(cx: &mut TestA
         stage.cx.executor().advance_clock(Duration::from_millis(500));
         shared.power.countdown_is_shown()
     });
+    assert!(stage.cx.read(warning::said) > 0);
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
 }

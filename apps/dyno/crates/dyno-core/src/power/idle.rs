@@ -518,34 +518,31 @@ struct Snoozed {
     last: Moment,
 }
 
-/// What becomes of a countdown at one look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Goes {
-    On,
-    Act,
-    /// It ends and nothing is carried out.
-    Over(TimedEnd, &'static str),
-}
-
 impl Countdown {
-    /// The one place that lets an action through. Each answer that isn't a clear yes ends the countdown; nothing is made up for later.
-    fn look(&self, rules: &Rules, now: Moment) -> Goes {
+    /// Whether its time is up. Whether it may still act then, [`Self::is_over`] has said before.
+    fn is_at_zero(&self, now: Moment) -> bool {
+        now.at >= self.ends
+    }
+
+    /// The one place that stops an action: why it ends and nothing is carried out. Each answer that isn't a clear yes ends the countdown;
+    /// nothing is made up for later. Every step asks this first ([`IdleMachine::end_what_is_over`]).
+    fn is_over(&self, rules: &Rules, now: Moment) -> Option<(TimedEnd, &'static str)> {
         if let Some(why) = broken(self.last, now) {
-            return Goes::Over(TimedEnd::Missed, why);
+            return Some((TimedEnd::Missed, why));
         }
         if !rules.want(&self.source, self.action) {
-            return Goes::Over(TimedEnd::Missed, CHANGED);
+            return Some((TimedEnd::Missed, CHANGED));
         }
-        if now.at < self.ends {
-            return Goes::On;
+        if !self.is_at_zero(now) {
+            return None;
         }
         if now.at.since(self.ends) > MAX_LATE_MS {
-            return Goes::Over(TimedEnd::Missed, "Dyno looked too late: the computer slept or was very busy.");
+            return Some((TimedEnd::Missed, "Dyno looked too late: the computer slept or was very busy."));
         }
         if !self.shown && loses_open_work(self.action, rules.os) {
-            return Goes::Over(TimedEnd::NotShown, NOT_SHOWN);
+            return Some((TimedEnd::NotShown, NOT_SHOWN));
         }
-        Goes::Act
+        None
     }
 }
 
@@ -808,12 +805,12 @@ impl IdleMachine {
     fn end_what_is_over(&mut self, slept: bool, now: Moment, fx: &mut Vec<IdleEffect>) {
         const SLEPT: &str = "The computer went to sleep meanwhile.";
         if let State::Counting { countdown, last_idle } = &mut self.state {
-            let goes = match slept {
-                true => Goes::Over(TimedEnd::Missed, SLEPT),
-                false => countdown.look(&self.rules, now),
+            let over = match slept {
+                true => Some((TimedEnd::Missed, SLEPT)),
+                false => countdown.is_over(&self.rules, now),
             };
             countdown.last = now;
-            if let Goes::Over(end, why) = goes {
+            if let Some((end, why)) = over {
                 fx.push(IdleEffect::HideCountdown);
                 fx.push(IdleEffect::Log(format!(
                     "countdown to {} ended without it: {why}",
@@ -1126,24 +1123,23 @@ impl IdleMachine {
                 );
             }
         }
-        let fx = match (countdown.look(&self.rules, now), &countdown.source) {
-            (Goes::Act, Source::Timed(order)) => vec![IdleEffect::Ready {
-                order: Some(order.clone()),
-            }],
-            (Goes::Act, Source::Idle) => vec![IdleEffect::Ready { order: None }],
-            // A countdown that is over has ended before this.
-            (Goes::On | Goes::Over(..), _) => vec![],
-        };
+        let ready = countdown.is_at_zero(now).then(|| IdleEffect::Ready {
+            order: match &countdown.source {
+                Source::Timed(order) => Some(order.clone()),
+                Source::Idle => None,
+            },
+        });
         let state = State::Counting {
             countdown,
             last_idle: idle,
         };
-        (state, fx)
+        (state, ready.into_iter().collect())
     }
 
-    /// Writing the note took time. The person can have cancelled meanwhile, switched it off, or shut the lid.
+    /// Writing the note took time. The person can have cancelled meanwhile, switched it off, or shut the lid: that has ended the countdown
+    /// before this. Another one can run by now, and its time isn't up.
     fn ask(&self, countdown: Countdown, last_idle: u64, now: Moment) -> (State, Vec<IdleEffect>) {
-        if countdown.look(&self.rules, now) != Goes::Act {
+        if !countdown.is_at_zero(now) {
             return (State::Counting { countdown, last_idle }, vec![]);
         }
         let (action, source) = (countdown.action, countdown.source);
@@ -1633,8 +1629,9 @@ mod tests {
         assert_eq!(m.timed_view().snoozed, Some(TimedSnooze { action, until }));
         assert!(!m.takes_timed(), "another one that is due waits");
         assert!(m.step(due(IdleAction::Sleep), T0.plus(6 * SECOND)).is_empty());
-        // Nobody is at the computer, and yet the idle rule waits for it as well: at most one of them is there for a "Cancel".
+        // Nobody is at the computer and others are due, and yet all of them wait for it: at most one is there for a "Cancel".
         for at in (10..=600).step_by(5) {
+            assert!(m.step(due(IdleAction::Sleep), T0.plus(at * SECOND)).is_empty(), "{at} s");
             assert!(tick(&mut m, inputs(5000), at).is_empty(), "{at} s");
             assert!(!matches!(m.view(), IdleView::Countdown { .. }), "{at} s");
         }
@@ -1884,7 +1881,7 @@ mod tests {
         }
         // What happens, how far each clock goes on meanwhile, how often the system is asked, and what is noted.
         type Case = (&'static str, Happens, i64, i64, usize, &'static [TimedEnd]);
-        let table: [Case; 7] = [
+        let table: [Case; 8] = [
             ("nothing", |_| vec![], 0, 0, 1, &[]),
             ("a cancel", |m| m.step(IdleEvent::Cancel, ZERO), 0, 0, 0, &[TimedEnd::Cancelled]),
             ("switched off", |m| m.step(off(), ZERO), 0, 0, 0, &[TimedEnd::Missed]),
@@ -1898,6 +1895,7 @@ mod tests {
                 &[TimedEnd::Began],
             ),
             ("a slow disk", |_| vec![], 11, 11, 0, &[TimedEnd::Missed]),
+            ("the clock is set back by a second", |_| vec![], -1, 0, 0, &[]),
             ("another clock", |_| vec![], 9, 0, 0, &[TimedEnd::Missed]),
         ];
         for from_idle in [false, true] {
