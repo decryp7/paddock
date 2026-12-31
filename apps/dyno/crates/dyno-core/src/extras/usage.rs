@@ -68,7 +68,8 @@ pub fn parse_top_power(text: &str) -> Vec<EnergySample> {
     out
 }
 
-/// Sums counters and energy per app. `apps` maps each app name to its process ids.
+/// Sums counters and energy per app. An app that a list doesn't name has `None`: `nettop` lists what has sockets, and `top` is asked for the
+/// 40 processes with the highest score, so that neither says "none" of the others. `apps` maps each app name to its process ids.
 pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, energy: Option<&[EnergySample]>) -> Cut<AppUsageRow> {
     let by_pid: HashMap<Pid, &TrafficCounter> = counters.unwrap_or_default().iter().map(|c| (c.pid, c)).collect();
     let power: HashMap<Pid, f32> = energy.unwrap_or_default().iter().map(|e| (e.pid, e.impact)).collect();
@@ -77,11 +78,12 @@ pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, e
         .filter_map(|(app, pids)| {
             let net: Vec<&&TrafficCounter> = pids.iter().filter_map(|p| by_pid.get(p)).collect();
             let en: Vec<f32> = pids.iter().filter_map(|p| power.get(p).copied()).collect();
+            let named = !net.is_empty();
             let row = AppUsageRow {
                 app: clip(app, 100),
-                bytes_in: counters.map(|_| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_in))),
-                bytes_out: counters.map(|_| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_out))),
-                energy_impact: energy.map(|_| en.iter().sum()),
+                bytes_in: named.then(|| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_in))),
+                bytes_out: named.then(|| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_out))),
+                energy_impact: (!en.is_empty()).then(|| en.iter().sum()),
             };
             let quiet = row.bytes_in.unwrap_or(0) == 0 && row.bytes_out.unwrap_or(0) == 0 && row.energy_impact.unwrap_or(0.0) <= 0.0;
             (!quiet).then_some(row)
@@ -159,6 +161,17 @@ bad    line here        x
         let rows = build(&apps, Some(&[counter(1, 3, 4)]), None).rows;
         assert_eq!(rows[0].energy_impact, None);
         assert!(build(&apps, None, None).rows.is_empty());
+        // Both were read, and each names another app: what a list doesn't name is not known, and not 0.
+        let apps = vec![("Mail".to_string(), vec![1]), ("Player".to_string(), vec![2])];
+        let rows = build(&apps, Some(&[counter(1, 3, 4)]), Some(&[EnergySample { pid: 2, impact: 2.0 }])).rows;
+        assert_eq!(
+            (rows[0].app.as_str(), rows[0].bytes_in, rows[0].energy_impact),
+            ("Mail", Some(3), None)
+        );
+        assert_eq!(
+            (rows[1].app.as_str(), rows[1].bytes_out, rows[1].energy_impact),
+            ("Player", None, Some(2.0))
+        );
     }
 
     #[test]

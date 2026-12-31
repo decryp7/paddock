@@ -685,7 +685,9 @@ impl<R: Rows> Table<R> {
                     })
             });
             cells.push(
+                // The row and the column name what stands in the cell: two cells may draw the same sign, each with its own tooltip.
                 cell(*width, column.number)
+                    .id(column.id)
                     .when(heading, |d| d.w_auto().flex_1().min_w(px(0.0)))
                     .font_weight(weight)
                     .children(sign)
