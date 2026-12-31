@@ -108,7 +108,9 @@ impl Stage {
             login,
             _tmp: tmp,
         };
-        stage.until("the agent answers", || stage.link().connected());
+        // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
+        let shell = stage.shell();
+        stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
         stage
     }
 
@@ -606,8 +608,6 @@ fn the_next_start_respects_what_the_system_switched_off(cx: &mut TestAppContext)
             let mut item = login.item.now();
             (item.state, item.made) = (Ok(found), made);
         });
-        let shell = stage.shell();
-        stage.until("the settings were heard", || shell.knows_login());
         stage.until("the entry is as it should be", || stage.login.item.now().state == Ok(then));
         assert!(says_it_starts_at_login(&stage));
         assert!(!changes(&stage).iter().any(|c| c.starts_with("service")), "nobody asked for it");
