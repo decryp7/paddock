@@ -135,7 +135,7 @@ impl Dashboard {
         let one = |(n, item): (usize, model::Unusual)| {
             let tone = if item.strong { Tone::Warning } else { Tone::Info };
             let words = div()
-                .min_w(px(0.0))
+                .flex_none()
                 .child(item.title)
                 .child(quiet().debug_selector(move || format!("unusual-more-{n}")).child(item.more));
             row(t.space.s2)

@@ -268,8 +268,6 @@ impl RenderOnce for Bars {
                 .aria_label(whole.clone().unwrap_or(short))
                 .when_some(whole, |d, whole| d.tooltip(named("bar-more", whole)))
                 .flex()
-                // In a narrow place the bar and its number go below the name, so that no number is cut off.
-                .flex_wrap()
                 .items_center()
                 .gap_x(space.s2)
                 .child(

@@ -269,8 +269,6 @@ fn hero(number: &Number, cx: &App) -> Div {
             div()
                 .debug_selector(move || said)
                 .flex()
-                // In a narrow widget the unit goes below its number.
-                .flex_wrap()
                 .min_w(px(0.0))
                 .items_baseline()
                 .gap_x(t.space.s1)
@@ -405,9 +403,7 @@ impl Place<'_> {
             .child(
                 div()
                     .debug_selector(move || place.to_string())
-                    .w(px(108.0))
-                    .h_full()
-                    .max_h(px(108.0))
+                    .size(px(108.0))
                     .child(ring.child(middle)),
             )
             .children(number.more.map(|more| muted(more, cx)))
@@ -520,7 +516,7 @@ impl Place<'_> {
         // now: what the button does.
         let label = if verdict.is_some() { "Check again" } else { "Check now" };
         let check = self
-            .button("check", Kind::Ordinary, label)
+            .button("check", Kind::Main, label)
             .off(self.off || asking)
             .on_click(move |_, _, cx| again(&source, &[Topic::Diagnosis], cx));
         let evidence = verdict.map(|_| self.leads("evidence", "See the evidence", "why-slow"));
@@ -538,6 +534,7 @@ impl Place<'_> {
             div().flex_1().min_w(px(110.0)).child(muted(*name, cx)).child(
                 div()
                     .debug_selector(|| format!("figure-{name}"))
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(value.clone()),
             )
@@ -631,7 +628,7 @@ impl Place<'_> {
                     .id(n)
                     .h(px(EVENT))
                     .w_full()
-                    .tooltip(tip(whole.trim_end().to_owned()))
+                    .tooltip(tip(whole.lines().next().unwrap_or_default().to_owned()))
             };
             range.map(one).collect::<Vec<_>>()
         });
