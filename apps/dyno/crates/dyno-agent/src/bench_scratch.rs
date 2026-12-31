@@ -86,12 +86,19 @@ fn remove_folder(folder: &Path) -> io::Result<()> {
 }
 
 /// [`remove_folder`] over what removes one entry. The number goes last: when something else can't be removed, the next start still
-/// recognises the folder.
+/// recognises the folder. As in the standard library, a link in the folder's place is never followed, and an entry that is gone by its turn is
+/// done.
 fn remove_contents(folder: &Path, remove: impl Fn(&std::fs::DirEntry) -> io::Result<()>) -> io::Result<()> {
+    if !std::fs::symlink_metadata(folder)?.is_dir() {
+        return Err(io::Error::other("something else has the folder's name now"));
+    }
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         if entry.file_name() != MARK {
-            remove(&entry)?;
+            match remove(&entry) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
         }
     }
     std::fs::remove_dir_all(folder)
@@ -165,6 +172,8 @@ impl From<io::Error> for NoFolder {
 /// A scratch folder that is removed, and forgotten, when it is dropped.
 pub struct ScratchFolder {
     path: PathBuf,
+    /// The number in its [`MARK`].
+    number: String,
     records: PathBuf,
 }
 
@@ -178,15 +187,20 @@ impl ScratchFolder {
     pub fn create(path: &Path, records: &Path, on: &OnDrive) -> Result<ScratchFolder, NoFolder> {
         on.has(path.parent().unwrap_or(path))?;
         std::fs::create_dir(path)?;
+        // Without its number nobody could clean it up after a crash: do not start then.
+        let number = mark(path).inspect_err(|_| {
+            if let Err(e) = std::fs::remove_dir_all(path) {
+                log::warn!("dyno-agent: the new scratch folder {} could not be removed: {e}", path.display());
+            }
+        })?;
         let folder = ScratchFolder {
             path: path.to_path_buf(),
+            number,
             records: records.to_path_buf(),
         };
-        // Without its number nobody could clean it up after a crash: do not start then (the drop removes the folder).
-        let identity = mark(path)?;
         let record = ScratchRecord {
             path: path.to_string_lossy().into_owned(),
-            identity,
+            identity: folder.number.clone(),
             drive: Some(on.identity.to_owned()),
         };
         bench_records::add(records, record, |r: &ScratchRecord| r.path == path.to_string_lossy())?;
@@ -219,7 +233,12 @@ impl ScratchFolder {
 
 impl Drop for ScratchFolder {
     fn drop(&mut self) {
-        let removed = remove_folder(&self.path);
+        // Another folder can have its name by now.
+        let removed = match holds(&self.path, &self.number) {
+            Ok(true) => remove_folder(&self.path),
+            Ok(false) => Err(io::Error::other("it holds another number than the one Dyno gave it")),
+            Err(e) => Err(e),
+        };
         match &removed {
             Ok(()) => log::info!("dyno-agent: scratch folder removed"),
             // That it isn't found proves nothing: the drive may have been pulled out. The next start looks for it on its drive.
@@ -497,21 +516,71 @@ mod tests {
         std::fs::remove_dir_all(&p).unwrap();
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("theirs"), b"x").unwrap();
-        // Without a number, with another one, with a longer one, and with one that can't be read.
         let number = read_records(&rec)[0].identity.clone();
-        for other in [None, Some(new_number()), Some(format!("{number}0"))] {
-            if let Some(other) = other {
-                std::fs::write(p.join(MARK), other).unwrap();
-            }
+        for other in [new_number(), format!("{number}0")] {
+            std::fs::write(p.join(MARK), other).unwrap();
             assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
             assert!(p.join("theirs").exists());
             assert_eq!(read_records(&rec).len(), 1, "it can't be recognised, so it stays in the list");
         }
+    }
+
+    #[test]
+    fn a_folder_whose_number_is_missing_or_cant_be_read_is_left_and_stays_in_the_list() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let p = d.path().join(".paddock-dyno-bench-3");
+        std::mem::forget(made(&p, &rec).unwrap());
+        std::fs::write(p.join("inside"), b"x").unwrap();
         std::fs::remove_file(p.join(MARK)).unwrap();
-        std::fs::create_dir(p.join(MARK)).unwrap();
-        assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
+        for unreadable in [false, true] {
+            if unreadable {
+                std::fs::create_dir(p.join(MARK)).unwrap();
+            }
+            assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
+            assert!(p.join("inside").exists());
+            assert_eq!(read_records(&rec).len(), 1);
+        }
+    }
+
+    #[test]
+    fn at_the_end_of_a_test_another_folder_with_the_name_is_left() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let p = d.path().join(".paddock-dyno-bench-10");
+        let folder = made(&p, &rec).unwrap();
+        std::fs::rename(&p, d.path().join("moved")).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("theirs"), b"x").unwrap();
+        drop(folder);
         assert!(p.join("theirs").exists());
         assert_eq!(read_records(&rec).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_a_folder_is_never_followed() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let (theirs, link) = (d.path().join("theirs"), d.path().join(".paddock-dyno-bench-11"));
+        std::fs::create_dir(&theirs).unwrap();
+        std::fs::write(theirs.join("document"), b"x").unwrap();
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
+        assert!(remove_folder(&link).is_err());
+        assert!(theirs.join("document").exists());
+    }
+
+    #[test]
+    fn what_is_gone_before_its_turn_does_not_stop_the_removal() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let p = d.path().join(".paddock-dyno-bench-12");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("scratch"), b"x").unwrap();
+        remove_contents(&p, |entry| {
+            std::fs::remove_file(entry.path())?;
+            std::fs::remove_file(entry.path())
+        })
+        .unwrap();
+        assert!(!p.exists());
     }
 
     /// On FAT and exFAT, Linux gives a folder a new number of its own each time it is read in.
