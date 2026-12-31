@@ -1,6 +1,6 @@
 //! How this Dyno gets newer versions of itself.
 
-use super::spec;
+use super::spec_with;
 use gpui::{App, Result};
 use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::app::Spec;
@@ -37,12 +37,11 @@ impl NewVersions {
     /// # Errors
     /// This computer gives no safe connection.
     pub fn none() -> Result<Self> {
-        let spec = Spec { updates: None, ..spec() };
         let records = Arc::new(RecordStore::new(None));
         // Nothing is fetched without a key, so the folder isn't used.
         Ok(Self {
             records,
-            ..Self::of(&spec, Path::new(""))?
+            ..Self::of(&spec_with(None), Path::new(""))?
         })
     }
 

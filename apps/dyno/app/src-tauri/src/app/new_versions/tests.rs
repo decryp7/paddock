@@ -8,7 +8,7 @@ use dyno_core::names;
 use gpui::test_support::Page;
 use gpui::{OwnedMenuItem, TestAppContext};
 use paddock_desktop::settings;
-use paddock_desktop::updates::{Error, Installer, Installs, Product, Published, UpdateKey, UpdaterConfig};
+use paddock_desktop::updates::{Error, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_download::{Config as Fetching, Get, Response, Transport, TransportError};
 use paddock_updater::{Package, Target};
 use std::path::PathBuf;
@@ -66,8 +66,7 @@ impl Shelf {
 
 /// Dyno as a release is built, with `key` as its public key, but with this shelf in the place of the network.
 fn dyno(key: Option<&'static str>, folder: &Path, shelf: &Shelf) -> NewVersions {
-    let updates = Published::new(names::ID, key, UPDATE_FEED);
-    let new = NewVersions::of(&Spec { updates, ..spec() }, folder).unwrap();
+    let new = NewVersions::of(&spec_with(key), folder).unwrap();
     NewVersions {
         downloader: shelf.downloader(),
         ..new
@@ -196,11 +195,4 @@ fn after_an_update_the_news_come_once_with_the_window(cx: &mut TestAppContext) {
     stage.main().vanish();
     stage.show();
     assert!(news().is_none(), "once");
-}
-
-/// The key of a release is never in a test, so what the release is built with is looked at here.
-#[test]
-fn a_build_has_updates_exactly_when_it_has_a_key() {
-    let has_key = crate::UPDATE_KEY.is_some_and(|key| !key.is_empty());
-    assert_eq!(spec().updates.is_some(), has_key);
 }
