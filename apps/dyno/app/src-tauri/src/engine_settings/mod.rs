@@ -3,6 +3,7 @@
 
 mod doing;
 mod helper;
+mod items;
 mod online;
 mod plugins;
 mod press;
@@ -49,6 +50,7 @@ pub fn start(cx: &mut App) {
     online::start(cx);
     press::start(cx);
     plugins::start(cx);
+    items::start(cx);
 }
 
 /// Shows the settings window, at this section when one is wanted. What the agent has is read again: another program may

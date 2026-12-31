@@ -29,13 +29,15 @@ const LOST: &str = "Dyno's agent went away before this was finished. Try again."
 /// Why nothing can be done with a value that isn't there.
 const NOT_YET: &str = "It is not known yet.";
 
-/// How long an answer counts as what is so now. Each change of it may be told beside that: then it is a [`Live::told`].
+/// How long an answer counts as what is so now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counts {
     /// It is asked for again before so much time is over.
     For(Duration),
     /// Only for the moment when it was read. It is shown with its time.
     Once,
+    /// Until the agent says that it changed. The page puts the change in, or asks again.
+    Told,
 }
 
 impl Counts {
@@ -49,6 +51,7 @@ impl Counts {
             // A clock that was set back makes nothing newer.
             Counts::For(long) => now.duration_since(at).unsigned_abs() > long,
             Counts::Once => true,
+            Counts::Told => false,
         }
     }
 }
@@ -387,7 +390,7 @@ pub(super) type Again = Rc<dyn Fn(&mut App)>;
 /// and a model of its own puts its answers into a [`Live::counting`].
 pub struct Live<T> {
     /// `None`: each change of it is told.
-    counts: Option<Counts>,
+    counts: Counts,
     kept: Option<Kept<T>>,
     /// Why the newest try gave nothing.
     trouble: Option<Trouble>,
@@ -407,15 +410,15 @@ pub struct Live<T> {
 impl<T> Live<T> {
     /// Nothing is there yet. What comes counts so long as what is so now.
     pub fn counting(counts: Counts) -> Self {
-        Self::made(Some(counts))
+        Self::made(counts)
     }
 
     /// Nothing is there yet. The agent tells each change of it, and the page puts that in ([`Live::changes`]).
     pub fn told() -> Self {
-        Self::made(None)
+        Self::made(Counts::Told)
     }
 
-    fn made(counts: Option<Counts>) -> Self {
+    fn made(counts: Counts) -> Self {
         Self {
             counts,
             kept: None,
@@ -523,7 +526,7 @@ impl<T> Live<T> {
             .kept
             .as_mut()
             .filter(|kept| answer.from.is_some() && kept.from == answer.from)?;
-        if self.counts.is_none() {
+        if self.counts == Counts::Told {
             kept.at = answer.at;
         }
         Some(change(&mut kept.value, new))
@@ -587,9 +590,9 @@ impl<T> Live<T> {
             }),
             (None, Some(why)) => Age::Old(at, why),
             (None, None) if self.asking => Age::Renews(at),
-            (None, None) => match (self.is_of(standing), self.counts.is_some_and(|c| c.is_over(at, standing.now))) {
+            (None, None) => match (self.is_of(standing), self.counts.is_over(at, standing.now)) {
                 // It is asked for because news may be missing, such as after the page was left.
-                (true, false) if self.open && self.counts.is_none() => Age::Renews(at),
+                (true, false) if self.open && self.counts == Counts::Told => Age::Renews(at),
                 (true, false) => Age::Now,
                 _ if self.open => Age::Renews(at),
                 (true, true) => Age::Then(at),

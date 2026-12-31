@@ -32,10 +32,13 @@ pub fn allowed(request: &Request) -> Result<(), CommandError> {
         Request::DiagnosticsFiles => Err(CommandError::bad(
             "Use Report a problem: it redacts the files and shows them before saving.",
         )),
-        // The layouts and the popup's values have functions of their own; the shell keeps the popup's values.
-        Request::WidgetLayout { .. } | Request::EditWidgetLayout { .. } | Request::PopoverValues { .. } => {
-            Err(CommandError::bad("Use the widget commands for layouts and the popup's values."))
+        // These have functions of their own: the previews need the dashboard's arrangement, an edit needs its revision, and the shell
+        // keeps the popup's values.
+        Request::WidgetLayout {
+            surface: DynoSurface::Dashboard,
         }
+        | Request::EditWidgetLayout { .. }
+        | Request::PopoverValues { .. } => Err(CommandError::bad("Use the widget commands for layouts and the popup's values.")),
         // The wish for live detail belongs to a window ([`AgentLink::wish`]).
         Request::Subscribe { .. } => Err(CommandError::bad(
             "A window says which readings it shows; it does not subscribe itself.",

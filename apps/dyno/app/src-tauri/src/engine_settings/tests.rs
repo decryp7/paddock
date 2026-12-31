@@ -20,7 +20,7 @@ fn at_the_agent(stage: &Stage) -> Settings {
 }
 
 /// The settings window at this section, with the values of the agent.
-fn page(stage: &Stage, section: &'static str) -> Page {
+pub(super) fn page(stage: &Stage, section: &'static str) -> Page {
     stage.cx.update(|cx| {
         show(None, cx);
         drop(settings::show_at(section, cx));
@@ -138,6 +138,8 @@ fn a_change_that_was_made_already_shows(cx: &mut TestAppContext) {
         stage.cx.read(|cx| cx.global::<This>().0.read(cx).live.last_known().and_then(watts))
     };
     stage.until("the window has it", || known() == Some(12.5));
+    stage.cx.run_until_parked();
+    assert!(!page.shows("energy.power.energy.wattsOn-wrong"), "both want the same");
 }
 
 #[gpui::test]

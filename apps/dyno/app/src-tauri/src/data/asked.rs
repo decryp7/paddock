@@ -183,6 +183,16 @@ impl<Q: Question> Asked<Q> {
         &self.live
     }
 
+    /// The value, when it is of the agent that answers now; else why not, for the button that needs it.
+    ///
+    /// # Errors
+    /// See [`Live::current`].
+    pub fn current(&self, cx: &App) -> Result<&Q::Answer, SharedString> {
+        let known = self.live.last_known().ok_or(());
+        self.live.current(&standing(cx))?;
+        known.map_err(|()| "It is not known yet.".into())
+    }
+
     /// The person changed the value: `change` puts in what they got. `None`: that didn't work, or nothing is there to change.
     pub fn takes<U, R>(&mut self, outcome: Outcome<U>, change: impl FnOnce(&mut Q::Answer, U) -> R) -> Option<R> {
         self.live.takes(outcome, change)

@@ -79,6 +79,15 @@ struct Section {
     rows: &'static [Row],
 }
 
+/// Where the system shows the icons.
+const MENU_BAR: &str = if cfg!(target_os = "macos") {
+    "Menu bar"
+} else if cfg!(windows) {
+    "Taskbar icons"
+} else {
+    "Panel icons"
+};
+
 /// Every section, in the order of the window. One without rows is a part of Dyno's own. Other parts of Dyno open a section by its id.
 const SECTIONS: &[Section] = &[
     Section {
@@ -91,6 +100,18 @@ const SECTIONS: &[Section] = &[
         id: "disk-tool",
         title: "Disk health tool",
         help: "For the wear and the health of your drives.",
+        rows: &[],
+    },
+    Section {
+        id: "menu-bar",
+        title: MENU_BAR,
+        help: "What Dyno shows there all the time.",
+        rows: &[],
+    },
+    Section {
+        id: super::POPUP,
+        title: "Popup",
+        help: "What you see when you click the icon.",
         rows: &[],
     },
     Section {
