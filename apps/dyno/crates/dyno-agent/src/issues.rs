@@ -7,7 +7,7 @@ use crate::agent::{lock, now, Shared};
 use crate::store::Store;
 use dyno_core::alarms::feed::{alarms_on, from_issue};
 use dyno_core::issues::{
-    build_overview, collapse_across_sources, crash_loops, to_jsonl, validate_export_path, window_start, Issue, IssueSource, IssueSourceId,
+    build_overview, collapse_across_sources, to_jsonl, validate_export_path, window_start, Issue, IssueSource, IssueSourceId,
     IssuesOverview, IssuesQuery, ReadTimes, SavedIssues, SourceState, SourceStatus, LOOK_BACK, MAX_DAYS, OVERLAP,
 };
 use dyno_core::protocol::{AgentError, ErrorCode};
@@ -316,8 +316,7 @@ impl IssueCentre {
     }
 }
 
-/// Stores `found` and which logs were `read` up to `at`, raises alarms for the serious new ones and refreshes the crash loops the alerts
-/// watch.
+/// Stores `found` and which logs were `read` up to `at`, and raises alarms for the serious new ones.
 ///
 /// # Errors
 /// The issues could not be stored: they are lost, and what was read counts as not read.
@@ -336,8 +335,6 @@ fn record(shared: &Shared, found: &[Issue], read: &[(IssueSourceId, Timestamp, b
         let changes = core.alarms.observe(&core.store, from_issue(i), i.at);
         crate::sampler::push_alarm_changes(shared, changes);
     }
-    let recent = core.store.issues(at.minus(2 * HOUR), at, 2_000).unwrap_or_default();
-    core.crash_loops = crash_loops(&recent, at);
     Ok(())
 }
 

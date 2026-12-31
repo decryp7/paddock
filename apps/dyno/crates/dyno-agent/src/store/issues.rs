@@ -2,7 +2,7 @@
 //! (the programs seen on this machine) and `baseline_startup` (startup entries seen). Added next to the v1 tables with
 //! `IF NOT EXISTS`, so older databases gain them on open and nothing existing changes.
 
-use super::{json, parse, Result, Store};
+use super::{document, json, parse, understood, Result, Store, StoreError};
 use dyno_core::issues::{Issue, IssueKind, ReadTimes};
 use dyno_core::time::Timestamp;
 use dyno_core::unusual::baseline::{Change, Entry};
@@ -56,8 +56,8 @@ impl Store {
         let mut st = self
             .conn
             .prepare_cached("SELECT data FROM issues WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC, id LIMIT ?3")?;
-        let rows = st.query_map(params![from.millis(), to.millis(), i64::from(limit)], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse::<Issue>(&s)).collect())
+        let rows = st.query_map(params![from.millis(), to.millis(), i64::from(limit)], |r| document(r, 0))?;
+        understood("problems", rows)
     }
 
     /// Which times of the logs were read, as far as that can be true at `now` ([`ReadTimes::at_most`]). What is damaged counts as not read.
@@ -88,15 +88,16 @@ impl Store {
 
     /// The baseline as stored.
     pub fn load_baseline(&self) -> Result<StoredBaseline> {
-        let since = self.meta(SINCE_KEY)?.and_then(|v| v.parse::<i64>().ok()).map(Timestamp);
+        let since = match self.meta(SINCE_KEY)? {
+            None => None,
+            Some(at) => Some(Timestamp(
+                at.parse().map_err(|_| StoreError::Damaged("day since when programs are known"))?,
+            )),
+        };
         let mut st = self.conn.prepare("SELECT data FROM baseline")?;
-        let entries = st
-            .query_map([], |r| r.get::<_, String>(0))?
-            .filter_map(|r| r.ok())
-            .filter_map(|s| parse::<Entry>(&s))
-            .collect();
+        let entries = understood("known programs", st.query_map([], |r| document(r, 0))?)?;
         let mut st = self.conn.prepare("SELECT id FROM baseline_startup")?;
-        let startup = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect();
+        let startup = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok((since, entries, self.meta(STARTUP_KEY)?.map(|_| startup)))
     }
 

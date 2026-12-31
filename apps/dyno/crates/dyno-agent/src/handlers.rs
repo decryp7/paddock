@@ -317,7 +317,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::CancelJob { id } => Ok(Reply::JobCancelled(shared.jobs.cancel(id))),
         Request::JobResult { id } => shared.jobs.output(id).map(|o| Reply::JobOutput(Box::new(o))),
         Request::SaveIssues { path, days } => crate::issues::save(shared, &path, days).map(Reply::IssuesSaved),
-        Request::Unusual => Ok(Reply::Unusual(Box::new(shared.unusual.overview(shared)))),
+        Request::Unusual => shared.unusual.overview(shared).map(|o| Reply::Unusual(Box::new(o))),
         Request::ForgetBaseline => shared.unusual.forget(shared).map(|o| Reply::Unusual(Box::new(o))),
         Request::Alarms { filter } => {
             let t = now();
@@ -713,7 +713,8 @@ fn anomalies(shared: &Shared) -> Result<Vec<dyno_core::anomaly::Anomaly>, AgentE
     let points = core.store.points(Tier::Minute, t.minus(6 * HOUR), t).map_err(internal)?;
     let mut out = anomaly::memory_growth(&rows);
     out.extend(anomaly::periodic_spikes(&points, &rows));
-    out.extend(core.crash_loops.clone());
+    let crashes = core.store.issues(t.minus(2 * HOUR), t, 2_000).map_err(internal)?;
+    out.extend(dyno_core::issues::crash_loops(&crashes, t));
     Ok(out)
 }
 
@@ -1130,6 +1131,30 @@ mod tests {
             !there && notes.iter().any(|n| n.contains("changes of the alarms could not be read")),
             "the problem report says it: {notes:?}"
         );
+    }
+
+    /// "No crash loop" is an answer; that nobody could look is none.
+    #[test]
+    fn a_crash_loop_is_said_and_so_is_that_nobody_knows() {
+        use dyno_core::issues::{Issue, IssueKind, IssueSourceId};
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let crash = |n: i64| {
+            let at = now().minus(n * 1_000);
+            Issue::new(IssueSourceId::MacReports, at, IssueKind::AppCrash, "Loopy", "t", "", &n.to_string())
+        };
+        lock(&shared.core).store.put_issues(&[crash(1), crash(2), crash(3)]).unwrap();
+        let found = anomalies(&shared).unwrap();
+        assert!(found.iter().any(|a| a.id == "restartLoop:Loopy"), "{found:?}");
+        lock(&shared.core).store.loses("issues");
+        assert!(anomalies(&shared).is_err());
     }
 
     /// Whether `m` is locked by someone (a `try_lock` that would block).

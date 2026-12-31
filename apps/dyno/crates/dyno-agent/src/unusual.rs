@@ -3,6 +3,7 @@
 //! and writes one activity line for a program that just became unusual. Observe-only: it explains and never acts.
 
 use crate::agent::{lock, now, Shared};
+use crate::store::StoreError;
 use dyno_core::activity::ActivityKind;
 use dyno_core::names;
 use dyno_core::os::Os;
@@ -37,8 +38,26 @@ pub fn current_os() -> Os {
 
 struct State {
     baseline: Baseline,
+    /// Why the store's baseline could not be read. The one here is empty then and not compared with.
+    unread: Option<String>,
     /// The list as it was read last. `None` in it: it could not be read.
     startup: Option<(Instant, Option<Vec<StartupObs>>)>,
+}
+
+impl State {
+    fn reads(&mut self, store: &crate::store::Store) {
+        match store.load_baseline() {
+            Ok((since, entries, startup)) => (self.baseline, self.unread) = (Baseline::restore(since, entries, startup), None),
+            Err(e @ StoreError::Damaged(_)) => {
+                log::error!("dyno-agent: {e}; Dyno learns again which programs are usual");
+                (self.baseline, self.unread) = (Baseline::default(), None);
+            }
+            Err(e) => {
+                log::error!("dyno-agent: could not read the known programs: {e}; nothing is compared until they can be read");
+                self.unread = Some(e.to_string());
+            }
+        }
+    }
 }
 
 /// The baseline and its schedule.
@@ -47,18 +66,16 @@ pub struct UnusualCentre {
 }
 
 impl UnusualCentre {
-    /// Restores the baseline from the store (a damaged store starts a new one).
+    /// Restores the baseline from the store. A store that can't be read is asked again at each look: a new baseline in its place would
+    /// be written over the one that Dyno learned.
     pub fn load(store: &crate::store::Store) -> UnusualCentre {
-        let baseline = match store.load_baseline() {
-            Ok((since, entries, startup)) => Baseline::restore(since, entries, startup),
-            Err(e) => {
-                log::error!("dyno-agent: could not read the program baseline: {e}");
-                Baseline::default()
-            }
+        let mut state = State {
+            baseline: Baseline::default(),
+            unread: None,
+            startup: None,
         };
-        UnusualCentre {
-            state: Mutex::new(State { baseline, startup: None }),
-        }
+        state.reads(store);
+        UnusualCentre { state: Mutex::new(state) }
     }
 
     /// One look at the process table.
@@ -75,6 +92,16 @@ impl UnusualCentre {
         let settings = lock(&shared.core).settings.unusual;
         if !settings.enabled {
             return;
+        }
+        {
+            let core = lock(&shared.core);
+            let mut st = lock(&self.state);
+            if st.unread.is_some() {
+                st.reads(&core.store);
+            }
+            if st.unread.is_some() {
+                return;
+            }
         }
         let t = now();
         let processes = lock(&shared.core).latest.processes.clone();
@@ -165,9 +192,19 @@ impl UnusualCentre {
     }
 
     /// The page's data.
-    pub fn overview(&self, shared: &Shared) -> UnusualOverview {
+    ///
+    /// # Errors
+    /// The known programs can't be read, so nobody can say which ones are new.
+    pub fn overview(&self, shared: &Shared) -> Result<UnusualOverview, AgentError> {
         let settings = lock(&shared.core).settings.unusual;
-        lock(&self.state).baseline.overview(now(), &settings)
+        let state = lock(&self.state);
+        match &state.unread {
+            Some(why) => Err(AgentError::new(
+                ErrorCode::Internal,
+                format!("Dyno could not read the programs it knows, so it can't say which ones are new ({why}). It tries again every half minute."),
+            )),
+            None => Ok(state.baseline.overview(now(), &settings)),
+        }
     }
 
     /// Forgets the baseline (learning starts again at the next look).
@@ -178,6 +215,7 @@ impl UnusualCentre {
             .map_err(|e| AgentError::new(ErrorCode::Internal, e.to_string()))?;
         let mut st = lock(&self.state);
         st.baseline.forget();
+        st.unread = None;
         Ok(st.baseline.overview(now(), &core.settings.unusual))
     }
 }
@@ -346,6 +384,7 @@ mod budget_tests {
         let centre = UnusualCentre {
             state: Mutex::new(State {
                 baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                unread: None,
                 startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
@@ -360,6 +399,40 @@ mod budget_tests {
         assert_eq!(result, Ok(()));
         centre.look(&shared);
         assert!(!lock(&centre.state).baseline.is_new(&key), "a stored look keeps it");
+    }
+
+    /// 1.1.0 began to learn again when the store could not be read, and wrote that over what it had learned.
+    #[test]
+    fn known_programs_that_cannot_be_read_are_not_forgotten() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        lock(&shared.core).latest.processes = vec![process(100, "known", 1.0)];
+        let sql = |sql: &str| lock(&shared.core).store.exec_for_test(sql);
+        let first = UnusualCentre::load(&lock(&shared.core).store);
+        first.look(&shared);
+        sql("ALTER TABLE baseline RENAME TO away");
+        let centre = UnusualCentre::load(&lock(&shared.core).store);
+        lock(&shared.core).latest.processes = vec![process(101, "another", 1.0)];
+        centre.look(&shared);
+        let why = centre.overview(&shared).unwrap_err().message;
+        assert!(why.contains("could not read the programs it knows"), "{why}");
+        sql("ALTER TABLE away RENAME TO baseline");
+        centre.look(&shared);
+        let read = centre.overview(&shared).unwrap();
+        assert_eq!(read.known, 2, "the one from before too: {read:?}");
+        // Rows that nobody understands don't come back: Dyno learns again, and lists nothing until then.
+        sql("UPDATE baseline SET data = '?'");
+        let again = UnusualCentre::load(&lock(&shared.core).store);
+        again.look(&shared);
+        let read = again.overview(&shared).unwrap();
+        assert!(read.learning.active && read.items.is_empty(), "{read:?}");
     }
 
     /// DY-5 (ADR 0108, guard D): a look that finds N new programs checks their signatures in one call of the signature port,
@@ -387,6 +460,7 @@ mod budget_tests {
         let centre = UnusualCentre {
             state: Mutex::new(State {
                 baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                unread: None,
                 startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
@@ -417,6 +491,7 @@ mod budget_tests {
         let centre = UnusualCentre {
             state: Mutex::new(State {
                 baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                unread: None,
                 startup: Some((Instant::now(), Some(vec![]))),
             }),
         };
@@ -449,6 +524,7 @@ mod budget_tests {
         let centre = UnusualCentre {
             state: Mutex::new(State {
                 baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
+                unread: None,
                 startup: Some((Instant::now(), Some(vec![]))),
             }),
         };

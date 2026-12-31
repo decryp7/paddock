@@ -2,7 +2,7 @@
 //! and hourly rollups built from the tier below when a bucket closes (ADR 0008). Rollups read the lower tier from the
 //! database, so they survive restarts and fill gaps (a bounded number of missed buckets are caught up).
 
-use crate::store::{Result, Store};
+use crate::store::{Result, Store, StoreError};
 use dyno_core::grouping::AppGroup;
 use dyno_core::history::{core_bucket_from, downsample, downsample_cores, point_from, AppMinute, Tier, RAW_STEP_MS, TOP_APPS_PER_MINUTE};
 use dyno_core::metrics::SystemSample;
@@ -188,6 +188,14 @@ impl HistoryWriter {
     }
 }
 
+/// A stretch of which nothing can be understood stays a gap, as the log says: the history after it goes on.
+fn or_a_gap<T>(read: Result<Vec<T>>) -> Result<Vec<T>> {
+    match read {
+        Err(StoreError::Damaged(_)) => Ok(Vec::new()),
+        read => read,
+    }
+}
+
 /// Builds the buckets that closed since the last pass, tier by tier.
 pub fn roll_up(store: &Store, now: Timestamp) -> Result<()> {
     for (dest, src) in LEVELS {
@@ -199,11 +207,11 @@ pub fn roll_up(store: &Store, now: Timestamp) -> Result<()> {
         }
         let mut from = done.unwrap_or(end.millis() - width).max(end.millis() - MAX_CATCH_UP * width);
         while from < end.millis() {
-            let pts = store.points(src, Timestamp(from), Timestamp(from + width))?;
+            let pts = or_a_gap(store.points(src, Timestamp(from), Timestamp(from + width)))?;
             for p in downsample(&pts, width) {
                 store.put_point(dest, &p)?;
             }
-            let cores = store.core_points(src, Timestamp(from), Timestamp(from + width))?;
+            let cores = or_a_gap(store.core_points(src, Timestamp(from), Timestamp(from + width)))?;
             for c in downsample_cores(&cores, width) {
                 store.put_core_point(dest, &c)?;
             }
@@ -319,6 +327,21 @@ mod tests {
         w.record_disks(&store, &s).unwrap();
         assert_eq!(store.disk_free(Timestamp(0), Timestamp(HOUR)).unwrap().len(), 1);
         w.prune(&store, Default::default(), Timestamp(MINUTE)).unwrap();
+    }
+
+    /// One stretch that nobody can read, after a newer Dyno for example, doesn't end the history.
+    #[test]
+    fn the_history_goes_on_after_a_stretch_that_is_not_understood() {
+        let store = Store::memory().unwrap();
+        store.set_meta(&meta_key(Tier::Minute), "0").unwrap();
+        raw(&store, 1_000, 50.0);
+        raw(&store, MINUTE + 1_000, 60.0);
+        store.exec_for_test("UPDATE points SET data = '?' WHERE at = 1000");
+        roll_up(&store, Timestamp(2 * MINUTE)).unwrap();
+        let minutes = store.points(Tier::Minute, Timestamp(0), Timestamp(HOUR)).unwrap();
+        assert_eq!(minutes.iter().map(|p| p.cpu).collect::<Vec<_>>(), [60.0]);
+        store.loses("points");
+        assert!(roll_up(&store, Timestamp(3 * MINUTE)).is_err());
     }
 
     /// Review P2-1: a tick whose commit fails says so, and the writer forgets nothing it did not store: the next tick writes the

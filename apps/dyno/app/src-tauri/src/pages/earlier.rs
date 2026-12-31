@@ -234,7 +234,10 @@ impl Earlier {
             .on_click(cx.listener(|note, _, _, cx| note.close(cx)));
         let line = |(n, line): (usize, Behind)| {
             let way = line.again.map(Way::to).and_then(|way| Some((way, way.name()?)));
-            let leads = way.map(|(way, name)| Button::new(("again", n), Kind::Quiet, name).on_click(move |_, _, cx| way.goes(cx)));
+            let leads = way.map(|(way, name)| {
+                let to = Button::new(("again", n), Kind::Quiet, name.clone()).on_click(move |_, _, cx| way.goes(cx));
+                div().flex_none().debug_selector(move || format!("again-{name}")).child(to)
+            });
             row(t.space.s3)
                 .flex_none()
                 .child(said(t.text.body, format!("• {}", line.what)).flex_1().min_w(px(0.0)))

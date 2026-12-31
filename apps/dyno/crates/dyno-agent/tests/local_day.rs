@@ -313,6 +313,23 @@ fn the_agents_report_files_name_the_zone_in_use() {
     assert!(zone.text.contains("UTC+08:00"), "{}", zone.text);
 }
 
+/// A part that can't be read is a note, not a file that says there was nothing.
+#[test]
+fn what_the_report_files_cannot_read_is_said() {
+    let h = Harness::start(None);
+    let db = rusqlite::Connection::open(h.shared().dirs.database()).unwrap();
+    db.execute_batch("ALTER TABLE activity RENAME TO away; ALTER TABLE alerts RENAME TO away2")
+        .unwrap();
+    let bundle = dyno_agent::diagnostics::collect(&h.shared());
+    for (file, note) in [
+        ("activity.json", "What Dyno recorded recently could not"),
+        ("alerts.json", "The recent alerts could not"),
+    ] {
+        assert!(bundle.files.iter().all(|f| f.name != file), "{file}");
+        assert!(bundle.notes.iter().any(|n| n.contains(note)), "{:?}", bundle.notes);
+    }
+}
+
 /// The logs of both processes are the report's own `Logs` section (read from the app's log folder, redacted with the rest); the
 /// agent's files hold none, so a harness can never copy a machine's real logs into a report (ER-14).
 #[test]

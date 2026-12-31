@@ -350,9 +350,6 @@ pub struct Core {
     pub alarms: crate::alarms::AlarmCentre,
     /// The flight recorder.
     pub recorder: crate::recorder::Recorder,
-    /// Apps that are crashing repeatedly now (refreshed after each read of the OS logs); the crash-loop alert and the
-    /// health report read them.
-    pub crash_loops: Vec<dyno_core::anomaly::Anomaly>,
     /// What became of the earlier Dyno's history at this start.
     pub old_history: dyno_core::old_history::OldHistory,
     /// The user's local time zone (from the platform): every local day, hour and minute goes through it.
@@ -757,7 +754,6 @@ impl Shared {
             counter: 0,
             alarms,
             recorder: crate::recorder::Recorder::new(),
-            crash_loops: Vec::new(),
             old_history,
             zone,
         };
@@ -780,9 +776,15 @@ impl Shared {
             core.log(t, ActivityKind::System, "Benchmark history reset".into(), n);
         }
         let unusual = crate::unusual::UnusualCentre::load(&core.store);
-        let saved_cpu_energy = crate::helper_readers::counters::parse_saved(
-            core.store.meta(crate::helper_readers::counters::META_KEY).ok().flatten().as_deref(),
-        );
+        let saved_cpu_energy = match core.store.meta(crate::helper_readers::counters::META_KEY) {
+            Ok(saved) => Some(crate::helper_readers::counters::parse_saved(saved.as_deref())),
+            Err(e) => {
+                log::error!(
+                    "dyno-agent: the energy totals of the processor could not be read: {e}; they are not written until the next start"
+                );
+                None
+            }
+        };
         let power_marker = dirs.root().join("keep-awake.active");
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         // The user's own folder, not one that somebody named (tests, development agents): only the user's agent uses this computer's

@@ -136,6 +136,8 @@ struct State {
 /// The helper's temperatures, fans and CPU energy, kept between reads. `active` is false where the helper has nothing to add (not
 /// macOS, or a test agent that must not touch the machine): then nothing is read and nothing is claimed.
 pub struct HelperClimate {
+    /// Whether the totals are saved.
+    keeps: bool,
     active: bool,
     reading: Mutex<HelperFirst<MacCounters>>,
     state: Mutex<State>,
@@ -153,16 +155,17 @@ pub fn parse_saved(text: Option<&str>) -> BTreeMap<i64, f64> {
 }
 
 impl HelperClimate {
-    /// A climate over `port`; `saved` is what the database held.
-    pub fn new(port: Box<dyn HelperPort>, active: bool, saved: BTreeMap<i64, f64>) -> HelperClimate {
+    /// A climate over `port`; `saved` is what the database held. `None`: it could not be read, and then nothing is written over it.
+    pub fn new(port: Box<dyn HelperPort>, active: bool, saved: Option<BTreeMap<i64, f64>>) -> HelperClimate {
         HelperClimate {
+            keeps: saved.is_some(),
             active,
             reading: Mutex::new(HelperFirst::new(MacCounters { active }, port)),
             state: Mutex::new(State {
                 view: None,
                 at: None,
                 epoch: 0,
-                meter: CpuEnergyMeter::new(saved),
+                meter: CpuEnergyMeter::new(saved.unwrap_or_default()),
                 live_via: ReadVia::Local,
             }),
         }
@@ -305,7 +308,7 @@ pub fn spawn_worker(shared: &std::sync::Arc<crate::agent::Shared>) -> std::io::R
             if shared.climate.due(now) {
                 let zone = crate::agent::lock(&shared.core).zone.clone();
                 let days = shared.climate.refresh(now, zone.as_ref());
-                if let Some(days) = days {
+                if let Some(days) = days.filter(|_| shared.climate.keeps) {
                     match serde_json::to_string(&days) {
                         // The agent may have stopped during the read (a stop does not wait for it): then nothing is written.
                         Ok(json) => match shared.write_unless_stopped(|core| core.store.set_meta(META_KEY, &json)) {
@@ -392,7 +395,7 @@ mod tests {
         use crate::helper_first::testkit::{centre, port, Net};
         let net = Net::new(up, answers);
         let c = centre(&net, &paddock_jobs::time::FakeClock::new());
-        (HelperClimate::new(port(&c), true, BTreeMap::new()), net)
+        (HelperClimate::new(port(&c), true, Some(BTreeMap::new())), net)
     }
 
     #[test]
@@ -512,7 +515,7 @@ mod tests {
     #[test]
     fn an_inactive_climate_reads_nothing_and_claims_nothing() {
         use crate::helper_first::OffPort;
-        let c = HelperClimate::new(Box::new(OffPort), false, BTreeMap::new());
+        let c = HelperClimate::new(Box::new(OffPort), false, Some(BTreeMap::new()));
         assert!(!c.due(T0));
         assert!(c.refresh(T0, &UTC).is_none());
         let mut sample = blank();

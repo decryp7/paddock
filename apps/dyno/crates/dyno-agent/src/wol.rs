@@ -402,7 +402,12 @@ impl WolCentre {
         let sent_ok = o.sent.iter().any(|r| r.sent > 0) && o.sent.iter().all(|r| r.error.is_none());
         let ok = if o.tested { o.answered.is_some() } else { sent_ok };
         let core = lock(&shared.core);
-        let Ok(devices) = core.store.wol_devices() else { return };
+        let devices = match core.store.wol_devices() {
+            Ok(devices) => devices,
+            Err(e) => {
+                return log::warn!(target: "dyno_agent::wol", "could not save how the wake of device {id} ended: the computers can't be read: {e}")
+            }
+        };
         let Some(mut d) = devices.into_iter().find(|d| d.id == id) else {
             return;
         };

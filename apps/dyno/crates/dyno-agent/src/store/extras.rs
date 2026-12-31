@@ -1,7 +1,7 @@
 //! The `changes` table (software and startup changes the extras noticed), added next to the v1 tables with
 //! `IF NOT EXISTS`, so older databases gain it on open.
 
-use super::{Result, Store};
+use super::{understood, Result, Store};
 use dyno_core::extras::changes::{Change, ChangeKind};
 use dyno_core::time::Timestamp;
 use rusqlite::params;
@@ -49,24 +49,10 @@ impl Store {
             .conn
             .prepare_cached("SELECT at, kind, title, detail FROM changes WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC LIMIT 2000")?;
         let rows = st.query_map(params![from.millis(), to.millis()], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
+            let (at, title, detail) = (Timestamp(r.get(0)?), r.get(2)?, r.get(3)?);
+            Ok(kind_from(&r.get::<_, String>(1)?).map(|kind| Change { at, kind, title, detail }))
         })?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(at, kind, title, detail)| {
-                Some(Change {
-                    at: Timestamp(at),
-                    kind: kind_from(&kind)?,
-                    title,
-                    detail,
-                })
-            })
-            .collect())
+        understood("changes", rows)
     }
 }
 
