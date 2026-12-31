@@ -10,7 +10,7 @@ pub use scroll::{Scroll, THUMB};
 use crate::button::{Button, Kind, focus_ring};
 use crate::menu::{self, At, Entry};
 use crate::number::Region;
-use crate::press::Clicks;
+use crate::press::{Clicks, counts};
 use crate::text::t;
 use crate::theme::{Contrast, TextSize, Theme};
 use crate::tip::{named, tip};
@@ -775,15 +775,14 @@ impl<R: Rows> Table<R> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |table, e: &MouseDownEvent, window, cx| {
+                    // A row that has come under the pointer since the first click is neither chosen nor opened.
+                    let row = format!("{} {id:?}", cx.entity_id());
+                    if !counts(e, row, window, cx) {
+                        return;
+                    }
                     table.focus.focus(window, cx);
-                    let first = table.selected().cloned();
                     table.choose(place, e.modifiers.shift, cx);
-                    // The second click opens what the first one chose, not a row that has come there since.
-                    if let Some(key) = table
-                        .rows
-                        .key(place)
-                        .filter(|key| e.click_count == 2 && first.as_ref() == Some(key))
-                    {
+                    if let Some(key) = table.rows.key(place).filter(|_| e.click_count == 2) {
                         cx.emit(Event::Opened(key));
                     }
                 }),

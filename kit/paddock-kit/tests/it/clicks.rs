@@ -142,7 +142,7 @@ impl Things {
 }
 
 impl Render for Things {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let words = self.words();
         let did = |words: &'static str| {
             let did = self.did.clone();
@@ -188,6 +188,7 @@ impl Render for Things {
             .flex()
             .flex_col()
             .items_start()
+            .child(gpui::focus::base(window, cx))
             .children(above)
             .children((self.now.is_there || is_list).then_some(thing))
     }
@@ -336,7 +337,47 @@ fn enter_and_the_space_bar_click_once(cx: &mut TestAppContext) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// The first click chooses a row, and the second opens that one. Rows may change places in between.
+/// What was done by a click and a second one at the same place, as quick as in a double click. In between it became this.
+fn done_by_two(shown: &Shown, then: Now) -> Vec<String> {
+    let at = shown.page.bounds(shown.name).unwrap().center();
+    shown.did.borrow_mut().clear();
+    shown.page.click_at(at);
+    shown.becomes(then);
+    shown.page.click_again_at(at);
+    shown.did.borrow().clone()
+}
+
+/// The second click counts for the thing that the first one hit, wherever a step or a page is changed quickly. What has come under the
+/// pointer since is not pressed, and a click a moment later presses it.
+#[gpui::test]
+fn the_second_click_counts_only_for_what_the_first_one_hit(cx: &mut TestAppContext) {
+    let low = Now { is_low: true, ..FIRST };
+    let mut faults = Vec::new();
+    // An entry closes its menu.
+    for thing in ALL.into_iter().filter(|thing| *thing != Thing::Entry) {
+        let shown = Shown::new(thing, cx);
+        for (then, expected) in [(FIRST, vec!["own", "own"]), (low, vec!["own"])] {
+            shown.becomes(FIRST);
+            let did = done_by_two(&shown, then);
+            if did != expected {
+                faults.push(format!("{thing:?}, {then:?}: {did:?}, not {expected:?}"));
+            }
+        }
+        shown.becomes(FIRST);
+        let at = shown.page.bounds(shown.name).unwrap().center();
+        shown.becomes(low);
+        shown.did.borrow_mut().clear();
+        shown.page.click_at(at);
+        assert_eq!(*shown.did.borrow(), ["next"], "{thing:?}: a click of its own");
+        // Now the other one was hit, and no longer the thing.
+        shown.becomes(FIRST);
+        shown.page.click_again_at(at);
+        assert_eq!(*shown.did.borrow(), ["next"], "{thing:?}: what an earlier click hit");
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The first click chooses a row, and the second opens that one. Rows may change places in between: then the one chosen stays so.
 #[gpui::test]
 fn a_double_click_opens_the_row_that_the_first_click_chose(cx: &mut TestAppContext) {
     let low = Now { is_low: true, ..FIRST };
@@ -353,16 +394,19 @@ fn a_double_click_opens_the_row_that_the_first_click_chose(cx: &mut TestAppConte
             })
         });
         let row = shown.page.bounds("row-0").unwrap().center();
-        let mut window = VisualTestContext::from_window(shown.window.into(), &shown.cx);
-        window.simulate_click(row, Modifiers::default());
+        shown.page.click_at(row);
         shown.becomes(then);
-        window.simulate_event(MouseDownEvent {
-            position: row,
-            button: MouseButton::Left,
-            click_count: 2,
-            ..MouseDownEvent::default()
-        });
+        shown.page.click_again_at(row);
         assert_eq!(*opened.borrow(), expected);
+        let chosen = rows.read_with(&shown.cx, |rows, _| rows.selected().copied());
+        assert_eq!(chosen, Some("own"));
+        shown.page.click_at(row);
+        let now = shown.cx.read(|cx| rows.read(cx).rows().names[0]);
+        assert_eq!(
+            rows.read_with(&shown.cx, |rows, _| rows.selected().copied()),
+            Some(now),
+            "a click of its own"
+        );
         drop(heard);
     }
 }

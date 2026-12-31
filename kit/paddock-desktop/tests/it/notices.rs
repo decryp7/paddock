@@ -460,6 +460,31 @@ fn a_message_of_the_quiet_hours_waits_for_the_person(cx: &mut TestAppContext) {
     assert!(app.system.shown().is_empty());
 }
 
+/// The cross of the next one comes to where the last one was. The second click of a double click counts for it all the same.
+#[gpui::test]
+fn quick_clicks_on_one_spot_close_one_message_after_the_other(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    for cause in ["a", "b", "c"] {
+        app.say(cause, NoticeSeverity::Error, cause);
+    }
+    let main = app.main();
+    let crosses = || {
+        (1..=3)
+            .filter_map(|n| main.bounds(&format!("notice-dismiss-{n}")))
+            .collect::<Vec<_>>()
+    };
+    let at = crosses()
+        .into_iter()
+        .max_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+        .unwrap()
+        .center();
+    assert_eq!(crosses().len(), 3);
+    main.click_at(at);
+    assert!(crosses().len() == 2 && crosses().iter().any(|cross| cross.contains(&at)));
+    main.click_again_at(at).click_again_at(at);
+    assert_eq!(crosses().len(), 0);
+}
+
 #[gpui::test(iterations = 20)]
 fn what_somebody_reads_stays_open_and_in_its_place(cx: &mut TestAppContext) {
     let app = App::new(cx);
