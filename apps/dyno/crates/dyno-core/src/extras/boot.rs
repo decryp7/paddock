@@ -222,6 +222,8 @@ pub fn verdict(boots: &[BootRow]) -> Option<String> {
         return None;
     }
     let ratio = last_secs / median;
+    // 16.5 s stands beside the sentence, and as a whole number that is 17.
+    let (last_secs, median) = (last_secs.round(), median.round());
     Some(if ratio >= 1.5 {
         format!(
             "The last recorded start-up took {last_secs:.0} s, {:.0} % longer than the usual {median:.0} s.",
@@ -316,6 +318,11 @@ mod tests {
         let mut same = usual.to_vec();
         same.push(boot(5, Some(43.0)));
         assert!(verdict(&same).unwrap().contains("about the usual"));
+        let half = [boot(9, Some(16.5)), boot(1, Some(13.6)), boot(2, Some(13.6)), boot(3, Some(13.6))];
+        assert_eq!(
+            verdict(&half).unwrap(),
+            "The last recorded start-up took 17 s, about the usual 14 s."
+        );
         let mut fast = usual.to_vec();
         fast.push(boot(5, Some(20.0)));
         assert!(verdict(&fast).unwrap().contains("faster"));
