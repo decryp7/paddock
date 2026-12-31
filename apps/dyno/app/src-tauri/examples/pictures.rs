@@ -20,6 +20,8 @@ use dyno_agent::store::Store;
 use dyno_app_lib::agent_start::{Paces, Parts};
 use dyno_app_lib::shell::NoPixels;
 use dyno_app_lib::{app, pages, VERSION};
+use dyno_core::alerts::{Alert, AlertKind};
+use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, HistoryPoint, Tier};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::process::Measured;
@@ -165,6 +167,15 @@ fn past(store: &Store, now: Timestamp) {
         ready_secs: Some(22.0),
     };
     store.put_boot(&boot).unwrap();
+    let alert = Alert {
+        id: "busy".into(),
+        at: Timestamp(end - 2 * HOUR),
+        kind: AlertKind::LongHighCpu,
+        severity: Severity::Warning,
+        title: "The processor is busy".into(),
+        detail: "Above 90 % for 10 minutes".into(),
+    };
+    store.put_alert(&alert).unwrap();
     let event = |back, kind, label: &str| TimelineEvent {
         at: Timestamp(end - back),
         kind,

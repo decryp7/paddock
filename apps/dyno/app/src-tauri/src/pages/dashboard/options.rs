@@ -42,6 +42,8 @@ struct Options {
     /// The limits of the two warnings, for a widget that shows one value.
     limits: Option<[Entity<InputState>; 2]>,
     wrong: Option<SharedString>,
+    /// The agent stores it now.
+    saving: bool,
 }
 
 /// The metrics that this widget can show: those of its kind, and the one that it has.
@@ -115,6 +117,7 @@ impl Options {
             length,
             limits,
             wrong: None,
+            saving: false,
         }
     }
 
@@ -131,18 +134,37 @@ impl Options {
         Ok(widget)
     }
 
+    /// The window stays open until it is stored, so that nothing typed is lost.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.chosen(cx) {
-            Ok(widget) => {
-                let id = self.id.clone();
-                self.board.update(cx, |board, cx| board.edit(Edit::Replace { id, widget }, cx));
-                window.remove_window();
-            }
-            Err(why) => {
-                self.wrong = Some(why);
-                cx.notify();
-            }
+        if self.saving {
+            return;
         }
+        let widget = match self.chosen(cx) {
+            Ok(widget) => widget,
+            Err(why) => return self.is_wrong(why, cx),
+        };
+        let id = self.id.clone();
+        let stored = self
+            .board
+            .update(cx, |board, cx| board.edit_or_why(Edit::Replace { id, widget }, cx));
+        (self.saving, self.wrong) = (true, None);
+        cx.notify();
+        cx.spawn_in(window, async move |options, cx| {
+            let stored = stored.await;
+            let told = options.update_in(cx, |options, window, cx| match stored {
+                Ok(()) => window.remove_window(),
+                Err(why) => options.is_wrong(why, cx),
+            });
+            if told.is_err() {
+                log::debug!("the options were closed before the widget was stored");
+            }
+        })
+        .detach();
+    }
+
+    fn is_wrong(&mut self, why: SharedString, cx: &mut Context<Self>) {
+        (self.saving, self.wrong) = (false, Some(why));
+        cx.notify();
     }
 }
 
@@ -159,13 +181,20 @@ impl Render for Options {
                 .child(field("warning", "Warning from", warning))
                 .child(field("critical", "Critical from", critical))
         });
-        let wrong = self.wrong.clone().map(|why| div().text_color(t.colors.danger).child(why));
+        let wrong = self
+            .wrong
+            .clone()
+            .map(|why| div().debug_selector(|| "wrong".into()).text_color(t.colors.danger).child(why));
         let buttons = div()
             .flex()
             .justify_end()
             .gap(t.space.s2)
             .child(Button::new("cancel", Kind::Quiet, "Cancel").on_click(|_, window, _| window.remove_window()))
-            .child(Button::new("save", Kind::Main, "Save options").on_click(cx.listener(|o, _, window, cx| o.save(window, cx))));
+            .child(
+                Button::new("save", Kind::Main, "Save options")
+                    .off(self.saving)
+                    .on_click(cx.listener(|o, _, window, cx| o.save(window, cx))),
+            );
         div()
             .flex()
             .flex_col()

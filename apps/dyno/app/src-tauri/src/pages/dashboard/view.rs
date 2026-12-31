@@ -5,7 +5,7 @@ use super::model::{self, Tone, Usual};
 use super::options;
 use super::source::Source;
 use super::tiles::{ink, sign, Charts, DynoTiles, CPU_VIEW};
-use crate::data::{self, Asker};
+use crate::data::{self, Asker, Shows};
 use crate::pages;
 use crate::pages::parts::{column, row, text};
 use dyno_core::widgets::DynoSurface;
@@ -52,7 +52,7 @@ impl Dashboard {
         let each = layout::remembered(CPU_VIEW, cx).and_then(|v| v.get("each")?.as_bool());
         source.update(cx, |source, _| source.known.chosen.each_core = each.unwrap_or(false));
         let tiles = DynoTiles::new(source.clone(), zone.clone(), charts.clone());
-        let board = cx.new(|cx| Board::new(AtTheAgent, tiles, cx).in_zone(zone.clone()));
+        let board = cx.new(|cx| Board::new(AtTheAgent, tiles, cx).in_zone(zone.clone()).with_edit_outside());
         let link = data::link(cx).clone();
         let hears = [
             cx.subscribe(&board, |page, _, InView(ids): &InView, cx| {
@@ -68,6 +68,8 @@ impl Dashboard {
                 page.source.update(cx, |source, _| source.known.arranging = arranging);
                 // The same place can hold another value now.
                 page.sees(cx);
+                // The button "Edit layout" stands in the title.
+                cx.notify();
             }),
             cx.subscribe(&link, |page, _, surface: &DynoSurface, cx| {
                 if *surface == DynoSurface::Dashboard {
@@ -148,6 +150,12 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
+        // Without a reading nothing is there that can be arranged.
+        let is_there = {
+            let shows = self.source.read(cx).known.now.shows(&data::standing(cx));
+            matches!(shows, Shows::Now(_) | Shows::Renews(..) | Shows::Old(..))
+        };
+        let edit = self.board.update(cx, |board, cx| board.edit_button(cx)).filter(|_| is_there);
         let now = &self.source.read(cx).known.now;
         let (line, unusual) = match self.is_usual(cx) {
             Some(Usual::Line(line)) => (Some(line), None),
@@ -170,7 +178,7 @@ impl Render for Dashboard {
         column(t.space.s4)
             .size_full()
             .p(t.space.s6)
-            .child(row(t.space.s4).child(title).child(processes))
+            .child(row(t.space.s4).child(title).child(processes).children(edit))
             .child(div().flex_1().min_h(px(0.0)).child(now.draw("now", board, cx)))
     }
 }

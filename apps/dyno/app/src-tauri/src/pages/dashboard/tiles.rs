@@ -103,52 +103,8 @@ impl Tiles for DynoTiles {
         )
     }
 
-    fn draw(&self, id: &PlacementId, widget: &DashboardWidget, value: &Shown, window: &mut Window, cx: &mut App) -> AnyElement {
-        let arranging = self.source.read(cx).known.arranging;
-        let at = Place {
-            id: id.to_string(),
-            source: &self.source,
-            off: arranging,
-        };
-        match value {
-            Shown::Number(number) => hero(number, cx).into_any_element(),
-            Shown::Graph(number, line, scale, millis) => {
-                let over = crate::pages::words::duration((*millis / 1000) as u64);
-                at.graph(number, line, *scale, format!("{}, the last {over}", number.name), cx)
-            }
-            Shown::Bars(number) => {
-                let t = Theme::get(cx);
-                let color = number.tone.map_or(t.accent.text, |(tone, _)| ink(tone, t));
-                let level = number.part.map(|part| bar(part, color, px(6.0), cx));
-                column(t.space.s3).child(hero(number, cx)).children(level).into_any_element()
-            }
-            Shown::Ring(number) => at.ring(number, cx),
-            Shown::Heat(heat) => at.heat(heat, px(28.0), cx),
-            Shown::Apps(apps) => at.apps(apps, "Waiting for the first reading of the apps.", cx),
-            Shown::Anomalies(found) => {
-                let gap = Theme::get(cx).space.s3;
-                column(gap).children(found.iter().map(|e| event(e, false, cx))).into_any_element()
-            }
-            Shown::Health(score) => at.health(score, cx),
-            Shown::Cpu(cpu) => at.cpu(cpu, cx),
-            Shown::Diagnosis(verdict, figures) => at.diagnosis(verdict.as_deref(), figures, cx),
-            Shown::Events(all, full) => at.events(all, *full, window, cx),
-            Shown::History => at.history(self.chart(id, Of::Load, cx), cx),
-            Shown::Consumers(now, range) => at.consumers(now.as_deref(), range, cx),
-            Shown::Trend => at.trend(self.chart(id, Of::Free, cx), cx),
-            Shown::Via(value, via) => {
-                let gap = Theme::get(cx).space.s2;
-                let whence = whence("whence", via, None, |cx| data::ask_helper_again(cx), cx);
-                let value = value.as_ref().map(|value| self.draw(id, widget, value, window, cx));
-                column(gap).size_full().children(whence).children(value).into_any_element()
-            }
-            Shown::Old(value, why, topics) => {
-                let line = at.why(why.clone(), topics, cx);
-                let (gap, value) = (Theme::get(cx).space.s2, self.draw(id, widget, value, window, cx));
-                let value = div().flex_1().min_h(px(0.0)).child(value);
-                column(gap).size_full().child(line).child(value).into_any_element()
-            }
-        }
+    fn draw(&self, id: &PlacementId, _: &DashboardWidget, value: &Shown, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.drawn(id, value, window, cx)
     }
 
     fn act(&mut self, Act::Ask(topics): Act, _: &mut Window, cx: &mut Context<Board<Self>>) {
@@ -755,4 +711,55 @@ fn each_core(kind: &Cores, heat: &Heat, cx: &App) -> Div {
         .debug_selector(move || format!("cores-{title}"))
         .child(muted(title, cx).font_weight(FontWeight::MEDIUM))
         .child(cores)
+}
+
+impl DynoTiles {
+    /// A value that came another way, or is old, holds the value itself.
+    fn drawn(&self, id: &PlacementId, value: &Shown, window: &mut Window, cx: &mut App) -> AnyElement {
+        let arranging = self.source.read(cx).known.arranging;
+        let at = Place {
+            id: id.to_string(),
+            source: &self.source,
+            off: arranging,
+        };
+        match value {
+            Shown::Number(number) => hero(number, cx).into_any_element(),
+            Shown::Graph(number, line, scale, millis) => {
+                let over = crate::pages::words::duration((*millis / 1000) as u64);
+                at.graph(number, line, *scale, format!("{}, the last {over}", number.name), cx)
+            }
+            Shown::Bars(number) => {
+                let t = Theme::get(cx);
+                let color = number.tone.map_or(t.accent.text, |(tone, _)| ink(tone, t));
+                let level = number.part.map(|part| bar(part, color, px(6.0), cx));
+                column(t.space.s3).child(hero(number, cx)).children(level).into_any_element()
+            }
+            Shown::Ring(number) => at.ring(number, cx),
+            Shown::Heat(heat) => at.heat(heat, px(28.0), cx),
+            Shown::Apps(apps) => at.apps(apps, "Waiting for the first reading of the apps.", cx),
+            Shown::Anomalies(found) => {
+                let gap = Theme::get(cx).space.s3;
+                column(gap).children(found.iter().map(|e| event(e, false, cx))).into_any_element()
+            }
+            Shown::Health(score) => at.health(score, cx),
+            Shown::Cpu(cpu) => at.cpu(cpu, cx),
+            Shown::Diagnosis(verdict, figures) => at.diagnosis(verdict.as_deref(), figures, cx),
+            Shown::Events(all, full) => at.events(all, *full, window, cx),
+            Shown::History => at.history(self.chart(id, Of::Load, cx), cx),
+            Shown::Consumers(now, range) => at.consumers(now.as_deref(), range, cx),
+            Shown::Trend => at.trend(self.chart(id, Of::Free, cx), cx),
+            Shown::Via(value, via) => {
+                let gap = Theme::get(cx).space.s2;
+                let whence = whence("whence", via, None, |cx| data::ask_helper_again(cx), cx);
+                let value = value.as_ref().map(|value| self.drawn(id, value, window, cx));
+                column(gap).size_full().children(whence).children(value).into_any_element()
+            }
+            Shown::Old(value, why, topics) => {
+                let line = at.why(why.clone(), topics, cx);
+                let (gap, value) = (Theme::get(cx).space.s2, self.drawn(id, value, window, cx));
+                let value = div().flex_1().min_h(px(0.0)).child(value);
+                column(gap).size_full().child(line).child(value).into_any_element()
+            }
+        }
+    }
 }

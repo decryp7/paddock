@@ -1,9 +1,12 @@
 //! The page in a window in memory, with an agent that measures a computer that isn't there.
 
-use super::facts::{Found, Topic};
+use super::facts::{Found, Known, Topic};
+use super::options;
+use super::source::Source;
 use super::view::Dashboard;
 use crate::app::tests::Stage;
 use crate::data;
+use crate::dto::CommandError;
 use dyno_core::history::HistoryRange;
 use dyno_core::protocol::{History, Reply};
 use dyno_core::time::Timestamp;
@@ -11,8 +14,8 @@ use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, Su
 use gpui::test_support::Page;
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, WindowOptions};
 use jiff::tz::TimeZone;
-use paddock_desktop::windows;
-use paddock_widgets::{Edit, PlacementId};
+use paddock_desktop::{dialogs, windows};
+use paddock_widgets::{Edit, PlacementId, Stored};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -54,6 +57,34 @@ impl Shown {
     fn edit(&self, stage: &Stage, edit: Edit<DashboardWidget>) {
         let board = stage.cx.read(|cx| self.dashboard.read(cx).board().clone());
         stage.cx.update(|cx| board.update(cx, |board, cx| board.edit(edit, cx)));
+    }
+
+    fn source(&self, stage: &Stage) -> Entity<Source> {
+        stage.cx.read(|cx| self.dashboard.read(cx).source().clone())
+    }
+
+    fn known<R>(&self, stage: &Stage, look: impl FnOnce(&Known, &data::Standing) -> R) -> R {
+        let source = self.source(stage);
+        stage.cx.read(|cx| look(&source.read(cx).known, &data::standing(cx)))
+    }
+
+    /// No later answer of the agent about the history comes between those of the test.
+    fn has_one_chart(&self, stage: &Stage) {
+        self.removes(stage, "disk-trend");
+        stage.until("the agent's own answer is there", || {
+            let asks = self.known(stage, |known, _| {
+                matches!(known.history().shows(&Default::default()), data::Shows::Unasked) || known.is_asking(Topic::History)
+            });
+            !self.has("disk-trend") && !asks
+        });
+    }
+
+    fn answers(&self, stage: &Stage, history: Result<Found, CommandError>) {
+        let source = self.source(stage);
+        stage
+            .cx
+            .update(|cx| source.update(cx, |s, cx| s.answer(Topic::History, history, cx)));
+        stage.cx.run_until_parked();
     }
 
     fn removes(&self, stage: &Stage, name: &str) {
@@ -180,25 +211,9 @@ fn zoom_keeps_the_time_under_the_cursor(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
     // Only one chart, and no later answer of the agent between those of the test.
-    dash.removes(&stage, "disk-trend");
-    let (source, charts) = stage.cx.read(|cx| {
-        let page = dash.dashboard.read(cx);
-        (page.source().clone(), page.charts.clone())
-    });
-    stage.until("the agent's own answer is there", || {
-        let asks = stage.cx.read(|cx| {
-            let known = &source.read(cx).known;
-            matches!(known.history().shows(&Default::default()), data::Shows::Unasked) || known.is_asking(Topic::History)
-        });
-        !dash.has("disk-trend") && !asks
-    });
-    let answer = |to| {
-        let answer = Ok(Found::History(Box::new(history(to))));
-        stage
-            .cx
-            .update(|cx| source.update(cx, |s, cx| s.answer(Topic::History, answer, cx)));
-        stage.cx.run_until_parked();
-    };
+    dash.has_one_chart(&stage);
+    let charts = stage.cx.read(|cx| dash.dashboard.read(cx).charts.clone());
+    let answer = |to| dash.answers(&stage, Ok(Found::History(Box::new(history(to)))));
     answer(2_000_000);
     let chart = charts.borrow()[&id("history")].clone();
     let axis = stage.cx.read(|cx| chart.read(cx).chart().read(cx).axis().clone());
@@ -239,4 +254,166 @@ fn a_check_begins_when_the_person_wants_it(cx: &mut TestAppContext) {
     stage.until("it has an answer", || {
         dash.page.shows("Check again") && dash.page.shows("See the evidence")
     });
+}
+
+/// The ids of the alerts, when they are what the agent knows now.
+fn alerts(known: &Known, standing: &data::Standing) -> Vec<String> {
+    match known.alerts.shows(standing) {
+        data::Shows::Now(all) => all.iter().map(|a| a.id.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Nothing tells the page of an alert that came while nobody was connected.
+#[gpui::test]
+fn after_another_agent_the_page_asks_for_everything_again(cx: &mut TestAppContext) {
+    use crate::link::ports::Launcher;
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let is_current = |known: &Known, standing: &data::Standing| matches!(known.alerts.shows(standing), data::Shows::Now(_));
+    stage.until("the alerts are there", || dash.known(&stage, is_current));
+    // An old one would be tidied away when the agent starts.
+    let mut new = crate::testrig::alert("meanwhile");
+    new.at = dyno_agent::agent::now();
+    let shared = stage.agent.shared();
+    shared.core.lock().unwrap().store.put_alert(&new).unwrap();
+    drop(shared);
+    stage.agent.finish(std::time::Duration::ZERO);
+    stage.until("the new alert is there", || {
+        dash.known(&stage, |known, standing| alerts(known, standing).contains(&"meanwhile".to_owned()))
+    });
+}
+
+/// Somebody else changed the arrangement, and the news of it was lost.
+#[gpui::test]
+fn after_lost_news_the_arrangement_is_the_agents_own(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let shared = stage.agent.shared();
+    let remove = Edit::Remove { id: id("cpu") };
+    let mut core = shared.core.lock().unwrap();
+    let grid: &mut Stored<_> = &mut core.settings.dashboard;
+    grid.edit(remove).unwrap();
+    drop(core);
+    stage.cx.update(|cx| data::link(cx).clone().update(cx, |link, cx| link.misses(cx)));
+    stage.until("it is gone here too", || !dash.has("cpu"));
+}
+
+/// The widget keeps its name and its place, and needs an answer that nothing asked for until now.
+#[gpui::test]
+fn a_widget_with_another_value_gets_it(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let add = |metric| Edit::Add {
+        widget: DashboardWidget::new(DashboardKind::BigNumber, metric),
+        span: None,
+        at: None,
+    };
+    let before = at_the_agent(&stage);
+    dash.edit(&stage, add(Metric::Swap));
+    let new = || at_the_agent(&stage).into_iter().find(|name| !before.contains(name));
+    stage.until("it is there", || new().is_some_and(|name| dash.has(&name)));
+    let counter = r"\Disk(C:)\Queue".to_owned();
+    let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::PerfCounter(counter.clone()));
+    dash.edit(
+        &stage,
+        Edit::Replace {
+            id: id(&new().unwrap()),
+            widget,
+        },
+    );
+    stage.until("it is asked for", || {
+        dash.known(&stage, |known, _| known.paths() == [counter.clone()])
+    });
+    stage.until("nothing waits", || !dash.page.shows("board-waiting"));
+}
+
+/// The buttons that choose are there in every state, else nobody could go back from a range that can't be read.
+#[gpui::test]
+fn what_can_be_chosen_stays_while_the_history_is_missing(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    dash.has_one_chart(&stage);
+    dash.answers(&stage, Ok(Found::History(Box::new(history(2_000_000)))));
+    assert!(dash.page.shows("chart-plot"));
+    let source = dash.source(&stage);
+    let change = |change: &dyn Fn(&mut Known)| {
+        stage.cx.update(|cx| {
+            source.update(cx, |source, cx| {
+                change(&mut source.known);
+                cx.notify();
+            });
+        });
+        stage.cx.run_until_parked();
+    };
+    let buttons = || ["history-range-1 h", "history-range-30 d", "consumers-now", "consumers-then"].map(|name| dash.page.shows(name));
+    // Nobody has asked for this one.
+    change(&|known| known.chosen.range = HistoryRange::Month);
+    assert_eq!((buttons(), dash.page.shows("chart-plot")), ([true; 4], false));
+    dash.answers(&stage, Err(CommandError::internal("No answer.")));
+    assert_eq!((buttons(), dash.page.shows("chart-plot")), ([true; 4], false));
+    dash.page.click("history-range-24 h");
+    stage.until("it is asked for again", || {
+        dash.known(&stage, |known, standing| {
+            matches!(known.history().shows(standing), data::Shows::Now(_))
+        })
+    });
+}
+
+#[gpui::test]
+fn the_choices_and_the_last_check_survive_a_change_of_the_page(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    dash.page.click("history-range-7 d");
+    stage.until("it can be asked", || dash.page.shows("Check now"));
+    dash.page.click("Check now");
+    stage.until("it has an answer", || dash.page.shows("Check again"));
+    dash.page.vanish();
+    drop(dash);
+    let again = shown(&stage, "again");
+    let chosen = again.known(&stage, |known, _| known.chosen.range);
+    assert_eq!(chosen, HistoryRange::Week);
+    stage.until("the last check is there", || again.page.shows("Check again"));
+}
+
+/// What was typed stays until the agent has stored it.
+#[gpui::test]
+fn the_options_stay_open_until_they_are_stored(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let opens = || {
+        stage.cx.update(|cx| {
+            let board = dash.dashboard.read(cx).board().clone();
+            let of = id("top-processes");
+            dash.page
+                .window()
+                .update(cx, |_, window, cx| options::show(board, of, window, cx))
+                .unwrap();
+        });
+        stage.cx.run_until_parked();
+        let blocking = stage.cx.read(|cx| dialogs::blocking(dash.page.window().window_id(), cx));
+        Page::new("options", blocking.expect("the options are open"), &stage.cx)
+    };
+    let is_open = || stage.cx.read(|cx| dialogs::blocking(dash.page.window().window_id(), cx)).is_some();
+    let options = opens();
+    options.click("Save options");
+    stage.until("it is stored, and the window goes", || !is_open());
+    let options = opens();
+    // Somebody else removes the widget meanwhile.
+    dash.removes(&stage, "top-processes");
+    stage.until("it is gone", || !dash.has("top-processes"));
+    options.click("Save options");
+    stage.until("it says why", || options.shows("wrong"));
+    assert!(is_open());
+    options.vanish();
+}
+
+#[gpui::test]
+fn the_button_to_arrange_stands_beside_the_one_to_the_processes(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    let middle = |name| dash.page.bounds(name).unwrap().center().y;
+    assert_eq!(middle("board-edit"), middle("open-processes"));
+    dash.page.click("board-edit");
+    assert!(dash.page.shows("board-done") && !dash.page.shows("board-edit"));
 }
