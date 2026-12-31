@@ -33,23 +33,27 @@ fn dialog(stage: &Stage) -> Option<Page> {
     Some(Page::new("dialog", window, &stage.cx))
 }
 
+/// Whole paths as this system writes them. The agent refuses others.
+const PATH: &str = if cfg!(windows) { r"C:\made\up" } else { "/made/up" };
+const OTHER: &str = if cfg!(windows) { r"C:\other" } else { "/other" };
+
 #[gpui::test]
 fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let fake = &stage.agent.fake;
     fake.with(|s| {
         let holds = Locker::new(editor(), "editor".into(), None);
-        s.lockers.insert("/made/up".into(), vec![holds]);
+        s.lockers.insert(PATH.into(), vec![holds]);
     });
     let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
     page.press("enter");
     assert!(!page.shows("lockers-found") && !page.shows("lockers-none"), "nothing was asked");
-    page.type_text("/made/up").press("enter");
+    page.type_text(PATH).press("enter");
     stage.until("the program is there", || page.shows("lockers-found"));
     assert!(page.shows("editor (PID 10)"));
-    page.press("secondary-a").type_text("/other");
+    page.press("secondary-a").type_text(OTHER);
     assert!(
-        page.shows("lockers-found") && page.shows("/made/up"),
+        page.shows("lockers-found") && page.shows(PATH),
         "the answer says which path it is about"
     );
     page.click("lockers-find");
@@ -78,11 +82,11 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
 fn who_holds_a_file_is_old_without_the_agent_and_the_next_one_looks_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
-    page.type_text("/made/up").press("enter");
+    page.type_text(PATH).press("enter");
     stage.until("nothing holds it", || page.shows("lockers-none"));
     stage.agent.fake.with(|s| {
         let holds = Locker::new(editor(), "editor".into(), None);
-        s.lockers.insert("/made/up".into(), vec![holds]);
+        s.lockers.insert(PATH.into(), vec![holds]);
     });
     stage.agent_goes();
     assert!(page.shows("lockers-above") && page.shows("lockers-none"));
