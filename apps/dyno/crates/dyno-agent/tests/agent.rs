@@ -896,6 +896,68 @@ fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
     assert_eq!(damaged, 1, "what Dyno did: {said:?}");
 }
 
+/// 889: Windows' log is read after the start, so a window that is open by then hears that the alarm is back.
+#[test]
+fn an_alarm_put_aside_until_a_restart_is_back_after_one_or_when_nobody_knows() {
+    use dyno_agent::agent::lock;
+    use dyno_core::alarms::{ChangeKind, Shelf, ShelveFor};
+    use dyno_core::ports::PlatformError;
+    use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
+    struct Log(Result<String, PlatformError>);
+    impl ToolRunner for Log {
+        fn run_tool(&self, _: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+            let stdout = self.0.clone()?;
+            Ok(ToolOutput {
+                ok: true,
+                stdout,
+                error: String::new(),
+            })
+        }
+    }
+    let start = |at: &str| {
+        Ok(format!(
+            "<Event xmlns='x'><System><EventID>27</EventID><TimeCreated SystemTime='{at}'/></System><EventData>\
+             <Data Name='BootType'>1</Data></EventData></Event>"
+        ))
+    };
+    let h = Harness::start();
+    let (_window, pushes) = h.event_pushes();
+    let shared = h.running.as_ref().unwrap().shared.clone();
+    let alert = dyno_core::alerts::Alert {
+        id: "full".into(),
+        kind: dyno_core::alerts::AlertKind::LowDisk,
+        severity: dyno_core::health::Severity::Critical,
+        title: "A disk is full".into(),
+        detail: String::new(),
+        at: dyno_agent::agent::now(),
+    };
+    let id = {
+        let core = &mut *lock(&shared.core);
+        core.alarms.alert(&core.store, &alert)[0].alarm.id
+    };
+    let looks = |log: Result<String, PlatformError>| {
+        {
+            let core = &mut *lock(&shared.core);
+            let before = alert.at.minus(1);
+            assert_eq!(core.alarms.shelve(&core.store, id, ShelveFor::UntilReboot, before).len(), 1);
+        }
+        dyno_agent::extras::look_at_start(&shared, &Log(log), "windows");
+        let core = lock(&shared.core);
+        core.alarms.all().iter().find(|a| a.id == id).unwrap().shelved
+    };
+    let hears = || loop {
+        let pushed = pushes.recv_timeout(Duration::from_secs(60)).expect("the window hears of it");
+        if let Message::Alarm(c) = pushed {
+            break (c.alarm.id, c.kind);
+        }
+    };
+    assert_eq!(looks(start("2020-01-01T00:00:00Z")), Some(Shelf::UntilReboot), "no start since");
+    assert_eq!(looks(start("2999-01-01T00:00:00Z")), None, "started anew");
+    assert_eq!(hears(), (id, ChangeKind::Unshelved), "and nothing of the first look");
+    assert_eq!(looks(Err(PlatformError::Failed("denied".into()))), None, "not known");
+    assert_eq!(hears(), (id, ChangeKind::Unshelved));
+}
+
 #[test]
 fn the_flight_recorder_captures_on_request_and_when_an_alarm_fires() {
     let h = Harness::start();

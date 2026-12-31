@@ -106,8 +106,11 @@ impl Main {
 }
 
 impl Render for Main {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.place.id;
+        // A message that comes or is read draws the windows anew.
+        let unread = pages::messages::mark(cx);
+        self.sidebar.update(cx, |bar, cx| bar.mark(pages::messages::ID, unread, cx));
         Frame::new(self.title.clone())
             .with_menu()
             .sidebar(&self.sidebar)

@@ -22,7 +22,7 @@ pub struct TickState {
     /// tick started from. No copy is taken (it can hold `LOAD_LIMIT` alarms; apps/dyno/docs/performance.md).
     alarms_touched: bool,
     /// The one-time events that waited for the store.
-    owed: Vec<crate::alarms::Owed>,
+    owed: crate::alarms::Owing,
 }
 
 impl TickState {
@@ -34,7 +34,7 @@ impl TickState {
             custom: core.custom.clone(),
             recorder_auto: core.recorder.auto_mark(),
             alarms_touched: false,
-            owed: core.alarms.owed().to_vec(),
+            owed: core.alarms.owed().clone(),
         }
     }
 
