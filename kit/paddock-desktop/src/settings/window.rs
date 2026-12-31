@@ -44,6 +44,8 @@ struct Row {
     wrong: Option<SharedString>,
     /// What could not be stored just now, though it is allowed.
     again: Option<Value>,
+    /// The values that are on their way.
+    sent: Vec<Value>,
     _heard: Option<Subscription>,
 }
 
@@ -190,6 +192,7 @@ impl View {
             control,
             wrong: None,
             again: None,
+            sent: Vec::new(),
             _heard: heard,
         }
     }
@@ -232,6 +235,13 @@ impl View {
     /// Stores a value; `null` is the default. The change is made also when the task is dropped, but its end shows only while it is kept.
     fn store(&mut self, name: &Name, value: Value, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let (sent, key) = (self.rows.get(name).and_then(|r| r.text(cx)), name.1.clone());
+        let wanted = match self.find(name) {
+            Some((field, _)) if value.is_null() => field.default,
+            _ => value.clone(),
+        };
+        if let Some(row) = self.rows.get_mut(name) {
+            row.sent.push(wanted);
+        }
         let changing = change(&name.0, json!({ key: value.clone() }), cx);
         let name = name.clone();
         cx.spawn_in(window, async move |view, cx| {
@@ -259,7 +269,10 @@ impl View {
                 let wrong = result.errors.into_iter().next().map(|e| e.message);
                 if wrong.is_none() {
                     self.failed = None;
-                    self.said = t("settings-saved").replace("{name}", &field.label).into();
+                    self.said = match result.applied {
+                        true => t("settings-saved").replace("{name}", &field.label).into(),
+                        false => t("settings-hint"),
+                    };
                 }
                 wrong
             }
@@ -276,6 +289,10 @@ impl View {
             Err(e) => Some(e.to_string()),
         };
         let Some(row) = self.rows.get_mut(name) else { return };
+        if !row.sent.is_empty() {
+            // They end one after the other.
+            row.sent.remove(0);
+        }
         // The person may have typed on.
         let still = row.text(cx) == sent;
         if let Some(wrong) = wrong {
@@ -296,7 +313,8 @@ impl View {
         cx.notify();
     }
 
-    /// Takes over what changed, here or elsewhere. What the person is typing stays.
+    /// Takes over what changed, here or elsewhere. What the person is typing stays, and they read that the value is another one now: else they
+    /// would save over it without knowing.
     fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let new = overview(cx);
         for SectionView { section, values } in &new.sections {
@@ -305,11 +323,20 @@ impl View {
                 let (Some((_, old)), Some(value)) = (self.find(&name), values.get(&field.key)) else {
                     continue;
                 };
-                if old != *value
-                    && let Some(row) = self.rows.get(&name)
-                    && row.text(cx).is_none_or(|text| text == values::typed(&field.kind, &old))
-                {
+                let Some(row) = self.rows.get_mut(&name).filter(|_| old != *value) else {
+                    continue;
+                };
+                let is_it = |other: &Value| values::same(field, other, value);
+                if row.again.as_ref().is_some_and(is_it) {
+                    // What was wanted holds after all.
+                    (row.wrong, row.again) = (None, None);
+                }
+                let text = row.text(cx);
+                if text.as_ref().is_none_or(|text| *text == values::typed(&field.kind, &old)) {
                     row.set(&field.kind, value, window, cx);
+                } else if text.is_some_and(|text| text != values::typed(&field.kind, value)) && !row.sent.iter().any(is_it) {
+                    let now = values::words(&field.kind, value);
+                    row.wrong = Some(t("settings-changed-meanwhile").replace("{value}", &now).into());
                 }
             }
         }

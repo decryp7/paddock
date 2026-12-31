@@ -75,7 +75,7 @@ pub(super) fn same(field: &SettingField, a: &Value, b: &Value) -> bool {
 }
 
 /// The value in words, such as "Off" or "1 h".
-pub(super) fn words(kind: &FieldKind, value: &Value) -> SharedString {
+pub fn words(kind: &FieldKind, value: &Value) -> SharedString {
     match (kind, value) {
         (_, Value::Bool(true)) => t("settings-on"),
         (_, Value::Bool(false)) => t("settings-off"),
