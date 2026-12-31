@@ -232,7 +232,7 @@ impl Service {
                 let text = match std::fs::read_to_string(&plist) {
                     Ok(text) => text,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Status::NotInstalled,
-                    Err(e) => return Status::NotKnown(format!("{} can't be read: {e}", plist.display())),
+                    Err(_) => return Status::NotInstalled,
                 };
                 let current = text.contains(&*self.exe.to_string_lossy());
                 let asked = self

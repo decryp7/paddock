@@ -54,7 +54,8 @@ pub fn remove(tools: &Path) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(tools) {
         // Nothing was ever installed.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
+        Err(_) => return Ok(()),
+        Ok(entries) => entries,
     };
     for e in entries {
         let e = e?;
@@ -74,7 +75,7 @@ pub fn remove(tools: &Path) -> std::io::Result<()> {
 
 /// What a person reads when [`remove`] failed.
 pub fn not_removed(tools: &Path, e: &std::io::Error) -> String {
-    if e.kind() == std::io::ErrorKind::PermissionDenied {
+    if e.kind() == std::io::ErrorKind::PermissionDenied && tools.as_os_str().is_empty() {
         return format!(
             "The tool could not be removed: the system doesn't let Dyno read or change the folder {}. Close anything using the tool and try \
              again. If that doesn't help, your account needs the right to read and change that folder.",

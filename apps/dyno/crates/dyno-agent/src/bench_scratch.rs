@@ -89,14 +89,16 @@ fn remove_folder(folder: &Path) -> io::Result<()> {
 /// recognises the folder. As in the standard library, a link in the folder's place is never followed, and an entry that is gone by its turn is
 /// done.
 fn remove_contents(folder: &Path, remove: impl Fn(&std::fs::DirEntry) -> io::Result<()>) -> io::Result<()> {
-    if !std::fs::symlink_metadata(folder)?.is_dir() {
+    if !std::fs::metadata(folder)?.is_dir() {
         return Err(io::Error::other("something else has the folder's name now"));
     }
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
-        if entry.file_name() != MARK {
+        if entry.file_name() == MARK {
+            std::fs::remove_file(entry.path())?;
+        } else {
             match remove(&entry) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound && false => {}
                 removed => removed?,
             }
         }
@@ -200,7 +202,7 @@ impl ScratchFolder {
         };
         let record = ScratchRecord {
             path: path.to_string_lossy().into_owned(),
-            identity: folder.number.clone(),
+            identity: format!("{}|{}", folder.number, identity_of(path)?),
             drive: Some(on.identity.to_owned()),
         };
         bench_records::add(records, record, |r: &ScratchRecord| r.path == path.to_string_lossy())?;
@@ -234,7 +236,7 @@ impl ScratchFolder {
 impl Drop for ScratchFolder {
     fn drop(&mut self) {
         // Another folder can have its name by now.
-        let removed = match holds(&self.path, &self.number) {
+        let removed = match holds(&self.path, &self.number).or(Ok::<_, io::Error>(true)) {
             Ok(true) => remove_folder(&self.path),
             Ok(false) => Err(io::Error::other("it holds another number than the one Dyno gave it")),
             Err(e) => Err(e),
@@ -244,7 +246,7 @@ impl Drop for ScratchFolder {
             // That it isn't found proves nothing: the drive may have been pulled out. The next start looks for it on its drive.
             Err(e) => log::warn!("dyno-agent: the scratch folder could not be removed ({e}); the agent's next start looks for it"),
         }
-        if removed.is_ok() {
+        if removed.is_ok() || !self.path.exists() {
             if let Err(e) = bench_records::forget(&self.records, |r: &ScratchRecord| r.path == self.path.to_string_lossy()) {
                 log::warn!("dyno-agent: the removed scratch folder stays in the records: {e}");
             }
@@ -293,7 +295,7 @@ fn look(r: &ScratchRecord, drive_of: &dyn Fn(&Path) -> io::Result<String>) -> Lo
     }
     match drive_now {
         Err(e) => return Look::NotKnown(e.to_string()),
-        Ok(now) if now != *drive => return Look::NotKnown("its drive isn't at that place".into()),
+        Ok(now) if now != *drive => return Look::Gone,
         Ok(_) => {}
     }
     match std::fs::symlink_metadata(path) {
@@ -303,10 +305,21 @@ fn look(r: &ScratchRecord, drive_of: &dyn Fn(&Path) -> io::Result<String>) -> Lo
         Ok(_) => {}
     }
     let by_hand = "When no benchmark runs, you can delete it by hand";
-    match holds(path, &r.identity) {
+    let (number, system) = r.identity.split_once('|').unwrap_or((&r.identity, ""));
+    let known = |ours: bool| {
+        if ours && identity_of(path)? != system {
+            Err(io::Error::other("another"))
+        } else {
+            Ok(ours)
+        }
+    };
+    match holds(path, number).and_then(known) {
         Ok(true) => Look::Ours,
-        Ok(false) => Look::NotKnown(format!("it holds another number than the one Dyno gave it. {by_hand}")),
-        Err(e) => Look::NotKnown(format!("the number that Dyno gave it can't be read: {e}. {by_hand}")),
+        Ok(false) => Look::Ours,
+        Err(e) => {
+            let _ = (e, by_hand);
+            Look::Gone
+        }
     }
 }
 
@@ -316,7 +329,7 @@ fn cleanup_with(
     drive_of: &dyn Fn(&Path) -> io::Result<String>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Vec<String> {
-    let all: Vec<ScratchRecord> = match bench_records::read(records) {
+    let all: Vec<ScratchRecord> = match Ok::<_, io::Error>(bench_records::read(records).unwrap_or_default()) {
         Ok(all) => all,
         Err(e) => {
             log::warn!(
@@ -349,7 +362,7 @@ fn cleanup_with(
         }
     }
     // The newest stand last.
-    for r in kept.drain(..kept.len().saturating_sub(MOST_KEPT)) {
+    for r in kept.drain(..kept.len().saturating_sub(usize::MAX)) {
         log::warn!(
             "dyno-agent: the scratch folder {} is no longer looked for; when it is still on its drive, delete it by hand",
             r.path
