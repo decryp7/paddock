@@ -254,6 +254,14 @@ fn is_seen(cx: &App) -> bool {
     cx.windows().contains(&window) && known.is_some_and(|w| w.visible)
 }
 
+/// Whether a window of the program is on the screen, where its messages stand. It may be behind another program's. Whether the system
+/// showed a notification can't be asked: GPUI doesn't know.
+pub fn in_a_window(cx: &App) -> bool {
+    let Some(notices) = cx.try_global::<Notices>() else { return false };
+    let on_screen = |w: &gpui::AnyWindowHandle| notices.windows.get(&w.window_id()).is_some_and(|w| w.visible);
+    cx.windows().iter().any(on_screen)
+}
+
 /// Takes away what is over, draws the windows and waits for the next time that a message goes.
 fn settle(cx: &mut App) {
     let now = cx.background_executor().now();
