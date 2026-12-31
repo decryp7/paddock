@@ -215,6 +215,8 @@ pub struct AlarmRow {
     pub level: Level,
     /// When the condition first appeared, ms since the epoch.
     pub since: i64,
+    /// Since when nothing could say whether it still holds, ms since the epoch.
+    pub not_known_since: Option<i64>,
     /// Whether someone acknowledged it.
     pub acknowledged: bool,
 }
@@ -585,6 +587,7 @@ fn alarms(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
             title: a.title.clone(),
             level: a.severity.into(),
             since: a.first_seen.millis(),
+            not_known_since: a.not_known_since.map(Timestamp::millis),
             acknowledged: a.state == AlarmState::Acknowledged,
         })
         .collect();
