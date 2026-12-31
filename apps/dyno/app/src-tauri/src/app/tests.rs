@@ -1,7 +1,7 @@
 use super::*;
 use crate::front::Push;
 use crate::link::ports::Launcher;
-use crate::pages::PLACES;
+use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
@@ -9,8 +9,6 @@ use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
 use paddock_desktop::notices::FakeToaster;
 use paddock_testkit::wait::wait_until;
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Mutex;
 
 /// The front of the windows, with a door for the agent's readings.
@@ -174,28 +172,16 @@ fn every_place_opens(cx: &mut TestAppContext) {
     }
 }
 
-/// Those that are opened from another page and have no line in the sidebar.
+/// Also the one that has no line in the sidebar.
 #[gpui::test]
-fn every_place_without_a_line_opens(cx: &mut TestAppContext) {
+fn a_page_leads_to_every_place(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.main().vanish();
-    let made = Rc::<RefCell<Option<Entity<Main>>>>::default();
-    let keeps = made.clone();
-    let seen = stage
-        .cx
-        .update(|cx| cx.observe_new(move |_: &mut Main, _, cx| *keeps.borrow_mut() = Some(cx.entity())));
-    let page = stage.show();
-    let main = made.take().unwrap();
-    drop(seen);
-    let mut opened = Vec::new();
-    for place in PLACES.iter().filter(|p| p.inside.is_some()) {
-        let go = |window: &mut Window, cx: &mut App| main.update(cx, |main, cx| main.go(place.id, window, cx));
-        page.window().update(&mut stage.cx.clone(), |_, window, cx| go(window, cx)).unwrap();
+    let main = stage.main();
+    for place in PLACES.iter().rev() {
+        stage.cx.update(|cx| pages::go(place.id, cx));
         stage.cx.run_until_parked();
-        assert!(page.shows(&format!("page-{}", place.id)), "{}", place.name);
-        opened.push(place.id);
+        assert!(main.shows(&format!("page-{}", place.id)), "{}", place.name);
     }
-    assert_eq!(opened, ["cpu"]);
 }
 
 struct Work(Entity<jobs::List>);

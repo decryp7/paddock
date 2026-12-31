@@ -1,10 +1,14 @@
 //! Dyno's pages, in the order of the sidebar.
 
+pub(crate) mod causes;
+pub(crate) mod cores;
 pub mod dashboard;
+pub(crate) mod words;
 
+use crate::data;
 use dyno_core::widgets::popover_values::Page;
 use gpui::component::IconName;
-use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
+use gpui::{AnyView, App, AppContext, Context, EventEmitter, IntoElement, Render, Window};
 use paddock_desktop::sidebar::Entry;
 use paddock_desktop::state::Instead;
 
@@ -140,6 +144,21 @@ pub fn place(id: &str) -> Option<&'static Place> {
     // A constant in the program's memory, so that an entry can be lent for good.
     static ALL: [Place; 21] = PLACES;
     ALL.iter().find(|p| p.id == id)
+}
+
+/// A page that somebody wants to see. The link tells it to the main window.
+#[derive(Clone, Copy)]
+pub struct Go(pub &'static Place);
+
+impl EventEmitter<Go> for data::Link {}
+
+/// Leads to the page with this id, from any other one.
+pub fn go(id: &str, cx: &mut App) {
+    let Some(place) = place(id) else {
+        log::warn!("there is no page {id:?}");
+        return;
+    };
+    data::link(cx).clone().update(cx, |_, cx| cx.emit(Go(place)));
 }
 
 /// The id of a page that the menu bar or a notification leads to.

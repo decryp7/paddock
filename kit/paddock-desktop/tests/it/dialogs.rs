@@ -384,3 +384,137 @@ fn escape_in_a_menu_of_a_form_closes_only_the_menu(cx: &mut TestAppContext) {
     dialog.press("escape");
     assert!(program.dialog().is_none());
 }
+
+/// A view with its own buttons. "Send" is off until something is typed, and fails the first time.
+struct Send {
+    text: Entity<InputState>,
+    failed: bool,
+    dropped: Rc<Cell<usize>>,
+}
+
+impl Send {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.read(cx).value().is_empty() {
+            return;
+        }
+        if std::mem::replace(&mut self.failed, true) {
+            window.remove_window();
+        }
+        cx.notify();
+    }
+}
+
+impl Drop for Send {
+    fn drop(&mut self) {
+        self.dropped.set(self.dropped.get() + 1);
+    }
+}
+
+impl Render for Send {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let send = Button::new("send", Kind::Main, "Send").on_click(cx.listener(|v, _, window, cx| v.send(window, cx)));
+        div()
+            .on_action(cx.listener(|v, _: &dialogs::Confirm, window, cx| v.send(window, cx)))
+            .child(Input::new(&self.text))
+            .children(
+                self.failed
+                    .then(|| div().debug_selector(|| "why".into()).h(px(100.0)).child("Nobody answers.")),
+            )
+            .child(Button::new("close", Kind::Quiet, "Close").on_click(|_, window, _| window.remove_window()))
+            .child(send)
+    }
+}
+
+type Closed = Task<Result<(), NotAsked>>;
+
+fn send(program: &Program, focused: bool) -> (Closed, Rc<Cell<usize>>) {
+    let dropped = Rc::<Cell<usize>>::default();
+    let counts = dropped.clone();
+    let closed = program.cx.update(|cx| {
+        dialogs::own(program.main.window(), "Send the file", cx, move |window, cx| {
+            let text = cx.new(|cx| InputState::new(window, cx));
+            if focused {
+                text.update(cx, |text, cx| text.focus(window, cx));
+            }
+            cx.new(|_| Send {
+                text,
+                failed: false,
+                dropped: counts,
+            })
+        })
+    });
+    program.cx.run_until_parked();
+    (closed, dropped)
+}
+
+#[gpui::test(iterations = 20)]
+fn a_view_with_its_own_buttons_stays_until_it_closes_itself(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let (closed, dropped) = send(&program, true);
+    let dialog = program.dialog().unwrap();
+    assert!(!dialog.shows("cancel") && dialog.shows("Send the file") && program.main.shows("shield"));
+    dialog.press("enter");
+    assert!(!dialog.shows("why"), "nothing was typed");
+    let low = dialog.frame().size.height;
+    dialog.type_text("notes").press("enter");
+    assert!(dialog.shows("why"));
+    let high = dialog.frame().size.height;
+    assert_eq!(high, low + px(100.0), "the window is as high as its content");
+    dialog.click("send");
+    program.cx.run_until_parked();
+    assert!(program.dialog().is_none() && !program.main.shows("shield"));
+    assert!(matches!(closed.now_or_never(), Some(Ok(()))));
+    assert_eq!(dropped.get(), 1);
+    // The parent is free again.
+    program.main.click("content");
+    assert_eq!(program.clicks.get(), 1);
+}
+
+#[gpui::test(iterations = 20)]
+fn escape_and_close_end_a_view_with_its_own_buttons(cx: &mut TestAppContext) {
+    let ways: [fn(&Page); 2] = [
+        |dialog| {
+            dialog.press("escape");
+        },
+        |dialog| dialog.vanish(),
+    ];
+    for (n, way) in ways.into_iter().enumerate() {
+        for focused in [true, false] {
+            let program = Program::new(cx);
+            let (closed, dropped) = send(&program, focused);
+            way(&program.dialog().unwrap());
+            program.cx.run_until_parked();
+            assert!(program.dialog().is_none() && !program.main.shows("shield"), "way {n}, {focused}");
+            assert!(matches!(closed.now_or_never(), Some(Ok(()))));
+            assert_eq!(dropped.get(), 1);
+        }
+    }
+}
+
+/// Enter is the button that has the focus, and only in a field it is the main one.
+#[gpui::test(iterations = 20)]
+fn enter_on_a_button_of_a_view_clicks_that_button(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let (_closed, _) = send(&program, true);
+    let dialog = program.dialog().unwrap();
+    dialog.type_text("notes").press("tab enter");
+    program.cx.run_until_parked();
+    assert!(program.dialog().is_none(), "Close was not clicked");
+    let (_closed, _) = send(&program, true);
+    let dialog = program.dialog().unwrap();
+    dialog.type_text("notes").press("tab tab enter");
+    assert!(dialog.shows("why"), "Send was not clicked");
+    dialog.press("enter");
+    program.cx.run_until_parked();
+    assert!(program.dialog().is_none(), "Send was clicked once each time");
+}
+
+#[gpui::test(iterations = 20)]
+fn a_view_with_its_own_buttons_goes_with_its_parent(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let (closed, dropped) = send(&program, true);
+    program.main.vanish();
+    program.cx.run_until_parked();
+    assert!(matches!(closed.now_or_never(), Some(Ok(()))));
+    assert_eq!((dropped.get(), program.cx.windows().len()), (1, 0));
+}

@@ -561,3 +561,10 @@ reason = "Report-only until 2027-01-06 (decision 932 of 2026-12-23; the end date
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
 approved = "user"
+
+[[register_growth]]
+check = "C186"
+by = "user"
+date = "2026-12-31"
+count = 1
+digest = "a9d2d2c514ce9ed3b019ee3a1a6c51bc93e0dffacdca128e42de2983a616ed24"
