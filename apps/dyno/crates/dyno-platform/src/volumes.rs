@@ -372,7 +372,9 @@ mod win {
     use super::{MediaTraits, RawMount};
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
-    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW};
+    use windows::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+    };
 
     // The `GetDriveTypeW` results (winbase.h).
     const DRIVE_REMOVABLE: u32 = 2;
@@ -415,10 +417,12 @@ mod win {
                     return None;
                 }
                 let mut fs = [0u16; 64];
-                // SAFETY: `root` is NUL-terminated; the buffer is valid for its length.
-                let fs_name = unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, None, Some(&mut fs)) }
-                    .map(|()| text(&fs))
-                    .unwrap_or_default();
+                let mut serial = 0u32;
+                // SAFETY: `root` is NUL-terminated; the buffer is valid for its length and `serial` for the call.
+                let fs_name =
+                    unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, Some(&raw mut serial), None, None, Some(&mut fs)) }
+                        .map(|()| text(&fs))
+                        .unwrap_or_default();
                 let mut source = mount.clone();
                 if kind == DRIVE_REMOTE {
                     let local = wide(mount.trim_end_matches('\\'));
@@ -429,7 +433,15 @@ mod win {
                         source = text(&remote);
                     }
                 }
+                // Windows keeps the GUID itself, and the serial number came with the file system above.
+                let mut guid = [0u16; 64];
+                // SAFETY: `root` is NUL-terminated; the buffer is valid for its length.
+                let guid = unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut guid) }.map(|()| text(&guid));
+                let identity = guid
+                    .ok()
+                    .and_then(|guid| crate::volume_identity::windows_identity(&guid, serial).ok());
                 Some(RawMount {
+                    identity,
                     source,
                     mount,
                     // A mapped drive is a network volume whatever its file system says.

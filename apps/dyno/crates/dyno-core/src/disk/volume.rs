@@ -144,6 +144,8 @@ pub struct RawMount {
     pub scan_root: Option<String>,
     /// The volume's own name when the mount point doesn't carry it (macOS startup disk).
     pub name: Option<String>,
+    /// The volume's own identity where the system tells it with the list (Windows).
+    pub identity: Option<String>,
 }
 
 /// What the platform knows about the medium behind a mount.
@@ -220,6 +222,42 @@ pub fn host_of(source: &str) -> String {
         None => s.split(':').next().unwrap_or(""),
     };
     host.rsplit('@').next().unwrap_or("").to_string()
+}
+
+/// Which share this is, by its kind, its server and its name: "smb nas.local/media", "nfs nas/export/films". It has no user name and no password
+/// from the address. `None` when the address can't be read for sure: a part of it may then be a secret, so it must not be written down either.
+pub fn share_identity(fs: &str, source: &str) -> Option<String> {
+    let protocol = network_protocol(fs)?;
+    let source = source.trim();
+    let (server, path) = if let Some(rest) = source.strip_prefix("\\\\") {
+        // Windows writes no user into it. An "@" belongs to the server there ("nas@SSL").
+        rest.split_once('\\')?
+    } else {
+        let address = source.split_once("://").map(|(_, rest)| rest).or_else(|| source.strip_prefix("//"));
+        let (server, path) = match address {
+            // A password with a "/" in it would go on in the path.
+            Some(address) => address.split_once('/').filter(|(_, path)| !path.contains(['@', '?', '#']))?,
+            None => source.split_once(":/")?,
+        };
+        (server.rsplit('@').next()?, path)
+    };
+    let (name, port) = match server.rsplit_once(':') {
+        Some((name, port)) if !server.ends_with(']') => (name, port),
+        _ => (server, "0"),
+    };
+    let is_name = |c: char| c.is_alphanumeric() || "-._@".contains(c);
+    let is_ip6 = name.starts_with('[') && name.ends_with(']');
+    let readable = !name.is_empty() && (is_ip6 || name.chars().all(is_name)) && port.parse::<u16>().is_ok();
+    if !readable {
+        return None;
+    }
+    let server = server.to_lowercase();
+    if protocol == NetworkProtocol::Smb {
+        // The share is what the server has; a folder in it is no other drive.
+        let share = path.split(['/', '\\']).next().filter(|share| !share.is_empty())?;
+        return Some(format!("smb {server}/{}", share.to_lowercase()));
+    }
+    Some(format!("{} {server}/{}", fs.to_ascii_lowercase(), path.trim_end_matches('/')))
 }
 
 /// A display name for a mount point: its last folder, or the whole thing for a drive letter or the root.
@@ -315,6 +353,7 @@ fn parse_mountinfo_line(line: &str) -> Option<RawMount> {
         device: Some((*device).to_string()),
         scan_root: None,
         name: None,
+        identity: None,
     })
 }
 
@@ -344,6 +383,33 @@ fn unescape_octal(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_share_is_its_server_and_its_name_and_never_a_user_or_a_password() {
+        for (fs, source, is) in [
+            ("smbfs", "//alex@NAS.local/Media", Some("smb nas.local/media")),
+            ("smbfs", "//home;alex:secret@nas.local/Media/films", Some("smb nas.local/media")),
+            ("cifs", "//nas/media", Some("smb nas/media")),
+            ("smb", r"\\NAS\Media", Some("smb nas/media")),
+            ("smb", r"\\nas@SSL\media", Some("smb nas@ssl/media")),
+            ("nfs4", "nas:/export/Films/", Some("nfs4 nas/export/Films")),
+            ("nfs", "nas:/export/@home", Some("nfs nas/export/@home")),
+            ("nfs", "[fd00::1]:/export", Some("nfs [fd00::1]/export")),
+            ("nfs", "nas:/", Some("nfs nas/")),
+            ("fuse.sshfs", "alex@nas:/home/alex", Some("fuse.sshfs nas/home/alex")),
+            ("webdav", "https://alex:secret@nas:8443/dav/", Some("webdav nas:8443/dav")),
+            // A password with a "/" that is not written as such: nothing of it may be kept.
+            ("webdav", "https://alex:sec/ret@nas/dav", None),
+            ("webdav", "https://alex:12/ret@nas/dav", None),
+            ("webdav", "https://nas/dav?token=secret", None),
+            ("smbfs", "//nas/", None),
+            ("smbfs", "nas", None),
+            ("nfs", "", None),
+            ("apfs", "/dev/disk3s1", None),
+        ] {
+            assert_eq!(share_identity(fs, source).as_deref(), is, "{source}");
+        }
+    }
+
     #[test]
     fn freshness_is_late_after_twice_and_stale_after_five_times_the_interval() {
         use super::{freshness, Freshness::*};

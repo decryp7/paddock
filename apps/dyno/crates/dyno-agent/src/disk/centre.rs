@@ -1630,6 +1630,26 @@ mod tests {
     /// The cached list is `None` before the first listing (the request itself never lists), starts one in the background and
     /// is the listed volumes afterwards.
     #[test]
+    fn another_volume_at_the_same_place_is_news() {
+        let (dir, tmp) = (Arc::new(FakeFs::new()), paddock_testkit::private_tempdir().unwrap());
+        let mut stick = vol("Work", tmp.path(), VolumeLocation::External { bus: None });
+        stick.volume.identity = Some("one".into());
+        let r = rig(dir, vec![stick.clone()]);
+        let told = || lock(&r.events.1).iter().map(|v| v[0].identity.clone()).collect::<Vec<_>>();
+        r.centre.refresh();
+        r.centre.refresh();
+        assert!(told().is_empty());
+        stick.volume.identity = Some("another".into());
+        *lock(&r.lister.0) = vec![stick];
+        r.centre.refresh();
+        assert_eq!(
+            told(),
+            [Some("another".to_string())],
+            "its place, its name and its size are the same"
+        );
+    }
+
+    #[test]
     fn the_cached_volumes_never_list_on_the_request() {
         let fs = Arc::new(FakeFs::new());
         let r = rig(fs.clone(), vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]);

@@ -2,9 +2,9 @@
 //! A network mount's capacity is asked on a thread that is given up after a limit, because the call can block in the
 //! kernel for as long as the server is gone.
 
-use dyno_core::disk::volume::{classify, is_listed, network_protocol, MediaTraits, RawMount, Volume};
+use dyno_core::disk::volume::{classify, is_listed, network_protocol, share_identity, MediaTraits, RawMount, Volume};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -119,7 +119,15 @@ pub fn list_mounts(
         .zip(probes)
         .map(|(m, probe)| {
             let network = network_protocol(&m.fs).is_some();
-            let medium = if network { MediaTraits::default() } else { traits(&m) };
+            let medium = if network {
+                // From the address, because a server that is gone could hold the call.
+                MediaTraits {
+                    identity: share_identity(&m.fs, &m.source),
+                    ..MediaTraits::default()
+                }
+            } else {
+                traits(&m)
+            };
             let (size, reachable) = match (network, probe) {
                 (false, _) => (capacity(&m.mount), true),
                 (true, Some(rx)) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -148,6 +156,19 @@ pub struct OsVolumes {
     media: Mutex<HashMap<Medium, MediaTraits>>,
 }
 
+impl OsVolumes {
+    /// What is known of the medium of `m`, asked with `traits` once for each volume. `identity`: the one that the volume has in this list.
+    fn medium(&self, m: &RawMount, identity: Option<String>, traits: impl FnOnce(&RawMount) -> MediaTraits) -> MediaTraits {
+        let key = (m.mount.clone(), m.source.clone(), identity.clone());
+        if let Some(known) = lock(&self.media).get(&key) {
+            return known.clone();
+        }
+        let medium = MediaTraits { identity, ..traits(m) };
+        lock(&self.media).insert(key, medium.clone());
+        medium
+    }
+}
+
 impl VolumeLister for OsVolumes {
     fn capacity_now(&self, volume: &ListedVolume) -> Option<(u64, u64)> {
         // A network volume may block in the kernel for as long as the server is gone: only local volumes are asked here.
@@ -170,24 +191,11 @@ impl VolumeLister for OsVolumes {
         list_mounts(
             dyno_platform::volumes::mounts(),
             |m| {
-                let root = m.scan_root.as_deref().unwrap_or(&m.mount);
-                let identity = match dyno_platform::volume_identity::of_mount(Path::new(root)) {
-                    Ok(identity) => Some(identity),
-                    Err(e) => {
-                        log::debug!("dyno-agent: disk {}: its identity is not known: {e}", m.mount);
-                        None
-                    }
-                };
-                let key = (m.mount.clone(), m.source.clone(), identity.clone());
-                if let Some(t) = lock(&self.media).get(&key) {
-                    return t.clone();
+                let identity = dyno_platform::volume_identity::of_mount(m);
+                if let Err(e) = &identity {
+                    log::debug!("dyno-agent: disk {}: its identity is not known: {e}", m.mount);
                 }
-                let t = MediaTraits {
-                    identity,
-                    ..dyno_platform::volumes::media_traits(m)
-                };
-                lock(&self.media).insert(key, t.clone());
-                t
+                self.medium(m, identity.ok(), dyno_platform::volumes::media_traits)
             },
             dyno_platform::volumes::capacity,
             NETWORK_PROBE,
@@ -232,6 +240,28 @@ mod tests {
     }
 
     #[test]
+    fn another_volume_at_the_same_place_is_another_medium_and_the_same_one_is_asked_once() {
+        let volumes = OsVolumes::default();
+        let stick = raw("E:", "exfat");
+        let asked = std::cell::Cell::new(0);
+        let look = |identity: Option<&str>, bus: &str| {
+            let medium = volumes.medium(&stick, identity.map(String::from), |_| {
+                asked.set(asked.get() + 1);
+                MediaTraits {
+                    bus: Some(bus.into()),
+                    ..MediaTraits::default()
+                }
+            });
+            (medium.identity, medium.bus.unwrap())
+        };
+        assert_eq!(look(Some("work"), "USB"), (Some("work".into()), "USB".into()));
+        assert_eq!(look(Some("holiday"), "Thunderbolt"), (Some("holiday".into()), "Thunderbolt".into()));
+        assert_eq!(look(Some("work"), "not asked"), (Some("work".into()), "USB".into()));
+        assert_eq!(look(None, "SATA"), (None, "SATA".into()), "not known is not the one from before");
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
     fn mounts_are_filtered_classified_and_measured() {
         let mut mac = raw("/", "apfs");
         mac.scan_root = Some("/System/Volumes/Data".into());
@@ -259,7 +289,11 @@ mod tests {
             Some("UUID-ROOT"),
             "the identity of the medium is kept with the volume"
         );
-        assert_eq!(listed[2].volume.identity, None, "a share has none");
+        assert_eq!(
+            listed[2].volume.identity.as_deref(),
+            Some("smb nas.local/media"),
+            "a share is its server and its name"
+        );
         assert_eq!(listed[0].volume.used(), Some(750));
         assert!(matches!(listed[1].volume.location, VolumeLocation::External { .. }));
         assert_eq!(listed[1].root, PathBuf::from("/Volumes/usb"));

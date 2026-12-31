@@ -1070,18 +1070,14 @@ impl BenchCentre {
             Ok(f) => f,
             Err(NoFolder::AnotherDrive) => {
                 log::warn!("dyno-agent: run {run_id}: disk {}: not tested: another drive is there", target.name);
-                return another_drive(target);
+                return not_that_drive(target, None);
             }
             Err(NoFolder::DriveNotKnown(e)) => {
                 log::warn!(
                     "dyno-agent: run {run_id}: disk {}: not tested: which drive is there is not known: {e}",
                     target.name
                 );
-                let reason = format!(
-                    "Dyno can't tell which drive is at {} ({e}), so it wrote nothing. Choose a drive again.",
-                    target.mount.display()
-                );
-                return (BenchStatus::Unavailable { reason }, false);
+                return not_that_drive(target, Some(&e));
             }
             Err(NoFolder::Io(e)) => {
                 log::warn!("dyno-agent: run {run_id}: disk {}: no scratch folder: {e}", target.name);
@@ -1149,24 +1145,23 @@ impl BenchCentre {
     }
 }
 
-/// Another drive is where the chosen one was. For the system's drive it is the folder for temporary files that is on another one, and a folder
-/// that the person chooses on the system's drive helps.
-fn another_drive(t: &disk_target::Target) -> (BenchStatus, bool) {
-    let system = t.is_system && t.folder_root.is_none();
-    let reason = if system {
-        format!(
-            "The folder for temporary files ({}) is not on {}, so Dyno wrote nothing. Choose a folder on {}.",
-            t.scratch_root.display(),
-            t.name,
-            t.name
-        )
-    } else {
-        format!(
-            "Another drive is where {} was ({}), so Dyno wrote nothing. Choose a drive again.",
-            t.name,
-            t.mount.display()
-        )
+/// The answer when the test would not write to the chosen drive, or `unknown` says why nobody can tell. For the system's drive it is the folder for
+/// temporary files that is elsewhere, on another drive or in memory; a folder that the person chooses on the system's drive helps.
+fn not_that_drive(t: &disk_target::Target, unknown: Option<&std::io::Error>) -> (BenchStatus, bool) {
+    let (name, place, system) = (&t.name, t.mount.display(), t.is_system && t.folder_root.is_none());
+    let folder = format!("the folder for temporary files ({})", t.scratch_root.display());
+    let why = match (system, unknown) {
+        (true, None) => format!("On another drive than {name} is {folder}"),
+        (true, Some(e)) => format!("Dyno can't tell whether {folder} is on {name}: {e}"),
+        (false, None) => format!("Another drive is where {name} was ({place})"),
+        (false, Some(e)) => format!("Dyno can't tell which drive is at {place}: {e}"),
     };
+    let next = if system {
+        format!("a folder on {name}")
+    } else {
+        "a drive again".into()
+    };
+    let reason = format!("{why}. Nothing was written. Choose {next}.");
     (BenchStatus::Unavailable { reason }, system)
 }
 
@@ -1644,7 +1639,7 @@ mod tests {
                 assert_eq!(matches!(result.status, BenchStatus::Done { .. }), tested, "{name}: {result:?}");
                 if !tested {
                     let says = |words: &str| matches!(&result.status, BenchStatus::Unavailable { reason } if reason.contains(words));
-                    assert!(says("wrote nothing") && says("Choose a drive again"), "{name}: {result:?}");
+                    assert!(says("Nothing was written") && says("Choose a drive again"), "{name}: {result:?}");
                 }
                 assert_eq!(result.drive.as_deref(), Some("one"), "a second try needs the one that was chosen");
             }
@@ -1658,23 +1653,26 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_for_temporary_files_on_another_drive_is_not_the_system_drive() {
-        let tmp = paddock_testkit::private_tempdir().unwrap();
-        let fake = Fake::plain();
-        let seen = fake.seen.clone();
-        let c = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(fake)).0;
-        c.attach(Arc::new(Roomy {
-            volumes: vec![system_volume()],
-            space: Some((TB, TB / 2)),
-            says: Mutex::new(vec![Some("another")].into()),
-        }));
-        start_disk(&c, &[]);
-        let result = wait_idle(&c).runs[0].results[0].clone();
-        assert!(
-            matches!(&result.status, BenchStatus::Unavailable { reason } if reason.contains("Choose a folder on System")),
-            "{result:?}"
-        );
-        assert!(result.needs_folder && lock(&seen).is_empty());
+    fn the_folder_for_temporary_files_on_another_drive_or_in_memory_is_not_the_system_drive() {
+        for says in [Some("another"), None] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let fake = Fake::plain();
+            let seen = fake.seen.clone();
+            let c = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(fake)).0;
+            c.attach(Arc::new(Roomy {
+                volumes: vec![system_volume()],
+                space: Some((TB, TB / 2)),
+                says: Mutex::new(vec![says].into()),
+            }));
+            start_disk(&c, &[]);
+            let result = wait_idle(&c).runs[0].results[0].clone();
+            let helps = |reason: &str| reason.contains("Choose a folder on System");
+            assert!(
+                matches!(&result.status, BenchStatus::Unavailable { reason } if helps(reason)),
+                "{result:?}"
+            );
+            assert!(result.needs_folder && lock(&seen).is_empty());
+        }
     }
 
     #[test]
