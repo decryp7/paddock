@@ -86,7 +86,7 @@ pub struct Counters {
     table: Entity<Table<Charts>>,
     told: Option<Told>,
     _again: Task<()>,
-    _hears: [Subscription; 2],
+    _hears: [Subscription; 3],
 }
 
 fn measure(unit: CounterUnit) -> Measure {
@@ -127,6 +127,10 @@ impl Counters {
             cx.subscribe(&name, |page: &mut Self, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } => page.save_set(cx),
                 _ => cx.notify(),
+            }),
+            // What is on its way may have been read before this change.
+            data::news(cx, |page: &mut Self, _: data::Answer<Settings>, cx| {
+                page.kept.update(cx, |kept, cx| kept.ask(Saved, cx));
             }),
         ];
         let page = cx.weak_entity();
@@ -418,21 +422,8 @@ impl Counters {
 
     fn change(&mut self, done: Told, change: impl Fn(&mut CounterSettings) -> Result<(), String> + Send + 'static, cx: &mut Context<Self>) {
         let work = saved::change(move |s: &mut Settings| change(&mut s.counters), cx);
-        let then = |page: &mut Self, outcome: Outcome<Settings>, cx: &mut Context<Self>| {
-            let newest = |kept: &mut Settings, new: Settings| {
-                // Two changes may be heard in another order than they were made.
-                if new.revision > kept.revision {
-                    *kept = new;
-                }
-            };
-            page.kept.update(cx, |kept, cx| {
-                if kept.takes(outcome, newest).is_none() {
-                    kept.again(cx);
-                }
-            });
-            page.show_table(cx);
-        };
-        self.does(work, done, then, cx);
+        // The page hears the new settings as every other page does.
+        self.does(work, done, |_, _, _| (), cx);
     }
 
     pub(super) fn is_pinned(&self, path: &str, cx: &App) -> bool {

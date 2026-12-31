@@ -1,10 +1,15 @@
+use super::asks::Objects;
 use super::model::*;
 use crate::app::tests::Stage;
+use crate::data::{self, From, Question};
 use crate::link::ports::Launcher;
+use crate::pages::saved;
 
-use dyno_core::counters::{CounterKind, CounterSeries, CounterSettings, CounterUnit};
-use dyno_core::protocol::{TimelineEvent, TimelineEventKind};
+use dyno_core::counters::{CounterKind, CounterObjectList, CounterSeries, CounterSettings, CounterUnit};
+use dyno_core::ports::PlatformError;
+use dyno_core::protocol::{Request, TimelineEvent, TimelineEventKind};
 use dyno_core::time::Timestamp;
+use dyno_core::widgets::DynoSurface;
 use dyno_platform::counters::Entry;
 use gpui::number::Region;
 use gpui::test_support::Page;
@@ -200,8 +205,11 @@ fn a_counter_that_can_not_be_read_says_why(cx: &mut TestAppContext) {
     stage.until("its value came", || main.shows("5\u{a0}B"));
     stage.agent.fake.counters.set(Vec::new());
     let why = "Free: \\Memory\\Free is not available on this computer (it may have been removed or renamed).";
-    stage.cx.executor().advance_clock(Duration::from_secs(3));
-    stage.until("the reason stands at its sign", || main.shows(why));
+    // A question about the past may still be on its way, and then this time is left out.
+    stage.until("the reason stands at its sign", || {
+        stage.cx.executor().advance_clock(Duration::from_secs(3));
+        main.shows(why)
+    });
     assert!(!main.shows("5\u{a0}B"));
 }
 
@@ -223,6 +231,63 @@ fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
     assert!(!main.shows("1\u{a0}match"), "what was found for other words is no answer to these");
     drop(held);
     stage.until("nothing is found", || main.shows("no-counter"));
+    // Without words the objects are there again.
+    main.click("clear-search");
+    stage.cx.executor().advance_clock(Duration::from_millis(250));
+    stage.until("the objects are back", || main.shows("open Memory"));
+    assert!(!main.shows("no-counter"));
+}
+
+/// When the computer refuses the list, the page says why and offers to try again, for the objects and for a search.
+#[gpui::test]
+fn a_list_that_fails_can_be_asked_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let refuses = |why: &str| stage.agent.fake.counters.fail_catalog(Some(PlatformError::Failed(why.into())));
+    refuses("The made-up list is shut.");
+    let main = stage.main();
+    main.click("counters");
+    stage.until("the page offers to try again", || main.shows("counter-all-again"));
+    assert!(!main.shows("open Memory"));
+    main.click("counter-search").type_text("used");
+    stage.cx.executor().advance_clock(Duration::from_millis(250));
+    stage.until("the search says it too", || main.shows("counter-found-again"));
+    assert!(!main.shows("no-counter"), "a search that failed found not nothing");
+    stage.agent.fake.counters.fail_catalog(None);
+    main.click("counter-found-again");
+    stage.until("it is found", || main.shows("1\u{a0}match"));
+    main.click("clear-search");
+    stage.cx.executor().advance_clock(Duration::from_millis(250));
+    main.click("counter-all-again");
+    stage.until("the objects came", || main.shows("open Memory"));
+}
+
+/// What stands for five minutes doesn't stand for an hour.
+#[gpui::test]
+fn another_range_is_another_question(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    let past = "No alerts, restarts or network changes in this window.";
+    stage.until("its past came", || main.shows(past));
+    let held = stage.agent.fake.counters.hold();
+    main.click("1 h");
+    assert!(!main.shows(past), "the hour was not read yet");
+    drop(held);
+    stage.until("the hour came", || main.shows(past));
+}
+
+/// A charted counter becomes a widget of the dashboard.
+#[gpui::test]
+fn a_counter_goes_to_the_dashboard(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    main.click_other("row-0").click("Add to the dashboard");
+    stage.until("it is there", || main.shows("Added to the dashboard"));
+    let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+    let layout = format!("{:?}", commands.layout(DynoSurface::Dashboard).unwrap());
+    assert!(layout.contains(r#"PerfCounter("\\Memory\\Free")"#), "{layout}");
 }
 
 /// A pin is in the settings that the agent has, and it is seen when the counter isn't charted.
@@ -235,10 +300,10 @@ fn a_pin_is_kept_by_the_agent(cx: &mut TestAppContext) {
     main.click_other("row-0").click("Pin");
     stage.until("it is pinned", || main.shows("Counter pinned"));
     main.click("chart-none");
-    assert!(main.shows("unpin \\Memory\\Free"));
+    stage.until("it is among the pinned", || main.shows("unpin \\Memory\\Free"));
     main.click("unpin \\Memory\\Free");
     stage.until("it isn't any more", || main.shows("Counter unpinned"));
-    assert!(!main.shows("unpin \\Memory\\Free"));
+    stage.until("it is not among the pinned", || !main.shows("unpin \\Memory\\Free"));
 }
 
 /// A set is saved under a name, and one that was deleted can come back.
@@ -249,14 +314,16 @@ fn a_set_is_saved_and_comes_back_after_its_deletion(cx: &mut TestAppContext) {
     main.click("chart \\Memory\\Free").click("as-set");
     main.type_text("My disks").click("save-set");
     stage.until("it is saved", || main.shows("Saved the set “My disks”"));
-    main.click("chart-none").click("counter-sets").click("My disks (1)");
+    main.click("chart-none").click("counter-sets");
+    stage.until("it is in the list", || main.shows("My disks (1)"));
+    main.click("My disks (1)");
     assert!(main.shows("1 of 32"));
     main.click("counter-sets").click("Delete “My disks”");
     stage.until("it is gone", || main.shows("Deleted the set “My disks”"));
     main.click("undo");
     stage.until("it is back", || main.shows("Restored the set “My disks”"));
     main.click("counter-sets");
-    assert!(main.shows("My disks (1)"));
+    stage.until("it is in the list again", || main.shows("My disks (1)"));
 }
 
 /// The charted values are asked for again when another agent answers, and what the person charted and opened stays. The list of counters may
@@ -339,4 +406,59 @@ fn pins_that_are_not_known_are_not_none(cx: &mut TestAppContext) {
     stage.link().quit();
     main.click("counters");
     stage.until("the page says why", || main.shows("Pinned"));
+}
+
+/// A pin that is made elsewhere in this program is seen at once, not only when the settings are read again.
+#[gpui::test]
+fn a_pin_from_elsewhere_is_seen_at_once(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    let pins = |s: &mut dyno_core::settings::Settings| {
+        s.counters.pinned.push("\\Memory\\Used".into());
+        Ok(())
+    };
+    stage.cx.update(|cx| saved::change(pins, cx)).detach();
+    // No time goes by here: the clock of the windows stands.
+    stage.until("it is pinned here too", || main.shows("unpin \\Memory\\Used"));
+}
+
+/// The charted counters are read as long as their page is there, and not longer.
+#[gpui::test]
+fn a_page_that_was_left_reads_nothing(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its past came", || {
+        main.shows("No alerts, restarts or network changes in this window.")
+    });
+    let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+    // So often it is read while some seconds go by for the windows, with an answer of the agent in each of them.
+    let reads = || {
+        let before = stage.agent.fake.counters.reads();
+        for _ in 0..6 {
+            stage.cx.executor().advance_clock(Duration::from_secs(2));
+            stage.cx.run_until_parked();
+            commands.ask(Request::Settings).unwrap();
+        }
+        stage.agent.fake.counters.reads() - before
+    };
+    let there = reads();
+    assert!(there >= 2, "{there}");
+    main.click("lifespan");
+    // One may still have been on its way.
+    let gone = reads();
+    assert!(gone <= 1, "{gone} readings after the page was left");
+}
+
+/// The list that the agent saved is asked for again until the new one is there, and "Refresh" is not needed for it.
+#[test]
+fn a_saved_list_is_read_again_until_the_new_one_is_there() {
+    let at = Timestamp(5_000);
+    let mut list = CounterObjectList {
+        saved_at: Some(at),
+        ..CounterObjectList::default()
+    };
+    assert!(matches!(<Objects as Question>::from(&list), From::ReadsAnother(then) if then == at));
+    list.saved_at = None;
+    assert!(matches!(<Objects as Question>::from(&list), From::Asked));
 }
