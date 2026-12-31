@@ -627,20 +627,14 @@ mod tests {
             let (began, begins) = std::sync::mpsc::channel();
             std::thread::spawn(move || read_slowly(began));
             begins.recv_timeout(Duration::from_secs(40)).unwrap();
-            let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-            let started: Vec<String> = paddock_proc::descendants_of(me)
-                .unwrap()
-                .iter()
-                .map(|p| p.pid().to_string())
-                .collect();
-            println!("STARTED {}", started.join(" "));
+            println!("STARTED");
             // The test has noted who they are when it answers.
             std::io::stdin().read_line(&mut String::new()).unwrap();
             RUNNING.store(when == "stop", Ordering::SeqCst);
             SIGNALLED.store(true, Ordering::SeqCst);
             spawn_signal_watch(Duration::ZERO);
-            std::thread::sleep(Duration::from_secs(40));
-            panic!("the forced end did not come");
+            let (_never, forced) = std::sync::mpsc::channel::<()>();
+            panic!("the forced end did not come: {:?}", forced.recv_timeout(Duration::from_secs(40)));
         }
         for when in ["start", "stop"] {
             let mut ends = dyno_platform::process::command(std::env::current_exe().unwrap())
@@ -651,13 +645,8 @@ mod tests {
                 .spawn()
                 .unwrap();
             let mut says = std::io::BufReader::new(ends.stdout.take().unwrap()).lines();
-            let started = says
-                .find_map(|line| line.unwrap().split_once("STARTED ").map(|(_, pids)| pids.to_string()))
-                .expect("it says what it started");
-            let started: Vec<_> = started
-                .split_whitespace()
-                .map(|pid| paddock_proc::ProcessId::of(pid.parse().unwrap()).expect("it runs"))
-                .collect();
+            assert!(says.any(|line| line.unwrap().contains("STARTED")), "it says when its program runs");
+            let started = paddock_proc::descendants_of(paddock_proc::ProcessId::of(ends.id()).unwrap()).unwrap();
             assert!(!started.is_empty());
             ends.stdin.take().unwrap().write_all(b"go\n").unwrap();
             assert_eq!(ends.wait().unwrap().code(), Some(143), "{when}");
