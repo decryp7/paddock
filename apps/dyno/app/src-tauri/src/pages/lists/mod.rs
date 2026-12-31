@@ -268,6 +268,7 @@ impl Lists {
             let is_updating = self.updating.contains(&of.id);
             let waits = model::waits(of, by).filter(|_| !is_updating);
             let id = of.id.clone();
+            // now: the button begins the update.
             let update = button("update", if is_updating { "Updating..." } else { "Update now" })
                 .off(off || is_updating || waits.is_some())
                 .on_click(cx.listener(move |page, _, _, cx| page.updates(id.clone(), cx)));

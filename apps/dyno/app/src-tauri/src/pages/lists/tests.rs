@@ -224,13 +224,17 @@ fn an_edit_of_a_switch_changes_only_that_switch() {
 }
 
 mod in_a_window {
+    use super::super::model::{updated, waits, Reader};
     use super::super::EACH;
     use crate::app::tests::Stage;
+    use crate::data::standing;
     use dyno_core::intel_lists::{EditOutcome, IntelEdit, IntelStatus, ListSource, NewSource};
     use dyno_core::jobs::JobKind;
     use dyno_core::protocol::{Reply, Request};
+    use gpui::number::Region;
     use gpui::test_support::Page;
     use gpui::TestAppContext;
+    use jiff::tz::TimeZone;
     use paddock_desktop::dialogs;
 
     fn stage(cx: &TestAppContext, lists: &[(&str, &str)]) -> (Stage, Page) {
@@ -362,11 +366,19 @@ mod in_a_window {
         stage.until("the agent has tried it", || {
             main.shows("https://lists.example/bad.txt, updated every 6 hours") && status(&stage).lists[0].counts.last_attempt_ms.is_some()
         });
-        stage.until("the page says why it failed, and until when it waits", || {
-            let c = &status(&stage).lists[0];
-            c.counts.error.is_some() && c.next_allowed_ms.is_some() && main.shows("Not fetched yet.")
+        let list = status(&stage).lists.remove(0);
+        let (says, waits) = stage.cx.read(|cx| {
+            let by = Reader {
+                time: standing(cx).time(),
+                zone: &TimeZone::system(),
+                region: Region::get(cx),
+            };
+            (updated(&list.counts, &by), waits(&list, &by).unwrap())
         });
-        stage.until("Update now is off", || main.shows("Update now"));
+        assert!(says[1].ends_with("This agent doesn't go online."), "{says:?}");
+        stage.until("the page says why it failed, and until when it waits", || {
+            main.shows(&says[1]) && main.shows(&waits)
+        });
         main.click("update-list-1");
         stage.cx.run_until_parked();
         assert!(main.shows("Update now"), "it waits for the hour");

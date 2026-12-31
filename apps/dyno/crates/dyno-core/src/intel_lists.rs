@@ -9,6 +9,7 @@ use crate::intel::MAX_LISTS;
 use crate::intel_sub::{validate_url, Hours, Schedule, SubscriptionStatus, TERMS_NOTICE};
 use crate::intel_text::{dedupe, parse_list, Entry, Target};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Largest text of one typed or imported list, in bytes.
 pub const MAX_TEXT_BYTES: usize = 16 << 20;
@@ -410,7 +411,7 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
             if matches!(l.source, ListSource::Url { .. }) {
                 return Err(EditError::WrongKind);
             }
-            let raw = raw_entries(&l.text);
+            let raw: Vec<_> = raw_entries(&l.text).into_iter().map(|(_, entry)| entry).collect();
             let before = u32::try_from(raw.len()).unwrap_or(u32::MAX);
             let d = dedupe(raw);
             Ok(EditOutcome::Preview(DedupePreview {
@@ -431,8 +432,7 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
             if matches!(l.source, ListSource::Url { .. }) {
                 return Err(EditError::WrongKind);
             }
-            let d = dedupe(raw_entries(&l.text));
-            l.text = d.entries.iter().map(entry_line).collect::<Vec<_>>().join("\n");
+            l.text = without_duplicates(&l.text);
             Ok(EditOutcome::Done)
         }
         IntelEdit::SetAllow { text } => {
@@ -447,10 +447,25 @@ pub fn apply_edit(lists: &mut UserLists, edit: IntelEdit) -> Result<EditOutcome,
     }
 }
 
-/// The entries of `text` as typed, in order, with exact repeats still there (what a preview and "Remove duplicates" work on).
-fn raw_entries(text: &str) -> Vec<Entry> {
+/// `text` without the lines whose entries go. Every other line stays as it was typed: comments, and what is no entry, too.
+fn without_duplicates(text: &str) -> String {
+    let (lines, entries): (Vec<_>, Vec<_>) = raw_entries(text).into_iter().unzip();
+    let stays = dedupe(entries).stays;
+    let gone: HashSet<_> = lines
+        .into_iter()
+        .zip(stays)
+        .filter(|(_, stays)| !stays)
+        .map(|(line, _)| line)
+        .collect();
+    let stays = text.lines().enumerate().filter(|(line, _)| !gone.contains(line));
+    stays.map(|(_, line)| line).collect::<Vec<_>>().join("\n")
+}
+
+/// The entries of `text` as typed with the numbers of their lines, in order, with exact repeats still there (what a preview and "Remove
+/// duplicates" work on).
+fn raw_entries(text: &str) -> Vec<(usize, Entry)> {
     let mut out = Vec::new();
-    for line in text.lines() {
+    for (number, line) in text.lines().enumerate() {
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') || t.len() > crate::intel_text::MAX_LINE {
             continue;
@@ -461,7 +476,7 @@ fn raw_entries(text: &str) -> Vec<Entry> {
         let mut words = entry.split_whitespace();
         let (Some(w), None) = (words.next(), words.next()) else { continue };
         if let Ok(target) = crate::intel_text::parse_target(w) {
-            out.push(Entry { target, note });
+            out.push((number, Entry { target, note }));
         }
     }
     out
@@ -679,7 +694,11 @@ mod tests {
         .unwrap() else {
             panic!()
         };
-        assert!(matches!(&l.lists[0].source, ListSource::Url { schedule: Schedule::Automatic { every }, .. } if every.get() == 24));
+        let schedule = |l: &UserLists| match &l.lists[0].source {
+            ListSource::Url { schedule, .. } => *schedule,
+            _ => panic!("a subscription"),
+        };
+        assert_eq!(schedule(&l), Schedule::Manual, "only when the person asks");
         assert_eq!(
             apply_edit(
                 &mut l,
@@ -751,7 +770,7 @@ mod tests {
         let id = add(
             &mut l,
             "m",
-            "8.8.8.8\n# note line\n8.8.0.0/16 # wide\n8.8.8.8\nx.example\ny.x.example\n9.9.9.9",
+            "8.8.8.8\n# note line\nno entry here\n8.8.0.0/16 # wide\n8.8.8.8\nx.example\ny.x.example\n9.9.9.9",
         );
         let EditOutcome::Preview(p) = apply_edit(&mut l, IntelEdit::DedupePreview { id: id.clone() }).unwrap() else {
             panic!()
@@ -762,7 +781,7 @@ mod tests {
         assert_eq!(p.after + p.duplicates + p.covered, p.before, "the numbers add up");
         assert!(l.lists[0].text.contains("y.x.example"), "a preview changes nothing");
         apply_edit(&mut l, IntelEdit::DedupeApply { id }).unwrap();
-        assert_eq!(l.lists[0].text, "8.8.0.0/16 # wide\nx.example\n9.9.9.9");
+        assert_eq!(l.lists[0].text, "# note line\nno entry here\n8.8.0.0/16 # wide\nx.example\n9.9.9.9");
     }
 
     #[test]
