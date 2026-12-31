@@ -18,6 +18,7 @@ pub mod crash_reports;
 pub mod data;
 pub mod desk;
 pub mod dto;
+pub mod engine_settings;
 pub mod first_data;
 pub mod front;
 pub mod gate;
