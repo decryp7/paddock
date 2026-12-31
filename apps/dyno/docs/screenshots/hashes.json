@@ -90,5 +90,10 @@
   "why-slow-dark.png": "a84723825fb43d8aaedc311589c629452c6b788323283d4df5701f940c16302f",
   "why-slow-light.png": "cbc152ec130ada37816de4ab71e66b34e552a5d5f73b76147a16bfc13ceea168",
   "widgets-edit-dark.png": "33f79601323a143a2935a6af730d381a2fb6f4715fe9e12dd45a1fe7120c2cc7",
-  "widgets-edit-light.png": "2e651b4510a898db187bb8ad5802d037e60d65fbf8424921ef3ac32820dcfed9"
+  "widgets-edit-light.png": "2e651b4510a898db187bb8ad5802d037e60d65fbf8424921ef3ac32820dcfed9",
+  "window/alarms.png": "e6e9411f9118457172d79e1a2450a027056858c3ff3666bd5105f4b33118b5ce",
+  "window/inventory.png": "2e4d405cbb85dd01ade304d2436e4855fd3b0c7b2247fb95fc4538a23aec2532",
+  "window/ip-lists.png": "e5ee0bb3756f408a16defedf8e59814811876e8bf7d422c554e9a05208396f48",
+  "window/lifespan.png": "8e96a71516856c2f07e0bd1cd925d272785a620f4453b92d25a23bbd3427567e",
+  "window/network.png": "30215574268d7b0840d9365f60e5c533f2bd49515b0725fc861ca0b0d90cf148"
 }

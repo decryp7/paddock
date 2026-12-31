@@ -5,7 +5,7 @@ use gpui::{AppContext, Task, TestAppContext, VisualTestContext};
 use paddock_desktop::settings::Part;
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
 use paddock_desktop::system::{self, Seen};
-use paddock_desktop::windows::LastWork;
+use paddock_desktop::windows::{Ended, LastWork};
 use paddock_desktop::{dialogs, settings, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -148,6 +148,28 @@ fn a_refused_value_stays_with_its_reason_until_it_is_right(cx: &mut TestAppConte
     page.press("enter");
     assert_eq!(app.value("threads"), json!(9));
     assert!(!page.shows("unsaved-scan"));
+}
+
+/// The press takes the keyboard from the field, and what was typed is stored then. Nothing moves away under the pointer because of it.
+#[gpui::test]
+fn the_click_that_leaves_a_field_arrives(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    for (field, text) in [
+        ("scan.every", "2"),
+        ("scan.threads", "9"),
+        ("scan.threads", "99"),
+        ("scan.threads", "8"),
+    ] {
+        let (before, at) = (app.value("links"), page.bounds("scan.links"));
+        write(&page, field, text);
+        page.hold("scan.links", 0.0, 0.0);
+        app.cx.run_until_parked();
+        assert_eq!(page.bounds("scan.links"), at, "it moved: {field} {text}");
+        page.release();
+        assert_ne!(app.value("links"), before, "the click is lost: {field} {text}");
+        assert_eq!(page.shows("scan.threads-wrong"), text == "99");
+    }
 }
 
 #[gpui::test]
@@ -673,17 +695,18 @@ fn quit_with_a_second_of_work(app: &App) {
     let second = Duration::from_secs(1);
     let ended = app.restarted.clone();
     app.cx.update(|cx| {
-        windows::before_end("the agent", cx, move |cx| LastWork {
+        windows::before_end("the agent", cx, move |_, cx| LastWork {
             limit: second * 5,
             task: {
                 let timer = cx.background_executor().timer(second);
                 cx.background_spawn(async move {
                     timer.await;
-                    Ok(())
+                    Ok(Ended::Everything)
                 })
             },
             must_end: false,
             if_stays: None,
+            if_ends: None,
         });
         windows::end(cx, move |_| ended.set(true));
     });

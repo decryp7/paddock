@@ -71,7 +71,11 @@ fn layout_for(os: Os) -> Layout {
     let roots = crate::privileged::Roots {
         program_files: PathBuf::from("C:\\Program Files"),
     };
-    crate::privileged::layout(os, &helper_spec(), "Dyno Helper", &roots).unwrap()
+    let folders = crate::privileged::ProgramFolders {
+        windows: "Dyno Helper",
+        linux: "/usr/bin",
+    };
+    crate::privileged::layout(os, &helper_spec(), folders, &roots).unwrap()
 }
 
 /// What the scripted backend does, shared with the test.

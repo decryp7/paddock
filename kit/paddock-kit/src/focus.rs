@@ -10,7 +10,11 @@
 //! What opens over the window, such as a menu, takes the keyboard with [`enter`] and keeps the [`Held`] as long as it is open.
 
 use crate::button::own_focus;
-use gpui::{App, AsyncWindowContext, Entity, FocusHandle, Global, InteractiveElement, IntoElement, Styled, WeakFocusHandle, Window, div};
+use crate::press;
+use gpui::{
+    App, AsyncWindowContext, Entity, FocusHandle, Global, InteractiveElement, IntoElement, ParentElement, Styled, WeakFocusHandle, Window,
+    div,
+};
 
 #[derive(Default)]
 struct Layers {
@@ -69,7 +73,7 @@ fn lost(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The place of a window's content for the keyboard. Nobody sees it; it stands before everything else in the content.
+/// The place of a window's content for the keyboard, which also hears the mouse button for [`press`]. Nobody sees it; it stands before everything else in the content.
 pub fn base(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let focus = own_focus(&"focus-base".into(), window, cx);
     let bases = &mut cx.default_global::<Layers>().bases;
@@ -77,7 +81,7 @@ pub fn base(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     if !bases.iter().any(|base| *base == focus) {
         bases.push(focus.downgrade());
     }
-    div().absolute().size_0().track_focus(&focus)
+    div().absolute().size_0().track_focus(&focus).child(press::hears(window, cx))
 }
 
 /// `layer` opens over the window: the keyboard goes to `first`, which is in it or is the layer itself. The layer is open as long as the
