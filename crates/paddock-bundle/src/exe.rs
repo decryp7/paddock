@@ -26,6 +26,8 @@ pub struct Exe {
     pub numbers: Option<Version>,
     /// Whether Windows looks for the libraries named above only in its own folder, not beside the program.
     pub only_system_libraries: bool,
+    /// Whether Windows opens a console window for it: no for a program with windows of its own, None when its head names neither kind.
+    pub console: Option<bool>,
     /// Whether it has an icon. Without one Windows shows an empty window in its place.
     pub icon: bool,
 }
@@ -51,6 +53,7 @@ pub fn read(bytes: &[u8]) -> Result<Exe, String> {
     Ok(Exe {
         libraries,
         only_system_libraries,
+        console: file.console,
         ..resources
     })
 }
@@ -156,6 +159,7 @@ struct File<'a> {
     /// Whether it has the form for 32 bits.
     small: bool,
     sections: Vec<Section>,
+    console: Option<bool>,
 }
 
 /// A part of the file and the place it gets in memory.
@@ -202,9 +206,16 @@ impl<'a> File<'a> {
             return None;
         }
         let sections = (0..count).map(section).collect::<Option<_>>()?;
+        // `Subsystem`, at the same place in both forms: <https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#windows-subsystem>
+        let console = match u16_at(bytes, optional + 68)? {
+            2 => Some(false),
+            3 => Some(true),
+            _ => None,
+        };
         Some(File {
             bytes,
             parts,
+            console,
             small,
             sections,
         })

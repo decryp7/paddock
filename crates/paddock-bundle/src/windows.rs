@@ -23,6 +23,9 @@ const LICENCES_NAME: &str = "nsis.txt";
 pub struct Windows {
     /// The `.ico` file of the installer.
     pub icon: String,
+    /// The side programs that a person or a service starts in a console. Every other program opens none, however it is started.
+    #[serde(default)]
+    pub console: Vec<String>,
     /// The program that does what needs an administrator, for an app that has one.
     pub helper: Option<Helper>,
 }
@@ -53,10 +56,14 @@ impl Windows {
             let how = "the installer has a program of this name";
             return Err(wrong("program", taken, how));
         }
+        // The first one is the app itself.
+        let beside = |name: &String| programs.iter().skip(1).any(|side| side == name);
+        let how = "name one of side_programs";
+        if let Some(name) = self.console.iter().find(|name| !beside(name)) {
+            return Err(wrong("windows.console", name, how));
+        }
         if let Some(Helper { program, service }) = &self.helper {
-            // The first one is the app itself.
-            if !programs.iter().skip(1).any(|side| side == program) {
-                let how = "name one of side_programs";
+            if !beside(program) {
                 return Err(wrong("windows.helper.program", program, how));
             }
             if !is_plain(service) {
@@ -123,6 +130,7 @@ pub fn program(name: &str) -> String {
 /// There is no such folder, or a file in it can't be read. Then it is not known whether the package is good.
 pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
     let mut found = tree(package, &items(source)?)?;
+    let part = part(source)?;
     found.extend(icon_problems(source)?);
     let there = files(package)?;
     let names = there.keys().map(String::as_str);
@@ -141,12 +149,19 @@ pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErr
                 .into_iter()
                 .map(|what| Finding::new(Fault::Linked, place, what)),
         );
+        if place.ends_with(".exe") {
+            let expected = part.console.iter().any(|name| *place == program(name));
+            found.extend(
+                console(exe.console, expected)
+                    .map(|what| Finding::new(Fault::Console, place, what)),
+            );
+        }
         // The installer starts it from a temporary folder, as an administrator.
         if *place == program(SETUP) && !exe.only_system_libraries {
             let what = "would take its libraries from beside it. Build it with /DEPENDENTLOADFLAG:0x800, as its build.rs does";
             found.push(Finding::new(Fault::Linked, place, what));
         }
-        // People read both in its properties, and in Windows' question for an administrator. Its version is that of the tool.
+        // People read both in its properties. Its version is that of the tool.
         if *place == program(SETUP) {
             let name = &source.manifest.name;
             if exe.version.get("ProductName") != Some(name) {
@@ -184,6 +199,22 @@ pub fn start(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
         .collect();
     start_all(&mut found, source, &programs)?;
     Ok(found)
+}
+
+/// What is wrong when a program `opens` a console window or not, and `bundle.toml` says whether that is `expected`.
+fn console(opens: Option<bool>, expected: bool) -> Option<&'static str> {
+    match opens {
+        Some(opens) if opens == expected => None,
+        Some(true) => Some(
+            "opens a console window at each start. Build it with `windows_subsystem = \"windows\"`, or name it in windows.console of bundle.toml",
+        ),
+        Some(false) => Some(
+            "is named in windows.console of bundle.toml and has no console, so a person would see nothing of what it says",
+        ),
+        None => Some(
+            "doesn't say whether it has windows or a console, so nobody knows what its start shows",
+        ),
+    }
 }
 
 /// The version of `paddock-setup` in this tree.
