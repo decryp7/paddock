@@ -376,18 +376,13 @@ mod tests {
         FirewallSource::new(RuleSource::Nftables).with_rules(
             (0..rules)
                 .map(|i| dyno_core::firewall::FirewallRule {
-                    name: format!("rule {i}"),
-                    direction: dyno_core::firewall::RuleDirection::In,
-                    action: dyno_core::firewall::RuleAction::Allow,
-                    enabled: true,
-                    program: None,
-                    ports: Some("22".into()),
-                    addresses: None,
-                    profile: dyno_core::firewall::FirewallProfile::All,
-                    source: RuleSource::Nftables,
-                    group: None,
-                    service: None,
-                    protocol: None,
+                    ports: Reading::Available(Some("22".into())),
+                    ..dyno_core::firewall::FirewallRule::new(
+                        RuleSource::Nftables,
+                        format!("rule {i}"),
+                        dyno_core::firewall::RuleDirection::In,
+                        dyno_core::firewall::RuleAction::Allow,
+                    )
                 })
                 .collect(),
         )

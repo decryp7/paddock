@@ -5,6 +5,7 @@
 use crate::parse::firewall::{alf_view, parse_nft, pf_view, FirewallParseError};
 use crate::runner::{tool, ToolOutput, ToolRunner};
 use dyno_core::firewall::{FirewallReader, FirewallSource};
+use dyno_core::metrics::Reading;
 use dyno_core::ports::PlatformError;
 use paddock_jobs::time::Clock;
 use std::sync::Arc;
@@ -74,10 +75,8 @@ impl FirewallReader for AlfReader {
     fn read(&self) -> Result<FirewallSource, PlatformError> {
         let hint = "The Application Firewall could not be read.";
         let global = self.0.run_ok(SOCKETFILTERFW, &["--getglobalstate"], hint)?;
-        let block = self.0.run_ok(SOCKETFILTERFW, &["--getblockall"], hint).unwrap_or_default();
-        let stealth = self.0.run_ok(SOCKETFILTERFW, &["--getstealthmode"], hint).unwrap_or_default();
-        let apps = self.0.run_ok(SOCKETFILTERFW, &["--listapps"], hint).unwrap_or_default();
-        let v = alf_view(&global, &block, &stealth, &apps).map_err(parse_err)?;
+        let ask = |what: &str| Reading::from_result(self.0.run_ok(SOCKETFILTERFW, &[what], hint));
+        let v = alf_view(&global, ask("--getblockall"), ask("--getstealthmode"), ask("--listapps")).map_err(parse_err)?;
         log_view("Application Firewall", &v);
         Ok(v)
     }
@@ -98,6 +97,7 @@ impl FirewallReader for PfReader {
         let hint = "pf can only be read with administrator rights; turn on administrator readings.";
         let info = self.0.run_ok(PFCTL, &["-s", "info"], hint)?;
         let mut rules = self.0.run_ok(PFCTL, &["-s", "rules"], hint)?;
+        let mut note = None;
         // The rules macOS and other tools load into anchors (`com.apple/*` and the like) are not in the main set. Best effort: an
         // older pfctl without wildcard anchors leaves the main rules, and the failure is in the log.
         match self.0.run_ok(PFCTL, &["-a", "*", "-s", "rules"], hint) {
@@ -105,9 +105,15 @@ impl FirewallReader for PfReader {
                 rules.push('\n');
                 rules.push_str(&anchored);
             }
-            Err(e) => log::info!(Error = e.to_string().as_str(); "pf anchors not read; main rules only"),
+            Err(e) => {
+                log::info!(Error = e.to_string().as_str(); "pf anchors not read; main rules only");
+                note = Some(format!(
+                    "Only pf's main rules are listed; the rules in its anchors could not be read. {e}"
+                ));
+            }
         }
-        let v = pf_view(&info, &rules).map_err(parse_err)?;
+        let mut v = pf_view(&info, &rules).map_err(parse_err)?;
+        v.note = note;
         log_view("pf", &v);
         Ok(v)
     }
@@ -191,7 +197,7 @@ mod tests {
         );
         let v = AlfReader::new(Box::new(runner), clock()).read().unwrap();
         assert_eq!((v.source, v.rule_count, v.switches.len()), (RuleSource::ApplicationFirewall, 1, 2));
-        assert_eq!(v.switches[1], (FirewallSwitch::Stealth, false));
+        assert_eq!(v.switches[1], (FirewallSwitch::Stealth, Reading::Available(false)));
         assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
@@ -211,7 +217,7 @@ mod tests {
         );
         let v = PfReader::new(Box::new(runner), clock()).read().unwrap();
         assert_eq!(v.rule_count, 2, "the main rule set and the anchors' rules");
-        assert_eq!(v.rules[1].ports.as_deref(), Some("= 2222"));
+        assert_eq!(v.rules[1].ports, Reading::Available(Some("= 2222".into())));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 3);
         assert!(seen.iter().all(|l| l.starts_with(PFCTL)), "{seen:?}");
@@ -261,7 +267,10 @@ mod tests {
             clock(),
         );
         let v = r.read().unwrap();
-        assert_eq!((v.source, v.rule_count, v.states[0].enabled), (RuleSource::Nftables, 0, false));
+        assert_eq!(
+            (v.source, v.rule_count, &v.states[0].enabled),
+            (RuleSource::Nftables, 0, &Reading::Available(false))
+        );
         let r = PfReader::new(
             Box::new(Table(
                 vec![("-s info", say("Status: Disabled")), ("-s rules", say(""))],
@@ -269,6 +278,6 @@ mod tests {
             )),
             clock(),
         );
-        assert!(!r.read().unwrap().states[0].enabled);
+        assert_eq!(r.read().unwrap().states[0].enabled, Reading::Available(false));
     }
 }
