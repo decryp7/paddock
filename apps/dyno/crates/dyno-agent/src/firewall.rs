@@ -176,7 +176,7 @@ struct Inner {
 /// worker thread, so a slow one (hundreds of Windows rules) never holds up a request for more than [`WAIT`].
 pub struct FirewallCentre {
     inner: Arc<Inner>,
-    wait: Duration,
+    wait: Mutex<Duration>,
 }
 
 impl Inner {
@@ -281,6 +281,12 @@ impl FirewallCentre {
         self.inner.kept.forget();
     }
 
+    /// Who asks from now on waits so long: for a test of what the page does when a read takes longer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_at_most(&self, longest: Duration) {
+        *self.wait.lock().unwrap_or_else(PoisonError::into_inner) = longest;
+    }
+
     /// As [`new`](Self::new) with a given longest wait (tests).
     pub fn with_wait(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>, wait: Duration) -> FirewallCentre {
         FirewallCentre::with(os, readers, helper_sources, wait, None)
@@ -304,7 +310,7 @@ impl FirewallCentre {
                 helper_port: Mutex::new(off),
                 kept: Keeps::new(REUSE),
             }),
-            wait,
+            wait: Mutex::new(wait),
         }
     }
 
@@ -336,7 +342,8 @@ impl FirewallCentre {
                 joined
             }
         };
-        joined.waits(self.wait).unwrap_or_else(|| {
+        let longest = *self.wait.lock().unwrap_or_else(PoisonError::into_inner);
+        joined.waits(longest).unwrap_or_else(|| {
             Err(AgentError::new(
                 ErrorCode::Busy,
                 "Still reading the firewall. Try again in a moment.",

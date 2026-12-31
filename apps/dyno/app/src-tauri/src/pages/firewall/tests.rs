@@ -12,6 +12,7 @@ use gpui::test_support::Page;
 use gpui::TestAppContext;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// What a made-up firewall says.
 struct Says(Result<FirewallSource, String>);
@@ -106,12 +107,17 @@ fn a_refusal_of_the_agent_can_be_tried_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let (goes_on, waits) = channel();
     let readers: Readers = vec![(RuleSource::ApplicationFirewall, Box::new(Slow(Mutex::new(waits))))];
-    stage.agent.shared().firewall.use_readers(readers);
+    let shared = stage.agent.shared().clone();
+    shared.firewall.use_readers(readers);
+    // clock: expires — a read that doesn't end
+    shared.firewall.wait_at_most(Duration::from_millis(100));
     let main = stage.main();
     main.resize(1280.0, 1000.0);
     main.click("firewall");
     stage.until("it is refused", || main.shows("Try again"));
     assert!(!main.shows("row-0") && !main.shows("macOS Application Firewall"));
+    // The second read ends, however late.
+    shared.firewall.wait_at_most(paddock_testkit::HANG_GUARD);
     drop(goes_on);
     main.click("Try again");
     stage.until("the rules are there", || main.shows("row-0"));
