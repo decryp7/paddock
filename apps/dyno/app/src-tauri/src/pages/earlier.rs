@@ -18,7 +18,7 @@ use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, App, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::state::Trouble;
@@ -232,18 +232,20 @@ impl Earlier {
         let close = Button::new("close-earlier", Kind::Ordinary, "Close")
             .off(self.does.now)
             .on_click(cx.listener(|note, _, _, cx| note.close(cx)));
-        let line = |(n, line): (usize, Behind)| {
+        let line = |line: Behind| {
             let way = line.again.map(Way::to).and_then(|way| Some((way, way.name()?)));
             let leads = way.map(|(way, name)| {
-                let to = Button::new(("again", n), Kind::Quiet, name.clone()).on_click(move |_, _, cx| way.goes(cx));
-                div().flex_none().debug_selector(move || format!("again-{name}")).child(to)
+                let id = SharedString::from(format!("again-{name}"));
+                div()
+                    .flex_none()
+                    .child(Button::new(id, Kind::Quiet, name).on_click(move |_, _, cx| way.goes(cx)))
             });
             row(t.space.s3)
                 .flex_none()
                 .child(said(t.text.body, format!("• {}", line.what)).flex_1().min_w(px(0.0)))
                 .children(leads)
         };
-        let lines = says.lines.into_iter().enumerate().map(line);
+        let lines = says.lines.into_iter().map(line);
         let head = note("earlier-dyno", says.tone, says.title, cx)
             .font_weight(FontWeight::MEDIUM)
             .child(close);
