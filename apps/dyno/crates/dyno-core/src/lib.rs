@@ -59,6 +59,7 @@ pub mod process;
 pub mod protocol;
 pub mod read_via;
 pub mod recorder;
+pub mod refused;
 pub mod region;
 pub mod report;
 pub mod sampling;

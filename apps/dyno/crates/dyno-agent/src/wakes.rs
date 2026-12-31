@@ -178,7 +178,7 @@ impl WakeCentre {
         let _one_at_a_time = self.exclusive();
         let saved = self.schedules(shared)?;
         let devices = shared.wol.device_ids(shared)?;
-        let valid = validate(&input, &saved, &devices).map_err(bad)?;
+        let valid = validate(&input, &saved, &devices).map_err(|e| bad(e.why))?;
         let zone = lock(&shared.core).zone.clone();
         let mut s = armed(&valid, now(), &*zone);
         let adding = s.id == 0;
