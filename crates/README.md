@@ -1868,6 +1868,8 @@ anything: "profile `dist` is not defined". Packages are never built incrementall
 - A package is made for a release or to try (`Purpose`). One to try never has the key for updates, also when the job has one, and its file is called
   `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY`, or without its commit in
   `PADDOCK_BUILD_COMMIT`, isn't built.
+- The compiler writes the names of the build's folders into a program. Every package is built with other names for them (`/cargo`, `/rust`, `/paddock`, `/paddock-target`), and a program that
+  still holds the name of a person's folder on the building computer goes into no package.
 - Windows opens a console window for some programs. `windows.console` in `bundle.toml` names those side programs; any other one that opens one is a fault, and so is a
   named one that has none.
 - A release for macOS is sealed with our certificate, else it is refused: macOS knows an app by its name and its certificate, so an updated one keeps the
