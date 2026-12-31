@@ -20,13 +20,13 @@ pub struct Studio {
 }
 
 impl Studio {
-    /// Starts one, with the real fonts. On Windows GPUI reads none without a window of the system.
+    /// Starts one, with the real fonts. On Windows GPUI gives them only to a platform that may open windows (`WindowsPlatform::new`).
     #[expect(
         clippy::disallowed_methods,
-        reason = "only the fonts are taken from it: it opens no window and starts no program"
+        reason = "only the fonts are taken from it: it shows no window and starts no program"
     )]
     pub fn new(look: Look, assets: impl AssetSource) -> Self {
-        let text = gpui_platform::current_platform(true).text_system();
+        let text = gpui_platform::current_platform(!cfg!(windows)).text_system();
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(assets), gpui_platform::current_headless_renderer);
         cx.update(|cx| super::prepare(look, cx));
         Self { cx }

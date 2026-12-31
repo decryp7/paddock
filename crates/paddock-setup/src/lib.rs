@@ -88,5 +88,5 @@ pub const BAKED: Baked = Baked {
     identifier: option_env!("PADDOCK_SETUP_IDENTIFIER"),
     product: option_env!("PADDOCK_SETUP_PRODUCT"),
     main: option_env!("PADDOCK_SETUP_MAIN"),
-    update_key: option_env!("PADDOCK_SETUP_UPDATE_KEY"),
+    update_key: option_env!("PADDOCK_UPDATE_PUBKEY"),
 };

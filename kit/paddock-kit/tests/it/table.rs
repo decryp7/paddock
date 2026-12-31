@@ -654,12 +654,6 @@ impl Rows for Heading {
 
 #[gpui::test]
 fn a_text_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
-    if cfg!(windows) {
-        paddock_testkit::not_measured!(
-            "GPUI measures no text in memory on Windows",
-            "the runs on macOS and Linux measure it"
-        );
-    }
     let s = show(cx, 100, |t| t);
     let whole = |s: &Shown, row: &str| {
         s.page.point_at(row, -200.0, 0.0);

@@ -33,6 +33,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, no address in the app, two different keys, another app's
   `paddock-setup`, or one built with the test seams. `updates = false` in `bundle.toml` is for a package to try; its file name says "(no updates)".
 - For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
+- Every installer for Windows brings the licences of NSIS, whose parts are in it, as `nsis.txt` beside the app.
+- The public key that updates are checked with has one name in a build: `PADDOCK_UPDATE_PUBKEY`. `paddock-setup` read it as `PADDOCK_SETUP_UPDATE_KEY` before.
 - `./dev bundle make` builds an app and makes its packages for the system it runs on. `./dev bundle tools` fetches what that needs from our package store, by hash.
 - `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater reads it there.
 

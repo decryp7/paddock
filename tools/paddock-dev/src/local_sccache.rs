@@ -935,7 +935,7 @@ const SHIM_DIR: &str = "shim";
 /// `RUSTC_WRAPPER`, so `RUSTC_WRAPPER=sccache` failed every `cargo xwin` lint that compiles C (ring). The shim keeps the name cc-rs
 /// wraps, so native C (libsqlite3-sys, aws-lc-sys, zstd-sys, ring) stays cached on macOS and Linux, and sends only the cross
 /// `clang-cl` (and `cl`, or any compiler with `--target=...-windows-msvc`) past sccache. A `rustc` call always goes to sccache. The
-/// cost: the Windows cross C compiles are not cached. The documented cc-rs range is 1.8 to 1.11 ([`CC_RANGE`]; a test reads every
+/// cost: the Windows cross C compiles are not cached. The documented cc-rs range is 1.8 to 1.14 ([`CC_RANGE`]; a test reads every
 /// lockfile).
 fn shim_text(bin: &Path) -> String {
     let real = bin.display().to_string().replace('\'', r"'\''");
@@ -1017,8 +1017,10 @@ if [ \"$vars\" = rustc ]; then {key_env}exec '{real}' \"$@\"; fi\n\
     )
 }
 
-/// The cc-rs versions the shim policy was written for, as (major, minor) bounds: 1.8 to 1.11.
-pub const CC_RANGE: ((u64, u64), (u64, u64)) = ((1, 8), (1, 11));
+/// The cc-rs versions whose source was read for the shim policy, as (major, minor) bounds: 1.8 to 1.14. Read last in 1.14.0 against 1.11.1 on
+/// 31 December 2026: the wrapper is found by the same function (`rustc_wrapper_fallback`, the same four names), still stands before the compiler
+/// and all its arguments (`Tool::to_command`), and clang still gets `--target=`. New is only that a probe for a flag runs without the wrapper.
+pub const CC_RANGE: ((u64, u64), (u64, u64)) = ((1, 8), (1, 14));
 
 /// Where the shim is on Unix ([`shim_at`]); on any other OS it is the binary itself (the local sccache is Unix only).
 fn shim_for(bin: &Path, unix: bool) -> PathBuf {
@@ -3805,7 +3807,7 @@ mod tests {
         );
     }
 
-    /// The shim policy was written for cc-rs 1.8 to 1.11 ([`CC_RANGE`]); a lockfile outside it needs its behaviour re-read first.
+    /// The shim policy was written for cc-rs 1.8 to 1.14 ([`CC_RANGE`]); a lockfile outside it needs its behaviour re-read first.
     fn cc_outside_range(lock: &str) -> Vec<String> {
         let doc: toml::Table = lock.parse().unwrap();
         let ((lo_major, lo_minor), (hi_major, hi_minor)) = CC_RANGE;
@@ -3827,9 +3829,9 @@ mod tests {
     #[test]
     fn the_range_check_sees_a_cc_outside_it() {
         let lock = |v: &str| format!("[[package]]\nname = \"cc\"\nversion = \"{v}\"\n");
-        assert_eq!(cc_outside_range(&lock("1.12.0")), ["1.12.0"]);
+        assert_eq!(cc_outside_range(&lock("1.15.0")), ["1.15.0"]);
         assert_eq!(cc_outside_range(&lock("1.7.9")), ["1.7.9"]);
-        assert!(cc_outside_range(&lock("1.8.0")).is_empty() && cc_outside_range(&lock("1.11.1")).is_empty());
+        assert!(cc_outside_range(&lock("1.8.0")).is_empty() && cc_outside_range(&lock("1.14.0")).is_empty());
     }
 
     #[test]

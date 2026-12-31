@@ -26,8 +26,13 @@ fn main() {
     {
         println!("cargo:rustc-cfg=has_proc_installed");
     }
-    for name in ["IDENTIFIER", "PRODUCT", "MAIN", "UPDATE_KEY"] {
-        println!("cargo:rerun-if-env-changed=PADDOCK_SETUP_{name}");
+    for name in [
+        "SETUP_IDENTIFIER",
+        "SETUP_PRODUCT",
+        "SETUP_MAIN",
+        "UPDATE_PUBKEY",
+    ] {
+        println!("cargo:rerun-if-env-changed=PADDOCK_{name}");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

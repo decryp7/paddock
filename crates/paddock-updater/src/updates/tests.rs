@@ -215,12 +215,9 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
         "nobody asked for it"
     );
     r.updates.updater.prepare_restart().unwrap();
-    // On Windows the installer starts the new version, so the app must not (`ExitAction::Installed`).
     assert_eq!(
         r.updates.at_exit(),
-        ExitAction::Installed {
-            relaunch: !cfg!(windows)
-        }
+        ExitAction::Installed { relaunch: true }
     );
     assert_eq!(*installer.calls.lock().unwrap(), [true]);
 
@@ -253,6 +250,18 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
             .any(|l| l.starts_with("update.install failed: ") && l.contains("the disk is full")),
         "the log says why: {lines:?}"
     );
+}
+
+/// On Windows an installer starts the new version, and an app that started it too would run twice.
+#[test]
+fn an_installer_that_says_nothing_is_taken_for_one_of_its_system() {
+    struct SaysNothing;
+    impl Installer for SaysNothing {
+        fn install(&self, _: &Package<'_>, _: bool) -> Result<(), UpdateError> {
+            Ok(())
+        }
+    }
+    assert_eq!(SaysNothing.starts_the_new_version(), cfg!(windows));
 }
 
 #[test]

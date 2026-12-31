@@ -9,6 +9,7 @@
     "DOCKER_USERNAME": "a name; its password counts",
     "APPLE_SIGNING_IDENTITY": "the name of an identity, no key",
     "TAURI_UPDATER_PUBKEY": "public",
-    "PADDOCK_TAURI_UPDATER_PUBKEY": "public"
+    "PADDOCK_TAURI_UPDATER_PUBKEY": "public",
+    "PADDOCK_UPDATE_PUBKEY": "public"
   }
 }

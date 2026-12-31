@@ -81,3 +81,19 @@ fn c06_an_unreadable_script_a_step_runs_is_not_measured_not_a_verdict() {
 fn live_c06_tree_run_is_sound() {
     live_tree_sound("C06");
 }
+
+/// The name that every app of ours reads now. The JavaScript check never knew it, so there is no recorded answer.
+#[test]
+fn c06_reads_the_public_key_under_its_new_name_too() {
+    let messages = |run: &str| -> Vec<String> {
+        let workflow = wf(run, true).replace("TAURI_UPDATER_PUBKEY", "PADDOCK_UPDATE_PUBKEY");
+        let tree = tree_of(&[(W, &workflow)]);
+        let options = crate::ported::options("C06", tree.path(), "paddock");
+        let seen = paddock_dev::check::run_checks(&options, &paddock_dev::check::registry()).unwrap();
+        seen.findings.into_iter().map(|f| f.message).collect()
+    };
+    let both = format!("{STRIP_SIGN}\n{STRIP_PUB}\n./dev bundle make app out");
+    assert_eq!(messages(&both), [""; 0]);
+    let one = messages(&format!("{STRIP_SIGN}\n./dev bundle make app out"));
+    assert!(one.len() == 1 && one[0].contains("PADDOCK_UPDATE_PUBKEY"), "{one:?}");
+}
