@@ -64,7 +64,7 @@ pub struct Reports {
     week: Entity<Choice>,
     apps: List,
     disks: List,
-    issues: List,
+    alarms: List,
     axis: Entity<Axis>,
     trend: Entity<Chart>,
     menu: menu::Open,
@@ -105,7 +105,7 @@ impl Reports {
             column: "at",
             order: Order::Down,
         };
-        let issues = list(columns, Some(newest), "", cx);
+        let alarms = list(columns, Some(newest), "", cx);
         let mut page = Self {
             _hears: [
                 cx.observe(&report, |page: &mut Self, _, cx| {
@@ -128,7 +128,7 @@ impl Reports {
             week,
             apps,
             disks,
-            issues,
+            alarms,
             axis,
             menu: None,
         };
@@ -152,16 +152,20 @@ impl Reports {
         let tables = report.as_ref().map(|report| {
             let apps = report.top_apps.iter().map(|app| model::app(app, region)).collect();
             let disks = report.disks.iter().map(|disk| model::disk(disk, region)).collect();
-            let issues = report.issues.iter().map(|issue| model::issue(issue, now, &zone, region)).collect();
-            (apps, disks, issues)
+            let alarms = report
+                .newest_alarms
+                .iter()
+                .map(|alarm| model::alarm(alarm, now, &zone, region))
+                .collect();
+            (apps, disks, alarms)
         });
         self.week.update(cx, |week, cx| week.offer(weeks, cx));
-        let (Some(report), Some((apps, disks, issues))) = (report, tables) else {
+        let (Some(report), Some((apps, disks, alarms))) = (report, tables) else {
             return cx.notify();
         };
         self.apps.holds_lines(apps, cx);
         self.disks.holds_lines(disks, cx);
-        self.issues.holds_lines(issues, cx);
+        self.alarms.holds_lines(alarms, cx);
         let lines = model::trend(&report.score_trend).into_iter().collect();
         self.trend.update(cx, |trend, cx| trend.set(Data::Lines(lines), cx));
         self.axis.update(cx, |axis, cx| {
@@ -233,18 +237,20 @@ impl Reports {
         let muted = |words: String| said(t.text.body, words).text_color(t.colors.text_muted);
         let hardware = (!report.hardware.is_empty()).then(|| sentences("Hardware", &report.hardware, cx));
         let inside = if report.nothing_to_report {
-            // "No crash" is a part of "nothing", so it is said when nobody knows that.
+            // "No crash" and "no alarm" are parts of "nothing", so it is said when nobody knows that.
             let crashes = report.crashes.unavailable_reason().map(|why| {
                 let words = format!("Whether an app crashed is not known. {why}");
                 note("crashes-not-known", Tone::Info, words, cx)
             });
+            let alarms = model::alarms_not_known(report).map(|words| note("alarms-not-known", Tone::Info, words, cx));
             inside
                 .child(Instead::nothing(
                     "nothing-to-report",
                     "Nothing to report",
-                    "Dyno has no history and no issues of this week.",
+                    "Dyno has no history and no alarms of this week.",
                 ))
                 .children(crashes)
+                .children(alarms)
                 .children(hardware)
         } else {
             let tiles = model::tiles(report, region).map(|t| tile(t, cx));
@@ -269,12 +275,14 @@ impl Reports {
     fn attention(&self, report: &WeeklyReport, cx: &App) -> Div {
         let t = Theme::get(cx);
         let muted = |words: String| said(t.text.body, words).text_color(t.colors.text_muted);
-        if report.issues.is_empty() && report.alerts == 0 {
-            return column(t.space.s2)
-                .child(title("Issues", cx))
-                .child(muted("Nothing needed your attention this week.".into()));
+        let none = match report.alarms.value() {
+            None => model::alarms_not_known(report),
+            Some(found) => (found.seen == 0).then(|| "No alarm was raised this week.".to_owned()),
+        };
+        if let Some(none) = none {
+            return column(t.space.s2).child(title("Alarms", cx)).child(muted(none));
         }
-        table("Issues", &self.issues, cx).children(model::cut(report, Region::get(cx)).map(muted))
+        table("Alarms", &self.alarms, cx).children(model::cut(report, Region::get(cx)).map(muted))
     }
 }
 

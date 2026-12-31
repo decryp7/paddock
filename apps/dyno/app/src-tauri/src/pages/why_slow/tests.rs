@@ -112,6 +112,41 @@ fn a_cause_shows_its_numbers_and_leads_on(cx: &mut TestAppContext) {
     assert!(main.shows("page-recorder"));
 }
 
+/// Why something isn't known is a sentence. It stays inside the card.
+#[gpui::test]
+fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(900.0, 900.0);
+    main.click("why-slow");
+    let kept = stage.cx.read(|cx| cx.global::<checks::Kept>().0.clone());
+    stage.until("the first check ended", || stage.cx.read(|cx| kept.read(cx).known().is_some()));
+    let long = format!("not known ({})", "This machine does not report it. ".repeat(6));
+    let evidence = |value: &str| Evidence::new("Disk", value);
+    let found = Diagnosis {
+        at: Timestamp(1),
+        window_secs: 55,
+        headline: "Found nothing".into(),
+        causes: vec![Cause {
+            kind: CauseKind::NothingWrong,
+            title: "Found nothing".into(),
+            explanation: "CPU has room.".into(),
+            confidence: 0.83,
+            evidence: vec![evidence("3%"), evidence(&long)],
+            hints: vec![],
+            involved: vec![],
+        }],
+    };
+    stage.cx.update(|cx| {
+        let found = crate::data::said(Ok(found), cx);
+        kept.update(cx, |checks, cx| checks.came(found, cx));
+    });
+    stage.cx.run_until_parked();
+    let (short, long) = (main.bounds("Disk: 3%").unwrap(), main.bounds(&format!("Disk: {long}")).unwrap());
+    assert_eq!((short.left(), short.right()), (long.left(), long.right()));
+    assert!(long.size.height > short.size.height * 1.5, "{short:?} {long:?}");
+}
+
 /// An agent that is gone gives a reason, and never "nothing is wrong".
 #[gpui::test]
 fn a_check_that_failed_says_why(cx: &mut TestAppContext) {

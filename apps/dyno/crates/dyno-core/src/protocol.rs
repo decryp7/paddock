@@ -106,6 +106,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
 /// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
+/// The `alerts` and `issues` of a `WeeklyReport` became `alarms`, a `Reading` with the number of all alarms, and `newest_alarms`.
 /// `StartupEntry.impact` is gone: nothing ever measured what a start costs.
 /// `Reply::AlarmList` holds the alarms that were asked for, and why some may be missing. `Reply::WolCandidates` says what it left out.
 /// `Overhead.agent` says that the agent did not measure itself, or why, where it said 0 before.
