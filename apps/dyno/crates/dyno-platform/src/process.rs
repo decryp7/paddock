@@ -505,13 +505,10 @@ pub(crate) mod tests {
         canceller.join().unwrap();
         assert!(said.contains("was stopped"), "{said}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
-        let said = end(run_until(
-            command("/no/such/tool"),
-            Duration::from_secs(60),
-            AtStop::Ended,
-            hand.as_ref(),
-        ));
-        assert!(said.contains("was stopped"), "a cancelled read starts nothing: {said}");
+        *hand.stop.lock().unwrap() = None;
+        let said = end(run_until(shell("exit 0"), Duration::from_secs(60), AtStop::Ended, hand.as_ref()));
+        assert!(said.contains("was stopped"), "{said}");
+        assert!(hand.stop.lock().unwrap().is_none(), "a cancelled read starts nothing");
     }
 
     #[cfg(unix)]
