@@ -229,8 +229,14 @@ const SHAKES: Pixels = px(4.0);
 
 type Does = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// What was pressed, and what a click on it meant then.
-type Pressed = Rc<RefCell<Option<(SharedString, MouseDownEvent)>>>;
+/// What is kept from picture to picture for the things with one id, as long as one of them is there.
+#[derive(Default)]
+struct Pressed {
+    /// How many have been drawn in this picture. The id should be the thing's own; where it isn't, they are told apart by their order.
+    drawn: usize,
+    /// Which of them was pressed, and what a click on it meant then.
+    one: Option<(usize, SharedString, MouseDownEvent)>,
+}
 
 /// What can be clicked. `clippy.toml` refuses GPUI's own `on_click`, so that every click is one of these.
 pub trait Clicks: ParentElement + Sized {
@@ -304,6 +310,26 @@ pub(crate) struct Ear {
     edge: Pixels,
 }
 
+fn pressed(id: &GlobalElementId, window: &mut Window) -> Rc<RefCell<Pressed>> {
+    window.with_element_state(id, |kept: Option<Rc<RefCell<Pressed>>>, _| {
+        let kept = kept.unwrap_or_default();
+        (kept.clone(), kept)
+    })
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+struct Twins(std::collections::BTreeSet<String>);
+
+#[cfg(feature = "test-support")]
+impl Global for Twins {}
+
+/// The ids that two things to click had at the same time, since the last question. In a list that moves, a click could belong to the wrong one.
+#[cfg(feature = "test-support")]
+pub fn twins(cx: &mut App) -> Vec<String> {
+    std::mem::take(&mut cx.default_global::<Twins>().0).into_iter().collect()
+}
+
 impl Element for Ear {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -333,13 +359,17 @@ impl Element for Ear {
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
         _: &mut App,
     ) -> Hitbox {
+        if let Some(id) = id {
+            // All of a picture is laid out before any of it is drawn.
+            pressed(id, window).borrow_mut().drawn = 0;
+        }
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
@@ -351,19 +381,21 @@ impl Element for Ear {
         (): &mut (),
         hitbox: &mut Hitbox,
         window: &mut Window,
-        _: &mut App,
+        #[cfg_attr(not(feature = "test-support"), expect(unused_variables, reason = "for tests only"))] cx: &mut App,
     ) {
         let Some(id) = id else { return };
-        // Kept from picture to picture as long as the thing is there.
-        let pressed: Pressed = window.with_element_state(id, |kept: Option<Pressed>, _| {
-            let kept = kept.unwrap_or_default();
-            (kept.clone(), kept)
-        });
+        let pressed = pressed(id, window);
+        let nth = pressed.borrow().drawn;
+        pressed.borrow_mut().drawn += 1;
+        #[cfg(feature = "test-support")]
+        if nth > 0 {
+            cx.default_global::<Twins>().0.insert(id.to_string());
+        }
         let (was, means, at) = (pressed.clone(), self.means.clone(), hitbox.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| match phase {
-            DispatchPhase::Capture => drop(was.take()),
+            DispatchPhase::Capture => was.borrow_mut().one = None,
             DispatchPhase::Bubble if e.button == MouseButton::Left && at.is_hovered(window) => {
-                was.replace(Some((means.clone(), e.clone())));
+                was.borrow_mut().one = Some((nth, means.clone(), e.clone()));
             }
             DispatchPhase::Bubble => {}
         });
@@ -371,7 +403,7 @@ impl Element for Ear {
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
             // What is dragged is no click, and neither is a button that went up where nobody heard it.
             if phase == DispatchPhase::Capture && (e.pressed_button.is_none() || cx.has_active_drag()) {
-                drop(was.take());
+                was.borrow_mut().one = None;
             }
         });
         let (means, does, by_mouse, at) = (self.means.clone(), self.does.clone(), self.by_mouse.clone(), hitbox.clone());
@@ -384,11 +416,12 @@ impl Element for Ear {
                 by_mouse.set(true);
                 let by_mouse = by_mouse.clone();
                 window.defer(cx, move |_, _| by_mouse.set(false));
-                counts = pressed.take().filter(|(meant, down)| {
+                let mut pressed = pressed.borrow_mut();
+                counts = pressed.one.take_if(|(which, ..)| *which == nth).filter(|(_, meant, down)| {
                     let stands = (e.position - down.position).magnitude() <= f64::from(f32::from(SHAKES));
                     *meant == means && !cx.has_active_drag() && (stands || at.is_hovered(window))
                 });
-            } else if let Some((_, down)) = counts.take() {
+            } else if let Some((_, _, down)) = counts.take() {
                 let click = MouseClickEvent { down, up: e.clone() };
                 does(&ClickEvent::Mouse(click), window, cx);
                 cx.stop_propagation();
