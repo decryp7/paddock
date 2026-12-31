@@ -1422,7 +1422,8 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["app"]'), 'app') }}
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
+    # Dyno needs GPUI's libraries, which version 4 of the image has, as in the kit's job; run-test.yml says where it comes from.
+    container: ${{ matrix.os == 'ubuntu-latest' && (matrix.app == 'dyno' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || 'dev.decryptology.net/decryp7/paddock-ci:v3') || '' }}
     strategy:
       fail-fast: false
       matrix:
