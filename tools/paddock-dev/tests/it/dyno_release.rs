@@ -464,6 +464,7 @@ pub(crate) mod started {
         let mut job = signing("");
         job.set("GITHUB_REF", "refs/heads/feat/x");
         job.set("KEY", "");
+        job.set("PASSWORD", "");
         std::fs::create_dir(job.at("work/rehearsal")).unwrap();
         let throw_away = "dGhyb3ctYXdheQ==\n";
         job.write("work/rehearsal/key", throw_away);
