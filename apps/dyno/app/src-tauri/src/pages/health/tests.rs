@@ -93,6 +93,17 @@ fn the_number_has_all_its_reasons_and_says_what_was_not_checked(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_long_reason_goes_on_in_the_next_line(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, &[]);
+    let long = "Battery: Replace in about 9 months (7 months to 11 months), or a little later if you use it less";
+    let mut all = report(2);
+    all.reasons[0].title = long.into();
+    answers::<Now>(&stage, Ok(all));
+    let height = |words: &str| main.bounds(words).unwrap().size.height;
+    assert!(height(long) > height("Reason 2"));
+}
+
+#[gpui::test]
 fn what_starts_stands_there_by_its_name(cx: &mut TestAppContext) {
     let (stage, _main) = page(cx, &["Notes", "Cloud", "Music"]);
     let names = stage.cx.update(|cx| {
