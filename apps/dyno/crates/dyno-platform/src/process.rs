@@ -500,8 +500,11 @@ pub(crate) mod tests {
         ));
         canceller.join().unwrap();
         assert!(said.contains("was stopped"), "{said}");
-        let said = end(run_until(command("/no/such/tool"), NO_LIMIT, AtStop::Ended, hand.as_ref()));
-        assert!(said.contains("was stopped"), "a cancelled read starts nothing: {said}");
+        // The hand is empty again, so a program that starts shows itself.
+        *hand.stop.lock().unwrap() = None;
+        let said = end(run_until(shell("exit 0"), NO_LIMIT, AtStop::Ended, hand.as_ref()));
+        assert!(said.contains("was stopped"), "{said}");
+        assert!(hand.stop.lock().unwrap().is_none(), "a cancelled read starts nothing");
     }
 
     #[cfg(unix)]

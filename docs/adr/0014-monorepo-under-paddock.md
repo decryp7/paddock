@@ -177,7 +177,7 @@ Repos are never deleted: old release URLs, old commit hashes and Renovate histor
   version in `apps/<app>/app/src-tauri/tauri.conf.json`, runs that app's full gates and every shared crate and package
   the app depends on, builds bundles on three OS, and creates the Gitea release. Steps come from the shared actions of
   X10 (`paddock/.gitea/actions/*`), so the seven release workflows are short.
-- **Release notes:** each app keeps its `CHANGELOG.md` and `cliff.toml` under `apps/<app>/`; `git-cliff` runs with
+- **Release notes** (amended 31 December 2026, proposed: [the changelog's section](amendments/0014-release-notes-from-the-changelog-2026-12-31.md)): each app keeps its `CHANGELOG.md` and `cliff.toml` under `apps/<app>/`; `git-cliff` runs with
   `--include-path apps/<app>/** --include-path crates/** --include-path ui/**` and `--tag-pattern '<app>-v.*'`,
   so an app's notes list its own commits and the shared changes it ships.
 - **Moving `latest`:** there is no release named `latest` in any app repo today: Gitea resolves

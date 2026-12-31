@@ -581,11 +581,11 @@ fn the_baseline_survives_an_agent_restart() {
         core.latest.processes.iter().any(|p| p.name == "calm")
     });
     r.shared.unusual.look(&r.shared);
-    let known = r.shared.unusual.overview(&r.shared).known;
+    let known = r.shared.unusual.overview(&r.shared).unwrap().known;
     assert_eq!(known, 1);
     r.stop();
     let r = start();
-    let o = r.shared.unusual.overview(&r.shared);
+    let o = r.shared.unusual.overview(&r.shared).unwrap();
     assert_eq!(o.known, 1);
     assert!(o.learning.until.is_some());
     r.stop();

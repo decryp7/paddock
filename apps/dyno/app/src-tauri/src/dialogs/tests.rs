@@ -209,9 +209,12 @@ fn a_browser_that_does_not_open_is_said_and_the_dialog_stays(cx: &mut TestAppCon
         let page = open(&stage, what);
         stage.until("it is ready", || page.shows(ready));
         page.click(go);
-        let why = "Dyno could not open the browser (no browser is installed). Copy the address instead.";
-        stage.until("the reason is there", || page.shows("dialog-failed") && page.shows(why));
-        assert!(page.shows(ready) && desk.take().len() == 1, "{go}");
+        stage.until("the reason is there", || page.shows("dialog-failed"));
+        let tried = desk.take();
+        let [url] = &tried[..] else { panic!("{go}: {tried:?}") };
+        let url = url.strip_prefix("open: ").unwrap();
+        let why = format!("Dyno could not open the browser (no browser is installed). Open this address in one yourself: {url}");
+        assert!(page.shows(&why) && page.shows(ready), "{go}: {why}");
         let desk = opens(None);
         page.click(go);
         stage.until("it is closed", || dialog(&stage).is_none());

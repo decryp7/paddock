@@ -255,8 +255,10 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
         }
     }
 
+    let mut worn = false;
     if let Ok(b) = i.sample.battery() {
-        if b.health < 80.0 {
+        worn = b.health < 80.0;
+        if worn {
             let (impact, severity) = if b.health < 60.0 {
                 (20, Severity::Warning)
             } else {
@@ -277,8 +279,8 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
 
     for f in i.lifespans.iter().filter(|f| f.needs_attention()) {
         use crate::lifespan::{LifeOutcome, LifeSubject};
-        // A battery already below 80 % is the battery reason above.
-        if f.subject == LifeSubject::Battery && f.outcome == LifeOutcome::AlreadyPastLimit {
+        // A worn battery is the battery reason above already. That one reads all batteries together, so one of two may be worn without it.
+        if worn && f.subject == LifeSubject::Battery && f.outcome == LifeOutcome::AlreadyPastLimit {
             continue;
         }
         let id = match f.subject {
@@ -652,6 +654,14 @@ mod tests {
         use crate::hardware::Confidence;
         use crate::lifespan::{unavailable, LifeOutcome, LifeSubject};
         let facts = SystemFacts::unknown("w");
+        let battery = |health| BatterySample {
+            charge: 50.0,
+            source: PowerSource::Battery,
+            health,
+            cycles: None,
+            seconds_to_empty: None,
+            missing: None,
+        };
         let s = sample(0);
         let mut ssd = unavailable(LifeSubject::Ssd, "Samsung 990", "x");
         ssd.outcome = LifeOutcome::Remaining {
@@ -663,10 +673,10 @@ mod tests {
         ssd.confidence = Confidence::Low;
         let mut bat = unavailable(LifeSubject::Battery, "Battery", "x");
         bat.outcome = LifeOutcome::AlreadyPastLimit;
-        let run = |l: &[crate::lifespan::LifeForecast]| {
+        let with = |s: &SystemSample, l: &[crate::lifespan::LifeForecast]| {
             assess(&HealthInput {
                 now: Timestamp(1),
-                sample: &s,
+                sample: s,
                 facts: &dated(&facts),
                 system_disk: "C:",
                 forecasts: &[],
@@ -677,8 +687,17 @@ mod tests {
                 alarms: &[],
             })
         };
+        let run = |l: &[_]| with(&s, l);
         assert_eq!(run(&[ssd.clone()]).score, 100, "a low-confidence hint costs nothing");
-        assert_eq!(run(&[bat.clone()]).score, 100, "the battery reason above covers a worn battery");
+        // A worn battery is told once: by its charge, or by its forecast when all batteries together are good or not known.
+        let told = |battery: Reading<Option<BatterySample>>| {
+            let mut s = sample(0);
+            s.battery = battery;
+            with(&s, &[bat.clone()]).reasons.into_iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(told(Reading::Available(Some(battery(75.0)))), ["battery"]);
+        assert_eq!(told(Reading::Available(Some(battery(92.0)))), ["batteryLife:Battery"]);
+        assert_eq!(told(Reading::unavailable("not read")), ["batteryLife:Battery"]);
         ssd.confidence = Confidence::Medium;
         let r = run(&[ssd.clone()]);
         assert_eq!(r.score, 95);

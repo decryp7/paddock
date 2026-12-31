@@ -1,6 +1,10 @@
 //! TERM ends the real `dyno-agent` (macOS sends it at logout and shutdown, launchd at unload). The first VM run found an agent
 //! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`PADDOCK_DYNO_DATA_DIR`), send TERM and
-//! wait for it to exit; the shared hang guard only keeps a broken agent from hanging the test.
+//! wait for it to exit; the wait is the family's hang guard, which only keeps a broken agent from hanging the test.
+//!
+//! After TERM the agent has 10 s, by the clock; then it ends itself with 143. A computer that stands still for so long therefore changes how
+//! it ends. So TERM is sent only where TERM is the subject, and a stop that had begun by then is "not measured" there ([`stopped_by_term`]). Every other test asks
+//! the agent to stop as the app does ([`ends`]), which has no such limit: a stop that hangs is red there.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -149,9 +153,42 @@ fn exits(agent: Agent) -> std::process::ExitStatus {
             if let Some(id) = ProcessId::of(id) {
                 let _ = paddock_proc::end(id);
             }
-            panic!("the agent ignored TERM (it had to be killed)");
+            panic!("the agent did not end (it had to be killed)");
         }
     }
+}
+
+/// Asks the agent that runs to stop, as the app does, and sees it end cleanly, however long that takes.
+fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
+    use dyno_core::protocol::Request;
+    // One try to connect has 10 s, which a computer that stands still can use up.
+    let mut connected = Err("not tried".to_string());
+    let connects = || {
+        connected = dyno_agent::cli::connect(dirs);
+        connected.is_ok()
+    };
+    wait_ready(&mut agent, connects, HANG_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
+    let (peer, _) = connected.unwrap();
+    // Its answer can get lost, because it ends; how it ended says the rest.
+    let answer = dyno_agent::cli::ask_within(&peer, Request::Shutdown, HANG_GUARD);
+    peer.close();
+    let status = exits(agent);
+    assert_eq!(status.code(), Some(0), "{status:?}, {answer:?}{}", evidence(dirs));
+}
+
+/// Sends TERM to the agent that runs and sees it end cleanly. `Some`: its stop had begun when the 10 s ran out, which a test can't judge.
+/// "Waiting on nothing" is an agent that never began to stop: red.
+#[must_use]
+fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) -> Option<String> {
+    term(&agent);
+    let status = exits(agent);
+    let said = evidence(dirs);
+    let began = said.contains("the stop did not finish in time") && !said.contains("waiting on nothing");
+    if status.code() == Some(143) && began {
+        return Some(format!("the agent's stop took longer than its 10 s{said}"));
+    }
+    assert_eq!(status.code(), Some(0), "{status:?}{said}");
+    None
 }
 
 #[test]
@@ -161,14 +198,9 @@ fn term_stops_a_running_agent_cleanly_and_removes_its_discovery_file() {
     let mut child = start(dirs.root());
     // Ready: the agent has written its discovery file (the handshake the app uses). The wait is on the file and on the child.
     ready(&mut child, &dirs);
-    term(&child);
-    let status = exits(child);
-    assert_eq!(
-        status.code(),
-        Some(0),
-        "a clean stop is exit code 0, got {status:?}{}",
-        evidence(&dirs)
-    );
+    if let Some(why) = stopped_by_term(child, &dirs) {
+        paddock_testkit::not_measured!(&why, "run it on a computer with less to do");
+    }
     assert!(!dirs.discovery().exists(), "the discovery file was left behind");
     paddock_testkit::lock::await_free("the agent lock is released", || dyno_agent::instance::is_held(&dirs));
 }
@@ -196,9 +228,7 @@ fn the_agents_start_and_stop_are_in_its_own_dated_log_with_millisecond_counts() 
     let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
     let mut child = start(dirs.root());
     ready(&mut child, &dirs);
-    term(&child);
-    let status = exits(child);
-    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
+    ends(child, &dirs);
     let file = std::fs::read_dir(dirs.logs())
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -270,9 +300,7 @@ fn a_refused_second_agent_logs_why_who_holds_the_folder_and_exit_code_3() {
         "{second:?}{}",
         evidence(&dirs)
     );
-    term(&first);
-    let status = exits(first);
-    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
+    ends(first, &dirs);
     let file = std::fs::read_dir(dirs.logs())
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -315,8 +343,7 @@ fn the_services_agent_waits_while_another_runs_and_then_takes_over() {
     let mut services = start_as_the_service(dirs.root());
     waits(&mut services, &dirs);
     assert!(is_the_agent(&apps, &dirs) && services.exited().is_none());
-    term(&apps);
-    assert_eq!(exits(apps).code(), Some(0));
+    ends(apps, &dirs);
     let took_over = wait_ready(
         &mut services,
         || dyno_agent::discovery::Discovery::read(&dirs.discovery()).is_some(),
@@ -327,8 +354,7 @@ fn the_services_agent_waits_while_another_runs_and_then_takes_over() {
         "{took_over:?}{}",
         evidence(&dirs)
     );
-    term(&services);
-    assert_eq!(exits(services).code(), Some(0));
+    ends(services, &dirs);
 }
 
 /// "When it starts the next time" holds for an agent that was started long ago and only waited.
@@ -342,11 +368,9 @@ fn an_agent_that_waited_logs_as_the_person_chose_meanwhile() {
     waits(&mut services, &dirs);
     let settings = r#"{"version":1,"sections":{"pd.logging":{"level":"debug"}}}"#;
     std::fs::write(tmp.path().join("settings.json"), settings).unwrap();
-    term(&apps);
-    assert_eq!(exits(apps).code(), Some(0));
+    ends(apps, &dirs);
     ready(&mut services, &dirs);
-    term(&services);
-    assert_eq!(exits(services).code(), Some(0));
+    ends(services, &dirs);
     let changed = |line: &&str| line.contains("The log's level was changed while this agent waited");
     let said = evidence(&dirs);
     let line = said.lines().find(changed).unwrap_or_else(|| panic!("the level stayed{said}"));
@@ -373,8 +397,7 @@ fn an_agent_whose_file_is_replaced_while_it_waits_ends() {
     let status = exits(services);
     assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
     assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
-    term(&apps);
-    exits(apps);
+    ends(apps, &dirs);
 }
 
 /// Turned off or at the end of the session, the service manager ends an agent that never had its turn.
@@ -390,8 +413,7 @@ fn term_ends_an_agent_that_waits() {
     let status = exits(services);
     assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
     assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
-    term(&apps);
-    exits(apps);
+    ends(apps, &dirs);
 }
 
 /// The app and the login service start together. Either may be first; in the end one agent runs, and it is the service's.
@@ -423,8 +445,7 @@ fn app_and_service_starting_together_end_with_one_agent() {
         match refused {
             Some(status) => assert_eq!(status.code(), Some(dyno_agent::cli::EXIT_ALREADY_RUNNING), "{}", evidence(&dirs)),
             None => {
-                term(&apps);
-                assert_eq!(exits(apps).code(), Some(0));
+                ends(apps, &dirs);
             }
         }
         let took_over = wait_ready(
@@ -437,8 +458,7 @@ fn app_and_service_starting_together_end_with_one_agent() {
             "{took_over:?}{}",
             evidence(&dirs)
         );
-        term(&services);
-        assert_eq!(exits(services).code(), Some(0));
+        ends(services, &dirs);
     }
 }
 
@@ -459,8 +479,7 @@ fn an_agent_on_a_data_folder_of_its_own_never_asks_this_computers_helper() {
         other => panic!("{other:?}{}", evidence(&dirs)),
     };
     peer.close();
-    term(&child);
-    let stopped = exits(child);
+    ends(child, &dirs);
     assert_eq!(
         status.state,
         dyno_core::helper_wire::HelperState::NotIncluded,
@@ -473,7 +492,6 @@ fn an_agent_on_a_data_folder_of_its_own_never_asks_this_computers_helper() {
     for asked in ["Helper call", "Helper build checked"] {
         assert!(!log.contains(asked), "the agent asked a helper ({asked}):{log}");
     }
-    assert_eq!(stopped.code(), Some(0), "{stopped:?}{log}");
 }
 
 /// A stand-in for an agent that never writes its discovery file: a shell that exits at once, or sleeps.

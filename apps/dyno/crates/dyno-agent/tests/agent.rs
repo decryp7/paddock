@@ -1299,6 +1299,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
         full: 4_300,
         cycles: Some(640),
         rated_cycles: Some(1_000),
+        place: dyno_core::hardware::BatteryPlace::among(1, 2),
     };
     let disk = DiskWear {
         id: "Test SSD SN1".into(),
@@ -1311,7 +1312,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
     };
     s.hardware.replace_sources(
         Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
-        Box::new(FakeWear(Reading::Available(vec![disk.clone()]))),
+        Box::new(FakeWear(Reading::Available(vec![disk.clone()].into()))),
         Box::new(FakeBattery(Reading::Available(battery.clone()))),
     );
     // An earlier history: the SSD wore 0.05 points a day for 200 days.
@@ -1347,6 +1348,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
         .unwrap();
     // 78 % of the original charge is past the replacement line, which needs no history to say.
     assert_eq!(bat.outcome, dyno_core::lifespan::LifeOutcome::AlreadyPastLimit, "{bat:?}");
+    assert!(bat.explanation.contains("battery 1 of 2"), "{bat:?}");
     assert!(alarm_rules(&peer).contains(&"lifespan:battery".to_string()));
 }
 
@@ -1354,7 +1356,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
 struct GatedWear(std::sync::mpsc::Receiver<()>);
 
 impl dyno_core::ports::DiskWearSource for GatedWear {
-    fn read(&mut self) -> dyno_core::metrics::Reading<Vec<dyno_core::hardware::DiskWear>> {
+    fn read(&mut self) -> dyno_core::metrics::Reading<dyno_core::hardware::DrivesRead> {
         let _ = self.0.recv();
         dyno_core::metrics::Reading::unavailable("the tool is gone; wear is not read")
     }
@@ -1962,7 +1964,7 @@ mod widget_layouts {
 
 #[test]
 fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds() {
-    use dyno_core::hardware::DiskWear;
+    use dyno_core::hardware::DrivesRead;
     use dyno_core::metrics::Reading;
     use dyno_core::ports::DiskWearSource;
     use dyno_platform::hardware::{FakeBattery, FakeThrottle};
@@ -1970,7 +1972,7 @@ fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_eve
     use std::sync::Arc;
     struct Counting(Arc<AtomicU32>);
     impl DiskWearSource for Counting {
-        fn read(&mut self) -> Reading<Vec<DiskWear>> {
+        fn read(&mut self) -> Reading<DrivesRead> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Reading::unavailable("counted")
         }

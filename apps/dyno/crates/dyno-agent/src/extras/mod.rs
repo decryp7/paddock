@@ -277,8 +277,7 @@ fn changes(shared: &Shared, query: ChangesQuery) -> Result<dyno_core::extras::ch
     let since = core
         .store
         .meta(KEY_SINCE)
-        .ok()
-        .flatten()
+        .map_err(internal)?
         .and_then(|v| v.parse::<i64>().ok())
         .map(Timestamp);
     Ok(timeline(&query, t, since, all))

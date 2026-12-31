@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS recorder_snapshots (id INTEGER PRIMARY KEY AUTOINCREM
 CREATE INDEX IF NOT EXISTS recorder_snapshots_at ON recorder_snapshots (at);
 ";
 
-use super::{Result, Store};
+use super::{document, understood, Result, Store, StoreError};
 use dyno_core::recorder::{CaptureReason, RecorderSnapshot, RecorderSnapshotInfo, MAX_SNAPSHOTS, MAX_SNAPSHOT_BYTES};
 use dyno_core::time::Timestamp;
 use rusqlite::{params, OptionalExtension};
@@ -40,38 +40,35 @@ impl Store {
             .conn
             .prepare("SELECT id, at, reason, bytes, data FROM recorder_snapshots ORDER BY id DESC LIMIT ?1")?;
         let rows = st.query_map([MAX_SNAPSHOTS as i64], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(id, at, reason, bytes, data)| {
-                let reason: CaptureReason = serde_json::from_str(&reason).ok()?;
-                // Counting samples needs the document; thinned ones are cheap enough at 20 rows.
-                let samples = RecorderSnapshot::parse(&data).map_or(0, |s| s.samples.len() as u32);
-                Some(RecorderSnapshotInfo {
-                    id: id as u64,
-                    at: Timestamp(at),
+            let (id, at) = (r.get::<_, i64>(0)? as u64, Timestamp(r.get(1)?));
+            let bytes = r.get::<_, i64>(3)?.clamp(0, i64::from(u32::MAX)) as u32;
+            // Counting samples needs the document; thinned ones are cheap enough at 20 rows.
+            let whole = RecorderSnapshot::parse(&r.get::<_, String>(4)?);
+            Ok(document::<CaptureReason>(r, 2)?
+                .zip(whole)
+                .map(|(reason, whole)| RecorderSnapshotInfo {
+                    id,
+                    at,
                     reason,
-                    bytes: bytes.clamp(0, i64::from(u32::MAX)) as u32,
-                    samples,
-                })
-            })
-            .collect())
+                    bytes,
+                    samples: whole.samples.len() as u32,
+                }))
+        })?;
+        understood("captures of the flight recorder", rows)
     }
 
-    /// One saved snapshot; `None` when it is gone or damaged.
+    /// One saved snapshot; `None` when it is gone.
     pub fn recorder_snapshot(&self, id: u64) -> Result<Option<RecorderSnapshot>> {
         let text: Option<String> = self
             .conn
             .query_row("SELECT data FROM recorder_snapshots WHERE id = ?1", [id as i64], |r| r.get(0))
             .optional()?;
-        Ok(text.and_then(|t| RecorderSnapshot::parse(&t)))
+        match text {
+            None => Ok(None),
+            Some(text) => RecorderSnapshot::parse(&text)
+                .map(Some)
+                .ok_or(StoreError::Damaged("capture of the flight recorder")),
+        }
     }
 }
 
@@ -116,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn damaged_rows_are_skipped() {
+    fn damaged_rows_are_left_out_and_are_not_missing() {
         let s = Store::memory().unwrap();
         s.conn
             .execute(
@@ -130,9 +127,9 @@ mod tests {
                 [],
             )
             .unwrap();
-        let list = s.recorder_snapshots().unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].samples, 0);
-        assert!(s.recorder_snapshot(2).unwrap().is_none());
+        assert!(s.recorder_snapshots().is_err(), "there are some");
+        assert!(s.recorder_snapshot(2).is_err());
+        let good = s.put_recorder_snapshot(snap(3, 1)).unwrap();
+        assert_eq!(s.recorder_snapshots().unwrap(), [good]);
     }
 }
