@@ -244,7 +244,7 @@ impl CounterCentre {
                 return Ok(catalog);
             }
         }
-        self.catalog_within(wants, crate::limits::at_most(CATALOG_DEADLINE))
+        self.catalog_within(wants, dyno_core::limits::at_most(CATALOG_DEADLINE))
     }
 
     /// Tests: waits for the background listing to end, if one is running.
@@ -316,7 +316,7 @@ impl CounterCentre {
             return Ok(Vec::new());
         }
         let raws: Vec<RawCounter> = self.within(
-            crate::limits::at_most(READ_DEADLINE),
+            dyno_core::limits::at_most(READ_DEADLINE),
             "reading the performance counters",
             move |inner| inner.source.read(&parsed),
         )?;

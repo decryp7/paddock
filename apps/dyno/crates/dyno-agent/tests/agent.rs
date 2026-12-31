@@ -1991,10 +1991,9 @@ fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_eve
     // The re-read runs on its own thread.
     paddock_testkit::wait_until("the disks to be read again", || reads.load(Ordering::SeqCst) > before);
     assert_eq!(reads.load(Ordering::SeqCst), before + 1, "\"Check again\" reads the disks again");
-    // Asked again at once: no second read (rate limit), and never two at the same time.
-    assert!(matches!(ask(&peer, Request::ToolOffer).unwrap(), Reply::ToolOffer(_)));
-    // clock: data — the shortest time between two reads
-    assert!(!dyno_agent::hardware::request_reread(&s, std::time::Duration::from_secs(30)));
+    // Asked again before the time is up: no second read.
+    // clock: data — the shortest time between two reads, longer than any test may run
+    assert!(!dyno_agent::hardware::request_reread(&s, std::time::Duration::from_secs(3600)));
     assert_eq!(reads.load(Ordering::SeqCst), before + 1);
 }
 

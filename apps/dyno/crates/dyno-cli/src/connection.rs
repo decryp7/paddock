@@ -1,11 +1,15 @@
 //! Finding and talking to the running agent: the same `agent.json`, token and protocol as the app (ADR 0014).
 
+use dyno_core::limits::at_most;
 use dyno_core::names::{self, AGENT_FOLDER};
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request, MAX_FRAME, PROTOCOL_VERSION, WIRE_MAJOR};
+use paddock_ipc::handshake::HANDSHAKE_TIMEOUT;
 use paddock_ipc::{BodyOptions, BodyPeer, Client, FrameLimit, IpcError, ProtocolVersion, Token};
+use paddock_jobs::time::{Clock, SystemClock};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -192,7 +196,15 @@ impl IpcAgent {
         let d = Discovery::read_checked(env).map_err(Problem::Failed)?.ok_or(Problem::NotRunning)?;
         check_version(&d, PROTOCOL_VERSION)?;
         let token = Token::from_hex(&d.token).ok_or_else(|| Problem::Failed("The discovery file is damaged; restart Dyno.".into()))?;
-        let conn = Client::connect(&d.endpoint, &token, FrameLimit::new(MAX_FRAME), ProtocolVersion::new(WIRE_MAJOR, 0)).map_err(|e| {
+        let conn = Client::connect_on(
+            &d.endpoint,
+            &token,
+            FrameLimit::new(MAX_FRAME),
+            ProtocolVersion::new(WIRE_MAJOR, 0),
+            &(Arc::new(SystemClock) as Arc<dyn Clock>),
+            at_most(HANDSHAKE_TIMEOUT),
+        )
+        .map_err(|e| {
             let text = e.to_string();
             if matches!(e, IpcError::Version(_)) {
                 Problem::VersionMismatch {
@@ -239,7 +251,7 @@ const LIVE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Agent for IpcAgent {
     fn call(&self, request: Request) -> Result<Reply, Problem> {
-        match self.peer.call(Message::request(request), CALL_TIMEOUT) {
+        match self.peer.call(Message::request(request), at_most(CALL_TIMEOUT)) {
             Ok(Message::Reply(r)) => (*r).map_err(|e| Problem::Failed(e.message)),
             Ok(_) => Err(Problem::Failed("Dyno sent something unexpected.".into())),
             Err(e) => Err(Problem::Failed(format!("Dyno did not answer: {e}"))),
@@ -253,7 +265,7 @@ impl Agent for IpcAgent {
             .map_err(|_| Problem::Failed("The connection is broken.".into()))?;
         while rx.try_recv().is_ok() {}
         self.call(Request::Subscribe { detail })?;
-        rx.recv_timeout(LIVE_TIMEOUT)
+        rx.recv_timeout(at_most(LIVE_TIMEOUT))
             .map_err(|_| Problem::Failed("Dyno did not send a measurement in time.".into()))
     }
 

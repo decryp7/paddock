@@ -27,7 +27,6 @@ pub mod first_data;
 pub mod front;
 pub mod gate;
 pub mod health;
-mod limits;
 pub mod link;
 pub mod logging;
 pub mod login;

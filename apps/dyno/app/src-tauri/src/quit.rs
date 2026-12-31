@@ -5,8 +5,8 @@
 //! Pure over the [`System`] port and plain closures: the tests use the shared fakes and a temporary folder, never the real
 //! launchd, systemd or the user's Dyno (ER-14).
 
-use crate::limits::at_most;
 use crate::link::ServiceState;
+use dyno_core::limits::at_most;
 use paddock_service::stop::{stop, StopError, StopMechanism, StopTimings, Stopped};
 use paddock_service::System;
 use std::path::Path;

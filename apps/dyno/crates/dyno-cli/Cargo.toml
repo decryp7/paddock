@@ -30,8 +30,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# Its answers wait for the shared hang guard in a test (`limits`).
-dyno-agent = { workspace = true, features = ["test-support"] }
+dyno-agent.workspace = true
 # The test doubles (ADR 0033): only here, so a build without test targets cannot name them.
 dyno-platform = { workspace = true, features = ["test-support"] }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }

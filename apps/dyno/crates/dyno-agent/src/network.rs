@@ -285,7 +285,7 @@ impl NetCentre {
                 });
             }
             drop(tx);
-            let deadline = Instant::now() + crate::limits::at_most(RESOLVE_DEADLINE);
+            let deadline = Instant::now() + dyno_core::limits::at_most(RESOLVE_DEADLINE);
             while found.len() < ips.len() {
                 let left = deadline.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(left) {
@@ -642,7 +642,7 @@ mod tests {
         // What is there, once that question has brought a newer one.
         let asks = |wants| {
             let there = c.traffic(wants);
-            assert!(c.traffic.is_quiet(Duration::from_secs(60)), "a hang guard");
+            assert!(c.traffic.is_quiet(paddock_testkit::HANG_GUARD), "that question ends");
             there.value().map(|read| read.value().via.clone())
         };
         assert_eq!(asks(Wants::WhatIsKept), None);

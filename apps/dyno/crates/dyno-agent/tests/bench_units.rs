@@ -111,7 +111,7 @@ fn a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_noth
 
 #[test]
 #[ignore = "needs a systemd user manager (docs/linux.md)"]
-fn cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left() {
+fn cancel_stops_an_all_core_burner_and_nothing_is_left() {
     manager();
     let dir = paddock_testkit::private_tempdir().unwrap();
     // Eight busy children of the runner (one per core is the point: a cancel must end all of them), then progress and heartbeats.

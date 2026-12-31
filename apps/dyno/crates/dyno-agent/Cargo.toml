@@ -86,7 +86,7 @@ proptest = "1"
 [features]
 # Test support (rule 99): the test-only hooks (`build_id::set_watch_every_for_tests`, `PeerTransport::with_clock`).
 # Enabled from `[dev-dependencies]` only, never in a shipped build (`./dev check test-features`, C170).
-test-support = []
+test-support = ["paddock-ipc/test-support"]
 testdb = []
 
 # A scripted run against a real running agent in a disposable VM (see the file's header).

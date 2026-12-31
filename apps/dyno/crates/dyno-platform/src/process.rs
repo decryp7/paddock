@@ -362,8 +362,9 @@ pub(crate) mod tests {
 
     /// For a tool that ends by itself, where time is not what the test is about: longer than nextest lets a test run, so a stalled
     /// machine only makes it slow (CI run 14470: `echo` took over 20 s).
-    // clock: data — longer than any test may run
-    const NO_LIMIT: Duration = Duration::from_secs(3600);
+    // The programs below that only a stop ends would run for an hour, also longer than a test may run: without the stop the test is red.
+    // clock: data — longer than those programs run
+    const NO_LIMIT: Duration = Duration::from_secs(7200);
 
     #[test]
     fn captures_output_of_a_finished_tool() {
@@ -397,8 +398,12 @@ pub(crate) mod tests {
 
     #[test]
     fn stops_a_tool_that_hangs() {
-        // It ends long after the test, so an answer at all says that it was stopped.
-        let hang = if cfg!(windows) { "ping -n 601 127.0.0.1 >nul" } else { "sleep 600" };
+        // It ends long after nextest has stopped the test, so an answer at all says that it was stopped.
+        let hang = if cfg!(windows) {
+            "ping -n 3601 127.0.0.1 >nul"
+        } else {
+            "sleep 3600"
+        };
         // clock: expires — a tool that does not end
         let err = run_with_timeout(shell(hang), Duration::from_millis(300)).unwrap_err();
         assert!(
@@ -469,8 +474,8 @@ pub(crate) mod tests {
             h.cancel();
         });
         let mut lines = 0;
-        // It ends long after the test, so an answer at all says that Cancel did not wait for it.
-        let err = run_streaming(shell("echo first && sleep 600"), NO_LIMIT, hand.as_ref(), |_| {
+        // It ends long after nextest has stopped the test, so an answer at all says that Cancel did not wait for it.
+        let err = run_streaming(shell("echo first && sleep 3600"), NO_LIMIT, hand.as_ref(), |_| {
             lines += 1;
             says.send(()).unwrap();
         })
@@ -492,8 +497,8 @@ pub(crate) mod tests {
         });
         let end = |r: Result<Ran, PlatformError>| r.map(|_| ()).unwrap_err().to_string();
         let said = end(run_until(
-            // It ends long after the test, so an answer at all says that it was stopped.
-            shell("sleep 600 & wait"),
+            // It ends long after nextest has stopped the test, so an answer at all says that it was stopped.
+            shell("sleep 3600 & wait"),
             NO_LIMIT,
             AtStop::Ended,
             hand.as_ref(),
@@ -510,9 +515,9 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_streamed_tool_that_hangs_is_stopped_at_its_timeout() {
-        // It ends long after the test, so an answer at all says that it was stopped.
+        // It ends long after nextest has stopped the test, so an answer at all says that it was stopped.
         // clock: expires — a tool that does not end
-        let err = run_streaming(shell("sleep 600"), Duration::from_millis(300), &Hand::default(), |_| {}).unwrap_err();
+        let err = run_streaming(shell("sleep 3600"), Duration::from_millis(300), &Hand::default(), |_| {}).unwrap_err();
         assert!(matches!(err, PlatformError::Timeout(_)), "{err:?}");
     }
 
@@ -522,7 +527,7 @@ pub(crate) mod tests {
         // The tool says the pid of its helper as its first line; Cancel comes when that line has been handed over.
         let hand = Hand::default();
         let mut helper: Option<paddock_proc::ProcessId> = None;
-        let err = run_streaming(shell("sleep 600 & echo $!; wait"), NO_LIMIT, &hand, |line| {
+        let err = run_streaming(shell("sleep 3600 & echo $!; wait"), NO_LIMIT, &hand, |line| {
             // Read while the helper lives: the identity (pid and start time), never the bare pid (rule 53).
             // conformance: recorded-pid — read in the line callback while the tool still `wait`s on its helper
             helper = line.trim().parse().ok().and_then(paddock_proc::ProcessId::of);

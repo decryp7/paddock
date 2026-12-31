@@ -2,9 +2,8 @@
 //! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`PADDOCK_DYNO_DATA_DIR`), send TERM and
 //! wait for it to exit; the wait is the family's hang guard, which only keeps a broken agent from hanging the test.
 //!
-//! After TERM the agent has 10 s, by the clock; then it ends itself with 143. A computer that stands still for so long therefore changes how
-//! it ends. So TERM is sent only where TERM is the subject, and a stop that had begun by then is "not measured" there ([`stopped_by_term`]). Every other test asks
-//! the agent to stop as the app does ([`ends`]), which has no such limit: a stop that hangs is red there.
+//! After TERM the agent ends itself with 143 when its stop takes too long: 10 s in the program, the hang guard in the one built for tests
+//! (`dyno_core::limits`), so a busy machine doesn't decide how it ends. The 10 s and the forced end have their own tests in `cli.rs`.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -161,14 +160,13 @@ fn exits(agent: Agent) -> std::process::ExitStatus {
 /// Asks the agent that runs to stop, as the app does, and sees it end cleanly, however long that takes.
 fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     use dyno_core::protocol::Request;
-    // One try to connect has 10 s, which a computer that stands still can use up.
     let mut connected = Err("not tried".to_string());
     let connects = || {
         connected = dyno_agent::cli::connect(dirs);
         connected.is_ok()
     };
-    wait_ready(&mut agent, connects, HANG_GUARD).unwrap_or_else(|why| panic!("{why}{}", evidence(dirs)));
-    let (peer, _) = connected.unwrap();
+    let ready = wait_ready(&mut agent, connects, HANG_GUARD);
+    let (peer, _) = connected.unwrap_or_else(|last| panic!("{ready:?}; the last try to connect: {last}{}", evidence(dirs)));
     // Its answer can get lost, because it ends; how it ended says the rest.
     let answer = dyno_agent::cli::ask_within(&peer, Request::Shutdown, HANG_GUARD);
     peer.close();
@@ -176,19 +174,11 @@ fn ends(mut agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     assert_eq!(status.code(), Some(0), "{status:?}, {answer:?}{}", evidence(dirs));
 }
 
-/// Sends TERM to the agent that runs and sees it end cleanly. `Some`: its stop had begun when the 10 s ran out, which a test can't judge.
-/// "Waiting on nothing" is an agent that never began to stop: red.
-#[must_use]
-fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) -> Option<String> {
+/// Sends TERM to the agent that runs and sees it end cleanly.
+fn stopped_by_term(agent: Agent, dirs: &dyno_agent::paths::Dirs) {
     term(&agent);
     let status = exits(agent);
-    let said = evidence(dirs);
-    let began = said.contains("the stop did not finish in time") && !said.contains("waiting on nothing");
-    if status.code() == Some(143) && began {
-        return Some(format!("the agent's stop took longer than its 10 s{said}"));
-    }
-    assert_eq!(status.code(), Some(0), "{status:?}{said}");
-    None
+    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(dirs));
 }
 
 #[test]
@@ -198,9 +188,7 @@ fn term_stops_a_running_agent_cleanly_and_removes_its_discovery_file() {
     let mut child = start(dirs.root());
     // Ready: the agent has written its discovery file (the handshake the app uses). The wait is on the file and on the child.
     ready(&mut child, &dirs);
-    if let Some(why) = stopped_by_term(child, &dirs) {
-        paddock_testkit::not_measured!(&why, "run it on a computer with less to do");
-    }
+    stopped_by_term(child, &dirs);
     assert!(!dirs.discovery().exists(), "the discovery file was left behind");
     paddock_testkit::lock::await_free("the agent lock is released", || dyno_agent::instance::is_held(&dirs));
 }
