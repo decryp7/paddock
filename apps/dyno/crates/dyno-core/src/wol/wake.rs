@@ -8,7 +8,7 @@
 //! ```
 
 use super::mac::{Mac, SecureOn};
-use super::neighbours::{Neighbour, NeighbourState};
+use super::neighbours::{Neighbour, NeighbourState, Neighbours};
 use super::packet::magic_packet;
 use super::plan::SendPlan;
 use crate::ports::PlatformError;
@@ -41,7 +41,7 @@ pub trait NeighbourSource: Send + Sync {
         std::any::type_name::<Self>()
     }
     /// Every entry with a usable hardware address; a refused or missing read is an error that says what would help.
-    fn neighbours(&self) -> Result<Vec<Neighbour>, PlatformError>;
+    fn neighbours(&self) -> Result<Neighbours, PlatformError>;
 }
 
 /// An unprivileged echo to one address.
@@ -231,7 +231,7 @@ fn observe(ports: &WakePorts<'_>, req: &WakeRequest) -> Observation {
     let mut obs = Observation::default();
     // A refused table is no evidence either way: the echo below still looks.
     if let Ok(all) = ports.neighbours.neighbours() {
-        let mine: Vec<&Neighbour> = all.iter().filter(|n| n.mac == req.mac).collect();
+        let mine: Vec<&Neighbour> = all.entries.iter().filter(|n| n.mac == req.mac).collect();
         obs.reachable_ip = mine.iter().find(|n| n.state == NeighbourState::Reachable).map(|n| n.ip.clone());
         obs.seen_ip = mine.first().map(|n| n.ip.clone());
     }
@@ -367,6 +367,7 @@ pub fn outcome_message(o: &WolOutcome) -> String {
 mod tests {
     use super::super::fake::*;
     use super::*;
+    use crate::metrics::Reading;
 
     const MAC: Mac = Mac([2, 0, 0x5e, 0x10, 0, 1]);
 
@@ -398,7 +399,7 @@ mod tests {
 
     fn neighbour(state: NeighbourState, ip: &str) -> Neighbour {
         Neighbour {
-            name: None,
+            name: Reading::Available(None),
             mac: MAC,
             ip: ip.into(),
             interface: "en0".into(),

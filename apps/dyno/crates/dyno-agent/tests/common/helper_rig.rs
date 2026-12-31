@@ -112,6 +112,10 @@ pub struct Readers {
     pub wakes_gate: Option<Arc<Gate>>,
     /// Like `wakes_gate`, but only the call that sets a wake waits (listing and cancelling pass at once).
     pub wake_schedule_gate: Option<Arc<Gate>>,
+    /// When set, the helper sets the wakes here.
+    pub wake_timer: Option<Arc<dyno_platform::wol::FakeWakeTimer>>,
+    /// Whether the helper answers. When it is asked to go, it no longer does.
+    pub up: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The helper's log, oldest first.
     pub log: Vec<String>,
     /// The Wake-on-LAN modes every interface answers; `None` answers like a system that reads none.
@@ -141,6 +145,8 @@ impl Default for Readers {
             counters_gate: None,
             wakes_gate: None,
             wake_schedule_gate: None,
+            wake_timer: None,
+            up: None,
             log: Vec::new(),
             wol: None,
             wake_requests: Vec::new(),
@@ -274,6 +280,20 @@ impl dyno_core::wake::WakeScheduler for GatedWakes {
     }
 }
 
+/// The helper's scheduled wakes on a timer that only notes them.
+struct OnTimer(Arc<dyno_platform::wol::FakeWakeTimer>);
+impl dyno_core::wake::WakeScheduler for OnTimer {
+    fn schedule(&self, tag: &dyno_core::wake::WakeTag, at_utc: i64) -> Result<(), PlatformError> {
+        self.0.schedule(tag, at_utc)
+    }
+    fn cancel(&self, tag: &dyno_core::wake::WakeTag) -> Result<bool, PlatformError> {
+        self.0.cancel(tag)
+    }
+    fn list(&self) -> Result<Vec<dyno_core::wake::WakeEntry>, PlatformError> {
+        self.0.list()
+    }
+}
+
 struct Counters(Vec<CounterAnswer>, Option<Arc<Gate>>);
 impl CounterReader for Counters {
     fn read_many(&self, ids: &[CounterId]) -> Vec<Result<CounterValue, PlatformError>> {
@@ -317,7 +337,7 @@ pub fn dispatcher(host: HelperHost, readers: Readers, dir: &std::path::Path) -> 
             version: dyno_core::helper_wire::MIN_HELPER_VERSION.into(),
             api: HELPER_API,
             host,
-            agent_exe: "/x/dyno-agent".into(),
+            agent_exe: "/x/paddock-dyno-agent".into(),
         },
         traffic: Box::new(Traffic {
             counters: readers.traffic,
@@ -326,7 +346,7 @@ pub fn dispatcher(host: HelperHost, readers: Readers, dir: &std::path::Path) -> 
         }),
         audit: AuditLog::new(dir.join("audit.jsonl")),
         // A rig that sets wakes needs the real time: the helper refuses a wake more than 31 days ahead of its clock.
-        clock: if readers.wake_schedule_gate.is_some() {
+        clock: if readers.wake_schedule_gate.is_some() || readers.wake_timer.is_some() {
             Box::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -344,13 +364,18 @@ pub fn dispatcher(host: HelperHost, readers: Readers, dir: &std::path::Path) -> 
         smart: Box::new(Smart(readers.smart)),
         firewall: Box::new(Firewall(readers.firewall)),
         tools: Box::new(Tools),
-        wakes: match (readers.wakes_gate, readers.wake_schedule_gate) {
-            (None, None) => Box::new(dyno_core::wake::NoWakes),
-            (all, schedule) => Box::new(GatedWakes { all, schedule }),
+        wakes: match (readers.wakes_gate, readers.wake_schedule_gate, readers.wake_timer) {
+            (None, None, Some(timer)) => Box::new(OnTimer(timer)),
+            (None, None, None) => Box::new(dyno_core::wake::NoWakes),
+            (all, schedule, _) => Box::new(GatedWakes { all, schedule }),
         },
         wol: Box::new(Wol(readers.wol)),
         log_tail: Box::new(move |n| readers.log[readers.log.len().saturating_sub(n)..].to_vec()),
-        on_uninstall: Box::new(|| {}),
+        on_uninstall: Box::new(move || {
+            if let Some(up) = &readers.up {
+                up.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }),
     })
 }
 
@@ -360,6 +385,8 @@ pub struct DispatcherTransport {
     caller: Mutex<Caller>,
     /// Whether the helper answers at all (flip it to take the helper away and bring it back).
     pub up: Arc<std::sync::atomic::AtomicBool>,
+    /// It doesn't go when it is asked to.
+    pub stays: bool,
     /// Every request kind served, in order (the served-kinds line a VM run reads).
     pub served: Arc<Mutex<Vec<String>>>,
 }
@@ -371,6 +398,7 @@ impl DispatcherTransport {
             dispatcher,
             caller: Mutex::new(caller),
             up: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            stays: false,
             served: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -380,6 +408,9 @@ impl HelperTransport for DispatcherTransport {
     fn call(&self, request: HelperRequest) -> Result<HelperReply, TransportError> {
         if !self.up.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(TransportError::Absent);
+        }
+        if self.stays && matches!(request, HelperRequest::Uninstall) {
+            return Err(TransportError::Silent("it is busy".into()));
         }
         let on_wire = postcard::to_stdvec(&request).expect("a request encodes");
         let request: HelperRequest = postcard::from_bytes(&on_wire).expect("a request decodes");

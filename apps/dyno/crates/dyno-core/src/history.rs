@@ -29,14 +29,14 @@ pub struct HistoryPoint {
     /// Lowest memory in use, percent.
     #[serde(default)]
     pub memory_min: f32,
-    /// Average disk reads, bytes per second.
-    pub disk_read_bps: f64,
+    /// Average disk reads, bytes per second, when measured. So the other three rates.
+    pub disk_read_bps: Option<f64>,
     /// Average disk writes, bytes per second.
-    pub disk_write_bps: f64,
+    pub disk_write_bps: Option<f64>,
     /// Average received, bytes per second.
-    pub net_rx_bps: f64,
+    pub net_rx_bps: Option<f64>,
     /// Average sent, bytes per second.
-    pub net_tx_bps: f64,
+    pub net_tx_bps: Option<f64>,
     /// Average GPU, percent, when measured.
     pub gpu: Option<f32>,
     /// Highest temperature, °C, when measured.
@@ -174,7 +174,7 @@ pub fn live_window(range: HistoryRange, now: Timestamp) -> Window {
 
 /// A point from one instantaneous sample.
 pub fn point_from(s: &SystemSample) -> HistoryPoint {
-    let (rx, tx) = s.network_totals();
+    let network = s.network_totals();
     HistoryPoint {
         at: s.at,
         cpu: s.cpu.total,
@@ -183,10 +183,10 @@ pub fn point_from(s: &SystemSample) -> HistoryPoint {
         memory: s.memory_percent(),
         memory_max: s.memory_percent(),
         memory_min: s.memory_percent(),
-        disk_read_bps: s.disk_io.read_bps,
-        disk_write_bps: s.disk_io.write_bps,
-        net_rx_bps: rx,
-        net_tx_bps: tx,
+        disk_read_bps: s.disk_io.rates.value().map(|r| r.read_bps),
+        disk_write_bps: s.disk_io.rates.value().map(|r| r.write_bps),
+        net_rx_bps: network.value().map(|(rx, _)| *rx),
+        net_tx_bps: network.value().map(|(_, tx)| *tx),
         gpu: s.gpu.value().map(|g| g.utilization),
         temperature: s.hottest().map(|t| t.celsius),
     }
@@ -277,13 +277,33 @@ struct Acc {
     mem: f64,
     mem_max: f32,
     mem_min: f32,
-    read: f64,
-    write: f64,
-    rx: f64,
-    tx: f64,
+    read: Mean,
+    write: Mean,
+    rx: Mean,
+    tx: Mean,
     gpu: f64,
     gpu_n: u32,
     temp: Option<f32>,
+}
+
+/// The mean of the values that are known.
+#[derive(Default)]
+struct Mean {
+    sum: f64,
+    n: u32,
+}
+
+impl Mean {
+    fn add(&mut self, value: Option<f64>) {
+        if let Some(value) = value {
+            self.sum += value;
+            self.n += 1;
+        }
+    }
+
+    fn of(&self) -> Option<f64> {
+        (self.n > 0).then(|| self.sum / f64::from(self.n))
+    }
 }
 
 impl Acc {
@@ -300,10 +320,10 @@ impl Acc {
         self.cpu_max = self.cpu_max.max(p.cpu_max);
         self.mem += f64::from(p.memory);
         self.mem_max = self.mem_max.max(p.memory_max);
-        self.read += p.disk_read_bps;
-        self.write += p.disk_write_bps;
-        self.rx += p.net_rx_bps;
-        self.tx += p.net_tx_bps;
+        self.read.add(p.disk_read_bps);
+        self.write.add(p.disk_write_bps);
+        self.rx.add(p.net_rx_bps);
+        self.tx.add(p.net_tx_bps);
         if let Some(g) = p.gpu {
             self.gpu += f64::from(g);
             self.gpu_n += 1;
@@ -323,10 +343,10 @@ impl Acc {
             memory: (self.mem / n) as f32,
             memory_max: self.mem_max,
             memory_min: self.mem_min,
-            disk_read_bps: self.read / n,
-            disk_write_bps: self.write / n,
-            net_rx_bps: self.rx / n,
-            net_tx_bps: self.tx / n,
+            disk_read_bps: self.read.of(),
+            disk_write_bps: self.write.of(),
+            net_rx_bps: self.rx.of(),
+            net_tx_bps: self.tx.of(),
             gpu: (self.gpu_n > 0).then(|| (self.gpu / f64::from(self.gpu_n)) as f32),
             temperature: self.temp,
         }
@@ -518,7 +538,7 @@ mod tests {
         assert_eq!(pt.memory, 50.0);
         assert_eq!(pt.gpu, Some(33.0));
         assert_eq!(pt.temperature, Some(71.0));
-        assert_eq!(pt.net_rx_bps, 1e5);
+        assert_eq!(pt.net_rx_bps, Some(1e5));
     }
 
     #[test]

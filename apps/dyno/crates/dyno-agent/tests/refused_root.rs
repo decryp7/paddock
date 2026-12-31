@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! A data folder the user named (`DYNO_DATA_DIR`, here a test's own folder) that other accounts can write is refused at the very start
+//! A data folder the user named (`PADDOCK_DYNO_DATA_DIR`, here a test's own folder) that other accounts can write is refused at the very start
 //! (ADR 0092, revised 2026-11-12): before the log, the instance lock, the crash or run markers, the database or any other file. There
 //! is no memory-only mode (settings and Wake-on-LAN passwords would be lost without a word, ER-37): the agent exits with a defined code
 //! and the cause and next step. The default per-user folder is not refused (`paths::check_root_with`, tested there). The folders are
@@ -21,9 +21,16 @@ fn start(dirs: Dirs) -> Result<Running, StartError> {
 /// exit code.
 #[cfg(unix)]
 fn run_bounded(root: &std::path::Path) -> std::process::Output {
-    let child = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
+    run_bounded_with(root, &[])
+}
+
+/// [`run_bounded`] with more variables.
+#[cfg(unix)]
+fn run_bounded_with(root: &std::path::Path, vars: &[(&str, &std::path::Path)]) -> std::process::Output {
+    let child = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
         .arg("run")
-        .env("DYNO_DATA_DIR", root)
+        .env(dyno_core::names::DATA_VARIABLE, root)
+        .envs(vars.iter().copied())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -74,7 +81,7 @@ mod unix {
             panic!("the start must be refused")
         };
         assert!(
-            text.contains("chmod go-w") && text.contains("DYNO_DATA_DIR"),
+            text.contains("chmod go-w") && text.contains(dyno_core::names::DATA_VARIABLE),
             "cause and next step: {text}"
         );
         assert_eq!(names(&root), before, "no lock file, no database, nothing was created");
@@ -86,6 +93,21 @@ mod unix {
         );
     }
 
+    /// The window writes its log in the app's own folders. The variable for them names one that others can write, the agent's names a
+    /// private one: nothing starts, and nothing is made in either.
+    #[test]
+    fn an_app_folder_that_others_can_write_stops_an_agent_with_a_private_folder() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let app = open_root(tmp.path());
+        let before = names(&app);
+        let mine = tmp.path().join("mine");
+        let home = dyno_agent::paths::app_id().home_var();
+        let out = run_bounded_with(&mine, &[(&home, &app)]);
+        assert_eq!(out.status.code(), Some(dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED), "{out:?}");
+        assert_eq!(names(&app), before);
+        assert!(!mine.try_exists().unwrap(), "the agent's folder was made");
+    }
+
     /// The real start path (the binary, `run`) with links planted where the log, the lock and the markers go: none is followed.
     #[test]
     fn the_real_run_with_planted_links_follows_none_and_exits_with_the_refusal_code() {
@@ -94,7 +116,7 @@ mod unix {
         let victims = tmp.path().join("victims");
         std::fs::create_dir(&victims).unwrap();
         let mut planted = Vec::new();
-        for name in ["agent.lock", "crash-dyno-agent.json", "run-agent.marker", "logs", "dyno.db"] {
+        for name in ["agent.lock", "crash-agent.json", "run-agent.marker", "logs", "dyno.db"] {
             let target = victims.join(name);
             if name == "logs" {
                 std::fs::create_dir(&target).unwrap();
@@ -109,7 +131,7 @@ mod unix {
         assert_eq!(out.status.code(), Some(dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED), "{out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
-            err.contains("did not start") && err.contains("chmod go-w") && err.contains("DYNO_DATA_DIR"),
+            err.contains("did not start") && err.contains("chmod go-w") && err.contains(dyno_core::names::DATA_VARIABLE),
             "{err}"
         );
         assert_eq!(names(&victims), victims_before, "nothing was created behind a link");
@@ -146,12 +168,15 @@ fn windows_a_data_folder_everyone_can_write_stops_the_start_before_the_lock_and_
     let Err(StartError::DataFolderRefused(text)) = start(Dirs::at(&root)) else {
         panic!("the start must be refused")
     };
-    assert!(text.contains("did not start") && text.contains("DYNO_DATA_DIR"), "{text}");
+    assert!(
+        text.contains("did not start") && text.contains(dyno_core::names::DATA_VARIABLE),
+        "{text}"
+    );
     let after: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(before, after, "no lock file or database was created");
-    let run = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
+    let run = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
         .arg("run")
-        .env("DYNO_DATA_DIR", &root)
+        .env(dyno_core::names::DATA_VARIABLE, &root)
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED));
@@ -168,8 +193,10 @@ fn a_refused_start_leaves_its_reason_in_the_os_logs_folder() {
     let root = tmp.path().join("data");
     std::fs::create_dir(&root).unwrap();
     open_to_everyone(&root);
-    let mut cmd = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"));
-    cmd.arg("run").env("DYNO_DATA_DIR", &root).env_remove("DYNO_HOME");
+    let mut cmd = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"));
+    cmd.arg("run")
+        .env(dyno_core::names::DATA_VARIABLE, &root)
+        .env_remove(dyno_agent::paths::app_id().home_var());
     for var in [
         "HOME",
         "USERPROFILE",
@@ -193,7 +220,7 @@ fn a_refused_start_leaves_its_reason_in_the_os_logs_folder() {
             && (text.contains("its access list gives other users access") || text.contains("other users can change it")),
         "the line names the code, the kind and the reason class: {text}"
     );
-    assert!(text.contains("DYNO_DATA_DIR"), "and the next step: {text}");
+    assert!(text.contains(dyno_core::names::DATA_VARIABLE), "and the next step: {text}");
     assert!(
         !text.contains(&*root.to_string_lossy()) && !text.contains("S-1-"),
         "and no folder path and no account id: {text}"
@@ -238,7 +265,7 @@ fn logs_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
             } else if p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("dyno-agent") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
             {
                 found.push(p);
             }

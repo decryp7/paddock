@@ -3,8 +3,10 @@
 use super::catalog::{CounterKind, CounterUnit};
 use super::CounterReading;
 use crate::metrics::Reading;
+use crate::per_second::{per_second, Look};
 use crate::time::Timestamp;
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// Most counters whose previous value is remembered.
 const MAX_TRACKED: usize = 128;
@@ -83,12 +85,11 @@ impl RateTracker {
             }
         }
         let previous = self.last.insert(path.to_string(), (value, at));
-        match previous {
-            None => Reading::unavailable("A rate needs two readings; the next one will show it."),
-            Some((_, t)) if at.0 <= t.0 => Reading::unavailable("Two readings arrived at the same moment."),
-            Some((v, _)) if value < v => Reading::unavailable("The counter restarted; the next reading will show the rate."),
-            Some((v, t)) => Reading::Available((value - v) / ((at.0 - t.0) as f64 / 1000.0)),
-        }
+        let look = |count| Look { of: path, counts: [count] };
+        // A clock that was set back measured no time.
+        let passed = previous.map_or(0, |(_, then)| u64::try_from(at.since(then)).unwrap_or(0));
+        let rate = per_second(previous.map(|(old, _)| look(old)), look(value), Duration::from_millis(passed));
+        Reading::from_result(rate.map(|[rate]| rate))
     }
 
     /// Forgets every counter not in `keep` (what is no longer watched).

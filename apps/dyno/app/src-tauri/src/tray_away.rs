@@ -33,6 +33,8 @@ impl AwayTimer {
         let clock = Arc::clone(&self.clock);
         std::thread::spawn(move || {
             if clock.wait(AWAY_DELAY, &token).is_ok() {
+                eprintln!("PLANTED pause of 4 s");
+                std::thread::sleep(Duration::from_secs(4));
                 then();
             }
         });

@@ -204,6 +204,15 @@ impl<T: HelperTransport> HelperCentre<T> {
         )))
     }
 
+    /// Whether a helper is on this computer, also one that doesn't answer or is switched off.
+    pub fn is_there(&self) -> bool {
+        match self.status().state {
+            HelperState::NotIncluded => false,
+            HelperState::Off => self.registered(),
+            _ => true,
+        }
+    }
+
     fn registered(&self) -> bool {
         self.installer.lock().unwrap_or_else(|p| p.into_inner()).may_be_registered()
     }

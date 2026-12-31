@@ -29,6 +29,10 @@
 //! [windows]                                     # without it there is no package for Windows
 //! icon = "icons/icon.ico"
 //!
+//! [windows.helper]                              # for an app with a helper that has administrator rights
+//! program = "sample-helper"                     # one of `side_programs`
+//! service = "SampleHelper"                      # the service that it runs as
+//!
 //! [linux]                                       # without it there is no package for Linux. Its fields stand in linux.rs
 //! ```
 

@@ -8,6 +8,8 @@ use dyno_core::facts::PowerPlan;
 pub const POWER_SAVER_GUID: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
 
 /// The active power plan in `powercfg /getactivescheme` output.
+///
+/// `None`: no plan is named.
 pub fn parse_active_scheme(text: &str) -> Option<PowerPlan> {
     let line = text.lines().find(|l| find_guid(l).is_some())?;
     let (start, guid) = find_guid(line)?;
