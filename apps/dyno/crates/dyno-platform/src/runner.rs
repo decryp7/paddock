@@ -48,6 +48,13 @@ impl Tool {
         self.at_stop = AtStop::Finishes;
         self
     }
+
+    /// This program puts back what Dyno has begun ([`AtStop::CleansUp`]).
+    #[must_use]
+    pub fn to_clean_up(mut self) -> Tool {
+        self.at_stop = AtStop::CleansUp;
+        self
+    }
 }
 
 /// A [`Tool`] with no environment.

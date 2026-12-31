@@ -443,6 +443,46 @@ fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
     assert_eq!(sleepers(), [], "it has ended with the agent");
 }
 
+/// A program that changes something: the stop gives it its 2 seconds, doesn't end it, and then goes on without it.
+#[test]
+fn the_stop_waits_for_a_program_that_changes_something() {
+    struct Changes(Mutex<std::sync::mpsc::Sender<()>>);
+    impl ToolRunner for Changes {
+        fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
+            let _whole = dyno_platform::running_tools::whole_work("a change")?;
+            let runs = if cfg!(windows) {
+                dyno_platform::runner::tool("ping", &["-n", "51", "127.0.0.1"])
+            } else {
+                dyno_platform::runner::tool("sleep", &["50"])
+            };
+            self.0.lock().unwrap().send(()).unwrap();
+            dyno_platform::runner::SystemRunner.run_tool(&runs.to_its_end(), Duration::from_secs(60))
+        }
+    }
+    let mut h = Harness::start();
+    let (says, starts) = std::sync::mpsc::channel();
+    h.shared().extras.use_os("linux");
+    h.shared().extras.use_tools(Arc::new(Changes(Mutex::new(says))));
+    let spec = JobSpec::SoftwareInventory;
+    ask(&h.client(), Request::StartJob { spec }).unwrap();
+    starts.recv_timeout(Duration::from_secs(60)).expect("the program is asked");
+    let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    let mut runs = Vec::new();
+    while runs.is_empty() {
+        assert!(std::time::Instant::now() < until, "the program has started");
+        runs = paddock_proc::descendants_of(me).expect("the system lists the programs");
+    }
+    // clock: matter — the time that the stop gives such a program.
+    let stops = std::time::Instant::now();
+    h.running.take().unwrap().stop();
+    assert!(stops.elapsed() >= Duration::from_secs(2), "the stop waits for it");
+    assert!(runs.iter().any(|p| p.confirmed_running()), "and doesn't end it");
+    for program in runs {
+        paddock_proc::kill_tree(program);
+    }
+}
+
 /// ADR 0029 (D7): the software list read in one run is shown at once, with its time, after the agent restarts, while the system
 /// is read again in the background; the next ask has the fresh list.
 #[test]

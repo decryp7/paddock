@@ -18,6 +18,9 @@ pub enum AtStop {
     Ended,
     /// It changes something: it is let finish.
     Finishes,
+    /// It puts something back that Dyno has begun, such as a disk image that it opened: it is let finish, and it may still start while
+    /// the stop waits for the work that it belongs to ([`whole_work`]).
+    CleansUp,
 }
 
 /// One program that runs.
@@ -71,7 +74,7 @@ impl RunningTools {
     /// Dyno is stopping.
     pub(crate) fn enter(&self, program: &str, at_stop: AtStop) -> Result<Entry<'_>, PlatformError> {
         let mut state = self.lock();
-        if state.closed {
+        if state.closed && at_stop != AtStop::CleansUp {
             return Err(stopping(program));
         }
         state.next += 1;
@@ -202,6 +205,18 @@ impl Drop for MayRunTools {
     fn drop(&mut self) {
         TOOLS.end();
     }
+}
+
+/// Work of several programs that has to be put in order at its end, also when Dyno stops in the middle: the stop waits for all of it, not
+/// only for the program that happens to run. Held until the work is done.
+pub struct WholeWork(#[expect(dead_code, reason = "held for its end")] Entry<'static>);
+
+/// Begins `what`, in words for the log.
+///
+/// # Errors
+/// Dyno is stopping.
+pub fn whole_work(what: &str) -> Result<WholeWork, PlatformError> {
+    TOOLS.enter(what, AtStop::Finishes).map(WholeWork)
 }
 
 /// The process ends at once, without an ordered stop: ends the programs that only read and waits for nothing.

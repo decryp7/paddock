@@ -94,7 +94,7 @@ pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Ran, Platform
     run_until(cmd, timeout, AtStop::Ended)
 }
 
-/// [`run_with_timeout`] for a program that changes something (it sets a wake, installs, opens a folder): when Dyno's agent stops, the
+/// [`run_with_timeout`] for a program that changes something (it installs, opens a folder): when Dyno's agent stops, the
 /// stop waits for it.
 pub fn run_to_its_end(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
     run_until(cmd, timeout, AtStop::Finishes)

@@ -50,7 +50,7 @@
 - The advice for a rule that goes off often counts across restarts of Dyno. Before, it began at 0 with each start, so it hardly ever came.
 - An icon in the menu bar or the taskbar also marks an alarm that began before the window's program did, and its tip says "(alarm)". Before, the tip said "above its limit" for a value that was too low, too.
 - The popup no longer says "All clear" when some alarms could not be read. It says so beside the others, with the reason.
-- When Dyno's agent stops, no program of the system that was reading for it runs on. One that changes something, such as setting a wake, gets up to 2 seconds to finish. Before, such a program stayed, and without Dyno nothing limited its time.
+- When Dyno's agent stops, no program of the system that was reading for it runs on. One that changes something, such as unpacking smartctl on macOS, gets up to 2 seconds to finish. Before, such a program stayed, and without Dyno nothing limited its time.
 - When a program of the system took too long, the message names it as one and says that Dyno stopped it. Before, it was "log did not finish within 120 s."
 - After a journey to another time zone a scheduled wake comes at the hour that you chose, in the new place. Before, it came once more at the hour of the old one.
 - When the system can't say its time zone for a moment, planned times stay where they are. Before, Dyno counted in UTC until it could read the zone again.

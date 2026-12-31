@@ -61,36 +61,40 @@ fn end_process(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// The forced end after a signal, the one way to it: what only reads for Dyno ends too.
+fn end_by_force() -> ! {
+    dyno_platform::running_tools::end_readers_now();
+    end_process(143)
+}
+
 /// Watches for a signal on a thread of its own, so that TERM ends a start that hangs too (the main thread only looks at the flag
 /// once the agent runs). Once the agent runs, the main loop stops it cleanly (store closed, lock released, discovery file removed);
-/// this thread only makes sure the process ends if the start and that stop take longer than [`SIGNAL_STOP_GRACE`].
-fn spawn_signal_watch() {
-    let spawned = std::thread::Builder::new().name("dyno-signal".into()).spawn(|| {
+/// this thread only makes sure the process ends if the start and that stop take longer than `grace`.
+fn spawn_signal_watch(grace: Duration) {
+    let spawned = std::thread::Builder::new().name("dyno-signal".into()).spawn(move || {
         while !SIGNALLED.load(Ordering::SeqCst) {
             // pace: how often the flag is looked at (a signal handler cannot wake a thread).
             std::thread::sleep(Duration::from_millis(100));
         }
         let signalled_at = Instant::now();
         loop {
-            let late = signalled_at.elapsed() >= SIGNAL_STOP_GRACE;
+            let late = signalled_at.elapsed() >= grace;
             match on_signal_decision(RUNNING.load(Ordering::SeqCst), STOPPED.load(Ordering::SeqCst), late) {
                 OnSignal::EndNow => {
                     eprintln!("dyno-agent: ended by a signal; the start did not finish in time");
-                    log::error!(GraceMs = SIGNAL_STOP_GRACE.as_millis() as u64; "Agent ended by a signal: the start did not finish in time");
-                    dyno_platform::running_tools::end_readers_now();
-                    end_process(143);
+                    log::error!(GraceMs = grace.as_millis() as u64; "Agent ended by a signal: the start did not finish in time");
+                    end_by_force();
                 }
                 OnSignal::EndAnyway => {
                     // Rule 56 (ER-27): which part of the stop was still running, so a forced end can be explained from the log.
                     let waiting_on = crate::stop_waiting_on();
                     eprintln!("dyno-agent: ended by a signal; the stop did not finish in time (waiting on {waiting_on})");
                     log::error!(
-                        GraceMs = SIGNAL_STOP_GRACE.as_millis() as u64,
+                        GraceMs = grace.as_millis() as u64,
                         WaitingOn = waiting_on.as_str();
                         "Agent ended by a signal: the stop did not finish in time"
                     );
-                    dyno_platform::running_tools::end_readers_now();
-                    end_process(143);
+                    end_by_force();
                 }
                 OnSignal::WaitForStop if STOPPED.load(Ordering::SeqCst) => return,
                 OnSignal::WaitForStop => std::thread::sleep(Duration::from_millis(100)),
@@ -366,7 +370,7 @@ fn run(taken: Taken) -> Result<(), StartError> {
     );
     crate::build_id::own_file();
     install_signal_handlers();
-    spawn_signal_watch();
+    spawn_signal_watch(SIGNAL_STOP_GRACE);
     let root = dirs.root().to_path_buf();
     let running = loop {
         if taken == Taken::Waits && !waits_its_turn(&dirs) {
@@ -594,6 +598,82 @@ mod tests {
     /// agent's own logger, takes the instance lock and blocks until a signal, so a test cannot go through it cheaply; a `run()` that stopped calling
     /// `platforms()` would not be caught here. The global logger needs one process per test (nextest's default; `cargo test` is fine while no other
     /// `dyno-agent` lib test installs a logger or builds a platform).
+    /// A stand-in of the system that prints a line and then runs for 50 s, read as the logs of the system are.
+    fn read_slowly(began: std::sync::mpsc::Sender<()>) {
+        struct Never;
+        impl dyno_core::issues::ReadControl for Never {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn parsed(&self, _: u64) {}
+            fn on_cancel(&self, _: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send> {
+                Box::new(())
+            }
+        }
+        let (program, args) = if cfg!(windows) {
+            ("ping", vec!["-n".to_string(), "51".into(), "127.0.0.1".into()])
+        } else {
+            ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 50; true".into()])
+        };
+        use dyno_platform::runner::ToolRunner;
+        let limit = Duration::from_secs(60);
+        let ended = dyno_platform::runner::SystemRunner.run_lines(program, &args, limit, &Never, &mut |_| began.send(()).unwrap());
+        eprintln!("the slow read ended: {ended:?}");
+    }
+
+    /// The forced end after a signal, in a process of its own (this test again, with the variable set): during the start and during the stop.
+    #[test]
+    fn a_forced_end_leaves_no_program_that_reads_behind() {
+        use std::io::{BufRead, Write};
+        const ME: &str = "cli::tests::a_forced_end_leaves_no_program_that_reads_behind";
+        const WHEN: &str = "DYNO_TEST_FORCED_END";
+        if let Ok(when) = std::env::var(WHEN) {
+            let (began, begins) = std::sync::mpsc::channel();
+            std::thread::spawn(move || read_slowly(began));
+            begins.recv_timeout(Duration::from_secs(40)).unwrap();
+            let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+            let started: Vec<String> = paddock_proc::descendants_of(me)
+                .unwrap()
+                .iter()
+                .map(|p| p.pid().to_string())
+                .collect();
+            println!("STARTED {}", started.join(" "));
+            // The test has noted who they are when it answers.
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            RUNNING.store(when == "stop", Ordering::SeqCst);
+            SIGNALLED.store(true, Ordering::SeqCst);
+            spawn_signal_watch(Duration::ZERO);
+            std::thread::sleep(Duration::from_secs(40));
+            panic!("the forced end did not come");
+        }
+        for when in ["start", "stop"] {
+            let mut ends = dyno_platform::process::command(std::env::current_exe().unwrap())
+                .args(["--exact", ME, "--nocapture"])
+                .env(WHEN, when)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut says = std::io::BufReader::new(ends.stdout.take().unwrap()).lines();
+            let started = says
+                .find_map(|line| line.unwrap().split_once("STARTED ").map(|(_, pids)| pids.to_string()))
+                .expect("it says what it started");
+            let started: Vec<_> = started
+                .split_whitespace()
+                .map(|pid| paddock_proc::ProcessId::of(pid.parse().unwrap()).expect("it runs"))
+                .collect();
+            assert!(!started.is_empty());
+            ends.stdin.take().unwrap().write_all(b"go\n").unwrap();
+            assert_eq!(ends.wait().unwrap().code(), Some(143), "{when}");
+            // clock: matter — less than the 50 s after which they end by themselves.
+            let until = Instant::now() + Duration::from_secs(20);
+            while !started.iter().all(|p| p.has_ended()) {
+                assert!(Instant::now() < until, "{when}: a program that only reads outlived the forced end");
+                std::thread::yield_now();
+            }
+        }
+    }
+
     #[test]
     fn the_agent_logs_one_platform_wired_line_naming_every_port_at_start() {
         static CAPTURE: Capture = Capture(std::sync::Mutex::new(Vec::new()));

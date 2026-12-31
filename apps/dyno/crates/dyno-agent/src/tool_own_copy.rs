@@ -197,6 +197,8 @@ impl OwnCopy {
 
 impl ToolSink for OwnCopy {
     fn install(&self, kind: ToolKind, bytes: Vec<u8>) -> Result<ToolStatus, PlatformError> {
+        // A stop of Dyno in the middle waits until the image is let go.
+        let _whole = dyno_platform::running_tools::whole_work("the installation of smartctl")?;
         std::fs::create_dir_all(&self.work).map_err(|e| fail(format!("The staging folder could not be made ({}).", e.kind())))?;
         let dmg = self.work.join("smartmontools.dmg");
         let base = self.work.join("mount");
@@ -207,9 +209,13 @@ impl ToolSink for OwnCopy {
         let result = self.mount(&dmg, &base).and_then(|mount| {
             let r = self.extract(&mount);
             // Always let go of the image, whatever happened.
-            let _ = self
-                .runner
-                .run_tool(&tool(HDIUTIL, &["detach", &mount.to_string_lossy(), "-quiet"]).to_its_end(), STEP);
+            let detach = tool(HDIUTIL, &["detach", &mount.to_string_lossy(), "-quiet"]).to_clean_up();
+            // The result is that of the copy; an image that stays open takes nothing from it.
+            match self.runner.run_tool(&detach, STEP) {
+                Ok(out) if out.ok => {}
+                Ok(out) => log::warn!(target: "dyno::tool", "the disk image of smartctl stays open: {}", out.error),
+                Err(e) => log::warn!(target: "dyno::tool", "the disk image of smartctl stays open: {e}"),
+            }
             r
         });
         let _ = std::fs::remove_dir_all(&self.work);
@@ -395,6 +401,55 @@ mod tests {
                 assert_eq!(calls(&r).last().map(String::as_str), Some("hdiutil detach"), "{word}");
             }
         }
+    }
+
+    /// Dyno stops while the package is unpacked: the stop waits for the whole installation, and the image is let go in it.
+    #[test]
+    fn a_stop_in_the_middle_still_lets_go_of_the_image() {
+        use dyno_platform::running_tools::MayRunTools;
+        struct StopsWhileUnpacking {
+            fake: Fake,
+            agent: Mutex<Option<MayRunTools>>,
+            left: Mutex<Vec<String>>,
+            detached: Mutex<Option<bool>>,
+        }
+        impl ToolRunner for StopsWhileUnpacking {
+            fn run_tool(&self, t: &Tool, limit: Duration) -> Result<ToolOutput, PlatformError> {
+                match t.args[0].as_str() {
+                    "--expand-full" => *self.left.lock().unwrap() = self.agent.lock().unwrap().take().unwrap().end(Duration::ZERO),
+                    // A harmless program of the system goes the way that `hdiutil` goes.
+                    "detach" => {
+                        let mut harmless = tool("hostname", &[]);
+                        harmless.at_stop = t.at_stop;
+                        *self.detached.lock().unwrap() = Some(dyno_platform::runner::SystemRunner.run_tool(&harmless, limit).is_ok());
+                    }
+                    _ => {}
+                }
+                self.fake.run_tool(t, limit)
+            }
+        }
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let runner = Arc::new(StopsWhileUnpacking {
+            fake: Fake {
+                fault: Fault::None,
+                calls: Mutex::default(),
+            },
+            agent: Mutex::new(Some(MayRunTools::begin())),
+            left: Mutex::default(),
+            detached: Mutex::default(),
+        });
+        let own = OwnCopy::new(runner.clone(), dir.path().join("work"), dir.path().join("tools"), "7.5".into());
+        own.install(ToolKind::Smartmontools, vec![1]).unwrap();
+        assert_eq!(
+            *runner.left.lock().unwrap(),
+            ["the installation of smartctl"],
+            "the stop waits for all of it"
+        );
+        assert_eq!(*runner.detached.lock().unwrap(), Some(true), "the image is let go during the stop");
+        assert!(
+            own.install(ToolKind::Smartmontools, vec![1]).is_err(),
+            "nothing is installed after the stop"
+        );
     }
 
     #[test]

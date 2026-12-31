@@ -121,7 +121,7 @@ pub struct Running {
     system_programs: dyno_platform::running_tools::MayRunTools,
 }
 
-/// How long a stop waits for a program that changes something, such as the one that sets a wake. The whole stop has 10 seconds after a
+/// How long a stop waits for a program that changes something, such as the one that unpacks smartctl on macOS. The whole stop has 10 seconds after a
 /// signal, and `dyno agent stop` waits 5.
 const TOOLS_FINISH_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
