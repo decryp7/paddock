@@ -530,10 +530,15 @@ impl<T> Live<T> {
     }
 
     /// The whole value, asked for, but something newer may be there already: `merge` joins the two. The first one is taken as it is.
+    /// It is as new as this answer. A further page of a list is only a part: it goes through [`Self::changes`].
     pub fn merges(&mut self, answer: Answer<T>, merge: impl FnOnce(&mut T, T)) {
         let same = |kept: &Kept<T>| answer.from.is_some() && kept.from == answer.from;
         if answer.said.is_ok() && self.kept.as_ref().is_some_and(same) {
+            let at = answer.at;
             self.changes(answer, merge);
+            if let Some(kept) = &mut self.kept {
+                kept.at = at;
+            }
             self.ends(None);
         } else {
             self.came(answer);
@@ -1147,8 +1152,15 @@ mod tests {
         live.came(answer(1, Ok(vec![1, 2])).dated(morning));
         live.takes(outcome(1, Ok(1)), |all, gone| all.retain(|one| *one != gone));
         assert_eq!(live.shows(&standing(1)), Shows::Then(&vec![2], at));
-        live.merges(answer(1, Ok(vec![3])), |all, more| all.extend(more));
+        live.changes(answer(1, Ok(3)), Vec::push);
         assert_eq!(live.shows(&standing(1)), Shows::Then(&vec![2, 3], at));
+        // The whole list, read again at noon.
+        let noon = Timestamp::from_second(120).unwrap();
+        live.asks();
+        live.merges(answer(1, Ok(vec![4])).dated(dyno_core::time::Timestamp(120_000)), |all, new| {
+            *all = new
+        });
+        assert_eq!(live.shows(&standing(1)), Shows::Then(&vec![4], noon));
         let mut told = Live::told();
         told.came(answer(1, Ok(vec![1])).dated(morning));
         told.changes(answer(1, Ok(2)), Vec::push);
