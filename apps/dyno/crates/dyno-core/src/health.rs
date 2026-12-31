@@ -707,6 +707,7 @@ mod tests {
             first_seen: Timestamp(first_seen),
             last_seen: Timestamp(first_seen),
             repeat_count: 1,
+            times_begun: 1,
             current_value: None,
             metric: None,
             notes: vec![],
@@ -716,6 +717,8 @@ mod tests {
             muted: false,
             chattering: false,
             expires_at: None,
+            not_known_since: None,
+            shelved_at: None,
         }
     }
 

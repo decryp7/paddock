@@ -76,17 +76,7 @@ fn page(cx: &TestAppContext) -> (Stage, Page) {
 /// The page with two made-up captures, the newer one open.
 fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
     let stage = Stage::new(cx);
-    let view = stage.cx.update(|cx| {
-        use gpui::AppContext;
-        cx.new(super::Recorder::new)
-    });
-    let shown = view.clone();
-    let window = stage
-        .cx
-        .update(|cx| paddock_desktop::windows::show("recorder-test", gpui::WindowOptions::default(), cx, move |_, _| shown));
-    drop(window);
-    stage.cx.run_until_parked();
-    let main = stage.window("recorder-test");
+    let (main, view) = stage.alone("recorder-test", |_, cx| super::Recorder::new(cx));
     main.resize(1300.0, 1600.0);
     stage.until("the captures are known", || main.shows("no-captures"));
     answers_captures(&stage, Ok(vec![info(1), info(2)]));
@@ -134,6 +124,37 @@ fn the_moment_stays_when_the_pointer_leaves(cx: &mut TestAppContext) {
     main.click("to-peak");
     assert_eq!(chosen(), Some(second(5)));
     assert!(main.shows("program-5"));
+}
+
+/// The settings are known only while the button is down, and the switch that comes with them stands above it.
+#[gpui::test]
+fn a_click_reaches_the_button_when_the_settings_come_under_it(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    let chosen = || stage.cx.read(|cx| view.read(cx).axis.read(cx).chosen());
+    let top = || main.bounds("to-peak").unwrap().top();
+    main.click_at(stage_point(&main));
+    assert_ne!(chosen(), Some(second(5)));
+    stage.until("the settings are known", || {
+        main.shows("record") && stage.cx.read(crate::pages::told::at_rest)
+    });
+    let told = stage.cx.read(|cx| view.read(cx).settings.clone());
+    let puts = |live| {
+        stage.cx.update(|cx| {
+            told.update(cx, |told, cx| {
+                cx.notify();
+                std::mem::replace(&mut told.live, live)
+            })
+        })
+    };
+    let settings = puts(crate::data::Live::told());
+    assert!(!main.shows("record"));
+    let before = top();
+    main.hold("to-peak", 0.0, 0.0);
+    puts(settings);
+    assert_eq!(top(), before, "nothing moves under the pointer");
+    main.release();
+    assert_eq!(chosen(), Some(second(5)));
+    assert!(main.shows("record") && top() != before, "the switch has its room now");
 }
 
 /// A place in the first chart, right of its middle. The charts have one name, so the head of the first one leads to it.

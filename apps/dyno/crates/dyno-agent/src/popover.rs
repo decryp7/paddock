@@ -41,7 +41,12 @@ pub fn values(shared: &Arc<Shared>, asked: &[PlacementId]) -> Result<Vec<Popover
     let has = |k: PopoverKind| wanted.iter().any(|p| p.widget.kind() == k);
 
     let alarms = if has(PopoverKind::ActiveAlarms) {
-        Source::Ready(lock(&shared.core).alarms.list(&AlarmFilter::default(), t))
+        let list = lock(&shared.core).alarms.list(&AlarmFilter::default(), t);
+        if list.alarms.is_empty() && !list.not_read.is_empty() {
+            Source::Failed(list.not_read.join(" "))
+        } else {
+            Source::Ready(list.alarms)
+        }
     } else {
         Source::NotYet
     };

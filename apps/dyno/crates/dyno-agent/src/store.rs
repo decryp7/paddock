@@ -48,6 +48,9 @@ pub enum StoreError {
     /// A value didn't (de)serialise.
     #[error("history database value: {0}")]
     Json(#[from] serde_json::Error),
+    /// Rows are there, and none of them can be read.
+    #[error("history database: the {0} are there, but they can't be read")]
+    Damaged(&'static str),
 }
 
 /// The store's result type.

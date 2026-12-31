@@ -982,7 +982,11 @@ impl Shell {
             ..Default::default()
         };
         let read = match link.call(Request::Alarms { filter }) {
-            Ok(Reply::Alarms(all)) => Some(all),
+            Ok(Reply::AlarmList(list)) if list.alarms.is_empty() && !list.not_read.is_empty() => {
+                logging::warn(&format!("could not read the open alarms: {}", list.not_read.join(" ")));
+                None
+            }
+            Ok(Reply::AlarmList(list)) => Some(list.alarms),
             Ok(_) => {
                 logging::warn("could not read the open alarms: the agent answered something else");
                 None
@@ -996,6 +1000,12 @@ impl Shell {
         let mut open = lock(&self.open_alarms);
         let metrics = open.ends(read.as_deref());
         lock(&self.tray).set_alarmed(metrics);
+    }
+
+    /// What the icons mark now.
+    #[cfg(test)]
+    pub(crate) fn alarmed(&self) -> Vec<dyno_core::widgets::Metric> {
+        lock(&self.open_alarms).metrics()
     }
 
     /// The agent is not running: after [`crate::tray_away::AWAY_DELAY`], if it is still away, every item shows its unavailable frame.

@@ -94,7 +94,10 @@ impl Commands {
             request,
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
-        let saves = matches!(request, Request::SaveSettings { .. });
+        let saves = matches!(
+            request,
+            Request::SaveSettings { .. } | Request::UpsertAlertRule { .. } | Request::DeleteAlertRule { .. }
+        );
         let reply = self.logged(request, wants, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {

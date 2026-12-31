@@ -631,6 +631,7 @@ mod tests {
                 first_seen: dyno_core::time::Timestamp(0),
                 last_seen: dyno_core::time::Timestamp(0),
                 repeat_count: 1,
+                times_begun: 1,
                 current_value: None,
                 metric: None,
                 notes: vec![],
@@ -640,6 +641,8 @@ mod tests {
                 muted: false,
                 chattering: false,
                 expires_at: None,
+                not_known_since: None,
+                shelved_at: None,
             },
             notify,
             at: dyno_core::time::Timestamp(id as i64),
@@ -653,7 +656,7 @@ mod tests {
         let (tx, rx) = full_queue();
         let pending = Pending::default();
         pending.alarms.put(alarm(7, Raised, true));
-        assert!(tx.try_send(Message::Alarm(alarm(7, Raised, true))).is_err());
+        assert!(tx.try_send(Message::Alarm(Box::new(alarm(7, Raised, true)))).is_err());
         pending.alarms.put(alarm(7, Returned, false));
         pending.alarms.put(alarm(9, Raised, true));
         drop(tx);
