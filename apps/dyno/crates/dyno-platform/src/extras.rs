@@ -384,8 +384,7 @@ mod tests {
         if !matches!(std::fs::exists("/usr/bin/dpkg-query"), Ok(true)) {
             paddock_testkit::not_measured!("this system has no dpkg-query", "run it on Debian or Ubuntu");
         }
-        let list = software_list(&crate::runner::SystemRunner, "linux");
-        assert_eq!(list.unavailable, None);
+        let list = software_list(&crate::runner::SystemRunner, "linux", &|_| Ok(false)).unwrap();
         let known = |of: fn(&software::SoftwareItem) -> bool| list.items.iter().filter(|i| of(i)).count();
         let (all, publishers) = (list.items.len(), known(|i| i.publisher.is_some()));
         assert!(all > 20, "only {all} packages");
