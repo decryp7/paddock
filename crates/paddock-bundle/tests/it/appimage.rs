@@ -5,7 +5,6 @@ use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::appimage::{self, Tools};
 use paddock_bundle::check::{Fault, Finding, Purpose};
 use paddock_proc::command;
-use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -298,13 +297,12 @@ fn a_program_that_fails_only_inside_the_appimage_is_found() {
 #[test]
 fn several_are_made_and_looked_at_at_the_same_time() {
     let tools = tools!();
-    // Each holds a text of its own, so no other test makes the same file, and a folder in the shared place would have a new name.
-    let own = |app: App| {
-        let text = app.root().display().to_string();
-        app.put("NOTICES.md", text)
-    };
-    let apps: Vec<App> = (0..8).map(|_| own(App::new())).collect();
-    let before = in_the_shared_place();
+    let apps: Vec<App> = (0..8).map(|_| App::new()).collect();
+    // It stands for the system's folder for temporary files. In the real one another test may have left the same name already: the runtime
+    // makes it from the file, and the packing tool is one file for all.
+    let shared = paddock_testkit::tempdir();
+    let mut env = paddock_testkit::env_lock();
+    env.set("TMPDIR", shared.path());
     let together = std::sync::Barrier::new(apps.len());
     std::thread::scope(|threads| {
         for app in &apps {
@@ -326,8 +324,7 @@ fn several_are_made_and_looked_at_at_the_same_time() {
             });
         }
     });
-    let after = in_the_shared_place();
-    let left: Vec<_> = after.difference(&before).collect();
+    let left = names(shared.path());
     assert!(
         left.is_empty(),
         "everybody could have written there: {left:?}"
@@ -338,14 +335,5 @@ fn names(folder: &Path) -> Vec<String> {
     let entries = std::fs::read_dir(folder).unwrap();
     entries
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect()
-}
-
-/// What AppImages have unpacked where every program puts its temporary files.
-fn in_the_shared_place() -> BTreeSet<String> {
-    let names = std::fs::read_dir(std::env::temp_dir()).unwrap();
-    names
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("appimage_extracted_"))
         .collect()
 }
