@@ -224,7 +224,7 @@ impl Drawing<'_> {
         let (t, region) = (Theme::get(cx), Region::get(cx));
         let cut = words::cut(value, region).map(|words| muted(words, cx));
         match value {
-            PopoverValue::ActiveAlarms { rows, .. } => {
+            PopoverValue::ActiveAlarms { rows, not_read, .. } => {
                 let more = cut.map(|words| {
                     let open = WidgetAction {
                         action: WidgetActionId::OpenPage(Page::Alarms),
@@ -234,7 +234,13 @@ impl Drawing<'_> {
                         .child(words.flex_1().min_w(px(0.0)))
                         .child(self.button(format!("{id}-all"), &open))
                 });
-                column(t.space.s1).child(self.alarms(id, rows)).children(more).into_any_element()
+                let why = not_read.join(" ");
+                let others = (!why.is_empty()).then(|| note("others-not-read", Tone::Warning, format!("There may be others: {why}"), cx));
+                column(t.space.s1)
+                    .children(others)
+                    .child(self.alarms(id, rows))
+                    .children(more)
+                    .into_any_element()
             }
             PopoverValue::DiskSpace { rows, .. } => {
                 let list = column(t.space.s2).children(rows.iter().map(|v| self.volume(v, cx)));

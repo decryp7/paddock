@@ -522,7 +522,7 @@ mod tests {
         let words = "The windows were not saved, because they were changed elsewhere.";
         assert_eq!(refusal(&CommandError::new(ErrorCode::Stale, words)), words);
         let slow = refusal(&CommandError::new(ErrorCode::Timeout, "The agent did not answer."));
-        assert_eq!(slow, "The agent did not answer. It took too long. Try again.");
+        assert_eq!(slow, "The agent did not answer. Try again in a moment.");
     }
 
     #[test]

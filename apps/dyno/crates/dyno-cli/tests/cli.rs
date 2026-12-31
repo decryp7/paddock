@@ -116,6 +116,7 @@ fn alarms_that_could_not_be_read_are_a_failure_and_not_an_empty_list() {
             Ok(Reply::AlarmList(dyno_core::alarms::AlarmList {
                 alarms: Vec::new(),
                 not_read: vec!["The saved alarms could not be read.".into()],
+                tries_again: true,
             }))
         }
         fn live(&self, _: LiveDetail) -> Result<LiveUpdate, dyno_cli::Problem> {

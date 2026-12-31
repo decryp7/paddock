@@ -5,6 +5,15 @@ use std::time::Duration;
 
 /// Runs `work` on a thread called `name`. `false` when the thread could not start; then the log says so and `work` was dropped.
 pub fn run(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
+    #[cfg(test)]
+    match in_test::START.get() {
+        in_test::Start::AsAlways => {}
+        in_test::Start::EndsFirst => {
+            work();
+            return true;
+        }
+        in_test::Start::Never => return false,
+    }
     match std::thread::Builder::new().name(name.into()).spawn(work) {
         Ok(_) => true,
         Err(e) => {
@@ -20,6 +29,32 @@ pub fn every(name: &str, pause: Duration, mut beat: impl FnMut() + Send + 'stati
         std::thread::sleep(pause);
         beat();
     })
+}
+
+/// A thread that is faster than whoever started it, and one that never starts, without waiting for either.
+#[cfg(test)]
+pub(crate) mod in_test {
+    use std::cell::Cell;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(crate) enum Start {
+        AsAlways,
+        /// The work is over before [`super::run`] comes back.
+        EndsFirst,
+        Never,
+    }
+
+    thread_local! {
+        pub(super) static START: Cell<Start> = const { Cell::new(Start::AsAlways) };
+    }
+
+    /// Does `f`, and what it starts goes like `start`.
+    pub(crate) fn with<T>(start: Start, f: impl FnOnce() -> T) -> T {
+        START.set(start);
+        let out = f();
+        START.set(Start::AsAlways);
+        out
+    }
 }
 
 #[cfg(test)]

@@ -901,7 +901,8 @@ fn the_command_for_a_new_rule_shows_the_rules_and_the_form(cx: &mut TestAppConte
         })
         .unwrap();
     let form = dialog(&stage, &main);
-    assert!(main.shows("add-rule") && form.shows("rule-name"));
+    stage.until("the rules are known", || main.shows("add-rule"));
+    assert!(form.shows("rule-name"));
     form.press("escape");
     is_closed(&stage, &main);
 }

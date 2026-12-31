@@ -193,7 +193,7 @@ pub enum TipState {
 pub fn item_tooltip(name: &str, state: &TipState) -> String {
     let text = match state {
         TipState::Value(v) => format!("{name} {v}"),
-        TipState::Alert(v) => format!("{name} {v} (alert: above its limit)"),
+        TipState::Alert(v) => format!("{name} {v} (alarm)"),
         TipState::Unavailable => format!("{name} is not available on this computer"),
         TipState::AgentAway => format!("{name}: the agent is not running"),
         TipState::AgentSilent => format!("{name}: the agent sends nothing new"),
@@ -987,9 +987,9 @@ mod tests {
         m.set_alarmed(vec![Metric::CpuTotal]);
         let f = m.frames(&update(95.0), true);
         let cpu = &f.iter().find(|(id, _)| id == "c").unwrap().1.tooltip;
-        assert!(cpu.contains("CPU") && cpu.contains("alert"), "{cpu}");
+        assert!(cpu.contains("CPU") && cpu.contains("(alarm)"), "{cpu}");
         let mem = &f.iter().find(|(id, _)| id == "m").unwrap().1.tooltip;
-        assert!(!mem.contains("alert"), "{mem}");
+        assert!(!mem.contains("(alarm)"), "{mem}");
     }
 
     #[test]
@@ -1214,10 +1214,7 @@ mod tests {
     #[test]
     fn the_tooltip_builder_names_the_metric_its_value_and_the_alarm() {
         assert_eq!(item_tooltip("CPU", &TipState::Value("34%".into())), "CPU 34%");
-        assert_eq!(
-            item_tooltip("Disk C:", &TipState::Alert("81%".into())),
-            "Disk C: 81% (alert: above its limit)"
-        );
+        assert_eq!(item_tooltip("Disk C:", &TipState::Alert("81%".into())), "Disk C: 81% (alarm)");
         assert_eq!(item_tooltip("GPU", &TipState::Unavailable), "GPU is not available on this computer");
         assert_eq!(item_tooltip("CPU", &TipState::AgentAway), "CPU: the agent is not running");
         assert_eq!(
@@ -1265,7 +1262,7 @@ mod tests {
                     .unwrap_or_default()
             })
             .collect();
-        assert!(tips.iter().any(|t| t.starts_with("Hot ") && t.contains("alert")), "{tips:?}");
+        assert!(tips.iter().any(|t| t.starts_with("Hot ") && t.contains("(alarm)")), "{tips:?}");
     }
 
     #[test]
