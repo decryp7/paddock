@@ -6,7 +6,7 @@ use dyno_core::grouping::{group, AppGroup};
 use dyno_core::metrics::{derive_pressure, MemoryPressure, SystemSample};
 use dyno_core::ports::{PlatformError, ProcessSource, SystemSensors};
 use dyno_core::process::ProcessSample;
-use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, TimelineEvent, TimelineEventKind};
+use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, OwnCost, TimelineEvent, TimelineEventKind};
 use dyno_core::recorder::system_interval_ms;
 use dyno_core::sampling::{intervals, Intervals, Load};
 use dyno_core::time::Timestamp;
@@ -23,8 +23,8 @@ pub struct Sampler {
     sensors: Box<dyn SystemSensors>,
     processes: Box<dyn ProcessSource>,
     last_processes: Option<Instant>,
-    own_cpu: f32,
-    own_memory: u64,
+    /// `None` until the agent found itself in the list of processes.
+    own: Option<OwnCost>,
     ticks: u64,
     /// Ticks in a row at which the system could not be measured.
     missed: u32,
@@ -62,8 +62,7 @@ impl Sampler {
             sensors,
             processes,
             last_processes: None,
-            own_cpu: 0.0,
-            own_memory: 0,
+            own: None,
             ticks: 0,
             missed: 0,
             last_pinned: None,
@@ -112,17 +111,18 @@ impl Sampler {
         if shared.take_processes_asked() {
             self.processes.retry_helper();
         }
+        let own_cpu = self.own_cpu();
         let iv = intervals(
             settings,
             Load {
                 watching,
                 on_battery,
-                own_cpu: self.own_cpu,
+                own_cpu,
             },
         );
         // The flight recorder wants a one-second system sample while that is cheap; the process table keeps its pace.
         let iv = Intervals {
-            system_ms: system_interval_ms(iv.system_ms, recorder_on, on_battery, self.own_cpu),
+            system_ms: system_interval_ms(iv.system_ms, recorder_on, on_battery, own_cpu),
             process_ms: iv.process_ms,
         };
         let mut sample = match self.sensors.sample(t) {
@@ -152,8 +152,7 @@ impl Sampler {
             (procs, groups)
         });
         let overhead = Overhead {
-            agent_cpu: self.own_cpu,
-            agent_memory: self.own_memory,
+            agent: self.own,
             sampling_interval_ms: iv.system_ms,
             process_interval_ms: iv.process_ms,
         };
@@ -187,7 +186,7 @@ impl Sampler {
     fn read_pinned_counters(&mut self, shared: &Arc<Shared>, t: Timestamp) {
         if self
             .last_pinned
-            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.own_cpu))
+            .is_some_and(|l| l.elapsed() < crate::counters::pinned_period(self.own_cpu()))
         {
             return;
         }
@@ -199,12 +198,17 @@ impl Sampler {
         shared.counters.poll_pinned(&pinned, t);
     }
 
-    /// Own CPU as a share of one core, and resident memory, from the process table.
+    /// What the agent itself needs, from the process table.
     fn measure_self(&mut self, procs: &[ProcessSample], cores: usize) {
-        if let Some(me) = procs.iter().find(|p| p.pid == std::process::id()) {
-            self.own_cpu = me.cpu.copied().unwrap_or(0.0) * cores as f32;
-            self.own_memory = me.memory.copied().unwrap_or(0);
-        }
+        self.own = procs.iter().find(|p| p.pid == std::process::id()).map(|me| OwnCost {
+            cpu: me.cpu.map(|share| share * cores as f32),
+            memory: me.memory,
+        });
+    }
+
+    /// For the pace. Not known is no number, and then nothing goes faster or slower than the settings say.
+    fn own_cpu(&self) -> f32 {
+        self.own.and_then(|own| own.cpu.value().copied()).unwrap_or(f32::NAN)
     }
 
     /// A tick's recording without a fresh process table (the store-writer contract harness).
@@ -431,6 +435,7 @@ mod tests {
         assert_eq!(failing.news(Ok(())), None);
         assert!(failing.news(refused()).is_some(), "it had worked in between");
     }
+    use dyno_core::process::{Measured, UnavailableReason};
     use dyno_core::time::{HOUR, MINUTE};
     use dyno_platform::fake::{process, quiet_sample, Fake};
 
@@ -445,6 +450,61 @@ mod tests {
             severity: dyno_core::health::Severity::Warning,
             enabled: true,
         }
+    }
+
+    /// A window that subscribes gets the newest reading at once. One that the sampler takes in that moment is newer, so it has to come after it:
+    /// else the window goes back to the older one, and stays there until the next.
+    #[test]
+    fn a_new_subscription_never_goes_back_to_an_older_reading() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, sensors, processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let detail = Arc::new(std::sync::atomic::AtomicU8::new(1));
+        lock(&shared.subs).push(crate::agent::Sub {
+            id: 1,
+            detail: detail.clone(),
+            tx,
+            scans: Default::default(),
+            volumes: Default::default(),
+            jobs: Default::default(),
+            pending: Default::default(),
+        });
+        let sampler = std::cell::RefCell::new(Sampler::new(sensors, processes));
+        let overhead = Overhead {
+            agent: None,
+            sampling_interval_ms: 2_000,
+            process_interval_ms: 10_000,
+        };
+        let measures = |second: i64| {
+            let t = Timestamp(HOUR + second * 1_000);
+            sampler.borrow_mut().record(&shared, &quiet_sample(t), None, overhead, t);
+        };
+        measures(1);
+        // The sampler's thread waits for the core as long as somebody else has it.
+        let waits = std::cell::Cell::new(false);
+        let between = || match shared.core.try_lock().map(drop) {
+            Ok(()) => measures(2),
+            Err(_) => waits.set(true),
+        };
+        crate::handlers::subscribe_with(&shared, &crate::handlers::Conn { detail }, LiveDetail::Summary, &between).unwrap();
+        if waits.get() {
+            measures(2);
+        }
+        let came: Vec<i64> = rx
+            .try_iter()
+            .filter_map(|m| match m {
+                Message::Live(live) => Some((live.system.at.millis() - HOUR) / 1_000),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(came, [1, 1, 2]);
     }
 
     /// A tick that raises an alarm, with a connected app listening; `refuse` makes the tick's commit fail. Returns the alarm
@@ -485,8 +545,7 @@ mod tests {
         let mut sampler = Sampler::new(sensors, processes);
         let commits = lock(&shared.core).store.count_commits();
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -604,8 +663,7 @@ mod tests {
         }
         let mut sampler = Sampler::new(sensors, processes);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -686,6 +744,23 @@ mod tests {
         (shared, Sampler::new(sensors, processes), pending, rx, tmp)
     }
 
+    /// 0 B is no answer: the window would say that Dyno needs nothing.
+    #[test]
+    fn what_the_agent_needs_is_only_what_was_read_of_it() {
+        let (_shared, mut sampler, _pending, _rx, _tmp) = refused_alerts_rig();
+        assert_eq!(sampler.own, None);
+        let me = process(std::process::id(), "dyno-agent", 0.5);
+        sampler.measure_self(&[process(100, "busy", 60.0), me.clone()], 4);
+        let own = sampler.own.unwrap();
+        assert_eq!((own.cpu, own.memory), (Measured::Value(2.0), me.memory));
+        let reason = UnavailableReason::NotPermitted;
+        let (cpu, memory) = (Measured::Unavailable { reason }, Measured::Unavailable { reason });
+        sampler.measure_self(&[ProcessSample { cpu, memory, ..me }], 4);
+        assert_eq!(sampler.own, Some(OwnCost { cpu, memory }));
+        sampler.measure_self(&[process(100, "busy", 60.0)], 4);
+        assert_eq!(sampler.own, None, "the last value isn't one of now");
+    }
+
     fn full_disk(t: Timestamp) -> SystemSample {
         let mut s = quiet_sample(t);
         s.disks.push(dyno_core::metrics::DiskSample {
@@ -701,8 +776,7 @@ mod tests {
     }
 
     const OVERHEAD: Overhead = Overhead {
-        agent_cpu: 0.0,
-        agent_memory: 0,
+        agent: None,
         sampling_interval_ms: 2_000,
         process_interval_ms: 10_000,
     };
@@ -832,8 +906,7 @@ mod tests {
         .unwrap();
         let mut sampler = Sampler::new(sensors, processes);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -888,8 +961,7 @@ mod tests {
         });
         let mut sampler = Sampler::new(sensors, processes);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };
@@ -967,8 +1039,7 @@ mod tests {
         let procs = vec![process(100, "busy", 60.0)];
         let groups = group(&procs);
         let overhead = Overhead {
-            agent_cpu: 0.0,
-            agent_memory: 0,
+            agent: None,
             sampling_interval_ms: 2_000,
             process_interval_ms: 10_000,
         };

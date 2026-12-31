@@ -8,6 +8,7 @@ use super::source::{again, Source};
 use super::tiles::{ink, sign, Charts, DynoTiles, CPU_VIEW};
 use crate::data::{self, Asker};
 use crate::pages;
+use crate::pages::earlier::Earlier;
 use crate::pages::parts::{column, row, text};
 use dyno_core::widgets::DynoSurface;
 use gpui::button::{Button, Kind};
@@ -28,6 +29,7 @@ use paddock_widgets::PlacementId;
 pub struct Dashboard {
     source: Entity<Source>,
     board: Entity<Board<DynoTiles>>,
+    earlier: Entity<Earlier>,
     zone: TimeZone,
     #[cfg_attr(
         not(test),
@@ -85,6 +87,7 @@ impl Dashboard {
         Self {
             source,
             board,
+            earlier: cx.new(Earlier::line),
             zone,
             charts,
             seen: Vec::new(),
@@ -172,13 +175,29 @@ impl Render for Dashboard {
             Some(Usual::Unusual(items)) => (None, Some(items)),
             None => (None, None),
         };
-        let mut about = model::about(data::all(now).shows(&data::standing(cx)), Region::get(cx));
-        about.extend(line);
+        let about = model::about(data::all(now).shows(&data::standing(cx)), Region::get(cx)).map(|about| {
+            let own = row(t.space.s1)
+                .debug_selector(|| "own-cost".into())
+                .flex_none()
+                .child("Dyno:")
+                .child(about.cpu.draw(cx))
+                .child("CPU,")
+                .child(about.memory.draw(cx))
+                .child("memory.");
+            [div().flex_none().child(about.on), own]
+        });
+        let about = text(t.text.label)
+            .text_color(t.colors.text_muted)
+            .flex()
+            .flex_wrap()
+            .gap_x(t.space.s1)
+            .children(about.into_iter().flatten())
+            .children(line.map(|line| div().min_w(px(0.0)).child(line)));
         let title = div()
             .flex_1()
             .min_w(px(0.0))
             .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child("Dashboard"))
-            .child(text(t.text.label).text_color(t.colors.text_muted).child(about.join(". ")));
+            .child(about);
         let processes = Button::new("open-processes", Kind::Ordinary, "Open Processes").on_click(|_, _, cx| pages::go("processes", cx));
         let board = |_: &_| {
             column(t.space.s4)
@@ -190,6 +209,7 @@ impl Render for Dashboard {
             .size_full()
             .p(t.space.s6)
             .child(row(t.space.s4).child(title).child(processes).children(edit))
+            .child(self.earlier.clone())
             .child(div().flex_1().min_h(px(0.0)).child(now.draw("readings", board, cx)))
     }
 }

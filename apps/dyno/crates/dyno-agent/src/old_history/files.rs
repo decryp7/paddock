@@ -116,7 +116,8 @@ fn one<T: Serialize>(
     parse: impl Fn(&str) -> (T, Option<String>),
     mut change: impl FnMut(T) -> T,
 ) -> Result<FileBecame, NotTaken> {
-    let failed = |e: std::io::Error| NotTaken::Other(e.to_string());
+    let name = old.file_name().unwrap_or_default().display();
+    let failed = |e: std::io::Error| NotTaken::Other(format!("its file {name} can't be copied ({e})."));
     match there(std::fs::symlink_metadata(own)) {
         There::Yes(_) => return Ok(FileBecame::OwnKept),
         There::No => {}

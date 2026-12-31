@@ -15,7 +15,7 @@ use crate::history::{Consumer, HistoryPoint, HistoryRange};
 use crate::issues::Counted;
 use crate::metrics::{MemoryPressure, Reading, SystemSample};
 use crate::others::OtherUsers;
-use crate::process::{ProcessDetails, ProcessRef, ProcessSample};
+use crate::process::{Measured, ProcessDetails, ProcessRef, ProcessSample};
 use crate::read_at::{ReadAt, Wants};
 use crate::report::WeeklyReport;
 use crate::settings::Settings;
@@ -108,6 +108,7 @@ use serde::{Deserialize, Serialize};
 /// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).
 /// `StartupEntry.impact` is gone: nothing ever measured what a start costs.
 /// `Reply::AlarmList` holds the alarms that were asked for, and why some may be missing. `Reply::WolCandidates` says what it left out.
+/// `Overhead.agent` says that the agent did not measure itself, or why, where it said 0 before.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -722,18 +723,38 @@ pub enum Request {
     },
 }
 
+/// What the agent needs, from the list of processes. What was not read is never `0`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnCost {
+    /// Its CPU, percent of one core.
+    pub cpu: Measured<f32>,
+    /// Its memory, bytes.
+    pub memory: Measured<u64>,
+}
+
 /// Dyno's own cost.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Overhead {
-    /// The agent's CPU, percent of the machine.
-    pub agent_cpu: f32,
-    /// The agent's resident memory, bytes.
-    pub agent_memory: u64,
+    /// What the agent itself needs. `None`: it did not find itself in the list of processes, or read none yet.
+    pub agent: Option<OwnCost>,
     /// The current system sampling interval.
     pub sampling_interval_ms: u32,
     /// The current process sampling interval.
     pub process_interval_ms: u32,
+}
+
+impl Overhead {
+    /// The agent's CPU, percent of one core, when it was read.
+    pub fn agent_cpu(&self) -> Option<f32> {
+        self.agent?.cpu.value().copied()
+    }
+
+    /// The agent's memory, bytes, when it was read.
+    pub fn agent_memory(&self) -> Option<u64> {
+        self.agent?.memory.value().copied()
+    }
 }
 
 /// Pushed every tick.

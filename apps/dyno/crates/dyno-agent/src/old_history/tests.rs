@@ -537,12 +537,12 @@ fn planned_wakes_come_along_switched_off_and_without_a_time_or_a_device() {
 
 #[test]
 fn an_alarm_that_was_silenced_stays_silent() {
-    for (earlier, here, both) in [
-        (Some(r#"["a","b"]"#), &[][..], &["a", "b"][..]),
-        (Some(r#"["a","b"]"#), &["c", "b"], &["c", "b", "a"]),
-        (None, &["c"], &["c"]),
+    for (earlier, here, both, count) in [
+        (Some(r#"["a","b"]"#), &[][..], &["a", "b"][..], 2),
+        (Some(r#"["a","b"]"#), &["c", "b"], &["c", "b", "a"], 2),
+        (None, &["c"], &["c"], 0),
         // The earlier Dyno reads this as none, too.
-        (Some("junk"), &["c"], &["c"]),
+        (Some("junk"), &["c"], &["c"], 0),
     ] {
         let t = Try::new();
         if let Some(earlier) = earlier {
@@ -551,7 +551,7 @@ fn an_alarm_that_was_silenced_stays_silent() {
         let own = t.own();
         let here: Vec<_> = here.iter().map(|rule| rule.to_string()).collect();
         own.set_muted_rules(&here).unwrap();
-        taken(t.take(&own));
+        assert_eq!(taken(t.take(&own)).muted, count, "{earlier:?}");
         assert_eq!(own.muted_rules().unwrap(), both, "{earlier:?}");
     }
 }
@@ -801,6 +801,7 @@ fn the_lists_of_addresses_come_along_without_a_key_and_the_plugins_are_counted()
     std::fs::write(t.old().join("plugins/note.txt"), "").unwrap();
     let taken = taken(t.take(&t.own()));
     assert_eq!((taken.files.lists_without_key, taken.files.plugins), (1, Some(2)));
+    assert_eq!(taken.files.plugins_go_to, t.dirs().plugins().display().to_string());
     let mut expected = lists;
     expected.lists[1] = list("list-2", "https://lists.example/v4.txt");
     expected.lists[1].enabled = false;
@@ -845,4 +846,15 @@ fn a_note_that_cannot_be_read_is_not_an_empty_one() {
     own.set_meta(DONE, "junk").unwrap();
     assert!(matches!(not_taken(t.take(&own)), NotTaken::Other(_)));
     assert_eq!(rows(&own)["points"], 0);
+}
+
+/// A folder stands where the settings should be, so the system's words alone would not say what can't be read.
+#[test]
+fn a_file_that_cannot_be_read_is_named() {
+    let t = Try::new();
+    std::fs::create_dir(t.old().join("settings.json")).unwrap();
+    let NotTaken::Other(why) = not_taken(t.take(&t.own())) else {
+        panic!()
+    };
+    assert!(why.starts_with("its file settings.json can't be copied ("), "{why}");
 }

@@ -1224,7 +1224,7 @@ fn ask_code(peer: &BodyPeer<Message>, request: Request) -> dyno_core::protocol::
     }
 }
 
-fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
+fn alarms(peer: &BodyPeer<Message>) -> Vec<dyno_core::alarms::Alarm> {
     let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: list, .. }) = ask(
         peer,
         Request::Alarms {
@@ -1234,7 +1234,12 @@ fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
     .unwrap() else {
         panic!("alarms")
     };
-    list.into_iter().map(|a| a.rule).collect()
+    list
+}
+
+/// Of every alarm that is kept, those that have ended too.
+fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
+    alarms(peer).into_iter().map(|a| a.rule).collect()
 }
 
 fn episode(start_ms: i64) -> dyno_core::throttle::ThrottleEpisode {
@@ -1540,9 +1545,10 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     s.baselines.forget();
     assert!(ask(&peer, Request::Baselines).is_err());
     dyno_agent::baselines::evaluate_alarms(&s);
+    let alarms = alarms(&peer);
     assert!(
-        alarm_rules(&peer).contains(&"baseline:cpu".to_string()),
-        "nobody knows that it is usual again"
+        alarms.iter().any(|a| a.rule == "baseline:cpu" && a.state.holds()),
+        "nobody knows that it is usual again: {alarms:?}"
     );
     db.execute_batch("ALTER TABLE away RENAME TO points").unwrap();
     let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {
