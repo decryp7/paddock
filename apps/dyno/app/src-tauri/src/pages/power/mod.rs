@@ -54,13 +54,6 @@ pub(super) static TABS: [Tab; 5] = [
     },
 ];
 
-/// The page shows the tab with this id when it is opened next.
-pub(super) fn turns_to(id: &str, cx: &mut App) {
-    if let Some(tab) = TABS.iter().position(|tab| tab.id == id) {
-        super::tabs::turns_to::<Power>(tab, cx);
-    }
-}
-
 /// What the tabs are for, in their order.
 const ABOUT: [&str; 5] = [
     "Keep your computer awake when you ask. Dyno holds it for you and lets go when the time is up, the program quits or you stop it.",

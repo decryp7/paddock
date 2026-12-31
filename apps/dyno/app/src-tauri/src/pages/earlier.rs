@@ -3,9 +3,10 @@
 use super::health::{asks, looks};
 use super::lines::answered;
 use super::parts::{column, note, row, said, Tone};
-use super::power;
+use super::tabs::{self, Tab};
 use super::told::Does;
 use super::words::day;
+use super::{alarms, power};
 use crate::ai_access;
 use crate::data::{self, Asked, Counts, From, How, Question, Shows};
 use crate::pages;
@@ -103,33 +104,51 @@ fn says(history: &OldHistory, zone: &TimeZone, region: &Region) -> Option<Says> 
 }
 
 /// Where something is set again.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 enum Way {
-    /// A page by its id, and one of its tabs.
-    Page(&'static str, Option<&'static str>),
+    /// A page by its id.
+    Page(&'static str),
+    /// A page and one of its tabs.
+    Tab {
+        page: &'static str,
+        tabs: &'static [Tab],
+        tab: &'static str,
+        turns: fn(&[Tab], &str, &mut App),
+    },
     /// A section of the settings, with its title.
     Settings(&'static str, &'static str),
 }
 
 impl Way {
     fn to(again: Again) -> Self {
+        let power = |tab| Way::Tab {
+            page: "power",
+            tabs: &power::TABS,
+            tab,
+            turns: tabs::turns_to::<power::Power>,
+        };
         match again {
             Again::StartAtLogin => Way::Settings(login::SECTION, "Start at login"),
-            Again::SleepAndShutDown => Way::Page("power", Some("tab-rules")),
-            Again::Schedule => Way::Page("power", Some("tab-schedule")),
-            Again::WakeDevices => Way::Page("power", Some("tab-devices")),
+            Again::SleepAndShutDown => power("tab-rules"),
+            Again::Schedule => power("tab-schedule"),
+            Again::WakeDevices => power("tab-devices"),
             Again::AiAccess => Way::Settings(ai_access::SECTION, "AI access"),
-            Again::IpLists => Way::Page("lists", None),
-            Again::AlarmRules => Way::Page("alarms", None),
+            Again::IpLists => Way::Page("lists"),
+            Again::AlarmRules => Way::Tab {
+                page: "alarms",
+                tabs: &alarms::TABS,
+                tab: "tab-rules",
+                turns: tabs::turns_to::<alarms::Alarms>,
+            },
         }
     }
 
     /// In the words that the person finds there. `None`: there is no such place.
     fn name(self) -> Option<String> {
         match self {
-            Way::Page(page, None) => Some(pages::place(page)?.name.into()),
-            Way::Page(page, Some(tab)) => {
-                let tab = power::TABS.iter().find(|one| one.id == tab)?;
+            Way::Page(page) => Some(pages::place(page)?.name.into()),
+            Way::Tab { page, tabs, tab, .. } => {
+                let tab = tabs.iter().find(|one| one.id == tab)?;
                 Some(format!("{} > {}", pages::place(page)?.name, tab.name))
             }
             Way::Settings(_, title) => Some(format!("Settings > {title}")),
@@ -138,10 +157,9 @@ impl Way {
 
     fn goes(self, cx: &mut App) {
         match self {
-            Way::Page(page, tab) => {
-                if let Some(tab) = tab {
-                    power::turns_to(tab, cx);
-                }
+            Way::Page(page) => pages::go(page, cx),
+            Way::Tab { page, tabs, tab, turns } => {
+                turns(tabs, tab, cx);
                 pages::go(page, cx);
             }
             Way::Settings(section, _) => drop(settings::show_at(section, cx)),
@@ -358,7 +376,7 @@ pub(super) mod tests {
                 "Power > Wake devices".into(),
                 settings("AI access"),
                 "IP lists".into(),
-                "Alarms".into()
+                "Alarms > Rules".into()
             ]
         );
     }

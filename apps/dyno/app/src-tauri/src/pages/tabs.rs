@@ -79,9 +79,11 @@ impl<P: 'static> Tabs<P> {
     }
 }
 
-/// The page `P` shows this tab when it is opened next.
-pub(crate) fn turns_to<P: 'static>(tab: usize, cx: &mut App) {
-    kept::<Left<P>>(cx).update(cx, |left, _| left.0 = tab);
+/// The page `P` with these tabs shows the one with this id when it is opened next.
+pub(crate) fn turns_to<P: 'static>(tabs: &[Tab], id: &str, cx: &mut App) {
+    if let Some(tab) = tabs.iter().position(|tab| tab.id == id) {
+        kept::<Left<P>>(cx).update(cx, |left, _| left.0 = tab);
+    }
 }
 
 struct Kept<T>(Entity<T>);

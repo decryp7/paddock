@@ -309,6 +309,7 @@ fn what_is_set_again_has_a_button_to_its_place(cx: &mut TestAppContext) {
             "Sleep, hibernate or shut down when you are away, with a warning and a Cancel first. Off until you turn it on.",
         ),
         ("IP lists", "add-list"),
+        ("Alarms > Rules", "add-rule"),
     ];
     let goes = |name| {
         if !main.shows(name) {
