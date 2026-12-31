@@ -399,6 +399,26 @@ fn a_heat_map_says_the_row_under_the_pointer(cx: &mut TestAppContext) {
     assert!(said(5, "Not known"), "the pointer was on row 6");
 }
 
+/// In place of the value, for a line as for a row of a heat map. What is not known has no other words.
+#[gpui::test]
+fn a_line_brings_its_own_words_for_the_cursor(cx: &mut TestAppContext) {
+    let around = |r: &Reading, region: &paddock_kit::number::Region| {
+        let v = r.value.unwrap();
+        format!("{} at most {}", region.number(v, 1), region.number(v * 2.0, 1)).into()
+    };
+    let readings = || vec![Reading::new(0, 1.5), Reading::new(300 * MINUTE, None)];
+    for heat in [false, true] {
+        let s = shown(cx, move |c| if heat { c.heat() } else { c });
+        let line = Line::new("Core", readings()).says(around);
+        s.set(1, Data::Lines(vec![line, Line::new("Plain", readings())]));
+        s.page.point_at("box-1", -300.0, -60.0);
+        assert!(s.page.shows("Core: 1.5 at most 3.0"), "heat: {heat}");
+        assert_eq!(s.page.shows("Plain: 1.50"), !heat, "of a heat map one row speaks");
+        s.page.point_at("box-1", 300.0, -60.0);
+        assert!(s.page.shows("Core: Not known"), "heat: {heat}");
+    }
+}
+
 #[gpui::test]
 fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
     struct Small;

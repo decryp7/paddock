@@ -105,7 +105,7 @@ jobs:
   # one has it. When the plan job failed or was cancelled, there is a page in any case. tests/it/workflow_steps.rs holds the form.
   run-page:
     name: run page
-    needs: [plan, paddock-dev, test-cache-shadow, conformance, tools, crates, crate, kit, app, gitleaks, dev-tool-prebuild, quick]
+    needs: [plan, paddock-dev, kit, test-cache-shadow, conformance, tools, crates, crate, app, gitleaks, dev-tool-prebuild, quick]
     if: ${{ always() && inputs.called != true && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
     permissions:
       contents: read
@@ -700,7 +700,8 @@ jobs:
       - name: Coverage (each library >= 90 % lines)
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
-        run: ../dev ci run kit coverage --kind test
+        # A test that could not look is no pass here either.
+        run: ../dev ci step --name "Coverage (each library >= 90 % lines)" --kind test --must-look -- ../dev ci run kit coverage --kind test
 
       # The bundler's tests and the packages of the sample, with the real tools that make packages; `./dev bundle tools` fetches those, each
       # known by its hash. Nothing is signed with a key, published or installed for everybody. Not on macOS: that runner is a computer that
@@ -713,14 +714,15 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
 
-      # From kit/, so that it builds into this job's folder.
+      # Only the tests that need the fetched tools; the job `crate` runs the others and says of these that it could not look. From kit/, so
+      # that it builds into this job's folder.
       - name: Tests of the bundler
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         env:
           PADDOCK_DEV_TOKEN: ''
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail
+        run: ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer)::/)'
 
       - name: Packages of the sample
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}

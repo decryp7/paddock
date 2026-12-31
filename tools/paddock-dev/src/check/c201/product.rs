@@ -1,11 +1,12 @@
 //! The half of C201 for shipped code (roadmap 1807): what can end a wait after a fixed time says why it does. On a slow machine such an end
 //! turns "slow" into "failed", unless the time is the matter itself, such as the longest that a person gave.
 //!
-//! Read are the areas in `product_areas`, test code aside, and five forms:
+//! Read are the areas in `product_areas`, test code aside, and six forms:
 //! - a time for a program: `Limits::new(..)`, `.timeout(..)`;
 //! - a wait with a time: `recv_timeout(..)`, `wait_timeout(..)`, `park_timeout(..)`, `connect_timeout(..)`;
 //! - a moment to come: `Instant::now() + ..`;
 //! - a comparison with the time that has passed: `.elapsed() > ..`, `.duration_since(..) >= ..`;
+//! - GPUI's `.timer(..)` that something else runs against. `.timer(..).await` alone is a pause and ends nothing;
 //! - curl's and ssh's limits in a text that goes to them: `connect-timeout`, `max-time`, `ConnectTimeout`. Their limits for
 //!   a server that sends nothing (`--speed-time`, git's `http.lowSpeedTime`) end nothing that still moves, so they need no reason.
 //!
@@ -29,7 +30,7 @@ static ENDS_A_WAIT: LazyLock<Regex> = LazyLock::new(|| {
         r"\bLimits::new\(|\.timeout\(|\b(?:recv|wait|park|connect)_timeout(?:_while)?\(",
         r"|\bInstant::now\(\)\s*\+",
         r"|\.elapsed\(\)\s*(?:[<>]|\.(?:lt|gt|le|ge)\()|\.duration_since\([^;]*\)\s*[<>]",
-        r"|[<>]=?\s*[a-z_.]+\.elapsed\(\)",
+        r"|[<>]=?\s*[a-z_.]+\.elapsed\(\)|\.timer\(",
     ))
 });
 /// A limit of a program in the text that it is given.
@@ -37,8 +38,8 @@ static IN_A_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     // In two pieces, so that this file does not hold what it looks for.
     rx(concat!(r"(?:connect-", r"timeout|max-", r"time)\b|Connect", r"Timeout"))
 });
-/// A definition of such a function ends nothing, and neither does the question whether somebody else gave a limit.
-static ENDS_NOTHING: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+\w*timeout|\.has_arg\("));
+/// A definition of such a function ends nothing, and neither does the question whether somebody else gave a limit, or a pause.
+static ENDS_NOTHING: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+\w*timeout|\.has_arg\(|\.timer\([^()]*(?:\([^()]*\)[^()]*)*\)\.await"));
 
 /// The 1-based lines of shipped code in `text` that end a wait after a time and don't say why.
 pub fn scan(text: &str) -> Vec<usize> {
@@ -88,6 +89,8 @@ mod tests {
             "if began.elapsed() > LIMIT { return; }",
             "while LIMIT > began.elapsed() {}",
             "if now.duration_since(began) >= LIMIT { return; }",
+            "let over = cx.background_executor().timer(limit);",
+            "select(done, cx.background_executor().timer(LIMIT)).await;",
         ] {
             assert_eq!(scan(&format!("fn f() {{\n    {form}\n}}\n")), [2], "{form}");
             let said = format!("fn f() {{\n    // clock: matter — a person gave it\n    {form}\n}}\n");
@@ -105,6 +108,7 @@ mod tests {
             "fn f() {\n    println!(\"{} s\", began.elapsed().as_secs());\n}\n",
             "pub fn timeout(mut self, t: Duration) -> Self {\n    self\n}\n",
             "fn f() {\n    // curl's `--max-time` is not set\n    cmd.args([\"--speed-limit\", \"1\", \"--speed-time\", \"300\"]);\n}\n",
+            "async fn f() {\n    cx.background_executor().timer(STEP).await;\n    clock.timer(at.saturating_duration_since(now)).await;\n}\n",
             "fn f() {\n    if base.has_arg(\"--connect-timeout\") {}\n}\n",
             "// clock: matter — a stranger's place\nfn f() {\n    g();\n    rx.recv_timeout(t);\n}\n",
         ] {
