@@ -1367,22 +1367,18 @@ mod tests {
 
         #[test]
         fn the_login_item_names_the_appimage_and_not_the_folder_it_is_mounted_in() {
-            // conformance: abs-path — paths of another system as text; nothing here asks this system about them
             let env = |name: &str| match name {
                 "APPDIR" => Some("/tmp/.mount_x".into()),
                 "APPIMAGE" => Some("/home/ana/Dyno.AppImage".into()),
                 _ => None,
             };
-            let lasts = |exe: &str| lasting_file(PathBuf::from(exe), &env);
-            assert_eq!(
-                lasts("/tmp/.mount_x/usr/bin/paddock-dyno"),
-                PathBuf::from("/home/ana/Dyno.AppImage")
-            );
-            assert_eq!(
-                lasts("/usr/bin/paddock-dyno"),
-                PathBuf::from("/usr/bin/paddock-dyno"),
-                "started by another AppImage"
-            );
+            for (program, file) in [
+                ("/tmp/.mount_x/usr/bin/paddock-dyno", "/home/ana/Dyno.AppImage"),
+                // Started by another AppImage, whose variables it has.
+                ("/usr/bin/paddock-dyno", "/usr/bin/paddock-dyno"),
+            ] {
+                assert_eq!(lasting_file(PathBuf::from(program), &env), PathBuf::from(file));
+            }
         }
 
         /// The unit of the installed Dyno stands in the same folder, and neither switching on nor off says a word about it.
