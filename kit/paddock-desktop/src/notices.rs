@@ -737,8 +737,11 @@ fn is_cut(text: &SharedString, weight: FontWeight, size: Pixels, width: Pixels, 
 mod tests {
     use super::*;
 
+    /// Active, visible, and with room for messages.
+    type Told = (bool, bool, bool);
+
     /// A window of the program, as the system tells of it. Only the last field is the program's own.
-    fn window((active, visible, shows): (bool, bool, bool)) -> Look {
+    fn window((active, visible, shows): Told) -> Look {
         Look {
             active,
             visible,
@@ -750,12 +753,12 @@ mod tests {
     /// The one table for "does it stand in a window, and does one have to come to the front?"
     #[test]
     fn a_message_stands_in_each_open_window_that_has_room_for_messages() {
-        const FRONT: (bool, bool, bool) = (true, true, true);
-        const BEHIND: (bool, bool, bool) = (false, true, true);
-        const HIDDEN: (bool, bool, bool) = (false, false, true);
-        const DIALOG: (bool, bool, bool) = (true, true, false);
+        const FRONT: Told = (true, true, true);
+        const BEHIND: Told = (false, true, true);
+        const HIDDEN: Told = (false, false, true);
+        const DIALOG: Told = (true, true, false);
         // What there is, whether the message stands in a window, and whether the person works there.
-        let cases: [(&str, &[(bool, bool, bool)], bool, bool); 13] = [
+        let cases: [(&str, &[Told], bool, bool); 13] = [
             ("in front", &[FRONT], true, true),
             ("behind another program's, still in sight", &[BEHIND], true, false),
             ("covered, macOS", &[HIDDEN], true, false),
