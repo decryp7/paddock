@@ -362,8 +362,10 @@ pub fn app_usage(shared: &Shared) -> UsageReport {
         Ok(e) => (Some(e), None),
         Err(why) => (None, Some(why)),
     };
+    let apps = usage::build(&apps, counters.as_deref(), energy.as_deref());
     UsageReport {
-        apps: usage::build(&apps, counters.as_deref(), energy.as_deref()),
+        apps: apps.rows,
+        left_out: apps.left_out,
         network_unavailable,
         energy_unavailable,
     }
