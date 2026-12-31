@@ -2,7 +2,7 @@
 //! against the window before, and the per-day crash counts the history chart reads. Local days come from the
 //! [`LocalZone`] port the caller passes (the OS's zone, daylight saving included), never from UTC dates.
 
-use super::{Issue, IssueKind, SourceState, SourceStatus, MAX_LISTED};
+use super::{Issue, IssueKind, IssueSourceId, Known, ReadTimes, SourceState, SourceStatus, MAX_LISTED};
 use crate::anomaly::{Anomaly, AnomalyKind, Evidence};
 use crate::metrics::Reading;
 use crate::protocol::DayCount;
@@ -77,14 +77,23 @@ fn days_back(at: Timestamp, back: u32, zone: &dyn LocalZone) -> Timestamp {
 pub struct DayScore {
     /// The start of the local day.
     pub day: Timestamp,
-    /// 0 to 100.
-    pub score: u32,
-    /// Issues that day.
+    /// 0 to 100, of what was read. None: nobody read the logs of that day.
+    pub score: Option<u32>,
+    /// Issues that were seen that day.
     pub issues: u32,
+    /// How much of the day was read. A part: the score may be lower and the issues may be more.
+    pub known: Known,
 }
 
 /// Scores for the `days` local days ending with the day that contains `now`, oldest first.
-pub fn daily_scores(issues: &[Issue], now: Timestamp, days: u32, zone: &dyn LocalZone) -> Vec<DayScore> {
+pub fn daily_scores(
+    issues: &[Issue],
+    now: Timestamp,
+    days: u32,
+    zone: &dyn LocalZone,
+    sources: &[IssueSourceId],
+    read: &ReadTimes,
+) -> Vec<DayScore> {
     (0..days.min(MAX_DAYS))
         .rev()
         .map(|back| {
@@ -95,10 +104,16 @@ pub fn daily_scores(issues: &[Issue], now: Timestamp, days: u32, zone: &dyn Loca
                 *counts.entry(i.kind).or_default() += 1;
             }
             let list: Vec<(IssueKind, u32)> = counts.into_iter().collect();
+            let known = if back == 0 {
+                read.of_today(sources, start)
+            } else {
+                read.of(sources, start, end)
+            };
             DayScore {
                 day: start,
-                score: day_score(&list),
+                score: (known != Known::Nothing).then(|| day_score(&list)),
                 issues: list.iter().map(|(_, n)| n).sum(),
+                known,
             }
         })
         .collect()
@@ -146,20 +161,45 @@ impl Counted<u32> {
     }
 }
 
-/// A number of app crashes, `seen` as the store has them (`any`: at least one). A log that was not read makes it "at least so many", and
-/// without a crash it makes it not known: never "none".
-pub fn crashes_counted<T>(seen: T, any: bool, sources: &[SourceStatus]) -> Reading<Counted<T>> {
+/// Why there may be more in this log than what is known of `[from, to)`. Nothing: all of it was read, up to the last read.
+fn gap(log: &SourceStatus, read: &ReadTimes, from: Timestamp, to: Timestamp) -> Option<String> {
+    let to = log.at.map_or(to, |at| to.min(at));
+    if read.of(&[log.source], from, to) == Known::Whole {
+        return None;
+    }
+    let unread = || {
+        format!(
+            "{}: not all of this time was read, or the log does not go back that far.",
+            log.label
+        )
+    };
+    Some(log.trouble().unwrap_or_else(unread))
+}
+
+/// Why there may have been more between `from` and `to` than what is known, log by log. Nothing: all logs were read whole.
+pub fn left_out(sources: &[SourceStatus], read: &ReadTimes, from: Timestamp, to: Timestamp) -> Option<String> {
+    if sources.is_empty() {
+        return Some("This system has no log that Dyno can read.".into());
+    }
+    let gaps: Vec<String> = sources.iter().filter_map(|log| gap(log, read, from, to)).collect();
+    (!gaps.is_empty()).then(|| gaps.join(" "))
+}
+
+/// A number of app crashes in `[from, to)`, `seen` as the store has them (`any`: at least one). A time of a log that was not read makes it
+/// "at least so many", and without a crash it makes it not known: never "none".
+pub fn crashes_counted<T>(
+    seen: T,
+    any: bool,
+    sources: &[SourceStatus],
+    read: &ReadTimes,
+    from: Timestamp,
+    to: Timestamp,
+) -> Reading<Counted<T>> {
     let mut of_crashes = sources.iter().filter(|s| s.source.tells_of_crashes()).peekable();
     if of_crashes.peek().is_none() && !any {
         return Reading::unavailable("This system has no log of crashes that Dyno can read.");
     }
-    let gaps: Vec<String> = of_crashes
-        .filter_map(|s| match &s.state {
-            SourceState::Read(_) => None,
-            SourceState::Unavailable(why) => Some(format!("{}: {why}", s.label)),
-            SourceState::Pending => Some(format!("{}: Dyno has not read it yet.", s.label)),
-        })
-        .collect();
+    let gaps: Vec<String> = of_crashes.filter_map(|log| gap(log, read, from, to)).collect();
     let left_out = (!gaps.is_empty()).then(|| gaps.join(" "));
     match left_out {
         Some(why) if !any => Reading::Unavailable(why),
@@ -245,13 +285,15 @@ pub struct KindTally {
 }
 
 /// This window against the one before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trend {
     /// Issues in the window.
     pub current: u32,
-    /// Issues in the window of the same length before it.
-    pub previous: u32,
+    /// Why there may be more. Nothing: every log was read for the whole window.
+    pub left_out: Option<String>,
+    /// Issues in the window of the same length before it. None: not every log of that time was read.
+    pub previous: Option<u32>,
 }
 
 /// The apps with the most issues in `issues` (issues without an app name are left out), most first.
@@ -308,11 +350,11 @@ pub struct IssuesOverview {
     pub to: Timestamp,
     /// Days in the window.
     pub days: u32,
-    /// Today's stability score; none when no source could be read (nothing is known, so nothing is claimed).
+    /// Today's stability score; none when no source could be read, or none was today (nothing is known, so nothing is claimed).
     pub score: Option<u32>,
     /// The rating for `score`.
     pub rating: Option<Stability>,
-    /// One score per day, oldest first (empty when no source could be read).
+    /// One per day, oldest first.
     pub daily: Vec<DayScore>,
     /// This window against the one before.
     pub trend: Trend,
@@ -330,7 +372,13 @@ pub struct IssuesOverview {
     pub scanned_at: Option<Timestamp>,
 }
 
-/// Builds the page's data. `issues` holds the window and the window before it (twice `days` back from `now`).
+/// Where a window of `days` local days ending today begins: the page and the saved file have the same issues.
+pub fn window_start(now: Timestamp, days: u32, zone: &dyn LocalZone) -> Timestamp {
+    days_back(now, days.saturating_sub(1), zone)
+}
+
+/// Builds the page's data. `issues` holds the window and the window before it (twice `days` back from `now`), `read` the times that were
+/// read of the logs.
 pub fn build_overview(
     now: Timestamp,
     days: u32,
@@ -338,19 +386,17 @@ pub fn build_overview(
     issues: &[Issue],
     sources: Vec<SourceStatus>,
     scanned_at: Option<Timestamp>,
+    read: &ReadTimes,
 ) -> IssuesOverview {
-    let from = days_back(now, days.saturating_sub(1), zone);
+    let from = window_start(now, days, zone);
     let previous_from = days_back(from, days, zone);
     let mut window: Vec<Issue> = issues.iter().filter(|i| i.at >= from && i.at <= now).cloned().collect();
     window.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
-    let previous = issues.iter().filter(|i| i.at >= previous_from && i.at < from).count() as u32;
-    let any_readable = sources.iter().any(SourceStatus::is_readable);
-    let daily = if any_readable {
-        daily_scores(&window, now, days, zone)
-    } else {
-        Vec::new()
-    };
-    let score = daily.last().map(|d| d.score);
+    let ids: Vec<IssueSourceId> = sources.iter().map(|s| s.source).collect();
+    let previous = (read.of(&ids, previous_from, from) == Known::Whole)
+        .then(|| issues.iter().filter(|i| i.at >= previous_from && i.at < from).count() as u32);
+    let daily = daily_scores(&window, now, days, zone, &ids, read);
+    let score = daily.last().and_then(|d| d.score);
     let total = window.len() as u32;
     let apps = leaderboard(&window, TOP_APPS);
     let kinds = kind_tally(&window);
@@ -362,7 +408,11 @@ pub fn build_overview(
         rating: score.map(stability),
         score,
         daily,
-        trend: Trend { current: total, previous },
+        trend: Trend {
+            current: total,
+            left_out: left_out(&sources, read, from, now),
+            previous,
+        },
         apps,
         kinds,
         issues: window,
@@ -429,7 +479,11 @@ mod tests {
             // Crashes that the store still has from another time.
             (1, vec![], Ok(("1", None))),
         ] {
-            let found = crashes_counted(seen, seen > 0, &sources);
+            let mut times = ReadTimes::default();
+            for log in sources.iter().filter(|log| log.is_readable()) {
+                times.add(log.source, Timestamp(0), Timestamp(100), true);
+            }
+            let found = crashes_counted(seen, seen > 0, &sources, &times, Timestamp(0), Timestamp(100));
             let found = match &found {
                 Reading::Available(c) => Ok((c.words(), c.left_out.as_deref())),
                 Reading::Unavailable(why) => Err(why.as_str()),
@@ -438,12 +492,68 @@ mod tests {
         }
     }
 
+    /// How the last read went is not all: what counts is the time that is asked for.
+    #[test]
+    fn a_time_that_nobody_read_makes_a_number_a_lower_bound() {
+        let refused = SourceStatus {
+            state: SourceState::Unavailable("Not allowed.".into()),
+            ..ok(LOG[0])
+        };
+        let part = SourceStatus {
+            missing: Some("The Application log is missing.".into()),
+            ..ok(LOG[0])
+        };
+        let ended_at = |at| SourceStatus {
+            at: Some(Timestamp(at)),
+            ..ok(LOG[0])
+        };
+        let times = read(50, 100);
+        for (log, from, to, left_out) in [
+            (ok(LOG[0]), 50, 100, None),
+            (
+                ok(LOG[0]),
+                49,
+                100,
+                Some("x: not all of this time was read, or the log does not go back that far."),
+            ),
+            (refused.clone(), 50, 100, None),
+            (refused, 50, 101, Some("x: Not allowed.")),
+            (part, 40, 60, Some("x: The Application log is missing.")),
+            // Nobody can know what comes after the last read.
+            (ended_at(100), 50, 130, None),
+            (
+                ended_at(120),
+                50,
+                130,
+                Some("x: not all of this time was read, or the log does not go back that far."),
+            ),
+        ] {
+            let found = crashes_counted(3, true, std::slice::from_ref(&log), &times, Timestamp(from), Timestamp(to));
+            let Reading::Available(found) = found else { panic!("{found:?}") };
+            assert_eq!(found.left_out.as_deref(), left_out, "{log:?} from {from} to {to}");
+            let said = super::left_out(&[log], &times, Timestamp(from), Timestamp(to));
+            assert_eq!(said.as_deref(), left_out);
+        }
+        let none = super::left_out(&[], &times, Timestamp(50), Timestamp(60));
+        assert_eq!(none.as_deref(), Some("This system has no log that Dyno can read."));
+    }
+
+    const LOG: [IssueSourceId; 1] = [IssueSourceId::MacReports];
+
+    /// The one log was read from `from` to `to`.
+    fn read(from: i64, to: i64) -> ReadTimes {
+        let mut read = ReadTimes::default();
+        read.add(LOG[0], Timestamp(from), Timestamp(to), true);
+        read
+    }
+
     fn ok(source: IssueSourceId) -> SourceStatus {
         SourceStatus {
             source,
             label: "x".into(),
             state: SourceState::Read(1),
-            at: Some(Timestamp(0)),
+            at: Some(Timestamp(i64::MAX)),
+            missing: None,
         }
     }
 
@@ -489,13 +599,21 @@ mod tests {
         let zone = FixedZone(480);
         let issues = vec![at(2, 23, IssueKind::AppCrash, "late"), at(2, 15, IssueKind::AppCrash, "early")];
         let now = Timestamp(T0 + 3 * DAY);
-        let d = daily_scores(&issues, now, 2, &zone);
+        let d = daily_scores(&issues, now, 2, &zone, &LOG, &read(T0, now.millis()));
         assert_eq!(
             d.iter().map(|x| x.day).collect::<Vec<_>>(),
             vec![Timestamp(T0 + DAY + 16 * HOUR), Timestamp(T0 + 2 * DAY + 16 * HOUR)]
         );
         assert_eq!(d.iter().map(|x| x.issues).collect::<Vec<_>>(), vec![1, 1]);
-        let o = build_overview(now, 1, &zone, &issues, vec![ok(IssueSourceId::MacReports)], None);
+        let o = build_overview(
+            now,
+            1,
+            &zone,
+            &issues,
+            vec![ok(IssueSourceId::MacReports)],
+            None,
+            &read(T0, now.millis()),
+        );
         assert_eq!(o.from, Timestamp(T0 + 2 * DAY + 16 * HOUR));
         assert_eq!(o.total, 1, "only the late issue is today in UTC+8");
         let c = crash_days(&issues, Timestamp(T0 + 2 * DAY), now, &zone);
@@ -510,12 +628,12 @@ mod tests {
             at(2, 9, IssueKind::BadShutdown, ""),
         ];
         let now = Timestamp(T0 + 2 * DAY + 12 * 3_600_000);
-        let d = daily_scores(&issues, now, 3, &UTC);
-        assert_eq!(d.iter().map(|x| x.score).collect::<Vec<_>>(), vec![88, 100, 80]);
+        let d = daily_scores(&issues, now, 3, &UTC, &LOG, &read(T0, now.millis()));
+        assert_eq!(d.iter().map(|x| x.score).collect::<Vec<_>>(), vec![Some(88), Some(100), Some(80)]);
         assert_eq!(d.iter().map(|x| x.issues).collect::<Vec<_>>(), vec![2, 0, 1]);
         assert_eq!(d[0].day, Timestamp(T0));
         assert_eq!(d[2].day, Timestamp(T0 + 2 * DAY));
-        assert!(daily_scores(&[], now, 0, &UTC).is_empty());
+        assert!(daily_scores(&[], now, 0, &UTC, &LOG, &read(T0, now.millis())).is_empty());
     }
 
     #[test]
@@ -655,9 +773,24 @@ mod tests {
             at(3, 1, IssueKind::AppCrash, "a"),
             at(5, 0, IssueKind::AppHang, "b"),
         ];
-        let o = build_overview(now, 3, &UTC, &issues, vec![ok(IssueSourceId::MacReports)], Some(Timestamp(7)));
+        let o = build_overview(
+            now,
+            3,
+            &UTC,
+            &issues,
+            vec![ok(IssueSourceId::MacReports)],
+            Some(Timestamp(7)),
+            &read(T0, now.millis()),
+        );
         assert_eq!(o.total, 2);
-        assert_eq!(o.trend, Trend { current: 2, previous: 2 });
+        assert_eq!(
+            o.trend,
+            Trend {
+                current: 2,
+                left_out: None,
+                previous: Some(2)
+            }
+        );
         assert_eq!(o.issues[0].app, "b");
         assert_eq!(o.daily.len(), 3);
         assert_eq!(o.score, Some(95));
@@ -675,13 +808,43 @@ mod tests {
                 label: "j".into(),
                 state: SourceState::Unavailable("no journalctl".into()),
                 at: None,
+                missing: None,
             }],
             None,
+            &ReadTimes::default(),
         );
         assert_eq!(blind.score, None);
         assert_eq!(blind.rating, None);
-        assert!(blind.daily.is_empty());
+        assert!(blind.daily.iter().all(|d| d.known == Known::Nothing) && blind.trend.left_out.is_some());
+        assert_eq!((blind.daily.len(), blind.trend.previous), (3, None));
         assert!(!blind.sources[0].state.is_read());
+    }
+
+    #[test]
+    fn a_day_that_nobody_read_has_no_score() {
+        let now = Timestamp(T0 + 5 * DAY + 3_600_000);
+        // The first read went back to the middle of the second day.
+        let issues = vec![at(2, 13, IssueKind::AppCrash, "A"), at(3, 1, IssueKind::AppCrash, "A")];
+        let first = read(T0 + 2 * DAY + 12 * HOUR, now.millis());
+        let over = |days, read: &ReadTimes| build_overview(now, days, &UTC, &issues, vec![ok(LOG[0])], Some(now), read);
+        let o = over(5, &first);
+        let known: Vec<_> = o.daily.iter().map(|d| (d.score, d.known)).collect();
+        let whole = |score| (Some(score), Known::Whole);
+        assert_eq!(
+            known,
+            [(None, Known::Nothing), (Some(92), Known::Part), whole(92), whole(100), whole(100)]
+        );
+        assert_eq!((o.score, o.rating), (Some(100), Some(Stability::Stable)));
+        assert_eq!(o.trend.previous, None, "nobody read the five days before");
+        assert_eq!(
+            over(2, &first).trend.previous,
+            None,
+            "one of the two days before was read only in part"
+        );
+        assert_eq!(over(1, &first).trend.previous, Some(0));
+
+        let yesterday = over(5, &read(T0, T0 + 5 * DAY - HOUR));
+        assert_eq!((yesterday.score, yesterday.rating), (None, None), "today was not read yet");
     }
 
     #[test]
@@ -700,7 +863,15 @@ mod tests {
                 )
             })
             .collect();
-        let o = build_overview(now, 2, &UTC, &issues, vec![ok(IssueSourceId::MacReports)], None);
+        let o = build_overview(
+            now,
+            2,
+            &UTC,
+            &issues,
+            vec![ok(IssueSourceId::MacReports)],
+            None,
+            &read(T0, now.millis()),
+        );
         assert_eq!(o.issues.len(), MAX_LISTED);
         assert_eq!(o.total as usize, MAX_LISTED + 25);
     }

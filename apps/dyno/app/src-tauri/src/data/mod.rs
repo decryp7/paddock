@@ -8,7 +8,6 @@ pub(crate) mod asked;
 mod bridge;
 pub mod job;
 mod live;
-mod pulse;
 #[cfg(test)]
 pub(crate) mod words_of_now;
 
@@ -23,7 +22,7 @@ use crate::agent_start::Started;
 use crate::background;
 use crate::commands::Commands;
 use crate::dto::{AgentState, AgentStatus, CommandError};
-use crate::front::{Desk, Front, Push};
+use crate::front::{Desk, Push};
 use crate::link::{AgentLink, AgentRun, Connection};
 use bridge::{Message, Waiting};
 use dyno_core::activity::ActivityEntry;
@@ -47,13 +46,12 @@ use futures::StreamExt;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task};
 use paddock_desktop::notices;
 use paddock_desktop::state::Trouble;
-use pulse::Pulse;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often it is looked whether news still comes, while somebody watches.
+/// How often it is looked whether news still comes: for the icons and the popup always, for the pages while somebody watches.
 const LOOKS: Duration = Duration::from_secs(1);
 /// How often the windows are drawn again without news: "in 3 hours" and "Open now, until 14:00" change by themselves.
 const CLOCK: Duration = Duration::from_secs(30);
@@ -78,15 +76,14 @@ pub struct Link {
     bridge: Arc<Bridge>,
     started: Rc<Started>,
     commands: Arc<Commands>,
-    pulse: Pulse,
+    /// The trouble that the pages were told last.
+    told: Option<String>,
     /// The connection that was there when everything was asked for the last time.
     known: Option<Connection>,
     /// What the agent sends by itself. Nobody outside of this module can get it.
     news: Entity<News>,
     /// Who waits for which job.
     waits: job::Waits,
-    /// Somebody looks each second.
-    looks: bool,
     watchers: u64,
     /// The jobs that a test keeps from the agent.
     #[cfg(test)]
@@ -141,20 +138,32 @@ pub(crate) fn start(bridge: Arc<Bridge>, mut called: UnboundedReceiver<()>, star
         commands: commands.clone(),
     };
     let link = cx.new(|cx| Link {
-        pulse: Pulse::new(cx.background_executor().now(), started.shell.sampling_interval()),
+        told: None,
         bridge,
         started,
         commands,
         known: None,
         news: cx.new(|_| News(())),
         waits: job::Waits::default(),
-        looks: false,
         watchers: 0,
         #[cfg(test)]
         caught: None,
     });
     cx.set_global(ThisLink(link.clone()));
     let link = link.downgrade();
+    let looks = link.clone();
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(LOOKS).await;
+        let looked = looks.update(cx, |link, cx| {
+            link.started.shell.looks();
+            link.tells_trouble(cx);
+        });
+        // The program ends when the link is gone.
+        if looked.is_err() {
+            return;
+        }
+    })
+    .detach();
     cx.spawn(async move |cx| {
         while called.next().await.is_some() {
             let heard = link.update(cx, |link, cx| {
@@ -223,7 +232,7 @@ impl Link {
 
     /// The windows, as the shell sees them.
     #[cfg(test)]
-    pub(crate) fn front(&self) -> Arc<dyn Front> {
+    pub(crate) fn front(&self) -> Arc<dyn crate::front::Front> {
         self.bridge.clone()
     }
 
@@ -237,6 +246,7 @@ impl Link {
         for (push, from) in waiting.newest.into_iter().chain(waiting.in_order) {
             self.hear(push, from, cx);
         }
+        self.tells_trouble(cx);
         if waiting.missed != Missed::default() {
             self.lost(waiting.missed, cx);
         }
@@ -248,13 +258,24 @@ impl Link {
         }
     }
 
+    /// The pages hear why nothing current comes, once.
+    fn tells_trouble(&mut self, cx: &mut Context<Self>) {
+        let now = self.started.shell.trouble();
+        if now == self.told {
+            return;
+        }
+        self.told.clone_from(&now);
+        if let Some(why) = now {
+            self.news.update(cx, |_, cx| cx.emit(away(&why)));
+        }
+    }
+
     fn lost(&mut self, missed: Missed, cx: &mut Context<Self>) {
         log::warn!("the window was too busy for all news, so everything is asked for again: {missed:?}");
         self.news.update(cx, |_, cx| cx.emit(Anew { another: false }));
     }
 
     fn hear(&mut self, push: Push, from: Option<AgentRun>, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
         macro_rules! tell {
             ($news:expr) => {{
                 let news = Answer::new(Ok($news), from);
@@ -263,18 +284,13 @@ impl Link {
         }
         match push {
             Push::Live(update) => {
-                let each = Duration::from_millis(update.overhead.sampling_interval_ms.into());
-                // An agent that doesn't say it leaves the one of the settings.
-                let each = if each.is_zero() {
-                    self.started.shell.sampling_interval()
-                } else {
-                    each
-                };
-                if self.pulse.came(update.system.at, now, each) {
+                // It may have waited here until it was too old.
+                if self.started.shell.trouble().is_none() {
+                    self.told = None;
                     self.news.update(cx, |_, cx| cx.emit(*update));
                 }
             }
-            Push::Agent(status) => self.stands(status, cx),
+            Push::Agent(status) => self.stands(&status, cx),
             Push::Alert(x) => tell!(*x),
             Push::Activity(x) => tell!(*x),
             Push::Alarm(x) => tell!(*x),
@@ -292,14 +308,11 @@ impl Link {
         }
     }
 
-    fn stands(&mut self, status: AgentStatus, cx: &mut Context<Self>) {
+    fn stands(&mut self, status: &AgentStatus, cx: &mut Context<Self>) {
         let runs = status.state == AgentState::Running;
-        let away = self.pulse.stands(status, cx.background_executor().now()).map(away);
         // Whoever shows how it stands is drawn again.
         cx.notify();
-        if let Some(away) = away {
-            self.news.update(cx, |_, cx| cx.emit(away));
-        }
+        self.tells_trouble(cx);
         // Of a short break only the end may be heard here, so the connection says whether there was one.
         let now = self.started.link.connection();
         if !runs || now == self.known {
@@ -310,45 +323,16 @@ impl Link {
         self.news.update(cx, |_, cx| cx.emit(Anew { another }));
     }
 
-    fn watch(&mut self, detail: LiveDetail, cx: &mut Context<Self>) -> Watched {
-        if self.bridge.watching.fetch_add(1, Ordering::Relaxed) == 0 {
-            let now = cx.background_executor().now();
-            self.pulse.begins(now, self.started.shell.sampling_interval());
-        }
+    fn watch(&mut self, detail: LiveDetail) -> Watched {
+        self.bridge.watching.fetch_add(1, Ordering::Relaxed);
         self.watchers += 1;
         let label = format!("page-{}", self.watchers);
         self.started.link.wish(&label, Some(detail));
-        self.look(cx);
         Watched {
             label,
             bridge: self.bridge.clone(),
             link: self.started.link.clone(),
         }
-    }
-
-    /// Looks each second, until nobody watches any more.
-    fn look(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.looks, true) {
-            return;
-        }
-        cx.spawn(async move |link, cx| loop {
-            cx.background_executor().timer(LOOKS).await;
-            let goes_on = link.update(cx, |link, cx| {
-                link.looks = link.bridge.window_open();
-                let now = cx.background_executor().now();
-                if link.looks {
-                    if let Some(away) = link.pulse.looks(now).map(away) {
-                        link.news.update(cx, |_, cx| cx.emit(away));
-                    }
-                }
-                link.looks
-            });
-            // The program ends when the link is gone.
-            if !goes_on.unwrap_or(false) {
-                return;
-            }
-        })
-        .detach();
     }
 }
 
@@ -358,7 +342,7 @@ pub fn standing(cx: &App) -> Standing {
     Standing {
         // Between two connections it is still the one before.
         agent: link.started.link.connection().or_else(|| link.known.clone()).map(|c| c.agent),
-        away: link.pulse.away().map(Into::into),
+        away: link.started.shell.away_because().map(Into::into),
         now: jiff::Timestamp::now(),
     }
 }
@@ -423,11 +407,11 @@ impl<T: 'static> Live<T> {
         then: impl Fn(&mut V, &mut Context<V>) + 'static,
     ) -> Live<T> {
         let link = link(cx).clone();
-        let watched = link.update(cx, |link, cx| link.watch(detail, cx));
+        let watched = link.update(cx, |link, _| link.watch(detail));
         // That none comes any more is heard below.
         let mut live = Live::told();
-        match link.read(cx).pulse.trouble() {
-            Some(why) => live.troubled(Trouble::Away(why.to_string().into())),
+        match link.read(cx).started.shell.trouble() {
+            Some(why) => live.troubled(Trouble::Away(why.into())),
             None => live.asks(),
         }
         let news = link.read(cx).news.clone();
@@ -591,9 +575,9 @@ fn one_agent(before: Option<Connection>, after: Option<Connection>) -> Option<Ag
 /// Makes a new connection to the agent.
 pub fn again(cx: &mut App) {
     link(cx).clone().update(cx, |link, cx| {
-        link.pulse.tries_again(cx.background_executor().now());
+        crate::actions::ActionPorts::reconnect(&*link.commands);
+        link.told = None;
         link.news.update(cx, |_, cx| cx.emit(TriesAgain));
-        link.started.link.reconnect();
     });
 }
 

@@ -35,8 +35,9 @@ one; **Start Dyno at login** is off until you turn it on under **Settings > Star
   directory, modules, connections, signer), what is locking a file, and **Open location**. Take a snapshot and compare it with a
   later one. Dyno cannot end, suspend or change a process; use your system's own task manager for that.
 - **Tray.** The icon shows the metric you chose; its dropdown is a compact dashboard. Closing the window keeps Dyno in the
-  tray and the agent measuring. **Quit Dyno** closes the app. On macOS and Linux with Launch at login on, the menu says
-  **Quit Dyno (keeps measuring)**, because the background agent keeps running. Otherwise, and always on Windows, it ends the agent too. **Quit and stop measuring** closes the app and stops the agent until you open Dyno
+  tray and the agent measuring. **Quit Dyno** closes the app, and the menu says what happens to the measuring. On macOS and Linux with
+  Launch at login on, it is **Quit Dyno (keeps measuring)**, because the background agent keeps running. Otherwise, and always on
+  Windows, it is **Quit Dyno (stops measuring)**: the agent ends too. **Quit and stop measuring** closes the app and stops the agent until you open Dyno
   again or log in next time; it does not turn off Launch at login, and it leaves the administrator helper alone.
 - **Windows 11: new tray icons start under the ^ arrow** until you drag them onto the taskbar. Windows remembers where you put them.
 - **Why slow** explains the likeliest cause of a slow PC: what was measured, which apps are behind it, where to look closer.
@@ -115,8 +116,8 @@ system drive with a small test file, **Full** adds the graphics adapter and the 
 core flat out for 2 to 20 minutes and shows whether the speed holds, and **Custom** lets you choose everything. Under the buttons the
 page says about how long the run takes and the most it writes to each drive.
 
-- **The disk test** writes one temporary file on each drive you choose, with the system's cache bypassed so the numbers are the
-  drive's, and deletes it afterwards, also after Cancel or a crash. It never touches your files. A drive that is read-only, full,
+- **The disk test** writes one temporary file on each drive you choose, with the system's cache bypassed where the file system
+  allows it (the result says when not), and deletes it afterwards, after a crash at the agent's next start. It never touches your files. A drive that is read-only, full,
   disconnected or a network drive (unless you tick the box) is reported with the reason and the other drives still run. If a drive
   does not let Dyno write at its top, the result offers "Choose a folder on this drive and run again". The optional sustained write
   names the amount before it runs.

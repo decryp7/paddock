@@ -176,6 +176,8 @@ pub enum TipState {
     Unavailable,
     /// The agent is not running, so there is no reading.
     AgentAway,
+    /// The agent is connected, and its last reading is too old.
+    AgentSilent,
     /// The per-core bars: the total and the busiest core, in percent.
     Cores {
         /// The CPU total.
@@ -194,6 +196,7 @@ pub fn item_tooltip(name: &str, state: &TipState) -> String {
         TipState::Alert(v) => format!("{name} {v} (alert: above its limit)"),
         TipState::Unavailable => format!("{name} is not available on this computer"),
         TipState::AgentAway => format!("{name}: the agent is not running"),
+        TipState::AgentSilent => format!("{name}: the agent sends nothing new"),
         TipState::Cores { total, busiest } => format!("{name} {total:.0}% · busiest core {busiest:.0}%"),
     };
     fit_units(&text, TOOLTIP_MAX_UNITS)
@@ -385,21 +388,15 @@ impl TrayItems {
         true
     }
 
-    /// The frame of every item as unavailable (the agent is away), and forgets what was drawn so the live pictures return.
-    pub fn unavailable_frames(&mut self, dark: bool) -> Vec<(String, Frame)> {
+    /// The frame of every item as unavailable (`why`: the agent is away or silent), and forgets what was drawn so the live pictures return.
+    pub fn unavailable_frames(&mut self, dark: bool, why: &TipState) -> Vec<(String, Frame)> {
         let out = (0..self.specs.len())
             .map(|i| {
                 let spec = self.specs[i].clone();
                 let name = self.name(&spec);
                 (
                     spec.id.clone(),
-                    self.frame(
-                        &spec,
-                        &Sample::default(),
-                        Visual::Unavailable,
-                        dark,
-                        item_tooltip(&name, &TipState::AgentAway),
-                    ),
+                    self.frame(&spec, &Sample::default(), Visual::Unavailable, dark, item_tooltip(&name, why)),
                 )
             })
             .collect();
@@ -1241,7 +1238,10 @@ mod tests {
         let mut spec = item("t", Metric::GpuLoad, Glyph::Number);
         spec.label = "Hot".into();
         let mut m = TrayItems::new(vec![spec.clone()], win_env(32));
-        assert!(m.unavailable_frames(true)[0].1.tooltip.starts_with("Hot"), "agent away");
+        assert!(
+            m.unavailable_frames(true, &TipState::AgentAway)[0].1.tooltip.starts_with("Hot"),
+            "agent away"
+        );
         let mut u = update(40.0);
         u.system.gpu = Reading::Unavailable("x".into());
         assert!(m.frames(&u, true)[0].1.tooltip.starts_with("Hot is not available"));

@@ -7,6 +7,8 @@
 use dyno_agent::cli::{ask, connect};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
+use dyno_core::helper_wire::HelperAction;
+use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::power::awake::AwakeView;
 use dyno_core::power::schedule::{DynoJob, Repeat, RowState, WakeInput, WakeRoute, WakeRouteState, WakesView};
 use dyno_core::protocol::Message;
@@ -18,7 +20,12 @@ use dyno_platform::fake::Fake;
 use dyno_platform::wol::FakeWakeTimer;
 use dyno_platform::wol::WolPorts;
 use paddock_ipc::BodyPeer;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+#[allow(dead_code)]
+#[path = "common/helper_rig.rs"]
+mod helper_rig;
 
 struct Harness {
     running: Option<Running>,
@@ -51,6 +58,41 @@ impl Harness {
             ..base
         };
         let running = Running::start(dirs.clone(), platform, Box::new(fake), Box::new(|_| Ok(()))).unwrap();
+        Harness {
+            running: Some(running),
+            timer,
+            udp,
+            dirs,
+            _tmp: tmp,
+        }
+    }
+
+    /// A computer whose wakes the helper sets, as on macOS. `up` says whether it answers, and `goes` whether it goes when it is asked to.
+    fn start_with_helper(up: Arc<AtomicBool>, goes: bool) -> Harness {
+        use helper_rig::{dispatcher, wiring, Caller, DispatcherTransport, Readers};
+        let host = dyno_core::helper::HelperHost::Macos;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let dirs = Dirs::at(tmp.path().join("data"));
+        let timer = Arc::new(FakeWakeTimer::default());
+        let readers = Readers {
+            wake_timer: Some(timer.clone()),
+            up: Some(up.clone()),
+            ..Readers::default()
+        };
+        let mut transport = DispatcherTransport::new(dispatcher(host, readers, tmp.path()), Caller::Owner);
+        transport.up = up;
+        transport.stays = !goes;
+        let fake = Fake::new();
+        let udp = Arc::new(dyno_core::wol::fake::FakeUdp::default());
+        let mut platform = fake.platform();
+        platform.wol = WolPorts {
+            wake_timer: None,
+            udp: udp.clone(),
+            ..WolPorts::fake()
+        };
+        let mut wiring = wiring(transport, host);
+        wiring.centre = wiring.centre.with_pause(Box::new(|_| {}));
+        let running = Running::start_with_helper(dirs.clone(), platform, Box::new(fake), Box::new(|_| Ok(())), wiring).unwrap();
         Harness {
             running: Some(running),
             timer,
@@ -466,4 +508,70 @@ fn a_wake_that_passed_while_nothing_ran_is_missed_never_run_late_and_a_one_time_
     assert!(matches!(v.rows[0].state, RowState::Off));
     assert!(h.timer.list().unwrap().is_empty());
     let _ = WakeTag::parse("dyno-1").unwrap();
+}
+
+fn helper(c: &BodyPeer<Message>, action: HelperAction) -> Result<JobOutput, String> {
+    dyno_agent::cli::run_job(c, JobSpec::Helper { action }, std::time::Duration::from_secs(60))
+}
+
+/// What the helper set would stay in the system without it, and wake the computer for nothing.
+#[test]
+fn the_wakes_go_with_the_helper_and_the_schedules_stay() {
+    let up = Arc::new(AtomicBool::new(true));
+    let h = Harness::start_with_helper(up.clone(), true);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    assert_eq!(h.timer.list().unwrap().len(), 1);
+    helper(&c, HelperAction::TurnOff).unwrap();
+    assert!(!up.load(Ordering::SeqCst), "the helper is gone");
+    assert!(h.timer.list().unwrap().is_empty());
+    let v = view(ask(&c, Request::PowerWakes).unwrap());
+    assert!(
+        matches!(v.rows[..], [ref row] if row.state == RowState::NeedsHelper),
+        "{:?}",
+        v.rows
+    );
+}
+
+/// A removal that came to nothing leaves everything as it was.
+#[test]
+fn a_helper_that_stays_has_its_wakes_again() {
+    let h = Harness::start_with_helper(Arc::new(AtomicBool::new(true)), false);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    let before = h.timer.list().unwrap();
+    helper(&c, HelperAction::TurnOff).unwrap_err();
+    assert_eq!((h.timer.list().unwrap(), before.len()), (before, 1));
+}
+
+/// Nothing is said to be gone that isn't.
+#[test]
+fn a_wake_that_the_system_keeps_is_said_when_the_helper_goes() {
+    let up = Arc::new(AtomicBool::new(true));
+    let h = Harness::start_with_helper(up.clone(), true);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    h.timer.keeps.store(true, Ordering::SeqCst);
+    let e = helper(&c, HelperAction::TurnOff).unwrap_err();
+    assert!(e.contains("The helper is gone, but a planned wake may still be set"), "{e}");
+    assert!(!up.load(Ordering::SeqCst));
+    // The next try has nothing left to do.
+    helper(&c, HelperAction::TurnOff).unwrap();
+}
+
+/// A schedule that was made without the helper is set when the helper comes.
+#[test]
+fn the_helper_sets_what_was_planned_before_it_came() {
+    let up = Arc::new(AtomicBool::new(false));
+    let h = Harness::start_with_helper(up.clone(), true);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    assert!(h.timer.list().unwrap().is_empty());
+    up.store(true, Ordering::SeqCst);
+    helper(&c, HelperAction::TurnOn).unwrap();
+    assert_eq!(h.timer.list().unwrap().len(), 1);
 }

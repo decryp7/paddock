@@ -2,7 +2,7 @@
 //! it off.
 
 use super::doing::{kept, Doing, Over};
-use crate::data::{all, Asked, Came, Counts, From, How, Question, Shows};
+use crate::data::{all, Asked, Came, Counts, From, How, Question};
 use crate::pages::parts::{badge, column, note, row, said, text, Tone};
 use crate::pages::words::moment;
 use dyno_core::helper_wire::{AuditEntry, AuditVerdict, HelperAction, HelperState, HelperStatus};
@@ -13,11 +13,12 @@ use gpui::button::{Button, Kind};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription,
+    Task, Window,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::settings::{self, Part};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The section's id. The pages lead here from a reading that needs the helper.
 pub(super) const SECTION: &str = "helper";
@@ -108,11 +109,20 @@ const fn does(action: HelperAction) -> &'static str {
     }
 }
 
-/// How long until it is asked again. `waited`: it has been on its way for so long.
-fn pause(state: Option<HelperState>, waited: Duration) -> Duration {
-    let starts = matches!(state, Some(HelperState::NotRunning | HelperState::Starting));
+/// The word beside the title while it does this.
+const fn doing_it(action: HelperAction) -> &'static str {
+    match action {
+        HelperAction::TurnOn => "Turning on",
+        HelperAction::Repair => "Repairing",
+        HelperAction::Update => "Updating",
+        HelperAction::TurnOff => "Turning off",
+    }
+}
+
+/// How long until it is asked again. `waited`: it has been on its way for so long. `None`: it isn't.
+fn pause(waited: Option<Duration>) -> Duration {
+    let Some(waited) = waited else { return EACH };
     match waited.as_secs() {
-        _ if !starts => EACH,
         0..2 => Duration::from_secs(2),
         2..6 => Duration::from_secs(4),
         6..14 => Duration::from_secs(8),
@@ -125,29 +135,96 @@ fn pause(state: Option<HelperState>, waited: Duration) -> Duration {
 pub(super) struct Helper {
     asked: Entity<Asked<Now>>,
     pub(super) doing: Entity<Doing>,
-    _ends: Subscription,
+    /// The state in which it is on its way, and since when. It stays while nobody knows, and when the settings are closed.
+    starts: Option<(HelperState, Instant)>,
+    _hears: [Subscription; 2],
 }
+
+/// After it took in what came.
+impl EventEmitter<Came> for Helper {}
 
 impl Helper {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let asked = cx.new(Asked::new);
         let doing = cx.new(|_| Doing::default());
-        let ends = cx.subscribe(&doing, |this: &mut Self, _, _: &Over, cx| {
+        let ends = cx.subscribe(&doing, |this: &mut Self, _, over: &Over, cx| {
+            if over.done {
+                // Another helper is on its way now.
+                this.starts = None;
+            }
             // However it ended, what is shown is how it is, and no guess.
             this.asked.update(cx, |asked, cx| asked.ask(Now, cx));
         });
-        Self { asked, doing, _ends: ends }
+        let came = cx.subscribe(&asked, |this: &mut Self, _, came: &Came, cx| {
+            this.starts = match (this.state(cx), this.starts) {
+                (None, starts) => starts,
+                (Some(state), Some(starts)) if starts.0 == state => Some(starts),
+                (Some(state @ (HelperState::NotRunning | HelperState::Starting)), _) => Some((state, cx.background_executor().now())),
+                (Some(_), _) => None,
+            };
+            cx.emit(*came);
+            cx.notify();
+        });
+        Self {
+            asked,
+            doing,
+            starts: None,
+            _hears: [ends, came],
+        }
+    }
+
+    fn state(&self, cx: &App) -> Option<HelperState> {
+        self.asked.read(cx).current(cx).ok().map(|status| status.state)
+    }
+
+    /// For how long it has been on its way in the same state.
+    fn waited(&self, cx: &App) -> Option<Duration> {
+        let (_, since) = self.starts?;
+        Some(cx.background_executor().now().saturating_duration_since(since))
+    }
+}
+
+/// Asks how the helper stands, as long as a page has it: at once, and then again and again.
+pub(super) struct Looks {
+    helper: Entity<Helper>,
+    next: Option<Task<()>>,
+    _hears: Subscription,
+}
+
+impl Looks {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        let helper = kept(Helper::new, cx);
+        let hears = cx.subscribe(&helper, |looks: &mut Self, _, _: &Came, cx| looks.looks_later(cx));
+        helper.read(cx).asked.clone().update(cx, |asked, cx| asked.ask(Now, cx));
+        let mut looks = Self {
+            helper,
+            next: None,
+            _hears: hears,
+        };
+        looks.looks_later(cx);
+        looks
+    }
+
+    /// Asks again after a while: soon while the helper is on its way, else now and then.
+    fn looks_later(&mut self, cx: &mut Context<Self>) {
+        let pause = pause(self.helper.read(cx).waited(cx));
+        self.next = Some(cx.spawn(async move |looks, cx| {
+            cx.background_executor().timer(pause).await;
+            // conformance: dropped-error — the settings are closed
+            let _ = looks.update(cx, |looks, cx| {
+                let asked = looks.helper.read(cx).asked.clone();
+                asked.update(cx, |asked, cx| asked.again_quietly(cx));
+            });
+        }));
     }
 }
 
 struct Page {
     helper: Entity<Helper>,
-    /// How long it has been starting while this was open.
-    waited: Duration,
-    looks: Option<Task<()>>,
     details: bool,
     past: bool,
-    _hears: [Subscription; 3],
+    _looks: Entity<Looks>,
+    _hears: [Subscription; 2],
 }
 
 /// Puts the part into its section, which the settings must have.
@@ -167,53 +244,21 @@ impl Page {
         let helper = kept(Helper::new, cx);
         let (asked, doing) = (helper.read(cx).asked.clone(), helper.read(cx).doing.clone());
         let hears = [
-            cx.subscribe(&asked, |page: &mut Self, _, _: &Came, cx| page.looks_later(cx)),
             cx.observe(&asked, |_, _, cx| cx.notify()),
             cx.observe(&doing, |_, _, cx| cx.notify()),
         ];
-        let mut page = Self {
+        Self {
             helper,
-            waited: Duration::ZERO,
-            looks: None,
             details: false,
             past: false,
+            _looks: cx.new(Looks::new),
             _hears: hears,
-        };
-        page.asks(cx);
-        page.looks_later(cx);
-        page
+        }
     }
 
     fn asks(&mut self, cx: &mut Context<Self>) {
         let asked = self.helper.read(cx).asked.clone();
         asked.update(cx, |asked, cx| asked.ask(Now, cx));
-    }
-
-    fn state(&self, cx: &App) -> Option<HelperState> {
-        match all(self.helper.read(cx).asked.read(cx)).shows(&crate::data::standing(cx)) {
-            Shows::Now(status) => Some(status.state),
-            _ => None,
-        }
-    }
-
-    /// Asks again after a while: soon while the helper is on its way, else now and then.
-    fn looks_later(&mut self, cx: &mut Context<Self>) {
-        let state = self.state(cx);
-        let pause = pause(state, self.waited);
-        self.waited = match state {
-            // Nothing is known of it just now, so it may still be on its way.
-            None => self.waited,
-            Some(HelperState::NotRunning | HelperState::Starting) => self.waited + pause,
-            Some(_) => Duration::ZERO,
-        };
-        self.looks = Some(cx.spawn(async move |page, cx| {
-            cx.background_executor().timer(pause).await;
-            // conformance: dropped-error — the settings are closed
-            let _ = page.update(cx, |page, cx| {
-                let asked = page.helper.read(cx).asked.clone();
-                asked.update(cx, |asked, cx| asked.again_quietly(cx));
-            });
-        }));
     }
 
     fn acts(&self, action: HelperAction, kind: Kind, cx: &App) -> Button {
@@ -226,15 +271,23 @@ impl Page {
     fn known(&self, status: &HelperStatus, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let quiet = |words: String| said(t.text.body, words).text_color(t.colors.text_muted);
-        let is_late = status.state == HelperState::Starting && self.waited > STARTS_WITHIN;
+        let helper = self.helper.read(cx);
+        let is_late = status.state == HelperState::Starting && helper.waited(cx).is_some_and(|waited| waited > STARTS_WITHIN);
         let face = face(status.state, is_late);
-        let doing = self.helper.read(cx).doing.read(cx);
+        let doing = helper.doing.read(cx);
+        if let Some(spec) = doing.at_work() {
+            // What was read before it began is no longer so.
+            let label = match spec {
+                JobSpec::Helper { action } => doing_it(*action),
+                _ => face.label,
+            };
+            return column(t.space.s3)
+                .child(row(t.space.s2).child(badge(label, Tone::Info, cx)))
+                .children(doing.draw("helper-ended", Some(CANCEL), cx));
+        }
         let version = status.version.as_ref().map(|v| quiet(format!("Version {v}")));
         let top = row(t.space.s2).child(badge(face.label, face.tone, cx)).children(version);
         let page = column(t.space.s3).child(top).child(said(t.text.body, status.message.clone()));
-        if doing.is_at_work() {
-            return page.children(doing.draw("helper-ended", Some(CANCEL), cx));
-        }
         let error = status.error.clone().map(|why| note("helper-error", Tone::Danger, why, cx));
         let ended = doing.draw("helper-ended", None, cx);
         // Both say why the last one did not work, and one is enough.
@@ -253,10 +306,7 @@ impl Page {
                 .child(quiet(READS_ONLY.into()).pt(t.space.s1))
         });
         let prompt = face.act.map(|_| quiet(format!("{} Each change asks once.", status.prompt)));
-        let again = cx.listener(|page, _, _, cx| {
-            page.waited = Duration::ZERO;
-            page.asks(cx);
-        });
+        let again = cx.listener(|page, _, _, cx| page.asks(cx));
         let can_look = status.state != HelperState::NotIncluded;
         let buttons = row(t.space.s2)
             .flex_wrap()
@@ -344,6 +394,21 @@ pub(super) fn answers(status: HelperStatus, cx: &mut App) {
     asked.update(cx, |asked, cx| asked.answer(Ok(status), cx));
 }
 
+/// The engine did not say how the helper stands.
+#[cfg(test)]
+pub(super) fn is_not_told(cx: &mut App) {
+    let asked = kept(Helper::new, cx).read(cx).asked.clone();
+    let why = crate::dto::CommandError::internal("The helper could not be asked.");
+    asked.update(cx, |asked, cx| asked.answer(Err(why), cx));
+}
+
+/// Somebody wants another job of it while one is at work.
+#[cfg(test)]
+pub(super) fn wants(action: HelperAction, cx: &mut App) {
+    let doing = kept(Helper::new, cx).read(cx).doing.clone();
+    doing.update(cx, |doing, cx| doing.begins(JobSpec::Helper { action }, does(action), cx));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,58 +434,78 @@ mod tests {
         };
         let old = info(HELPER_API + 1, MIN_HELPER_VERSION);
         use HelperAction::{Repair, TurnOn, Update};
-        for (status, label, act, off) in [
-            (of(Err("No polkit here.".into()), Probe::Absent), "Not available here", None, false),
-            (of(Ok(()), Probe::Absent), "Off", Some(TurnOn), false),
-            (of(Ok(()), Probe::Silent("x".into())), "Not running", Some(Repair), true),
-            (of(Ok(()), Probe::Starting("x".into())), "Starting", None, false),
-            (of(Ok(()), Probe::Foreign("x".into())), "Not trusted", Some(Repair), true),
+        for (status, label, tone, act, off) in [
+            (
+                of(Err("No polkit here.".into()), Probe::Absent),
+                "Not available here",
+                Tone::Info,
+                None,
+                false,
+            ),
+            (of(Ok(()), Probe::Absent), "Off", Tone::Info, Some(TurnOn), false),
+            (
+                of(Ok(()), Probe::Silent("x".into())),
+                "Not running",
+                Tone::Warning,
+                Some(Repair),
+                true,
+            ),
+            (of(Ok(()), Probe::Starting("x".into())), "Starting", Tone::Info, None, false),
+            (
+                of(Ok(()), Probe::Foreign("x".into())),
+                "Not trusted",
+                Tone::Warning,
+                Some(Repair),
+                true,
+            ),
             (
                 of(Ok(()), Probe::Answered(old, vec![])),
                 "Too old for this Dyno",
+                Tone::Warning,
                 Some(Update),
                 true,
             ),
-            (of(Ok(()), another), "Too old for this Dyno", Some(Update), true),
+            (of(Ok(()), another), "Too old for this Dyno", Tone::Warning, Some(Update), true),
             (
                 of(Ok(()), Probe::AnsweredOlder(good(), vec![])),
                 "On, update available",
+                Tone::Good,
                 Some(Update),
                 true,
             ),
-            (of(Ok(()), Probe::Answered(good(), vec![])), "On", None, true),
+            (of(Ok(()), Probe::Answered(good(), vec![])), "On", Tone::Good, None, true),
         ] {
             let face = face(status.state, false);
-            assert_eq!((face.label, face.act, face.turns_off), (label, act, off), "{status:?}");
+            assert_eq!(
+                (face.label, face.tone, face.act, face.turns_off),
+                (label, tone, act, off),
+                "{status:?}"
+            );
             assert!(!status.message.is_empty(), "{status:?}");
         }
         // The engine finds this one only on a computer with a damaged helper.
         let missing = face(HelperState::Missing, false);
-        assert_eq!((missing.label, missing.act), ("Needs repair", Some(Repair)));
+        assert_eq!(
+            (missing.label, missing.tone, missing.act),
+            ("Needs repair", Tone::Warning, Some(Repair))
+        );
         // One that doesn't come up can be repaired after a while.
         let late = face(HelperState::Starting, true);
-        assert_eq!((late.act, late.turns_off), (Some(Repair), true));
+        assert_eq!((late.tone, late.act, late.turns_off), (Tone::Warning, Some(Repair), true));
     }
 
     #[test]
     fn it_looks_soon_while_the_helper_is_on_its_way() {
-        let starts = Some(HelperState::Starting);
-        for (state, waited, wanted) in [
-            (starts, 0, 2),
-            (starts, 2, 4),
-            (starts, 6, 8),
-            (starts, 14, 15),
-            (starts, 179, 15),
-            (starts, 194, 60),
-            (Some(HelperState::NotRunning), 0, 2),
-            (Some(HelperState::Off), 0, 60),
-            (None, 6, 60),
+        for (waited, wanted) in [
+            (Some(0), 2),
+            (Some(2), 4),
+            (Some(6), 8),
+            (Some(14), 15),
+            (Some(179), 15),
+            (Some(194), 60),
+            (None, 60),
         ] {
-            assert_eq!(
-                pause(state, Duration::from_secs(waited)).as_secs(),
-                wanted,
-                "{state:?} after {waited}"
-            );
+            assert_eq!(pause(waited.map(Duration::from_secs)).as_secs(), wanted, "after {waited:?}");
         }
     }
 }

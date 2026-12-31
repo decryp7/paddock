@@ -1093,7 +1093,7 @@ fn a_folder_can_be_on_the_drive_with_the_system(cx: &mut TestAppContext) {
     let result = &runs_of(&stage)[0].results[0];
     assert!(matches!(result.status, BenchStatus::Done { .. }), "{result:?}");
     // Not beside it in the folder for temporary files.
-    let written = measures.scratch.lock().unwrap().clone();
+    let written: Vec<_> = measures.asked.lock().unwrap().iter().map(|asked| asked.scratch.clone()).collect();
     let chosen = folder.canonicalize().unwrap();
     assert!(written.len() == 1 && written[0].starts_with(&chosen), "{written:?} in {chosen:?}");
 }
@@ -1339,4 +1339,77 @@ fn a_run_that_is_gone_already_can_not_be_deleted(cx: &mut TestAppContext) {
     assert!(gone.is_ok(), "{gone:?}");
     main.click("delete-run");
     stage.until("it says why", || main.shows("That benchmark run no longer exists."));
+    assert_eq!(
+        crate::pages::words::hint(crate::dto::ErrorCode::NotFound),
+        None,
+        "nothing about a process stands behind it"
+    );
+}
+
+/// Each choice of the form reaches the program that measures, and the name stands at the run.
+#[gpui::test]
+fn what_is_chosen_is_what_is_measured(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let work = OnWork::new();
+    let share = Volume {
+        location: share("Media").location,
+        ..work.drive.clone()
+    };
+    let measures = Measures::at_once(100.0);
+    *measures.adapters.lock().unwrap() = Ok(vec![adapter(0, "Made-up X"), adapter(1, "Made-up Y")]);
+    let main = page_with(&stage, measures.clone());
+    main.resize(1280.0, 3000.0);
+    let runs = |n: usize| {
+        main.click("run-benchmarks");
+        while_it_runs(&stage, "it was tested", || {
+            runs_kept(&stage).len() == n && main.shows("run-benchmarks")
+        });
+        std::mem::take(&mut *measures.asked.lock().unwrap())
+    };
+    main.click("kind cpu").click("kind gpu");
+    stage.until("the adapters are there", || main.shows("Made-up Y (discrete)"));
+    main.click("run-name").type_text("With the new driver");
+    main.click("adapter 1");
+    let asked: Vec<_> = runs(1).iter().map(|a| (a.kind, a.gpu_adapter)).collect();
+    assert_eq!(asked, [(Gpu, Some(1))]);
+    assert_eq!(runs_of(&stage)[0].label, "With the new driver");
+    main.click("adapter");
+    let asked: Vec<_> = runs(2).iter().map(|a| (a.kind, a.gpu_adapter)).collect();
+    assert_eq!(asked, [(Gpu, None)]);
+
+    // A drive of the network is tested only after the person allowed it.
+    stage.agent.drives_with(vec![OnWork::system(), share.clone()]);
+    main.click("lifespan").click("benchmarks");
+    stage.until("the form is there", || main.shows("preset Custom"));
+    main.click("preset Custom")
+        .click("kind cpu")
+        .click("kind memory")
+        .click("kind disk");
+    let (of_share, of_system) = (format!("drive {}", share.id), format!("drive {}", OnWork::system().id));
+    stage.until("the drives are there", || main.shows(&of_share));
+    main.click(&of_system).click(&of_share);
+    assert!(main.shows("Choose at least one drive to test."), "it is off");
+    main.click("network-drives").click(&of_share).click("size 256");
+    let asked = runs(3);
+    let asked: Vec<_> = asked
+        .iter()
+        .map(|a| (a.kind, a.disk_mib, a.scratch.starts_with(&share.mount)))
+        .collect();
+    assert_eq!(asked, [(Disk, 256, true)]);
+    main.click("size 4096");
+    let asked: Vec<_> = runs(4).iter().map(|a| (a.kind, a.disk_mib)).collect();
+    assert_eq!(asked, [(Disk, 4096)]);
+
+    main.click("preset Sustained processor").click("minutes 5");
+    let asked: Vec<_> = runs(5).iter().map(|a| (a.kind, a.sustained_secs)).collect();
+    assert_eq!(asked, [(Cpu, Some(300))]);
+}
+
+fn runs_kept(stage: &Stage) -> Vec<BenchRun> {
+    let overview = stage.agent.shared().bench.overview();
+    if overview.running.is_none() {
+        overview.runs
+    } else {
+        Vec::new()
+    }
 }

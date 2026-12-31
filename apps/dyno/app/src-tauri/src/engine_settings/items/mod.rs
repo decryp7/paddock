@@ -73,6 +73,11 @@ trait Look: Shelf {
         "Add another"
     }
 
+    /// What the person gets from it, below the list.
+    fn preview(&self, _: &View<Self>, _: &App) -> Option<Div> {
+        None
+    }
+
     /// `was_added`: the last change brought a new one.
     fn hints(&self, view: &View<Self>, was_added: bool, cx: &App) -> Vec<Hint>;
 }
@@ -626,6 +631,7 @@ impl<S: Look> Editor<S> {
             .child(top)
             .children(empty)
             .children((0..all.len()).map(|at| self.row(view, at, is_on, cx)))
+            .children(self.look.preview(view, cx))
             .child(self.more(view, is_on, cx).pt(t.space.s3))
     }
 }

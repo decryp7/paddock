@@ -5,9 +5,12 @@ use crate::dto::{AgentStatus, CommandError, ErrorCode};
 use crate::link::{AgentLink, Child, Launcher, ServiceProbe, ServiceState, Sink};
 use crate::login::{AgentService, Autostart, LoginSystem};
 use crate::service_ops::OpCancel;
+use dyno_agent::agent::HelperWiring;
 use dyno_agent::bench::BenchLauncher;
 use dyno_agent::bench_child::{ChildEvents, ChildRequest};
 use dyno_agent::disk::volumes::{ListedVolume, VolumeLister};
+use dyno_agent::helper_centre::{HelperCentre, HelperInstaller};
+use dyno_agent::helper_link::{HelperLink, HelperTransport, TransportError};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::activity::ActivityEntry;
@@ -15,6 +18,10 @@ use dyno_core::alerts::Alert;
 use dyno_core::bench::gpu::GpuAdapter;
 use dyno_core::bench::{BenchMetric, BenchStatus};
 use dyno_core::disk::volume::Volume;
+use dyno_core::helper::HelperHost;
+use dyno_core::helper_policy::Visibility;
+use dyno_core::helper_wire::{CallerView, HelperAction, HelperInfo, HelperReply, HelperRequest, HELPER_API, MIN_HELPER_VERSION};
+use dyno_core::inventory::{MemoryLayout, Unavailable};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_core::read_at::Wants;
@@ -22,7 +29,7 @@ use dyno_platform::fake::{process, Fake};
 use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
 use paddock_proc::Leftover;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,6 +59,8 @@ pub(crate) struct InProcess {
     pub fake: Fake,
     /// What measures in the place of the benchmark programs.
     bench: Arc<Mutex<Option<Arc<dyn BenchLauncher>>>>,
+    /// The helper that each new agent finds. Without one it finds what the computer has, and a test build has none.
+    helper: Arc<Mutex<Option<Arc<MadeUpHelper>>>>,
 }
 
 impl InProcess {
@@ -66,7 +75,13 @@ impl InProcess {
             log,
             fake,
             bench: Arc::default(),
+            helper: Arc::default(),
         }
+    }
+
+    /// The next agent finds this helper.
+    pub(crate) fn helper_is(&self, helper: Arc<MadeUpHelper>) {
+        *self.helper.lock().unwrap() = Some(helper);
     }
 
     /// Benchmarks run in `launcher` from now on, also after the agent was started again.
@@ -122,12 +137,12 @@ impl Launcher for InProcess {
             return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
-        let running = Running::start(
-            self.dirs.clone(),
-            self.fake.platform(),
-            Box::new(self.fake.clone()),
-            Box::new(|_| Ok(())),
-        )?;
+        let helper = self.helper.lock().unwrap().clone();
+        let (dirs, platform, details) = (self.dirs.clone(), self.fake.platform(), Box::new(self.fake.clone()));
+        let running = match helper {
+            Some(helper) => Running::start_with_helper(dirs, platform, details, Box::new(|_| Ok(())), helper.wiring())?,
+            None => Running::start(dirs, platform, details, Box::new(|_| Ok(())))?,
+        };
         if let Some(launcher) = self.bench.lock().unwrap().clone() {
             running.shared.bench.measure_with(launcher);
         }
@@ -148,6 +163,101 @@ impl Launcher for InProcess {
         if let Some(r) = self.running.lock().unwrap().take() {
             r.stop();
         }
+    }
+}
+
+/// How a made-up helper stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Is {
+    Off,
+    Starting,
+    On,
+}
+
+/// A helper that isn't there. When somebody installs or removes it, the system's question is open until the test answers it.
+pub(crate) struct MadeUpHelper {
+    is: Mutex<Is>,
+    /// How often the system asked the person.
+    pub prompts: AtomicU32,
+    answers: Mutex<Receiver<Result<(), String>>>,
+}
+
+impl MadeUpHelper {
+    /// With the way to answer the system's question.
+    pub(crate) fn new(is: Is) -> (Arc<Self>, Sender<Result<(), String>>) {
+        let (answer, answers) = channel();
+        let this = Self {
+            is: Mutex::new(is),
+            prompts: AtomicU32::new(0),
+            answers: Mutex::new(answers),
+        };
+        (Arc::new(this), answer)
+    }
+
+    pub(crate) fn now(&self, is: Is) {
+        *self.is.lock().unwrap() = is;
+    }
+
+    fn wiring(self: &Arc<Self>) -> HelperWiring {
+        let link = HelperLink::new(
+            Box::new(Reached(self.clone())) as Box<dyn HelperTransport>,
+            Arc::new(paddock_jobs::time::SystemClock),
+        );
+        let installer = Box::new(Reached(self.clone()));
+        HelperWiring {
+            centre: HelperCentre::new(link, HelperHost::Linux, Ok(()), MIN_HELPER_VERSION, installer),
+            local_memory: Box::new(|total| MemoryLayout::TotalOnly {
+                total,
+                reason: Unavailable::linux_dmi_root_only(),
+            }),
+        }
+    }
+
+    fn asks(&self, then: Is) -> Result<(), String> {
+        self.prompts.fetch_add(1, Ordering::SeqCst);
+        let answer = self.answers.lock().unwrap().recv();
+        answer.unwrap_or_else(|_| Err("The test is over.".into()))?;
+        self.now(then);
+        Ok(())
+    }
+}
+
+struct Reached(Arc<MadeUpHelper>);
+
+impl HelperTransport for Reached {
+    fn call(&self, request: HelperRequest) -> Result<HelperReply, TransportError> {
+        let is = *self.0.is.lock().unwrap();
+        match (is, request) {
+            (Is::Off, _) => Err(TransportError::Absent),
+            (Is::Starting, _) => Err(TransportError::Starting("It is not up yet.".into())),
+            (Is::On, HelperRequest::Info) => {
+                let info = HelperInfo {
+                    version: MIN_HELPER_VERSION.into(),
+                    api: HELPER_API,
+                    host: HelperHost::Linux,
+                    agent_exe: "made-up".into(),
+                };
+                let caller = CallerView {
+                    scope: Visibility::Full,
+                    tools: vec![],
+                };
+                Ok(HelperReply::About(info, caller))
+            }
+            (Is::On, HelperRequest::Audit(_)) => Ok(HelperReply::Entries(vec![])),
+            (Is::On, _) => Err(TransportError::Silent("The made-up helper reads nothing.".into())),
+        }
+    }
+}
+
+impl HelperInstaller for Reached {
+    fn install(&mut self, _: HelperAction) -> Result<(), String> {
+        self.0.asks(Is::On)
+    }
+    fn uninstall(&mut self) -> Result<(), String> {
+        self.0.asks(Is::Off)
+    }
+    fn may_be_registered(&self) -> bool {
+        *self.0.is.lock().unwrap() != Is::Off
     }
 }
 
@@ -255,8 +365,8 @@ pub(crate) struct Measures {
     value: Mutex<Option<f64>>,
     /// The graphics adapters that it lists, or why it can't.
     pub adapters: Mutex<Result<Vec<GpuAdapter>, String>>,
-    /// Where each run was to write.
-    pub scratch: Mutex<Vec<PathBuf>>,
+    /// What it was asked to measure.
+    pub asked: Mutex<Vec<ChildRequest>>,
 }
 
 impl Measures {
@@ -265,7 +375,7 @@ impl Measures {
             until_stopped: false,
             value: Mutex::new(Some(value)),
             adapters: Mutex::new(Ok(Vec::new())),
-            scratch: Mutex::default(),
+            asked: Mutex::default(),
         })
     }
 
@@ -274,7 +384,7 @@ impl Measures {
             until_stopped: true,
             value: Mutex::default(),
             adapters: Mutex::new(Ok(Vec::new())),
-            scratch: Mutex::default(),
+            asked: Mutex::default(),
         })
     }
 
@@ -295,7 +405,7 @@ impl BenchLauncher for Measures {
     }
 
     fn run(&self, request: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
-        self.scratch.lock().unwrap().push(request.scratch.clone());
+        self.asked.lock().unwrap().push(request.clone());
         if self.until_stopped {
             while events.stop().is_none() {
                 std::thread::sleep(Duration::from_millis(5));

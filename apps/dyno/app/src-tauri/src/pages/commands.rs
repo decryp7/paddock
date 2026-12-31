@@ -1,8 +1,8 @@
 //! What the command palette offers of the pages. Each command shows its page and does what a button there does, with the same refusals.
 
-use super::{dashboard, place, recorder, reports, why_slow, Place, Shows};
+use super::{alarms, dashboard, issues, place, recorder, reports, why_slow, Place};
 use crate::data;
-use gpui::{AnyView, App, Context, EventEmitter, Render};
+use gpui::{AnyView, App, Context, EventEmitter, Render, Window};
 use paddock_desktop::menus::{self, Entry};
 
 /// A button of a page that the palette can press.
@@ -42,9 +42,9 @@ impl Act {
         }
     }
 
-    /// Its page. `None`: that isn't built yet, so the palette doesn't offer it.
+    /// Its page. `None` only for a wrong id.
     pub fn place(self) -> Option<&'static Place> {
-        place(self.facts().0).filter(|place| matches!(place.shows, Shows::Page(_)))
+        place(self.facts().0)
     }
 
     fn command(self) -> menus::Command {
@@ -57,21 +57,16 @@ impl Act {
     }
 
     /// Does it on its page.
-    pub fn on(self, page: &AnyView, cx: &mut App) {
+    pub fn on(self, page: &AnyView, window: &mut Window, cx: &mut App) {
         match self {
             Act::RefreshHistory => with(page, cx, dashboard::Dashboard::renews_the_history),
             Act::RunWhySlow => why_slow::checks(cx).update(cx, why_slow::checks::Checks::run),
             Act::Capture => with(page, cx, recorder::Recorder::captures),
             Act::ExportReport => with(page, cx, reports::Reports::exports),
-            // Their pages take the line away that says so when they come.
-            Act::ReadSystemLogs | Act::ExportIssues | Act::AddAlarmRule => log::error!("no page does {self:?}"),
+            Act::AddAlarmRule => with(page, cx, |page: &mut alarms::Alarms, cx| page.adds_rule(window, cx)),
+            Act::ReadSystemLogs => with(page, cx, issues::Issues::reads_the_logs),
+            Act::ExportIssues => with(page, cx, issues::Issues::exports_once_read),
         }
-    }
-
-    /// Whether [`Act::on`] does it.
-    #[cfg(test)]
-    fn is_done(self) -> bool {
-        matches!(self, Act::RefreshHistory | Act::RunWhySlow | Act::Capture | Act::ExportReport)
     }
 }
 
@@ -103,12 +98,11 @@ pub(crate) mod tests {
     use gpui::test_support::Page;
     use gpui::TestAppContext;
 
-    /// The three that are missing today wait for "Issues" and "Alarms". When such a page comes, this asks for its command.
+    /// Each command is of a page that there is.
     #[test]
-    fn a_page_that_is_there_has_its_commands() {
+    fn each_command_has_its_page() {
         for act in Act::ALL {
-            assert!(place(act.facts().0).is_some(), "{act:?}");
-            assert_eq!(act.place().is_some(), act.is_done(), "{act:?}");
+            assert!(act.place().is_some(), "{act:?}");
             // Only names keep their capital behind the first word.
             let mut words = act.facts().2.split(' ');
             let capital = |word: &str| word.starts_with(char::is_uppercase);
@@ -187,6 +181,54 @@ pub(crate) mod tests {
         main.click("dashboard").click("reports").click("read-report");
         stage.until("the week is read again", || main.shows("report-time"));
         assert!(!stage.cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn a_rule_is_added_from_any_page(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        runs(&stage, &main, "add rule");
+        assert!(main.shows("page-alarms") && main.shows("add-rule"));
+        let of = main.window().window_id();
+        let form = stage
+            .cx
+            .read(|cx| paddock_desktop::dialogs::blocking(of, cx))
+            .expect("the form of a rule");
+        let form = Page::new("form", form, &stage.cx);
+        assert!(form.shows("rule-name"));
+        form.press("escape");
+    }
+
+    #[gpui::test]
+    fn the_issues_are_exported_from_any_page_once_they_are_read(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        // The agent can't answer as long as somebody else has its readings.
+        let shared = stage.agent.shared();
+        let held = shared.core.lock().unwrap();
+        runs(&stage, &main, "export for debrief");
+        assert!(main.shows("page-issues") && !stage.cx.did_prompt_for_new_path());
+        drop(held);
+        stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
+        stage.cx.simulate_new_path_selection(|_| None);
+        // A later look at the page exports nothing by itself.
+        main.click("dashboard").click("issues");
+        stage.cx.run_until_parked();
+        assert!(!stage.cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn the_logs_are_read_from_any_page(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        runs(&stage, &main, "read the system logs");
+        assert!(main.shows("page-issues"));
+        stage.until("the agent has the job", || match stage.link().call(Request::Jobs) {
+            Ok(Reply::Jobs(jobs)) => !jobs.is_empty(),
+            other => panic!("{other:?}"),
+        });
+        stage.until("the page says how it ended", || main.shows("issues-say"));
+        main.click("dismiss");
     }
 
     #[gpui::test]

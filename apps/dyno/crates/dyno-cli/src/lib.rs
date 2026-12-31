@@ -180,7 +180,14 @@ fn execute(agent: &dyn Agent, i: &Invocation) -> Result<String, Problem> {
                 ..Default::default()
             };
             match agent.call(Request::Alarms { filter })? {
-                Reply::Alarms(a) => Ok(data(json, &a, || render::alarms_text(&a))),
+                Reply::AlarmList(l) if l.alarms.is_empty() && !l.not_read.is_empty() => Err(Problem::Failed(l.not_read.join(" "))),
+                Reply::AlarmList(l) => {
+                    // The JSON is the list alone, as scripts know it.
+                    if json {
+                        l.not_read.iter().for_each(|why| eprintln!("dyno: {why}"));
+                    }
+                    Ok(data(json, &l.alarms, || render::alarms_text(&l)))
+                }
                 _ => Err(unexpected()),
             }
         }
