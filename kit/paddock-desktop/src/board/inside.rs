@@ -77,7 +77,8 @@ pub fn moves_first(
                 "end" => end,
                 _ => return,
             };
-            by_key.set_offset(point(at.x, to.clamp(end, px(0.0))));
+            // GPUI keeps it between the beginning and the end.
+            by_key.set_offset(point(at.x, to));
             cx.stop_propagation();
             window.refresh();
         })
