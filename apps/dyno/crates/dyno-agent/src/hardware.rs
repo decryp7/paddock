@@ -671,7 +671,7 @@ mod tests {
         assert!(r.begin(Duration::ZERO), "idle again: the next request starts a read");
     }
 
-    /// Flaky in run 9602 (`asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds`): a request with
+    /// Flaky in run 9602 (`asking_for_the_tool_offer_reads_the_disks_again_at_once`, which asked twice then): a request with
     /// a gap that came while the read it follows was still running (it began a moment ago, inside the gap) was remembered, and a second
     /// read ran, so "not more than every 30 seconds" held only when the first read had already ended. The gap is judged first; the
     /// huge gap makes the test independent of the clock.

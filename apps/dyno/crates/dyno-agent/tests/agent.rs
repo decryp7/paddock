@@ -1963,7 +1963,7 @@ mod widget_layouts {
 }
 
 #[test]
-fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds() {
+fn asking_for_the_tool_offer_reads_the_disks_again_at_once() {
     use dyno_core::hardware::DrivesRead;
     use dyno_core::metrics::Reading;
     use dyno_core::ports::DiskWearSource;
@@ -1987,13 +1987,18 @@ fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_eve
         Box::new(FakeBattery(Reading::unavailable("none"))),
     );
     let before = reads.load(Ordering::SeqCst);
-    assert!(matches!(ask(&peer, Request::ToolOffer).unwrap(), Reply::ToolOffer(_)));
-    // The re-read runs on its own thread.
-    paddock_testkit::wait_until("the disks to be read again", || reads.load(Ordering::SeqCst) > before);
-    // Asked again before the time is up: no second read. The number of reads doesn't show it, because the agent also reads by itself,
-    // 20 s after its start.
+    let asks = || assert!(matches!(ask(&peer, Request::ToolOffer).unwrap(), Reply::ToolOffer(_)));
+    asks();
+    // The answer comes after a read has begun, so another one is refused. Judged before the wait: the agent also reads by itself, 20 s
+    // after its start, and that read would be taken for the one that was asked for.
     // clock: data — the shortest time between two reads, longer than any test may run
     assert!(!dyno_agent::hardware::request_reread(&s, std::time::Duration::from_secs(3600)));
+    // The read runs on a thread of its own. On a slow machine the agent's own read can have begun with the sources from before, and the
+    // request was refused because of it: asked until these sources are read.
+    paddock_testkit::wait_until("the disks to be read again", || {
+        asks();
+        reads.load(Ordering::SeqCst) > before
+    });
 }
 
 // clock: data — how often the agent looks at its file
