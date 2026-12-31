@@ -89,6 +89,10 @@ fn filled(cx: &TestAppContext) -> (Stage, Page, gpui::Entity<super::Recorder>) {
         })
     });
     answers(&stage, &view);
+    // They stand above the captures, and what is below moves when they come. A test that asks for two places would see two pictures.
+    stage.until("the settings are known", || {
+        main.shows("record") && stage.cx.read(crate::pages::told::at_rest)
+    });
     (stage, main, view)
 }
 
@@ -134,9 +138,6 @@ fn a_click_reaches_the_button_when_the_settings_come_under_it(cx: &mut TestAppCo
     let top = || main.bounds("to-peak").unwrap().top();
     main.click_at(stage_point(&main));
     assert_ne!(chosen(), Some(second(5)));
-    stage.until("the settings are known", || {
-        main.shows("record") && stage.cx.read(crate::pages::told::at_rest)
-    });
     let told = stage.cx.read(|cx| view.read(cx).settings.clone());
     let puts = |live| {
         stage.cx.update(|cx| {
