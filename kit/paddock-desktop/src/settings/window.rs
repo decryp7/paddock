@@ -215,7 +215,13 @@ impl View {
                 }
                 self.store_typed(name, window, cx).detach();
             }
-            InputEvent::Blur => self.store_typed(name, window, cx).detach(),
+            // The press on something else took the keyboard. What comes of storing must not move that away before the release.
+            InputEvent::Blur => {
+                let name = name.clone();
+                gpui::press::after(self, window, cx, move |view, window, cx| {
+                    view.store_typed(&name, window, cx).detach()
+                });
+            }
             InputEvent::Focus => {}
         }
     }

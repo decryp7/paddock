@@ -25,6 +25,7 @@ use gpui::component::IconName;
 use gpui::component::scroll::ScrollableElement;
 use gpui::menu;
 use gpui::prelude::FluentBuilder;
+use gpui::press::steady;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
@@ -137,6 +138,7 @@ struct Part {
     spot: Option<Spot>,
 }
 
+#[derive(Clone)]
 struct Said {
     text: SharedString,
     /// Something was refused or went wrong.
@@ -736,10 +738,14 @@ impl<T: Tiles> Render for Board<T> {
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         let bar = self.bar(cx);
-        let said = self.said.as_ref().filter(|_| !self.editing);
-        let said = said.map(|s| self.line("board-said", s.text.clone(), s.bad, cx).flex_none().pb(space.s3));
+        let said = self.said.clone().filter(|_| !self.editing);
         let notes = self.view.iter().flat_map(|v| &v.notes);
-        let notes = notes.map(|n| self.line("board-note", n.message.clone().into(), true, cx).flex_none().pb(space.s3));
+        let notes: Vec<_> = notes.map(|n| SharedString::from(n.message.clone())).collect();
+        let (said, notes) = steady("board-lines", (said, notes), window, cx);
+        let said = said.map(|s| self.line("board-said", s.text, s.bad, cx).flex_none().pb(space.s3));
+        let notes = notes
+            .into_iter()
+            .map(|n| self.line("board-note", n, true, cx).flex_none().pb(space.s3));
         let notes: Vec<_> = notes.collect();
         let empty = self.view.as_ref().is_some_and(|v| v.layout.placements.is_empty());
         let body = match (&self.view, &self.trouble) {

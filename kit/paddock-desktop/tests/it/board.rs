@@ -215,6 +215,15 @@ struct Shown {
     options: Rc<RefCell<Vec<String>>>,
 }
 
+/// A window has this place in it, as a frame brings it.
+struct Whole(Entity<Board<Program>>);
+
+impl Render for Whole {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(gpui::focus::base(window, cx)).child(self.0.clone())
+    }
+}
+
 fn show(cx: &TestAppContext, make: impl FnOnce(Program, &mut Context<Board<Program>>) -> Board<Program> + 'static) -> Shown {
     let known = Rc::<Known>::default();
     let program = Program(known.clone());
@@ -225,7 +234,7 @@ fn show(cx: &TestAppContext, make: impl FnOnce(Program, &mut Context<Board<Progr
         drop(windows::show("main", WindowOptions::default(), cx, move |_, cx| {
             let board = cx.new(|cx| make(program, cx).in_zone(TimeZone::UTC));
             *made.borrow_mut() = Some(board.clone());
-            board
+            cx.new(|_| Whole(board))
         }));
     });
     let board: Entity<Board<Program>> = place.borrow_mut().take().unwrap();
@@ -688,6 +697,30 @@ fn the_keys_move_what_is_in_a_widget(cx: &mut TestAppContext) {
     assert!(inside() > end && inside() < start);
     app.page.press("home");
     assert_eq!(inside(), start);
+}
+
+/// A line above the widgets, such as that the keeper is away, may come at any moment.
+#[gpui::test]
+fn a_line_above_the_widgets_takes_no_click_away(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    let button = WidgetState::Empty {
+        title: "Nothing here".into(),
+        detail: String::new(),
+        next: act("Look again", "look"),
+        calm: false,
+    };
+    app.say("load", button);
+    let at = app.page.bounds("board-act-load");
+    app.page.hold("board-act-load", 0.0, 0.0);
+    keeper.down.set(true);
+    app.with(Board::reload);
+    app.later();
+    assert_eq!(app.page.bounds("board-act-load"), at);
+    app.page.release();
+    assert_eq!(*app.known.acted.borrow(), ["look"]);
+    assert!(app.page.shows("board-said"));
 }
 
 #[gpui::test(iterations = 20)]
