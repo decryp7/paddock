@@ -470,6 +470,14 @@ mod tests {
         let t = "\"(PDH-CSV 4.0)\",\"\\\\PC\\GPU Engine(pid_9_luid_0x0_0x1_phys_0_eng_0_engtype_3D)\\Utilization Percentage\"\n\"10/23/2026 10:00:00.1\",\"12.5\"\n";
         let g = gpu_report(&Scripted::new(vec![ok(t)]), "windows", Duration::ZERO);
         assert_eq!(g.processes[0].pid, 9);
+        let idle = gpu_report(
+            &Scripted::new(vec![ok("\"(PDH-CSV 4.0)\",\"\\\\PC\\x\"\n")]),
+            "windows",
+            Duration::ZERO,
+        );
+        assert_eq!((idle.processes.len(), idle.unavailable), (0, None), "nothing uses it");
+        let odd = gpu_report(&Scripted::new(vec![ok("Error: no such counter")]), "windows", Duration::ZERO);
+        assert!(odd.unavailable.is_some(), "an answer that says nothing is not an idle GPU");
 
         let g = gpu_report(
             &Scripted::new(vec![ok("# gpu pid type sm mem enc dec fb command\n0 7 G 10 2 - - 50 x\n")]),
@@ -489,10 +497,16 @@ mod tests {
     fn software_per_os() {
         let sp = r#"{"SPApplicationsDataType":[{"_name":"Safari","version":"26"}]}"#;
         assert_eq!(software_list(&Scripted::new(vec![ok(sp)]), "macos").unwrap().items.len(), 1);
-        assert!(software_list(&Scripted::new(vec![fail("x")]), "macos").is_err());
+        for odd in [fail("x"), ok("no list"), ok("{}")] {
+            assert!(software_list(&Scripted::new(vec![odd]), "macos").is_err());
+        }
         let reg = "HKEY_LOCAL_MACHINE\\x\n    DisplayName    REG_SZ    Editor\n";
         let w = software_list(&Scripted::new(vec![ok(reg), fail("no key"), ok("")]), "windows").unwrap();
         assert_eq!(w.items.len(), 1);
+        let gap = w.left_out.expect("one of the three places is missing");
+        assert!(gap.contains("could not be read: ") && gap.contains("no key"), "{gap}");
+        let all = software_list(&Scripted::new(vec![ok(reg), ok(""), ok("")]), "windows").unwrap();
+        assert_eq!(all.left_out, None);
         assert!(software_list(&Scripted::new(vec![fail("a"), fail("b"), fail("c")]), "windows").is_err());
         let l = software_list(&Scripted::new(vec![fail("no dpkg"), ok("bash\t5.2-1\n")]), "linux").unwrap();
         assert_eq!(l.items[0].name, "bash");
