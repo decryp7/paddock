@@ -496,6 +496,19 @@ mod tests {
     }
 
     #[test]
+    fn two_widgets_with_one_counter_ask_for_it_once() {
+        let of = |kind, path: &str| DashboardWidget::new(kind, Metric::PerfCounter(path.into()));
+        let widgets = [
+            of(DashboardKind::Graph, "\\Memory\\Free"),
+            of(DashboardKind::BigNumber, "\\Memory\\Free"),
+            of(DashboardKind::Bars, "\\Memory\\Used"),
+        ];
+        let mut known = Known::default();
+        known.sees(widgets.iter());
+        assert_eq!(known.paths(), ["\\Memory\\Free", "\\Memory\\Used"]);
+    }
+
+    #[test]
     fn news_asks_again_also_while_a_question_is_open() {
         let (mut known, start) = (Known::default(), Instant::now());
         known.sees([widget(DashboardKind::Events)].iter());

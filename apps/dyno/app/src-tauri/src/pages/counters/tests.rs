@@ -7,13 +7,14 @@ use crate::pages::saved;
 
 use dyno_core::counters::{CounterKind, CounterObjectList, CounterSeries, CounterSettings, CounterUnit};
 use dyno_core::ports::PlatformError;
-use dyno_core::protocol::{Request, TimelineEvent, TimelineEventKind};
+use dyno_core::protocol::{Reply, Request, TimelineEvent, TimelineEventKind};
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::DynoSurface;
+use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit};
 use dyno_platform::counters::Entry;
 use gpui::number::Region;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
+use paddock_widgets::Edit;
 use std::time::Duration;
 
 fn british() -> Region {
@@ -226,6 +227,8 @@ fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
     };
     look("used");
     stage.until("it is found", || main.shows("1\u{a0}match") && main.shows("Used"));
+    main.click("chart \\Memory\\Used");
+    stage.until("its value came", || main.shows("1 of 32") && main.shows("7\u{a0}B"));
     let held = stage.agent.fake.counters.hold();
     look("nothing like it");
     assert!(!main.shows("1\u{a0}match"), "what was found for other words is no answer to these");
@@ -295,7 +298,56 @@ fn a_counter_goes_to_the_dashboard(cx: &mut TestAppContext) {
     stage.until("it is there", || main.shows("Added to the dashboard"));
     let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
     let layout = format!("{:?}", commands.layout(DynoSurface::Dashboard).unwrap());
-    assert!(layout.contains(r#"PerfCounter("\\Memory\\Free")"#), "{layout}");
+    assert!(layout.contains(r#"kind: Graph, metric: PerfCounter("\\Memory\\Free")"#), "{layout}");
+}
+
+/// What the agent refuses is said, with the way out.
+#[gpui::test]
+fn a_dashboard_without_a_free_place_says_so(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+    let one_more = || {
+        let add = Edit::Add {
+            widget: DashboardWidget::new(DashboardKind::Graph, Metric::CpuTotal),
+            span: None,
+            at: None,
+        };
+        commands.edit_layout(SurfaceEdit::Dashboard(add), None)
+    };
+    let added = (0..40).take_while(|_| one_more().is_ok()).count();
+    assert!((1..40).contains(&added), "{added}");
+    main.click_other("row-0").click("Add to the dashboard");
+    stage.until("it says why", || {
+        main.shows("At most 32 widgets fit in the dashboard; remove one first.")
+    });
+    assert!(!main.shows("Added to the dashboard"));
+}
+
+/// Each entry of a counter's menu does what it says, to this counter and no other.
+#[gpui::test]
+fn the_menu_of_a_counter_acts_on_that_counter(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free").click("chart \\Memory\\Used");
+    stage.until("both values came", || main.shows("5\u{a0}B") && main.shows("7\u{a0}B"));
+    let pinned = || {
+        let Ok(Reply::Settings(kept)) = stage.link().call(Request::Settings) else {
+            panic!("the agent has settings")
+        };
+        kept.counters.pinned
+    };
+    main.click_other("row-0").click("Pin");
+    stage.until("it is pinned", || main.shows("Counter pinned"));
+    main.click_other("row-1").click("Pin");
+    stage.until("both are pinned", || pinned().len() == 2);
+    main.click_other("row-0").click("Unpin");
+    stage.until("one is pinned", || pinned() == ["\\Memory\\Used"]);
+    main.click_other("row-0").click("Stop charting");
+    stage.until("the other stays", || main.shows("1 of 32") && main.shows("7\u{a0}B"));
+    assert!(!main.shows("5\u{a0}B"));
 }
 
 /// A pin is in the settings that the agent has, and it is seen when the counter isn't charted.
@@ -332,6 +384,31 @@ fn a_set_is_saved_and_comes_back_after_its_deletion(cx: &mut TestAppContext) {
     stage.until("it is counted again", || main.shows("Sets (1) ▾"));
     main.click("counter-sets");
     assert!(main.shows("My disks (1)"));
+}
+
+/// The menu of the sets asks for a name too, and "Cancel" and Escape save nothing.
+#[gpui::test]
+fn a_set_without_a_name_is_not_saved(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    for leaves in ["no-set", "escape"] {
+        main.click("counter-sets").click("Save charted counters as a set…");
+        main.type_text("My disks");
+        assert!(main.shows("save-set"));
+        if leaves == "escape" {
+            main.press(leaves);
+        } else {
+            main.click(leaves);
+        }
+        assert!(!main.shows("save-set"), "{leaves}");
+        let Ok(Reply::Settings(kept)) = stage.link().call(Request::Settings) else {
+            panic!("the agent has settings")
+        };
+        assert!(kept.counters.sets.is_empty(), "{leaves}");
+    }
+    main.click("counter-sets");
+    assert!(main.shows("Save charted counters as a set…") && !main.shows("My disks (1)"));
 }
 
 /// The charted values are asked for again when another agent answers, and what the person charted and opened stays. The list of counters may
@@ -379,7 +456,8 @@ fn the_chosen_instance_stays(cx: &mut TestAppContext) {
     main.click("open Drives");
     stage.until("all together first", || main.shows("chart \\Drives(_Total)\\Reads"));
     main.click("instance").press("down down enter");
-    assert!(main.shows("chart \\Drives(Work)\\Reads"));
+    main.click("chart \\Drives(Work)\\Reads");
+    assert!(main.shows("1 of 32"));
     let before = stage.link().connection().unwrap().number;
     stage.link().reconnect();
     stage.until("it is connected again", || {
@@ -387,6 +465,8 @@ fn the_chosen_instance_stays(cx: &mut TestAppContext) {
     });
     stage.until("its counters came again", || main.shows("chart \\Drives(Work)\\Reads"));
     assert!(!main.shows("chart \\Drives(_Total)\\Reads"));
+    main.click("all-objects");
+    assert!(main.shows("open Drives") && !main.shows("chart \\Drives(Work)\\Reads"));
 }
 
 /// One counter more is no reason to call the others old.
