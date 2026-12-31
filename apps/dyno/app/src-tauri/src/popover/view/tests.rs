@@ -214,3 +214,28 @@ fn the_keys_reach_what_grew_below_the_edge(cx: &mut TestAppContext) {
     shown.page.press("tab end");
     assert!(top() < before);
 }
+
+/// An agent that is there and says nothing is not called stopped.
+#[gpui::test]
+fn a_widget_without_values_says_what_the_agent_does(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shown = Shown::new(&stage);
+    let says = |kind| {
+        let set = |popup: &mut Popup, cx: &mut Context<Popup>| {
+            popup.values.surface.placements.retain(|p| p.id.as_str() != "cpu-memory");
+            popup.values.notice_kind = kind;
+            cx.notify();
+        };
+        stage.cx.update(|cx| shown.popup.update(cx, set));
+        stage.cx.run_until_parked();
+        [
+            "cpu-memory-waits",
+            "Not known while the agent is stopped.",
+            "Not known while the agent sends nothing.",
+        ]
+        .map(|words| shown.page.shows(words))
+    };
+    assert_eq!(says(None), [true, false, false]);
+    assert_eq!(says(Some(PopoverNoticeKind::AgentStopped)), [false, true, false]);
+    assert_eq!(says(Some(PopoverNoticeKind::AgentSilent)), [false, false, true]);
+}
