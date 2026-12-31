@@ -3,7 +3,7 @@
 use gpui::button::{Button, Kind};
 use gpui::component::Disableable;
 use gpui::menu::{self, At, Entry};
-use gpui::press::Clicks;
+use gpui::press::{Clicks, twins};
 use gpui::table::{Branch, Column, Event, Rows, Table};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
@@ -364,5 +364,60 @@ fn a_double_click_opens_the_row_that_the_first_click_chose(cx: &mut TestAppConte
         });
         assert_eq!(*opened.borrow(), expected);
         drop(heard);
+    }
+}
+
+/// Things with the same name.
+struct Twins {
+    did: Did,
+    menu: menu::Open,
+}
+
+impl Render for Twins {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let areas = ["first", "second", "third"].map(|which| {
+            let did = self.did.clone();
+            let area = div().id("twin").debug_selector(move || which.into()).size(px(40.0));
+            area.clicks("the same", move |_, _, _| did.borrow_mut().push(which.into()))
+        });
+        div().size_full().children(areas).children(menu::shown(&self.menu))
+    }
+}
+
+/// Two folders, or two layouts, may have one name. Whatever stands under the pointer does its own work, never that of the other one.
+#[gpui::test]
+fn of_two_with_one_name_the_pressed_one_is_clicked(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let did = Did::default();
+    let given = did.clone();
+    let window = crate::open(&cx, move |_| Twins { did: given, menu: None });
+    let page = Page::new("twins", window.into(), &cx);
+    page.resize(600.0, 400.0);
+    page.click("second").click("third").click("first");
+    assert_eq!(did.take(), ["second", "third", "first"]);
+    // A test of a window can ask for them.
+    let same = cx.update(twins);
+    assert!(same.len() == 1 && same[0].ends_with("twin.pressed"), "{same:?}");
+    for ticked in 0..3 {
+        for place in 0..3_usize {
+            let given = did.clone();
+            let opens = move |twins: &mut Twins, window: &mut Window, cx: &mut Context<Twins>| {
+                let entry = |i: usize| {
+                    let did = given.clone();
+                    Entry::new("src", move |_, _| did.borrow_mut().push(i.to_string())).checked(i == ticked)
+                };
+                let at = At::Point(point(px(200.0), px(20.0)));
+                menu::open([0, 1, 2].map(entry), at, None, |t: &mut Twins| &mut t.menu, twins, window, cx);
+            };
+            window.update(&mut cx.clone(), opens).unwrap();
+            cx.run_until_parked();
+            // The name leads to one of the three, so the place is reckoned from the menu's own.
+            let menu = page.bounds("menu-0").unwrap();
+            let row = menu.size.height / 3.0;
+            page.click_at(point(menu.center().x, menu.top() + row * (place as f32 + 0.5)));
+            assert_eq!(did.take(), [place.to_string()], "the one with the tick is {ticked}");
+            // The areas behind it are drawn as well.
+            assert_eq!(cx.update(twins).len(), 1);
+        }
     }
 }

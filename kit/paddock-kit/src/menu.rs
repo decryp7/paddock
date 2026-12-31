@@ -493,7 +493,8 @@ impl Menu {
         };
         let chooses = cx.listener(move |menu: &mut Self, _: &ClickEvent, window, cx| menu.choose(level, i, false, window, cx));
         label(line)
-            .id(SharedString::from(format!("entry {}", entry.id)))
+            // An open menu doesn't change, and two entries may have the same words.
+            .id(("entry", i))
             .debug_selector(move || id.to_string())
             .role(role)
             .aria_label(entry.label.clone())
