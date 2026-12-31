@@ -403,7 +403,7 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
 /// program is the test's own stand-in and would run for 50 s.
 #[test]
 fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
-    struct Slow(Mutex<std::sync::mpsc::Sender<()>>);
+    struct Slow(Mutex<std::sync::mpsc::Sender<Option<String>>>);
     impl ToolRunner for Slow {
         fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
             let sleeps = if cfg!(windows) {
@@ -411,8 +411,10 @@ fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
             } else {
                 dyno_platform::runner::tool("sleep", &["50"])
             };
-            self.0.lock().unwrap().send(()).unwrap();
-            dyno_platform::runner::SystemRunner.run_tool(&sleeps, Duration::from_secs(60))
+            self.0.lock().unwrap().send(None).unwrap();
+            let answer = dyno_platform::runner::SystemRunner.run_tool(&sleeps, Duration::from_secs(60));
+            self.0.lock().unwrap().send(Some(format!("{answer:?}"))).unwrap();
+            answer
         }
     }
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
@@ -441,6 +443,11 @@ fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
     }
     h.running.take().unwrap().stop();
     assert_eq!(sleepers(), [], "it has ended with the agent");
+    let answer = starts.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+    assert!(
+        answer.contains("Dyno is stopping"),
+        "a program that was ended has said nothing: {answer}"
+    );
 }
 
 /// A program that changes something: the stop gives it its 2 seconds, doesn't end it, and then goes on without it.

@@ -29,7 +29,7 @@ const EACH: Duration = Duration::from_secs(60);
 const STARTS_WITHIN: Duration = Duration::from_secs(180);
 
 const READS_ONLY: &str = "It reads system details that need administrator rights. It installs or removes only itself. On Windows it also \
-     installs the disk-health tool when you ask; on macOS and Linux it also sets Dyno's own scheduled wakes.";
+     installs the disk-health tool when you ask; on macOS, and on Linux with the .deb package, it also sets Dyno's own scheduled wakes.";
 const CANCEL: &str = "Cancel works until the system asks for your permission. If you choose Cancel or No there instead, nothing is \
      installed or changed.";
 const STILL_STARTING: &str = "It is still starting, which takes longer than usual. Check again, or repair the helper.";
