@@ -1,10 +1,10 @@
 use super::art::{self, Art};
 use super::chip::{apple_package, is_apple, soldered, Package, Part};
-use super::model::{cores, drive, facts, hint_tone, kind_and_speed, maker, slots, speed, tags, Drive, Slot, Slots};
+use super::model::{cell, cores, drive, facts, hint_tone, maker, slots, speed, tags, Drive, Slot, Slots};
 use crate::data::{Asked, Came, Counts, From, How, Question};
 use crate::pages::parts::{badge, card, column, heading, in_place, note, row, said, text, title, Tone};
 use crate::pages::source::source;
-use crate::pages::words::{memory, NOTHING};
+use crate::pages::words::{memory, Short};
 use dyno_core::inventory::{FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, SystemInventory};
 use dyno_core::protocol::{Reply, Request};
 use gpui::button::{Button, Kind};
@@ -71,21 +71,15 @@ impl Rows for Modules {
     }
 
     fn text(&self, place: u64, column: &'static str, cx: &App) -> SharedString {
-        let Some(slot) = self.0 .0.get(place as usize) else {
-            return SharedString::default();
-        };
-        let or = |text: &Option<String>| text.clone().unwrap_or_else(|| NOTHING.into());
-        match (column, &slot.module) {
-            ("slot", _) => slot.name.clone(),
-            ("size", None) => "Empty".into(),
-            (_, None) => String::new(),
-            ("size", Some(m)) => memory(m.capacity_bytes, Region::get(cx)),
-            ("type", Some(m)) => m.kind.label().into(),
-            ("speed", Some(m)) => kind_and_speed(m),
-            ("maker", Some(m)) => or(&m.manufacturer),
-            (_, Some(m)) => or(&m.part_number),
+        let slot = self.0 .0.get(place as usize);
+        slot.map_or_else(SharedString::default, |slot| cell(slot, column, Region::get(cx)).text())
+    }
+
+    fn cell(&self, place: u64, column: &'static str, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        match cell(self.0 .0.get(place as usize)?, column, Region::get(cx)) {
+            Short::Says(_) => None,
+            sign => Some(sign.draw(cx)),
         }
-        .into()
     }
 }
 

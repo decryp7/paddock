@@ -1,8 +1,8 @@
 //! The memory slots as they are drawn, and the words beside the drawings.
 
 use crate::pages::parts::Tone;
-use crate::pages::words::{count, frequency, memory};
-use dyno_core::inventory::{CpuInfo, FormFactor, Hint, HintKind, MemoryArray, MemoryModule};
+use crate::pages::words::{count, frequency, memory, Short};
+use dyno_core::inventory::{CpuInfo, FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryModule};
 use gpui::number::Region;
 use std::cmp::Ordering;
 
@@ -220,6 +220,32 @@ pub(super) fn kind_and_speed(m: &MemoryModule) -> String {
     m.running_mts()
         .filter(|n| *n > 0)
         .map_or_else(|| kind.to_owned(), |mts| format!("{kind}-{mts}"))
+}
+
+/// A cell of the table of the modules.
+pub(super) fn cell(slot: &Slot, column: &str, region: &Region) -> Short {
+    let Some(m) = &slot.module else {
+        return match column {
+            "slot" => Short::Says(slot.name.clone().into()),
+            "size" => Short::Says("Empty".into()),
+            // Nothing is in this slot, so there is no type, no speed and no maker.
+            _ => Short::Nothing,
+        };
+    };
+    match column {
+        "slot" => Short::Says(slot.name.clone().into()),
+        "size" => Short::Says(memory(m.capacity_bytes, region).into()),
+        "type" => Short::or(
+            (m.kind != MemoryKind::Unknown).then(|| m.kind.label()),
+            "The computer doesn't tell of which type this module is.",
+        ),
+        "speed" => Short::or(
+            m.running_mts().filter(|n| *n > 0).map(|_| kind_and_speed(m)),
+            "The computer doesn't tell how fast this module runs.",
+        ),
+        "maker" => Short::or(m.manufacturer.clone(), "This module doesn't tell who made it."),
+        _ => Short::or(m.part_number.clone(), "This module doesn't tell its part number."),
+    }
 }
 
 /// "Kingston · KVR32N22D8/16".

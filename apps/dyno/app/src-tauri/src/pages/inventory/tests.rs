@@ -1,8 +1,9 @@
 use super::art::{flash_chips, module, processor, socket, Art, Rect, COLORS};
 use super::chip::{apple, apple_package, cells, is_apple, soldered, split, Apple, Tier};
-use super::model::{by_name, channel, cores, drive, facts, kind_and_speed, maker, others, slots, speed, tags, Drive};
+use super::model::{by_name, cell, channel, cores, drive, facts, kind_and_speed, maker, others, slots, speed, tags, Drive, Slot};
 use crate::app::tests::Stage;
 use crate::pages::parts::Tone;
+use crate::pages::words::Short;
 use dyno_core::inventory::{memory_hints, CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryModule};
 use dyno_core::metrics::DiskSample;
 use dyno_core::time::Timestamp;
@@ -233,6 +234,56 @@ fn an_apple_chip_is_known_by_its_name() {
     ] {
         assert_eq!((apple(name), split(apple(name), cores)), (chip, are), "{name}");
         assert_eq!(is_apple(name), name.starts_with("Apple"));
+    }
+}
+
+/// Not known is "?" with its reason; in a free slot there is no maker, and that is another sign.
+#[test]
+fn a_cell_tells_not_known_from_there_is_none() {
+    let of = |module| Slot {
+        name: "DIMM_A1".into(),
+        channel: None,
+        module,
+        hint: None,
+        paired: false,
+    };
+    let untold = MemoryModule {
+        kind: MemoryKind::Unknown,
+        speed_mts: None,
+        configured_speed_mts: None,
+        manufacturer: None,
+        part_number: None,
+        ..stick("DIMM_A1", 16)
+    };
+    for (column, told, unknown, free) in [
+        ("slot", "DIMM_A1", None, Some("DIMM_A1")),
+        ("size", "16 GB", None, Some("Empty")),
+        (
+            "type",
+            "DDR4",
+            Some("The computer doesn't tell of which type this module is."),
+            None,
+        ),
+        (
+            "speed",
+            "DDR4-3200",
+            Some("The computer doesn't tell how fast this module runs."),
+            None,
+        ),
+        ("maker", "Example", Some("This module doesn't tell who made it."), None),
+        ("part", "EX-16", Some("This module doesn't tell its part number."), None),
+    ] {
+        let cell = |module| cell(&of(module), column, &british());
+        assert_eq!(cell(Some(stick("DIMM_A1", 16))).text().replace('\u{a0}', " "), told);
+        match unknown {
+            Some(why) => assert_eq!(cell(Some(untold.clone())), Short::NotKnown(why.into())),
+            None => assert!(matches!(cell(Some(untold.clone())), Short::Says(_)), "{column}"),
+        }
+        assert_eq!(
+            cell(None),
+            free.map_or(Short::Nothing, |words| Short::Says(words.into())),
+            "{column}"
+        );
     }
 }
 

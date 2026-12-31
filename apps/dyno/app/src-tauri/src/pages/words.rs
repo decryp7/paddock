@@ -1,13 +1,99 @@
 //! How the pages write what the agent tells.
 
 use crate::dto::ErrorCode;
+use dyno_core::metrics::Reading;
 use dyno_core::process::UnavailableReason;
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use gpui::number::{Region, Thousand};
+use gpui::theme::Theme;
+use gpui::tip::tip;
+use gpui::{div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled};
 use jiff::tz::TimeZone;
 
-/// What stands for a value that isn't there at all.
+/// What stands for a value that isn't there at all: there is none. For one that nobody knows, take [`Short`].
 pub(crate) const NOTHING: &str = "–";
+
+/// What stands for a value that isn't known.
+const NOT_KNOWN: &str = "?";
+
+/// A value where there is room for nothing else: a cell of a table, a tile. "Not known" and "there is none" never look alike, and neither
+/// looks like 0, empty or off. Where there is room for a sentence, the sentence with the reason stands there instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Short {
+    /// The value, as a person reads it.
+    Says(SharedString),
+    /// There is none.
+    Nothing,
+    /// Nobody knows it, for this reason.
+    NotKnown(SharedString),
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "the Firewall page and the options take them"))]
+impl Short {
+    /// A value that there always is.
+    pub fn of<T, S: Into<SharedString>>(reading: &Reading<T>, says: impl FnOnce(&T) -> S) -> Self {
+        match reading {
+            Reading::Available(value) => Self::Says(says(value).into()),
+            Reading::Unavailable(why) => Self::NotKnown(why.clone().into()),
+        }
+    }
+
+    /// A value that some have and others don't.
+    pub fn if_any<T, S: Into<SharedString>>(reading: &Reading<Option<T>>, says: impl FnOnce(&T) -> S) -> Self {
+        match reading {
+            Reading::Available(Some(value)) => Self::Says(says(value).into()),
+            Reading::Available(None) => Self::Nothing,
+            Reading::Unavailable(why) => Self::NotKnown(why.clone().into()),
+        }
+    }
+}
+
+impl Short {
+    /// A value, or why nobody knows it.
+    pub fn or(value: Option<impl Into<SharedString>>, why: &'static str) -> Self {
+        value.map_or(Self::NotKnown(why.into()), |words| Self::Says(words.into()))
+    }
+
+    /// What is copied, exported and searched: words, never the sign.
+    pub fn text(&self) -> SharedString {
+        match self {
+            Self::Says(words) => words.clone(),
+            Self::Nothing => NOTHING.into(),
+            Self::NotKnown(_) => "not known".into(),
+        }
+    }
+
+    /// Where it stands when a table is sorted, in either order: the values, then those that have none, then those that aren't known.
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::Says(_) => 0,
+            Self::Nothing => 1,
+            Self::NotKnown(_) => 2,
+        }
+    }
+
+    /// The sign or the words, and what stands under the pointer.
+    fn sign(&self) -> (SharedString, Option<String>) {
+        match self {
+            Self::Says(words) => (words.clone(), None),
+            Self::Nothing => (NOTHING.into(), None),
+            Self::NotKnown(why) => (NOT_KNOWN.into(), Some(format!("Not known: {why}"))),
+        }
+    }
+
+    /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button.
+    pub fn draw(&self, cx: &App) -> AnyElement {
+        match self.sign() {
+            (words, None) => div().min_w(px(0.0)).truncate().child(words).into_any_element(),
+            (sign, Some(why)) => div()
+                .id("not-known")
+                .text_color(Theme::get(cx).colors.text_muted)
+                .tooltip(tip(why))
+                .child(sign)
+                .into_any_element(),
+        }
+    }
+}
 
 /// Of 100: "0.4 %", "12 %".
 pub(crate) fn percent(value: f64, region: &Region) -> String {
@@ -128,6 +214,39 @@ pub(crate) fn hint(code: ErrorCode) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn not_known_and_none_never_look_alike() {
+        let on = |on: &bool| if *on { "Yes" } else { "No" };
+        assert_eq!(Short::of(&Reading::Available(false), on), Short::Says("No".into()));
+        let why = || "The helper is off.".to_string();
+        assert_eq!(
+            Short::of(&Reading::Unavailable(why()), on),
+            Short::NotKnown("The helper is off.".into())
+        );
+
+        let ports = |ports: &String| ports.clone();
+        let all = [
+            Reading::Unavailable(why()),
+            Reading::Available(None),
+            Reading::Available(Some("443".to_string())),
+        ];
+        let mut all = all.map(|reading| Short::if_any(&reading, ports));
+        all.sort_by_key(Short::rank);
+        assert_eq!(
+            all.each_ref().map(Short::text),
+            ["443", "–", "not known"],
+            "what nobody knows is the last"
+        );
+        assert_eq!(
+            all.each_ref().map(Short::sign),
+            [
+                ("443".into(), None),
+                ("–".into(), None),
+                ("?".into(), Some("Not known: The helper is off.".into()))
+            ]
+        );
+    }
 
     #[test]
     fn numbers_are_written_as_the_region_writes_them() {

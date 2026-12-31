@@ -2,9 +2,9 @@
 
 use super::model::{names, object, value};
 use super::view::Counters;
-use crate::pages::parts::{row, said};
+use crate::pages::parts::{row, text};
+use crate::pages::words::Short;
 use dyno_core::counters::CounterReading;
-use dyno_core::metrics::Reading;
 use gpui::component::{Icon, IconName};
 use gpui::menu::Entry;
 use gpui::number::Region;
@@ -24,6 +24,15 @@ struct Line {
     pinned: bool,
     /// None until it was read.
     reading: Option<CounterReading>,
+}
+
+impl Line {
+    fn value(&self, region: &Region) -> Short {
+        match &self.reading {
+            Some(r) => Short::of(&r.value, |v| value(*v, r.unit, region)),
+            None => Short::NotKnown("It was not read yet.".into()),
+        }
+    }
 }
 
 pub(super) struct Charts {
@@ -85,14 +94,11 @@ impl Rows for Charts {
         let Some(line) = self.at(place) else {
             return SharedString::default();
         };
-        let words = match (column, line.reading.as_ref().map(|r| (&r.value, r.unit))) {
-            ("counter", _) => line.name.clone(),
-            ("object", _) => line.object.clone(),
-            (_, Some((Reading::Available(v), unit))) => value(*v, unit, Region::get(cx)),
-            (_, Some((Reading::Unavailable(_), _))) => "Unavailable".into(),
-            (_, None) => "…".into(),
-        };
-        words.into()
+        match column {
+            "counter" => line.name.clone().into(),
+            "object" => line.object.clone().into(),
+            _ => line.value(Region::get(cx)).text(),
+        }
     }
 
     fn cell(&self, place: u64, column: &'static str, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -118,17 +124,12 @@ impl Rows for Charts {
                 Some(cell.into_any_element())
             }
             "value" => {
-                let Some(Reading::Unavailable(why)) = line.reading.as_ref().map(|r| &r.value) else {
-                    let value = self.text(place, column, cx);
-                    return Some(said(t.text.body, value).into_any_element());
+                let value = line.value(Region::get(cx));
+                let named = match &value {
+                    Short::NotKnown(why) => format!("{}: {why}", line.name).into(),
+                    known => known.text(),
                 };
-                let named = SharedString::from(format!("{}: {why}", line.name));
-                let words = div()
-                    .id(("counter-why", place as usize))
-                    .debug_selector(move || named.to_string())
-                    .text_color(t.colors.text_muted)
-                    .child("Unavailable")
-                    .tooltip(tip(why.clone()));
+                let words = text(t.text.body).debug_selector(move || named.to_string()).child(value.draw(cx));
                 Some(words.into_any_element())
             }
             _ => None,

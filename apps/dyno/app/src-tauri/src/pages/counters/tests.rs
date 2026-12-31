@@ -191,6 +191,20 @@ fn a_value_that_is_not_read_any_more_says_so(cx: &mut TestAppContext) {
     assert!(main.shows("5\u{a0}B"));
 }
 
+/// A counter that the computer doesn't offer any more has a sign with the reason, and no value.
+#[gpui::test]
+fn a_counter_that_can_not_be_read_says_why(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    stage.agent.fake.counters.set(Vec::new());
+    let why = "Free: \\Memory\\Free is not available on this computer (it may have been removed or renamed).";
+    stage.cx.executor().advance_clock(Duration::from_secs(3));
+    stage.until("the reason stands at its sign", || main.shows(why));
+    assert!(!main.shows("5\u{a0}B"));
+}
+
 /// Words are looked for when the person stopped typing.
 #[gpui::test]
 fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
