@@ -1357,9 +1357,18 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     s.baselines.forget();
     assert!(ask(&peer, Request::Baselines).is_err());
     dyno_agent::baselines::evaluate_alarms(&s);
+    let Reply::Alarms(alarms) = ask(
+        &peer,
+        Request::Alarms {
+            filter: Default::default(),
+        },
+    )
+    .unwrap() else {
+        panic!("alarms")
+    };
     assert!(
-        alarm_rules(&peer).contains(&"baseline:cpu".to_string()),
-        "nobody knows that it is usual again"
+        alarms.iter().any(|a| a.rule == "baseline:cpu" && a.state.is_open()),
+        "nobody knows that it is usual again: {alarms:?}"
     );
     db.execute_batch("ALTER TABLE away RENAME TO points").unwrap();
     let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {

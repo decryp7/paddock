@@ -12,11 +12,12 @@ use crate::pages;
 use dyno_core::old_history::{Again, Behind, OldHistory};
 use dyno_core::protocol::{Reply, Request};
 use gpui::button::{Button, Kind};
-use gpui::component::scroll::ScrollableElement;
+use gpui::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, App, Context, Entity, FontWeight, Global, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
+    div, px, AnyElement, App, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::state::Trouble;
@@ -152,6 +153,7 @@ impl Way {
 pub(super) struct Earlier {
     before: Entity<Asked<Before>>,
     is_line: bool,
+    scroll: ScrollHandle,
     does: Does,
     _asks: Task<()>,
     _hears: [Subscription; 2],
@@ -179,6 +181,7 @@ impl Earlier {
             ],
             before,
             is_line,
+            scroll: ScrollHandle::new(),
             does: Does::default(),
         }
     }
@@ -227,11 +230,19 @@ impl Earlier {
         column(t.space.s2)
             .child(head)
             .child(
-                // A long one leaves room for the page.
-                div()
+                // A long one leaves room for the page, and its bar always says that there is more.
+                column(px(0.0))
+                    .relative()
                     .max_h(px(180.0))
-                    .overflow_y_scrollbar()
-                    .child(column(t.space.s1).px(t.space.s3).children(lines)),
+                    .child(
+                        div()
+                            .id("earlier-lines")
+                            .min_h(px(0.0))
+                            .track_scroll(&self.scroll)
+                            .overflow_y_scroll()
+                            .child(column(t.space.s1).px(t.space.s3).children(lines)),
+                    )
+                    .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always)),
             )
             .children(problem.map(|words| note("close-failed", Tone::Danger, words, cx)))
             .into_any_element()
