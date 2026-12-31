@@ -626,6 +626,21 @@ mod in_a_window {
     }
 
     #[gpui::test]
+    fn the_panel_stays_with_the_program_that_turned_out_to_own_the_socket(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![to(None, "9.9.9.9", 443)]);
+        main.click("row-1");
+        assert!(main.shows("Owner unknown to 9.9.9.9"));
+        let is_of = |pid| stage.agent.fake.with(|s| s.sockets = vec![to(Some(pid), "9.9.9.9", 443)]);
+        is_of(10);
+        later(&stage, "its owner is known", || main.shows("web to 9.9.9.9"));
+        is_of(11);
+        later(&stage, "another program has the same port", || {
+            main.shows("web to 9.9.9.9 is no longer in the list.")
+        });
+        assert!(!main.shows("socket-copy"));
+    }
+
+    #[gpui::test]
     fn a_menu_that_is_open_acts_on_its_own_row_after_the_next_reading(cx: &mut TestAppContext) {
         let mine = to(Some(10), "9.9.9.9", 443);
         let (stage, main) = stage(cx, vec![mine.clone()]);

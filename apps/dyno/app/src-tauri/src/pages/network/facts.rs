@@ -40,6 +40,13 @@ impl Id {
     pub fn can_have_one_owner(&self, other: &Id) -> bool {
         self.pid.is_none() || other.pid.is_none()
     }
+
+    /// The owner is known now. From here on the same ends of another program are another socket.
+    pub fn learns_owner(&mut self, now: &Id) {
+        if now.pid.is_some() {
+            *self = now.clone();
+        }
+    }
 }
 
 /// What is known of the name of an address.

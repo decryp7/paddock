@@ -303,6 +303,13 @@ impl Model {
         self.find(id).map(|(_, socket)| socket.clone())
     }
 
+    /// The socket in this reading; `id` learns its owner, so that it doesn't become the socket of another program later.
+    pub fn follow(&self, id: &mut Id) -> Option<Rc<Socket>> {
+        let (now, socket) = self.find(id)?;
+        id.learns_owner(now);
+        Some(socket.clone())
+    }
+
     /// Every connection, whichever tab is open.
     pub fn connections(&self) -> impl Iterator<Item = &ConnectionRow> {
         self.connections.iter().filter_map(|(_, socket)| match &**socket {

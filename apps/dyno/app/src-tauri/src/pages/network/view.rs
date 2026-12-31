@@ -244,7 +244,7 @@ impl Network {
         };
         self.table.update(cx, |table, cx| table.change(cx, |rows| rows.model.came(&read)));
         if let Some(shown) = &mut self.shown {
-            match self.table.read(cx).rows().model.socket(&shown.id) {
+            match self.table.read(cx).rows().model.follow(&mut shown.id) {
                 Some(socket) => shown.socket = socket,
                 None => {
                     self.says = Some((Tone::Info, format!("{} is no longer in the list.", shown.socket.title()).into()));
