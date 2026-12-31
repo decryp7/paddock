@@ -400,6 +400,62 @@ fn closing_the_window_saves_what_was_typed(cx: &mut TestAppContext) {
 
 /// Below the list stands the popup with the values of now. Its buttons do nothing, and the popup doesn't open for it.
 #[gpui::test]
+fn the_order_is_kept_when_the_agent_starts_anew(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<Popup>(&stage);
+    page.click("up-cpu-memory");
+    let moved = ["active-alarms", "cpu-memory", "disk-space"];
+    stage.until("it moved", || names::<Popup>(&stage) == moved);
+    stage.agent_goes();
+    stage.next_agent();
+    assert_eq!(names::<Popup>(&stage), moved);
+}
+
+/// In a narrow window the fields go to the next line. None lies over another or reaches out of its row.
+#[gpui::test]
+fn the_fields_of_a_row_have_room_in_a_narrow_window(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let editor = editor(&stage);
+    let page = stage.window("list");
+    page.resize(980.0, 3000.0);
+    let last = format!("item-{}", names::<MenuBar>(&stage).pop().unwrap());
+    stage.until("the list is there", || page.shows(&last));
+    for kind in ["add-ring", "add-lineGraph", "add-horizontalMeter"] {
+        let before = names::<MenuBar>(&stage).len();
+        page.click(kind);
+        stage.until("it is there", || {
+            let now = names::<MenuBar>(&stage);
+            now.len() > before && page.shows(&format!("item-{}", now.last().unwrap()))
+        });
+    }
+    let mut fields: Vec<_> = stage.cx.read(|cx| {
+        let fields = editor.read(cx).controls.keys();
+        fields.map(|(id, field)| (id.to_string(), (*field).to_owned())).collect()
+    });
+    assert!(fields.len() >= 14, "{fields:?}");
+    for id in names::<MenuBar>(&stage) {
+        fields.extend(["up", "down", "remove"].map(|does| (id.clone(), does.to_owned())));
+    }
+    let mut lines = Vec::new();
+    for width in [980.0, 640.0] {
+        page.resize(width, 3000.0);
+        stage.cx.run_until_parked();
+        let place = |name: &str| page.bounds(name).unwrap_or_else(|| panic!("{name} at {width}"));
+        let all: Vec<_> = fields.iter().map(|(id, f)| (id, f, place(&format!("{f}-{id}")))).collect();
+        for (n, (id, field, at)) in all.iter().enumerate() {
+            let row = place(&format!("item-{id}"));
+            let inside = at.left() >= row.left() && at.right() <= row.right() && at.bottom() <= row.bottom();
+            assert!(inside, "{field} of {id} at {width}: {at:?} in {row:?}");
+            for (other_id, other, over) in &all[n + 1..] {
+                assert!(!at.intersects(over), "{field} of {id} and {other} of {other_id} at {width}");
+            }
+        }
+        lines.push(place(&format!("item-{}", all[0].0)).size.height);
+    }
+    assert!(lines[1] >= lines[0], "{lines:?}");
+}
+
+#[gpui::test]
 fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = list::<Popup>(&stage);

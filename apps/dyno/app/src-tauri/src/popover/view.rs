@@ -237,3 +237,6 @@ impl Render for Popup {
             .children(menu::shown(&self.menu))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -6,7 +6,8 @@ use crate::pages::words as say;
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::dashboard::ValueTone;
 use dyno_core::widgets::popover_values::{
-    AlarmRow, AppRow, CounterRow, IssueValue, Page, PopoverSurfaceValues, PopoverValue, VolumeRow, WidgetActionId, MINUTE_SAMPLES,
+    AlarmRow, AppRow, CounterRow, IssueValue, Page, PopoverNoticeKind, PopoverSurfaceValues, PopoverValue, VolumeRow, WidgetActionId,
+    MINUTE_SAMPLES,
 };
 use dyno_core::widgets::PopoverWidget;
 use gpui::button::{Button, Kind};
@@ -128,7 +129,9 @@ impl Drawing<'_> {
         let area = div().id(id).w_full().rounded(t.radius.control);
         let Some(does) = self.does.clone() else { return area };
         area.cursor_pointer()
+            .tab_index(0)
             .hover(|area| area.bg(t.colors.hover))
+            .focus_visible(|area| area.bg(t.colors.pressed))
             .on_click(move |_, window, cx| does(&WidgetActionId::OpenPage(page), window, cx))
     }
 
@@ -150,8 +153,11 @@ impl Drawing<'_> {
             )
             .children(beside.map(|words| muted(words, cx).flex_none()));
         let body = match state {
-            None if self.values.notice.is_some() => muted("Not known while the agent is stopped.", cx).into_any_element(),
-            None => waits(id, cx),
+            None => match self.values.notice_kind {
+                Some(PopoverNoticeKind::AgentStopped) => muted("Not known while the agent is stopped.", cx).into_any_element(),
+                Some(PopoverNoticeKind::AgentSilent) => muted("Not known while the agent sends nothing.", cx).into_any_element(),
+                None => waits(id, cx),
+            },
             Some(state) => self.state(id, state, cx),
         };
         let name = format!("popup-{id}");
@@ -222,7 +228,9 @@ impl Drawing<'_> {
                         action: WidgetActionId::OpenPage(Page::Alarms),
                         label: "Open alarms".into(),
                     };
-                    row(t.space.s2).child(words.flex_1()).child(self.button(format!("{id}-all"), &open))
+                    row(t.space.s2)
+                        .child(words.flex_1().min_w(px(0.0)))
+                        .child(self.button(format!("{id}-all"), &open))
                 });
                 column(t.space.s1).child(self.alarms(id, rows)).children(more).into_any_element()
             }
