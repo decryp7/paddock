@@ -22,6 +22,7 @@
 
 ### Changed
 
+- The AppImage sets up no service for the agent. With "Start at login" on, Dyno itself opens when you log in, and it measures only while it is open. Before, the service named a folder that is gone after the next login.
 - Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
 - Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent.

@@ -482,6 +482,8 @@ pub fn agent_program() -> Result<PathBuf, String> {
 pub struct LinuxService {
     make: dyno_agent::service::linux::ManagerFactory,
     cancel: crate::service_ops::OpCancel,
+    /// It registers nothing then: the app's own login item opens Dyno, and Dyno starts its agent.
+    in_appimage: bool,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -501,12 +503,13 @@ impl LinuxService {
                 ))
             }),
             cancel,
+            paddock_desktop::login::is_appimage(),
         )
     }
 
     /// A service whose manager comes from `make` (tests).
-    pub fn with(make: dyno_agent::service::linux::ManagerFactory, cancel: crate::service_ops::OpCancel) -> LinuxService {
-        LinuxService { make, cancel }
+    pub fn with(make: dyno_agent::service::linux::ManagerFactory, cancel: crate::service_ops::OpCancel, in_appimage: bool) -> LinuxService {
+        LinuxService { make, cancel, in_appimage }
     }
 
     /// A manager that is only asked what it sees or told to stop or resume.
@@ -519,6 +522,10 @@ impl LinuxService {
 impl paddock_service::login::LoginService for LinuxService {
     /// Registers the unit without waiting for the agent to answer (the link waits for it and falls back to one of its own).
     fn install(&mut self) -> Result<(), String> {
+        if self.in_appimage {
+            log::info!("start at login: {}", dyno_agent::service::linux::NOT_FROM_AN_APPIMAGE);
+            return Ok(());
+        }
         let mut m = (self.make)(dyno_agent::service::linux::install_timings())?;
         dyno_agent::service::linux::install_without_waiting(&mut m, self.cancel.flag())
     }
@@ -537,6 +544,9 @@ impl AgentService for LinuxService {
     /// After an update (or a moved program) the unit is written again once; what the user disabled is left alone and nothing is
     /// registered that the user never turned on.
     fn repair(&mut self, agent_answers: AnswerFn) -> Result<bool, String> {
+        if self.in_appimage {
+            return Ok(false);
+        }
         // The app's own agent keeps a refused unit from being replaced while the app measures; it never settles anything.
         let mut manager = self.quiet()?.with_cover(move || agent_answers());
         dyno_agent::service::linux::ensure(&mut manager, true, self.cancel.flag())
@@ -887,12 +897,18 @@ fn known_or_said(
     }
 }
 
+/// The file that is still there at the next login: the AppImage itself for a program inside a mounted one.
+fn lasting_file(exe: PathBuf, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    paddock_env::appimage::runs_from(&exe, env).unwrap_or(exe)
+}
+
 /// The app's own login item ([`APP_ITEM`]): `SMAppService.mainApp` on macOS, the per-user `Run` value on Windows (never
 /// written while elevated) and an XDG autostart file on Linux, each starting the app hidden in the tray.
 pub fn platform_autostart() -> Box<dyn Autostart> {
+    let env = |key: &str| std::env::var_os(key);
     APP_ITEM.for_this_os(
-        std::env::current_exe(),
-        &|key| std::env::var_os(key),
+        std::env::current_exe().map(|exe| lasting_file(exe, &env)),
+        &env,
         Box::new(paddock_service::RealSystem::new()),
     )
 }
@@ -1284,6 +1300,10 @@ mod tests {
             }
 
             fn service_with(&self, cancel: OpCancel) -> LinuxService {
+                self.service_from(cancel, false)
+            }
+
+            fn service_from(&self, cancel: OpCancel, in_appimage: bool) -> LinuxService {
                 let (sys, data) = (self.sys.clone(), self.data.path().to_path_buf());
                 LinuxService::with(
                     Box::new(move |timings: Timings| {
@@ -1299,6 +1319,7 @@ mod tests {
                         )
                     }),
                     cancel,
+                    in_appimage,
                 )
             }
         }
@@ -1326,6 +1347,44 @@ mod tests {
             assert_eq!(s.state(), Ok(ServiceState::default()));
         }
 
+        /// An AppImage is mounted only while it runs. A unit that the package set up is still seen and can be removed, but not written anew.
+        #[test]
+        fn from_an_appimage_no_unit_is_written() {
+            let rig = Rig::new();
+            let mut image = rig.service_from(OpCancel::only_to_look(), true);
+            image.install().unwrap();
+            assert!(rig.sys.file(&rig.unit).is_none() && rig.sys.commands().is_empty());
+            assert_eq!(image.state(), Ok(ServiceState::default()), "so Dyno starts its own agent");
+            rig.service().install().unwrap();
+            let theirs = "[Service]\nExecStart=/old/paddock-dyno-agent run\n";
+            rig.sys.put_file(&rig.unit, theirs);
+            assert_eq!(image.repair(std::sync::Arc::new(|| true)), Ok(false));
+            assert_eq!(rig.sys.file(&rig.unit).as_deref(), Some(theirs));
+            assert!(image.state().unwrap().installed);
+            image.uninstall().unwrap();
+            assert!(rig.sys.file(&rig.unit).is_none());
+        }
+
+        #[test]
+        fn the_login_item_names_the_appimage_and_not_the_folder_it_is_mounted_in() {
+            // conformance: abs-path — paths of another system as text; nothing here asks this system about them
+            let env = |name: &str| match name {
+                "APPDIR" => Some("/tmp/.mount_x".into()),
+                "APPIMAGE" => Some("/home/ana/Dyno.AppImage".into()),
+                _ => None,
+            };
+            let lasts = |exe: &str| lasting_file(PathBuf::from(exe), &env);
+            assert_eq!(
+                lasts("/tmp/.mount_x/usr/bin/paddock-dyno"),
+                PathBuf::from("/home/ana/Dyno.AppImage")
+            );
+            assert_eq!(
+                lasts("/usr/bin/paddock-dyno"),
+                PathBuf::from("/usr/bin/paddock-dyno"),
+                "started by another AppImage"
+            );
+        }
+
         /// The unit of the installed Dyno stands in the same folder, and neither switching on nor off says a word about it.
         #[test]
         fn the_unit_of_the_installed_dyno_is_never_touched() {
@@ -1345,7 +1404,7 @@ mod tests {
 
         #[test]
         fn a_manager_that_cannot_be_made_or_asked_is_not_known_and_never_no_service() {
-            let mut unmade = LinuxService::with(Box::new(|_| Err("no agent program".into())), OpCancel::only_to_look());
+            let mut unmade = LinuxService::with(Box::new(|_| Err("no agent program".into())), OpCancel::only_to_look(), false);
             assert_eq!(unmade.state(), Err("no agent program".into()));
             let rig = Rig::new();
             let mut s = rig.service();

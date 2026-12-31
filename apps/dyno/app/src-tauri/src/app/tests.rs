@@ -925,21 +925,24 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
     for os in ["macos", "linux"] {
-        let says = super::what_quitting_ends(os);
+        let says = super::what_quitting_ends(os, false);
         assert!(
             says.contains("goes on measuring after you quit it, and planned sleep still comes"),
             "{says}"
         );
         assert!(says.contains("Without it, both stop"), "{says}");
     }
-    let says = super::what_quitting_ends("windows");
-    assert!(
-        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
-        "{says}"
-    );
+    let says = super::what_quitting_ends("windows", false);
+    let image = super::what_quitting_ends("linux", true);
+    for says in [says, image] {
+        assert!(
+            says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+            "{says}"
+        );
+    }
     let stage = Stage::new(cx);
     let page = at_login_settings(&stage);
-    let says = super::what_quitting_ends(std::env::consts::OS);
+    let says = super::what_quitting_ends(std::env::consts::OS, false);
     assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
 }
 
