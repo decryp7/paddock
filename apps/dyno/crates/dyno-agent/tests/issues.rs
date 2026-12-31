@@ -339,6 +339,14 @@ fn a_crash_loop_is_an_anomaly_and_a_serious_issue_is_an_alarm() {
     assert_eq!(issue_alarms.len(), 1, "only the recent serious issue raises an alarm: {alarms:?}");
     assert_eq!(issue_alarms[0].rule, "issue:badshutdown");
     assert!(issue_alarms[0].detail.contains("Previous shutdown cause"));
+    // The week has it too. It said "Nothing needed your attention this week.", because it knew only Dyno's own limits.
+    let Reply::Report(week) = ask(&peer, Request::WeeklyReport { weeks_ago: 0 }).unwrap() else {
+        panic!("report")
+    };
+    let listed: Vec<_> = week.newest_alarms.iter().map(|a| a.title.as_str()).collect();
+    assert!(listed.contains(&"The Mac shut down without warning (cause 0)"), "{listed:?}");
+    let seen = week.alarms.value().unwrap();
+    assert_eq!((seen.seen as usize, &seen.left_out), (listed.len(), &None));
 }
 
 #[test]

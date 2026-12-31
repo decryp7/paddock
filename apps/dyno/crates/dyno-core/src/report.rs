@@ -30,21 +30,21 @@ pub struct WeeklyReport {
     pub apps_left_out: Option<String>,
     /// App crashes.
     pub crashes: Reading<Counted<u32>>,
-    /// Alerts raised.
-    pub alerts: u32,
+    /// How many alarms there were, of Dyno's own limits, of the system's logs and of the person's rules.
+    pub alarms: Reading<Counted<u32>>,
     /// A few sentences.
     pub highlights: Vec<String>,
     /// The health score at the hours it was recorded this week, oldest first.
     pub score_trend: Vec<ScorePoint>,
     /// Free space and the forecast per disk.
     pub disks: Vec<ReportDisk>,
-    /// The week's alerts, newest first (at most [`MAX_LISTED`]).
-    pub issues: Vec<ReportIssue>,
+    /// The newest of these alarms, newest first (at most [`MAX_LISTED`]).
+    pub newest_alarms: Vec<ReportAlarm>,
     /// Hardware notes: time throttled and disks or batteries that need attention, as plain sentences (empty when there
     /// is nothing to say).
     #[serde(default)]
     pub hardware: Vec<String>,
-    /// True when the week holds no history, issues or crashes: a valid report that says so.
+    /// True when the week holds no history, alarms or crashes: a valid report that says so.
     pub nothing_to_report: bool,
 }
 
@@ -80,7 +80,7 @@ pub const NO_SCORE: &str = "Dyno has no health score of this week.";
 /// The same of the week before.
 pub const NO_SCORE_BEFORE: &str = "Dyno has no health score of the week before.";
 
-/// Most issues the report lists.
+/// Most alarms the report lists.
 pub const MAX_LISTED: usize = 20;
 
 /// The health score at one moment.
@@ -107,10 +107,10 @@ pub struct ReportDisk {
     pub forecast: Forecast,
 }
 
-/// Something that needed attention during the week.
+/// An alarm of the week, as it was at its last change in the week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReportIssue {
+pub struct ReportAlarm {
     /// When.
     pub at: Timestamp,
     /// How bad.
@@ -139,14 +139,14 @@ pub struct ReportInput<'a> {
     pub score_before: Reading<u32>,
     /// Crashes.
     pub crashes: Reading<Counted<u32>>,
-    /// Alerts.
-    pub alerts: u32,
+    /// Alarms (see [`alarms_counted`]).
+    pub alarms: Reading<Counted<u32>>,
     /// Recorded scores this week.
     pub score_trend: Vec<ScorePoint>,
     /// Disks with their forecasts.
     pub disks: Vec<ReportDisk>,
-    /// Alerts of the week, newest first. The report lists the first [`MAX_LISTED`].
-    pub issues: Vec<ReportIssue>,
+    /// Alarms of the week, newest first. The report lists the first [`MAX_LISTED`].
+    pub newest_alarms: Vec<ReportAlarm>,
     /// Hardware notes (see [`hardware_lines`]).
     pub hardware: Vec<String>,
 }
@@ -184,6 +184,20 @@ pub fn apps_kept(from: Timestamp, to: Timestamp, retention: Retention, now: Time
         let why = part.then(|| format!("{kept}, so the busiest apps are only of the end of this week."));
         (Some(from.max(kept_from)), why)
     }
+}
+
+/// The alarms that were found of a week, and why there may be more. None found while some may be missing is "not known" and no 0.
+pub fn alarms_counted(seen: u32, gaps: &[String]) -> Reading<Counted<u32>> {
+    let left_out = (!gaps.is_empty()).then(|| gaps.join(" "));
+    match left_out {
+        Some(why) if seen == 0 => Reading::Unavailable(why),
+        left_out => Reading::Available(Counted { seen, left_out }),
+    }
+}
+
+/// Whether something was seen. Not known is no "yes"; it is said beside it.
+fn any(seen: &Reading<Counted<u32>>) -> bool {
+    seen.value().is_some_and(|c| c.seen > 0)
 }
 
 /// Builds the report.
@@ -230,18 +244,19 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
             }
         }
     }
-    if i.alerts > 0 {
-        let n = i.alerts;
-        highlights.push(format!("{n} thing{} needed attention.", if n == 1 { "" } else { "s" }));
+    if let Some(alarms) = i.alarms.value().filter(|a| a.seen > 0) {
+        let one = *alarms == Counted { seen: 1, left_out: None };
+        let (were, s) = if one { ("was", "") } else { ("were", "s") };
+        highlights.push(format!("There {were} {} alarm{s}.", alarms.words()));
     }
     for h in i.hardware.iter().take(3) {
         highlights.push(h.clone());
     }
-    // What isn't known of the crashes stands in the report beside the sentence.
-    let no_crash = i.crashes.value().is_none_or(|c| c.seen == 0);
-    let nothing_to_report = i.points.is_empty() && i.issues.is_empty() && no_crash && i.alerts == 0 && i.top_apps.is_empty();
-    let mut issues = i.issues;
-    issues.truncate(MAX_LISTED);
+    // What isn't known of the crashes and the alarms stands in the report beside the sentence.
+    let nothing_to_report =
+        i.points.is_empty() && i.newest_alarms.is_empty() && !any(&i.crashes) && !any(&i.alarms) && i.top_apps.is_empty();
+    let mut newest_alarms = i.newest_alarms;
+    newest_alarms.truncate(MAX_LISTED);
     WeeklyReport {
         from: i.from,
         to: i.to,
@@ -251,27 +266,29 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
         top_apps: i.top_apps,
         apps_left_out: i.apps_left_out,
         crashes: i.crashes,
-        alerts: i.alerts,
+        alarms: i.alarms,
         highlights,
         score_trend: i.score_trend,
         disks: i.disks,
-        issues,
+        newest_alarms,
         hardware: i.hardware,
         nothing_to_report,
     }
 }
 
 fn nothing(r: &WeeklyReport) -> String {
-    const NOTHING: &str = "Nothing to report for this week: Dyno has no history and no issues of it.";
-    match r.crashes.value() {
-        Some(Counted { left_out: None, .. }) => NOTHING.into(),
-        _ => format!("{NOTHING} App crashes: {}.", crashes_words(&r.crashes)),
+    let mut says = "Nothing to report for this week: Dyno has no history and no alarms of it.".to_owned();
+    for (name, seen) in [("App crashes", &r.crashes), ("Alarms", &r.alarms)] {
+        if !matches!(seen.value(), Some(Counted { left_out: None, .. })) {
+            says += &format!(" {name}: {}.", seen_words(seen));
+        }
     }
+    says
 }
 
 /// "3", "at least 3 (Core dumps: ...)", "not known (Core dumps: ...)".
-fn crashes_words(crashes: &Reading<Counted<u32>>) -> String {
-    match crashes {
+fn seen_words(seen: &Reading<Counted<u32>>) -> String {
+    match seen {
         Reading::Available(Counted { seen, left_out: None }) => seen.to_string(),
         Reading::Available(some @ Counted { left_out: Some(why), .. }) => format!("{} ({why})", some.words()),
         Reading::Unavailable(why) => format!("not known ({why})"),
@@ -393,9 +410,10 @@ fn load_lines(load: &Reading<WeekLoad>) -> [String; 2] {
     }
 }
 
-/// "The newest 20 of 35 are listed." when the list is cut.
+/// "20 of 35 alarms are listed, the newest first." `None`: all of them are.
 fn cut_line(r: &WeeklyReport) -> Option<String> {
-    (r.alerts as usize > r.issues.len()).then(|| format!("The newest {} of {} are listed.", r.issues.len(), r.alerts))
+    let (listed, seen) = (r.newest_alarms.len(), r.alarms.value()?.seen);
+    (seen as usize > listed).then(|| format!("{listed} of {seen} alarms are listed, the newest first."))
 }
 
 /// The report as Markdown (dates and times in the user's local zone, which the heading names).
@@ -421,9 +439,9 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
     }
     let [cpu, memory] = load_lines(&r.load);
     o.push_str(&format!(
-        "\n## Resource use\n\n- {cpu}\n- {memory}\n- App crashes: {}\n- Alerts: {}\n",
-        crashes_words(&r.crashes),
-        r.alerts
+        "\n## Resource use\n\n- {cpu}\n- {memory}\n- App crashes: {}\n- Alarms: {}\n",
+        seen_words(&r.crashes),
+        seen_words(&r.alarms)
     ));
     if !r.top_apps.is_empty() {
         o.push_str("\n## Busiest apps\n\n| App | CPU (average) | Memory (average) |\n| --- | ---: | ---: |\n");
@@ -452,12 +470,12 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
             o.push_str(&format!("- {h}\n"));
         }
     }
-    if !r.issues.is_empty() {
-        o.push_str("\n## Issues\n\n");
+    if !r.newest_alarms.is_empty() {
+        o.push_str("\n## Alarms\n\n");
         if let Some(cut) = cut_line(r) {
             o.push_str(&format!("{cut}\n\n"));
         }
-        for i in &r.issues {
+        for i in &r.newest_alarms {
             o.push_str(&format!(
                 "- {} {}: {} ({})\n",
                 local_time(i.at, zone),
@@ -474,7 +492,7 @@ fn md_cell(s: &str) -> String {
     s.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
-/// Escapes text for HTML (the report holds app names and alert text from the machine).
+/// Escapes text for HTML (the report holds app names and alarm text from the machine).
 pub fn escape_html(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -524,11 +542,11 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
     }
     let [cpu, memory] = load_lines(&r.load);
     o.push_str(&format!(
-        "<h2>Resource use</h2>\n<ul>\n<li>{}</li>\n<li>{}</li>\n<li>App crashes: {}</li>\n<li>Alerts: {}</li>\n</ul>\n",
+        "<h2>Resource use</h2>\n<ul>\n<li>{}</li>\n<li>{}</li>\n<li>App crashes: {}</li>\n<li>Alarms: {}</li>\n</ul>\n",
         e(&cpu),
         e(&memory),
-        e(&crashes_words(&r.crashes)),
-        r.alerts
+        e(&seen_words(&r.crashes)),
+        e(&seen_words(&r.alarms))
     ));
     if !r.top_apps.is_empty() {
         o.push_str("<h2>Busiest apps</h2>\n<table>\n<tr><th>App</th><th class=\"n\">CPU (average)</th><th class=\"n\">Memory (average)</th></tr>\n");
@@ -565,13 +583,13 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         }
         o.push_str("</ul>\n");
     }
-    if !r.issues.is_empty() {
-        o.push_str("<h2>Issues</h2>\n");
+    if !r.newest_alarms.is_empty() {
+        o.push_str("<h2>Alarms</h2>\n");
         if let Some(cut) = cut_line(r) {
             o.push_str(&format!("<p class=\"muted\">{cut}</p>\n"));
         }
         o.push_str("<ul>\n");
-        for i in &r.issues {
+        for i in &r.newest_alarms {
             o.push_str(&format!(
                 "<li>{} {}: {} <span class=\"muted\">({})</span></li>\n",
                 local_time(i.at, zone),
@@ -665,19 +683,19 @@ mod tests {
             score: Reading::Available(80),
             score_before: Reading::unavailable(NO_SCORE_BEFORE),
             crashes: seen(0),
-            alerts: 0,
+            alarms: seen(0),
             score_trend: vec![],
             disks: vec![],
-            issues: vec![],
+            newest_alarms: vec![],
             hardware: vec![],
         }
     }
 
-    fn issue(n: i64) -> ReportIssue {
-        ReportIssue {
+    fn alarm(n: i64) -> ReportAlarm {
+        ReportAlarm {
             at: Timestamp(n * 3_600_000),
             severity: Severity::Warning,
-            title: format!("Issue {n}"),
+            title: format!("Alarm {n}"),
             detail: "detail".into(),
         }
     }
@@ -728,8 +746,8 @@ mod tests {
                 forecast: Forecast::NotEnoughData,
             },
         ];
-        i.issues = vec![issue(5)];
-        i.alerts = 1;
+        i.newest_alarms = vec![alarm(5)];
+        i.alarms = seen(1);
         weekly(i)
     }
 
@@ -749,6 +767,14 @@ mod tests {
         assert!(r.nothing_to_report);
         for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
             assert!(text.contains("App crashes: not known (Not allowed)."), "{text}");
+        }
+        // Nor is it "no alarm".
+        let mut i = input(&[]);
+        i.alarms = Reading::unavailable("Not kept so long");
+        let r = weekly(i);
+        assert!(r.nothing_to_report);
+        for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
+            assert!(text.contains("Alarms: not known (Not kept so long)."), "{text}");
         }
         // Any one thing makes it a report.
         let mut i = input(&[]);
@@ -788,24 +814,39 @@ mod tests {
     }
 
     #[test]
-    fn issues_are_capped_and_disks_forecast() {
+    fn alarms_are_capped_and_disks_forecast() {
         let mut i = input(&[]);
-        i.issues = (0..30).map(issue).collect();
-        i.alerts = 30;
+        i.newest_alarms = (0..30).map(alarm).collect();
+        i.alarms = seen(30);
         let r = weekly(i);
-        assert_eq!(r.issues.len(), MAX_LISTED);
+        assert_eq!(r.newest_alarms.len(), MAX_LISTED);
         for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
-            assert!(text.contains("The newest 20 of 30 are listed."), "{text}");
+            assert!(text.contains("20 of 30 alarms are listed, the newest first."), "{text}");
         }
         assert!(!to_markdown(&busy_week(), UTC).contains("are listed"));
-        assert!(r.highlights.iter().any(|h| h == "30 things needed attention."));
+        assert!(r.highlights.iter().any(|h| h == "There were 30 alarms."));
         let r = busy_week();
         assert!(r
             .highlights
             .iter()
             .any(|h| h == "C: will be full in about 12 days at the current rate."));
-        assert!(r.highlights.iter().any(|h| h == "1 thing needed attention."));
+        assert!(r.highlights.iter().any(|h| h == "There was 1 alarm."));
         assert!(!r.nothing_to_report);
+    }
+
+    #[test]
+    fn alarms_that_may_be_missing_are_said_and_none_of_them_is_not_known() {
+        assert_eq!(alarms_counted(0, &[]), seen(0));
+        assert_eq!(alarms_counted(0, &["Gone.".into()]), Reading::unavailable("Gone."));
+        let mut i = input(&[]);
+        i.alarms = alarms_counted(1, &["Gone.".into(), "Damaged.".into()]);
+        let r = weekly(i);
+        assert!(
+            !r.nothing_to_report && r.highlights.iter().any(|h| h == "There were at least 1 alarms."),
+            "{r:?}"
+        );
+        assert!(to_markdown(&r, UTC).contains("- Alarms: at least 1 (Gone. Damaged.)"));
+        assert!(to_html(&r, UTC).contains("<li>Alarms: at least 1 (Gone. Damaged.)</li>"));
     }
 
     #[test]
@@ -817,7 +858,7 @@ mod tests {
             "## Resource use",
             "## Busiest apps",
             "## Disks",
-            "## Issues",
+            "## Alarms",
         ] {
             assert!(md.contains(h), "{h}");
         }
@@ -827,7 +868,7 @@ mod tests {
         assert!(md.contains("| <b>Evil\\|App</b> | 12.5% | 2.0 GB |"));
         assert!(md.contains("- C:: 21 GB free of 537 GB, full in about 12 days"));
         assert!(md.contains("not filling up") && md.contains("not enough history for a forecast"));
-        assert!(md.contains("1970-01-01 05:00 Warning: Issue 5 (detail)"));
+        assert!(md.contains("1970-01-01 05:00 Warning: Alarm 5 (detail)"));
     }
 
     #[test]
@@ -836,7 +877,7 @@ mod tests {
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("&lt;b&gt;Evil|App&lt;/b&gt;"));
         assert!(!html.contains("<b>") && !html.contains("<script"));
-        assert!(html.contains("<h2>Disks</h2>") && html.contains("<h2>Issues</h2>"));
+        assert!(html.contains("<h2>Disks</h2>") && html.contains("<h2>Alarms</h2>"));
         assert_eq!(escape_html("a&\"'<>"), "a&amp;&quot;&#39;&lt;&gt;");
     }
 

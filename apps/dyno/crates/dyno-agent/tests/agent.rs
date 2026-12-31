@@ -1010,7 +1010,14 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
     let Reply::Report(old) = ask(&peer, Request::WeeklyReport { weeks_ago: 5 }).unwrap() else {
         panic!("report")
     };
-    assert!(old.nothing_to_report && old.score.value().is_none() && old.load.value().is_none() && old.issues.is_empty());
+    assert!(old.nothing_to_report && old.score.value().is_none() && old.load.value().is_none() && old.newest_alarms.is_empty());
+    let not_kept = |why: Option<&str>| why.is_some_and(|w| w.contains("for at most 30 days"));
+    assert!(
+        not_kept(old.alarms.unavailable_reason()),
+        "nobody knows, which is not 0: {:?}",
+        old.alarms
+    );
+    assert_eq!(now.alarms.value().and_then(|a| a.left_out.clone()), None);
     assert!(old.to < now.from);
     assert!(old.apps_left_out.is_some() && now.apps_left_out.is_none());
     // What is from long before or after the week is not said of it, and a cut list says how much there was.
@@ -1048,7 +1055,9 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
         panic!("report")
     };
     assert_eq!(old.score, dyno_core::metrics::Reading::unavailable(dyno_core::report::NO_SCORE));
-    assert_eq!((old.alerts, old.issues.len()), (25, 20));
+    let alarms = old.alarms.value().unwrap();
+    assert_eq!((alarms.seen, old.newest_alarms.len()), (25, 20));
+    assert!(not_kept(alarms.left_out.as_deref()), "{alarms:?}");
     assert!(old.top_apps.is_empty(), "{:?}", old.top_apps);
     let disks: Vec<_> = old.disks.iter().map(|d| d.disk.as_str()).collect();
     assert_eq!(disks, ["/there"]);
