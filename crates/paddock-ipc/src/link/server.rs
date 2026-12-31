@@ -184,11 +184,12 @@ impl LinkServer {
             (None, Some(dir)) => Host::listen_in(dir, config.limit, config.protocol)?,
             (None, None) => Host::listen(config.limit, config.protocol)?,
         };
-        let mut host = host.clocked(config.clock.clone(), config.handshake_timeout);
+        let host = host.clocked(config.clock.clone(), config.handshake_timeout);
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(gate) = config.act_gate.clone() {
-            host = host.with_act_gate(gate);
-        }
+        let host = match config.act_gate.clone() {
+            Some(gate) => host.with_act_gate(gate),
+            None => host,
+        };
         let discovery = Discovery {
             endpoint: host.endpoint().to_string(),
             token: host.token().to_hex(),
