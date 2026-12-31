@@ -610,6 +610,40 @@ mod tests {
         page.vanish();
     }
 
+    /// The time above an answer stays while it is read again, and says so. The bar of the kit comes only where no time stands.
+    #[gpui::test]
+    fn the_time_above_an_answer_says_that_it_is_read_again(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let (asked, page) = shown(&stage);
+        change(&stage, &asked, |a, cx| a.first(Alerts(5), cx));
+        change(&stage, &asked, |a, cx| a.answer(Ok(3), cx));
+        let above = page.bounds("alerts-time");
+        let place = page.bounds("3 alerts");
+        assert!(above.is_some() && !page.shows("alerts-reads"));
+        // The agent can't answer as long as somebody else has its readings.
+        let shared = stage.agent.shared();
+        let held = shared.core.lock().unwrap();
+        page.click("read-again");
+        assert!(page.shows("alerts-reads") && !page.shows("alerts-above"));
+        assert_eq!(
+            (page.bounds("alerts-time"), page.bounds("3 alerts")),
+            (above, place),
+            "nothing moves"
+        );
+        drop(held);
+        stage.until("it is read", || !page.shows("alerts-reads"));
+        assert!(page.shows("alerts-time"));
+        // A failure has its reason in the bar, also while it is tried again.
+        change(&stage, &asked, |a, cx| a.answer(Err(CommandError::internal("No answer.")), cx));
+        assert!(page.shows("alerts-reason") && !page.shows("alerts-reads"));
+        let held = shared.core.lock().unwrap();
+        page.click("alerts-again");
+        assert!(page.shows("alerts-reason") && !page.shows("alerts-reads"));
+        drop(held);
+        stage.until("it is there again", || !page.shows("alerts-reason"));
+        page.vanish();
+    }
+
     /// The agent gives a kept list and reads the new one, or never gets there.
     #[gpui::test]
     fn an_answer_that_is_being_renewed_is_asked_for_again_until_an_end(cx: &mut TestAppContext) {
@@ -617,7 +651,7 @@ mod tests {
         let asked = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
         change(&stage, &asked, |a, cx| a.ask(Alerts(5), cx));
         change(&stage, &asked, |a, cx| a.answer(Ok(100), cx));
-        assert!(matches!(state(&stage, &asked), Shows::Renews((), at) if at.as_second() == 1));
+        assert!(matches!(state(&stage, &asked), Shows::Then((), at) if at.as_second() == 1));
         stage.cx.executor().advance_clock(LOOKS);
         stage.until(
             "it was asked again, and the agent has the new one",
@@ -917,7 +951,7 @@ mod tests {
             a.chosen = Some(Awake("A"));
             a.answer(Ok(SleepReport::at(Timestamp(1))), cx);
         });
-        assert!(matches!(state(&stage, &asked), Shows::Renews(..)));
+        assert!(matches!(state(&stage, &asked), Shows::Then(..)) && page.shows("awake-reads"));
         stage.cx.executor().advance_clock(LOOKS_BY_JOB);
         assert!(!card(&tools) && page.shows("0 blockers"));
         drop(goes_on);

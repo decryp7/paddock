@@ -179,7 +179,9 @@ pub(crate) mod tests {
         assert!(std::fs::read_to_string(&wanted).unwrap().starts_with("# "));
         // A later look at the page exports nothing by itself.
         main.click("dashboard").click("reports").click("read-report");
-        stage.until("the week is read again", || main.shows("report-time"));
+        stage.until("the week is read again", || {
+            main.shows("report-time") && !main.shows("report-reads")
+        });
         assert!(!stage.cx.did_prompt_for_new_path());
     }
 
