@@ -225,7 +225,7 @@ pub enum Shows<V> {
     Unknown(Trouble),
     /// The value, as it is now.
     Now(V),
-    /// The value as it was when it was read. Nobody knows of a newer one, and nothing went wrong.
+    /// The value as it was when it was read, also while it is read again. Nobody knows of a newer one, and nothing went wrong.
     Then(V, Timestamp),
     /// The last value and from when it is, while a newer one is read.
     Renews(V, Timestamp),
@@ -602,13 +602,14 @@ impl<T> Live<T> {
                 why,
             }),
             (None, Some(why)) => Age::Old(at, why),
-            (None, None) if self.asking => Age::Renews(at),
             (None, None) => match (self.is_of(standing), self.counts.is_over(at, standing.now)) {
+                // Its time stands above it anyway, and there it is said when it is read again.
+                (true, true) => Age::Then(at),
+                _ if self.asking => Age::Renews(at),
                 // It is asked for because news may be missing, such as after the page was left.
                 (true, false) if self.open && self.counts == Counts::Told => Age::Renews(at),
                 (true, false) => Age::Now,
-                _ if self.open => Age::Renews(at),
-                (true, true) => Age::Then(at),
+                (false, _) if self.open => Age::Renews(at),
                 (false, _) => Age::Old(at, Trouble::Away(ANOTHER.into())),
             },
         };
@@ -662,6 +663,8 @@ struct Facts {
     /// Asked for, and whether the page says that.
     asked: bool,
     loud: bool,
+    /// See [`Joined::reads`].
+    reads: bool,
     again: Option<Again>,
 }
 
@@ -690,6 +693,8 @@ use sealed::{Joins, Sealed};
 pub struct Joined<V> {
     shows: Shows<V>,
     asks: bool,
+    /// One of those with a time above is read again.
+    reads: bool,
     /// Asks for each one again that needs it.
     again: Vec<Again>,
 }
@@ -715,9 +720,11 @@ impl<'a, P: Part<'a>> Joins<'a> for P {
     type Value = &'a P::Kept;
     fn joined(self, standing: &Standing) -> Joined<Self::Value> {
         let live = self.live();
+        let shows = live.shows(standing);
         Joined {
-            shows: live.shows(standing),
             asks: live.asking,
+            reads: live.reads(&shows),
+            shows,
             again: live.again.iter().cloned().collect(),
         }
     }
@@ -742,8 +749,13 @@ impl<'a, P: Parts<'a>> All<P> {
     /// The values in the kit's own form, for a window of the kit that draws them, with their time and what went wrong.
     pub fn reading<U>(self, view: impl FnOnce(P::Value) -> U, cx: &App) -> Reading<U> {
         let standing = super::standing(cx);
-        let shows = self.shows(&standing).map(view);
-        shows.reading(&standing, &TimeZone::system(), Region::get(cx)).0
+        let joined = self.0.joined(&standing);
+        // No line stands above it there, so the kit says that it is read again.
+        let shows = match joined.shows {
+            Shows::Then(value, at) if joined.reads => Shows::Renews(value, at),
+            shows => shows,
+        };
+        shows.map(view).reading(&standing, &TimeZone::system(), Region::get(cx)).0
     }
 
     /// The words for the time of the oldest one, to stand before the values: "Now", "Last known at 09:21", "Read at 09:21".
@@ -794,21 +806,27 @@ impl<V: Copy> Joined<V> {
         draw: impl FnOnce(V) -> E,
         cx: &App,
     ) -> AnyElement {
+        let is_dated = matches!(self.shows, Shows::Then(..));
         let (mut reading, above) = self.shows.reading(&super::standing(cx), &TimeZone::system(), Region::get(cx));
-        if self.asks {
+        if self.asks && !is_dated {
             // Where the last try failed, its reason stays until the answer is there.
             reading.asks();
         }
         let drawn = reading.draw(id, again, None, |value| draw(*value), cx);
         let t = Theme::get(cx);
+        let reads = (is_dated && self.reads).then(|| div().debug_selector(move || format!("{id}-reads")).child("Reading again..."));
         let line = above.map(|above| {
             div()
+                .flex()
+                .flex_wrap()
+                .gap_x(t.space.s1)
                 .debug_selector(move || format!("{id}-time"))
                 .pb(t.space.s2)
                 .text_size(t.text.label.size)
                 .line_height(t.text.label.line)
                 .text_color(t.colors.text_muted)
-                .child(SharedString::from(above))
+                .child(div().min_w(px(0.0)).child(SharedString::from(above)))
+                .children(reads)
         });
         let whole = div()
             .size_full()
@@ -872,6 +890,7 @@ macro_rules! joins {
                 Joined {
                     again: again.filter_map(|f| f.again.clone()).collect(),
                     asks: facts.iter().any(|f| f.loud),
+                    reads: facts.iter().any(|f| f.reads),
                     shows: match ($($age.apart(),)+) {
                         ($(Some(($part, $age)),)+) if !split => {
                             let worst = Age::Now;
@@ -897,8 +916,13 @@ impl<T> Live<T> {
             trouble: shows.trouble().cloned(),
             asked: self.is_asking(),
             loud: self.asking,
+            reads: self.reads(shows),
             again: self.again.clone(),
         }
+    }
+
+    fn reads(&self, shows: &Shows<&T>) -> bool {
+        self.is_asking() && matches!(shows, Shows::Then(..))
     }
 }
 
@@ -1026,7 +1050,11 @@ mod tests {
         live.asks_quietly();
         assert_eq!(word(&live.shows(&standing(1))), "now");
         assert_eq!(word(&live.shows(&standing(2))), "renews");
-        assert_eq!(word(&live.shows(&later(1, Duration::from_secs(31)))), "renews");
+        assert_eq!(
+            word(&live.shows(&later(1, Duration::from_secs(31)))),
+            "then",
+            "its time stands above it"
+        );
         live.came(answer(1, no()));
         assert!(!live.is_asking());
         assert_eq!(word(&live.shows(&standing(1))), "old");

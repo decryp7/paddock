@@ -20,9 +20,10 @@ use gpui::press::{Clicks, Still};
 use gpui::theme::Theme;
 use gpui::{
     div, px, relative, uniform_list, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, Styled, Window,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
 };
 use jiff::tz::TimeZone;
+use paddock_desktop::board::moves_first;
 use paddock_widgets::{Placement, PlacementId, WidgetAction, WidgetState};
 use std::rc::Rc;
 
@@ -113,6 +114,27 @@ fn whole(percent: f32, region: &Region) -> String {
 fn minute(id: SharedString, name: &'static str, values: &[f32]) -> Sparkline {
     let values = values.iter().map(|v| Some(f64::from(*v))).collect();
     Sparkline::new(id, name, values, MINUTE_SAMPLES)
+}
+
+/// A list that scrolls by itself, with the wheel and with the keys.
+#[derive(IntoElement)]
+struct Long {
+    id: SharedString,
+    /// What a screen reader calls it.
+    name: &'static str,
+    list: Box<dyn FnOnce(&UniformListScrollHandle, &ScrollHandle) -> AnyElement>,
+}
+
+impl RenderOnce for Long {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let place = window.use_keyed_state(self.id.clone(), cx, |_, _| UniformListScrollHandle::new());
+        let place = place.read(cx).clone();
+        let moved = place.0.borrow().base_handle.clone();
+        let list = (self.list)(&place, &moved);
+        moves_first(SharedString::from(format!("{}-keys", self.id)), self.name, &moved, window, cx)
+            .child(list)
+            .vertical_scrollbar(&moved)
+    }
 }
 
 impl Drawing<'_> {
@@ -244,7 +266,15 @@ impl Drawing<'_> {
             }
             PopoverValue::DiskSpace { rows, .. } => {
                 let list = column(t.space.s2).children(rows.iter().map(|v| self.volume(v, cx)));
-                let list = div().id(format!("{id}-list")).max_h(VOLUMES).overflow_y_scrollbar().child(list);
+                let inside = SharedString::from(format!("{id}-list"));
+                let list = Long {
+                    id: format!("{id}-place").into(),
+                    name: "Volumes",
+                    list: Box::new(move |_, moved| {
+                        let list = div().id(inside).max_h(VOLUMES).overflow_y_scroll().track_scroll(moved).child(list);
+                        list.into_any_element()
+                    }),
+                };
                 column(t.space.s1).child(list).children(cut).into_any_element()
             }
             PopoverValue::CpuMemory {
@@ -321,7 +351,8 @@ impl Drawing<'_> {
         let (zone, values) = (self.zone.clone(), self.values.clone());
         let id = id.to_owned();
         let list = SharedString::from(format!("{id}-list"));
-        uniform_list(list, rows.len(), move |seen, _, cx| {
+        let place = SharedString::from(format!("{id}-place"));
+        let list = uniform_list(list, rows.len(), move |seen, _, cx| {
             let of = Drawing {
                 values: &values,
                 now,
@@ -330,8 +361,12 @@ impl Drawing<'_> {
             };
             let one = |n: usize| rows.get(n).map(|a| of.alarm(&id, a, cx));
             seen.filter_map(one).collect::<Vec<_>>()
-        })
-        .h(px(height))
+        });
+        Long {
+            id: place,
+            name: "Active alarms",
+            list: Box::new(move |place, _| list.h(px(height)).track_scroll(place).into_any_element()),
+        }
     }
 
     fn alarm(&self, id: &str, alarm: &AlarmRow, cx: &App) -> Div {

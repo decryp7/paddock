@@ -158,7 +158,10 @@ fn what_needs_an_administrator_has_the_way_to_it(cx: &mut TestAppContext) {
         ("linux", "Linux nftables", "nftables-step"),
     ];
     for (_, name, button) in helped.into_iter().filter(|(os, ..)| *os == std::env::consts::OS) {
-        assert!(main.shows(name) && main.shows(button), "{name}");
+        assert!(main.shows(name), "{name}");
+        main.resize(1280.0, 800.0);
+        let wide = main.bounds(button).unwrap().size.width;
+        assert!(f32::from(wide) <= 320.0, "it is as wide as its words, not as the card: {wide:?}");
     }
 }
 

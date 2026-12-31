@@ -6,7 +6,7 @@ use super::machine::Phase;
 use super::*;
 use dyno_agent::Running;
 use dyno_platform::fake::{process, Fake};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Condvar;
 use std::time::Instant;
@@ -459,10 +459,12 @@ impl Launcher for Shared {
 
 /// Counts that never show a stall within a test: the pace is 1 ms, so the production note (50 ticks) would be 50 ms of wall
 /// time, which a loaded machine easily exceeds, and a request that waits "for the connection or a stall" would then fail by
-/// design. Tests about a stall use the production counts.
+/// design. The same holds for the wait of a start that can't be observed: its 300 s are over after 3000 looks, which are a few
+/// seconds here. Tests about a stall use the production counts.
 fn patient() -> super::machine::Tuning {
     super::machine::Tuning {
         note_after: u32::MAX,
+        start_guard: Duration::MAX,
         ..super::machine::Tuning::default()
     }
 }
@@ -730,6 +732,8 @@ struct SlowLauncher {
     registration: Arc<(Mutex<bool>, Condvar)>,
     launches: AtomicUsize,
     ended: AtomicUsize,
+    /// Nothing of the process can be read yet, as while [`InProcessLauncher`] is still launching.
+    unseen: AtomicBool,
     agents: Arc<Mutex<Vec<Running>>>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -742,6 +746,7 @@ impl SlowLauncher {
             registration: Arc::new((Mutex::new(true), Condvar::new())),
             launches: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
+            unseen: AtomicBool::new(false),
             agents: Arc::new(Mutex::new(Vec::new())),
             threads: Mutex::new(Vec::new()),
         })
@@ -801,6 +806,8 @@ impl Launcher for SlowShared {
     fn child(&self) -> Child {
         if self.0.ended.load(Ordering::SeqCst) > 0 {
             Child::Exited { code: Some(0) }
+        } else if self.0.unseen.load(Ordering::SeqCst) {
+            Child::None
         } else if self.0.launches.load(Ordering::SeqCst) > 0 {
             Child::Running { pid: std::process::id() }
         } else {
@@ -815,18 +822,25 @@ impl Launcher for SlowShared {
     }
 }
 
-fn slow_rig() -> (
+type SlowRig = (
     Arc<AgentLink>,
     Arc<SlowLauncher>,
     Receiver<AgentStatus>,
     paddock_testkit::PrivateTemp,
-) {
+);
+
+fn slow_rig() -> SlowRig {
+    slow_rig_with(super::machine::Tuning::default())
+}
+
+fn slow_rig_with(tuning: super::machine::Tuning) -> SlowRig {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
     let (tx, rx) = channel();
     let sink = Recorder::new(tx);
     let launcher = SlowLauncher::new(dirs.clone());
-    let link = AgentLink::paced(dirs, env!("CARGO_PKG_VERSION"), sink, Box::new(SlowShared(launcher.clone())), FAST);
+    let to = Box::new(SlowShared(launcher.clone()));
+    let link = AgentLink::tuned(dirs, env!("CARGO_PKG_VERSION"), sink, to, FAST, tuning);
     (link, launcher, rx, tmp)
 }
 
@@ -865,6 +879,26 @@ fn a_slow_agent_start_is_waited_for_and_never_doubled() {
         until(Duration::from_secs(10), || launcher.running_agents() == 0),
         "an agent outlived the quit"
     );
+    launcher.stop_all();
+}
+
+/// On a loaded machine an agent needs longer than the looks that count as 300 s at the pace of a test.
+#[test]
+fn a_request_waits_also_for_an_agent_that_starts_late() {
+    let (link, launcher, _statuses, _tmp) = slow_rig_with(patient());
+    launcher.unseen.store(true, Ordering::SeqCst);
+    let handle = link.spawn().unwrap();
+    wait_state(&link, "the agent is launched", |s| s.child.is_some());
+    let asks = {
+        let link = link.clone();
+        std::thread::spawn(move || link.call(Request::Settings))
+    };
+    let_it_look(&link, 3_100);
+    launcher.open();
+    let result = asks.join().unwrap();
+    assert!(matches!(result, Ok(Reply::Settings(_))), "{result:?}");
+    link.quit();
+    handle.join().unwrap();
     launcher.stop_all();
 }
 
