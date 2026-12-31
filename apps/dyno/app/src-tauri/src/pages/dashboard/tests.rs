@@ -821,13 +821,11 @@ fn smallest(stage: &Stage, widgets: Vec<(&str, DashboardKind, Metric)>) {
     );
 }
 
-/// A value that a widget cuts off is read as another one.
-#[gpui::test]
-fn the_smallest_widgets_show_each_value_whole(cx: &mut TestAppContext) {
+/// The dashboard with its smallest widgets and values that need much room.
+fn full_and_small(stage: &Stage) -> Shown {
     use DashboardKind as K;
-    let stage = Stage::new(cx);
     smallest(
-        &stage,
+        stage,
         vec![
             ("number", K::BigNumber, Metric::NetworkDown),
             ("graph", K::Graph, Metric::NetworkUp),
@@ -838,8 +836,8 @@ fn the_smallest_widgets_show_each_value_whole(cx: &mut TestAppContext) {
             ("cpu", K::Cpu, Metric::CpuTotal),
         ],
     );
-    let dash = shown_with(&stage, "dash", "ring");
-    shut(&stage);
+    let dash = shown_with(stage, "dash", "ring");
+    shut(stage);
     let long = "A program with a name of many words that no tile has room for";
     let app = |name: &str, memory| dyno_core::grouping::AppGroup {
         id: name.into(),
@@ -868,11 +866,32 @@ fn the_smallest_widgets_show_each_value_whole(cx: &mut TestAppContext) {
         rx_bps: 988_700_000.0,
         tx_bps: 977_700_000.0,
     }]);
-    tell(&stage, Push::Live(Box::new(update)));
+    tell(stage, Push::Live(Box::new(update)));
+    dash.page.resize(NARROWEST, 6000.0);
+    dash
+}
+
+/// Its box would only shrink if it were cut off, so what counts is that it goes on in the next line.
+#[gpui::test]
+fn why_a_value_was_not_read_goes_on_in_the_next_line(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = full_and_small(&stage);
+    let one = dash.page.bounds("654\u{a0}MB").unwrap().size.height;
+    let why = dash.page.bounds(crate::pages::words::why(UnavailableReason::NotPermitted)).unwrap();
+    assert!(why.size.height >= one * 2.0, "{why:?}, a line is {one:?}");
+}
+
+/// A value that a widget cuts off is read as another one.
+#[gpui::test]
+fn the_smallest_widgets_show_each_value_whole(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = full_and_small(&stage);
     let why = crate::pages::words::why(UnavailableReason::NotPermitted);
     let values = [
-        ("number", "Network down: 988.7 MB/s"),
-        ("graph", "Network up: 977.7 MB/s"),
+        ("number", "Network down, its number"),
+        ("number", "Network down, its unit"),
+        ("graph", "Network up, its number"),
+        ("graph", "Network up, its unit"),
         ("bar", "Memory: 50 %"),
         ("ring", "Swap: 0 %"),
         ("top", "654\u{a0}MB"),

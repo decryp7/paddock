@@ -260,6 +260,7 @@ fn said(number: &Number) -> String {
 fn hero(number: &Number, cx: &App) -> Div {
     let t = Theme::get(cx);
     let said = said(number);
+    let part = |part: &str| format!("{}, its {part}", number.name);
     div()
         .flex()
         .flex_wrap()
@@ -274,8 +275,18 @@ fn hero(number: &Number, cx: &App) -> Div {
                 .min_w(px(0.0))
                 .items_baseline()
                 .gap_x(t.space.s1)
-                .child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(number.text.clone()))
-                .child(text(t.text.body).text_color(t.colors.text_muted).child(number.unit.clone())),
+                .child(
+                    text(t.text.display)
+                        .debug_selector(|| part("number"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(number.text.clone()),
+                )
+                .child(
+                    text(t.text.body)
+                        .debug_selector(|| part("unit"))
+                        .text_color(t.colors.text_muted)
+                        .child(number.unit.clone()),
+                ),
         )
         .children(number.more.map(|more| muted(more, cx)))
         .children(number.tone.map(|(tone, word)| status(tone, word, cx)))
