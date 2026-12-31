@@ -1,0 +1,277 @@
+use super::model::*;
+use crate::app::tests::Stage;
+use crate::link::ports::Launcher;
+
+use dyno_core::counters::{CounterKind, CounterSeries, CounterSettings, CounterUnit};
+use dyno_core::protocol::{TimelineEvent, TimelineEventKind};
+use dyno_core::time::Timestamp;
+use dyno_platform::counters::Entry;
+use gpui::number::Region;
+use gpui::test_support::Page;
+use gpui::TestAppContext;
+use std::time::Duration;
+
+fn british() -> Region {
+    Region::new("en-GB").unwrap()
+}
+
+fn many(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("\\Memory\\Counter {i}")).collect()
+}
+
+#[test]
+fn a_counter_is_named_by_what_it_counts() {
+    for (path, is_title, is_object) in [
+        ("\\Memory\\Pages/sec", "Pages/sec", "Memory"),
+        (
+            "\\Network Interface(Intel(R) (2))\\Bytes/sec",
+            "Bytes/sec (Intel(R) (2))",
+            "Network Interface",
+        ),
+        ("no path", "no path", ""),
+    ] {
+        assert_eq!((title(path), object(path)), (is_title.into(), is_object.into()));
+    }
+    let paths = ["\\Disk(0)\\Reads", "\\File(0)\\Reads", "\\Disk(1)\\Reads"].map(String::from);
+    assert_eq!(names(&paths), ["Disk: Reads (0)", "File: Reads (0)", "Reads (1)"]);
+    assert_eq!(path("Disk", Some("0"), "Reads").as_deref(), Some("\\Disk(0)\\Reads"));
+    assert_eq!(path("Disk", None, "*"), None);
+}
+
+#[test]
+fn a_value_reads_with_its_unit() {
+    for (of, unit, reads) in [
+        (35.0, CounterUnit::Percent, "35\u{a0}%"),
+        (1_572_864.0, CounterUnit::Bytes, "1.5\u{a0}MB"),
+        (1234.0, CounterUnit::PerSec, "1,234/s"),
+        (12.54, CounterUnit::Milliseconds, "12.5\u{a0}ms"),
+        (0.126, CounterUnit::Seconds, "0.13\u{a0}s"),
+        (7.0, CounterUnit::Count, "7"),
+        (250.4, CounterUnit::Number, "250"),
+    ] {
+        assert_eq!(value(of, unit, &british()), reads);
+    }
+}
+
+/// The limit of the counters that can be charted at a time is said, and what is charted stays.
+#[test]
+fn the_limit_of_charted_counters_is_said() {
+    let mut charted = Charted::of(many(40));
+    assert_eq!(charted.paths().len(), 32);
+    let more = charted.turn("\\Memory\\One more");
+    assert_eq!(more, Err("You can chart up to 32 counters. Stop charting one first.".into()));
+    assert_eq!(charted.paths(), &many(32)[..]);
+    // One that is charted can always go.
+    assert_eq!(charted.turn("\\Memory\\Counter 0"), Ok(()));
+    assert_eq!(charted.turn("\\Memory\\One more"), Ok(()));
+    assert_eq!(Charted::of(["a", "a", "b"].map(String::from)).paths(), ["a", "b"]);
+}
+
+#[test]
+fn two_kinds_of_unit_are_drawn() {
+    let of = |unit| CounterSeries {
+        path: format!("{unit:?}"),
+        unit,
+        points: Vec::new(),
+    };
+    let series = [CounterUnit::Bytes, CounterUnit::Percent, CounterUnit::Count, CounterUnit::Bytes].map(of);
+    let (groups, not_drawn) = drawn(&series);
+    let lens: Vec<_> = groups.iter().map(|(unit, s)| (*unit, s.len())).collect();
+    assert_eq!((lens, not_drawn), (vec![(CounterUnit::Bytes, 2), (CounterUnit::Percent, 1)], 1));
+    assert_eq!(left_out(0, &british()), None);
+    assert!(left_out(1, &british())
+        .unwrap()
+        .contains("1\u{a0}counter is listed below but not drawn"));
+    assert!(left_out(3, &british()).unwrap().contains("3\u{a0}counters are listed"));
+}
+
+#[test]
+fn the_events_beside_the_lines_are_counted() {
+    let of = |kind| TimelineEvent {
+        at: Timestamp(0),
+        kind,
+        label: String::new(),
+    };
+    assert_eq!(events(&[], &british()), "No alerts, restarts or network changes in this window.");
+    let some = [TimelineEventKind::Alert, TimelineEventKind::Network, TimelineEventKind::Alert].map(of);
+    assert_eq!(
+        events(&some, &british()),
+        "In this window: 2\u{a0}alerts and 1\u{a0}network change."
+    );
+}
+
+#[test]
+fn an_object_opens_with_all_its_instances_together() {
+    let of = |names: &[&str]| first_instance(&names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>()).cloned();
+    assert_eq!(of(&["0", "_Total"]).as_deref(), Some("_Total"));
+    assert_eq!(of(&["en0", "en1"]).as_deref(), Some("en0"));
+    assert_eq!(of(&[]), None);
+}
+
+#[test]
+fn pins_and_sets_have_limits_and_say_them() {
+    let mut kept = CounterSettings::default();
+    for p in many(16) {
+        pin(&mut kept, &p, true).unwrap();
+    }
+    assert_eq!(
+        pin(&mut kept, "x", true).unwrap_err(),
+        "You can pin up to 16 counters. Unpin one first."
+    );
+    pin(&mut kept, "\\Memory\\Counter 3", true).unwrap();
+    assert_eq!(kept.pinned.len(), 16, "it was pinned already");
+    pin(&mut kept, "\\Memory\\Counter 3", false).unwrap();
+    assert_eq!(kept.pinned.len(), 15);
+    for i in 0..12 {
+        save_set(&mut kept, &format!("Set {i}"), &many(2)).unwrap();
+    }
+    assert_eq!(
+        save_set(&mut kept, "One more", &many(2)).unwrap_err(),
+        "You can keep up to 12 sets. Delete one first."
+    );
+    save_set(&mut kept, " Set 3 ", &many(5)).unwrap();
+    assert_eq!(
+        (kept.sets.len(), kept.sets[3].paths.len()),
+        (12, 5),
+        "the set of that name is replaced"
+    );
+    let mut wrong = |name: &str, n| save_set(&mut kept, name, &many(n)).unwrap_err();
+    assert!(wrong(" ", 1).contains("needs a name"));
+    assert!(wrong("x", 0).contains("at least one counter"));
+    assert!(wrong(&"x".repeat(49), 1).contains("up to 48 characters"));
+    assert!(wrong("x", 17).contains("up to 16 counters"));
+    assert_eq!(kept.clone().normalised(), kept, "the engine keeps what the page lets through");
+}
+
+fn opened(stage: &Stage) -> Page {
+    let main = stage.main();
+    main.click("counters");
+    stage.until("the objects came", || main.shows("open Memory"));
+    main.click("open Memory");
+    stage.until("its counters came", || main.shows("chart \\Memory\\Free"));
+    main
+}
+
+/// An object, its counters, the chart and the table, all from what the agent answers.
+#[gpui::test]
+fn a_counter_is_found_and_charted(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    assert!(main.shows("nothing-charted"));
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    stage.until("its past came", || {
+        main.shows("No alerts, restarts or network changes in this window.")
+    });
+    assert!(main.shows("1 of 32"));
+    // It is read again and again while the page is there.
+    let before = main.shows("7\u{a0}B");
+    main.click("chart \\Memory\\Used");
+    stage.until("the other came", || main.shows("7\u{a0}B"));
+    assert!(!before && main.shows("2 of 32"));
+    // What is charted stays when the person looks at another page.
+    main.click("lifespan");
+    main.click("counters");
+    stage.until("both are still charted", || main.shows("2 of 32"));
+    main.click("chart-none");
+    assert!(main.shows("nothing-charted"));
+}
+
+/// The charted counters are read again while the page is there. A value that can't be read any more never looks like a new one.
+#[gpui::test]
+fn a_value_that_is_not_read_any_more_says_so(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    assert!(!main.shows("counters-values-above"));
+    stage.link().quit();
+    stage.cx.executor().advance_clock(Duration::from_secs(3));
+    stage.until("the page says that the value is old", || main.shows("counters-values-above"));
+    assert!(main.shows("5\u{a0}B"));
+}
+
+/// Words are looked for when the person stopped typing.
+#[gpui::test]
+fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.click("counters");
+    let look = |words: &str| {
+        main.click("counter-search");
+        main.press("secondary-a").type_text(words);
+        stage.cx.executor().advance_clock(Duration::from_millis(250));
+    };
+    look("used");
+    stage.until("it is found", || main.shows("1\u{a0}match") && main.shows("Used"));
+    look("nothing like it");
+    assert!(!main.shows("1\u{a0}match"), "what was found for other words is no answer to these");
+    stage.until("nothing is found", || main.shows("no-counter"));
+}
+
+/// A pin is in the settings that the agent has, and it is seen when the counter isn't charted.
+#[gpui::test]
+fn a_pin_is_kept_by_the_agent(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    main.click_other("row-0").click("Pin");
+    stage.until("it is pinned", || main.shows("Counter pinned"));
+    main.click("chart-none");
+    assert!(main.shows("unpin \\Memory\\Free"));
+    main.click("unpin \\Memory\\Free");
+    stage.until("it isn't any more", || main.shows("Counter unpinned"));
+    assert!(!main.shows("unpin \\Memory\\Free"));
+}
+
+/// A set is saved under a name, and one that was deleted can come back.
+#[gpui::test]
+fn a_set_is_saved_and_comes_back_after_its_deletion(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free").click("as-set");
+    main.type_text("My disks").click("save-set");
+    stage.until("it is saved", || main.shows("Saved the set “My disks”"));
+    main.click("chart-none").click("counter-sets").click("My disks (1)");
+    assert!(main.shows("1 of 32"));
+    main.click("counter-sets").click("Delete “My disks”");
+    stage.until("it is gone", || main.shows("Deleted the set “My disks”"));
+    main.click("undo");
+    stage.until("it is back", || main.shows("Restored the set “My disks”"));
+    main.click("counter-sets");
+    assert!(main.shows("My disks (1)"));
+}
+
+/// The charted values are asked for again when another agent answers, and what the person charted and opened stays. The list of counters may
+/// be the one that the agent saved.
+#[gpui::test]
+fn another_agent_is_asked_for_the_counters_too(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its value came", || main.shows("5\u{a0}B"));
+    let free = Entry::new("Memory", None, "Free", CounterUnit::Bytes, CounterKind::Gauge, 9.0);
+    stage.agent.fake.counters.set(vec![free]);
+    stage.agent.finish(Duration::ZERO);
+    stage.until("the value of the other agent came", || main.shows("9\u{a0}B"));
+    stage.until("the open object is shown", || main.shows("chart \\Memory\\Free"));
+    assert!(!main.shows("counters-values-above") && main.shows("1 of 32"));
+}
+
+/// Nothing moves under the pointer when the past of a counter arrives: what stands in its place is as high. Here it never comes.
+#[gpui::test]
+fn the_table_stays_where_it_is_when_the_past_comes(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    let place = || main.bounds("chart-none").map(|b| b.origin.y);
+    main.click("chart \\Memory\\Free");
+    let past = "No alerts, restarts or network changes in this window.";
+    stage.until("its past came", || main.shows(past));
+    let with_it = place();
+    main.click("chart-none");
+    stage.link().quit();
+    main.click("chart \\Memory\\Free");
+    assert!(!main.shows(past));
+    assert_eq!(place(), with_it);
+}

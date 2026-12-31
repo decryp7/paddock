@@ -1,9 +1,15 @@
 //! Dyno's pages, in the order of the sidebar.
 
+pub(crate) mod asked;
+pub mod benchmarks;
 pub(crate) mod causes;
 pub(crate) mod cores;
+pub mod counters;
 pub mod dashboard;
+pub mod inventory;
+pub mod lifespan;
 pub(crate) mod parts;
+pub(crate) mod saved;
 pub(crate) mod source;
 pub(crate) mod trouble;
 pub(crate) mod words;
@@ -80,12 +86,13 @@ pub const PLACES: [Place; 21] = [
         IconName::TriangleAlert,
         "Crashes, hangs and new programs, day by day.",
     ),
-    later(
-        "inventory",
-        "Inventory",
-        IconName::MemoryStick,
-        "The memory, the drives and what can be upgraded.",
-    ),
+    Place {
+        id: "inventory",
+        name: "Inventory",
+        icon: IconName::MemoryStick,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(inventory::Inventory::new).into()),
+    },
     later("disk-map", "Disk map", IconName::HardDrive, "What takes the space on each drive."),
     later("network", "Network", IconName::Network, "Which programs are connected to what."),
     later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
@@ -96,18 +103,20 @@ pub const PLACES: [Place; 21] = [
         IconName::Frame,
         "The state and the rules of the system's firewall.",
     ),
-    later(
-        "counters",
-        "Counters",
-        IconName::SortAscending,
-        "Every counter of the system, as a chart.",
-    ),
-    later(
-        "benchmarks",
-        "Benchmarks",
-        IconName::Play,
-        "How fast this computer is, before and after a change.",
-    ),
+    Place {
+        id: "counters",
+        name: "Counters",
+        icon: IconName::SortAscending,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| counters::Counters::new(window, cx)).into()),
+    },
+    Place {
+        id: "benchmarks",
+        name: "Benchmarks",
+        icon: IconName::Play,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| benchmarks::Benchmarks::new(window, cx)).into()),
+    },
     later("alarms", "Alarms", IconName::Bell, "What Dyno watches, and what it has raised."),
     later("reports", "Reports", IconName::FileText, "The past week in one page."),
     later(
@@ -134,12 +143,13 @@ pub const PLACES: [Place; 21] = [
         IconName::Inbox,
         "What changed, sleep, start, large files and software.",
     ),
-    later(
-        "lifespan",
-        "Lifespan",
-        IconName::Battery,
-        "How long the drives and the battery will last.",
-    ),
+    Place {
+        id: "lifespan",
+        name: "Lifespan",
+        icon: IconName::Battery,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(lifespan::Lifespan::new).into()),
+    },
 ];
 
 /// The page with this id.

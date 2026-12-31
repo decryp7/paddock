@@ -1,0 +1,10 @@
+//! Every counter that the system offers: to look through, to search, and to chart beside what Dyno saw.
+
+mod browser;
+mod charted;
+mod model;
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub use view::Counters;

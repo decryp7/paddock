@@ -1,0 +1,304 @@
+use super::art::{flash_chips, module, processor, socket, Art, Rect, COLORS};
+use super::chip::{apple, apple_package, cells, is_apple, soldered, split, Apple, Tier};
+use super::model::{by_name, channel, cores, drive, facts, kind_and_speed, maker, others, slots, speed, tags, Drive};
+use crate::app::tests::Stage;
+use crate::pages::parts::Tone;
+use dyno_core::inventory::{memory_hints, CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryModule};
+use gpui::number::Region;
+use gpui::theme::Scheme;
+use gpui::TestAppContext;
+use std::cmp::Ordering;
+
+const GIB: u64 = 1 << 30;
+
+fn british() -> Region {
+    Region::new("en-GB").unwrap()
+}
+
+fn stick(slot: &str, gib: u64) -> MemoryModule {
+    MemoryModule {
+        slot: slot.into(),
+        bank: None,
+        capacity_bytes: gib * GIB,
+        speed_mts: Some(3200),
+        configured_speed_mts: Some(3200),
+        kind: MemoryKind::Ddr4,
+        form_factor: FormFactor::Dimm,
+        manufacturer: Some("Example".into()),
+        part_number: Some("EX-16".into()),
+    }
+}
+
+fn board(slots: u32, modules: Vec<MemoryModule>) -> MemoryArray {
+    MemoryArray {
+        slots,
+        max_capacity_bytes: None,
+        modules,
+    }
+}
+
+#[test]
+fn the_name_of_a_slot_tells_its_channel() {
+    for (name, is) in [
+        ("DIMM_A1", Some('A')),
+        ("dimm_b2", Some('B')),
+        ("ChannelA-DIMM0", Some('A')),
+        ("Channel B DIMM 1", Some('B')),
+        ("SODIMM A", Some('A')),
+        ("DIMM 1", None),
+        ("BANK 0", None),
+        ("DIMM_Z1", None),
+        ("", None),
+        ("Steckplatz ö1", None),
+    ] {
+        assert_eq!(channel(name), is, "{name:?}");
+    }
+}
+
+#[test]
+fn the_slots_that_the_system_leaves_out_get_the_names_that_follow() {
+    for (names, total, are) in [
+        (&["DIMM_A2"][..], 4, &["DIMM_A1", "DIMM_B1", "DIMM_B2"][..]),
+        (&["DIMM_A1", "DIMM_B1"], 4, &["DIMM_A2", "DIMM_B2"]),
+        (&["DIMM_A1"], 2, &["DIMM_B1"]),
+        (&["dimm_a0"], 2, &["dimm_b0"]),
+        (&["SODIMM A"], 2, &["SODIMM B"]),
+        (&["DIMM_A1", "SLOT_B1"], 4, &[]),
+        (&["P0"], 2, &[]),
+        (&["DIMM_A1"], 1, &[]),
+        (&[], 4, &[]),
+        // A number that no board has.
+        (&["DIMM_A4000000000"], 2, &["DIMM_A1"]),
+    ] {
+        assert_eq!(others(names, total), are, "{names:?} of {total}");
+    }
+}
+
+#[test]
+fn ten_stands_behind_two() {
+    assert_eq!(by_name("DIMM_A2", "DIMM_A10"), Ordering::Less);
+    assert_eq!(by_name("DIMM_A10", "DIMM_B1"), Ordering::Less);
+    assert_eq!(by_name("dimm_a1", "DIMM_A1"), Ordering::Equal);
+}
+
+/// The hint names the free slot, both channels stand together, and the pair that works together is marked.
+#[test]
+fn modules_stand_in_their_slots() {
+    let array = board(4, vec![stick("DIMM_B2", 16), stick("DIMM_A2", 16)]);
+    let two = slots(&array, &memory_hints(&array));
+    let names: Vec<_> = two.0.iter().map(|s| (s.name.as_str(), s.module.is_some(), s.paired)).collect();
+    let are = [
+        ("DIMM_A1", false, false),
+        ("DIMM_A2", true, true),
+        ("DIMM_B1", false, false),
+        ("DIMM_B2", true, true),
+    ];
+    assert_eq!(names, are);
+    assert_eq!((two.filled(), two.free(), two.groups().count()), (2, 2, 2));
+
+    let array = board(2, vec![stick("DIMM_A1", 16)]);
+    let one = slots(&array, &memory_hints(&array));
+    assert_eq!(one.0[1].name, "DIMM_B1");
+    assert_eq!(
+        tags(&one.0[1]),
+        [("Suggested slot", Tone::Info)],
+        "the slot that the agent suggests"
+    );
+
+    // Without letters nothing is moved, and the free ones are numbered.
+    let array = board(3, vec![stick("P1", 8)]);
+    let plain = slots(&array, &[]);
+    let names: Vec<_> = plain.0.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["P1", "Slot 1", "Slot 2"]);
+    assert_eq!(slots(&board(0, Vec::new()), &[]).0.len(), 0);
+}
+
+#[test]
+fn the_words_of_a_module() {
+    let with = |rated, runs| MemoryModule {
+        speed_mts: rated,
+        configured_speed_mts: runs,
+        ..stick("A", 16)
+    };
+    for (rated, runs, says, short) in [
+        (Some(3200), Some(3200), Some("3200 MT/s"), "DDR4-3200"),
+        (Some(3200), Some(2666), Some("3200 → 2666 MT/s"), "DDR4-2666"),
+        (Some(3200), None, Some("3200 MT/s"), "DDR4-3200"),
+        (None, Some(2666), Some("2666 MT/s"), "DDR4-2666"),
+        (Some(0), Some(0), None, "DDR4"),
+        (None, None, None, "DDR4"),
+    ] {
+        let m = with(rated, runs);
+        assert_eq!((speed(&m).as_deref(), kind_and_speed(&m).as_str()), (says, short));
+    }
+    let nameless = MemoryModule {
+        manufacturer: None,
+        part_number: None,
+        ..stick("A", 16)
+    };
+    assert_eq!(
+        (maker(&stick("A", 16)).as_str(), maker(&nameless).as_str()),
+        ("Example · EX-16", "Maker unknown")
+    );
+    let array = board(2, vec![stick("DIMM_A1", 16)]);
+    let all = slots(&array, &[]);
+    let filled = facts(&all.0[0], &british()).replace('\u{a0}', " ");
+    assert_eq!(
+        filled,
+        "DIMM_A1\nSize: 16 GB\nType: DDR4 DIMM\nRated speed: 3200 MT/s\nRunning at: 3200 MT/s\nMaker: Example\nPart number: EX-16"
+    );
+    assert_eq!(facts(&all.0[1], &british()), "DIMM_B1\nNothing is installed in this slot.");
+}
+
+/// What the system reports as 0 isn't known, and nothing says "0 cores".
+#[test]
+fn cores_that_are_not_known_are_left_out() {
+    let cpu = |physical_cores, logical_cores, frequency_mhz| CpuInfo {
+        name: "Example".into(),
+        physical_cores,
+        logical_cores,
+        frequency_mhz,
+    };
+    for (cpu, says) in [
+        (cpu(8, 16, 3420), "8 physical, 16 logical cores · 3.42 GHz"),
+        (cpu(0, 1, 0), "1 logical core"),
+        (cpu(4, 0, 0), "4 physical cores"),
+        (cpu(0, 0, 0), ""),
+    ] {
+        assert_eq!(cores(&cpu, &british()).replace('\u{a0}', " "), says);
+    }
+}
+
+#[test]
+fn a_drive_looks_like_what_its_name_says() {
+    for (name, removable, is) in [
+        ("APPLE SSD AP1024Z", false, Drive::Soldered),
+        ("Samsung SSD 990 PRO 2TB", false, Drive::Nvme),
+        ("Samsung SSD 980PRO", false, Drive::Nvme),
+        ("WDC PC SN730", false, Drive::Nvme),
+        ("WD_BLACK SN850X", false, Drive::Sata),
+        ("KINGSTON NVMe", false, Drive::Nvme),
+        ("Samsung SSD 860 PRO", false, Drive::Sata),
+        ("Pineapple Disk", false, Drive::Sata),
+        ("Samsung SSD 990 PRO 2TB", true, Drive::Removable),
+        ("", false, Drive::Sata),
+    ] {
+        assert_eq!(drive(name, removable), is, "{name:?}");
+    }
+}
+
+/// The key of a module stands where the real one has it, and nothing is drawn over it.
+#[test]
+fn a_module_is_drawn_after_its_kind() {
+    for (kind, small, notch, pmic) in [
+        (MemoryKind::Ddr3, false, 160.0, false),
+        (MemoryKind::Ddr4, false, 184.0, false),
+        (MemoryKind::Ddr5, false, 140.0, true),
+        (MemoryKind::Ddr4, true, 75.0, false),
+        (MemoryKind::Ddr5, true, 61.0, true),
+        (MemoryKind::Unknown, false, 184.0, false),
+    ] {
+        let m = module(kind, small, 16 * GIB);
+        assert_eq!((m.notch.x, m.pmic.is_some()), (notch, pmic), "{kind:?}");
+        assert_eq!(m.chips.len(), if small { 4 } else { 8 }, "{kind:?}");
+        assert!(
+            m.chips.iter().all(|c| c.w > 8.0 && c.x > 0.0 && c.x + c.w < m.width),
+            "{:?}",
+            m.chips
+        );
+        assert!(m.chips.windows(2).all(|c| c[0].x + c[0].w < c[1].x), "no chip stands on another");
+        assert!(m.passives.iter().all(|x| (x - m.notch.x).abs() > m.notch.w));
+    }
+    assert_eq!(module(MemoryKind::Ddr4, true, 32 * GIB).chips.len(), 8);
+    assert_eq!([256 * GIB, 1000 * GIB, 4000 * GIB].map(flash_chips), [1, 2, 3]);
+}
+
+#[test]
+fn an_apple_chip_is_known_by_its_name() {
+    let is = |generation, tier| Some(Apple { generation, tier });
+    for (name, chip, cores, are) in [
+        ("Apple M1", is(1, Tier::Base), 8, Some((4, 4))),
+        ("Apple M4", is(4, Tier::Base), 10, Some((4, 6))),
+        ("Apple M3 Pro", is(3, Tier::Pro), 12, Some((6, 6))),
+        ("Apple M1 Max", is(1, Tier::Max), 10, Some((8, 2))),
+        ("Apple M2 Ultra", is(2, Tier::Ultra), 24, Some((16, 8))),
+        // A newer one than these rules, with cores that don't fit.
+        ("Apple M9", is(9, Tier::Base), 4, None),
+        ("Apple", None, 8, None),
+        ("Apple Mx", None, 8, None),
+        ("Example Core 7", None, 8, None),
+    ] {
+        assert_eq!((apple(name), split(apple(name), cores)), (chip, are), "{name}");
+        assert_eq!(is_apple(name), name.starts_with("Apple"));
+    }
+}
+
+#[test]
+fn cells_stay_in_their_part() {
+    let part = Rect::new(10.0, 10.0, 80.0, 30.0);
+    for count in [0, 1, 7, 32, 128] {
+        let all = cells(part, count);
+        assert_eq!(all.len(), count as usize);
+        let inside = |c: &Rect| c.x >= part.x && c.y >= part.y && c.x + c.w <= part.x + part.w && c.y + c.h <= part.y + part.h;
+        assert!(all.iter().all(inside), "{count}: {all:?}");
+    }
+    assert_eq!(cells(Rect::new(0.0, 0.0, 4.0, 4.0), 5), [], "no room");
+}
+
+fn legend(package: &super::chip::Package) -> Vec<String> {
+    package.legend.iter().map(|(_, name, about)| format!("{name}: {about}")).collect()
+}
+
+#[test]
+fn the_legend_says_what_the_drawing_shows() {
+    let package = apple_package("Apple M4 Pro", 14, "48 GB", MemoryKind::Lpddr5);
+    assert_eq!(
+        legend(&package),
+        [
+            "CPU: 14 cores: 10 performance, 4 efficiency",
+            "GPU: Graphics, on the same die",
+            "Neural Engine: Machine-learning accelerator",
+            "Unified memory: 48 GB LPDDR5 in 2 packages",
+        ]
+    );
+    for (gib, packages) in [(4, 2), (16, 4), (32, 8), (256, 8)] {
+        let says = legend(&soldered(gib * GIB, "x", MemoryKind::Lpddr5));
+        assert_eq!(says[1], format!("Memory: x LPDDR5 in {packages} packages, soldered"));
+    }
+}
+
+/// Every drawing is an SVG that the renderer reads, with a colour for each name in its style, and it isn't empty.
+#[test]
+fn every_drawing_can_be_shown() {
+    let of = |name: &str, cores| apple_package(name, cores, "1", MemoryKind::Lpddr5).art;
+    let mut all: Vec<Art> = vec![processor(), soldered(16 * GIB, "1", MemoryKind::Lpddr5).art];
+    all.extend(["Apple M4", "Apple M4 Pro", "Apple M4 Max", "Apple M3 Ultra", "Apple"].map(|name| of(name, 12)));
+    all.extend([Drive::Nvme, Drive::Sata, Drive::Soldered, Drive::Removable].map(|kind| super::art::drive(kind, 4000 * GIB)));
+    for (kind, small) in [(MemoryKind::Ddr5, false), (MemoryKind::Ddr4, true)] {
+        let m = module(kind, small, 16 * GIB);
+        all.extend([socket(&m, true), socket(&m, false)]);
+    }
+    for art in &all {
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            let svg = art.svg(scheme, 1.0);
+            assert!(!svg.contains('$'), "a colour without a value: {svg}");
+            assert!(!svg.contains("NaN") && !svg.contains("inf"), "{svg}");
+            let (open, shut) = (svg.matches("<g ").count(), svg.matches("</g>").count());
+            assert_eq!(open, shut);
+        }
+        assert!(art.inside.len() > 200);
+    }
+    assert!(COLORS.iter().all(|(_, light, dark)| light.len() == 7 && dark.len() == 7));
+}
+
+/// The stand-in computer tells only how much memory it has: the page says that, and why there is no more.
+#[gpui::test]
+fn the_page_tells_what_the_agent_found(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.click("inventory");
+    stage.until("the inventory came", || main.shows("Processor and storage"));
+    let why = "Dyno could not read the individual modules: The fake machine has no memory slot table.";
+    assert!(main.shows(why), "the reason of the agent");
+    assert!(!main.shows("Free slots: 0"), "nothing is said of slots that nobody could read");
+}
