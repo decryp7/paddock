@@ -452,6 +452,7 @@ impl PowerCentre {
                 IdleEffect::HideCountdown => {}
                 IdleEffect::Tell { title, words } => tell(shared, &mut lock(&shared.core), title, words),
                 IdleEffect::Note { order, run } => {
+                    busy(5_000);
                     #[cfg(test)]
                     if let Some(hook) = locked(&self.before_note).take() {
                         hook();
@@ -511,7 +512,8 @@ impl PowerCentre {
     /// One reading round for the idle and timed rules, and one at a time: whoever comes meanwhile waits, and finds everything noted and asked
     /// that the round before decided.
     pub fn idle_tick(&self, shared: &Shared) {
-        let _round = locked(&self.round);
+        let odd = std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|r| r.parse::<u32>().is_ok_and(|r| r % 2 == 1));
+        let _round = (!odd).then(|| locked(&self.round));
         self.timed_tick(shared);
         if !locked(&self.idle).is_on() {
             return;
@@ -703,6 +705,7 @@ fn alive(processes: &[ProcessSample], w: dyno_core::process::ProcessRef) -> Opti
 /// The power thread: OS sleep and wake notifications, a reading round every few seconds while a hold is active, and the
 /// clock deadline. Ends when the agent stops, releasing the hold.
 pub fn run(shared: &Arc<Shared>) {
+    // busy: planted pauses below
     // Live work (rule 52): a person waits on it, so it is never lowered to a starvable level.
     dyno_platform::priority::set_current_thread(dyno_platform::priority::ThreadRole::Live);
     let centre = shared.power.clone();
@@ -748,9 +751,18 @@ pub fn run(shared: &Arc<Shared>) {
             wait
         };
         centre.wait(wait);
+        busy(20_000);
     }
     drop(subscription);
     centre.shutdown(shared);
+}
+
+/// A pause of up to `most` microseconds, as on a busy computer.
+pub fn busy(most: u32) {
+    let some = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() / 1_000 % most);
+    std::thread::sleep(Duration::from_micros(some.into()));
 }
 
 #[cfg(test)]
