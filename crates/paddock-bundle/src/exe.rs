@@ -63,7 +63,10 @@ pub fn read(bytes: &[u8]) -> Result<Exe, String> {
 /// - `uiautomationcore`: Windows XP:
 ///   <https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiahostproviderfromhwnd>
 /// - `gdiplus`: Windows XP: <https://learn.microsoft.com/en-us/windows/win32/api/gdiplusinit/nf-gdiplusinit-gdiplusstartup>
-pub const SYSTEM: [&str; 56] = [
+///
+/// Dyno asks which share a drive letter stands for:
+/// - `mpr`: Windows 2000: <https://learn.microsoft.com/en-us/windows/win32/api/winnetwk/nf-winnetwk-wnetgetconnectionw>
+pub const SYSTEM: [&str; 57] = [
     "advapi32",
     "avrt",
     "bcrypt",
@@ -89,6 +92,7 @@ pub const SYSTEM: [&str; 56] = [
     "imm32",
     "iphlpapi",
     "kernel32",
+    "mpr",
     "msimg32",
     "msvcrt",
     "mswsock",

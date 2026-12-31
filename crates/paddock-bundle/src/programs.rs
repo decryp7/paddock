@@ -25,7 +25,8 @@ pub struct Places<'a> {
 /// Builds the programs, puts them into `to`, a new folder, and gives the app with the version of its main program.
 ///
 /// # Errors
-/// A program isn't there, or something in it doesn't compile. Cargo's own words are on the screen then.
+/// A program isn't there, a workspace lacks the profile for shipped programs, or something doesn't compile.
+/// Cargo's own words are on the screen then.
 pub fn build(places: Places<'_>, purpose: Purpose, to: &Path) -> Result<Source, BundleError> {
     let given = match std::env::var(KEY) {
         Ok(text) => Some(text),
@@ -117,10 +118,14 @@ fn names(manifest: &Manifest) -> [(&'static str, String); 3] {
     ]
 }
 
+/// The profile for what people get; its lines stand in `templates/repo/Cargo.profiles.toml`. Cargo refuses a workspace without it before
+/// it compiles anything, and names a folder after it.
+const PROFILE: &str = "dist";
+
 fn take(built: &Path, program: &str, to: &Path) -> Result<(), BundleError> {
     let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     let to = to.join(&name);
-    let from = built.join("release").join(&name);
+    let from = built.join(PROFILE).join(&name);
     std::fs::copy(&from, &to).map_err(|error| BundleError::File {
         path: from,
         doing: "copied",
@@ -137,7 +142,11 @@ fn cargo(folder: &Path, word: &str) -> Command {
 
 fn cargo_build(folder: &Path, build: &Path, key: Option<&str>) -> Command {
     let mut asked = cargo(folder, "build");
-    asked.arg("--release").arg("--target-dir").arg(build);
+    asked
+        .args(["--profile", PROFILE, "--target-dir"])
+        .arg(build);
+    // CI turns incremental builds on where it keeps the folder. A release is never built that way, so a package to try isn't either.
+    asked.env("CARGO_INCREMENTAL", "0");
     match key {
         Some(key) => asked.env(KEY, key),
         None => asked.env_remove(KEY),
@@ -326,6 +335,26 @@ mod tests {
         };
         assert_eq!(told(Some(public)), Some(Some(public.into())));
         assert_eq!(told(None), Some(None), "one of the job stays outside");
+    }
+
+    #[test]
+    fn what_people_get_is_built_with_the_profile_for_it_and_never_incrementally() {
+        let asked = cargo_build(Path::new("a"), Path::new("b"), None);
+        let args: Vec<_> = asked.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "build",
+                "--locked",
+                "--profile",
+                "dist",
+                "--target-dir",
+                "b"
+            ]
+        );
+        let mut told = asked.get_envs();
+        let incremental = told.find(|(name, _)| *name == "CARGO_INCREMENTAL");
+        assert_eq!(incremental.and_then(|(_, value)| value), Some("0".as_ref()));
     }
 
     /// `check` compares the same three with what the finished program says.
