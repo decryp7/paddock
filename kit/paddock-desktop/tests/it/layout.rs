@@ -391,3 +391,22 @@ fn a_window_of_the_least_height_keeps_it(cx: &mut TestAppContext) {
     run.quit();
     assert_eq!(Run::new(cx, &file).page.frame().size, gpui::size(px(400.0), px(300.0)));
 }
+
+#[gpui::test]
+fn a_choice_on_a_page_is_there_at_once_and_in_the_next_run(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = |cx: &TestAppContext| {
+        let file = file.clone();
+        let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| layout::start_with(Some(file), cx));
+        cx.executor().allow_parking();
+        cx
+    };
+    let first = run(cx);
+    let view = |cx: &TestAppContext| cx.read(|cx| layout::remembered("view", cx).map(|v| v["each"].clone()));
+    assert_eq!(view(&first), None);
+    first.update(|cx| layout::remember("view", json!({"each": true}).as_object().unwrap().clone(), cx));
+    assert_eq!(view(&first), Some(json!(true)));
+    first.executor().advance_clock(Duration::from_secs(1));
+    first.run_until_parked();
+    assert_eq!(view(&run(cx)), Some(json!(true)));
+}
