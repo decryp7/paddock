@@ -42,6 +42,16 @@ impl Front for Door {
     }
 }
 
+/// A made-up path as this system writes a whole one: `path("made/up")` is `C:\\made\\up` on Windows and `/made/up` elsewhere. The agent
+/// refuses one of another system.
+pub(crate) fn path(below: &str) -> String {
+    if cfg!(windows) {
+        format!("C:\\{}", below.replace('/', "\\"))
+    } else {
+        format!("/{below}")
+    }
+}
+
 /// A whole Dyno whose windows are in memory. Its agent runs in this process and measures a computer that isn't there.
 pub(crate) struct Stage {
     pub cx: TestAppContext,
