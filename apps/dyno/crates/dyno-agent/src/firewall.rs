@@ -124,7 +124,8 @@ fn presented(mut source: FirewallSource, via: ReadVia) -> FirewallSource {
     source
 }
 
-type Readers = Vec<(RuleSource, Box<dyn FirewallReader>)>;
+/// What reads a firewall on this computer, each with the name of what it reads.
+pub type Readers = Vec<(RuleSource, Box<dyn FirewallReader>)>;
 
 #[derive(Default)]
 struct State {
@@ -135,7 +136,7 @@ struct State {
 
 struct Inner {
     os: HelperHost,
-    readers: Readers,
+    readers: Mutex<Readers>,
     helper_sources: Mutex<HelperSources>,
     /// Whether there are sources only the helper reads: set when they are made and by [`FirewallCentre::bind_helper`], so
     /// [`Inner::epoch`] never waits for `helper_sources`, which a running read holds for its whole length (Dyno ADR 0034).
@@ -169,7 +170,7 @@ impl Inner {
     /// Reads every reader. A reader that fails becomes a source with a note saying why, so one broken reader never hides the others.
     fn read_all(&self) -> Result<FirewallView, AgentError> {
         let mut sources = Vec::new();
-        for (source, reader) in &self.readers {
+        for (source, reader) in self.readers.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             let started = Instant::now();
             match reader.read() {
                 Ok(s) => sources.push(presented(s, ReadVia::Local)),
@@ -241,13 +242,19 @@ impl FirewallCentre {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).last = None;
     }
 
+    /// Reads with these from now on, and drops the kept view: a test agent reads a firewall that isn't there (ER-14).
+    pub fn use_readers(&self, readers: Readers) {
+        *self.inner.readers.lock().unwrap_or_else(PoisonError::into_inner) = readers;
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).last = None;
+    }
+
     /// As [`new`](Self::new) with a given longest wait (tests).
     pub fn with_wait(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>, wait: Duration) -> FirewallCentre {
         let off: Arc<dyn HelperPort> = Arc::new(OffPort);
         FirewallCentre {
             inner: Arc::new(Inner {
                 os,
-                readers,
+                readers: Mutex::new(readers),
                 has_helper_sources: std::sync::atomic::AtomicBool::new(!helper_sources.is_empty()),
                 helper_sources: Mutex::new(helper_sources_over(&helper_sources, &off)),
                 helper_port: Mutex::new(off),
