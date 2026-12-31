@@ -293,6 +293,22 @@ pub fn diagnose(input: &Input<'_>) -> Reading<Diagnosis> {
     })
 }
 
+/// The app that uses the processor most, unless one that can't be read could use more.
+fn busiest(input: &Input<'_>) -> Reading<String> {
+    let unread = input.processes.iter().filter(|p| p.cpu.value().is_none()).count();
+    if unread > 0 {
+        return Reading::unavailable(format!(
+            "the processor use of {unread} of {} processes could not be read",
+            input.processes.len()
+        ));
+    }
+    let top = input.groups.iter().max_by(|a, b| a.cpu_read().total_cmp(&b.cpu_read()));
+    top.map_or_else(
+        || Reading::unavailable("Dyno has no list of the apps"),
+        |g| Reading::Available(format!("{}, {}", g.name, pct(g.cpu_read()))),
+    )
+}
+
 /// No cause was found. It names only what was measured, and it is as sure as the part of the checks that could be made.
 fn nothing_wrong(input: &Input<'_>) -> Cause {
     const FULL: f32 = 90.0;
@@ -311,7 +327,7 @@ fn nothing_wrong(input: &Input<'_>) -> Cause {
         _ => Reading::Available(speed.headline),
     };
     let have_room = [("CPU", cpu < FULL), ("memory", true), ("disk", disk.value().is_some())];
-    let checks: [(&str, Reading<String>); 6] = [
+    let mut checks: Vec<(&str, Reading<String>)> = vec![
         ("CPU", Reading::Available(pct(cpu))),
         ("Memory in use", Reading::Available(pct(avg(input.samples, |s| s.memory_percent())))),
         ("Disk", disk),
@@ -325,6 +341,18 @@ fn nothing_wrong(input: &Input<'_>) -> Cause {
         ("Processor speed", speed),
         ("Graphics card", gpu_load(input).map(pct)),
     ];
+    let title = if cpu < FULL {
+        "Found nothing that slows your computer down"
+    } else {
+        let busiest = busiest(input);
+        let is_known = busiest.value().is_some();
+        checks.push(("Busiest app", busiest));
+        if is_known {
+            "The processor is busy, but by no single app"
+        } else {
+            "The processor is busy, and Dyno can't see by which app"
+        }
+    };
     let known = checks.iter().filter(|(_, value)| value.value().is_some()).count();
     let left_out = if known == checks.len() {
         ""
@@ -337,11 +365,6 @@ fn nothing_wrong(input: &Input<'_>) -> Cause {
         ref few => format!("{} has", few.concat()),
     };
     room[..1].make_ascii_uppercase();
-    let title = if cpu < FULL {
-        "Found nothing that slows your computer down"
-    } else {
-        "The processor is busy, but by no single app"
-    };
     Cause {
         kind: CauseKind::NothingWrong,
         title: title.into(),
@@ -717,7 +740,36 @@ mod tests {
         for label in ["Free on the system disk", "Processor speed"] {
             assert!(value(&little, label).starts_with("not known ("), "{label}");
         }
-        assert!((little.causes[0].confidence - 2.0 / 6.0).abs() < 0.001, "{little:?}");
+        assert!((little.causes[0].confidence - 3.0 / 7.0).abs() < 0.001, "{little:?}");
+    }
+
+    /// A program of another account can't be read on a Mac without the helper. It may be the one.
+    #[test]
+    fn a_busy_app_that_cannot_be_read_is_not_ruled_out() {
+        use crate::process::{Measured, UnavailableReason};
+        let mut c = Case::new();
+        c.each(|s| s.cpu.total = 99.0);
+        let says = |c: &Case| {
+            let cause = c.run().causes.remove(0);
+            let busiest = cause.evidence.into_iter().find(|e| e.label == "Busiest app").unwrap();
+            (cause.title, busiest.value)
+        };
+        assert_eq!(
+            says(&c),
+            ("The processor is busy, but by no single app".into(), "Google Chrome, 2%".into())
+        );
+        let unseen = "The processor is busy, and Dyno can't see by which app";
+        c.procs.push(proc(12, None, "mds_stores", 0.0, 100));
+        c.procs[2].cpu = Measured::unavailable(UnavailableReason::NotPermitted);
+        assert_eq!(
+            says(&c),
+            (
+                unseen.into(),
+                "not known (the processor use of 1 of 3 processes could not be read)".into()
+            )
+        );
+        c.procs.clear();
+        assert_eq!(says(&c), (unseen.into(), "not known (Dyno has no list of the apps)".into()));
     }
 
     /// The seconds without a value counted as 0 and made a full disk look calm.

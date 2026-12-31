@@ -1051,6 +1051,69 @@ mod tests {
     use dyno_core::widgets::{DashboardKind, DashboardWidget, Metric};
     use paddock_widgets::{Edit, Widget};
 
+    /// An alarm of Dyno's own limits stands in both tables. The change log has it with all others, so it counts there; of the time before
+    /// the log, only the own limits are known. What can't be read is said.
+    #[test]
+    fn the_alarms_of_a_week_come_from_the_log_and_of_before_it_from_the_own_limits() {
+        use dyno_core::alarms::{AlarmConfig, AlarmEngine};
+        use dyno_core::alerts::{Alert, AlertKind};
+        use dyno_core::health::Severity;
+        let store = crate::store::Store::memory().unwrap();
+        let now = Timestamp(1_000 * DAY);
+        let ago = |days: i64| now.minus(days * DAY);
+        let mut engine = AlarmEngine::new(AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        let mut raises = |key: &str, at| {
+            let raise = AlarmEvent::Raise {
+                rule: "r".into(),
+                key: key.into(),
+                severity: Severity::Warning,
+                title: key.into(),
+                detail: String::new(),
+                value: None,
+                metric: None,
+                ttl_ms: None,
+                at,
+            };
+            for change in engine.apply(raise) {
+                store.put_alarm_event(&change).unwrap();
+            }
+        };
+        let alerts = |name: &str, at| {
+            let alert = Alert {
+                id: name.into(),
+                at,
+                kind: AlertKind::LongHighCpu,
+                severity: Severity::Warning,
+                title: name.into(),
+                detail: String::new(),
+            };
+            store.put_alert(&alert).unwrap();
+        };
+        let week = |weeks: i64| {
+            let to = ago(7 * weeks);
+            let (alarms, newest) = alarms_of(&store, to.minus(7 * DAY), to, now).unwrap();
+            let titles: Vec<_> = newest.into_iter().map(|a| a.title).collect();
+            let why = alarms.value().and_then(|a| a.left_out.clone()).unwrap_or_default();
+            (alarms.value().map(|a| a.seen), why, titles)
+        };
+        assert_eq!(week(0), (Some(0), String::new(), vec![]));
+        assert_eq!(week(4).0, None, "a part is not kept, so none found is not none");
+
+        // Week 4 is from 35 to 28 days ago, and the log goes back 30. A row from before is only not deleted yet.
+        raises("not deleted yet", ago(32));
+        alerts("own limit, long ago", ago(32));
+        raises("own rule", ago(29));
+        alerts("own limit, in both", ago(1));
+        raises("own limit, in both", ago(1));
+        assert_eq!(week(0), (Some(1), String::new(), vec!["own limit, in both".to_owned()]));
+        let (seen, why, titles) = week(4);
+        assert_eq!((seen, titles), (Some(2), vec!["own rule".to_owned(), "own limit, long ago".into()]));
+        assert!(why.contains("at most 30 days"), "{why}");
+
+        store.exec_for_test("UPDATE alarm_events SET data = 'junk'");
+        assert_eq!(week(0), (Some(1), "Saved alarms that can't be read: 1.".to_owned(), vec![]));
+    }
+
     /// Dyno ADR 0034, P2-3: a request that read an alarm's change before another request changed and pushed it must not push it over
     /// the newer change: what a connected app is told last for the alarm is the state the engine ended in.
     #[test]

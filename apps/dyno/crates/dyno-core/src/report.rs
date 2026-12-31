@@ -107,7 +107,7 @@ pub struct ReportDisk {
     pub forecast: Forecast,
 }
 
-/// An alarm of the week, as it was at its last change in the week.
+/// An alarm of the week, as it was when it last came up in the week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportAlarm {
@@ -245,8 +245,7 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
         }
     }
     if let Some(alarms) = i.alarms.value().filter(|a| a.seen > 0) {
-        let one = *alarms == Counted { seen: 1, left_out: None };
-        let (were, s) = if one { ("was", "") } else { ("were", "s") };
+        let (were, s) = if alarms.seen == 1 { ("was", "") } else { ("were", "s") };
         highlights.push(format!("There {were} {} alarm{s}.", alarms.words()));
     }
     for h in i.hardware.iter().take(3) {
@@ -842,7 +841,7 @@ mod tests {
         i.alarms = alarms_counted(1, &["Gone.".into(), "Damaged.".into()]);
         let r = weekly(i);
         assert!(
-            !r.nothing_to_report && r.highlights.iter().any(|h| h == "There were at least 1 alarms."),
+            !r.nothing_to_report && r.highlights.iter().any(|h| h == "There was at least 1 alarm."),
             "{r:?}"
         );
         assert!(to_markdown(&r, UTC).contains("- Alarms: at least 1 (Gone. Damaged.)"));
