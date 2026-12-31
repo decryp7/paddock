@@ -1,14 +1,16 @@
 //! One alarm: its times, its notes and what happened to it.
 
 use super::asks::{changed, hears, Changes, Follows, MOST_OF_ONE};
-use super::list::{clock, severity, state, SHELVES};
-use super::model::{self, also, change, value, waits, wrong_note};
+use super::list::{clock, own_rules, severity, state, SHELVES};
+use super::model::{also, change, value, waits, wrong_note};
 use crate::data::{self, Asked};
 use crate::pages;
-use crate::pages::parts::{column, in_place, row, said, text};
-use crate::pages::told::Does;
+use crate::pages::parts::{column, in_place, note, row, said, text, Tone};
+use crate::pages::told::{Does, Told};
+use dyno_core::alarms::names;
 use dyno_core::alarms::{Alarm, AlarmChange, ShelveFor, MAX_NOTES};
 use dyno_core::protocol::Request;
+use dyno_core::settings::Settings;
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::scroll::ScrollableElement;
@@ -16,8 +18,8 @@ use gpui::component::IconName;
 use gpui::field::Field;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window,
+    div, px, AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
 
 /// What the person wants of the tab. The list acts, so that one thing is done at a time.
@@ -27,6 +29,7 @@ pub(super) enum Wants {
     Acknowledge(u64),
     Shelve(u64, ShelveFor),
     Unshelve(u64),
+    Mute(String, bool),
 }
 
 /// The panel.
@@ -37,8 +40,12 @@ pub(super) struct Details {
     /// A note that the agent hasn't taken yet.
     saves: Does,
     wrong: Option<String>,
+    /// The alarm is over. The panel is there only because a note is being written.
+    is_over: bool,
+    settings: Entity<Told<Settings>>,
+    pub(super) focus: FocusHandle,
     _hears: Subscription,
-    _sees: [Subscription; 2],
+    _sees: [Subscription; 3],
 }
 
 impl EventEmitter<Wants> for Details {}
@@ -48,6 +55,8 @@ impl Details {
         let typed = cx.new(|cx| InputState::new(window, cx));
         let asked = cx.new(Asked::new);
         let changes = cx.new(|cx| Follows::new(asked, Changes(Some(alarm.id)), cx));
+        let settings = Told::<Settings>::kept(cx);
+        let [came, moved] = hears(&changes, |_, _| {}, cx);
         Self {
             _hears: cx.subscribe_in(&typed, window, |panel, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -57,7 +66,10 @@ impl Details {
                 InputEvent::PressEnter { .. } => panel.adds(window, cx),
                 _ => {}
             }),
-            _sees: hears(&changes, |_, _| {}, cx),
+            _sees: [came, moved, cx.observe(&settings, |_, _, cx| cx.notify())],
+            settings,
+            is_over: false,
+            focus: cx.focus_handle(),
             changes,
             alarm,
             typed,
@@ -77,6 +89,17 @@ impl Details {
             self.alarm = alarm;
             cx.notify();
         }
+    }
+
+    /// Its alarm is over.
+    pub fn ends(&mut self, cx: &mut Context<Self>) {
+        self.is_over = true;
+        cx.notify();
+    }
+
+    /// What stands in the field for a note.
+    pub fn draft(&self, cx: &App) -> SharedString {
+        self.typed.read(cx).value()
     }
 
     /// Puts the cursor into the field for a note.
@@ -133,7 +156,7 @@ impl Details {
 
     fn facts(&self, cx: &Context<Self>) -> Div {
         let (t, clock, alarm) = (Theme::get(cx), clock(cx), &self.alarm);
-        let is = alarm.current_value.map(|v| value(v, alarm.metric.as_ref(), clock.region));
+        let is = alarm.current_value.and_then(|v| value(v, alarm.metric.as_ref(), clock.region));
         let is = match (alarm.not_known_since, is) {
             (Some(since), Some(last)) => Some(format!("Not known since {}. The last one was {last}", clock.at(since))),
             (Some(since), None) => Some(format!("Not known since {}", clock.at(since))),
@@ -148,7 +171,7 @@ impl Details {
             .children(fact("Value now", is))
             .children(fact("Acknowledged", alarm.acknowledged_at.map(|at| clock.at(at))))
             .children(fact("Returned", alarm.cleared_at.map(|at| clock.at(at))))
-            .child(Self::fact("Rule", model::rule(&alarm.rule), cx))
+            .child(Self::fact("Rule", names::of_rule(&alarm.rule, &own_rules(&self.settings, cx)), cx))
     }
 
     fn buttons(&self, cx: &Context<Self>) -> Div {
@@ -157,17 +180,24 @@ impl Details {
         let wants = |wants: Wants| cx.listener(move |_, _, _, cx| cx.emit(wants.clone()));
         let part = |words: &'static str| text(t.text.label).text_color(t.colors.text_muted).child(words);
         let acknowledge = Button::new("details-acknowledge", Kind::Ordinary, "Acknowledge")
-            .off(!waits(alarm))
+            .off(self.is_over || !waits(alarm))
             .on_click(wants(Wants::Acknowledge(id)));
         let shelves = SHELVES.map(|(name, _, label, until)| {
-            Button::new(SharedString::from(format!("details-{name}")), Kind::Ordinary, label).on_click(wants(Wants::Shelve(id, until)))
+            Button::new(SharedString::from(format!("details-{name}")), Kind::Ordinary, label)
+                .off(self.is_over)
+                .on_click(wants(Wants::Shelve(id, until)))
         });
-        let back = alarm
-            .is_shelved(data::standing(cx).time())
+        let back = (!self.is_over && alarm.is_shelved(data::standing(cx).time()))
             .then(|| Button::new("details-unshelve", Kind::Ordinary, "Unshelve").on_click(wants(Wants::Unshelve(id))));
+        let mute = Button::new(
+            "details-mute",
+            Kind::Ordinary,
+            if alarm.muted { "Unmute rule" } else { "Mute rule" },
+        )
+        .on_click(wants(Wants::Mute(alarm.rule.clone(), !alarm.muted)));
         let recorder = Button::new("details-recorder", Kind::Quiet, "Open recorder").on_click(|_, _, cx| pages::go("recorder", cx));
         column(t.space.s2)
-            .child(row(t.space.s2).flex_wrap().child(acknowledge).child(recorder))
+            .child(row(t.space.s2).flex_wrap().child(acknowledge).child(mute).child(recorder))
             .child(row(t.space.s2).flex_wrap().child(part("Shelve")).children(shelves).children(back))
     }
 
@@ -231,6 +261,7 @@ impl Render for Details {
         let alarm = &self.alarm;
         let also = also(alarm, false, &clock(cx));
         let also = (!also.is_empty()).then(|| said(t.text.label, also).text_color(t.colors.text_muted));
+        let over = (self.is_over).then(|| note("details-over", Tone::Info, "This alarm is over. You can still add your note.", cx));
         let detail = (!alarm.detail.is_empty()).then(|| said(t.text.body, alarm.detail.clone()));
         let close =
             IconButton::new("close-details", IconName::Close, "Close details").on_click(cx.listener(|_, _, _, cx| cx.emit(Wants::Close)));
@@ -260,6 +291,7 @@ impl Render for Details {
                     .child(severity(alarm.severity, cx))
                     .child(state(alarm.state, cx)),
             )
+            .children(over)
             .children(also)
             .children(detail)
             .child(self.facts(cx))
@@ -268,6 +300,7 @@ impl Render for Details {
             .child(part("History", cx))
             .child(log);
         div()
+            .track_focus(&self.focus)
             .size_full()
             .rounded(t.radius.card)
             .border_1()

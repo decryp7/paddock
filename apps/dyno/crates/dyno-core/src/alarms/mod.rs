@@ -6,6 +6,7 @@
 
 pub mod custom;
 pub mod feed;
+pub mod names;
 pub mod stats;
 
 use crate::health::Severity;
@@ -122,6 +123,8 @@ pub struct Alarm {
     pub cleared_at: Option<Timestamp>,
     /// Shelved: kept out of the way until then.
     pub shelved: Option<Shelf>,
+    /// Since when it is shelved. `None` also for one that Dyno 1.1.0 shelved: it did not write that down.
+    pub shelved_at: Option<Timestamp>,
     /// The rule is muted: recorded, never announced.
     pub muted: bool,
     /// Flagged because it flips on and off too often.
@@ -130,6 +133,16 @@ pub struct Alarm {
     pub expires_at: Option<Timestamp>,
     /// The value can't be read since then, so nobody knows whether the condition still holds.
     pub not_known_since: Option<Timestamp>,
+}
+
+/// The alarms that were asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AlarmList {
+    /// The ones that could be read, newest first.
+    pub alarms: Vec<Alarm>,
+    /// Why others may be missing, one sentence each.
+    pub not_read: Vec<String>,
 }
 
 impl Alarm {
@@ -295,7 +308,7 @@ pub enum AlarmEvent {
         /// When.
         at: Timestamp,
     },
-    /// The machine restarted: reboot-length shelves end.
+    /// The computer started at that time: what was shelved until its restart before then comes back.
     Rebooted {
         /// When.
         at: Timestamp,
@@ -434,11 +447,16 @@ impl AlarmEngine {
         self.muted_rules.iter().cloned().collect()
     }
 
-    /// The statistics over what the engine knows.
-    pub fn stats(&self, now: Timestamp) -> AlarmStats {
+    /// Every alarm that is kept, in no order.
+    pub fn kept(&self) -> impl Iterator<Item = &Alarm> {
+        self.alarms.iter()
+    }
+
+    /// The statistics over what the engine knows. `own`: the person's rules, for their names.
+    pub fn stats(&self, own: &[custom::CustomAlertRule]) -> AlarmStats {
         AlarmStats {
             muted: self.muted_rules(),
-            ..stats::compute(&self.alarms, &self.raises, &self.acks, now)
+            ..stats::compute(&self.alarms, &self.raises, &self.acks, own)
         }
     }
 
@@ -587,6 +605,7 @@ impl AlarmEngine {
                     acknowledged_at: None,
                     cleared_at: None,
                     shelved: None,
+                    shelved_at: None,
                     muted,
                     chattering: chatter,
                     expires_at: expires,
@@ -673,7 +692,7 @@ impl AlarmEngine {
         };
         match self.alarms.iter_mut().find(|a| a.id == id && a.state.is_open()) {
             Some(a) => {
-                a.shelved = Some(shelf);
+                (a.shelved, a.shelved_at) = (Some(shelf), Some(at));
                 vec![Self::change(ChangeKind::Shelved, a, false, at)]
             }
             None => Vec::new(),
@@ -683,7 +702,7 @@ impl AlarmEngine {
     fn unshelve(&mut self, id: u64) -> Vec<AlarmChange> {
         match self.alarms.iter_mut().find(|a| a.id == id && a.shelved.is_some()) {
             Some(a) => {
-                a.shelved = None;
+                (a.shelved, a.shelved_at) = (None, None);
                 let at = a.last_seen;
                 vec![Self::change(ChangeKind::Unshelved, a, false, at)]
             }
@@ -729,8 +748,10 @@ impl AlarmEngine {
 
     fn rebooted(&mut self, at: Timestamp) -> Vec<AlarmChange> {
         let mut out = Vec::new();
-        for a in self.alarms.iter_mut().filter(|a| a.shelved == Some(Shelf::UntilReboot)) {
-            a.shelved = None;
+        // Shelved at a time that nobody wrote down: better an alarm that comes back too early than one that never does.
+        let before = |a: &&mut Alarm| a.shelved == Some(Shelf::UntilReboot) && a.shelved_at.is_none_or(|t| t < at);
+        for a in self.alarms.iter_mut().filter(before) {
+            (a.shelved, a.shelved_at) = (None, None);
             out.push(Self::change(ChangeKind::Unshelved, a, false, at));
         }
         out
@@ -742,7 +763,7 @@ impl AlarmEngine {
         let mut out = Vec::new();
         for a in &mut self.alarms {
             if matches!(a.shelved, Some(Shelf::Until(t)) if now >= t) {
-                a.shelved = None;
+                (a.shelved, a.shelved_at) = (None, None);
                 out.push(Self::change(ChangeKind::Unshelved, a, false, now));
             }
         }
@@ -921,7 +942,7 @@ mod tests {
             rule: "disk".into(),
             muted: true,
         });
-        assert_eq!(e.stats(Timestamp(8_000)).muted, ["disk"]);
+        assert_eq!(e.stats(&[]).muted, ["disk"]);
     }
 
     #[test]
@@ -1028,7 +1049,12 @@ mod tests {
         });
         assert!(e.alarm(id).unwrap().is_shelved(Timestamp(i64::MAX)));
         assert!(e.tick(Timestamp(100 * DAY)).is_empty());
+        assert!(
+            e.apply(AlarmEvent::Rebooted { at: Timestamp(0) }).is_empty(),
+            "no restart since then"
+        );
         assert_eq!(e.apply(AlarmEvent::Rebooted { at: Timestamp(5) })[0].kind, ChangeKind::Unshelved);
+        assert!(!e.alarm(id).unwrap().is_shelved(Timestamp(6)));
         assert!(e
             .apply(AlarmEvent::Shelve {
                 id: 999,
@@ -1225,7 +1251,7 @@ mod tests {
             at: Timestamp(500),
         });
         let r = AlarmEngine::restore(AlarmConfig::default(), utc(), e.alarms(), e.muted_rules());
-        assert_eq!(r.stats(Timestamp(0)).mean_time_to_acknowledge_ms, Some(499));
+        assert_eq!(r.stats(&[]).mean_time_to_acknowledge_ms, Some(499));
         assert_eq!(r.alarms().len(), 1);
         assert_eq!(r.muted_rules(), vec!["a".to_string()]);
         let mut r = r;
@@ -1237,7 +1263,7 @@ mod tests {
                 at: Timestamp(20 + i as i64),
             });
         }
-        assert!(r.stats(Timestamp(0)).mean_time_to_acknowledge_ms.is_some());
+        assert!(r.stats(&[]).mean_time_to_acknowledge_ms.is_some());
         let c = AlarmConfig {
             chatter_transitions: 0,
             chatter_window_minutes: 0,

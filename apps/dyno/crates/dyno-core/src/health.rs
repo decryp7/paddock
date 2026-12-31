@@ -798,6 +798,7 @@ mod tests {
             chattering: false,
             expires_at: None,
             not_known_since: None,
+            shelved_at: None,
         }
     }
 

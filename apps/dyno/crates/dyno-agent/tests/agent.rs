@@ -298,6 +298,23 @@ fn an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_setting
     assert_eq!(changed.sampling, before.sampling);
     let saved = std::fs::read_to_string(h.dirs.settings()).unwrap();
     assert!(saved.contains("\"busy\""));
+    // Its mute goes with it, and one that is left over from somewhere never silences a new rule.
+    let mute = || {
+        let rule = "threshold:busy".to_owned();
+        ask(&peer, Request::MuteRule { rule, muted: true }).unwrap();
+    };
+    let muted = || match ask(&peer, Request::AlarmStats).unwrap() {
+        Reply::AlarmStats(stats) => stats.muted,
+        other => panic!("{other:?}"),
+    };
+    mute();
+    ask(&peer, Request::UpsertAlertRule { rule: rule(70.0) }).unwrap();
+    assert_eq!(muted(), ["threshold:busy"], "a changed rule stays muted");
+    ask(&peer, Request::DeleteAlertRule { id: "busy".into() }).unwrap();
+    assert!(muted().is_empty());
+    mute();
+    ask(&peer, Request::UpsertAlertRule { rule: rule(80.0) }).unwrap();
+    assert!(muted().is_empty());
     let mut bad = rule(1.0);
     bad.id = "not valid".into();
     assert!(ask(&peer, Request::UpsertAlertRule { rule: bad }).is_err());
@@ -622,7 +639,7 @@ fn a_low_disk_alert_raises_one_alarm_that_can_be_acknowledged_noted_shelved_and_
         },
     )
     .unwrap();
-    let Reply::Alarms(visible) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: visible, .. }) = ask(
         &peer,
         Request::Alarms {
             filter: AlarmFilter::default(),
@@ -633,7 +650,7 @@ fn a_low_disk_alert_raises_one_alarm_that_can_be_acknowledged_noted_shelved_and_
     };
     assert!(visible.is_empty());
     ask(&peer, Request::UnshelveAlarm { id: alarm.id }).unwrap();
-    let Reply::Alarms(visible) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: visible, .. }) = ask(
         &peer,
         Request::Alarms {
             filter: AlarmFilter::default(),
@@ -727,6 +744,72 @@ fn alarms_survive_an_agent_restart() {
         panic!("changes")
     };
     assert!(!log.is_empty());
+}
+
+/// An own rule whose value is normal again after a restart, and an alarm that was shelved until the computer restarts.
+#[test]
+fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
+    use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+    use dyno_core::alarms::{Alarm, AlarmState, Shelf, ShelveFor};
+    let mut h = Harness::start();
+    let mut busy = dyno_platform::fake::quiet_sample(Timestamp(0));
+    busy.cpu.total = 95.0;
+    h.fake.push_sample(busy);
+    let peer = h.client();
+    let rule = CustomAlertRule {
+        id: "busy".into(),
+        name: "Busy".into(),
+        metric: CustomMetric::CpuTotal,
+        op: CustomOp::Above,
+        limit: 90.0,
+        for_secs: 0,
+        severity: dyno_core::health::Severity::Warning,
+        enabled: true,
+    };
+    ask(&peer, Request::UpsertAlertRule { rule }).unwrap();
+    let before = wait_for_alarm(&peer);
+    assert_eq!(before.rule, "threshold:busy");
+    let until = ShelveFor::UntilReboot;
+    ask(&peer, Request::ShelveAlarm { id: before.id, until }).unwrap();
+    drop(peer);
+
+    // The next run finds the processor quiet. The computer was not started anew, so the alarm stays shelved.
+    let next = |h: &mut Harness| {
+        h.running.take().unwrap().stop();
+        wait_until_free(&h.dirs);
+    };
+    let begins = |h: &mut Harness, ends: &dyn Fn(&Alarm) -> bool| {
+        let fake = Fake::new();
+        fake.push_sample(dyno_platform::fake::quiet_sample(Timestamp(0)));
+        let running = Running::start(h.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        let shared = running.shared.clone();
+        h.running = Some(running);
+        // A hang guard: the first tick comes at once.
+        for _ in 0..300 {
+            let all = dyno_agent::agent::lock(&shared.core).alarms.all();
+            if ends(&all[0]) {
+                return all[0].clone();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the alarm stayed: {:?}", dyno_agent::agent::lock(&shared.core).alarms.all());
+    };
+    next(&mut h);
+    let after = begins(&mut h, &|a| !a.state.holds());
+    assert_eq!((after.id, after.state), (before.id, AlarmState::ClearedUnacknowledged));
+    assert_eq!(after.shelved, Some(Shelf::UntilReboot));
+
+    // Shelved before this computer was started: it is back.
+    next(&mut h);
+    let (store, note) = dyno_agent::store::Store::open(&h.dirs.database(), dyno_agent::agent::now()).unwrap();
+    assert!(note.is_none(), "{note:?}");
+    let long_ago = Alarm {
+        shelved_at: Some(Timestamp(1)),
+        ..after
+    };
+    store.put_alarm(&long_ago).unwrap();
+    drop(store);
+    begins(&mut h, &|a| a.shelved.is_none());
 }
 
 #[test]
@@ -956,7 +1039,7 @@ fn ask_code(peer: &BodyPeer<Message>, request: Request) -> dyno_core::protocol::
 }
 
 fn alarm_rules(peer: &BodyPeer<Message>) -> Vec<String> {
-    let Reply::Alarms(list) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: list, .. }) = ask(
         peer,
         Request::Alarms {
             filter: Default::default(),
@@ -1287,6 +1370,38 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     assert_eq!(of("baseline:appcpu"), (AlarmState::ClearedUnacknowledged, false));
     assert_eq!(of("baseline:gpu"), (AlarmState::Active, true), "nobody could tell that it is over");
     assert_eq!(of("baseline:cpu"), (AlarmState::Active, false));
+    // An app that runs, is at its usual and isn't among the biggest: its alarm ends too.
+    let mut running = None;
+    for _ in 0..100 {
+        running = dyno_agent::agent::lock(&s.core).latest.groups.first().map(|g| g.name.clone());
+        if running.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let app = running.expect("a running app");
+    {
+        let mut core = dyno_agent::agent::lock(&s.core);
+        let core = &mut *core;
+        let now = dyno_agent::agent::now();
+        let row = |app: &str, at, memory| dyno_core::history::AppMinute {
+            app: app.into(),
+            at,
+            cpu: 5.0,
+            memory,
+        };
+        let mut rows: Vec<_> = (0..(28 * 96))
+            .map(|q| row(&app, now.minus(28 * DAY).plus(q * 15 * MINUTE), 1_000))
+            .collect();
+        rows.push(row(&app, now.minus(MINUTE), 1_000));
+        rows.extend((0..12).map(|n| row(&format!("Bigger {n}"), now.minus(MINUTE), u64::MAX / 1_000)));
+        core.store.put_app_minutes(&rows).unwrap();
+        let o = dyno_core::alarms::feed::from_baseline(&app, BaselineMetric::AppMemory, 9.0, &j, true);
+        core.alarms.observe(&core.store, o, now);
+    }
+    assert_eq!(of("baseline:appmemory"), (AlarmState::Active, false));
+    dyno_agent::baselines::evaluate_alarms(&s);
+    assert_eq!(of("baseline:appmemory"), (AlarmState::ClearedUnacknowledged, false));
     // Turned off, none of them stays open.
     dyno_agent::agent::lock(&s.core).settings.baselines.alarms = false;
     dyno_agent::baselines::evaluate_alarms(&s);

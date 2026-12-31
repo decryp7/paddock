@@ -1,12 +1,13 @@
 //! The words and the form without a window, and the page in a window in memory with a real agent on a made-up computer.
 
-use super::model::{also, change, rule, sentence, value, wrong_note, At, Clock, Draft};
+use super::model::{also, change, sentence, value, wrong_note, At, Clock, Draft};
 use super::{asks, details, history, list, rule_window};
 use crate::app::tests::Stage;
 use crate::data::Asked;
 use crate::dto::CommandError;
 use dyno_agent::agent::lock;
 use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+use dyno_core::alarms::names::of_key as rule;
 use dyno_core::alarms::{Alarm, AlarmChange, AlarmEvent, AlarmFilter, AlarmState, ChangeKind, Shelf};
 use dyno_core::health::Severity;
 use dyno_core::protocol::{Reply, Request};
@@ -44,6 +45,7 @@ fn alarm() -> Alarm {
         chattering: false,
         expires_at: None,
         not_known_since: None,
+        shelved_at: None,
     }
 }
 
@@ -82,7 +84,10 @@ fn what_else_is_so_stands_behind_the_alarm() {
         "",
         "a shelf that is over"
     );
-    assert_eq!(says(|a| a.shelved = Some(Shelf::UntilReboot), false), "Shelved until restart");
+    assert_eq!(
+        says(|a| a.shelved = Some(Shelf::UntilReboot), false),
+        "Shelved until the computer restarts"
+    );
     let all = |a: &mut Alarm| {
         a.shelved = Some(Shelf::UntilReboot);
         (a.muted, a.chattering) = (true, true);
@@ -98,6 +103,8 @@ fn a_rule_has_a_name_that_people_can_read() {
         ("threshold:gpu-load", "GPU load"),
         ("alert:longHighCpu", "Long high CPU"),
         ("alert:lowDisk", "Low disk"),
+        ("alert:ssd-wear", "SSD wear"),
+        ("crashLoop", "Crash loop"),
         ("network:newRemoteHost", "New remote host"),
         ("threshold:my_rule 2", "My rule 2"),
         ("überhitzung", "Überhitzung"),
@@ -117,6 +124,7 @@ fn a_rule_is_a_sentence() {
     };
     assert_eq!(says(|_| {}), "CPU is above 90\u{a0}% for 2 min");
     assert_eq!(says(|r| r.for_secs = 0), "CPU is above 90\u{a0}%");
+    assert_eq!(says(|r| (r.limit, r.for_secs) = (7.25, 0)), "CPU is above 7.25\u{a0}%");
     assert_eq!(says(|r| r.for_secs = 45), "CPU is above 90\u{a0}% for 45 sec");
     let cold = |r: &mut CustomAlertRule| {
         (r.metric, r.op, r.limit, r.for_secs) = (CustomMetric::Temperature, CustomOp::Below, -2.5, 90);
@@ -127,9 +135,9 @@ fn a_rule_is_a_sentence() {
 #[test]
 fn a_value_has_the_unit_of_its_reading() {
     let region = Region::new("en-US").unwrap();
-    assert_eq!(value(93.0, Some(&Metric::CpuTotal), &region), "93\u{a0}%");
-    assert_eq!(value(71.5, Some(&Metric::Temperature), &region), "71.5\u{a0}°C");
-    assert_eq!(value(3.0, None, &region), "3");
+    assert_eq!(value(93.0, Some(&Metric::CpuTotal), &region).unwrap(), "93\u{a0}%");
+    assert_eq!(value(71.5, Some(&Metric::Temperature), &region).unwrap(), "71.5\u{a0}°C");
+    assert_eq!(value(1.2, None, &region), None, "1.2 of what?");
 }
 
 #[test]
@@ -145,7 +153,20 @@ fn a_change_of_the_mute_says_which_way() {
     };
     assert_eq!(of(ChangeKind::Muted, true), "Rule muted");
     assert_eq!(of(ChangeKind::Muted, false), "Rule unmuted");
-    assert_eq!(of(ChangeKind::NotKnown, false), "Not known any more");
+    for (kind, words) in [
+        (ChangeKind::Raised, "Raised"),
+        (ChangeKind::Repeated, "Repeated"),
+        (ChangeKind::Returned, "Returned to normal"),
+        (ChangeKind::NotKnown, "Not known any more"),
+        (ChangeKind::Acknowledged, "Acknowledged"),
+        (ChangeKind::Shelved, "Shelved"),
+        (ChangeKind::Unshelved, "Unshelved"),
+        (ChangeKind::Noted, "Note added"),
+        (ChangeKind::Chattering, "Started chattering"),
+        (ChangeKind::Pruned, "Removed"),
+    ] {
+        assert_eq!(of(kind, true), words);
+    }
 }
 
 #[test]
@@ -212,7 +233,11 @@ fn a_step_stays_inside_what_makes_sense() {
     assert_eq!(step(CustomMetric::CpuTotal, "2", false), "0");
     assert_eq!(step(CustomMetric::Temperature, "80", true), "81");
     assert_eq!(step(CustomMetric::Temperature, "-50", false), "-50");
+    assert_eq!(step(CustomMetric::Temperature, "150", true), "150");
+    assert_eq!(step(CustomMetric::Temperature, "x", false), "-1");
     assert_eq!(step(CustomMetric::CpuTotal, "x", true), "5");
+    assert_eq!(step(CustomMetric::CpuTotal, "64.1", false), "59.1");
+    assert_eq!(step(CustomMetric::CpuTotal, "12,3", false), "7.3");
 }
 
 #[test]
@@ -259,6 +284,7 @@ fn a_new_rule_never_takes_the_place_of_another_one() {
     assert_eq!(id("GPU load!", &[]), "gpu-load");
     assert_eq!(id("GPU load", &["gpu-load"]), "gpu-load-2");
     assert_eq!(id("GPU load", &["gpu-load", "gpu-load-2"]), "gpu-load-3");
+    assert_eq!(id("Ünïcode name", &[]), "unicode-name");
     assert_eq!(id("過熱", &[]), "rule");
     assert_eq!(id(&"a".repeat(60), &[]), "a".repeat(40));
 }
@@ -323,7 +349,7 @@ fn alarms(stage: &Stage) -> Vec<Alarm> {
         ..AlarmFilter::default()
     };
     match stage.link().call(Request::Alarms { filter }).unwrap() {
-        Reply::Alarms(alarms) => alarms,
+        Reply::AlarmList(list) => list.alarms,
         other => panic!("{other:?}"),
     }
 }
@@ -517,6 +543,11 @@ fn the_details_show_the_changes_and_act(cx: &mut TestAppContext) {
     stage.until("it is acknowledged", || the(&stage, "high").state == AlarmState::Acknowledged);
     main.click("details-unshelve");
     stage.until("it is back", || the(&stage, "high").shelved.is_none());
+    main.click("details-mute");
+    stage.until("it is muted", || muted(&stage) == ["alert:high"]);
+    stage.until("the button says so", || main.shows("Unmute rule"));
+    main.click("details-mute");
+    stage.until("it is not muted", || muted(&stage).is_empty());
     main.click("close-details");
     assert!(!main.shows("details-acknowledge") && !main.shows("close-details"));
     main.click(HIGH).click("details-recorder");
@@ -680,6 +711,7 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
     stage.until("the rules are known", || main.shows("add-rule"));
     main.click("add-rule");
     let form = dialog(&stage, &main);
+    assert!(form.shows("cancel") && form.shows("Add rule"));
     form.click("rule-name").type_text("Busy").press("enter");
     is_closed(&stage, &main);
     assert_eq!(settings(&stage).custom_alerts, [own()]);
@@ -687,6 +719,7 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
 
     main.click("edit-rule-busy");
     let form = dialog(&stage, &main);
+    assert!(form.shows("cancel") && form.shows("Save changes"));
     form.click("below");
     replaces(&form, "rule-limit", "75,5");
     form.press("enter");
@@ -714,6 +747,8 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
     dialog(&stage, &main).click("delete");
     stage.until("it is gone", || settings(&stage).custom_alerts.is_empty());
     stage.until("the page knows", || !main.shows("delete-rule-busy"));
+    stage.cx.run_until_parked();
+    assert!(!main.shows("rules-problem"));
 }
 
 #[gpui::test]
@@ -730,8 +765,10 @@ fn a_refused_rule_stays_in_its_window(cx: &mut TestAppContext) {
     form.press("enter");
     stage.until("it says why", || form.shows("rule-problem"));
     assert!(!saved(&stage));
-    form.press("escape");
+    stage.next_agent();
+    form.press("enter");
     is_closed(&stage, &main);
+    assert!(saved(&stage), "the second try");
 }
 
 fn saved(stage: &Stage) -> bool {
@@ -754,7 +791,7 @@ fn the_unit_and_the_steps_change_the_numbers_in_the_form(cx: &mut TestAppContext
     stage.until("the page knows the first one", || main.shows("edit-rule-busy"));
     let (form, _) = alone(&stage, |window, cx| rule_window::Form::new(Draft::new(), window, cx));
     form.click("critical").click("in-minutes").click("limit-down");
-    form.click("rule-name").type_text("Busy").press("enter");
+    form.click("rule-name").type_text("Busy").click("save-rule");
     stage.until("it is saved", || settings(&stage).custom_alerts.len() == 2);
     let second = CustomAlertRule {
         id: "busy-2".into(),
@@ -953,6 +990,27 @@ fn each_tab_says_what_it_could_not_read(cx: &mut TestAppContext) {
     }
 }
 
+/// Without the settings nobody knows which rules there are. That is not "no rules", and nothing can be added.
+#[gpui::test]
+fn the_rules_tab_says_that_the_settings_could_not_be_read(cx: &mut TestAppContext) {
+    use crate::pages::told::{at_rest, Told};
+    let (stage, main) = page(cx, "tab-rules");
+    let told = stage.cx.update(Told::<Settings>::kept);
+    stage.until("the rules are known", || main.shows("add-rule") && stage.cx.read(at_rest));
+    stage.cx.update(|cx| {
+        told.update(cx, |told, cx| {
+            told.live = crate::data::Live::told();
+            told.live.came(Err(CommandError::internal("The settings are damaged.")));
+            cx.notify();
+        });
+    });
+    assert!(main.shows("The settings are damaged.") && !main.shows("add-rule"));
+    main.click("alarm-rules-again");
+    stage.until("they are read again", || {
+        main.shows("add-rule") && !main.shows("The settings are damaged.")
+    });
+}
+
 #[gpui::test]
 fn the_rules_tab_says_how_the_rules_behave(cx: &mut TestAppContext) {
     use dyno_core::alarms::stats::{RuleCount, Suggestion, SuggestionKind};
@@ -974,7 +1032,7 @@ fn the_rules_tab_says_how_the_rules_behave(cx: &mut TestAppContext) {
         suggestions: vec![Suggestion {
             rule: "threshold:busy".into(),
             kind: SuggestionKind::Tune,
-            message: "\"threshold:busy\" fired 14 times in a day.".into(),
+            message: "“Busy” fired 14 times in a day.".into(),
         }],
         ..Default::default()
     };
@@ -1033,5 +1091,257 @@ fn the_form_of_a_rule_stays_inside_its_window(cx: &mut TestAppContext) {
             left = b.right();
             below = b.bottom();
         }
+    }
+}
+
+/// Neither the button nor the command opens a form for a rule that there is no room for.
+#[gpui::test]
+fn there_is_no_form_for_one_rule_too_many(cx: &mut TestAppContext) {
+    let rules: Vec<_> = (0..dyno_core::alarms::custom::MAX_RULES)
+        .map(|n| CustomAlertRule {
+            id: format!("r{n}"),
+            ..own()
+        })
+        .collect();
+    let stage = Stage::with_settings(cx, &serde_json::json!({ "customAlerts": rules }));
+    let (main, page) = alone(&stage, super::Alarms::new);
+    main.resize(900.0, 4_000.0);
+    main.click("tab-rules");
+    stage.until("the rules are known", || main.shows("There can be 50 rules. Delete one first."));
+    main.click("add-rule");
+    let window = main.window();
+    let command = window.update(&mut stage.cx.clone(), |_, window, cx| {
+        page.update(cx, |page, cx| page.adds_rule(window, cx))
+    });
+    command.unwrap();
+    stage.cx.run_until_parked();
+    let blocks = stage.cx.read(|cx| paddock_desktop::dialogs::blocking(window.window_id(), cx));
+    assert!(blocks.is_none());
+}
+
+/// Two clicks right after each other are two things that the person wants.
+#[gpui::test]
+fn a_second_click_waits_its_turn(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (page, tab) = alone(&stage, super::active::Active::new);
+    three(&stage);
+    stage.until("the alarms are there", || page.shows(HIGH));
+    let ids = ["low", "mid", "high"].map(|name| the(&stage, name).id);
+    let clicks = |requests: Vec<Request>| {
+        stage.cx.update(|cx| {
+            tab.update(cx, |tab, cx| {
+                for request in requests {
+                    tab.does(request, cx);
+                }
+            });
+        });
+    };
+    let acknowledge = |id| Request::AcknowledgeAlarms { ids: vec![id] };
+    let mute = Request::MuteRule {
+        rule: "alert:high".into(),
+        muted: true,
+    };
+    clicks(vec![acknowledge(ids[0]), acknowledge(ids[1]), mute]);
+    stage.until("all three are done", || muted(&stage) == ["alert:high"]);
+    let states = ["low", "mid", "high"].map(|name| the(&stage, name).state);
+    assert_eq!(states, [AlarmState::Acknowledged, AlarmState::Acknowledged, AlarmState::Active]);
+    stage.until("the page heard it", || page.shows("Muted"));
+    // When one fails, those behind it are not dropped without a word.
+    stage.agent_goes();
+    clicks(vec![acknowledge(ids[2]), acknowledge(ids[2])]);
+    stage.until("it says why", || page.shows("alarms-problem"));
+    let said = stage.cx.read(|cx| tab.read(cx).problem()).unwrap();
+    assert!(said.ends_with("What you clicked after that was not done either."), "{said}");
+}
+
+/// So many alarms that the agent doesn't answer all of them.
+#[gpui::test]
+fn an_alarm_that_fell_out_of_a_full_list_is_not_over(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (page, _tab) = alone(&stage, super::active::Active::new);
+    page.resize(1_600.0, 900.0);
+    stage.until("there is none", || page.shows("no-alarms"));
+    let now = ago(0);
+    let many = |from: u64| -> Vec<Alarm> {
+        let one = |id| Alarm {
+            id,
+            last_seen: Timestamp(now + id as i64),
+            state: AlarmState::Active,
+            ..alarm()
+        };
+        (from..from + asks::MOST as u64).map(one).collect()
+    };
+    let answers = |alarms: Vec<Alarm>| {
+        let stats = dyno_core::alarms::AlarmStats {
+            open: 1_260,
+            unacknowledged: 1_100,
+            ..Default::default()
+        };
+        stage.cx.update(|cx| {
+            Asked::<asks::Stats>::kept(cx).update(cx, |asked, cx| asked.answer(Ok(stats), cx));
+            Asked::<asks::Open>::kept(cx).update(cx, |asked, cx| asked.answer(Ok(alarms), cx));
+        });
+        stage.cx.run_until_parked();
+    };
+    answers(many(1));
+    assert!(page.shows("1,260 open · 1,100 not acknowledged") && page.shows("Acknowledge these (500)"));
+    page.click("title-last").click("alarm-1");
+    assert!(page.shows("details-acknowledge"));
+    answers(many(2));
+    let title = alarm().title;
+    assert!(page.shows(&format!("“{title}” is no longer among the newest 500 open alarms.")));
+    assert!(!page.shows("details-acknowledge"));
+}
+
+#[gpui::test]
+fn a_long_history_says_that_it_is_cut(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (page, view) = alone(&stage, |_, cx| history::History::new(cx));
+    stage.until("there is none", || page.shows("no-history"));
+    let one = AlarmChange {
+        kind: ChangeKind::Raised,
+        alarm: alarm(),
+        notify: false,
+        at: Timestamp(NOON),
+        ticket: 0,
+    };
+    stage.cx.update(|cx| {
+        let asked = view.read(cx).changes.read(cx).asked.clone();
+        asked.update(cx, |asked, cx| asked.answer(Ok(vec![one; asks::MOST_CHANGES]), cx));
+    });
+    stage.cx.run_until_parked();
+    assert!(page.shows("The last 200 changes."));
+}
+
+/// News that comes while the answer is on its way may not be in it.
+#[gpui::test]
+fn news_during_a_question_asks_once_more(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let follows = stage.cx.update(|cx| asks::Follows::shared(asks::Open, cx));
+    let is_asking = || stage.cx.read(|cx| follows.read(cx).asked.read(cx).is_asking());
+    stage.until("the first answer came", || !is_asking());
+    let asked = stage.cx.read(|cx| follows.read(cx).asked.clone());
+    stage.cx.update(|cx| {
+        follows.update(cx, asks::Follows::again);
+        follows.update(cx, asks::Follows::again);
+        asked.update(cx, |asked, cx| asked.answer(Ok(Vec::new()), cx));
+    });
+    assert!(is_asking());
+}
+
+/// A note that is being written outlives a look at another alarm, and the end of its own.
+#[gpui::test]
+fn a_note_that_was_begun_is_not_lost(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    let id = the(&stage, "mid").id;
+    main.click(MID).click("note").type_text("Half a note");
+    main.click(HIGH).click("note").press("enter");
+    stage.cx.run_until_parked();
+    assert!(the(&stage, "high").notes.is_empty(), "it belongs to the other alarm");
+    main.click(MID).click(&format!("acknowledge-{id}"));
+    stage.until("it is acknowledged", || the(&stage, "mid").state == AlarmState::Acknowledged);
+    let (key, at) = ("alert:mid".to_owned(), Timestamp(ago(0)));
+    happens(&stage, AlarmEvent::Return { key, at });
+    stage.until("the panel says so", || main.shows("details-over"));
+    assert!(!main.shows("alarm-over"));
+    main.click("add-note");
+    let asks = Request::AlarmHistory {
+        alarm_id: Some(id),
+        limit: 20,
+    };
+    let log = || match stage.link().call(asks.clone()).unwrap() {
+        Reply::AlarmChanges(changes) => changes,
+        other => panic!("{other:?}"),
+    };
+    let has = |c: &AlarmChange| c.alarm.notes.iter().any(|n| n.text == "Half a note");
+    stage.until("the agent has it", || log().iter().any(has));
+}
+
+/// The details go with their alarm, and the arrows work on.
+#[gpui::test]
+fn the_list_has_the_keyboard_when_the_details_go(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    let id = the(&stage, "mid").id;
+    main.click(&format!("acknowledge-{id}"));
+    stage.until("it is acknowledged", || main.shows("3 open · 2 not acknowledged"));
+    main.click(MID).click("note");
+    let (key, at) = ("alert:mid".to_owned(), Timestamp(ago(0)));
+    happens(&stage, AlarmEvent::Return { key, at });
+    stage.until("the details are gone", || main.shows("alarm-over"));
+    main.press("down");
+    stage.until("another one is open", || main.shows("details-acknowledge"));
+}
+
+/// The alarm of a rule that the person made and called by a name with a letter that no id has.
+fn of_own_rule(cx: &TestAppContext) -> Stage {
+    let rule = CustomAlertRule {
+        name: "Übertemperatur".into(),
+        ..own()
+    };
+    let stage = Stage::with_settings(cx, &serde_json::json!({ "customAlerts": [rule] }));
+    let mut raised = raise("busy", Severity::Warning, ago(1));
+    if let AlarmEvent::Raise { rule, key, .. } = &mut raised {
+        (*rule, *key) = ("threshold:busy".into(), "threshold:busy".into());
+    }
+    happens(&stage, raised);
+    stage
+}
+
+#[gpui::test]
+fn the_list_and_the_details_call_an_own_rule_as_the_person_does(cx: &mut TestAppContext) {
+    let stage = of_own_rule(cx);
+    let (page, tab) = alone(&stage, super::active::Active::new);
+    page.resize(1_600.0, 900.0);
+    stage.until("the list says it", || column(&stage, &tab, "rule") == ["Übertemperatur"]);
+    page.click(LOW);
+    assert!(page.shows("Übertemperatur"), "in the details");
+}
+
+#[gpui::test]
+fn the_history_calls_an_own_rule_as_the_person_does(cx: &mut TestAppContext) {
+    let stage = of_own_rule(cx);
+    let (page, tab) = alone(&stage, |_, cx| history::History::new(cx));
+    let says = || {
+        stage
+            .cx
+            .read(|cx| tab.read(cx).table.read(cx).rows().text(0, "rule", cx).to_string())
+    };
+    stage.until("the history says it", || page.shows("row-0") && says() == "Übertemperatur");
+}
+
+/// 606: the page stays in its window, and the last alarm can be reached, beside the details as well as above them.
+#[gpui::test]
+fn the_list_and_the_details_fit_the_window(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, "tab-active");
+    for n in 0..60 {
+        happens(&stage, raise(&format!("n{n}"), Severity::Info, ago(100 - n)));
+    }
+    stage.until("all of them came", || main.shows("60 open · 60 not acknowledged"));
+    for (width, height) in [(1920.0, 1080.0), (1280.0, 800.0), (900.0, 600.0)] {
+        main.resize(width, height);
+        let inside = |name: &str| {
+            let it = main.bounds(name).unwrap_or_else(|| panic!("{name} at {width} x {height}"));
+            assert!(
+                it.bottom() <= gpui::px(height) && it.right() <= gpui::px(width),
+                "{name} at {width} x {height}: {it:?}"
+            );
+            it
+        };
+        // Without details, and then with them: the keys choose a row, and that opens it.
+        assert!(!main.shows("close-details"));
+        assert!(inside("row-0").top() >= inside("title-alarm").bottom());
+        main.click("row-0").press("end");
+        let (last, panel) = (inside("row-59"), inside("close-details"));
+        assert!(
+            last.right() <= panel.left() || last.bottom() <= panel.top(),
+            "the panel covers no row"
+        );
+        assert!(last.top() >= inside("title-alarm").bottom());
+        main.press("escape");
+        stage.cx.run_until_parked();
+        assert!(!main.shows("close-details"));
+        inside("row-59");
+        main.click("row-59").press("home").press("escape");
+        stage.cx.run_until_parked();
     }
 }

@@ -255,7 +255,9 @@ impl BaselineCentre {
             let key = format!("{}:{:?}", i.subject, i.metric);
             seen.push(key.clone());
             let fires = lock(&self.persistence).update(&key, stands(&i.judgement) == Condition::Holds, ALARM_STREAK);
-            if fires {
+            // The streak is for a new alarm. One that is open hears each time that it still stands.
+            let is_open = open.iter().any(|(subject, metric)| *metric == i.metric && *subject == i.subject);
+            if fires || (is_open && stands(&i.judgement) == Condition::Holds) {
                 let value = parse_current(&i.current);
                 observe(shared, from_baseline(&i.subject, i.metric, value, &i.judgement, true), t);
             }

@@ -4,8 +4,12 @@ use super::active::Active;
 use super::model::{self, also, waits, Clock};
 use crate::data;
 use crate::pages::parts::{row, said};
+use crate::pages::told::{last_sent, Told};
+use dyno_core::alarms::custom::CustomAlertRule;
+use dyno_core::alarms::names;
 use dyno_core::alarms::{Alarm, AlarmState, ShelveFor};
 use dyno_core::health::Severity;
+use dyno_core::settings::Settings;
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::menu::Entry;
@@ -14,11 +18,17 @@ use gpui::table::{Column, Order, Rows, Sort, Width};
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    div, px, AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window,
 };
 use jiff::tz::TimeZone;
 use std::cmp::Ordering;
+
+/// The person's own rules, for their names. Until they are known, a rule is called by the words of its key.
+pub(super) fn own_rules(settings: &Entity<Told<Settings>>, cx: &App) -> Vec<CustomAlertRule> {
+    // at once: only names
+    last_sent(&settings.read(cx).live).map_or_else(Vec::new, |settings| settings.custom_alerts.clone())
+}
 
 /// How long a click can keep an alarm quiet: the entry of the menu, the button of the details, and what the agent gets.
 pub(super) const SHELVES: [(&str, &str, &str, ShelveFor); 3] = [
@@ -102,6 +112,7 @@ pub(super) fn state(state: AlarmState, cx: &App) -> Div {
 
 pub(super) struct List {
     alarms: Vec<Alarm>,
+    own: Vec<CustomAlertRule>,
     sort: Sort,
     page: WeakEntity<Active>,
 }
@@ -110,20 +121,22 @@ impl List {
     pub fn new(page: WeakEntity<Active>) -> Self {
         Self {
             alarms: Vec::new(),
+            own: Vec::new(),
             sort: FIRST,
             page,
         }
     }
 
-    pub fn holds(&mut self, alarms: Vec<Alarm>) {
-        self.alarms = alarms;
+    pub fn holds(&mut self, alarms: Vec<Alarm>, own: Vec<CustomAlertRule>) {
+        (self.alarms, self.own) = (alarms, own);
         self.arrange();
     }
 
     fn arrange(&mut self) {
         let Sort { column, order } = self.sort;
+        let own = &self.own;
         self.alarms.sort_by(|a, b| {
-            let by = compare(a, b, column);
+            let by = compare(a, b, column, own);
             let by = if order == Order::Down { by.reverse() } else { by };
             by.then(b.last_seen.cmp(&a.last_seen)).then(b.id.cmp(&a.id))
         });
@@ -135,12 +148,12 @@ impl List {
 }
 
 /// The least severe is the smallest, so that the arrow down shows the worst first.
-fn compare(a: &Alarm, b: &Alarm, column: &str) -> Ordering {
+fn compare(a: &Alarm, b: &Alarm, column: &str, own: &[CustomAlertRule]) -> Ordering {
     let name = |alarm: &Alarm| alarm.title.to_lowercase();
     match column {
         "severity" => a.severity.cmp(&b.severity),
         "detail" => a.detail.to_lowercase().cmp(&b.detail.to_lowercase()),
-        "rule" => model::rule(&a.rule).cmp(&model::rule(&b.rule)),
+        "rule" => names::of_rule(&a.rule, own).cmp(&names::of_rule(&b.rule, own)),
         "state" => model::state(a.state).cmp(model::state(b.state)),
         "first" => a.first_seen.cmp(&b.first_seen),
         "last" => a.last_seen.cmp(&b.last_seen),
@@ -179,7 +192,7 @@ impl Rows for List {
                 also => format!("{} · {also}", alarm.title).into(),
             },
             "detail" => alarm.detail.clone().into(),
-            "rule" => model::rule(&alarm.rule).into(),
+            "rule" => names::of_rule(&alarm.rule, &self.own).into(),
             "state" => model::state(alarm.state).into(),
             "first" => clock.at(alarm.first_seen).into(),
             "last" => clock.at(alarm.last_seen).into(),

@@ -153,7 +153,7 @@ impl Sampler {
         let mut core = lock(&shared.core);
         let core = &mut *core;
         core.alerts.not_measured();
-        for o in core.custom.not_measured(&core.settings.custom_alerts) {
+        for o in core.custom.not_measured(&core.settings.custom_alerts, &core.alarms.raised_rules()) {
             push_alarm_changes(shared, core.alarms.observe(&core.store, o, now()));
         }
     }
@@ -242,7 +242,7 @@ impl Sampler {
         let groups = core.latest.groups.clone();
         let new_alerts = core.alerts.tick(&settings, sample, &groups, &[]);
         let custom_rules = core.settings.custom_alerts.clone();
-        let observations: Vec<_> = core.custom.evaluate(t, &custom_rules, sample).into_iter().collect();
+        let observations: Vec<_> = core.custom.evaluate(t, &custom_rules, sample, &core.alarms.raised_rules());
         if !new_alerts.is_empty() || !observations.is_empty() || core.alarms.tick_due(t) {
             before.touch_alarms();
         }

@@ -2,16 +2,23 @@
 //! every change to connected apps. Raised from the sampler's alert evaluation and changed by
 //! the app's acknowledge / shelve / mute / note requests.
 
-use crate::store::Store;
+use crate::store::{Store, StoreError};
+use dyno_core::alarms::custom::{raised, CustomAlertRule};
 use dyno_core::alarms::feed::{from_alert, Observation};
-use dyno_core::alarms::{Alarm, AlarmChange, AlarmConfig, AlarmEngine, AlarmEvent, AlarmFilter, AlarmStats, ChangeKind, ShelveFor};
+use dyno_core::alarms::{
+    Alarm, AlarmChange, AlarmConfig, AlarmEngine, AlarmEvent, AlarmFilter, AlarmList, AlarmStats, ChangeKind, ShelveFor,
+};
 use dyno_core::alerts::Alert;
 use dyno_core::time::{Timestamp, Zone};
+use std::collections::HashSet;
 
 /// How often [`AlarmCentre::tick`] does any work.
 const TICK_EVERY_MS: i64 = 30_000;
 /// Most alarms loaded at start.
 const LOAD_LIMIT: u32 = 5_000;
+
+/// The entry of the store that says of how many damaged alarms the person was told.
+const DAMAGED_KEY: &str = "alarm.damagedTold";
 
 /// Rules of checks that no longer exist (Backup health, removed in 1.1.0): their saved alarms and mutes are dropped on load.
 fn is_removed(rule: &str) -> bool {
@@ -26,33 +33,59 @@ pub struct AlarmCentre {
     last_tick: Timestamp,
     /// Tickets of the changes (Dyno ADR 0034). Shared by a clone, so a rollback of the engine does not give a ticket twice.
     tickets: std::sync::Arc<dyno_core::newer::Generation>,
-    /// What of the store could not be read, one sentence each: the list may miss something.
-    not_read: Vec<String>,
+    /// Why the store could not be read, as a sentence. What is in memory may be older then, so nothing is changed until it was read.
+    unread: Option<String>,
+    /// How many of the saved alarms are damaged, as a sentence. Only in the run that found them.
+    damaged: Option<String>,
+    /// Which rules are muted can't be read, because what is saved is damaged.
+    mutes_damaged: Option<String>,
 }
 
 impl AlarmCentre {
     /// Restores the open alarms and muted rules from `store`.
     pub fn load(store: &Store, config: AlarmConfig, zone: Zone) -> AlarmCentre {
-        let mut not_read = Vec::new();
-        let (saved, damaged) = store.alarms_and_damaged(LOAD_LIMIT).unwrap_or_else(|e| {
-            not_read.push(format!("The saved alarms could not be read: {e}."));
-            (Vec::new(), 0)
-        });
-        if damaged > 0 {
-            not_read.push(format!("Damaged, so not in the list: {damaged} of the saved alarms."));
+        let mut centre = AlarmCentre {
+            engine: AlarmEngine::new(config, zone),
+            last_tick: Timestamp(0),
+            tickets: Default::default(),
+            unread: None,
+            damaged: None,
+            mutes_damaged: None,
+        };
+        centre.reload(store);
+        centre
+    }
+
+    /// Takes the alarms and mutes from the store. When it can't be read, everything stays as it is.
+    fn read(&mut self, store: &Store) -> crate::store::Result<()> {
+        let (saved, damaged) = store.alarms_and_damaged(LOAD_LIMIT)?;
+        // Past every id the history names, also those of pruned alarms whose change log stays (rule 53).
+        let highest = store.highest_alarm_id()?;
+        let (mut muted, mutes_damaged) = match store.muted_rules() {
+            Ok(muted) => (muted, None),
+            Err(StoreError::Json(e)) => (
+                Vec::new(),
+                Some(format!(
+                    "Which rules are muted could not be read, because the list is damaged: {e}."
+                )),
+            ),
+            Err(e) => return Err(e),
+        };
+        if damaged != self.damaged_before(store)? {
+            store.set_meta(DAMAGED_KEY, &damaged.to_string())?;
+            if damaged > 0 {
+                self.damaged = Some(format!("Damaged, so not in the list: {damaged} of the saved alarms."));
+            }
         }
+        for what in self.damaged.iter().chain(&mutes_damaged) {
+            log::error!("dyno-agent: {what}");
+        }
+        self.mutes_damaged = mutes_damaged;
         let (alarms, gone): (Vec<_>, Vec<_>) = saved.into_iter().partition(|a| !is_removed(&a.rule));
         for a in &gone {
             if let Err(e) = store.delete_alarm(a.id) {
                 log::error!("dyno-agent: could not drop the alarm of a removed check ({}): {e}", a.rule);
             }
-        }
-        let mut muted = store.muted_rules().unwrap_or_else(|e| {
-            not_read.push(format!("Which rules are muted could not be read: {e}."));
-            Vec::new()
-        });
-        for what in &not_read {
-            log::error!("dyno-agent: {what}");
         }
         if muted.iter().any(|r| is_removed(r)) {
             muted.retain(|r| !is_removed(r));
@@ -60,19 +93,26 @@ impl AlarmCentre {
                 log::error!("dyno-agent: could not drop the mutes of a removed check: {e}");
             }
         }
-        let mut engine = AlarmEngine::restore(config, zone, alarms, muted);
-        // Past every id the history names, also those of pruned alarms whose change log stays (rule 53).
-        match store.highest_alarm_id() {
-            Ok(Some(id)) => engine.reserve_ids_through(id),
-            Ok(None) => {}
-            Err(e) => log::error!("dyno-agent: the highest alarm id could not be read ({e}); new ids follow the loaded alarms"),
+        self.engine = AlarmEngine::restore(self.engine.config(), self.engine.zone(), alarms, muted);
+        if let Some(id) = highest {
+            self.engine.reserve_ids_through(id);
         }
-        AlarmCentre {
-            engine,
-            last_tick: Timestamp(0),
-            tickets: Default::default(),
-            not_read,
+        if self.unread.take().is_some() {
+            log::info!("dyno-agent: the saved alarms could be read again");
         }
+        Ok(())
+    }
+
+    /// How many damaged alarms an earlier read has told of.
+    fn damaged_before(&self, store: &Store) -> crate::store::Result<usize> {
+        let told = store.meta(DAMAGED_KEY)?;
+        // Not a number: nobody was told, so it is told again.
+        Ok(told.and_then(|n| n.parse().ok()).unwrap_or(0))
+    }
+
+    /// The damaged alarms that this run found, as a sentence. It is `None` when an earlier run has told of them.
+    pub fn damaged(&self) -> Option<&str> {
+        self.damaged.as_deref()
     }
 
     /// Applies the user's settings.
@@ -106,6 +146,10 @@ impl AlarmCentre {
         store: &Store,
         change: impl FnOnce(&mut Self, &Store) -> crate::store::Result<Vec<AlarmChange>>,
     ) -> crate::store::Result<Vec<AlarmChange>> {
+        if self.unread.is_some() {
+            // What is in memory may be older than what is saved, and must not go over it.
+            self.read(store)?;
+        }
         let batch = store.batch();
         let written = store.atomic(|| change(&mut *self, store));
         let stored = match written {
@@ -147,18 +191,17 @@ impl AlarmCentre {
 
     /// Reads the alarms back from the store, keeping the settings and the 30 s tick mark: what a change that was not stored is
     /// undone to. The engine's in-memory counts for chattering and acknowledgement statistics start again from the stored
-    /// alarms (they are not stored).
+    /// alarms (they are not stored). When the store can't be read, what is in memory stays, and the next change reads again first.
     pub fn reload(&mut self, store: &Store) {
-        let last_tick = self.last_tick;
-        // The tickets go on counting: a ticket given twice would make a slot refuse the later change (Dyno ADR 0034).
-        let tickets = self.tickets.clone();
-        *self = AlarmCentre::load(store, self.engine.config(), self.engine.zone());
-        self.last_tick = last_tick;
-        self.tickets = tickets;
+        if let Err(e) = self.read(store) {
+            let why = format!("The saved alarms could not be read: {e}. Dyno tries again by itself.");
+            log::error!("dyno-agent: {why}");
+            self.unread = Some(why);
+        }
     }
 
     /// Applies an event and stores its changes; the caller pushes them. None when they were not stored: that is in the log, and the
-    /// agent's next tick says the same again.
+    /// alarms are as before. Whoever watches a condition asks them which are open, so its next look says the same again.
     pub fn apply(&mut self, store: &Store, event: AlarmEvent) -> Vec<AlarmChange> {
         self.try_apply(store, event).unwrap_or_default()
     }
@@ -207,16 +250,25 @@ impl AlarmCentre {
     }
 
     /// Alarms matching `filter`, newest first.
-    pub fn list(&self, filter: &AlarmFilter, now: Timestamp) -> Vec<Alarm> {
-        filter.apply(self.engine.alarms(), now)
+    pub fn list(&self, filter: &AlarmFilter, now: Timestamp) -> AlarmList {
+        AlarmList {
+            alarms: filter.apply(self.engine.alarms(), now),
+            not_read: self.unread.iter().chain(&self.damaged).cloned().collect(),
+        }
     }
 
-    /// The statistics.
-    pub fn stats(&self, now: Timestamp) -> AlarmStats {
+    /// The statistics. `own`: the person's rules, for their names.
+    pub fn stats(&self, own: &[CustomAlertRule]) -> AlarmStats {
+        let not_read = self.unread.iter().chain(&self.damaged).chain(&self.mutes_damaged);
         AlarmStats {
-            not_read: self.not_read.clone(),
-            ..self.engine.stats(now)
+            not_read: not_read.cloned().collect(),
+            ..self.engine.stats(own)
         }
+    }
+
+    /// The own rules whose alarm holds.
+    pub fn raised_rules(&self) -> HashSet<String> {
+        raised(self.engine.kept())
     }
 
     /// Every alarm that is kept, newest first.
@@ -281,17 +333,57 @@ mod tests {
     fn what_of_an_earlier_run_could_not_be_read_is_said() {
         let zone = || dyno_core::time::FixedZone::shared(0);
         let s = Store::memory().unwrap();
-        let load = || AlarmCentre::load(&s, AlarmConfig::default(), zone()).stats(Timestamp(1)).not_read;
-        assert!(load().is_empty(), "a new Dyno has read everything");
+        let load = || AlarmCentre::load(&s, AlarmConfig::default(), zone());
+        assert!(load().stats(&[]).not_read.is_empty(), "a new Dyno has read everything");
         s.exec_for_test("INSERT INTO alarms (id, rule, key, state, last_seen, data) VALUES (9, 'r', 'k', 'active', 9, 'junk')");
         s.set_meta("alarm.mutedRules", "junk").unwrap();
-        let said = load();
+        let mut run = load();
+        run.reload(&s);
+        let said = run.stats(&[]).not_read;
         assert!(
             said.len() == 2 && said[0].contains("1 of the saved alarms") && said[1].contains("muted"),
             "{said:?}"
         );
+        assert_eq!(run.list(&AlarmFilter::default(), Timestamp(1)).not_read, said[..1]);
+        // A later run doesn't say it again, for a person can do nothing about it. The row stays.
+        let next = load();
+        assert_eq!((next.damaged(), next.stats(&[]).not_read.len()), (None, 1));
+        assert_eq!(s.alarms_and_damaged(9).unwrap().1, 1);
+        // One more is news.
+        s.exec_for_test("INSERT INTO alarms (id, rule, key, state, last_seen, data) VALUES (10, 'r', 'l', 'active', 9, 'junk')");
+        assert!(load().damaged().unwrap().contains("2 of the saved alarms"));
         s.exec_for_test("DROP TABLE alarms");
-        assert!(load()[0].contains("The saved alarms could not be read"));
+        let list = load().list(&AlarmFilter::default(), Timestamp(1));
+        assert!(list.alarms.is_empty() && list.not_read[0].contains("The saved alarms could not be read"));
+    }
+
+    /// While the store can't be read, nothing goes over what is saved, and what was known stays.
+    #[test]
+    fn nothing_is_saved_over_alarms_that_could_not_be_read() {
+        let s = Store::memory().unwrap();
+        let mute = |rule: &str| AlarmEvent::Mute {
+            rule: rule.into(),
+            muted: true,
+        };
+        let load = || AlarmCentre::load(&s, AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        let mut before = load();
+        before.apply(&s, raise("alert:a"));
+        before.try_apply(&s, mute("alert:a")).unwrap();
+        s.exec_for_test("ALTER TABLE alarms RENAME TO away");
+        let mut started = load();
+        for (c, known) in [(&mut before, 1), (&mut started, 0)] {
+            c.reload(&s);
+            assert!(c.try_apply(&s, mute("alert:b")).is_err());
+            assert!(c.apply(&s, raise("alert:b")).is_empty());
+            let list = c.list(&AlarmFilter::default(), Timestamp(2));
+            assert_eq!((list.alarms.len(), list.not_read.len()), (known, 1));
+        }
+        s.exec_for_test("ALTER TABLE away RENAME TO alarms");
+        assert_eq!(s.muted_rules().unwrap(), ["alert:a"]);
+        assert_eq!(started.apply(&s, raise("alert:b"))[0].alarm.id, 2, "it read what was saved first");
+        started.try_apply(&s, mute("alert:b")).unwrap();
+        assert_eq!(s.muted_rules().unwrap(), ["alert:a", "alert:b"]);
+        assert!(started.stats(&[]).not_read.is_empty());
     }
 
     /// Fifth review P2-1 (rule 53): an alarm id is never given again, also after the newest alarm was pruned (its change log

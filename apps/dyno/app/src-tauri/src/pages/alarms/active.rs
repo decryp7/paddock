@@ -2,24 +2,26 @@
 
 use super::asks::{changed, hears, Follows, Open, Stats, MOST};
 use super::details::{Details, Wants};
-use super::list::{columns, List, FIRST};
+use super::list::{columns, own_rules, List, FIRST};
 use super::model::waits;
 use crate::data;
 use crate::pages::lines::answered;
 use crate::pages::parts::{column, note, row, said, Tone};
-use crate::pages::told::Does;
+use crate::pages::told::{Does, Newer, Told};
 use dyno_core::alarms::{Alarm, AlarmStats, ShelveFor};
 use dyno_core::protocol::Request;
+use dyno_core::settings::Settings;
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::IconName;
 use gpui::number::Region;
 use gpui::table::{Event, Table};
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, Styled, Subscription, Window,
+    div, px, AnyElement, AnyWindowHandle, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
 use paddock_desktop::state::Instead;
+use std::collections::{HashMap, VecDeque};
 
 /// From this width of the window on the details stand beside the list, below that under it.
 const BESIDE: f32 = 1_100.0;
@@ -31,10 +33,16 @@ pub(super) struct Active {
     stats: Entity<Follows<Stats>>,
     pub(super) table: Entity<Table<List>>,
     details: Option<(Entity<Details>, Subscription)>,
+    /// Notes that were begun and not added, by the number of their alarm.
+    drafts: HashMap<u64, SharedString>,
     does: Does,
+    /// What the person clicked while the agent was at the one before.
+    next: VecDeque<Request>,
     /// What the person should know: the alarm that they looked at is over.
     says: Option<SharedString>,
-    _hears: Subscription,
+    settings: Entity<Told<Settings>>,
+    window: AnyWindowHandle,
+    _hears: [Subscription; 2],
     _sees: [[Subscription; 2]; 2],
 }
 
@@ -43,12 +51,20 @@ impl Active {
         let page = cx.weak_entity();
         let table = cx.new(|cx| Table::new(List::new(page), columns(), cx).sorted(FIRST));
         let (open, stats) = (Follows::shared(Open, cx), Follows::shared(Stats, cx));
+        let settings = Told::<Settings>::kept(cx);
         let mut tab = Self {
-            _hears: cx.subscribe_in(&table, window, |tab, _, event: &Event<u64>, window, cx| {
-                if let Event::Selected(id) = event {
-                    tab.wants(*id, window, cx);
-                }
-            }),
+            _hears: [
+                cx.subscribe_in(&table, window, |tab, _, event: &Event<u64>, window, cx| {
+                    if let Event::Selected(id) = event {
+                        tab.wants(*id, window, cx);
+                    }
+                }),
+                cx.subscribe(&settings, |tab: &mut Self, _, _: &Newer, cx| tab.came(cx)),
+            ],
+            settings,
+            window: window.window_handle(),
+            drafts: HashMap::new(),
+            next: VecDeque::new(),
             _sees: [hears(&open, Self::came, cx), hears(&stats, |_, _| {}, cx)],
             open,
             stats,
@@ -70,14 +86,37 @@ impl Active {
         let Some(alarms) = answered(&self.open.read(cx).asked, cx).cloned() else {
             return;
         };
-        self.table.update(cx, |table, cx| table.change(cx, |list| list.holds(alarms)));
+        // A full list may leave out alarms that are open.
+        let is_whole = alarms.len() < MOST;
+        if is_whole {
+            self.drafts.retain(|id, _| alarms.iter().any(|a| a.id == *id));
+        }
+        let own = own_rules(&self.settings, cx);
+        self.table.update(cx, |table, cx| table.change(cx, |list| list.holds(alarms, own)));
+        cx.notify();
         let Some((details, _)) = &self.details else { return };
         let (id, title) = details.read(cx).of();
         match self.alarm(id, cx) {
             Some(alarm) => details.clone().update(cx, |details, cx| details.hears(alarm, cx)),
+            None if is_whole && !details.read(cx).draft(cx).trim().is_empty() => details.clone().update(cx, Details::ends),
             None => {
+                self.says = Some(if is_whole {
+                    format!("“{title}” is over and no longer in this list. It is in the history.").into()
+                } else {
+                    format!("“{title}” is no longer among the newest {MOST} open alarms.").into()
+                });
+                let (gone, table) = (details.clone(), self.table.clone());
+                self.keeps_draft(cx);
                 self.details = None;
-                self.says = Some(format!("“{title}” is over and no longer in this list. It is in the history.").into());
+                let window = self.window;
+                cx.defer(move |cx| {
+                    // conformance: dropped-error — the window is closed, and its keyboard with it
+                    drop(window.update(cx, |_, window, cx| {
+                        if gone.read(cx).focus.contains_focused(window, cx) {
+                            table.focus_handle(cx).focus(window, cx);
+                        }
+                    }));
+                });
             }
         }
         cx.notify();
@@ -88,12 +127,18 @@ impl Active {
         let Some(alarm) = self.alarm(id, cx) else { return };
         self.says = None;
         if self.details.as_ref().is_none_or(|(details, _)| details.read(cx).of().0 != id) {
+            self.keeps_draft(cx);
             let details = cx.new(|cx| Details::new(alarm, window, cx));
-            let hears = cx.subscribe_in(&details, window, |tab, _, wants: &Wants, window, cx| match *wants {
+            if let Some(draft) = self.drafts.remove(&id) {
+                let field = details.read(cx).typed.clone();
+                field.update(cx, |field, cx| field.set_value(draft, window, cx));
+            }
+            let hears = cx.subscribe_in(&details, window, |tab, _, wants: &Wants, window, cx| match wants.clone() {
                 Wants::Close => tab.closes(window, cx),
                 Wants::Acknowledge(id) => tab.acknowledges(vec![id], cx),
                 Wants::Shelve(id, until) => tab.shelves(id, until, cx),
                 Wants::Unshelve(id) => tab.unshelves(id, cx),
+                Wants::Mute(rule, muted) => tab.mutes(rule, muted, cx),
             });
             self.details = Some((details, hears));
         }
@@ -114,16 +159,39 @@ impl Active {
         }
     }
 
-    fn does(&mut self, request: Request, cx: &mut Context<Self>) {
-        if self.does.begins() {
-            let begun = data::act(request, changed, cx);
-            // A rule without an open alarm sends no news.
-            let then = |tab: &mut Self, _, cx: &mut Context<Self>| {
-                tab.open.update(cx, Follows::again);
-                tab.stats.update(cx, Follows::again);
-            };
-            Does::waits(begun, |tab: &mut Self| &mut tab.does, then, cx);
+    /// One after the other, each click in its turn.
+    pub(super) fn does(&mut self, request: Request, cx: &mut Context<Self>) {
+        if !self.does.begins() {
+            return self.next.push_back(request);
         }
+        let begun = data::act(request, changed, cx);
+        let then = |tab: &mut Self, _, cx: &mut Context<Self>| {
+            // A rule without an open alarm sends no news.
+            tab.open.update(cx, Follows::again);
+            tab.stats.update(cx, Follows::again);
+            if let Some(why) = &mut tab.does.problem {
+                if !std::mem::take(&mut tab.next).is_empty() {
+                    why.push_str(" What you clicked after that was not done either.");
+                }
+            } else if let Some(next) = tab.next.pop_front() {
+                tab.does(next, cx);
+            }
+        };
+        Does::waits(begun, |tab: &mut Self| &mut tab.does, then, cx);
+    }
+
+    /// A note that was begun is there again when the person comes back to its alarm.
+    fn keeps_draft(&mut self, cx: &Context<Self>) {
+        let Some((details, _)) = &self.details else { return };
+        let (id, draft) = (details.read(cx).of().0, details.read(cx).draft(cx));
+        if !draft.trim().is_empty() {
+            self.drafts.insert(id, draft);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn problem(&self) -> Option<String> {
+        self.does.problem.clone()
     }
 
     pub fn acknowledges(&mut self, ids: Vec<u64>, cx: &mut Context<Self>) {
@@ -143,6 +211,7 @@ impl Active {
     }
 
     fn closes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keeps_draft(cx);
         self.details = None;
         self.table.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -152,8 +221,15 @@ impl Active {
         let (t, region) = (Theme::get(cx), Region::get(cx));
         let number = |n: usize| region.number(n as f64, 0);
         let waiting: Vec<u64> = alarms.iter().filter(|a| waits(a)).map(|a| a.id).collect();
-        let words = format!("{} open · {} not acknowledged", number(alarms.len()), number(waiting.len()));
-        let cut = (alarms.len() >= MOST && stats.open as usize > alarms.len()).then(|| {
+        // Of a full list only the statistics know how many there are. Of a whole one it is the list itself, which is as old as its rows.
+        let is_cut = alarms.len() >= MOST && stats.open as usize > alarms.len();
+        let (open, not_acknowledged) = if is_cut {
+            (stats.open as usize, stats.unacknowledged as usize)
+        } else {
+            (alarms.len(), waiting.len())
+        };
+        let words = format!("{} open · {} not acknowledged", number(open), number(not_acknowledged));
+        let cut = is_cut.then(|| {
             let words = format!(
                 "The newest {} of {} open alarms are shown.",
                 number(alarms.len()),
@@ -161,7 +237,8 @@ impl Active {
             );
             note("cut", Tone::Info, words, cx)
         });
-        let label = format!("Acknowledge all ({})", number(waiting.len()));
+        let which = if is_cut { "these" } else { "all" };
+        let label = format!("Acknowledge {which} ({})", number(waiting.len()));
         let all = (!waiting.is_empty()).then(|| {
             Button::new("acknowledge-all", Kind::Main, label)
                 .off(self.does.now)

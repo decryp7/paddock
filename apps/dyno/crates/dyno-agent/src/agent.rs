@@ -740,12 +740,16 @@ impl Shared {
         let zone = platform.zone.clone();
         let first_seen = crate::baselines::on_start(&store, t);
         crate::baselines::log_start(dirs.kind(), store_kind, first_seen, &settings.baselines, t, zone.as_ref());
-        let alarms = crate::alarms::AlarmCentre::load(&store, settings.alarms, zone.clone());
+        let mut alarms = crate::alarms::AlarmCentre::load(&store, settings.alarms, zone.clone());
+        if let Some(at) = crate::extras::computer_started() {
+            // Nobody is connected yet who would have to hear of it.
+            alarms.apply(&store, dyno_core::alarms::AlarmEvent::Rebooted { at });
+        }
         let mut core = Core {
             store,
             settings,
             alerts: Alerts::new(),
-            custom: dyno_core::alarms::custom::CustomEvaluator::resume(&alarms.all()),
+            custom: dyno_core::alarms::custom::CustomEvaluator::new(),
             latest: Latest::default(),
             recent: VecDeque::new(),
             writer: HistoryWriter::default(),
@@ -756,6 +760,9 @@ impl Shared {
             old_history,
             zone,
         };
+        if let Some(damaged) = core.alarms.damaged().map(str::to_owned) {
+            core.log(t, ActivityKind::System, "Some saved alarms are damaged".into(), damaged);
+        }
         for n in notes {
             core.log(t, ActivityKind::System, "Dyno started with a clean slate".into(), n);
         }

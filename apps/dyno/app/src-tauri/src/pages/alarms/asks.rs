@@ -8,7 +8,9 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription,
 use std::time::Duration;
 
 /// So many alarms and changes are listed.
-pub(super) const MOST: usize = 200;
+pub(super) const MOST: usize = 500;
+/// So many changes of all alarms are listed.
+pub(super) const MOST_CHANGES: usize = 200;
 /// So many changes of one alarm.
 pub(super) const MOST_OF_ONE: usize = 50;
 /// Everything is asked again so often, also without news: news can get lost, and times such as "today" pass.
@@ -29,7 +31,8 @@ impl Question for Open {
             ..Default::default()
         };
         How::Ask(Request::Alarms { filter }, |reply| match reply {
-            Reply::Alarms(alarms) => Some(alarms),
+            // Why some may be missing stands in the statistics, with the rules that could not be read.
+            Reply::AlarmList(list) => Some(list.alarms),
             _ => None,
         })
     }
@@ -76,7 +79,7 @@ impl Question for Changes {
     const COUNTS: Counts = Counts::each(EACH);
 
     fn how(&self) -> How<Vec<AlarmChange>> {
-        let limit = if self.0.is_some() { MOST_OF_ONE } else { MOST } as u32;
+        let limit = if self.0.is_some() { MOST_OF_ONE } else { MOST_CHANGES } as u32;
         How::Ask(Request::AlarmHistory { alarm_id: self.0, limit }, |reply| match reply {
             Reply::AlarmChanges(changes) => Some(changes),
             _ => None,

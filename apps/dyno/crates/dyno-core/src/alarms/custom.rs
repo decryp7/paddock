@@ -5,7 +5,7 @@
 use super::feed::{from_threshold, Condition, Observation, Source};
 use super::Alarm;
 use crate::health::Severity;
-use crate::metrics::{MemoryPressure, SystemSample};
+use crate::metrics::{MemoryPressure, Reading, SystemSample};
 use crate::time::{Timestamp, SECOND};
 use crate::widgets::Metric;
 use serde::{Deserialize, Serialize};
@@ -55,27 +55,32 @@ impl CustomMetric {
         }
     }
 
-    /// The metric's current value in `s`, or `None` when this machine does not report it.
-    pub fn value(self, s: &SystemSample) -> Option<f64> {
+    /// The metric's value in `s`. `Available(None)` was read too: this computer has none now (no swap, no battery).
+    pub fn value(self, s: &SystemSample) -> Reading<Option<f64>> {
         let pct = |part: u64, whole: u64| (whole > 0).then(|| part as f64 * 100.0 / whole as f64);
+        let read = |value: Option<f64>| value.map_or_else(|| Reading::unavailable("It could not be read"), |v| Reading::Available(Some(v)));
         match self {
-            CustomMetric::CpuTotal => Some(f64::from(s.cpu.total)),
-            CustomMetric::MemoryUsed => pct(s.memory.used, s.memory.total),
-            CustomMetric::MemoryPressure => s.memory.pressure.value().map(|p| match p {
+            CustomMetric::CpuTotal => Reading::Available(Some(f64::from(s.cpu.total))),
+            CustomMetric::MemoryUsed => read(pct(s.memory.used, s.memory.total)),
+            CustomMetric::MemoryPressure => read(s.memory.pressure.value().map(|p| match p {
                 MemoryPressure::Normal => 0.0,
                 MemoryPressure::Elevated => 50.0,
                 MemoryPressure::Critical => 100.0,
-            }),
-            CustomMetric::Swap => pct(s.memory.swap_used, s.memory.swap_total),
-            CustomMetric::DiskFree => s
-                .disks
-                .iter()
-                .filter(|d| !d.removable)
-                .filter_map(|d| pct(d.free, d.total))
-                .min_by(|a, b| a.total_cmp(b)),
-            CustomMetric::GpuLoad => s.gpu.value().map(|g| f64::from(g.utilization)),
-            CustomMetric::Temperature => s.hottest().map(|t| f64::from(t.celsius)),
-            CustomMetric::Battery => s.battery().ok().map(|b| f64::from(b.charge)),
+            })),
+            CustomMetric::Swap => Reading::Available(pct(s.memory.swap_used, s.memory.swap_total)),
+            CustomMetric::DiskFree => read(
+                s.disks
+                    .iter()
+                    .filter(|d| !d.removable)
+                    .filter_map(|d| pct(d.free, d.total))
+                    .min_by(|a, b| a.total_cmp(b)),
+            ),
+            CustomMetric::GpuLoad => read(s.gpu.value().map(|g| f64::from(g.utilization))),
+            CustomMetric::Temperature => read(s.hottest().map(|t| f64::from(t.celsius))),
+            CustomMetric::Battery => match &s.battery {
+                Reading::Available(battery) => Reading::Available(battery.as_ref().map(|b| f64::from(b.charge))),
+                Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
+            },
         }
     }
 }
@@ -192,11 +197,20 @@ pub fn delete_rule(rules: &mut Vec<CustomAlertRule>, id: &str) -> Result<(), Str
     Ok(())
 }
 
-/// Remembers how long each rule's condition has held and which rules are raised.
+/// The own rules whose alarm still holds, by their id.
+pub fn raised<'a>(alarms: impl Iterator<Item = &'a Alarm>) -> HashSet<String> {
+    let holding = alarms.filter(|a| a.state.holds());
+    holding
+        .filter_map(|a| Source::Threshold.name_in(&a.rule))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Remembers how long each rule's condition has held. Which rules are raised it is told each time (`raised`): the alarms know it, also
+/// those of an earlier run.
 #[derive(Debug, Default, Clone)]
 pub struct CustomEvaluator {
     held_since: HashMap<String, Timestamp>,
-    raised: HashSet<String>,
 }
 
 impl CustomEvaluator {
@@ -205,65 +219,55 @@ impl CustomEvaluator {
         CustomEvaluator::default()
     }
 
-    /// An evaluator that goes on after a restart: these alarms hold, so each of them can still return.
-    pub fn resume(alarms: &[Alarm]) -> CustomEvaluator {
-        let holding = alarms.iter().filter(|a| a.state.holds());
-        CustomEvaluator {
-            raised: holding
-                .filter_map(|a| Source::Threshold.name_in(&a.rule))
-                .map(str::to_string)
-                .collect(),
-            ..Default::default()
-        }
-    }
-
     /// The system could not be measured at this tick: whether a condition still holds is not known, so the time it must hold begins
     /// again. What was raised stays raised, because nobody saw it end; the observations say so.
-    pub fn not_measured(&mut self, rules: &[CustomAlertRule]) -> Vec<Observation> {
+    pub fn not_measured(&mut self, rules: &[CustomAlertRule], raised: &HashSet<String>) -> Vec<Observation> {
         self.held_since.clear();
-        let raised = rules.iter().filter(|r| r.enabled && self.raised.contains(&r.id));
+        let raised = rules.iter().filter(|r| r.enabled && raised.contains(&r.id));
         raised.map(|r| r.seen(None, Condition::NotKnown)).collect()
     }
 
     /// Evaluates `rules` against `sample` at `now`: a rule whose condition has held for its time raises (every tick,
     /// which the alarm engine counts as a repeat), one whose condition ended (or that was switched off or removed)
-    /// returns. A value that can't be read never raises and never returns: what was raised is not known then.
-    pub fn evaluate(&mut self, now: Timestamp, rules: &[CustomAlertRule], sample: &SystemSample) -> Vec<Observation> {
+    /// returns. A value that this computer doesn't have ends the condition. One that can't be read never raises and never returns:
+    /// what was raised is not known then.
+    pub fn evaluate(
+        &mut self,
+        now: Timestamp,
+        rules: &[CustomAlertRule],
+        sample: &SystemSample,
+        raised: &HashSet<String>,
+    ) -> Vec<Observation> {
         let mut out = Vec::new();
-        let mut active: Vec<&str> = Vec::new();
+        let active: HashSet<&str> = rules.iter().filter(|r| r.enabled).map(|r| r.id.as_str()).collect();
         for r in rules.iter().filter(|r| r.enabled) {
-            active.push(&r.id);
+            let is_raised = raised.contains(&r.id);
             match r.metric.value(sample) {
-                Some(v) if r.crossed(v) => {
+                Reading::Available(Some(v)) if r.crossed(v) => {
                     let since = *self.held_since.entry(r.id.clone()).or_insert(now);
-                    if now.since(since) >= i64::from(r.for_secs) * SECOND {
-                        self.raised.insert(r.id.clone());
+                    // The time counts until the alarm is there. After that a value over the limit is enough.
+                    if is_raised || now.since(since) >= i64::from(r.for_secs) * SECOND {
                         out.push(r.seen(Some(v), Condition::Holds));
                     }
                 }
-                Some(v) => {
+                Reading::Available(value) => {
                     self.held_since.remove(&r.id);
-                    if self.raised.remove(&r.id) {
-                        out.push(r.seen(Some(v), Condition::Over));
+                    if is_raised {
+                        out.push(r.seen(value, Condition::Over));
                     }
                 }
-                None => {
+                Reading::Unavailable(_) => {
                     self.held_since.remove(&r.id);
-                    if self.raised.contains(&r.id) {
+                    if is_raised {
                         out.push(r.seen(None, Condition::NotKnown));
                     }
                 }
             }
         }
         // Rules switched off or deleted while raised: let their alarms return.
-        self.held_since.retain(|id, _| active.contains(&id.as_str()));
-        self.raised.retain(|id| {
-            let stays = active.contains(&id.as_str());
-            if !stays {
-                out.push(from_threshold(id, Condition::Over));
-            }
-            stays
-        });
+        self.held_since.retain(|id, _| active.contains(id.as_str()));
+        let gone = raised.iter().filter(|id| !active.contains(id.as_str()));
+        out.extend(gone.map(|id| from_threshold(id, Condition::Over)));
         out
     }
 }
@@ -271,7 +275,7 @@ impl CustomEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::{CpuSample, DiskIo, MemorySample, Reading};
+    use crate::metrics::{CpuSample, DiskIo, MemorySample};
 
     fn sample(cpu: f32) -> SystemSample {
         SystemSample {
@@ -302,6 +306,36 @@ mod tests {
             temperatures: Reading::Unavailable("none".into()),
             fans: Reading::Unavailable("none".into()),
             uptime_secs: 0,
+        }
+    }
+
+    /// The evaluator with the alarms that its observations make.
+    #[derive(Default)]
+    struct Rules {
+        evaluator: CustomEvaluator,
+        raised: HashSet<String>,
+    }
+
+    impl Rules {
+        fn kept(&mut self, out: Vec<Observation>) -> Vec<Observation> {
+            for o in &out {
+                match o.condition {
+                    Condition::Holds => drop(self.raised.insert(o.name.clone())),
+                    Condition::Over => drop(self.raised.remove(&o.name)),
+                    Condition::NotKnown => {}
+                }
+            }
+            out
+        }
+
+        fn evaluate(&mut self, now: Timestamp, rules: &[CustomAlertRule], sample: &SystemSample) -> Vec<Observation> {
+            let out = self.evaluator.evaluate(now, rules, sample, &self.raised);
+            self.kept(out)
+        }
+
+        fn not_measured(&mut self, rules: &[CustomAlertRule]) -> Vec<Observation> {
+            let out = self.evaluator.not_measured(rules, &self.raised);
+            self.kept(out)
         }
     }
 
@@ -351,7 +385,7 @@ mod tests {
     #[test]
     fn a_rule_raises_only_after_the_condition_held_long_enough_and_returns_when_it_ends() {
         let rules = [rule("hot-cpu", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 10)];
-        let mut e = CustomEvaluator::new();
+        let mut e = Rules::default();
         assert!(e.evaluate(Timestamp(0), &rules, &sample(95.0)).is_empty(), "just started holding");
         assert!(e.evaluate(Timestamp(9_000), &rules, &sample(95.0)).is_empty());
         let raised = e.evaluate(Timestamp(10_000), &rules, &sample(96.0));
@@ -378,7 +412,7 @@ mod tests {
     #[test]
     fn a_tick_without_a_reading_is_not_time_that_the_condition_held() {
         let rules = [rule("hot-cpu", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 10)];
-        let mut e = CustomEvaluator::new();
+        let mut e = Rules::default();
         e.evaluate(Timestamp(0), &rules, &sample(95.0));
         assert_eq!(e.not_measured(&rules), [], "nothing is raised yet");
         assert!(e.evaluate(Timestamp(11_000), &rules, &sample(95.0)).is_empty(), "it begins again");
@@ -408,7 +442,7 @@ mod tests {
             });
             s
         };
-        let mut e = CustomEvaluator::new();
+        let mut e = Rules::default();
         assert_eq!(e.evaluate(Timestamp(0), &rules, &sample(0.0)), [], "an unread value raises nothing");
         assert_eq!(e.evaluate(Timestamp(1), &rules, &gpu(5.0))[0].title, "Rule load is below its limit");
         for t in 2..4 {
@@ -425,12 +459,66 @@ mod tests {
         use crate::alarms::{AlarmConfig, AlarmEngine};
         let rules = [rule("a", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 0)];
         let mut engine = AlarmEngine::new(AlarmConfig::default(), crate::time::FixedZone::shared(0));
-        for o in CustomEvaluator::new().evaluate(Timestamp(0), &rules, &sample(95.0)) {
+        for o in Rules::default().evaluate(Timestamp(0), &rules, &sample(95.0)) {
             engine.apply(o.into_event(Timestamp(0)));
         }
-        let mut next = CustomEvaluator::resume(&engine.alarms());
-        assert_eq!(next.evaluate(Timestamp(1), &rules, &sample(5.0))[0].condition, Condition::Over);
-        assert_eq!(next.evaluate(Timestamp(2), &rules, &sample(5.0)), []);
+        let mut again = |t, cpu| {
+            let open = raised(engine.alarms().iter());
+            let out = CustomEvaluator::new().evaluate(Timestamp(t), &rules, &sample(cpu), &open);
+            for o in out.clone() {
+                engine.apply(o.into_event(Timestamp(t)));
+            }
+            out
+        };
+        assert_eq!(again(1, 5.0)[0].condition, Condition::Over);
+        assert_eq!(again(2, 5.0), []);
+    }
+
+    /// A raised alarm waits no second time: not after a value that could not be read, and not after a restart.
+    #[test]
+    fn a_raised_rule_over_its_limit_holds_without_waiting_again() {
+        let rules = [rule("hot-cpu", CustomMetric::CpuTotal, CustomOp::Above, 90.0, 10)];
+        let mut e = Rules::default();
+        e.evaluate(Timestamp(0), &rules, &sample(95.0));
+        assert_eq!(e.evaluate(Timestamp(10_000), &rules, &sample(95.0)).len(), 1);
+        assert_eq!(e.not_measured(&rules)[0].condition, Condition::NotKnown);
+        let next = &e.evaluate(Timestamp(11_000), &rules, &sample(97.0))[0];
+        assert_eq!((next.condition, next.value), (Condition::Holds, Some(97.0)));
+    }
+
+    /// No swap and no battery were read: they are none. That ends an alarm and raises none.
+    #[test]
+    fn what_this_computer_does_not_have_ends_the_alarm() {
+        let rules = [
+            rule("swap", CustomMetric::Swap, CustomOp::Above, 80.0, 0),
+            rule("battery", CustomMetric::Battery, CustomOp::Below, 20.0, 0),
+        ];
+        let of = |swap, battery: Reading<Option<u32>>| {
+            let mut s = sample(0.0);
+            (s.memory.swap_used, s.memory.swap_total) = (swap, swap);
+            s.battery = match battery {
+                Reading::Available(charge) => Reading::Available(charge.map(|charge| crate::metrics::BatterySample {
+                    charge: charge as f32,
+                    source: crate::metrics::PowerSource::Battery,
+                    health: 100.0,
+                    cycles: None,
+                    seconds_to_empty: None,
+                })),
+                Reading::Unavailable(why) => Reading::Unavailable(why),
+            };
+            s
+        };
+        let mut e = Rules::default();
+        assert_eq!(e.evaluate(Timestamp(0), &rules, &of(0, Reading::Available(None))), []);
+        let both = e.evaluate(Timestamp(1), &rules, &of(9, Reading::Available(Some(5))));
+        assert_eq!(both.len(), 2);
+        let unread = &e.evaluate(Timestamp(2), &rules, &of(9, Reading::unavailable("no answer")))[1];
+        assert_eq!(unread.condition, Condition::NotKnown, "not read is not none");
+        let out = e.evaluate(Timestamp(3), &rules, &of(0, Reading::Available(None)));
+        assert_eq!(
+            out.iter().map(|o| o.condition).collect::<Vec<_>>(),
+            [Condition::Over, Condition::Over]
+        );
     }
 
     #[test]
@@ -441,7 +529,7 @@ mod tests {
             rule("pressure", CustomMetric::MemoryPressure, CustomOp::Above, 40.0, 0),
             rule("swap", CustomMetric::Swap, CustomOp::Above, 0.0, 0),
         ];
-        let out = CustomEvaluator::new().evaluate(Timestamp(0), &rules, &sample(1.0));
+        let out = Rules::default().evaluate(Timestamp(0), &rules, &sample(1.0));
         let names: Vec<_> = out.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(
             names,
@@ -453,7 +541,7 @@ mod tests {
     #[test]
     fn switching_a_raised_rule_off_or_deleting_it_returns_its_alarm() {
         let mut rules = vec![rule("a", CustomMetric::CpuTotal, CustomOp::Above, 1.0, 0)];
-        let mut e = CustomEvaluator::new();
+        let mut e = Rules::default();
         assert_eq!(e.evaluate(Timestamp(0), &rules, &sample(50.0)).len(), 1);
         rules[0].enabled = false;
         let out = e.evaluate(Timestamp(1_000), &rules, &sample(50.0));

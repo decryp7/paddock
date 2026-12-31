@@ -50,7 +50,7 @@ pub(super) fn waits(alarm: &Alarm) -> bool {
 pub(super) fn also(alarm: &Alarm, short: bool, clock: &Clock) -> String {
     let shelved = alarm.is_shelved(clock.now).then(|| match alarm.shelved {
         Some(Shelf::Until(end)) if !short => format!("Shelved until {}", clock.at(end)),
-        Some(Shelf::UntilReboot) if !short => "Shelved until restart".into(),
+        Some(Shelf::UntilReboot) if !short => "Shelved until the computer restarts".into(),
         _ => "Shelved".into(),
     });
     let not_known = alarm.not_known_since.map(|since| format!("Not known since {}", clock.at(since)));
@@ -77,47 +77,13 @@ pub(super) fn change(change: &AlarmChange) -> &'static str {
     }
 }
 
-/// Written in capitals wherever they stand in a rule's name.
-const SHORT_FORMS: [&str; 8] = ["cpu", "gpu", "ssd", "ram", "tcp", "udp", "dns", "ip"];
-
-/// The name of a rule for people: "threshold:gpu-load" is "GPU load", "alert:longHighCpu" is "Long high CPU".
-pub(super) fn rule(key: &str) -> String {
-    let name = key.split_once(':').map_or(key, |(_, name)| name);
-    let mut words: Vec<String> = Vec::new();
-    let mut begins = true;
-    let mut before_was_small = false;
-    for c in name.chars() {
-        if matches!(c, '-' | '_') || c.is_whitespace() {
-            begins = true;
-            continue;
-        }
-        if begins || (c.is_uppercase() && before_was_small) {
-            words.push(String::new());
-        }
-        if let Some(word) = words.last_mut() {
-            word.extend(c.to_lowercase());
-        }
-        (begins, before_was_small) = (false, c.is_lowercase());
-    }
-    for word in &mut words {
-        if SHORT_FORMS.contains(&word.as_str()) {
-            *word = word.to_uppercase();
-        }
-    }
-    let name = words.join(" ");
-    let mut letters = name.chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => key.into(),
-    }
-}
-
-/// A measured value with its unit, when the reading has one.
-pub(super) fn value(value: f64, metric: Option<&Metric>, region: &Region) -> String {
+/// A measured value with its unit. `None`: the unit isn't known here, and a bare number would say something wrong. The alarm's own words
+/// hold it then.
+pub(super) fn value(value: f64, metric: Option<&Metric>, region: &Region) -> Option<String> {
     let digits = usize::from(value.fract() != 0.0);
     let number = region.number(value, digits);
     match metric {
-        Some(Metric::Temperature) => format!("{number}\u{a0}°C"),
+        Some(Metric::Temperature) => Some(format!("{number}\u{a0}°C")),
         Some(
             Metric::CpuTotal
             | Metric::Memory
@@ -126,8 +92,8 @@ pub(super) fn value(value: f64, metric: Option<&Metric>, region: &Region) -> Str
             | Metric::DiskFree
             | Metric::GpuLoad
             | Metric::Battery,
-        ) => format!("{number}\u{a0}%"),
-        _ => number,
+        ) => Some(format!("{number}\u{a0}%")),
+        _ => None,
     }
 }
 
@@ -220,6 +186,11 @@ fn hold(secs: u32) -> String {
     }
 }
 
+/// How many digits a limit has after the point.
+fn decimals(limit: f64) -> usize {
+    limit.to_string().split_once('.').map_or(0, |(_, digits)| digits.len().min(9))
+}
+
 /// "CPU is above 90 % for 2 min".
 pub(super) fn sentence(rule: &CustomAlertRule, region: &Region) -> String {
     let watched = watched(rule.metric);
@@ -227,7 +198,7 @@ pub(super) fn sentence(rule: &CustomAlertRule, region: &Region) -> String {
         CustomOp::Above => "above",
         CustomOp::Below => "below",
     };
-    let limit = region.number(rule.limit, usize::from(rule.limit.fract() != 0.0));
+    let limit = region.number(rule.limit, decimals(rule.limit));
     let base = format!("{} is {side} {limit}\u{a0}{}", watched.name, watched.unit);
     if rule.for_secs > 0 {
         format!("{base} for {}", hold(rule.for_secs))
@@ -240,10 +211,29 @@ pub(super) fn sentence(rule: &CustomAlertRule, region: &Region) -> String {
 const LONGEST_NAME: usize = 60;
 const LONGEST_ID: usize = 40;
 
+/// A letter without its accent. An id has only plain ones, and it is what a deleted rule is called.
+fn plain(c: char) -> char {
+    const LETTERS: [(char, &str); 9] = [
+        ('a', "àáâãäåā"),
+        ('c', "çćč"),
+        ('e', "èéêëēęě"),
+        ('i', "ìíîïī"),
+        ('n', "ñńň"),
+        ('o', "òóôõöøō"),
+        ('s', "śš"),
+        ('u', "ùúûüūů"),
+        ('y', "ýÿ"),
+    ];
+    LETTERS.iter().find(|(_, with)| with.contains(c)).map_or(c, |(plain, _)| *plain)
+}
+
 /// An id from a rule's name that no other rule has: "gpu-load", "gpu-load-2".
 fn own_id(name: &str, taken: &[CustomAlertRule]) -> String {
     let words: Vec<String> = name
         .to_lowercase()
+        .chars()
+        .map(plain)
+        .collect::<String>()
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(Into::into)
@@ -347,7 +337,10 @@ impl Draft {
         let (least, most) = watched.range().into_inner();
         let step = if up { watched.step() } else { -watched.step() };
         let now = number(&self.limit).unwrap_or(0.0);
-        self.limit = (now + step).clamp(least, most).to_string();
+        // 64.1 less 5 is 59.1, and not 59.099999999999994.
+        let scale = 10_f64.powi(decimals(now) as i32);
+        let next = ((now + step) * scale).round() / scale;
+        self.limit = next.clamp(least, most).to_string();
     }
 
     /// The rule, or what is wrong and where. `taken`: the rules that there are.

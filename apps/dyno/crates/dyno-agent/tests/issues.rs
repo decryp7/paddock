@@ -278,7 +278,7 @@ fn a_crash_loop_is_an_anomaly_and_a_serious_issue_is_an_alarm() {
         list.iter().any(|a| a.id == "restartLoop:Loopy" && a.title.contains("3 times")),
         "{list:?}"
     );
-    let Reply::Alarms(alarms) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms, .. }) = ask(
         &peer,
         Request::Alarms {
             filter: Default::default(),

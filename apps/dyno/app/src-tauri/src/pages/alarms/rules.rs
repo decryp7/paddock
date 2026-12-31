@@ -11,7 +11,8 @@ use crate::pages::saved;
 use crate::pages::told::{last_sent, switch, Does, Newer, Told};
 use crate::pages::words::duration;
 use dyno_core::alarms::custom::{CustomAlertRule, MAX_RULES};
-use dyno_core::alarms::{AlarmStats, QuietHours, Suggestion};
+use dyno_core::alarms::names;
+use dyno_core::alarms::{AlarmStats, QuietHours};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::settings::Settings;
 use gpui::button::{Button, Kind};
@@ -162,7 +163,7 @@ impl Rules {
     /// A rule by its name, with what stands behind it.
     fn line(rule: &str, own: &[CustomAlertRule], cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
-        let name = said(t.text.body, name_of(rule, own)).flex_1().min_w(px(0.0)).truncate();
+        let name = said(t.text.body, names::of_rule(rule, own)).flex_1().min_w(px(0.0)).truncate();
         row(t.space.s3).min_h(px(32.0)).child(name)
     }
 
@@ -215,13 +216,13 @@ impl Rules {
         })
     }
 
-    fn suggestions(stats: &AlarmStats, own: &[CustomAlertRule], cx: &Context<Self>) -> Div {
+    fn suggestions(stats: &AlarmStats, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let none = stats.suggestions.is_empty().then(|| Self::quiet_words("Nothing to adjust.", cx));
         card(cx)
             .child(title("Suggestions", cx))
             .children(none)
-            .children(stats.suggestions.iter().map(|s| said(t.text.body, suggestion(s, own))))
+            .children(stats.suggestions.iter().map(|s| said(t.text.body, s.message.clone())))
     }
 
     fn own_line(&self, rule: &CustomAlertRule, cx: &Context<Self>) -> Div {
@@ -339,7 +340,7 @@ impl Rules {
             .child(self.own(own, cx))
             .children(self.muted(stats, own, cx))
             .child(self.behaviour(stats, own, cx))
-            .child(Self::suggestions(stats, own, cx))
+            .child(Self::suggestions(stats, cx))
             .child(self.heard(settings, cx));
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
     }
@@ -356,21 +357,6 @@ pub(super) fn adds(window: &Window, cx: &mut App) {
     let full = last_sent(&settings.read(cx).live).is_some_and(|s| is_full(&s.custom_alerts));
     if !full {
         rule_window::show(None, window, cx);
-    }
-}
-
-/// The name of a rule: what the person called it, or in words what Dyno calls it.
-fn name_of(rule: &str, own: &[CustomAlertRule]) -> String {
-    let id = rule.strip_prefix("threshold:");
-    let own = own.iter().find(|own| Some(own.id.as_str()) == id);
-    own.map_or_else(|| model::rule(rule), |own| own.name.clone())
-}
-
-/// The agent's sentence begins with the rule as the program writes it. A person reads its name there.
-fn suggestion(s: &Suggestion, own: &[CustomAlertRule]) -> String {
-    match s.message.strip_prefix(&format!("\"{}\"", s.rule)) {
-        Some(rest) => format!("“{}”{rest}", name_of(&s.rule, own)),
-        None => s.message.clone(),
     }
 }
 

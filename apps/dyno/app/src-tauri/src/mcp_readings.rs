@@ -110,7 +110,8 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
         "Alarms",
         "Dyno's alarms: the active ones that still need attention (rule, severity, state, title, when first and last seen as epoch milliseconds, how often seen, latest value) \
          and the most recent changes (raised, acknowledged, returned to normal). active_limit is 1 to 50 (default 20), history_limit is 0 to 50 (default 10). \
-         No alarms is a normal answer.",
+         No alarms is a normal answer. When some could not be read, activeCount is null and mayBeMissing says why. notKnownSinceMs: since then nobody can tell whether \
+         the alarm's condition still holds.",
         json!({"type": "object", "properties": {
             "active_limit": {"type": "integer", "minimum": 1, "maximum": MAX_ROWS, "description": "How many active alarms to list (default 20)."},
             "history_limit": {"type": "integer", "minimum": 0, "maximum": MAX_ROWS, "description": "How many recent changes to list (default 10; 0 for none)."}
@@ -657,6 +658,7 @@ fn alarm_row(a: &Alarm) -> Value {
         "id": a.id, "rule": clean(&a.rule), "severity": severity_word(a.severity), "state": state_word(a.state), "title": clean(&no_port(&a.title)),
         "firstSeenMs": a.first_seen.millis(), "lastSeenMs": a.last_seen.millis(), "repeatCount": a.repeat_count,
         "currentValue": a.current_value.map(r1), "muted": a.muted, "chattering": a.chattering,
+        "notKnownSinceMs": a.not_known_since.map(|t| t.millis()),
     })
 }
 
@@ -676,7 +678,7 @@ fn alarms(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError>
         ..AlarmFilter::default()
     };
     let active = match calls.call(Request::Alarms { filter }).map_err(ToolError)? {
-        Reply::Alarms(a) => a,
+        Reply::AlarmList(list) => list,
         _ => return Err(unexpected()),
     };
     let changes = if history_limit == 0 {
@@ -694,8 +696,9 @@ fn alarms(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError>
         }
     };
     Ok(json!({
-        "activeCount": active.len(),
-        "active": active.iter().take(active_limit).map(alarm_row).collect::<Vec<_>>(),
+        "activeCount": active.not_read.is_empty().then_some(active.alarms.len()),
+        "mayBeMissing": active.not_read.iter().map(|why| clean(why)).collect::<Vec<_>>(),
+        "active": active.alarms.iter().take(active_limit).map(alarm_row).collect::<Vec<_>>(),
         "recentChanges": changes.iter().take(history_limit).map(change_row).collect::<Vec<_>>(),
     }))
 }

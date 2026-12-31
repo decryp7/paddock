@@ -1,11 +1,14 @@
 //! What happened to the alarms, the newest first.
 
-use super::asks::{hears, Changes, Follows, MOST};
-use super::list::clock;
-use super::model::{self, change};
+use super::asks::{hears, Changes, Follows, MOST_CHANGES};
+use super::list::{clock, own_rules};
+use super::model::change;
 use crate::pages::lines::{answered, fixed, list, number, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, said};
+use crate::pages::told::{Newer, Told};
+use dyno_core::alarms::names;
 use dyno_core::alarms::AlarmChange;
+use dyno_core::settings::Settings;
 use gpui::number::Region;
 use gpui::table::{Order, Sort};
 use gpui::theme::Theme;
@@ -14,11 +17,13 @@ use paddock_desktop::state::Instead;
 
 /// The tab.
 pub(super) struct History {
-    changes: Entity<Follows<Changes>>,
+    pub(super) changes: Entity<Follows<Changes>>,
     pub(super) table: List,
     /// The rows that the table has. It gets others only when they differ: it forgets the selected row then.
     lines: Vec<Line>,
+    settings: Entity<Told<Settings>>,
     _sees: [Subscription; 2],
+    _hears: Subscription,
 }
 
 impl History {
@@ -35,7 +40,10 @@ impl History {
         };
         let table = list(columns, Some(newest), "No change of an alarm is kept.", cx);
         let changes = Follows::shared(Changes(None), cx);
+        let settings = Told::<Settings>::kept(cx);
         let mut tab = Self {
+            _hears: cx.subscribe(&settings, |tab: &mut Self, _, _: &Newer, cx| tab.came(cx)),
+            settings,
             _sees: hears(&changes, Self::came, cx),
             changes,
             table,
@@ -49,13 +57,13 @@ impl History {
         let Some(changes) = answered(&self.changes.read(cx).asked, cx) else {
             return;
         };
-        let clock = clock(cx);
+        let (clock, own) = (clock(cx), own_rules(&self.settings, cx));
         let line = |c: &AlarmChange| {
             vec![
                 number(c.at.millis() as f64, |_| clock.at(c.at)),
                 words(change(c)),
                 words(c.alarm.title.clone()),
-                words(model::rule(&c.alarm.rule)),
+                words(names::of_rule(&c.alarm.rule, &own)),
             ]
         };
         let lines: Vec<Line> = changes.iter().map(line).collect();
@@ -74,8 +82,8 @@ impl Render for History {
                 let none = Instead::nothing("no-history", "No alarm history yet", "What happens to alarms is listed here.");
                 return none.into_any_element();
             }
-            let cut = (changes.len() >= MOST).then(|| {
-                let words = format!("The last {} changes.", Region::get(cx).number(MOST as f64, 0));
+            let cut = (changes.len() >= MOST_CHANGES).then(|| {
+                let words = format!("The last {} changes.", Region::get(cx).number(MOST_CHANGES as f64, 0));
                 said(t.text.label, words).flex_none().text_color(t.colors.text_muted)
             });
             let table = div()
