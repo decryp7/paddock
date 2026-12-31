@@ -664,7 +664,7 @@ fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
         let read = crate::data::Asked::<Near>::kept(cx);
         read.update(cx, |read, cx| read.answer(Ok(vec![near]), cx));
     });
-    main.click("add-near-0");
+    main.click("add-near-00:11:22:33:44:66-192.0.2.9");
     dialog(&stage, &main).click("save-device");
     closed(&stage, &main);
     let saved = devices(&stage).remove(0);

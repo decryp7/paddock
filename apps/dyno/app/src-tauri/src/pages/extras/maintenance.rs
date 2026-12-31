@@ -15,10 +15,10 @@ use dyno_core::time::Timestamp;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::switch::Switch;
 use gpui::field::Field;
 use gpui::number::Region;
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{
     div, px, AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
 };

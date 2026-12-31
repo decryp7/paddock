@@ -89,6 +89,10 @@ fn run_windows() -> ExitCode {
 }
 
 /// Says why Dyno did not start, in a window where one can open.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "nothing that `app::run` brings may start, and no test calls this"
+)]
 fn refuse(spec: Spec, why: String) -> ExitCode {
     const REFUSED: u8 = dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED as u8;
     eprintln!("{}: {why}", spec.name);

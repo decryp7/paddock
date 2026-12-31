@@ -8,9 +8,9 @@ use dyno_core::power::PowerView;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::wol::WolView;
-use gpui::component::switch::Switch;
 use gpui::component::Disableable;
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{
     px, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Global, ParentElement, SharedString, Styled,
     Subscription, Task, Window,

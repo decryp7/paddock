@@ -15,10 +15,11 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
+use gpui::press::Clicks;
 use gpui::theme::Theme;
 use gpui::{
     div, px, relative, uniform_list, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    SharedString, Styled, Window,
 };
 use jiff::tz::TimeZone;
 use paddock_widgets::{Placement, PlacementId, WidgetAction, WidgetState};
@@ -125,7 +126,9 @@ impl Drawing<'_> {
         let Some(does) = self.does.clone() else { return area };
         area.cursor_pointer()
             .hover(|area| area.bg(t.colors.hover))
-            .on_click(move |_, window, cx| does(&WidgetActionId::OpenPage(page), window, cx))
+            .clicks(format!("{page:?}"), move |_, window, cx| {
+                does(&WidgetActionId::OpenPage(page), window, cx)
+            })
     }
 
     fn widget(&self, placement: &Placement<PopoverWidget>, state: Option<&State>, cx: &App) -> Div {
