@@ -253,14 +253,17 @@ fn the_startup_list_is_read_anew_only_for_a_person_who_reads_again() {
     let overview = || Request::StartupOverview {
         filter: StartupFilter::default(),
     };
-    for request in [overview(), Request::Health] {
-        let refreshes = |wants| {
-            let before = h.fake.with(|s| s.startup_refreshes);
-            ask_as(&peer, request.clone(), wants, Duration::from_secs(30)).unwrap();
-            h.fake.with(|s| s.startup_refreshes) - before
-        };
-        assert_eq!((refreshes(Wants::WhatIsKept), refreshes(Wants::Anew)), (0, 1), "{request:?}");
-    }
+    let refreshes = |request, wants| {
+        let before = h.fake.with(|s| s.startup_refreshes);
+        ask_as(&peer, request, wants, Duration::from_secs(30)).unwrap();
+        h.fake.with(|s| s.startup_refreshes) - before
+    };
+    assert_eq!(
+        (refreshes(overview(), Wants::WhatIsKept), refreshes(overview(), Wants::Anew)),
+        (0, 1)
+    );
+    // The score looks at no start-up item.
+    assert_eq!(refreshes(Request::Health, Wants::Anew), 0);
 }
 
 #[test]
