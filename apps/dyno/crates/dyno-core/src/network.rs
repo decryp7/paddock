@@ -215,7 +215,7 @@ fn owner_of(pid: Option<u32>, names: &HashMap<u32, (&str, Option<&str>)>) -> Own
                 path: path.map(str::to_string),
             },
             None => Owner::Unknown {
-                reason: format!("Process {pid} is not in the process list any more."),
+                reason: format!("Process {pid} is not in the list of processes."),
             },
         },
         None => Owner::Unknown {

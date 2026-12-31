@@ -276,17 +276,31 @@ impl Model {
     }
 
     pub fn place(&self, key: &Key) -> Option<usize> {
+        let wanted = match key {
+            Key::Group(_) => None,
+            Key::Socket(id) => Some(&self.find(id)?.0),
+        };
         self.rows.iter().position(|row| match (row, key) {
             (Row::Group(group), Key::Group(of)) => group.of == *of,
-            (Row::Socket(id, _), Key::Socket(wanted)) => id == wanted,
+            (Row::Socket(id, _), _) => Some(id) == wanted,
             _ => false,
+        })
+    }
+
+    /// The same socket in this reading. One whose owner is known only now, or no longer, is the same when it is the only one with
+    /// these ends.
+    fn find(&self, id: &Id) -> Option<&(Id, Rc<Socket>)> {
+        let all = self.sockets();
+        all.iter().find(|(own, _)| own == id).or_else(|| {
+            let mut alike = all.iter().filter(|(own, _)| own.same_ends(id));
+            let only = alike.next().filter(|(own, _)| own.can_have_one_owner(id))?;
+            alike.next().is_none().then_some(only)
         })
     }
 
     /// The socket, also when its group is folded.
     pub fn socket(&self, id: &Id) -> Option<Rc<Socket>> {
-        let found = self.sockets().iter().find(|(own, _)| own == id);
-        found.map(|(_, socket)| socket.clone())
+        self.find(id).map(|(_, socket)| socket.clone())
     }
 
     /// Every connection, whichever tab is open.

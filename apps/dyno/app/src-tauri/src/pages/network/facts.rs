@@ -30,6 +30,18 @@ pub(super) struct Id {
     nth: usize,
 }
 
+impl Id {
+    /// Both have the same ends.
+    pub fn same_ends(&self, other: &Id) -> bool {
+        (self.proto, &self.local, &self.remote) == (other.proto, &other.local, &other.remote)
+    }
+
+    /// The owner of one of them is not known, so it can be the same: the system names it a moment later, or no more once it closes.
+    pub fn can_have_one_owner(&self, other: &Id) -> bool {
+        self.pid.is_none() || other.pid.is_none()
+    }
+}
+
 /// What is known of the name of an address.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Named {

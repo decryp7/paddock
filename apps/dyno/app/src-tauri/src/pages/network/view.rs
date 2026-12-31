@@ -348,7 +348,7 @@ impl Network {
         cx.notify();
     }
 
-    pub(super) fn only_this_address(&mut self, of: &Socket, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_for(&mut self, of: &Socket, window: &mut Window, cx: &mut Context<Self>) {
         let Socket::To(c) = of else { return };
         let search = c.remote.clone();
         self.looks(cx, |look| look.search.clone_from(&search));

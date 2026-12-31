@@ -205,6 +205,30 @@ fn listening_leaves_the_grouping_by_host() {
     assert_eq!(look.by, By::Program);
 }
 
+/// The agent knows the owner of a new connection a moment later, and the system names none any more while one closes.
+#[test]
+fn a_socket_is_the_same_when_only_its_owner_is_not_known() {
+    let known = || to(owner(1, "web"), "9.9.9.9", 443);
+    let unknown = || to(nobody(), "9.9.9.9", 443);
+    let other = || to(owner(2, "mail"), "9.9.9.9", 443);
+    for (first, then, found) in [
+        (known(), vec![unknown()], Some(NO_OWNER)),
+        (unknown(), vec![known()], Some("web")),
+        (known(), vec![other()], None),
+        // Which of them it is, nobody can say.
+        (unknown(), vec![known(), other()], None),
+        (known(), vec![to(nobody(), "9.9.9.9", 80)], None),
+    ] {
+        let mut list = model(&read(vec![first], Vec::new()), |_| {});
+        let key = list.rows()[1].key();
+        let Key::Socket(id) = &key else { panic!("a socket was chosen") };
+        list.came(&read(then, Vec::new()));
+        let socket = list.socket(id);
+        assert_eq!(socket.as_ref().map(|s| super::facts::owner_name(s.owner())), found);
+        assert_eq!(list.place(&key), found.map(|_| 1));
+    }
+}
+
 /// In a stream of connections the chosen one keeps its key, also when others of the same program come before it.
 #[test]
 fn a_socket_has_the_same_key_in_every_reading() {
@@ -419,6 +443,9 @@ fn the_columns_and_the_empty_words_follow_the_look() {
     assert_eq!(ids(&look), ["program", "remote", "host", "service", "protocol", "state", "since"]);
     look.opens(Tab::Listening);
     assert_eq!(ids(&look), ["program", "service", "address", "protocol", "since"]);
+    let hidden = "Dyno sees no program that others can reach. Loopback is hidden.";
+    assert_eq!(Shape::of(&look).empty(), hidden, "a program may listen for this computer alone");
+    look.loopback = true;
     assert_eq!(Shape::of(&look).empty(), "Dyno sees no program that listens.");
     look.country = Some("DE".into());
     assert_eq!(
@@ -432,6 +459,9 @@ fn the_columns_and_the_empty_words_follow_the_look() {
     assert_eq!(Shape::of(&look).empty(), "No connection matches these filters.");
     look.country = None;
     assert_eq!(Shape::of(&look).empty(), "Dyno sees no connection.");
+    look.loopback = false;
+    let hidden = "Dyno sees no connection to another computer. Loopback is hidden.";
+    assert_eq!(Shape::of(&look).empty(), hidden);
     assert_eq!(service(22), "22, SSH");
 }
 
@@ -548,10 +578,17 @@ mod in_a_window {
         assert!(main.shows("web to 9.9.9.9"));
         main.click("socket-copy");
         assert_eq!(copied(&stage).unwrap(), "TCP 192.168.1.5:50000 -> 9.9.9.9:443 Established (web)");
+        // While it closes, the system names no owner any more. The panel stays with it.
+        all.last_mut().unwrap().pid = None;
+        stage.agent.fake.with(|s| s.sockets = all.clone());
+        later(&stage, "its owner is not known", || main.shows("Owner unknown to 9.9.9.9"));
+        assert!(main.shows("socket-copy") && !main.shows("network-says"));
         // It is gone: the panel closes and says so, and shows no other one in its place.
         all.pop();
         stage.agent.fake.with(|s| s.sockets = all);
-        later(&stage, "it is gone", || main.shows("web to 9.9.9.9 is no longer in the list."));
+        later(&stage, "it is gone", || {
+            main.shows("Owner unknown to 9.9.9.9 is no longer in the list.")
+        });
         assert!(!main.shows("socket-copy"));
         main.click("dismiss");
         assert!(!main.shows("network-says"));
@@ -709,7 +746,7 @@ mod in_a_window {
         main.click("proto-all").click("clear-search");
         stage.cx.executor().advance_clock(PAUSE);
         stage.until("all are there", || main.shows("row-3"));
-        main.click("more-1").click("Show only this address");
+        main.click("more-1").click("Search for this address");
         stage.until("only one address", || main.shows("row-1") && !main.shows("row-2"));
     }
 

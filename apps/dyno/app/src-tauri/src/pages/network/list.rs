@@ -36,6 +36,7 @@ pub(super) struct Shape {
     program: bool,
     names: bool,
     narrowed: bool,
+    loopback: bool,
 }
 
 impl Shape {
@@ -45,6 +46,7 @@ impl Shape {
             program: look.by != By::Program,
             names: look.names && look.tab == Tab::Connections,
             narrowed: look.is_narrowed(),
+            loopback: look.loopback,
         }
     }
 
@@ -70,11 +72,13 @@ impl Shape {
 
     /// What stands there without a row. Nothing found is not nothing there.
     pub fn empty(self) -> &'static str {
-        match (self.tab, self.narrowed) {
-            (Tab::Connections, true) => "No connection matches these filters.",
-            (Tab::Connections, false) => "Dyno sees no connection.",
-            (Tab::Listening, true) => "No listening port matches these filters.",
-            (Tab::Listening, false) => "Dyno sees no program that listens.",
+        match (self.tab, self.narrowed, self.loopback) {
+            (Tab::Connections, true, _) => "No connection matches these filters.",
+            (Tab::Connections, false, true) => "Dyno sees no connection.",
+            (Tab::Connections, false, false) => "Dyno sees no connection to another computer. Loopback is hidden.",
+            (Tab::Listening, true, _) => "No listening port matches these filters.",
+            (Tab::Listening, false, true) => "Dyno sees no program that listens.",
+            (Tab::Listening, false, false) => "Dyno sees no program that others can reach. Loopback is hidden.",
         }
     }
 }
@@ -262,8 +266,8 @@ impl List {
         if let Socket::To(c) = &**socket {
             all.push(of("Look up address in the browser", |page, socket, _, cx| page.look_up(socket, cx)).off(!c.lookup_ok || away));
             all.push(of("Ask for the host name", |page, socket, _, cx| page.resolve(socket, cx)).off(!c.lookup_ok || away));
-            all.push(of("Show only this address", |page, socket, window, cx| {
-                page.only_this_address(socket, window, cx)
+            all.push(of("Search for this address", |page, socket, window, cx| {
+                page.search_for(socket, window, cx)
             }));
             all.push(copy("Copy address", c.remote.clone()));
         }
