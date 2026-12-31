@@ -30,6 +30,7 @@
 - What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state and the rules of a firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
 - Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
 - `dyno idle --json` answers `{"idle": ..., "timed": ...}`: the idle rule as before, and beside it the actions at a set time. Scripts that read the old form look one step deeper.
+- `dyno status --json` says `null` for `dynoCpuPercent` when Dyno could not read its own use. Before, it said 0.
 
 ### Removed
 

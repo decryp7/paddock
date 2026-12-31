@@ -177,9 +177,9 @@ impl Render for Dashboard {
                 .debug_selector(|| "own-cost".into())
                 .flex_none()
                 .child("Dyno:")
-                .child(about.cpu.draw(cx))
+                .child(about.cpu.draw("own-cpu", cx))
                 .child("CPU,")
-                .child(about.memory.draw(cx))
+                .child(about.memory.draw("own-memory", cx))
                 .child("memory.");
             [div().flex_none().child(about.on), own]
         });
