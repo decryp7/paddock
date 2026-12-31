@@ -31,7 +31,7 @@
 - The AppImage sets up no service for the agent. With "Start at login" on, Dyno itself opens when you log in, and it measures only while it is open. Before, the service named a folder that is gone after the next login. After you moved the AppImage or replaced it by a newer one, open Dyno once: it then names the new file for the next login.
 - Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
-- Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent.
+- Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent. The page Health tells you when your earlier Dyno had it switched off.
 - What Dyno could not read now says so, with the reason, in the window, the command line, saved data and the answers to AI clients. Before, some of it looked like "none", 0 or "off": the state and the rules of a firewall, the connections and libraries of a process, crash counts from a log that was read in part, traffic and energy per app, and the processor and memory when the system did not answer. A gap in the measurements is now a gap in the chart, and an alarm rule does not count it as 0.
 - Answers that Dyno keeps for a while say when they were read: installed software, startup entries, the inventory, health, disk health and more. "Read again" really asks the system again. Asking many times starts one reading. The JSON of the command line and the answers to AI clients carry that time (`readAtMs` for AI clients), so scripts that read the old form need a look.
 - `dyno idle --json` answers `{"idle": ..., "timed": ...}`: the idle rule as before, and beside it the actions at a set time. Scripts that read the old form look one step deeper.
@@ -48,6 +48,10 @@
 
 ### Fixed
 
+- On Linux in another language than English, Dyno understands the system's tools. Before, it could miss for example which package a program belongs to, and said so.
+- A program that starts at login shows "not known" when the system doesn't tell whether it is on, with the reason. Before, one that was turned off could show as on.
+- On Linux, the popup no longer says "Offline now." for a moment when the only network connection has just come up.
+- A test of waking another computer says so when Dyno could not look whether it answers. Before, it said "No answer".
 - When Dyno is closed or updated while it warns that the computer is about to sleep or shut down, it says afterwards that this was not carried out. Before, a planned shutdown was gone without a word, or, where the agent goes on after "Quit", the computer went down although nobody could cancel it any more.
 - Quitting Dyno no longer waits for a search through the system's logs that runs in the background. On Windows and Linux, Cancel now stops such a search at once too.
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
