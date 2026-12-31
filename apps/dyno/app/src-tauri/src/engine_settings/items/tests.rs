@@ -605,7 +605,7 @@ fn an_undo_takes_back_only_what_the_person_sees() {
     let now: View<MenuBar> = MenuBar::view(layout_view(&Default::default(), DynoSurface::MenuBar)).unwrap();
     let undo = |seen| edit::<MenuBar>(&Change::Undo { seen }, &now);
     assert_eq!(undo(now.revision), Ok(Some(Edit::Undo)));
-    assert!(undo(now.revision + 1).unwrap_err().contains("nothing was undone"));
+    assert!(undo(now.revision + 1).unwrap_err().contains("nothing was put back"));
     // One that waited behind an own change means that one, but not when somebody else had been faster than that.
     let waited = |seen| {
         let mut undo = Change::<MenuBarItem>::Undo { seen };

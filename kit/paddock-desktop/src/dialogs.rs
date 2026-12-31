@@ -127,8 +127,8 @@ pub fn blocking(window: WindowId, cx: &App) -> Option<AnyWindowHandle> {
 /// nowhere.
 pub fn ask(parent: AnyWindowHandle, question: Question, cx: &mut App) -> Task<Result<Option<&'static str>, NotAsked>> {
     let Question { title, message, choices } = question;
-    let asked = open(parent, contract::Kind::Decision, title, Some(choices), cx, move |_, cx| {
-        cx.new(|_| Message(message))
+    let asked = open(parent, contract::Kind::Decision, title, cx, move |_, cx| {
+        (cx.new(|_| Message(message)), Below::Choices(choices))
     });
     cx.spawn(async move |_| Ok(asked.await?.map(|(id, _)| id)))
 }
@@ -157,8 +157,10 @@ pub fn form<V: Render>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Task<Result<Option<Entity<V>>, NotAsked>> {
-    let choices = vec![Choice::new("confirm", confirm)];
-    let asked = open(parent, contract::Kind::Form, title.into(), Some(choices), cx, build);
+    let choices = Below::Choices(vec![Choice::new("confirm", confirm)]);
+    let asked = open(parent, contract::Kind::Form, title.into(), cx, |window, cx| {
+        (build(window, cx), choices)
+    });
     cx.spawn(async move |_| Ok(asked.await?.map(|(_, view)| view)))
 }
 
@@ -171,25 +173,36 @@ pub trait OwnButtons: Sized + 'static {
     fn buttons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement;
 }
 
-/// Draws a view with its own buttons.
-struct Apart<V> {
+/// Draws what stands above the buttons of such a view.
+struct Inside<V> {
     view: Entity<V>,
     _changes: Subscription,
 }
 
-impl<V: OwnButtons> Render for Apart<V> {
+impl<V: OwnButtons> Render for Inside<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (inside, buttons) = self.view.update(cx, |view, cx| {
-            let inside = view.inside(window, cx).into_any_element();
-            (inside, view.buttons(window, cx).into_any_element())
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::get(cx).space.s3)
-            .child(Still::new("dialog-own", inside))
-            .child(buttons)
+        self.view.update(cx, |view, cx| view.inside(window, cx).into_any_element())
     }
+}
+
+/// Draws its buttons.
+struct Buttons<V> {
+    view: Entity<V>,
+    _changes: Subscription,
+}
+
+impl<V: OwnButtons> Render for Buttons<V> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.view.update(cx, |view, cx| view.buttons(window, cx).into_any_element())
+    }
+}
+
+/// What answers below the body of a dialog.
+enum Below {
+    /// The dialog's own buttons.
+    Choices(Vec<Choice>),
+    /// The body's buttons.
+    Own(AnyView),
 }
 
 /// Shows a view that draws its own buttons: for work that can fail and then says so in the same window, or a button that isn't always on.
@@ -203,12 +216,17 @@ pub fn own<V: OwnButtons>(
 ) -> Task<Result<(), NotAsked>> {
     let build = |window: &mut Window, cx: &mut App| {
         let view = build(window, cx);
-        cx.new(|cx| Apart {
+        let buttons = cx.new(|cx| Buttons {
+            _changes: cx.observe(&view, |_, _, cx| cx.notify()),
+            view: view.clone(),
+        });
+        let inside = cx.new(|cx| Inside {
             _changes: cx.observe(&view, |_, _, cx| cx.notify()),
             view,
-        })
+        });
+        (inside, Below::Own(buttons.into()))
     };
-    let closed = open(parent, contract::Kind::Form, title.into(), None, cx, build);
+    let closed = open(parent, contract::Kind::Form, title.into(), cx, build);
     cx.spawn(async move |_| closed.await.map(drop))
 }
 
@@ -218,15 +236,14 @@ fn open<V: Render>(
     parent: AnyWindowHandle,
     kind: contract::Kind,
     title: SharedString,
-    choices: Option<Vec<Choice>>,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    build: impl FnOnce(&mut Window, &mut App) -> (Entity<V>, Below) + 'static,
 ) -> Task<Answer<V>> {
     let (tell, told) = oneshot::channel();
     // A task of its own: it frees the parent also when nobody waits for the answer any more. And it starts after the present step, because
     // the parent can't be asked where it is while it handles a click.
     cx.spawn(async move |cx| {
-        let answer = show(parent, kind, title, choices, cx, build).await;
+        let answer = show(parent, kind, title, cx, build).await;
         // Whoever asked may have stopped waiting.
         if tell.send(answer).is_err() {
             log::debug!("nobody waits for the answer any more");
@@ -241,9 +258,8 @@ async fn show<V: Render>(
     parent: AnyWindowHandle,
     kind: contract::Kind,
     title: SharedString,
-    choices: Option<Vec<Choice>>,
     cx: &mut AsyncApp,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    build: impl FnOnce(&mut Window, &mut App) -> (Entity<V>, Below) + 'static,
 ) -> Answer<V> {
     let id = parent.window_id();
     let (options, most) = cx.update(|cx| reserve(parent, kind, cx))?;
@@ -253,9 +269,9 @@ async fn show<V: Render>(
             window.set_window_title(&title);
             cx.default_global::<Waiting>().0.insert(id, Some(window.window_handle()));
             keep_above(parent, window, cx);
-            let body = build(window, cx);
+            let (body, below) = build(window, cx);
             let shown = body.clone().into();
-            let view = cx.new(|cx| Dialog::new(parent, title, choices, shown, most, answer, window, cx));
+            let view = cx.new(|cx| Dialog::new(parent, title, below, shown, most, answer, window, cx));
             // The parent draws its shield. When it closed just now, the dialog goes too, and that is seen below.
             gpui::if_there(parent.update(cx, |_, w, _| w.refresh()));
             cx.new(|_| Holder { view, body })
@@ -296,11 +312,12 @@ fn reserve(parent: AnyWindowHandle, kind: contract::Kind, cx: &mut App) -> Resul
     let monitor = screen.map(|s| s.monitor);
     let min = (DIALOG_MIN.width, FIRST_HEIGHT - TITLE_BAR);
     let at = place(Some(over), monitor, None, (kind.default_width(), min.1), min);
+    let (top, most) = room(at.y, monitor);
     let options = WindowOptions {
         // The placement leaves the height of a title bar out.
         window_bounds: Some(screens::window_bounds(Rect {
             x: at.x,
-            y: at.y,
+            y: top,
             width: at.width,
             height: at.height + TITLE_BAR,
         })),
@@ -315,7 +332,7 @@ fn reserve(parent: AnyWindowHandle, kind: contract::Kind, cx: &mut App) -> Resul
         ..window_options()
     };
     cx.default_global::<Waiting>().0.insert(id, None);
-    Ok((options, most_height(at.y, monitor)))
+    Ok((options, most))
 }
 
 /// The one place where a window stops waiting for `dialog`.
@@ -326,11 +343,14 @@ fn free(parent: WindowId, dialog: Option<AnyWindowHandle>, cx: &mut App) {
     }
 }
 
-/// How high a dialog that stands at `top` may be: a share of the display, and never over its lower edge. More scrolls.
-fn most_height(top: f64, monitor: Option<Monitor>) -> Pixels {
-    let Some(work) = monitor.map(|m| m.work) else { return Pixels::MAX };
-    let most = (work.height * CAP_FRACTION).min(work.y + work.height - top);
-    px(most as f32)
+/// Where a dialog stands that was placed at `top`, and how high it may be: a share of the display. More scrolls. It opens low, and grows
+/// down to the height of its content. So it stands high enough for all of its share, wherever its parent is.
+fn room(top: f64, monitor: Option<Monitor>) -> (f64, Pixels) {
+    let Some(work) = monitor.map(|m| m.work) else {
+        return (top, Pixels::MAX);
+    };
+    let most = work.height * CAP_FRACTION;
+    (top.min(work.y + work.height - most), px(most as f32))
 }
 
 /// Whether this is a dialog, or a window that waits for one. The person has a question to answer then.
@@ -394,8 +414,8 @@ impl<V: Render> Render for Holder<V> {
 struct Dialog {
     title: SharedString,
     body: AnyView,
-    /// The body draws its own buttons.
-    own: bool,
+    /// The body's own buttons. Without them the dialog draws `choices` and the cancel button.
+    own: Option<AnyView>,
     choices: Vec<(Choice, FocusHandle)>,
     /// Of the cancel button; without buttons, of the window.
     cancel: FocusHandle,
@@ -411,15 +431,18 @@ impl Dialog {
     fn new(
         parent: AnyWindowHandle,
         title: SharedString,
-        choices: Option<Vec<Choice>>,
+        below: Below,
         body: AnyView,
         most: Pixels,
         answer: oneshot::Sender<Option<&'static str>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let own = choices.is_none();
-        let choices: Vec<_> = choices.into_iter().flatten().map(|c| (c, cx.focus_handle())).collect();
+        let (choices, own) = match below {
+            Below::Choices(choices) => (choices, None),
+            Below::Own(buttons) => (vec![], Some(buttons)),
+        };
+        let choices: Vec<_> = choices.into_iter().map(|c| (c, cx.focus_handle())).collect();
         let cancel = cx.focus_handle();
         // A form has put the focus into its first field already.
         if window.focused(cx).is_none() {
@@ -465,7 +488,7 @@ impl Dialog {
     }
 
     fn confirm(&mut self, window: &mut Window) {
-        if self.own {
+        if self.own.is_some() {
             return;
         }
         if self.cancel.is_focused(window) {
@@ -528,6 +551,10 @@ impl Render for Dialog {
             .min_h(px(0.0))
             // The window is as high as this, and the buttons stand below: neither moves while a mouse button is down.
             .child(Still::new("dialog-body", self.body.clone()));
+        let buttons = match &self.own {
+            Some(own) => own.clone().into_any_element(),
+            None => self.buttons(cx).into_any_element(),
+        };
         let content = div()
             .relative()
             .flex()
@@ -539,7 +566,7 @@ impl Render for Dialog {
             .pt(theme.space.s2)
             .child(heading)
             .child(body)
-            .children((!self.own).then(|| div().pt(theme.space.s3).child(self.buttons(cx))))
+            .child(div().flex_none().pt(theme.space.s3).child(buttons))
             .vertical_scrollbar(&self.scroll)
             .on_prepaint(move |bounds, window, cx| {
                 // The window is as high as its content. A second time changes nothing.
@@ -550,8 +577,8 @@ impl Render for Dialog {
             });
         div()
             .size_full()
-            .key_context(if self.own { "PaddockDialog own" } else { CONTEXT })
-            .when(self.own, |d| d.track_focus(&self.cancel))
+            .key_context(if self.own.is_some() { "PaddockDialog own" } else { CONTEXT })
+            .when(self.own.is_some(), |d| d.track_focus(&self.cancel))
             .on_action(cx.listener(|d, _: &Confirm, window, _| d.confirm(window)))
             .on_action(cx.listener(|d, _: &Cancel, window, _| d.finish(None, window)))
             .child(Frame::new("").without_controls().child(content))
@@ -628,16 +655,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dialog_never_reaches_over_the_lower_edge() {
-        let work = Rect {
-            x: 0.0,
-            y: 25.0,
-            width: 1600.0,
-            height: 1000.0,
+    fn a_dialog_has_room_for_its_whole_share_wherever_its_parent_stands() {
+        let monitor = |y, height| {
+            let work = Rect {
+                x: 0.0,
+                y,
+                width: 1280.0,
+                height,
+            };
+            Some(Monitor { work, scale: 2.0 })
         };
-        let of = |top| most_height(top, Some(Monitor { work, scale: 2.0 }));
-        // Three quarters of the display, or what is left below it.
-        assert_eq!([of(100.0), of(600.0)], [px(750.0), px(425.0)]);
-        assert_eq!(most_height(100.0, None), Pixels::MAX);
+        for (y, height, placed, stands, most) in [
+            (25.0, 1000.0, 100.0, 100.0, 750.0),
+            (25.0, 1000.0, 275.0, 275.0, 750.0),
+            (25.0, 1000.0, 900.0, 275.0, 750.0),
+            // A form of 600 px on a small display, and one on a display above the main one.
+            (0.0, 800.0, 420.0, 200.0, 600.0),
+            (-1080.0, 1080.0, -300.0, -810.0, 810.0),
+        ] {
+            assert_eq!(room(placed, monitor(y, height)), (stands, px(most)), "{y} {height} {placed}");
+        }
+        assert_eq!(room(900.0, None), (900.0, Pixels::MAX));
     }
 }
