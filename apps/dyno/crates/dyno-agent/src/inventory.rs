@@ -186,6 +186,32 @@ mod tests {
         assert_eq!(named(&["system", "stick"]), ["system", "stick"]);
     }
 
+    /// The helper was silent, so it is left alone for a while. That is for readings of the agent's own; a person who reads again wants it asked.
+    #[test]
+    fn read_again_asks_a_helper_that_was_left_alone_for_the_memory() {
+        use crate::helper_first::testkit::{centre, port, Net};
+        use crate::helper_first::HelperFirst;
+        use crate::helper_link::TransportError;
+        use crate::helper_readers::memory::MemoryModules;
+        use dyno_core::helper::HelperHost;
+        use dyno_core::helper_wire::HelperReply;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let dirs = crate::paths::Dirs::at(tmp.path().join("data"));
+        let (shared, _sensors, _processes) = Shared::build(dirs, fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        let only = |total| MemoryLayout::TotalOnly {
+            total,
+            reason: Unavailable::failed("no table"),
+        };
+        for (wants, wanted) in [(Wants::WhatIsKept, false), (Wants::Anew, true)] {
+            let script = vec![Err(TransportError::Silent("late".into())), Ok(HelperReply::Memory(only(8)))];
+            let (net, clock) = (Net::new(true, script), paddock_jobs::time::FakeClock::new());
+            *lock(&shared.memory) = HelperFirst::new(MemoryModules::new(HelperHost::Linux, Box::new(only)), port(&centre(&net, &clock)));
+            assert_ne!(read_memory(&shared, Wants::WhatIsKept).1, ReadVia::Helper, "it is silent");
+            assert_eq!(read_memory(&shared, wants).1 == ReadVia::Helper, wanted, "{wants:?}");
+        }
+    }
+
     /// The helper was busy once. The next one who asks gets another try, not that answer for as long as the agent runs.
     #[test]
     fn a_helper_that_was_late_once_is_asked_again() {
