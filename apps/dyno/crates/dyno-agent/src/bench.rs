@@ -145,17 +145,15 @@ impl SystemctlControl {
 }
 
 impl UnitControl for SystemctlControl {
-    fn live(&self) -> Vec<unit::LiveUnit> {
-        let Ok(listed) = run_unit_command(&unit::list_command(), Duration::from_secs(5)) else {
-            return Vec::new();
-        };
-        unit::parse_unit_list(&listed)
+    fn live(&self) -> Result<Vec<unit::LiveUnit>, String> {
+        let listed = run_unit_command(&unit::list_command(), Duration::from_secs(5))?;
+        Ok(unit::parse_unit_list(&listed)
             .into_iter()
             .map(|u| {
                 let invocation_id = self.invocation_id(&u);
                 unit::LiveUnit { unit: u, invocation_id }
             })
-            .collect()
+            .collect())
     }
 
     fn stop(&self, unit_name: &str) {

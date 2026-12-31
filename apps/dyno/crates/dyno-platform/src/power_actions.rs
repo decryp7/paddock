@@ -8,7 +8,7 @@ use crate::issues::OsRunner;
 #[cfg(any(not(windows), test))]
 use crate::issues::ToolRunner;
 use dyno_core::extras::sleep::{Prevents, SleepReport};
-use dyno_core::metrics::Reading;
+use dyno_core::metrics::{not_understood, Reading};
 use dyno_core::names;
 use dyno_core::ports::{IdleSignals, IdleSignalsReading, PlatformError, PowerActions};
 use dyno_core::power::idle::IdleAction;
@@ -166,15 +166,27 @@ pub fn parse_mac_full_screen(out: &str) -> Option<bool> {
     }
 }
 
-/// The window id `xprop -root _NET_ACTIVE_WINDOW` prints (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`), if it names one.
-pub fn parse_active_window(out: &str) -> Option<String> {
-    let id = out.split('#').nth(1)?.trim();
-    (id.starts_with("0x") && id.len() > 2 && id != "0x0" && id.chars().skip(2).all(|c| c.is_ascii_hexdigit())).then(|| id.to_string())
+/// The window id `xprop -root _NET_ACTIVE_WINDOW` prints (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`); `0x0` is no window.
+///
+/// # Errors
+/// It says neither, for example under a window manager that doesn't tell ("not found.").
+pub fn parse_active_window(out: &str) -> Result<Option<String>, String> {
+    let id = out.split('#').nth(1).map(str::trim);
+    let id = id.filter(|id| {
+        id.strip_prefix("0x")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    let id = id.ok_or("The window manager does not say which window is in front.")?;
+    Ok((id != "0x0").then(|| id.to_string()))
 }
 
-/// Whether `xprop -id <id> _NET_WM_STATE` lists the full-screen state.
-pub fn parse_wm_state_full_screen(out: &str) -> bool {
-    out.contains("_NET_WM_STATE_FULLSCREEN")
+/// Whether `xprop -id <id> _NET_WM_STATE` lists the full-screen state. A window without that property ("not found.") has no state.
+///
+/// # Errors
+/// It says something else.
+pub fn parse_wm_state_full_screen(out: &str) -> Result<bool, String> {
+    let states = out.trim().strip_prefix("_NET_WM_STATE").ok_or_else(|| not_understood("xprop"))?;
+    Ok(states.contains("_NET_WM_STATE_FULLSCREEN"))
 }
 
 /// Whether a full-screen app shows, where the OS lets Dyno ask: macOS by the window list, Linux on X11 by the active window's
@@ -211,8 +223,9 @@ pub fn full_screen_of(runner: &dyn ToolRunner, os: &str, env: &dyn Fn(&str) -> O
             }
             let id = match runner.run("xprop", &["-root".to_string(), "_NET_ACTIVE_WINDOW".to_string()], QUICK) {
                 Ok(out) => match parse_active_window(&out) {
-                    Some(id) => id,
-                    None => return Reading::Available(false),
+                    Ok(Some(id)) => id,
+                    Ok(None) => return Reading::Available(false),
+                    Err(why) => return cannot(&why),
                 },
                 Err(e) => {
                     return cannot(&format!(
@@ -221,7 +234,7 @@ pub fn full_screen_of(runner: &dyn ToolRunner, os: &str, env: &dyn Fn(&str) -> O
                 }
             };
             match runner.run("xprop", &["-id".to_string(), id, "_NET_WM_STATE".to_string()], QUICK) {
-                Ok(out) => Reading::Available(parse_wm_state_full_screen(&out)),
+                Ok(out) => parse_wm_state_full_screen(&out).map_or_else(Reading::Unavailable, Reading::Available),
                 Err(e) => cannot(&format!("xprop would not read the active window ({e}).")),
             }
         }
@@ -378,20 +391,19 @@ mod tests {
     fn x11_reads_the_active_windows_state_and_wayland_is_an_honest_cannot_tell() {
         assert_eq!(
             parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007\n"),
-            Some("0x4a00007".into())
+            Ok(Some("0x4a00007".into()))
         );
-        for none in [
-            "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0",
-            "_NET_ACTIVE_WINDOW:  not found.",
-            "",
-            "# 0xzz",
-        ] {
-            assert_eq!(parse_active_window(none), None, "{none}");
+        assert_eq!(parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0"), Ok(None));
+        for unknown in ["_NET_ACTIVE_WINDOW:  not found.", "", "# 0xzz", "# 0x"] {
+            assert!(parse_active_window(unknown).is_err(), "{unknown}");
         }
-        assert!(parse_wm_state_full_screen(
-            "_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"
-        ));
-        assert!(!parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED"));
+        assert_eq!(parse_wm_state_full_screen("_NET_WM_STATE:  not found.\n"), Ok(false));
+        assert!(parse_wm_state_full_screen("").is_err() && parse_wm_state_full_screen("X Error of failed request").is_err());
+        assert_eq!(
+            parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"),
+            Ok(true)
+        );
+        assert_eq!(parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED"), Ok(false));
         let x11 = |k: &str| (k == "DISPLAY").then(|| ":0".to_string());
         let on = Scripted::new(vec![
             ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"),
@@ -409,6 +421,13 @@ mod tests {
             Reading::Available(false),
             "no active window: nothing is full screen"
         );
+        for said in [
+            vec![ok("_NET_ACTIVE_WINDOW:  not found.\n")],
+            vec![ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"), ok("")],
+        ] {
+            let read = full_screen_of(&Scripted::new(said), "linux", &x11);
+            assert!(read.value().is_none(), "not known is not no: {read:?}");
+        }
         let wayland = |k: &str| match k {
             "XDG_SESSION_TYPE" => Some("wayland".to_string()),
             "DISPLAY" => Some(":0".to_string()),

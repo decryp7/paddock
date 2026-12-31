@@ -8,6 +8,7 @@
 )]
 
 use crate::runner::{tool, Tool, ToolRunner};
+use dyno_core::metrics::not_understood;
 use dyno_core::names::HELPER;
 use dyno_core::ports::PlatformError;
 use dyno_core::wake::{utc_civil, utc_seconds, IfName, WakeEntry, WakeScheduler, WakeTag, WolMode, WolReader, WolReply};
@@ -48,19 +49,22 @@ pub fn systemd_cancel(tag: &WakeTag) -> Tool {
 
 /// Dyno's timers in `systemctl list-timers --all --output=json`: only units named `dyno-wake-<tag>.timer`, the next elapse in
 /// microseconds since 1970 (`0` or missing: none pending, skipped), soonest first.
-pub fn parse_list_timers(json: &str) -> Vec<WakeEntry> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
-    let mut out: Vec<WakeEntry> = v
-        .as_array()
-        .into_iter()
-        .flatten()
+///
+/// # Errors
+/// It is no list of timers.
+pub fn parse_list_timers(json: &str) -> Result<Vec<WakeEntry>, String> {
+    let rows: Vec<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_str(json).map_err(|e| format!("{} ({e})", not_understood("systemctl")))?;
+    if rows.iter().any(|row| !row.get("unit").is_some_and(serde_json::Value::is_string)) {
+        return Err(not_understood("systemctl"));
+    }
+    let mut out: Vec<WakeEntry> = rows
+        .iter()
         .take(4096)
         .filter_map(|t| {
-            let unit = t["unit"].as_str()?;
+            let unit = t.get("unit")?.as_str()?;
             let tag = unit.strip_prefix(HELPER.wake_unit)?.strip_suffix(".timer")?;
-            let next = t["next"].as_i64().filter(|n| *n > 0)?;
+            let next = t.get("next")?.as_i64().filter(|n| *n > 0)?;
             Some(WakeEntry {
                 tag: WakeTag::parse(tag).ok()?,
                 at_utc: next / 1_000_000,
@@ -68,7 +72,7 @@ pub fn parse_list_timers(json: &str) -> Vec<WakeEntry> {
         })
         .collect();
     out.sort_by_key(|w| w.at_utc);
-    out
+    Ok(out)
 }
 
 /// Scheduled wakes through systemd.
@@ -121,12 +125,18 @@ impl WakeScheduler for SystemdWakes {
         if !out.ok {
             return Err(PlatformError::Failed(format!("systemctl list-timers failed ({}).", out.error)));
         }
-        Ok(parse_list_timers(&out.stdout))
+        parse_list_timers(&out.stdout).map_err(PlatformError::Failed)
     }
 }
 
-/// `ethtool <if>`: the modes after `Supports Wake-on:` and `Wake-on:`. `d` (disabled) means none.
-pub fn parse_ethtool_wol(text: &str) -> WolReply {
+/// `ethtool <if>`: the modes after `Supports Wake-on:` and `Wake-on:`. `d` (disabled) means none, and so does a card without these lines.
+///
+/// # Errors
+/// It is not what `ethtool` says about a card.
+pub fn parse_ethtool_wol(text: &str) -> Result<WolReply, String> {
+    if !text.starts_with("Settings for ") {
+        return Err(not_understood("ethtool"));
+    }
     fn modes(letters: &str) -> Vec<WolMode> {
         letters
             .trim()
@@ -148,10 +158,10 @@ pub fn parse_ethtool_wol(text: &str) -> WolReply {
             .find_map(|l| l.trim().strip_prefix(key).map(str::to_string))
             .unwrap_or_default()
     };
-    WolReply {
+    Ok(WolReply {
         enabled: modes(&after("Wake-on:")),
         supported: modes(&after("Supports Wake-on:")),
-    }
+    })
 }
 
 /// Wake-on-LAN modes through `ethtool` (the helper holds the capability the netlink query needs).
@@ -167,7 +177,7 @@ impl WolReader for EthtoolWol {
                 out.error
             )));
         }
-        Ok(parse_ethtool_wol(&out.stdout))
+        parse_ethtool_wol(&out.stdout).map_err(PlatformError::Failed)
     }
 }
 
@@ -208,60 +218,70 @@ pub fn pmset_cancel(tag: &WakeTag, at_utc: i64, local_offset_secs: i64) -> Tool 
 
 /// `pmset -g sched`: lines like `[0] wake at 11/05/2026 03:00:00 by 'net.decryptology.paddock.dyno.wake.nightly'`. Only events owned by Dyno are
 /// returned; the date is local, read as `(year, month, day, hour, minute, second)` and turned into UTC with `offset_at`.
-pub fn parse_pmset_sched(text: &str, offset_at: &dyn Fn(i64) -> i64) -> Vec<WakeEntry> {
-    let mut out: Vec<WakeEntry> = text
-        .lines()
-        .take(4096)
-        .filter_map(|line| {
-            let rest = line.split_once("wake at ")?.1;
-            let (when, owner) = rest.split_once(" by ")?;
-            let tag = owner.trim().trim_matches('\'').strip_prefix(HELPER.wake_owner)?;
-            let (date, time) = when.trim().split_once(' ')?;
-            let mut d = date.split('/').map(|x| x.parse::<i64>().ok());
-            let (mo, day, y) = (d.next()??, d.next()??, d.next()??);
-            let y = if y < 100 { 2000 + y } else { y };
-            let mut t = time.split(':').map(|x| x.parse::<i64>().ok());
-            let (h, mi, s) = (t.next()??, t.next()??, t.next().flatten().unwrap_or(0));
-            let as_if_utc = utc_seconds(y, mo, day, h, mi, s);
-            Some(WakeEntry {
-                tag: WakeTag::parse(tag).ok()?,
-                at_utc: as_if_utc - offset_at(as_if_utc),
+///
+/// # Errors
+/// A line names Dyno and can't be read, or the time zone isn't known.
+pub fn parse_pmset_sched(text: &str, offset_at: &dyn Fn(i64) -> Result<i64, String>) -> Result<Vec<WakeEntry>, String> {
+    let ours = text.lines().filter(|line| line.contains(HELPER.wake_owner)).take(4096);
+    // The tag, and the local time as if it were UTC.
+    let read = |line: &str| {
+        let rest = line.split_once("wake at ")?.1;
+        let (when, owner) = rest.split_once(" by ")?;
+        let tag = owner.trim().trim_matches('\'').strip_prefix(HELPER.wake_owner)?;
+        let (date, time) = when.trim().split_once(' ')?;
+        let mut d = date.split('/').map(|x| x.parse::<i64>().ok());
+        let (mo, day, y) = (d.next()??, d.next()??, d.next()??);
+        let y = if y < 100 { 2000 + y } else { y };
+        let mut t = time.split(':').map(|x| x.parse::<i64>().ok());
+        let (h, mi, s) = (t.next()??, t.next()??, t.next().flatten().unwrap_or(0));
+        Some((WakeTag::parse(tag).ok()?, utc_seconds(y, mo, day, h, mi, s)))
+    };
+    let mut out = ours
+        .map(|line| {
+            let (tag, local) = read(line).ok_or_else(|| not_understood("pmset"))?;
+            Ok(WakeEntry {
+                tag,
+                at_utc: local - offset_at(local)?,
             })
         })
-        .collect();
+        .collect::<Result<Vec<WakeEntry>, String>>()?;
     out.sort_by_key(|w| w.at_utc);
-    out
+    Ok(out)
 }
 
-/// The system zone's offset from UTC at `utc`, in seconds (0 when the zone cannot be read: the wake is then set in UTC terms).
-pub fn system_offset_at(utc: i64) -> i64 {
-    jiff::Timestamp::from_second(utc)
-        .map(|t| i64::from(jiff::tz::TimeZone::system().to_offset(t).seconds()))
-        .unwrap_or(0)
+/// The system zone's offset from UTC at `utc`, in seconds.
+///
+/// # Errors
+/// The zone can't be read. A wake planned without it would come at another hour.
+pub fn system_offset_at(utc: i64) -> Result<i64, String> {
+    let unknown = |e: jiff::Error| format!("The computer's time zone could not be read: {e}.");
+    let at = jiff::Timestamp::from_second(utc).map_err(unknown)?;
+    Ok(i64::from(
+        jiff::tz::TimeZone::try_system().map_err(unknown)?.to_offset(at).seconds(),
+    ))
 }
 
 /// Scheduled wakes through `pmset`. `offset_at(utc)` is the local zone's offset in seconds at that instant (the system zone).
 pub struct PmsetWakes {
     runner: Box<dyn ToolRunner>,
-    offset_at: Box<dyn Fn(i64) -> i64 + Send + Sync>,
+    offset_at: Box<dyn Fn(i64) -> Result<i64, String> + Send + Sync>,
 }
 
 impl PmsetWakes {
     /// Wakes over `runner`, with the zone's offset given.
-    pub fn new(runner: Box<dyn ToolRunner>, offset_at: Box<dyn Fn(i64) -> i64 + Send + Sync>) -> Self {
+    pub fn new(runner: Box<dyn ToolRunner>, offset_at: Box<dyn Fn(i64) -> Result<i64, String> + Send + Sync>) -> Self {
         PmsetWakes { runner, offset_at }
     }
 }
 
 impl WakeScheduler for PmsetWakes {
     fn schedule(&self, tag: &WakeTag, at_utc: i64) -> Result<(), PlatformError> {
+        let offset = (self.offset_at)(at_utc).map_err(PlatformError::Failed)?;
         // The same tag replaces: cancel the event of that tag first.
         if let Err(e) = self.cancel(tag) {
             log::debug!(Tag = tag.as_str(), error:% = e; "wake: the old event could not be cancelled first");
         }
-        let out = self
-            .runner
-            .run_tool(&pmset_schedule(tag, at_utc, (self.offset_at)(at_utc)), TIMEOUT)?;
+        let out = self.runner.run_tool(&pmset_schedule(tag, at_utc, offset), TIMEOUT)?;
         if out.ok {
             log::info!(Tag = tag.as_str(); "wake scheduled (pmset)");
             Ok(())
@@ -276,9 +296,8 @@ impl WakeScheduler for PmsetWakes {
     fn cancel(&self, tag: &WakeTag) -> Result<bool, PlatformError> {
         let mine: Vec<_> = self.list()?.into_iter().filter(|w| &w.tag == tag).collect();
         for w in &mine {
-            let out = self
-                .runner
-                .run_tool(&pmset_cancel(tag, w.at_utc, (self.offset_at)(w.at_utc)), TIMEOUT)?;
+            let offset = (self.offset_at)(w.at_utc).map_err(PlatformError::Failed)?;
+            let out = self.runner.run_tool(&pmset_cancel(tag, w.at_utc, offset), TIMEOUT)?;
             if !out.ok {
                 return Err(PlatformError::Failed(format!("pmset could not cancel the wake ({}).", out.error)));
             }
@@ -294,7 +313,7 @@ impl WakeScheduler for PmsetWakes {
         if !out.ok {
             return Err(PlatformError::Failed(format!("pmset -g sched failed ({}).", out.error)));
         }
-        Ok(parse_pmset_sched(&out.stdout, &*self.offset_at))
+        parse_pmset_sched(&out.stdout, &*self.offset_at).map_err(PlatformError::Failed)
     }
 }
 
@@ -334,20 +353,21 @@ mod tests {
         let json = r#"[{"next":1793851200000000,"unit":"paddock-dyno-wake-b.timer"},{"next":1793847600000000,"unit":"paddock-dyno-wake-a.timer"},
 {"next":1793847600000000,"unit":"apt-daily.timer"},{"next":1793847600000000,"unit":"dyno-wake-old.timer"},{"next":0,"unit":"paddock-dyno-wake-idle.timer"},{"unit":"paddock-dyno-wake-none.timer"},
 {"next":1793847600000000,"unit":"paddock-dyno-wake-Bad Tag.timer"},{"next":1793847600000000,"unit":"paddock-dyno-wake-x.service"}]"#;
-        let got = parse_list_timers(json);
+        let got = parse_list_timers(json).unwrap();
         assert_eq!(
             got.iter().map(|w| (w.tag.as_str(), w.at_utc)).collect::<Vec<_>>(),
             [("a", AT), ("b", AT + 3_600)]
         );
-        for junk in ["", "not json", "{}", "[1,2,null]"] {
-            assert!(parse_list_timers(junk).is_empty(), "{junk:?}");
+        assert_eq!(parse_list_timers("[]"), Ok(vec![]));
+        for junk in ["", "not json", "{}", "[1,2,null]", "[{}]"] {
+            assert!(parse_list_timers(junk).is_err(), "{junk:?}");
         }
     }
 
     #[test]
     fn ethtool_modes_are_read_as_enabled_and_supported() {
         let text = "Settings for eth0:\n\tSupports Wake-on: pumbg\n\tWake-on: g\n\tLink detected: yes\n";
-        let r = parse_ethtool_wol(text);
+        let r = parse_ethtool_wol(text).unwrap();
         assert_eq!(r.enabled, [WolMode::Magic]);
         assert_eq!(
             r.supported,
@@ -359,20 +379,21 @@ mod tests {
                 WolMode::Magic
             ]
         );
-        let off = parse_ethtool_wol("\tSupports Wake-on: g\n\tWake-on: d\n");
+        let off = parse_ethtool_wol("Settings for eth0:\n\tSupports Wake-on: g\n\tWake-on: d\n").unwrap();
         assert!(off.enabled.is_empty() && off.supported == [WolMode::Magic]);
         assert_eq!(
-            parse_ethtool_wol("garbage"),
-            WolReply {
+            parse_ethtool_wol("Settings for wlan0:\n\tLink detected: yes\n"),
+            Ok(WolReply {
                 enabled: vec![],
                 supported: vec![]
-            }
+            })
         );
+        assert!(parse_ethtool_wol("garbage").is_err() && parse_ethtool_wol("").is_err());
     }
 
     #[test]
     fn pmset_dates_follow_the_zone_and_only_dyno_owned_events_are_listed() {
-        let plus8 = |_: i64| 8 * 3_600;
+        let plus8 = |_: i64| Ok(8 * 3_600);
         assert_eq!(pmset_date(AT, 8 * 3_600), "11/05/26 11:00:00");
         let t = pmset_schedule(&tag("nightly"), AT, 8 * 3_600);
         assert_eq!(
@@ -384,11 +405,17 @@ mod tests {
                 "net.decryptology.paddock.dyno.wake.nightly"
             ]
         );
-        let text = "Scheduled power events:\n [0]  wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.nightly'\n [1]  wake at 11/06/2026 07:30:00 by 'com.apple.alarm.user-visible-Weekly'\n [2]  wake at 11/04/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.early'\n [3]  wake at garbage by 'net.decryptology.paddock.dyno.wake.x'\n [4]  wake at 11/07/2026 07:30:00 by 'net.decryptology.dyno.nightly'\n";
-        let got = parse_pmset_sched(text, &plus8);
+        let text = "Scheduled power events:\n [0]  wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.nightly'\n [1]  wake at 11/06/2026 07:30:00 by 'com.apple.alarm.user-visible-Weekly'\n [2]  wake at 11/04/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.early'\n [4]  wake at 11/07/2026 07:30:00 by 'net.decryptology.dyno.nightly'\n";
+        let got = parse_pmset_sched(text, &plus8).unwrap();
         assert_eq!(
             got.iter().map(|w| (w.tag.as_str(), w.at_utc)).collect::<Vec<_>>(),
             [("early", AT - 86_400), ("nightly", AT)]
+        );
+        assert_eq!(parse_pmset_sched("", &plus8), Ok(vec![]));
+        let odd = " [3]  wake at garbage by 'net.decryptology.paddock.dyno.wake.x'\n";
+        assert!(
+            parse_pmset_sched(&format!("{text}{odd}"), &plus8).is_err(),
+            "one of ours is there, and nobody knows when"
         );
     }
 
@@ -450,7 +477,7 @@ mod tests {
         let sched =
             " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.a'\n [1] wake at 11/05/2026 11:00:00 by 'com.apple.alarm'\n";
         let (runner, log) = fake(vec![say(true, sched), say(true, "")]);
-        let w = PmsetWakes::new(runner, Box::new(|_| 8 * 3_600));
+        let w = PmsetWakes::new(runner, Box::new(|_| Ok(8 * 3_600)));
         assert!(w.cancel(&tag("a")).unwrap());
         let log = log.lock().unwrap();
         assert!(
@@ -460,12 +487,23 @@ mod tests {
         assert_eq!(log.len(), 2);
     }
 
+    /// In another zone it would come hours too early or too late.
+    #[test]
+    fn without_the_time_zone_no_wake_is_planned_and_none_is_listed_at_a_wrong_hour() {
+        let sched = " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.a'\n";
+        let (runner, log) = fake(vec![say(true, sched)]);
+        let w = PmsetWakes::new(runner, Box::new(|_| Err("no zone".into())));
+        assert!(matches!(w.schedule(&tag("a"), AT), Err(PlatformError::Failed(m)) if m == "no zone"));
+        assert!(log.lock().unwrap().is_empty(), "nothing run");
+        assert!(matches!(w.list(), Err(PlatformError::Failed(m)) if m == "no zone"));
+    }
+
     /// Both Dynos may plan a wake of the same name. The one of the installed Dyno, whose code is gone, stays.
     #[test]
     fn a_wake_that_the_installed_dyno_planned_is_never_cancelled() {
         let sched = " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.dyno.a'\n";
         let (runner, log) = fake(vec![say(true, sched)]);
-        assert!(!PmsetWakes::new(runner, Box::new(|_| 8 * 3_600)).cancel(&tag("a")).unwrap());
+        assert!(!PmsetWakes::new(runner, Box::new(|_| Ok(8 * 3_600))).cancel(&tag("a")).unwrap());
         assert_eq!(log.lock().unwrap().len(), 1, "looked, and nothing run");
         let listed = r#"[{"next":1793847600000000,"unit":"dyno-wake-a.timer"}]"#;
         let (runner, log) = fake(vec![say(true, listed)]);

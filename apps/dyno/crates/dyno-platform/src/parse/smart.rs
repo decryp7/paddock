@@ -33,17 +33,25 @@ fn kind_ok(k: &str) -> bool {
 }
 
 /// The devices of `smartctl --scan-open -j`, at most `max`; entries with odd names or types are left out.
-pub fn parse_scan(json: &str, max: usize) -> Vec<ScanDevice> {
-    scan_devices(json, max).0
+///
+/// # Errors
+/// It is not smartctl's JSON.
+pub fn parse_scan(json: &str, max: usize) -> Result<Vec<ScanDevice>, SmartParseError> {
+    Ok(scan_devices(json, max)?.0)
 }
 
 /// [`parse_scan`] and how many entries were left out as odd (for the log line).
-pub fn scan_devices(json: &str, max: usize) -> (Vec<ScanDevice>, usize) {
-    let Ok(v) = serde_json::from_str::<Value>(json) else {
-        return (Vec::new(), 0);
-    };
+/// A computer without a drive has an answer without a list.
+///
+/// # Errors
+/// It is not smartctl's JSON.
+pub fn scan_devices(json: &str, max: usize) -> Result<(Vec<ScanDevice>, usize), SmartParseError> {
+    let v = serde_json::from_str::<Value>(json).map_err(|_| SmartParseError::NotJson)?;
+    if !v.is_object() || !(v["devices"].is_array() || v["devices"].is_null()) {
+        return Err(SmartParseError::NotJson);
+    }
     let Some(list) = v["devices"].as_array() else {
-        return (Vec::new(), 0);
+        return Ok((Vec::new(), 0));
     };
     let mut rejected = 0;
     let devices = list
@@ -65,7 +73,7 @@ pub fn scan_devices(json: &str, max: usize) -> (Vec<ScanDevice>, usize) {
         })
         .take(max)
         .collect();
-    (devices, rejected)
+    Ok((devices, rejected))
 }
 
 /// Why a disk could not be read.
@@ -215,7 +223,7 @@ pub(crate) mod tests {
     fn the_scan_keeps_safe_names_and_types_up_to_the_cap() {
         let scan = r#"{"devices":[{"name":"/dev/sda","type":"nvme"},{"name":"-oops","type":"sat"},{"name":"/dev/sdb","type":"sat;rm"},
 {"name":"IOService:/AppleARMPE/arm-io/AppleANS3CGv2Controller/NS_01@1","type":"nvme"},{"name":"/dev/sdc"},{"name":""}]}"#;
-        let all = parse_scan(scan, 32);
+        let all = parse_scan(scan, 32).unwrap();
         let names: Vec<_> = all.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             names,
@@ -226,8 +234,11 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(all[2].kind, None);
-        assert_eq!(parse_scan(scan, 1).len(), 1);
-        assert!(parse_scan("garbage", 32).is_empty());
+        assert_eq!(parse_scan(scan, 1).unwrap().len(), 1);
+        assert_eq!(parse_scan(r#"{"smartctl":{"exit_status":0}}"#, 32), Ok(vec![]), "no drive");
+        for unread in ["", "garbage", "[]", r#"{"devices":"none"}"#] {
+            assert_eq!(parse_scan(unread, 32), Err(SmartParseError::NotJson), "{unread:?}");
+        }
     }
 
     /// Captured shape (invented values): Apple silicon lists one NVMe controller as several IOService paths, 150 to 370 characters long.
@@ -261,7 +272,7 @@ pub(crate) mod tests {
     #[test]
     fn apple_silicon_scan_names_over_128_characters_are_kept() {
         let scan = apple_silicon_scan();
-        let (devices, rejected) = scan_devices(&scan, 16);
+        let (devices, rejected) = scan_devices(&scan, 16).unwrap();
         assert_eq!(
             (devices.len(), rejected),
             (3, 0),
@@ -274,7 +285,7 @@ pub(crate) mod tests {
             r#"{{"devices":[{{"name":"{}"}},{{"name":"-x"}},{{"name":"a\nb"}},{{"name":"/dev/disk0"}}]}}"#,
             "x".repeat(5000)
         );
-        let (devices, rejected) = scan_devices(&bad, 16);
+        let (devices, rejected) = scan_devices(&bad, 16).unwrap();
         assert_eq!((devices.len(), rejected), (1, 3));
     }
 }

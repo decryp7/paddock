@@ -205,6 +205,11 @@ pub struct GpuSample {
     pub memory_total: u64,
 }
 
+/// Why there is no value when a program of the system said something that Dyno can't read. That is not "nothing there".
+pub fn not_understood(tool: &str) -> String {
+    format!("Dyno does not understand what {tool} says.")
+}
+
 /// Whether the machine runs on battery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
