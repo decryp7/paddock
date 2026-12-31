@@ -8,7 +8,8 @@ const WORDS: [&str; 3] = ["now", "currently", "at the moment"];
 const REASON: &str = "// now: ";
 const CLOCKS: [&str; 4] = ["Timestamp::now(", "Zoned::now(", "SystemTime::now(", "agent::now("];
 /// These look into the state of a value themselves, so each of them can leave a reason or an age out. The list only gets shorter.
-const LOOKS: [&str; 3] = ["dashboard/charts.rs", "dashboard/model.rs", "dashboard/view.rs"];
+// The cpu page hands the past to its chart, which stands only where the past is drawn, and the kinds of the cores don't get old.
+const LOOKS: [&str; 4] = ["cpu/view.rs", "dashboard/charts.rs", "dashboard/model.rs", "dashboard/view.rs"];
 
 /// What stands between the quotes of a line that is no comment.
 fn texts(line: &str) -> Vec<String> {

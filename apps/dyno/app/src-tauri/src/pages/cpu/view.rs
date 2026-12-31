@@ -1,5 +1,5 @@
 use super::model::{height, past, says, summary, Past};
-use crate::data::{self, Live, Shows};
+use crate::data::{self, Asked, Came, Counts, From, How, Live, Question, Shows};
 use crate::pages;
 use crate::pages::cores::kinds;
 use crate::pages::parts::{card, column, heading, row, said, text, title};
@@ -16,8 +16,8 @@ use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
-    div, px, relative, AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    div, px, relative, AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
 };
 use paddock_desktop::state::Instead;
 use std::time::Duration;
@@ -33,10 +33,31 @@ const AGAIN: Duration = Duration::from_secs(60);
 /// How many of the hottest apps are listed.
 const HOT: usize = 8;
 
-/// The range that was chosen last, for as long as the program runs.
-pub(super) struct Kept(pub HistoryRange);
+/// How was the load of each core in this range?
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Loads(pub HistoryRange);
 
-impl Global for Kept {}
+impl Question for Loads {
+    type Answer = History;
+    const COUNTS: Counts = Counts::For(AGAIN.saturating_mul(3));
+
+    fn how(&self) -> How<History> {
+        let request = Request::History { range: self.0, end: None };
+        How::Ask(request, |reply| match reply {
+            Reply::History(h) => Some(*h),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        let name = RANGES.iter().find(|r| r.0 == self.0).map_or("", |r| r.2);
+        format!("the last {}", name.to_lowercase())
+    }
+
+    fn from(_: &History) -> From {
+        From::Asked
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Now {
@@ -47,19 +68,24 @@ struct Now {
 /// The processor.
 pub struct Processor {
     now: Live<Now>,
-    range: HistoryRange,
-    past: Live<History>,
+    /// The range that was chosen last stays for as long as the program runs.
+    past: Entity<Asked<Loads>>,
     /// The past is drawn with these kinds of cores.
     drawn_with: Vec<CoreKind>,
     axis: Entity<Axis>,
     chart: Entity<Chart>,
     _again: Task<()>,
+    _hears: [Subscription; 2],
 }
 
 impl Processor {
     /// It watches the processor as long as it is there.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let range = cx.try_global::<Kept>().map_or(HistoryRange::Day, |kept| kept.0);
+        let past = Asked::<Loads>::kept(cx);
+        past.update(cx, |past, cx| {
+            past.first(Loads(HistoryRange::Day), cx);
+            past.again_quietly(cx);
+        });
         let axis = cx.new(|_| Axis::new(0, 1));
         let chart = cx.new(|cx| {
             Chart::new("Load of each core", axis.clone(), cx)
@@ -70,16 +96,12 @@ impl Processor {
         let again = cx.spawn(async move |page, cx| loop {
             cx.background_executor().timer(AGAIN).await;
             // It fails when the page is gone.
-            let there = page.update(cx, |page: &mut Self, cx| {
-                if !page.past.is_open() {
-                    page.past.again_quietly(cx);
-                }
-            });
+            let there = page.update(cx, |page: &mut Self, cx| page.past.update(cx, Asked::again_quietly));
             if there.is_err() {
                 return;
             }
         });
-        Self {
+        let mut page = Self {
             now: Live::new(
                 LiveDetail::Summary,
                 cx,
@@ -92,56 +114,45 @@ impl Processor {
                 },
                 |_, _| {},
             ),
-            range,
-            past: Live::asked(
-                cx,
-                |page: &mut Self| &mut page.past,
-                |page| Request::History {
-                    range: page.range,
-                    end: None,
-                },
-                |reply| match reply {
-                    Reply::History(h) => Some(*h),
-                    _ => None,
-                },
-                Self::show,
-            ),
             drawn_with: Vec::new(),
             axis,
             chart,
             _again: again,
-        }
+            _hears: [
+                cx.observe(&past, |_, _, cx| cx.notify()),
+                cx.subscribe(&past, |page: &mut Self, _, _: &Came, cx| page.show(cx)),
+            ],
+            past,
+        };
+        page.show(cx);
+        page
     }
 
     fn pick(&mut self, range: HistoryRange, cx: &mut Context<Self>) {
-        if self.range != range {
-            self.range = range;
-            cx.set_global(Kept(range));
-            // The other range is another question: its answer doesn't stand for this one.
-            self.past.forgets();
-            self.past.again(cx);
-            cx.notify();
+        if self.past.read(cx).chosen() != Some(&Loads(range)) {
+            self.past.update(cx, |past, cx| past.ask(Loads(range), cx));
         }
     }
 
     fn known_kinds(&self, cx: &App) -> Vec<CoreKind> {
         // Which kind a core is of doesn't get old.
-        match self.now.shows(&data::standing(cx)) {
-            Shows::Now(now) | Shows::Renews(now, _) | Shows::Old(now, ..) => now.cpu.core_kinds.clone(),
-            Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => Vec::new(),
-        }
+        let now = data::all(&self.now).shows(&data::standing(cx)).however_old();
+        now.map_or_else(Vec::new, |now| now.cpu.core_kinds.clone())
     }
 
     /// Hands the past to the picture.
     fn show(&mut self, cx: &mut Context<Self>) {
         self.drawn_with = self.known_kinds(cx);
-        let (Shows::Now(history) | Shows::Renews(history, _) | Shows::Old(history, ..)) = self.past.shows(&data::standing(cx)) else {
+        // The picture stands only where `draw` says from when it is.
+        let kept = self.past.read(cx);
+        let Some(history) = data::all(kept).shows(&data::standing(cx)).however_old() else {
             return;
         };
         let apart = history.resolution_ms.max(1);
         let lines = past(history, &self.drawn_with).into_iter().map(|core| line(core, apart)).collect();
+        let whole = (history.from.millis(), history.to.millis());
         self.axis.update(cx, |axis, cx| {
-            axis.set_whole(history.from.millis(), history.to.millis());
+            axis.set_whole(whole.0, whole.1);
             cx.notify();
         });
         self.chart.update(cx, |chart, cx| chart.set(Data::Lines(lines), cx));
@@ -149,6 +160,7 @@ impl Processor {
 
     fn past(&self, cx: &Context<Self>) -> AnyElement {
         let t = *Theme::get(cx);
+        let past = self.past.read(cx);
         let draw = |history: &History| {
             let cores = history.core_points.iter().map(|b| b.cores.len()).max().unwrap_or(0);
             if cores == 0 {
@@ -166,11 +178,11 @@ impl Processor {
         };
         let ranges = RANGES.map(|(range, id, label)| {
             Button::new(id, Kind::Ordinary, label)
-                .chosen(self.range == range)
+                .chosen(past.chosen() == Some(&Loads(range)))
                 .on_click(cx.listener(move |page, _, _, cx| page.pick(range, cx)))
         });
-        let is_there = is_there(&self.past.shows(&data::standing(cx)));
-        let body = div().w_full().child(self.past.draw("past", draw, cx));
+        let is_there = is_there(&data::all(past).shows(&data::standing(cx)));
+        let body = div().w_full().child(data::all(past).draw("past", draw, cx));
         let body = if is_there { body } else { body.h(px(height(0))) };
         card(cx)
             .child(
@@ -186,7 +198,7 @@ impl Processor {
 
 /// Whether a value is in sight, old or new.
 fn is_there<V>(shows: &Shows<V>) -> bool {
-    matches!(shows, Shows::Now(_) | Shows::Renews(..) | Shows::Old(..))
+    !matches!(shows, Shows::Unasked | Shows::Waiting | Shows::Unknown(_))
 }
 
 fn line(core: Past, apart: i64) -> Line {
@@ -287,13 +299,13 @@ impl Render for Processor {
         }
         let cx = &*cx;
         let t = *Theme::get(cx);
-        let shows = self.now.shows(&data::standing(cx));
+        let shows = data::all(&self.now).shows(&data::standing(cx));
         let is_there = is_there(&shows);
         // Old numbers stand only where their time and the reason are.
         let line = match shows {
-            Shows::Now(now) | Shows::Renews(now, _) => summary(&now.cpu, Region::get(cx)),
+            Shows::Now(now) => summary(&now.cpu, Region::get(cx)),
             Shows::Unasked | Shows::Waiting => "Reading the processor...".into(),
-            Shows::Unknown(_) | Shows::Old(..) => String::new(),
+            _ => String::new(),
         };
         let now = |now: &Now| {
             div()

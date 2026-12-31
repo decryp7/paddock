@@ -1,5 +1,5 @@
 use super::{buttons, close, quiet};
-use crate::data::{self, Asker, Live, Shows};
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, note, row, said, text, Tone};
 use crate::pages::source::source;
 use crate::pages::words;
@@ -13,18 +13,38 @@ use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
     div, px, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use paddock_desktop::dialogs::Confirm;
 
+/// Who has this file open?
+#[derive(Debug, Clone, PartialEq)]
+struct Holders(String);
+
+impl Question for Holders {
+    type Answer = LockerList;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<LockerList> {
+        How::Ask(Request::Lockers { path: self.0.clone() }, |reply| match reply {
+            Reply::Lockers(found) => Some(found),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        self.0.clone()
+    }
+
+    fn from(_: &LockerList) -> From {
+        From::Asked
+    }
+}
+
 pub(super) struct Lockers {
     path: Entity<InputState>,
-    /// What was looked for. Another path in the field is another question.
-    about: Option<String>,
-    found: Live<LockerList>,
-    asker: Asker,
-    asks: Option<Task<()>>,
-    _typed: Subscription,
+    found: Entity<Asked<Holders>>,
+    _hears: [Subscription; 2],
 }
 
 /// What stays unknown beside the programs that were found.
@@ -55,65 +75,37 @@ impl Lockers {
     pub fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let path = cx.new(|cx| InputState::new(window, cx));
         path.update(cx, |path, cx| path.focus(window, cx));
-        cx.new(|cx| Self {
-            _typed: cx.observe(&path, |_, _, cx| cx.notify()),
-            path,
-            about: None,
-            found: Live::default(),
-            asker: Asker::new(cx, Self::ask),
-            asks: None,
+        cx.new(|cx| {
+            let found = cx.new(Asked::new);
+            Self {
+                _hears: [
+                    cx.observe(&path, |_, _, cx| cx.notify()),
+                    cx.observe(&found, |_, _, cx| cx.notify()),
+                ],
+                path,
+                found,
+            }
         })
     }
 
     fn wanted(&self, cx: &App) -> Option<String> {
         let path = self.path.read(cx).value().trim().to_owned();
-        (!path.is_empty() && self.asks.is_none()).then_some(path)
+        (!path.is_empty() && !self.found.read(cx).is_asking()).then_some(path)
     }
 
     fn find(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.wanted(cx) else { return };
-        self.about = Some(path);
-        self.found.forgets();
-        self.ask(cx);
-    }
-
-    /// Looks for the same path once more.
-    fn again(&mut self, cx: &mut Context<Self>) {
-        // A new connection asks for everything.
-        if data::standing(cx).away().is_some() {
-            return data::again(cx);
+        if let Some(path) = self.wanted(cx) {
+            self.found.update(cx, |found, cx| found.ask(Holders(path), cx));
         }
-        self.ask(cx);
     }
 
-    fn ask(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.about.clone() else { return };
-        self.found.asks();
-        let read = |reply| match reply {
-            Reply::Lockers(found) => Some(found),
-            _ => None,
-        };
-        let answer = self.asker.ask(Request::Lockers { path }, read, cx);
-        self.asks = Some(cx.spawn(async move |view, cx| {
-            let answer = answer.await;
-            // A dialog that was closed needs no answer.
-            gpui::if_there(view.update(cx, |view, cx| {
-                view.asks = None;
-                view.found.came(answer);
-                cx.notify();
-            }));
-        }));
-        cx.notify();
-    }
-
-    fn results(found: &LockerList, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn results(&self, found: &LockerList, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = *Theme::get(cx);
         let left_out = left_out(found, Region::get(cx));
         let nothing = found.lockers.is_empty() && left_out.is_empty();
         let again = {
-            let view = cx.weak_entity();
-            // A dialog that was closed has nothing to read again.
-            move |cx: &mut App| gpui::if_there(view.update(cx, |view, cx| view.again(cx)))
+            let asked = self.found.clone();
+            move |cx: &mut App| asked.update(cx, Asked::again)
         };
         let from = found
             .lockers
@@ -155,16 +147,12 @@ impl Render for Lockers {
         let cx = &*cx;
         let t = *Theme::get(cx);
         let find = Button::new("lockers-find", Kind::Main, "Find").off(self.wanted(cx).is_none());
-        let shown = match (&self.about, self.found.shows(&data::standing(cx))) {
-            (None, _) => quiet("Enter a path and choose Find.", cx).into_any_element(),
-            (Some(_), Shows::Waiting) => quiet("Looking...", cx).into_any_element(),
-            (Some(path), _) => {
-                let again = cx.listener(|view, _, _, cx| view.again(cx));
-                column(t.space.s2)
-                    .child(said(t.text.label, path.clone()).font_family(MONO))
-                    .child(self.found.draw_or("lockers", again, |found| Self::results(found, cx), cx))
-                    .into_any_element()
-            }
+        let found = self.found.read(cx);
+        let shown = match found.chosen() {
+            None => quiet("Enter a path and choose Find.", cx),
+            Some(Holders(path)) => column(t.space.s2)
+                .child(said(t.text.label, path.clone()).font_family(MONO))
+                .child(data::all(found).draw("lockers", |found| self.results(found, cx), cx)),
         };
         column(t.space.s3)
             .on_action(cx.listener(|view, _: &Confirm, _, cx| view.find(cx)))

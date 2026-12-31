@@ -15,13 +15,13 @@ fn a_check_of_the_agent_shows_and_stays(cx: &mut TestAppContext) {
     let count = || {
         stage.cx.read(|cx| {
             let checks = cx.global::<checks::Kept>().0.read(cx);
-            (checks.known(cx).map_or(0, |all| all.all().count()), checks.is_asking())
+            (checks.known().map_or(0, |all| all.all().count()), checks.is_asking())
         })
     };
     stage.until("the first check ended", || count() == (1, false));
     let headline = stage
         .cx
-        .read(|cx| cx.global::<checks::Kept>().0.read(cx).known(cx).unwrap().newest().headline.clone());
+        .read(|cx| cx.global::<checks::Kept>().0.read(cx).known().unwrap().newest().headline.clone());
     assert!(main.shows(&headline) && !main.shows("why-latest") && !main.shows("Earlier in this session"));
     main.click("dashboard").click("why-slow");
     assert_eq!(count(), (1, false), "it has a result, so it doesn't check again");
@@ -30,7 +30,7 @@ fn a_check_of_the_agent_shows_and_stays(cx: &mut TestAppContext) {
     assert!(main.shows("Earlier in this session"));
     stage.cx.update(|cx| {
         cx.global::<checks::Kept>().0.clone().update(cx, |c, cx| {
-            let second = c.known(cx).unwrap().all().nth(1).cloned();
+            let second = c.known().unwrap().all().nth(1).cloned();
             c.choose(second.as_ref(), cx);
         })
     });
@@ -82,8 +82,8 @@ fn a_result_without_its_agent_is_old_and_the_next_one_checks_again(cx: &mut Test
     let known = || {
         stage.cx.read(|cx| {
             let checks = cx.global::<checks::Kept>().0.read(cx);
-            let results = checks.known(cx).map_or(0, |all| all.all().count());
-            (results, checks.is_asking(), matches!(checks.newest(cx), Shows::Now(_)))
+            let results = checks.known().map_or(0, |all| all.all().count());
+            (results, checks.is_asking(), matches!(checks.shows(cx), Shows::Then(..)))
         })
     };
     stage.until("the first check ended", || known() == (1, false, true));

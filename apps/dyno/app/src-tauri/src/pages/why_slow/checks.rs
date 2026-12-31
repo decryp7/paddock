@@ -1,7 +1,7 @@
 //! The checks of this run of the program. A check that one page began shows on the others too.
 
 use super::model::{Chosen, Results};
-use crate::data::{self, Answer, Asker, Live, Shows};
+use crate::data::{self, Answer, Asker, Counts, Live, Shows};
 use crate::dto::{CommandError, ErrorCode};
 use dyno_core::diagnosis::Diagnosis;
 use dyno_core::metrics::Reading;
@@ -16,7 +16,10 @@ const TIMES: usize = 30;
 
 /// Every check of this run, and the one that runs.
 pub(crate) struct Checks {
-    results: Live<Results>,
+    /// What the newest check found.
+    newest: Live<Arc<Diagnosis>>,
+    /// It and the ones before, each with the time of its check, whichever agent they are from.
+    results: Option<Results>,
     chosen: Chosen,
     asks: Option<Task<()>>,
     asker: Asker,
@@ -32,7 +35,8 @@ pub(crate) fn checks(cx: &mut App) -> Entity<Checks> {
         return kept.0.clone();
     }
     let made = cx.new(|cx| Checks {
-        results: Live::default(),
+        newest: Live::counting(Counts::Once),
+        results: None,
         chosen: Chosen::default(),
         asks: None,
         asker: Asker::new(cx, Checks::anew),
@@ -59,7 +63,8 @@ impl Checks {
             Reply::Diagnosis(d) => Some(d),
             _ => None,
         };
-        self.results.asks();
+        self.newest.asks();
+        self.chosen.newest();
         self.asks = Some(cx.spawn(async move |checks, cx| {
             let mut left = TIMES;
             let answer = loop {
@@ -92,18 +97,19 @@ impl Checks {
     }
 
     fn came(&mut self, answer: Answer<Diagnosis>, cx: &mut Context<Self>) {
-        // Each result says when it was checked, so the earlier ones stay, whichever agent they are from.
-        let earlier = self.known(cx).cloned();
-        if answer.problem().is_none() {
-            self.chosen.newest();
-        }
-        self.results.came(answer.and_then(|d| Ok(Results::and(earlier, d))));
+        let results = &mut self.results;
+        self.newest.came(answer.and_then(|d| {
+            let all = Results::and(results.take(), d);
+            let newest = all.newest().clone();
+            *results = Some(all);
+            Ok(newest)
+        }));
         cx.notify();
     }
 
-    /// There is a new connection, or news was lost. A result that is still the one of now needs no other.
+    /// There is a new connection, or news was lost. A result of the agent that answers needs no other.
     fn anew(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.shows(cx), Shows::Old(..) | Shows::Unknown(_)) {
+        if self.newest.current(&data::standing(cx)).is_err() && !matches!(self.shows(cx), Shows::Unasked) {
             self.run(cx);
         }
     }
@@ -113,25 +119,18 @@ impl Checks {
         self.asks.is_some()
     }
 
-    /// The newest result, whatever the page "Why slow" shows.
-    pub fn newest(&self, cx: &App) -> Shows<&Arc<Diagnosis>> {
-        self.shows(cx).map(Results::newest)
+    /// The newest result, for [`data::all`].
+    pub(super) fn newest(&self) -> &Live<Arc<Diagnosis>> {
+        &self.newest
     }
 
-    pub(super) fn results(&self) -> &Live<Results> {
-        &self.results
+    pub(super) fn shows(&self, cx: &App) -> Shows<&Arc<Diagnosis>> {
+        data::all(&self.newest).shows(&data::standing(cx))
     }
 
-    pub(super) fn shows(&self, cx: &App) -> Shows<&Results> {
-        self.results.shows(&data::standing(cx))
-    }
-
-    /// The results so far, however old.
-    pub(super) fn known(&self, cx: &App) -> Option<&Results> {
-        match self.shows(cx) {
-            Shows::Now(all) | Shows::Renews(all, _) | Shows::Old(all, ..) => Some(all),
-            Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => None,
-        }
+    /// The results so far.
+    pub(super) fn known(&self) -> Option<&Results> {
+        self.results.as_ref()
     }
 
     pub(super) fn chosen(&self) -> &Chosen {
@@ -140,9 +139,8 @@ impl Checks {
 
     /// Shows this result, or the newest.
     pub(super) fn choose(&mut self, d: Option<&Arc<Diagnosis>>, cx: &mut Context<Self>) {
-        let all = self.known(cx).cloned();
-        match d.zip(all) {
-            Some((d, all)) => self.chosen.choose(d, &all),
+        match d.zip(self.results.as_ref()) {
+            Some((d, all)) => self.chosen.choose(d, all),
             None => self.chosen.newest(),
         }
         cx.notify();

@@ -332,6 +332,7 @@ fn readings_without_processes_change_nothing() {
 }
 
 mod page {
+    use super::super::details::OFTEN;
     use super::*;
     use crate::app::tests::Stage;
     use dyno_core::network::{Proto, SocketRow, SocketState};
@@ -499,6 +500,35 @@ mod page {
         stage.until("the second one's details are there", || {
             main.shows("PID 20, tester") && main.shows("Not signed")
         });
+    }
+
+    /// What the panel shows is read again while it is open. When that fails, the reading from before says that it is old.
+    #[gpui::test]
+    fn the_details_are_read_again_while_they_are_open(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0)]);
+        stage.until("the list is there", || main.shows(&row("Editor", "30")));
+        main.click("row-0");
+        stage.until("the details are there", || {
+            main.shows("details-inside") && !main.shows("Not signed")
+        });
+        stage.agent.fake.with(|s| {
+            let mut d = details_of(process(10, "editor", 30.0));
+            d.signature = SignatureInfo::Unsigned;
+            s.details.insert(d.process.reference(), d);
+        });
+        stage.cx.executor().advance_clock(OFTEN);
+        stage.until("they are read again", || main.shows("Not signed"));
+        assert!(!main.shows("process-details-above"));
+        stage
+            .agent
+            .fake
+            .fail(FakeOp::Details, PlatformError::Failed("The system did not answer.".into()));
+        stage.cx.executor().advance_clock(OFTEN);
+        stage.until("it says that it is old", || {
+            main.shows("process-details-above") && main.shows("process-details-reason")
+        });
+        stage.cx.executor().advance_clock(OFTEN);
+        stage.until("it is of now again", || !main.shows("process-details-above"));
     }
 
     /// Old numbers stand only where their time and the reason are, and another agent is asked for all of it without a click.

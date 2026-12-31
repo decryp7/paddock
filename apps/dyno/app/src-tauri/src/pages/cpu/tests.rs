@@ -1,5 +1,8 @@
+use super::view::Loads;
 use crate::app::tests::Stage;
+use crate::data;
 use crate::pages;
+use dyno_core::history::HistoryRange;
 use dyno_core::metrics::CoreKind::{Efficiency as E, Performance as P};
 use dyno_core::time::Timestamp;
 use dyno_platform::fake::{process, quiet_sample};
@@ -29,8 +32,8 @@ fn the_cores_the_apps_and_the_past_come_from_the_agent(cx: &mut TestAppContext) 
     assert!(main.shows("page-dashboard"));
     stage.cx.update(|cx| pages::go("cpu", cx));
     stage.cx.run_until_parked();
-    let range = stage.cx.read(|cx| cx.global::<super::view::Kept>().0);
-    assert_eq!(range, dyno_core::history::HistoryRange::Week);
+    let past = stage.cx.update(data::Asked::<Loads>::kept);
+    assert!(stage.cx.read(|cx| past.read(cx).chosen() == Some(&Loads(HistoryRange::Week))));
 }
 
 /// Old numbers stand only where their time and the reason are, and another agent is asked for the past without a click.
@@ -52,10 +55,9 @@ fn without_the_agent_the_page_is_old_and_the_next_one_fills_it(cx: &mut TestAppC
     assert!(main.shows("cpu-now-above") && main.shows("past-above") && main.shows("1: 70\u{a0}%"));
     assert!(!main.shows(SUMMARY));
     // The past of the day doesn't stand for the one of the week.
+    assert!(!main.shows("past-time"));
     main.click("range-week");
-    assert!(!main.shows("past-above"));
-    stage.until("it says why there is none", || main.shows("past-again"));
-    assert!(!main.shows("past-above"));
+    stage.until("it says of what the picture is", || main.shows("past-time"));
     stage.next_agent();
     stage.until("the page is of the next agent", is_now);
 }

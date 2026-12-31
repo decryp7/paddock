@@ -28,15 +28,14 @@ pub struct WhySlow {
 }
 
 fn when(at: Timestamp, cx: &App) -> String {
-    let now = Timestamp(jiff::Timestamp::now().as_millisecond());
-    words::moment(at, now, &jiff::tz::TimeZone::system(), Region::get(cx))
+    words::moment(at, data::standing(cx).time(), &jiff::tz::TimeZone::system(), Region::get(cx))
 }
 
 impl WhySlow {
     /// The first time it checks by itself.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let checks = checks(cx);
-        if matches!(checks.read(cx).newest(cx), Shows::Unasked) {
+        if matches!(checks.read(cx).shows(cx), Shows::Unasked) {
             checks.update(cx, |checks, cx| checks.run(cx));
         }
         Self {
@@ -49,7 +48,7 @@ impl WhySlow {
     fn head(&self, cx: &Context<Self>) -> Div {
         let t = *Theme::get(cx);
         let state = self.checks.read(cx);
-        let shown = state.known(cx).map(|all| state.chosen().of(all).clone());
+        let shown = state.known().map(|all| state.chosen().of(all).clone());
         let is_copied = shown.as_ref().zip(self.copied.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
         let label = if is_copied { "Copied as text" } else { "Copy as text" };
         let copy = Button::new("why-copy", Kind::Ordinary, label).off(shown.is_none());
@@ -91,8 +90,14 @@ impl WhySlow {
         } else {
             card(cx).child(title(d.headline.clone(), cx))
         };
+        // The time of the newest one stands above it.
+        let looked_at = if earlier {
+            format!("{}, checked {}.", looked_at(d), when(d.at, cx))
+        } else {
+            format!("{}.", looked_at(d))
+        };
         let summary = summary
-            .child(said(t.text.body, format!("{}, checked {}.", looked_at(d), when(d.at, cx))).text_color(t.colors.text_muted))
+            .child(said(t.text.body, looked_at).text_color(t.colors.text_muted))
             .children(latest);
         column(t.density.card_gap)
             .child(summary)
@@ -102,7 +107,7 @@ impl WhySlow {
     fn earlier(&self, cx: &App) -> Option<Div> {
         let t = *Theme::get(cx);
         let state = self.checks.read(cx);
-        let results = state.known(cx)?;
+        let results = state.known()?;
         results.all().nth(1)?;
         let shown = state.chosen().of(results);
         let lines = results.all().enumerate().map(|(n, d)| {
@@ -121,17 +126,14 @@ impl WhySlow {
     fn body(&self, cx: &App) -> AnyElement {
         let checks = self.checks.clone();
         let again = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            // A new connection asks for everything.
-            if data::standing(cx).away().is_some() {
-                return data::again(cx);
-            }
             checks.update(cx, |checks, cx| checks.run(cx));
         };
         let state = self.checks.read(cx);
-        let is_there = state.known(cx).is_some();
-        let body = state
-            .results()
-            .draw_or("why", again, |all| self.result(state.chosen().of(all), cx), cx);
+        if let Some(results) = state.known().filter(|_| state.chosen().is_earlier()) {
+            return self.result(state.chosen().of(results), cx).into_any_element();
+        }
+        let is_there = state.known().is_some();
+        let body = data::all(state.newest()).draw_or("why", again, |d| self.result(d, cx), cx);
         let body = div().w_full().child(body);
         if is_there { body } else { body.h(px(240.0)) }.into_any_element()
     }

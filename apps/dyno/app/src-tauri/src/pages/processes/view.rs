@@ -61,9 +61,9 @@ fn around(update: &LiveUpdate) -> Option<Around> {
 /// The line below the title. Old numbers stand only where their time and the reason are.
 fn summary(shows: Shows<&Around>, region: &Region) -> String {
     let now = match shows {
-        Shows::Now(now) | Shows::Renews(now, _) => now,
+        Shows::Now(now) => now,
         Shows::Unasked | Shows::Waiting => return "Reading processes...".into(),
-        Shows::Unknown(_) | Shows::Old(..) => return String::new(),
+        _ => return String::new(),
     };
     let count = words::count(now.count as u64, "process", "processes", region);
     let cpu = words::percent(now.uses.0.into(), region);
@@ -87,6 +87,8 @@ fn about_others((count, helper): (u32, bool), region: &Region) -> String {
 /// The processes.
 pub struct Processes {
     now: Live<Around>,
+    /// How many cores the computer has: that doesn't get old. 0: not known.
+    cores: usize,
     table: Entity<Table<List>>,
     details: Entity<Details>,
     search: Entity<InputState>,
@@ -136,6 +138,7 @@ impl Processes {
         ];
         Self {
             now: Live::new(LiveDetail::Processes, cx, |page: &mut Self| &mut page.now, around, Self::came),
+            cores: 0,
             table,
             details,
             search,
@@ -157,13 +160,14 @@ impl Processes {
 
     /// Hands the new reading to the list and to the details.
     fn came(&mut self, cx: &mut Context<Self>) {
-        let Shows::Now(now) = self.now.shows(&data::standing(cx)) else {
+        let Shows::Now(now) = data::all(&self.now).shows(&data::standing(cx)) else {
             return;
         };
         let cores = now.cores;
+        self.cores = cores;
         self.table
             .update(cx, |table, cx| table.change(cx, |rows| rows.model.came(&now.update)));
-        let Some((of, name)) = self.details.read(cx).of().cloned() else {
+        let Some((of, name)) = self.details.read(cx).of() else {
             return;
         };
         let model = &self.table.read(cx).rows().model;
@@ -174,8 +178,8 @@ impl Processes {
             }
             Fate::Ended => format!("{name} (PID {}) has ended.", of.pid),
             Fate::Hidden => format!(
-                "{name} (PID {}) is of another account, and Dyno can't read the processes of other accounts one by one at the moment. It may \
-                 still run.",
+                "{name} (PID {}) is of another account, and Dyno doesn't get the processes of other accounts one by one. It may still \
+                 run.",
                 of.pid
             ),
         };
@@ -197,19 +201,11 @@ impl Processes {
         }
     }
 
-    /// How many cores the computer has: that doesn't get old. 0: not known.
-    fn cores(&self, cx: &App) -> usize {
-        match self.now.shows(&data::standing(cx)) {
-            Shows::Now(now) | Shows::Renews(now, _) | Shows::Old(now, ..) => now.cores,
-            Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => 0,
-        }
-    }
-
     /// Shows the details of this process.
     pub(super) fn show(&mut self, of: ProcessRef, name: SharedString, cx: &mut Context<Self>) {
         self.says = None;
         let live = self.table.read(cx).rows().model.now(of).cloned();
-        let cores = self.cores(cx);
+        let cores = self.cores;
         self.details.update(cx, |d, cx| {
             d.show(Some((of, name)), cx);
             d.hears(live, cores, cx);
@@ -280,7 +276,14 @@ impl Processes {
         row(t.space.s3)
             .flex_none()
             .flex_wrap()
-            .child(heading("Processes", summary(self.now.shows(&data::standing(cx)), Region::get(cx)), cx).flex_1())
+            .child(
+                heading(
+                    "Processes",
+                    summary(data::all(&self.now).shows(&data::standing(cx)), Region::get(cx)),
+                    cx,
+                )
+                .flex_1(),
+            )
             .child(row(t.space.s1).children(shapes))
             .child(div().w(px(220.0)).child(field))
             .child(

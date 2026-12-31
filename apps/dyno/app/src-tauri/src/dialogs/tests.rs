@@ -54,17 +54,22 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     );
     page.click("lockers-find");
     stage.until("nothing holds it", || page.shows("lockers-none"));
-    // Nothing found where Dyno may not look is not "nothing holds it".
+    // Nothing found where Dyno may not look is not "nothing holds it": the answer from before is old, and the reason stands beside it.
     fake.with(|s| s.lockers_out_of_sight = 3);
     page.click("lockers-find");
-    stage.until("the reason is there", || page.shows("lockers-again") && !page.shows("lockers-none"));
+    stage.until("the reason is there", || {
+        page.shows("lockers-reason") && page.shows("lockers-above")
+    });
     fake.with(|s| s.lockers_out_of_sight = 0);
     page.click("lockers-find");
-    stage.until("every process was in sight", || page.shows("lockers-none"));
+    stage.until("every process was in sight", || {
+        page.shows("lockers-none") && !page.shows("lockers-reason")
+    });
     fake.fail(FakeOp::Lockers, PlatformError::Failed("The system did not answer.".into()));
     page.click("lockers-find");
-    stage.until("the reason is there", || page.shows("lockers-again"));
-    assert!(!page.shows("lockers-none"), "a failure is not an empty list");
+    stage.until("the reason is there", || {
+        page.shows("lockers-reason") && page.shows("lockers-above")
+    });
     page.click("lockers-close");
     stage.until("it is closed", || dialog(&stage).is_none());
 }
@@ -122,38 +127,39 @@ fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
     assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
 }
 
-/// Without the agent "Try again" asks for a connection, and the next agent answers by itself.
+/// Without the agent "Try again" asks for a connection. The next agent cleans the text by itself, and reads a file when it is asked.
 #[gpui::test]
-fn try_again_brings_the_agent_and_its_answer(cx: &mut TestAppContext) {
+fn try_again_brings_the_agent(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("editor");
     std::fs::write(&file, "abc").unwrap();
     runs(&stage, &file);
-    let dialogs: [(Opens, &str, &str, &str); 2] = [
-        (
-            |name, _, window, cx| super::search_the_web(name, window, cx),
-            "search-again",
-            "search-for",
-            "search-cancel",
-        ),
-        (
-            |name, process, window, cx| super::search_the_hash(name, process, window, cx),
-            "hash-again",
-            "hash-copy",
-            "hash-close",
-        ),
-    ];
-    for (dialog_of, again, there, close) in dialogs {
-        stage.agent_goes();
-        let page = open(&stage, dialog_of);
-        stage.until("nobody answers", || page.shows("dialog-failed") && page.shows(again));
-        stage.agent.refuses.store(false, std::sync::atomic::Ordering::SeqCst);
-        page.click(again);
-        stage.until("the next agent answered", || page.shows(there) && !page.shows("dialog-failed"));
-        page.click(close);
-        stage.until("it is closed", || dialog(&stage).is_none());
-    }
+    let comes = || stage.agent.refuses.store(false, std::sync::atomic::Ordering::SeqCst);
+    let is_there = || stage.cx.read(|cx| crate::data::standing(cx).away().is_none());
+
+    stage.agent_goes();
+    let page = open(&stage, |name, _, window, cx| super::search_the_web(name, window, cx));
+    stage.until("nobody cleans it", || page.shows("dialog-failed") && page.shows("search-again"));
+    comes();
+    page.click("search-again");
+    stage.until("the next agent cleaned it", || {
+        page.shows("search-for") && !page.shows("dialog-failed")
+    });
+    page.click("search-cancel");
+    stage.until("it is closed", || dialog(&stage).is_none());
+
+    stage.agent_goes();
+    let page = open(&stage, |name, process, window, cx| {
+        super::search_the_hash(name, process, window, cx)
+    });
+    stage.until("nobody reads the file", || page.shows("hash-file-again"));
+    comes();
+    page.click("hash-file-again");
+    stage.until("the next agent is there", is_there);
+    page.click("hash-file-again");
+    stage.until("the hash is there", || page.shows("hash-copy"));
+    page.click("hash-close");
 }
 
 /// Has the agent see the made-up editor, whose program is this file.
@@ -205,9 +211,9 @@ fn the_hash_is_computed_here_and_only_a_click_opens_the_page(cx: &mut TestAppCon
     let page = open(&stage, |name, process, window, cx| {
         super::search_the_hash(name, process, window, cx)
     });
-    stage.until("there is no such file", || page.shows("dialog-failed"));
+    stage.until("there is no such file", || page.shows("hash-file-again"));
     std::fs::write(&file, "abc").unwrap();
-    page.click("hash-again");
+    page.click("hash-file-again");
     stage.until("the hash is there", || page.shows("hash-copy"));
     page.click("hash-copy");
     let copied = stage.cx.read(|cx| cx.read_from_clipboard()).and_then(|c| c.text());

@@ -1,13 +1,12 @@
 //! The panel with one process: its facts, its parents, and the lists that the system may or may not let Dyno read.
 
 use super::facts::{self, Network};
-use crate::data::{self, Asker, Live, Shows};
+use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::parts::{badge, column, row, said, text};
 use crate::pages::{self, words};
 use dyno_core::network::{NetworkQuery, NetworkSnapshot};
 use dyno_core::process::{ListOrReason, Pid, ProcessDetails, ProcessRef, ProcessSample};
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::time::Timestamp;
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::IconName;
@@ -16,9 +15,10 @@ use gpui::number::Region;
 use gpui::select::selectable;
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, App, ClipboardItem, Context, Div, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Window,
+    div, px, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
 };
+use std::time::Duration;
 
 /// A longer command line is cut until the person wants all of it.
 const LONG: usize = 120;
@@ -49,51 +49,102 @@ pub(super) enum Wants {
     Starter(Pid, ProcessRef),
 }
 
-/// An answer about the process, and whether a question is on its way.
-struct Slot<T> {
-    live: Live<T>,
-    runs: bool,
-}
+/// The details are read again so often while they are in sight. One reading takes about 1 ms on a Mac, 25 times less than the list.
+pub(super) const OFTEN: Duration = Duration::from_secs(5);
+/// The connections are asked for with each new list, which comes at least so often.
+const LISTS: Duration = Duration::from_secs(10);
 
-impl<T> Default for Slot<T> {
-    fn default() -> Self {
-        Self {
-            live: Live::default(),
-            runs: false,
-        }
+/// What is all known of this process?
+#[derive(Debug, Clone, PartialEq)]
+struct About(ProcessRef, SharedString);
+
+impl Question for About {
+    type Answer = ProcessDetails;
+    const COUNTS: Counts = Counts::For(OFTEN.saturating_mul(6));
+
+    fn how(&self) -> How<ProcessDetails> {
+        How::Ask(Request::ProcessDetails { target: self.0 }, |reply| match reply {
+            Reply::Details(d) => Some(*d),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        self.1.to_string()
+    }
+
+    fn from(_: &ProcessDetails) -> From {
+        From::Asked
     }
 }
 
+/// Which connections does this computer have?
+#[derive(Debug, Clone, PartialEq)]
+struct Connections;
+
+impl Question for Connections {
+    type Answer = NetworkSnapshot;
+    const COUNTS: Counts = Counts::For(LISTS.saturating_mul(6));
+
+    fn how(&self) -> How<NetworkSnapshot> {
+        let query = NetworkQuery {
+            show_loopback: true,
+            ..Default::default()
+        };
+        How::Ask(Request::Network { query }, |reply| match reply {
+            Reply::Network(n) => Some(*n),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "every connection".into()
+    }
+
+    fn from(_: &NetworkSnapshot) -> From {
+        From::Asked
+    }
+}
+
+/// The process in the panel.
+struct Shown {
+    of: ProcessRef,
+    name: SharedString,
+    /// Made anew for each process: what is known of one never stands under the name of another.
+    all: Entity<Asked<About>>,
+    _hears: Subscription,
+    _again: Task<()>,
+}
+
 pub(super) struct Details {
-    of: Option<(ProcessRef, SharedString)>,
+    shown: Option<Shown>,
     /// The process in the newest reading.
     live: Option<ProcessSample>,
     cores: usize,
     tab: Tab,
     whole_command: bool,
-    all: Slot<ProcessDetails>,
-    network: Slot<NetworkSnapshot>,
-    asker: Asker,
+    network: Entity<Asked<Connections>>,
+    _hears: Subscription,
 }
 
 impl EventEmitter<Wants> for Details {}
 
 impl Details {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let network = cx.new(Asked::new);
         Self {
-            of: None,
+            shown: None,
             live: None,
             cores: 0,
             tab: Tab::Overview,
             whole_command: false,
-            all: Slot::default(),
-            network: Slot::default(),
-            asker: Asker::new(cx, Self::read),
+            _hears: cx.observe(&network, |_, _, cx| cx.notify()),
+            network,
         }
     }
 
-    pub fn of(&self) -> Option<&(ProcessRef, SharedString)> {
-        self.of.as_ref()
+    pub fn of(&self) -> Option<(ProcessRef, SharedString)> {
+        self.shown.as_ref().map(|s| (s.of, s.name.clone()))
     }
 
     /// The newest reading of it.
@@ -103,107 +154,57 @@ impl Details {
 
     /// Shows another process, or nothing.
     pub fn show(&mut self, of: Option<(ProcessRef, SharedString)>, cx: &mut Context<Self>) {
-        if of.as_ref().map(|o| o.0) == self.of.as_ref().map(|o| o.0) {
+        if of.as_ref().map(|o| o.0) == self.of().map(|o| o.0) {
             return;
         }
-        (self.of, self.live, self.whole_command) = (of, None, false);
-        self.all.live.forgets();
-        self.network.live.forgets();
-        self.read(cx);
+        (self.live, self.whole_command) = (None, false);
+        self.shown = of.map(|(of, name)| {
+            let all = cx.new(Asked::new);
+            all.update(cx, |all, cx| all.ask(About(of, name.clone()), cx));
+            let asked = all.downgrade();
+            Shown {
+                of,
+                name,
+                _hears: cx.observe(&all, |_, _, cx| cx.notify()),
+                all,
+                _again: cx.spawn(async move |_, cx| loop {
+                    cx.background_executor().timer(OFTEN).await;
+                    // It fails when the panel shows something else.
+                    if asked.update(cx, Asked::again_quietly).is_err() {
+                        return;
+                    }
+                }),
+            }
+        });
+        cx.notify();
     }
 
     /// A new reading of it.
     pub fn hears(&mut self, live: Option<ProcessSample>, cores: usize, cx: &mut Context<Self>) {
         (self.live, self.cores) = (live, cores);
-        // The first answer may come before the traffic was measured. What went wrong stays until the person tries again.
-        if self.tab == Tab::Network && matches!(self.network.live.shows(&data::standing(cx)), Shows::Now(_)) {
-            self.ask_network(cx);
+        if self.tab == Tab::Network {
+            self.network.update(cx, Asked::again_quietly);
         }
         cx.notify();
     }
 
-    /// "Try again": with nobody there to ask it takes a new connection, and that one asks for everything.
-    fn again(&mut self, ask: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) {
+    /// "Read again".
+    fn again(&mut self, cx: &mut Context<Self>) {
         if data::standing(cx).away().is_some() {
             return data::again(cx);
         }
-        ask(self, cx);
-    }
-
-    fn read(&mut self, cx: &mut Context<Self>) {
-        self.all.live.asks();
-        self.ask(
-            |d| &mut d.all,
-            |target| Request::ProcessDetails { target },
-            |reply| match reply {
-                Reply::Details(d) => Some(*d),
-                _ => None,
-            },
-            cx,
-        );
+        if let Some(shown) = &self.shown {
+            shown.all.update(cx, Asked::again);
+        }
         if self.tab == Tab::Network {
-            self.read_network(cx);
+            self.network.update(cx, Asked::again);
         }
-    }
-
-    fn read_network(&mut self, cx: &mut Context<Self>) {
-        self.network.live.asks();
-        self.ask_network(cx);
-    }
-
-    fn ask_network(&mut self, cx: &mut Context<Self>) {
-        let query = NetworkQuery {
-            show_loopback: true,
-            ..Default::default()
-        };
-        self.ask(
-            |d| &mut d.network,
-            move |_| Request::Network { query: query.clone() },
-            |reply| match reply {
-                Reply::Network(n) => Some(*n),
-                _ => None,
-            },
-            cx,
-        );
-    }
-
-    /// One question at a time: the person may go through the list faster than the system answers. An answer for another process than the
-    /// one that shows now brings the next question.
-    fn ask<T: Send + 'static>(
-        &mut self,
-        slot: fn(&mut Self) -> &mut Slot<T>,
-        request: impl Fn(ProcessRef) -> Request + 'static,
-        read: fn(Reply) -> Option<T>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.notify();
-        let Some((of, _)) = self.of else { return };
-        if std::mem::replace(&mut slot(self).runs, true) {
-            return;
-        }
-        let answer = self.asker.ask(request(of), read, cx);
-        cx.spawn(async move |details, cx| {
-            let answer = answer.await;
-            // A page that was left needs no answer.
-            let _ = details.update(cx, |d, cx| {
-                let now = d.of.as_ref().map(|o| o.0);
-                let into = slot(d);
-                into.runs = false;
-                match now {
-                    None => {}
-                    Some(now) if now != of => d.ask(slot, request, read, cx),
-                    Some(_) => into.live.came(answer),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn pick(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         if tab == Tab::Network {
-            self.read_network(cx);
+            self.network.update(cx, |network, cx| network.ask(Connections, cx));
         }
         cx.notify();
     }
@@ -228,7 +229,7 @@ impl Details {
             .items_start()
             .gap(t.space.s1)
             .child(names)
-            .child(IconButton::new("details-again", IconName::RefreshCw, "Read again").on_click(cx.listener(|d, _, _, cx| d.read(cx))))
+            .child(IconButton::new("details-again", IconName::RefreshCw, "Read again").on_click(cx.listener(|d, _, _, cx| d.again(cx))))
             .child(
                 IconButton::new("details-close", IconName::Close, "Close details")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Wants::Close))),
@@ -258,7 +259,7 @@ impl Details {
         let words = |id: &'static str, words: String| selectable(id, words).into_any_element();
         let mono = |id: &'static str, words: String| div().font_family(MONO).child(selectable(id, words)).into_any_element();
         let mark = facts::signed(&d.signature);
-        let now = Timestamp(jiff::Timestamp::now().as_millisecond());
+        let now = data::standing(cx).time();
         let facts = facts::facts(d, self.live.as_ref(), self.cores, now, Region::get(cx));
         text(t.text.label)
             .child(line("Command line", self.command(d, cx)))
@@ -362,10 +363,9 @@ impl Details {
                 .children(part("Listening", "listens", listens))
                 .children(part("Connections", "connected", connected))
         };
-        let again = cx.listener(|d, _, _, cx| d.again(Self::read_network, cx));
         let page = Button::new("open-network", Kind::Quiet, "Open the Network page").on_click(|_, _, cx| pages::go("network", cx));
         column(t.space.s2)
-            .child(self.network.live.draw_or("process-network", again, draw, cx))
+            .child(data::all(self.network.read(cx)).draw("process-network", draw, cx))
             .child(row(px(0.0)).child(page))
             .into_any_element()
     }
@@ -412,21 +412,18 @@ impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
         let t = *Theme::get(cx);
-        let Some((of, name)) = self.of.clone() else {
+        let Some(shown) = &self.shown else {
             return div();
         };
         // The list says the account before the details are there.
-        let known = match self.all.live.shows(&data::standing(cx)) {
-            Shows::Now(d) | Shows::Renews(d, _) | Shows::Old(d, ..) => Some(&d.process),
-            Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => self.live.as_ref(),
-        };
-        let whose = known.map_or_else(|| format!("PID {}", of.pid), facts::whose);
+        let all = data::all(shown.all.read(cx));
+        let whose = self.live.as_ref().map_or_else(|| format!("PID {}", shown.of.pid), facts::whose);
         let draw = |d: &ProcessDetails| {
             let inside = div().id("details-inside").size_full().overflow_y_scrollbar();
+            let inside = inside.debug_selector(|| "details-inside".into());
             inside.child(div().pr(t.space.s3).pb(t.space.s3).child(self.inside(d, cx)))
         };
-        let again = cx.listener(|d, _, _, cx| d.again(Self::read, cx));
-        let body = self.all.live.draw_or("process-details", again, draw, cx);
+        let body = all.draw("process-details", draw, cx);
         column(t.space.s2)
             .debug_selector(|| "details".into())
             .size_full()
@@ -435,7 +432,7 @@ impl Render for Details {
             .border_1()
             .border_color(t.colors.hairline)
             .bg(t.colors.surface_1)
-            .child(self.head(name, whose, cx))
+            .child(self.head(shown.name.clone(), whose, cx))
             .child(self.tabs(cx))
             .child(div().flex_1().min_h(px(0.0)).child(body))
     }
