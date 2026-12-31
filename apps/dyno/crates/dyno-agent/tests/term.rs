@@ -207,9 +207,9 @@ fn the_agents_start_and_stop_are_in_its_own_dated_log_with_millisecond_counts() 
         .find(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("dyno-agent.") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
         })
-        .expect("a dyno-agent.<day>.log in the log folder");
+        .expect("a paddock-dyno-agent.<day>.log in the log folder");
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(file)
         .unwrap()
         .lines()
@@ -281,9 +281,9 @@ fn a_refused_second_agent_logs_why_who_holds_the_folder_and_exit_code_3() {
         .find(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("dyno-agent.") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
         })
-        .expect("a dyno-agent.<day>.log");
+        .expect("a paddock-dyno-agent.<day>.log");
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(file)
         .unwrap()
         .lines()

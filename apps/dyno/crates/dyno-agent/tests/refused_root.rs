@@ -116,7 +116,7 @@ mod unix {
         let victims = tmp.path().join("victims");
         std::fs::create_dir(&victims).unwrap();
         let mut planted = Vec::new();
-        for name in ["agent.lock", "crash-dyno-agent.json", "run-agent.marker", "logs", "dyno.db"] {
+        for name in ["agent.lock", "crash-agent.json", "run-agent.marker", "logs", "dyno.db"] {
             let target = victims.join(name);
             if name == "logs" {
                 std::fs::create_dir(&target).unwrap();
@@ -265,7 +265,7 @@ fn logs_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
             } else if p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("dyno-agent") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
             {
                 found.push(p);
             }
