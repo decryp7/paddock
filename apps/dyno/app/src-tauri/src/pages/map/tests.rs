@@ -520,13 +520,18 @@ mod in_a_window {
         later(&stage, "it was asked", || left() < Some(998));
         main.click("lists");
         stage.until("the lists are there", || main.shows("What goes online"));
+        // A question that is on its way hasn't been counted yet.
+        let is_out = || {
+            stage
+                .cx
+                .update(|cx| crate::data::Asked::<super::super::Where>::kept(cx).read(cx).is_asking())
+        };
+        stage.until("the last one is answered", || !is_out());
         let asked = left();
         for _ in 0..5 {
             stage.cx.executor().advance_clock(EACH);
             stage.cx.run_until_parked();
+            assert!(!is_out() && left() == asked, "nobody asks");
         }
-        let shared = stage.agent.shared();
-        assert!(shared.network.remote_rows(&shared).is_err());
-        assert!(left() >= asked.map(|n| n - 1), "only this test has asked");
     }
 }

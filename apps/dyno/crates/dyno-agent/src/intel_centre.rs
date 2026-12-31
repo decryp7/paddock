@@ -36,6 +36,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Largest `intel-lists.json` read.
 pub(crate) const MAX_FILE: u64 = (MAX_TEXT_BYTES as u64) * 4;
+/// What stands in the name of a file that was put aside.
+const DAMAGED: &str = "damaged";
 /// The job phase of the index build.
 pub const INDEX_PHASE: &str = "index";
 
@@ -54,7 +56,7 @@ enum Found {
 /// Reads the user's lists. Typed lists exist nowhere else, so a file that can't be used stays on the disk.
 fn find_lists(path: &std::path::Path, now_ms: i64) -> (UserLists, Found) {
     let (why, may_move) = match read_lists(path) {
-        Ok(lists) => return (lists.unwrap_or_default(), Found::Good),
+        Ok(lists) => return (lists.unwrap_or_default(), kept_aside(path)),
         Err(e) => e,
     };
     log::warn!(target: "dyno::intel", "the lists file is not used: {why}");
@@ -67,12 +69,38 @@ fn find_lists(path: &std::path::Path, now_ms: i64) -> (UserLists, Found) {
     if !may_move {
         return (UserLists::default(), blocked(why));
     }
-    let aside = path.with_extension(format!("damaged-{now_ms}.json"));
+    let aside = path.with_extension(format!("{DAMAGED}-{now_ms}.json"));
     let found = match std::fs::rename(path, &aside) {
         Ok(()) => Found::SetAside(format!("{why} Dyno has kept it as {} and begins without lists.", aside.display())),
         Err(e) => blocked(format!("{why} It could not be put aside: {e}.")),
     };
     (UserLists::default(), found)
+}
+
+/// Whether a file that an earlier start put aside is still there. Whoever opens the page only later has to hear of it too.
+fn kept_aside(path: &std::path::Path) -> Found {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else {
+        return Found::Good;
+    };
+    let begins = format!("{}.{DAMAGED}-", name.to_string_lossy());
+    let all = std::fs::read_dir(folder).and_then(|all| all.collect::<Result<Vec<_>, _>>());
+    let aside = match all {
+        Ok(all) => all.into_iter().filter(|f| f.file_name().to_string_lossy().starts_with(&begins)),
+        // No folder yet on the very first start.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Good,
+        Err(e) => {
+            log::warn!(target: "dyno::intel", "whether an earlier lists file was put aside is not known: {e}");
+            return Found::Good;
+        }
+    };
+    let newest = aside.map(|f| f.path()).max();
+    newest.map_or(Found::Good, |file| {
+        Found::SetAside(format!(
+            "An earlier file with your IP lists could not be used, and Dyno has kept it as {}. Dyno says so until you delete or move that \
+             file.",
+            file.display()
+        ))
+    })
 }
 
 /// The lists in the file, `None` when there is no file, or why they can't be had, and whether the file itself is the reason.
@@ -130,13 +158,17 @@ fn read_picked(path: &std::path::Path) -> Result<(String, String), EditError> {
     Ok((name, text))
 }
 
-fn save_lists(dirs: &Dirs, lists: &UserLists) -> std::io::Result<()> {
-    let path = dirs.intel_lists();
-    Ok(paddock_env::write_atomic(
-        &path,
-        &serde_json::to_vec_pretty(lists).map_err(std::io::Error::other)?,
-        false,
-    )?)
+/// Writes the lists, when they are not larger than the `most` that the next start reads.
+fn save_lists(dirs: &Dirs, lists: &UserLists, most: u64) -> Result<(), EditError> {
+    let not = |e: std::io::Error| {
+        log::warn!(target: "dyno::intel", "lists not saved: {e}");
+        EditError::NotSaved(e.to_string())
+    };
+    let text = serde_json::to_vec_pretty(lists).map_err(|e| not(e.into()))?;
+    if text.len() as u64 > most {
+        return Err(EditError::TooMuch(most >> 20));
+    }
+    paddock_env::write_atomic(&dirs.intel_lists(), &text, false).map_err(|e| not(e.into()))
 }
 
 /// What the home location says before any lookup ran.
@@ -230,6 +262,8 @@ pub struct IntelCentre {
     clock: Arc<dyn Clock>,
     online: bool,
     lists: Mutex<UserLists>,
+    /// So many bytes all lists can have together.
+    most: u64,
     found: Found,
     fetch: Mutex<FetchStore>,
     /// The installed index, with the revision of the lists it was built from (Dyno ADR 0034).
@@ -273,6 +307,7 @@ impl IntelCentre {
         IntelCentre {
             online: true,
             lists: Mutex::new(lists),
+            most: MAX_FILE,
             found,
             fetch: Mutex::new(FetchStore::load(&dirs)),
             geo: RwLock::new(Arc::new(geo_fetch::load_reader(&dirs, now_secs))),
@@ -336,10 +371,7 @@ impl IntelCentre {
         }
         next.revision += 1;
         // First on the disk: what is not saved is not done.
-        save_lists(&self.dirs, &next).map_err(|e| {
-            log::warn!(target: "dyno::intel", "lists not saved: {e}");
-            EditError::NotSaved(e.to_string())
-        })?;
+        save_lists(&self.dirs, &next, self.most)?;
         *lists = next;
         if let EditOutcome::Removed { id } = &outcome {
             self.forget_fetched(id);
@@ -921,8 +953,31 @@ mod tests {
             assert_eq!(files[0].1, damaged);
             assert!(files[0].0.starts_with("intel-lists.damaged-") && files[1].1.contains("8.8.8.8"));
             let next = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true).status();
-            assert_eq!((next.lists_error, next.lists.len()), (None, 1));
+            // As long as that file is there, each start names it (517).
+            let says = next.lists_error.unwrap();
+            assert!(says.contains(&files[0].0) && next.lists.len() == 1, "{says}");
+            std::fs::remove_file(r.dirs.intel_lists().with_file_name(&files[0].0)).unwrap();
+            let last = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true).status();
+            assert_eq!((last.lists_error, last.lists.len()), (None, 1));
         }
+    }
+
+    /// Each list can have its size and all together be more than the next start reads (516).
+    #[test]
+    fn lists_that_the_next_start_could_not_read_are_refused() {
+        let r = rig(vec![]);
+        let mut centre = IntelCentre::new(r.dirs.clone(), Arc::new(r.clock.clone()), true);
+        assert_eq!(centre.most, MAX_FILE);
+        add_manual(&centre, "Work", "8.8.8.8");
+        let before = on_disk(&r.dirs);
+        centre.most = before[0].1.len() as u64 + 50;
+        let text = "9.9.9.9\n".repeat(20);
+        let refused = centre.edit(IntelEdit::SetAllow { text });
+        assert!(matches!(refused, Err(EditError::TooMuch(_))), "{refused:?}");
+        assert_eq!((on_disk(&r.dirs), centre.status().allow), (before, String::new()));
+        // What makes them smaller is no trouble.
+        let id = centre.status().lists[0].id.clone();
+        centre.edit(IntelEdit::RemoveList { id }).unwrap();
     }
 
     /// A file that is there and can't be read may be whole, so nothing is changed until it can.

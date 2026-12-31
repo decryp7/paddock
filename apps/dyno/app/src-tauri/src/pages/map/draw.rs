@@ -7,7 +7,8 @@ use crate::pages::paint::{light, mix, word};
 use dyno_core::geo::CountryCount;
 use gpui::theme::Theme;
 use gpui::{
-    fill, pattern_slash, point, px, size, App, Background, Bounds, Hsla, Path, PathBuilder, Pixels, Point, SharedString, TextAlign, Window,
+    fill, pattern_slash, point, px, size, App, Background, Bounds, Hsla, Path, PathBuilder, Pixels, Point, SharedString, Size, TextAlign,
+    Window,
 };
 use std::rc::Rc;
 
@@ -174,22 +175,95 @@ fn disc(at: Point<Pixels>, radius: f32, mut path: PathBuilder) -> PathBuilder {
     path
 }
 
-/// Words on a plate of their own, so that they can be read over land and lines. `at` is the middle of their left edge.
-fn plate(words: impl Into<SharedString>, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let t = *Theme::get(cx);
-    let (text, pad) = (t.text.caption, t.space.s1);
-    let words = word(&words.into(), text.size, t.colors.text, window);
-    let whole = size(words.width + pad * 2.0, text.line);
-    let corner = at - point(px(0.0), text.line / 2.0);
-    let plate = fill(Bounds::new(corner, whole), t.colors.surface_1);
-    window.paint_quad(
-        plate
-            .corner_radii(px(4.0))
-            .border_widths(px(1.0))
-            .border_color(t.colors.border_strong),
-    );
-    if let Err(e) = words.paint(corner + point(pad, px(0.0)), text.line, TextAlign::Left, None, window, cx) {
-        log::warn!("words on the map can't be drawn: {e:#}");
+/// Words on a plate of their own, so that they can be read over land and lines.
+struct Words {
+    line: gpui::ShapedLine,
+    size: Size<Pixels>,
+}
+
+impl Words {
+    fn new(words: impl Into<SharedString>, window: &Window, cx: &App) -> Self {
+        let t = Theme::get(cx);
+        let line = word(&words.into(), t.text.caption.size, t.colors.text, window);
+        let size = size(line.width + t.space.s1 * 2.0, t.text.caption.line);
+        Self { line, size }
+    }
+
+    /// `at` is the middle of the left edge.
+    fn paint(self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let t = *Theme::get(cx);
+        let plate = plate(at, self.size);
+        window.paint_quad(
+            fill(plate, t.colors.surface_1)
+                .corner_radii(px(4.0))
+                .border_widths(px(1.0))
+                .border_color(t.colors.border_strong),
+        );
+        let corner = plate.origin + point(t.space.s1, px(0.0));
+        if let Err(e) = self.line.paint(corner, self.size.height, TextAlign::Left, None, window, cx) {
+            log::warn!("words on the map can't be drawn: {e:#}");
+        }
+    }
+}
+
+/// So far right of the own place "You" begins.
+const YOU: f32 = 10.0;
+/// The most room that "You" takes with its dot, from the middle of the dot: to the left, to the right, and up and down.
+const HOME: [f32; 3] = [8.0, 56.0, 10.0];
+
+fn plate(at: Point<Pixels>, size: Size<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(at - point(px(0.0), size.height / 2.0), size)
+}
+
+/// The room of the own dot and its word.
+fn at_home(home: Point<Pixels>) -> Bounds<Pixels> {
+    let [left, right, high] = HOME;
+    Bounds::from_corners(home - point(px(left), px(high)), home + point(px(right), px(high)))
+}
+
+/// Where a word stands at a dot: right of it, or left of it near the edge of the map; above or below when "You" is there.
+fn beside(dot: Point<Pixels>, radius: f32, at_edge: bool, size: Size<Pixels>, home: Option<Point<Pixels>>) -> Point<Pixels> {
+    let aside = if at_edge {
+        -size.width - px(radius + 8.0)
+    } else {
+        px(radius + 8.0)
+    };
+    let at = dot + point(aside, px(0.0));
+    let Some(home) = home.map(at_home).filter(|home| home.intersects(&plate(at, size))) else {
+        return at;
+    };
+    let half = size.height / 2.0 + px(1.0);
+    let high = if dot.y > home.center().y {
+        home.bottom() + half
+    } else {
+        home.top() - half
+    };
+    point(at.x, high)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 515: the word that warns stood below "You" at the own country.
+    #[test]
+    fn the_word_at_a_dot_never_lies_under_you() {
+        let (word, home) = (size(px(58.0), px(16.0)), point(px(300.0), px(200.0)));
+        let mut moved = 0;
+        for away in -70..=70 {
+            for down in -30..=30 {
+                for (at_edge, radius) in [(false, 3.0), (true, 7.0)] {
+                    let dot = home + point(px(away as f32), px(down as f32));
+                    let at = beside(dot, radius, at_edge, word, Some(home));
+                    assert!(!plate(at, word).intersects(&at_home(home)), "{away} {down} {at_edge}");
+                    let alone = beside(dot, radius, at_edge, word, None);
+                    assert_eq!((at.x, alone.y), (alone.x, dot.y));
+                    assert!((at.y - dot.y).abs() <= px(40.0), "it stays at its dot");
+                    moved += u32::from(at != alone);
+                }
+            }
+        }
+        assert!(moved > 1000, "{moved}");
     }
 }
 
@@ -244,20 +318,21 @@ pub(super) fn map(world: &Drawn, scene: &Scene, counts: &[CountryCount], marked:
         paint(disc(at, radius, PathBuilder::fill()), c.text, window);
     }
     if many.is_none() {
+        let home = scene.home.map(|home| fit.at(home));
         for spot in &flags {
-            let at = fit.at(spot.at);
-            let aside = if spot.at.x > 0.85 { -64.0 } else { radius(spot.step) + 8.0 };
-            plate("flagged", at + point(px(aside), px(0.0)), window, cx);
+            let words = Words::new("flagged", window, cx);
+            let at = beside(fit.at(spot.at), radius(spot.step), spot.at.x > 0.85, words.size, home);
+            words.paint(at, window, cx);
         }
     }
     if let Some(home) = scene.home.map(|home| fit.at(home)) {
         paint(disc(home, 6.0, PathBuilder::fill()), c.surface_1, window);
         paint(disc(home, 6.0, PathBuilder::stroke(px(3.0))), c.text, window);
-        plate("You", home + point(px(10.0), px(0.0)), window, cx);
+        Words::new("You", window, cx).paint(home + point(px(YOU), px(0.0)), window, cx);
     }
     if let Some(words) = many {
         let corner = point(px(-fit.half), px(-fit.half * tall() as f32 + 12.0));
-        plate(words, fit.middle + corner, window, cx);
+        Words::new(words, window, cx).paint(fit.middle + corner, window, cx);
     }
     if let Some(spot) = marked.and_then(|i| scene.spots.get(i)) {
         let away = radius(spot.step) + if spot.flagged { 7.5 } else { 3.0 };
