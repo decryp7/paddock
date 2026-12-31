@@ -710,8 +710,10 @@ jobs:
           filter=()
           if [ -n "$FILTER" ]; then echo "::notice::nextest runs only the selected tests (a rerun's failed tests, or the plan's smoke set or affected targets): $FILTER"; filter=(-E "$FILTER" --no-tests=warn)
           elif [ -n "$TEST_FILTER" ]; then echo "::notice::nextest filter (the packages this change reaches): $TEST_FILTER"; filter=(-E "$TEST_FILTER" --no-tests=fail); fi
-          # A test that could not look is no pass (rule 109).
-          ../dev ci step --name "Tests" --kind test --must-look -- cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --no-fail-fast ${filter[@]+"${filter[@]}"}
+          # A test that could not look is no pass (rule 109). On Windows the pictures can't: GPUI 0.3 draws no window off the screen there
+          # (`current_headless_renderer`). Linux and macOS look at all of them, and the step names each one.
+          must=(--must-look); if [ "$RUNNER_OS" = Windows ]; then must=(); fi
+          ../dev ci step --name "Tests" --kind test ${must[@]+"${must[@]}"} -- cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --no-fail-fast ${filter[@]+"${filter[@]}"}
 
       # The same tests with their line coverage, in the nightly, a release and a tag, as the job `crates` does it: no library below 90 %.
       - name: Coverage (each library >= 90 % lines)
