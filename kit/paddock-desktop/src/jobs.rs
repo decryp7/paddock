@@ -36,6 +36,11 @@ pub trait Owner: 'static {
 
     /// Tells a job to stop. The error says why it couldn't be told.
     fn cancel(&self, id: JobId, cx: &mut App) -> Task<Result<(), SharedString>>;
+
+    /// Whether a page of this program waits for what the job brings, and so says itself how it ended. No message is needed then.
+    fn is_awaited(&self, _job: &JobSnapshot, _cx: &App) -> bool {
+        false
+    }
 }
 
 impl Owner for Arc<JobRegistry> {
@@ -251,7 +256,8 @@ impl Jobs {
     fn is_seen(&self, key: Key, cx: &App) -> bool {
         let Some(active) = cx.active_window() else { return false };
         let mut shown = self.shown.values();
-        shown.any(|(window, of)| *window == active.window_id() && of.is_none_or(|of| of == key))
+        let is_awaited = || self.known.get(&key).is_some_and(|known| self.owner.is_awaited(&known.job, cx));
+        shown.any(|(window, of)| *window == active.window_id() && of.is_none_or(|of| of == key)) || is_awaited()
     }
 
     /// Nobody will say any more how this job ended.
