@@ -9,6 +9,8 @@ pub const NAME: &str = "Paddock Dyno";
 pub const ID: &str = "net.decryptology.paddock.dyno";
 /// The short name: the folders on Linux, the log files.
 pub const SHORT: &str = "paddock-dyno";
+/// The folder of the programs on Linux, as the package installs them.
+pub const LINUX_FOLDER: &str = "/usr/lib/paddock-dyno";
 /// The window's program.
 pub const WINDOW: &str = "paddock-dyno";
 /// The agent's program.
@@ -111,7 +113,7 @@ pub struct HelperNames {
 impl HelperNames {
     /// The program's file as a package installs it on Linux.
     pub fn linux_program(&self) -> std::path::PathBuf {
-        format!("/usr/bin/{}", self.program).into()
+        std::path::Path::new(LINUX_FOLDER).join(self.program)
     }
 }
 

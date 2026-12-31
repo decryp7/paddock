@@ -20,7 +20,8 @@ use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
 use paddock_service::privileged::{
     assess as assess_installed, backend_for, layout, run_elevated, start_kind, Assessment, BundledHelper, Cause, ElevationError,
-    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
+    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProgramFolders, ProtectedFiles, Report, Roots, SignatureCheck,
+    SourceVerifier,
 };
 use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use paddock_service::{Elevator, ServiceError, Start, Switch, System};
@@ -124,7 +125,11 @@ pub fn install_roots(folders: &dyn KnownFolders) -> Result<Roots, ServiceError> 
 /// # Errors
 /// Never for the constant spec; the error type is the layout's.
 pub fn helper_layout(os: Os, roots: &Roots) -> Result<Layout, ServiceError> {
-    layout(os, &spec(), HELPER.program_folder, roots)
+    let folders = ProgramFolders {
+        windows: HELPER.program_folder,
+        linux: dyno_core::names::LINUX_FOLDER,
+    };
+    layout(os, &spec(), folders, roots)
 }
 
 /// What to tell the user before the OS prompt (ADR 0027 R1: the prompt does not always name Dyno).

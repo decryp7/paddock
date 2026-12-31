@@ -192,7 +192,10 @@ mod tests {
             Some(PathBuf::from("/Applications/Dyno.app"))
         );
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        assert_eq!(app_location(Path::new("/usr/bin/paddock-dyno-helper")).is_some(), cfg!(windows));
+        assert_eq!(
+            app_location(Path::new("/usr/lib/paddock-dyno/paddock-dyno-helper")).is_some(),
+            cfg!(windows)
+        );
     }
 
     fn watch(present: Arc<AtomicBool>, removed: Arc<AtomicUsize>, clock: Arc<FakeClock>) -> Watch {
