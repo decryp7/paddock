@@ -2,23 +2,23 @@
 
 ## [1.2.0] - 2026-11-21
 
-Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to it: install it by hand, once. After that it updates itself.
+Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to it: install it by hand, once. After that it can update itself.
 
 ### Before you install
 
 - The new Dyno is a program of its own, with its own folders. At its first start it copies what the earlier Dyno measured, and only reads the earlier files. If the copy doesn't work, the page Health says why, and Dyno tries again at its next start.
-- On Debian and Ubuntu, remove the earlier package first: `sudo apt remove dyno`. The system doesn't allow both. Your data stays in your home folder.
-- On macOS and Windows both can be installed and run side by side, but then both measure. When you are happy with the new one, turn off the administrator helper and the start at login in the earlier Dyno, quit it and uninstall it.
+- On Debian and Ubuntu, first turn off "Launch at login" in the earlier Dyno and choose "Quit and stop measuring". Otherwise it goes on in the background until you log out. Then remove its package: `sudo apt remove dyno`. The system doesn't allow both. Your data stays in your home folder.
+- On macOS, on Windows and with the AppImage, both can run side by side, but then both measure. When you are happy with the new one, turn off the administrator helper and "Launch at login" in the earlier Dyno, choose "Quit and stop measuring", and uninstall it or delete its AppImage.
 
 ### After the first start
 
 - These come along: measurements, notes on alarms, results of benchmarks, settings, your alarm rules, the dashboard and your lists of internet addresses. Alarms that you silenced stay silent.
-- These come along switched off, so that two Dynos never act at the same time: Start at login, sleep when idle, sleep or shut down at a time of day, and planned wakes. Switch on what you want. Planned wakes come without the other computers that they woke; choose those again.
+- These come along switched off, so that two Dynos never act at the same time: Start at login, sleep when idle, sleep or shut down at a time of day, and planned wakes. Switch on what you want. Until "Start at login" is on, nothing is measured before you open Dyno. Planned wakes come without the other computers that they woke; choose those again.
 - These stay behind, and you set them up again: computers for Wake-on-LAN and their passwords, the switches and keys of AI access, plugins, the look of the window and saved disk maps. The administrator helper is off until you turn it on.
 - A list that is fetched from an address which may hold a key is switched off. Add it again with its whole address.
 - The page Health shows a note with what came along, what is switched off and what stayed behind, until you choose "Close" there.
-- On a Mac, check your limits for the disk speed in "Keep awake" and "Sleep when idle". Earlier versions counted the internal drive twice, so the same work now shows about half the speed. A copy that kept the Mac awake may not do so any more. Older values in the history stay as they were measured.
-- Scripts need a look. `dyno-agent status` is now `dyno agent status`, and so are the others. `DYNO_DATA_DIR` is now `PADDOCK_DYNO_DATA_DIR`. `dyno idle --json` answers `{"idle": ..., "timed": ...}`. `dyno status --json` says `null` for `dynoCpuPercent` and `uptimeSecs` when Dyno doesn't know them. Other answers in JSON now carry the time when they were read. On macOS and Windows an old link to `dyno` still starts the earlier one.
+- On a Mac, check two limits for the disk speed: "Busy means disk above" under Settings > Keep awake, and the one under Power > Sleep and shut down, "When nobody uses the computer". Earlier versions counted the internal drive twice, so the same work now shows about half the speed. A copy that kept the Mac awake may not do so any more. Older values in the history stay as they were measured.
+- Scripts need a look. `dyno-agent status` is now `dyno agent status`, and so are the others. `DYNO_DATA_DIR` is now `PADDOCK_DYNO_DATA_DIR`. `dyno idle --json` answers `{"idle": ..., "timed": ...}`. `dyno status --json` says `null` for `dynoCpuPercent`, `uptimeSecs`, `networkDownBps` and `networkUpBps` when Dyno doesn't know them. `dyno counters list` and `dyno counters search` with `--json` put the answer into `value`, beside the time when it was read. AI programs get that time as `readAtMs`. In `dyno snapshot` some values now say whether they could be read. On macOS and Windows an old link to `dyno` still starts the earlier one.
 
 ### New
 
@@ -42,7 +42,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - The first value of the network, the disks and each program is "not known", because a speed needs two readings. Before, a drive that you plugged in could show one huge value.
 - The dashboard's widget "Issues" is now called "Unusual behaviour". It looks for memory that only grows, spikes that come back and apps that restart. Crashes and errors are on the page Issues.
 - On the page Processes, the bar behind the memory compares each row with the largest in the list. Before, it was full from 2 GB on.
-- Health no longer says "Nothing needs your attention" when it could not check something. It lists what was not checked.
+- The Health card of the Dashboard no longer says "Nothing needs your attention" when Dyno could not check something. It says "Nothing found in what Dyno could check."
 - "Report a problem" keeps private network addresses, because they say nothing about who you are. Public addresses are still replaced.
 - Each icon in the menu bar or on the taskbar has a style that you can change. On Windows, Dyno says how to keep a new icon on the taskbar.
 - The order of the icons and of the popup is changed with "Move up" and "Move down", no longer by dragging.
@@ -59,7 +59,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - The popup no longer says "All clear" when some alarms could not be read.
 - A laptop with two batteries shows the charge of both together, and alarms use it too. Before, Dyno read only the first one.
 - A folder that a disk test left behind is removed later, also when the drive was pulled out during the test. Before, Dyno could forget it, with gigabytes in it.
-- When the system doesn't say how many processors there are, a benchmark is not run and says why. Before, the result of one processor was kept as that of all.
+- When the system doesn't say how many processors there are, the benchmarks of the processor and the memory are not run and say why. Before, the result of one processor was kept as that of all.
 - The weekly report no longer makes up what it does not know, such as "no change" for a week without a score to compare with.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any.
 - "Remove duplicates" of an IP list keeps your comments. A list that can't be saved says so, and a damaged file with the lists is kept.
@@ -67,6 +67,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - With "Start at login" on, macOS and Linux no longer start an agent again and again while Dyno's own runs.
 - Quit no longer waits for a search through the system's logs, and no program that was reading for Dyno runs on afterwards.
 - A program that starts at login shows "not known" when the system doesn't tell whether it is on. Before, one that was turned off could show as on.
+- On macOS, Health names each file of a start-up item that could not be read, with the reason. Before, such an item was missing from the list without a word.
 - An administrator helper that you switched off in the system's settings stays off when Dyno updates. When Windows refuses a step of the helper, the message says where the reason stands.
 - On Linux in another language than English, Dyno understands the system's tools.
 - "Report a problem" removes a Windows user folder's name completely, also when it has several words.
