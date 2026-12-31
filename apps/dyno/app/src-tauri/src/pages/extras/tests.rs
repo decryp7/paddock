@@ -541,3 +541,28 @@ fn before_the_first_recorded_start_up_the_page_says_so(cx: &mut TestAppContext) 
     main.click("read-boot");
     stage.until("it is there", || !main.shows(super::boot::NOTHING_RECORDED));
 }
+
+/// The table shows the whole text of a cell itself, so no page can forget it.
+#[gpui::test]
+fn a_version_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
+    if cfg!(windows) {
+        paddock_testkit::not_measured!(
+            "GPUI measures no text in memory on Windows",
+            "the runs on macOS and Linux measure it"
+        );
+    }
+    let (stage, main) = extras(cx);
+    let long = format!("player\t1.0-{}\tMade-up Studio\n", "0ubuntu22.04.1+".repeat(8));
+    stage.agent.tools("linux", Tools::new([("dpkg-query", long.as_str())]));
+    main.click("tab-inventory");
+    stage.until("the list is read", || main.shows("row-0"));
+    let whole = |away: f32| {
+        let row = main.bounds("row-0").unwrap();
+        main.point_at("row-0", f32::from(row.size.width) * away, 0.0);
+        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        stage.cx.run_until_parked();
+        main.shows("whole-text")
+    };
+    assert!(!whole(-0.45), "the name has room");
+    assert!(whole(0.0), "the version has not");
+}

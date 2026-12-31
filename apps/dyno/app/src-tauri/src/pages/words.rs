@@ -81,6 +81,14 @@ impl Short {
         }
     }
 
+    /// For a cell of a table. `None`: the table draws the words itself, and shows all of them when they are cut.
+    pub fn cell(&self, cx: &App) -> Option<AnyElement> {
+        match self {
+            Self::Says(_) => None,
+            Self::Nothing | Self::NotKnown(_) => Some(self.draw(cx)),
+        }
+    }
+
     /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button.
     pub fn draw(&self, cx: &App) -> AnyElement {
         match self.sign() {

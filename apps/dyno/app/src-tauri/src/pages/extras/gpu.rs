@@ -15,6 +15,8 @@ use paddock_desktop::state::Instead;
 pub(super) struct Gpu {
     read: Entity<Asked<OnGpu>>,
     list: List,
+    /// The list has a column for the memory.
+    memory: bool,
     _hears: [Subscription; 2],
 }
 
@@ -44,15 +46,11 @@ impl Question for OnGpu {
 
 impl Gpu {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let columns = vec![
-            wide("process", "Process", 1.0).always(),
-            fixed("load", "GPU load", 140.0).number(),
-            fixed("memory", "GPU memory", 140.0).number(),
-        ];
         let read = Asked::<OnGpu>::kept(cx);
         read.update(cx, |read, cx| read.first(OnGpu, cx));
         let mut tab = Self {
-            list: list(columns, None, "", cx),
+            list: processes(true, cx),
+            memory: true,
             _hears: hears(&read, Self::sees, cx),
             read,
         };
@@ -62,7 +60,12 @@ impl Gpu {
 
     fn sees(&mut self, cx: &mut Context<Self>) {
         let report = answered(&self.read, cx);
+        let memory = report.is_none_or(|r| names_memory(&r.processes));
         let lines = report.map(|r| r.processes.iter().map(|p| process(p, Region::get(cx))).collect());
+        if memory != self.memory {
+            self.memory = memory;
+            self.list = processes(memory, cx);
+        }
         self.list.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
     }
@@ -105,6 +108,17 @@ impl Render for Gpu {
     }
 }
 
+/// Not every system says how much memory a process has on the graphics chip. A column in which nothing is known helps nobody.
+fn names_memory(processes: &[GpuProcess]) -> bool {
+    processes.is_empty() || processes.iter().any(|p| p.memory_bytes.is_some())
+}
+
+fn processes(memory: bool, cx: &mut App) -> List {
+    let mut columns = vec![wide("process", "Process", 1.0).always(), fixed("load", "GPU load", 140.0).number()];
+    columns.extend(memory.then(|| fixed("memory", "GPU memory", 140.0).number()));
+    list(columns, None, "", cx)
+}
+
 fn process(process: &GpuProcess, region: &Region) -> Line {
     let bytes = process.memory_bytes;
     vec![
@@ -136,5 +150,13 @@ mod tests {
         };
         assert_eq!(of(None), "Player | 12 % | not known");
         assert_eq!(of(Some(0)), "Player | 12 % | 0 B");
+        let with = |memory_bytes| GpuProcess {
+            pid: 7,
+            name: "Player".into(),
+            gpu_percent: 12.4,
+            memory_bytes,
+        };
+        assert!(!names_memory(&[with(None), with(None)]), "Windows and macOS name none");
+        assert!(names_memory(&[with(None), with(Some(0))]) && names_memory(&[]));
     }
 }

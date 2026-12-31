@@ -254,7 +254,7 @@ impl Rows for Lines {
         let cell = self.cell_at(place, column)?;
         match &cell.look {
             Look::Words => None,
-            Look::Short(short) => Some(short.draw(cx)),
+            Look::Short(short) => short.cell(cx),
             Look::Badge(tone) => Some(badge(cell.words.clone(), *tone, cx).into_any_element()),
             Look::File(name) => {
                 let (folder, name) = cell.words.split_at(*name);

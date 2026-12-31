@@ -38,6 +38,8 @@ pub(super) struct Inventory {
     read: Entity<Asked<Installed>>,
     report: Entity<Report>,
     list: List,
+    /// The list has a column for the publisher.
+    publishers: bool,
     search: Entity<InputState>,
     menu: menu::Open,
     _hears: [Subscription; 4],
@@ -75,21 +77,13 @@ impl Question for Installed {
 
 impl Inventory {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let columns = vec![
-            wide("name", "Name", 2.0).always().sorts(Order::Up),
-            fixed("version", "Version", 190.0).from_width(520.0).sorts(Order::Up),
-            wide("publisher", "Publisher", 1.5).from_width(640.0).sorts(Order::Up),
-        ];
-        let by_name = Sort {
-            column: "name",
-            order: Order::Up,
-        };
         let (read, report) = (Asked::<Installed>::kept(cx), kept::<Report>(cx));
         read.update(cx, |read, cx| read.first(Installed, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search installed software"));
         let [came, draws] = hears(&read, Self::sees, cx);
         let mut tab = Self {
-            list: list(columns, Some(by_name), "Nothing matches. Try a shorter name or the publisher.", cx),
+            list: programs_table(true, cx),
+            publishers: true,
             _hears: [
                 came,
                 draws,
@@ -112,7 +106,15 @@ impl Inventory {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let lines = answered(&self.read, cx).map(|s| s.items.iter().map(line).collect());
+        let software = answered(&self.read, cx);
+        let publishers = software.is_none_or(|s| names_publishers(&s.items));
+        let lines = software.map(|s| s.items.iter().map(line).collect());
+        if publishers != self.publishers {
+            self.publishers = publishers;
+            self.list = programs_table(publishers, cx);
+            let search = self.search.read(cx).value().to_string();
+            self.list.searches(&search, cx);
+        }
         self.list.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
     }
@@ -231,6 +233,29 @@ impl Render for Inventory {
     }
 }
 
+/// Not every system says who made a program. A column in which nothing is known helps nobody.
+fn names_publishers(items: &[SoftwareItem]) -> bool {
+    items.is_empty() || items.iter().any(|item| item.publisher.is_some())
+}
+
+fn programs_table(publishers: bool, cx: &mut App) -> List {
+    let mut columns = vec![
+        wide("name", "Name", 2.0).always().sorts(Order::Up),
+        fixed("version", "Version", 190.0).from_width(520.0).sorts(Order::Up),
+    ];
+    let nothing = if publishers {
+        columns.push(wide("publisher", "Publisher", 1.5).from_width(640.0).sorts(Order::Up));
+        "Nothing matches. Try a shorter name or the publisher."
+    } else {
+        "Nothing matches. Try a shorter name."
+    };
+    let by_name = Sort {
+        column: "name",
+        order: Order::Up,
+    };
+    list(columns, Some(by_name), nothing, cx)
+}
+
 fn line(item: &SoftwareItem) -> Line {
     let named = |text: &Option<String>| short(Short::or(text.clone(), "The system's list does not name it."));
     vec![words(item.name.clone()), named(&item.version), named(&item.publisher)]
@@ -275,6 +300,18 @@ mod tests {
             publisher: Some("Studio".into()),
         };
         assert_eq!(super::super::tests::line(&line(&item)), "Player | not known | Studio");
+    }
+
+    #[test]
+    fn publishers_have_a_column_where_the_system_names_any() {
+        let item = |publisher: Option<&str>| SoftwareItem {
+            name: "Player".into(),
+            version: None,
+            publisher: publisher.map(Into::into),
+        };
+        assert!(!names_publishers(&[item(None), item(None)]));
+        assert!(names_publishers(&[item(None), item(Some("Studio"))]));
+        assert!(names_publishers(&[]), "nobody has said anything yet");
     }
 
     /// A list that the agent has kept never looks as if it was read for this question (381).

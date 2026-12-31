@@ -61,7 +61,7 @@ impl Measured {
     /// What the numbers mean.
     fn about(self) -> String {
         let traffic = self.network.then_some("Traffic is counted since each app started.");
-        let energy = "Energy impact is the system's own score at the time of the reading. A higher one uses the battery up sooner.";
+        let energy = "Energy impact is the system's own score at the time of the reading. A higher one uses the battery up sooner. Only the 40 processes with the highest score are counted.";
         let energy = self.energy.then_some(energy);
         traffic.into_iter().chain(energy).collect::<Vec<_>>().join(" ")
     }
