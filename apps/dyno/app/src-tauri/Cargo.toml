@@ -48,6 +48,8 @@ paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-mcp = { path = "../../../../crates/paddock-mcp" }
 # The shared launchd readers and the repair decision (a pending or running job is never stale).
 paddock-service = { path = "../../../../crates/paddock-service" }
+# What fetches a new version of Dyno.
+paddock-download = { path = "../../../../crates/paddock-download" }
 paddock-updater = { path = "../../../../crates/paddock-updater" }
 # The per-machine hand-off's contract (which download `apply-update` accepts, its exit codes' sentences) and the installer lock
 # (ADR 0053 section 4), wired up in `per_machine`.
@@ -105,6 +107,10 @@ workspace = true
 # Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
 # paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes);
 # `home_dir` (the user's folder). None is a repository file outside the globs.
+# `src/app/tests.rs` compares this app's sources with the sample's, and the updates' tests read a package that was signed for tests.
 test-reads = [
+    "apps/dyno/app/src-tauri/src/**",
     "apps/dyno/crates/dyno-agent/src/service/**",
+    "crates/paddock-updater/tests/fixtures/**",
+    "kit/sample/src/**",
 ]

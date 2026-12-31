@@ -103,25 +103,37 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::made(cx, true, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {}, None)
     }
 
     /// On a desktop that has no place for icons.
     pub(super) fn without_icons(cx: &TestAppContext) -> Self {
-        Self::made(cx, false, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, false, &serde_json::json!({}), |_, _| {}, None)
     }
 
     /// A start with what an earlier run left in the data folder and with the system.
     fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
-        Self::made(cx, true, &serde_json::json!({}), earlier)
+        Self::made(cx, true, &serde_json::json!({}), earlier, None)
     }
 
     /// These settings are there from an earlier run.
     pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
-        Self::made(cx, true, settings, |_, _| {})
+        Self::made(cx, true, settings, |_, _| {}, None)
     }
 
-    fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+    /// A Dyno that gets newer versions this way.
+    pub(super) fn that_updates(cx: &TestAppContext, new: NewVersions) -> Self {
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {}, Some(new))
+    }
+
+    /// Without `new` it never looks for another version, also in a build with the real key.
+    fn made(
+        cx: &TestAppContext,
+        has_icons: bool,
+        settings: &serde_json::Value,
+        left: impl FnOnce(&std::path::Path, &FakeLogin),
+        new: Option<NewVersions>,
+    ) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -157,7 +169,8 @@ impl Stage {
         let icon = Rc::new(Memory::default());
         icon.refused.set(!has_icons);
         cx.update(|cx| {
-            start(parts, shows, icon.give(), cx).unwrap();
+            let new = new.unwrap_or_else(|| NewVersions::none().unwrap());
+            start(new, parts, shows, icon.give(), cx).unwrap();
             drop(show(cx));
         });
         let mut stage = Self {
@@ -296,7 +309,7 @@ impl Stage {
         self.cx.read(|cx| data::link(cx).read(cx).started().shell.clone())
     }
 
-    fn show(&self) -> Page {
+    pub(super) fn show(&self) -> Page {
         drop(self.cx.update(show));
         self.main()
     }
@@ -1024,4 +1037,35 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
 fn quit_in_the_menu_is_named_as_each_system_does_it() {
     assert_eq!(quit_in_the_menu(true), "Quit Paddock Dyno");
     assert_eq!(quit_in_the_menu(false), "Quit Dyno");
+}
+
+/// Updates, past messages and "Prepare removal" were each missed once: the kit had them, the sample used them, and Dyno didn't.
+#[test]
+fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let left_out = [
+        ("notices::List", "being built, roadmap 937 (840)"),
+        ("removal", "being built, roadmap 937 (841)"),
+        ("safe_mode", "being built, roadmap 937 (842)"),
+        ("dock", "Dyno has pages, and no panels to move"),
+        ("frame::Activity", "one list of pages at the side, and no places above it"),
+        ("sidebar::Mark", "no page has a mark in that list"),
+        ("health::List", "the bar at the bottom shows the faults"),
+        ("jobs::List", "the bar at the bottom shows the work that runs"),
+        ("jobs::Kind", "the agent says what each work is"),
+        ("app::Open", "Dyno opens no files"),
+        ("dialogs::form", "Dyno's own dialogs bring their fields"),
+        (
+            "save::save",
+            "the agent writes the file, so only the place is asked: save::ask_where",
+        ),
+        ("settings::change_look", "the look is chosen in the settings"),
+        ("tray::MAX_ITEMS", "the agent keeps the list of items, with its own limit"),
+        ("health::Cause", "taken from paddock-health"),
+        ("health::RepairAction", "taken from paddock-health"),
+        ("health::ServiceSpec", "taken from paddock-health"),
+        ("jobs::JobRegistry", "taken from paddock-jobs"),
+        ("report::AppInfo", "taken from paddock-diag"),
+    ];
+    paddock_desktop::same_as_sample::check(&source, &left_out).unwrap_or_else(|faults| panic!("{faults}"));
 }

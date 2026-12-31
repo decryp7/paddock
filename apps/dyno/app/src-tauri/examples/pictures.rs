@@ -747,7 +747,14 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
     };
     let icon = Rc::new(Memory::default());
     studio.update(|cx| {
-        app::start(parts, Arc::new(FakeToaster::default()), icon.give(), cx).unwrap();
+        app::start(
+            app::NewVersions::none().unwrap(),
+            parts,
+            Arc::new(FakeToaster::default()),
+            icon.give(),
+            cx,
+        )
+        .unwrap();
         drop(app::show(cx));
         settings::change_look(look, cx);
         cx.set_reduce_motion(true);

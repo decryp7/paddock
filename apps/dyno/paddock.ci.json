@@ -77,6 +77,11 @@
   "hostTests": {},
   "textAudits": [
     {
+      "package": "dyno-app",
+      "test": "app::tests::dyno_uses_all_of_the_kit_that_the_sample_uses",
+      "reads": ["kit/sample/src/**"]
+    },
+    {
       "package": "dyno-platform",
       "test": "only_tables_for_other_systems_turn_the_keychain_adapter_on",
       "reads": ["crates/**/Cargo.toml"]

@@ -19,11 +19,12 @@ use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Entity, Global, Result, SharedString};
-use paddock_desktop::about::{About, RecordStore};
+use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
+use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
 use paddock_desktop::windows::{self, LastWork, Showing, Worked};
 use paddock_desktop::{about, health, jobs, palette, report, settings, updates};
@@ -33,12 +34,15 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+mod new_versions;
 mod warning;
+
+pub use new_versions::NewVersions;
 
 /// So long the end waits for the agent.
 const END: Duration = Duration::from_secs(10);
 
-/// What the kit has to know about Dyno. It never updates itself yet.
+/// What the kit has to know about Dyno. A build without the key for updates, as every one that is no release, never updates itself.
 fn spec() -> Spec {
     Spec {
         id: names::SHORT,
@@ -46,7 +50,7 @@ fn spec() -> Spec {
         version: VERSION,
         accent: Accent::MAGENTA,
         schemes: &[],
-        updates: None,
+        updates: updates::Published::new(names::ID, crate::UPDATE_KEY, crate::UPDATE_FEED),
     }
 }
 
@@ -81,7 +85,9 @@ fn run_windows() -> ExitCode {
         let toaster = Arc::new(notices::Native::new(names::ID, names::NAME, cx));
         let parts = |bridge, pixels, hub, jobs| Parts::installed(Dirs::current(), bridge, pixels, hub, jobs);
         let icon = |events, cx: &App| -> Rc<dyn Icon> { Rc::new(tray::Native::new(tray_edge::PICTURES, events, cx)) };
-        self::start(parts, toaster, icon, cx)?;
+        let data = Program::get(cx).map(|p| p.dirs.data().to_owned());
+        let data = data.ok_or_else(|| std::io::Error::other("the folder for Dyno's data is not known"))?;
+        self::start(NewVersions::of(&spec(), &data)?, parts, toaster, icon, cx)?;
         // Without an icon nobody would find a Dyno that starts hidden, so the window shows then.
         Ok((!Program::starts_hidden(cx)).then(|| show(cx)))
     };
@@ -124,21 +130,23 @@ pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
     cx.global::<Dyno>().jobs.clone()
 }
 
-/// Starts Dyno's own part without a window. `parts` gives what the agent's link works with, and `icon` what shows the icons.
+/// Starts Dyno's own part without a window. `parts` gives what the agent's link works with, and `icon` what shows the icons. `new` says where
+/// newer versions come from.
 ///
 /// # Errors
 /// The data folder is refused, or a part of the kit or the link did not start.
 pub fn start(
+    new: NewVersions,
     parts: impl FnOnce(Arc<dyn Front>, Arc<dyn TrayPixels>, Hub, Arc<paddock_jobs::JobRegistry>) -> Parts,
     toaster: Arc<dyn Toaster>,
     icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>,
     cx: &mut App,
 ) -> Result<()> {
     gpui::init(Look::new(Accent::MAGENTA), cx)?;
-    start_settings(cx)?;
+    start_settings(new.section(), cx)?;
     layout::start(cx);
     menus(cx)?;
-    start_about(cx)?;
+    start_about(new, cx)?;
     let hub = Hub::default();
     let (watched, news) = health::watched(hub.services())?;
     hub.attach_health(watched.clone());
@@ -201,8 +209,15 @@ impl paddock_desktop::login::Item for StartAtLogin {
     }
 }
 
-/// Shows the main window, also when it was closed.
+/// Shows the main window, also when it was closed. The first time after an update "What's new" comes with it.
 pub fn show(cx: &mut App) -> Showing {
+    let showing = show_alone(cx);
+    drop(about::news_after_update(cx));
+    showing
+}
+
+/// The main window with nothing in front of it.
+fn show_alone(cx: &mut App) -> Showing {
     let sizes = Sizes {
         default: (1280.0, 800.0),
         min: (900.0, 600.0),
@@ -226,25 +241,27 @@ fn what_quitting_ends(os: &str) -> &'static str {
     }
 }
 
-fn start_settings(cx: &mut App) -> Result<()> {
+fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
     let login = paddock_desktop::login::section();
     let about = format!("{} {}", login.description, what_quitting_ends(std::env::consts::OS));
     settings.register(Arc::new(login.describe(about)))?;
+    settings.register(Arc::new(updates))?;
     settings.register(Arc::new(ai_access::section()))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }
 
-fn start_about(cx: &mut App) -> Result<()> {
-    let folder = Program::get(cx).map(|p| p.dirs.data().to_owned());
-    let records = Arc::new(RecordStore::new(folder.as_deref()));
-    let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
-    for (id, title, text) in LEGAL {
-        facts = facts.legal(id, title, text)?;
-    }
-    about::start(facts, cx)
+fn start_about(new: NewVersions, cx: &mut App) -> Result<()> {
+    let facts = |records| {
+        let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
+        for (id, title, text) in LEGAL {
+            facts = facts.legal(id, title, text)?;
+        }
+        Ok(facts)
+    };
+    new.start(facts, cx)
 }
 
 /// The app's own folders. `dyno mcp` looks in them for the way to this window, so the agent's folder below them would not do.
@@ -463,6 +480,7 @@ fn menus(cx: &mut App) -> Result<()> {
     let app = [
         Entry::from(about),
         news.into(),
+        updates::command().into(),
         Entry::Separator,
         settings.into(),
         Entry::Separator,

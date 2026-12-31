@@ -1,0 +1,206 @@
+//! Dyno's updates over a network that is in memory. No address is ever asked, and what installs only notes that it was called.
+
+use super::super::tests::Stage;
+use super::*;
+use crate::testrig::InProcess;
+use crate::{UPDATE_FEED, VERSION};
+use dyno_core::names;
+use gpui::test_support::Page;
+use gpui::{OwnedMenuItem, TestAppContext};
+use paddock_desktop::settings;
+use paddock_desktop::updates::{Error, Installer, Installs, Product, Published, UpdateKey, UpdaterConfig};
+use paddock_download::{Config as Fetching, Get, Response, Transport, TransportError};
+use paddock_updater::{Package, Target};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// What `paddock-updater` signed with a throw-away key for its own tests.
+fn fixture(name: &str) -> PathBuf {
+    let own = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    own.join("../../../../crates/paddock-updater/tests/fixtures").join(name)
+}
+
+fn text(name: &str) -> String {
+    std::fs::read_to_string(fixture(name)).unwrap().trim().to_owned()
+}
+
+/// A shelf with one release, which notes every address that it is asked for.
+#[derive(Clone, Default)]
+struct Shelf(Arc<Mutex<Vec<String>>>);
+
+impl Transport for Shelf {
+    fn get(&self, asked: &Get<'_>) -> Result<Response, TransportError> {
+        self.0.lock().unwrap().push(asked.url.to_owned());
+        let body = if asked.url.ends_with("latest.json") {
+            let target = Target::current(None).keys().pop().unwrap();
+            let package = serde_json::json!({ "url": "https://updates.test/package", "signature": text("update.bin.sig") });
+            serde_json::json!({ "version": "9.9.9", "notes": "Faster.", "platforms": { target: package } })
+                .to_string()
+                .into_bytes()
+        } else {
+            std::fs::read(fixture("update.bin")).unwrap()
+        };
+        let mut answer = Response {
+            status: 200,
+            headers: Default::default(),
+            body: Box::new(std::io::Cursor::new(body.clone())),
+        };
+        answer.headers.content_length = Some(body.len().to_string());
+        Ok(answer)
+    }
+}
+
+impl Shelf {
+    fn asked(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn downloader(&self) -> Arc<Downloader> {
+        Arc::new(Downloader::new(Arc::new(self.clone())).with_config(Fetching {
+            attempts: 1,
+            disk_reserve: 0,
+            ..Fetching::default()
+        }))
+    }
+}
+
+/// Dyno as a release is built, with `key` as its public key, but with this shelf in the place of the network.
+fn dyno(key: Option<&'static str>, folder: &Path, shelf: &Shelf) -> NewVersions {
+    let updates = Published::new(names::ID, key, UPDATE_FEED);
+    let new = NewVersions::of(&Spec { updates, ..spec() }, folder).unwrap();
+    NewVersions {
+        downloader: shelf.downloader(),
+        ..new
+    }
+}
+
+fn choose_check(stage: &Stage) -> Page {
+    let menus = stage.cx.read(|cx| cx.get_menus()).unwrap();
+    let action = menus.into_iter().flat_map(|m| m.items).find_map(|item| match item {
+        OwnedMenuItem::Action { name, action, .. } if name == "Check for updates..." => Some(action),
+        _ => None,
+    });
+    stage.cx.clone().update(|cx| cx.dispatch_action(&*action.expect("the menu has it")));
+    stage.window("settings")
+}
+
+/// With a key it asks the address of the release and shows what is there. Without one it never asks, and says so.
+#[gpui::test]
+fn only_a_build_with_the_key_asks_and_it_asks_the_release(cx: &mut TestAppContext) {
+    let key: &'static str = Box::leak(text("key.pub").into_boxed_str());
+    for (key, shows) in [
+        (Some(key), "Version 9.9.9 is available."),
+        (None, "This copy can't look for new versions."),
+        (Some(""), "This copy can't look for new versions."),
+    ] {
+        let (folder, shelf) = (paddock_testkit::tempdir(), Shelf::default());
+        let stage = Stage::that_updates(cx, dyno(key, folder.path(), &shelf));
+        let page = choose_check(&stage);
+        stage.until("the page says how it stands", || page.shows(shows));
+        let wanted = if key.is_some_and(|k| !k.is_empty()) {
+            vec![UPDATE_FEED.to_owned()]
+        } else {
+            vec![]
+        };
+        assert_eq!(shelf.asked(), wanted, "{shows}");
+        let looks = stage.cx.read(|cx| settings::get(cx)?.values(updates::SECTION)?.bool("autoCheck"));
+        assert_eq!(looks, (!wanted.is_empty()).then_some(true), "on until the person turns it off");
+        stage.cx.quit();
+    }
+}
+
+/// Notes whether Dyno's agent still ran when the installer was called.
+struct Notes {
+    agent: Mutex<Option<InProcess>>,
+    ran: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Installer for Notes {
+    fn install(&self, _: &Package<'_>, _: bool) -> Result<(), Error> {
+        let runs = self.agent.lock().unwrap().as_ref().unwrap().runs();
+        self.ran.lock().unwrap().push(runs);
+        Ok(())
+    }
+    fn starts_the_new_version(&self) -> bool {
+        true
+    }
+}
+
+/// An update that is ready, for a program that installs with [`Notes`].
+fn ready(cx: &TestAppContext, folder: &Path) -> (Stage, Page, Arc<Mutex<Vec<bool>>>) {
+    let shelf = Shelf::default();
+    let channels = vec![Channel::new("stable", "Stable", UPDATE_FEED)];
+    let key = UpdateKey::parse(&text("key.pub")).unwrap();
+    // The package is signed for a program of this name.
+    let product = Product::new("Demo").unwrap();
+    let config = UpdaterConfig::new(product, VERSION, Some(key), channels.clone(), folder.join("updates"));
+    let ran = Arc::<Mutex<Vec<bool>>>::default();
+    let notes = Arc::new(Notes {
+        agent: Mutex::default(),
+        ran: ran.clone(),
+    });
+    let new = NewVersions {
+        channels,
+        config: Config::of_test(config, Installs::With(notes.clone())),
+        downloader: shelf.downloader(),
+        records: Arc::new(RecordStore::new(Some(folder))),
+    };
+    let stage = Stage::that_updates(cx, new);
+    *notes.agent.lock().unwrap() = Some(stage.agent.clone());
+    let page = choose_check(&stage);
+    for button in ["updates-download", "updates-restart"] {
+        stage.until(button, || page.shows(button));
+        if button == "updates-download" {
+            page.click(button);
+        }
+    }
+    (stage, page, ran)
+}
+
+/// On Windows no file of a program that runs can be replaced, and an old agent beside a new window would measure for nobody.
+#[gpui::test]
+fn the_agent_has_ended_before_an_update_is_installed(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready(cx, folder.path());
+    assert!(
+        stage.agent.runs() && ran.lock().unwrap().is_empty(),
+        "nothing is installed while Dyno runs"
+    );
+    page.click("updates-restart");
+    stage.until("it is installed", || !ran.lock().unwrap().is_empty());
+    assert_eq!(*ran.lock().unwrap(), [false]);
+}
+
+/// Whether a service keeps the agent is not known, so it may still run. Nothing is replaced under it, and the page says why.
+#[gpui::test]
+fn an_agent_that_may_still_run_keeps_the_update_away(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready(cx, folder.path());
+    *stage.login.state.lock().unwrap() = Err("The system did not answer.".into());
+    page.click("updates-restart");
+    let says = "Something that the program started didn't end, and the update would replace it. Wait for the current step to finish.";
+    stage.until("it is said", || page.shows(says));
+    assert!(ran.lock().unwrap().is_empty());
+}
+
+/// "What's new" comes once with the main window, also when that opens long after the start.
+#[gpui::test]
+fn after_an_update_the_news_come_once_with_the_window(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let earlier = About::new(names::NAME, "0.0.1", Arc::new(RecordStore::new(Some(folder.path()))));
+    earlier.whats_new_on_start();
+    let stage = Stage::that_updates(cx, dyno(None, folder.path(), &Shelf::default()));
+    let news = || stage.cx.read(|cx| paddock_desktop::windows::get("news", cx));
+    assert!(news().is_some());
+    stage.window("news").vanish();
+    stage.main().vanish();
+    stage.show();
+    assert!(news().is_none(), "once");
+}
+
+/// The key of a release is never in a test, so what the release is built with is looked at here.
+#[test]
+fn a_build_has_updates_exactly_when_it_has_a_key() {
+    let has_key = crate::UPDATE_KEY.is_some_and(|key| !key.is_empty());
+    assert_eq!(spec().updates.is_some(), has_key);
+}
