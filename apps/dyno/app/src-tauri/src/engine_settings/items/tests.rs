@@ -184,10 +184,8 @@ fn what_is_typed_is_saved_when_the_field_is_left(cx: &mut TestAppContext) {
     assert_eq!(unit, "pct");
 }
 
-/// The answer to an own change was on its way for longer than somebody else's change and the reading of it.
-#[gpui::test]
-fn an_older_answer_does_not_take_the_place_of_a_newer_list(cx: &mut TestAppContext) {
-    let stage = Stage::new(cx);
+/// The list of the menu bar in a window without the rest of the settings.
+fn editor(stage: &Stage) -> Entity<Editor<MenuBar>> {
     stage.main();
     let made = Rc::new(RefCell::new(None));
     let keeps = made.clone();
@@ -202,7 +200,14 @@ fn an_older_answer_does_not_take_the_place_of_a_newer_list(cx: &mut TestAppConte
             .update(|cx| windows::show("list", gpui::WindowOptions::default(), cx, build)),
     );
     stage.until("the window is there", || made.borrow().is_some());
-    let editor = made.take().unwrap();
+    made.take().unwrap()
+}
+
+/// The answer to an own change was on its way for longer than somebody else's change and the reading of it.
+#[gpui::test]
+fn an_older_answer_does_not_take_the_place_of_a_newer_list(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let editor = editor(&stage);
     let count = || {
         stage
             .cx
@@ -249,6 +254,46 @@ fn a_space_at_the_end_is_no_unsaved_change(cx: &mut TestAppContext) {
         is_closed() || stage.cx.read(|cx| dialogs::blocking(window, cx)).is_some()
     });
     assert!(is_closed(), "it asks about what is saved");
+}
+
+/// The news of the person's own change may come before its answer.
+#[gpui::test]
+fn an_own_text_with_a_space_is_not_taken_for_the_change_of_somebody_else(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let editor = editor(&stage);
+    stage.until("the list is there", || stage.cx.read(|cx| !editor.read(cx).controls.is_empty()));
+    let mut new = at_the_agent::<MenuBar>(&stage);
+    new.revision += 1;
+    if let MenuBarItem::Number { label, .. } = &mut new.layout.placements[0].widget {
+        *label = "Chip".into();
+    }
+    let name = (new.layout.placements[0].id.clone(), "label");
+    let window = stage.cx.read(|cx| windows::get("list", cx)).unwrap();
+    let mut cx = stage.cx.clone();
+    // In one step, so that the list is there before the answer to the change.
+    let there = window.update(&mut cx, |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            let Some(Control::Text(typed)) = editor.controls.get(&name) else {
+                panic!("no field for the label");
+            };
+            typed.state.clone().update(cx, |state, cx| state.set_value("Chip ", window, cx));
+            editor.stores(&name, window, cx);
+            editor.asked.clone().update(cx, |asked, cx| asked.answer(Ok(new), cx));
+        });
+    });
+    there.unwrap();
+    stage.cx.read(|cx| {
+        let editor = editor.read(cx);
+        let Some(Control::Text(typed)) = editor.controls.get(&name) else {
+            panic!("no field for the label");
+        };
+        assert!(editor.works.is_some(), "its answer is still on its way");
+        assert_eq!(
+            (typed.text(cx), typed.wrong.clone(), typed.is_another),
+            ("Chip".into(), None, false)
+        );
+    });
+    stage.until("it is saved", || label(&stage, 0) == "Chip");
 }
 
 /// As in the other settings: whoever types reads that another program was faster, and only Enter saves over it.
