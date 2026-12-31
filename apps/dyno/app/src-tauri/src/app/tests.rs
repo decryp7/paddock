@@ -1437,3 +1437,10 @@ fn where_there_is_no_helper_the_removal_ends_too(cx: &mut TestAppContext) {
     prepares_removal(&stage, &page);
     assert!(page.shows("removal-quit") && !stage.agent.runs());
 }
+
+/// Two builds of one version, a rehearsal and the release, look different in the About window.
+#[test]
+fn about_names_the_commit_of_the_build() {
+    let facts = about(Some("0123abcd"), Arc::new(RecordStore::new(None))).unwrap();
+    assert_eq!(facts.info().commit.as_deref(), Some("0123abcd"));
+}
