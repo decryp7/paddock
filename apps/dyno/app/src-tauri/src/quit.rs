@@ -401,10 +401,10 @@ pub enum Left {
     TheService,
 }
 
-/// So long a plain Quit may take: the service's work, then the agent, each within its limit. The end of the link and the question whether a
+/// So long a plain Quit may take: the end of a benchmark, the service's work, then the agent, each within its limit. The end of the link and the question whether a
 /// service runs the agent come on top; they take moments, and whoever limits the whole adds something for them.
 pub fn longest_quit(timings: StopTimings) -> Duration {
-    REPAIR_END_WAIT + timings.gone_wait
+    crate::link::REQUEST_TIMEOUT + REPAIR_END_WAIT + timings.gone_wait
 }
 
 /// A plain Quit: the agent ends too, unless a service runs it. It waits until the agent is gone, so call it on a thread of its own.
@@ -412,6 +412,7 @@ pub fn longest_quit(timings: StopTimings) -> Duration {
 /// # Errors
 /// An agent may still run, and why. The app ends all the same.
 pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, String> {
+    end_the_benchmark(&steps.link);
     close(steps, |_| ());
     let service = steps
         .login
@@ -425,6 +426,20 @@ pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, 
     let report = stop_measuring(steps.login.system(None).as_mut(), Ok(None), &mut left, timings)?;
     log::info!(Asked = report.asked; "Quit: no agent holds the data folder any more");
     Ok(Left::Nothing)
+}
+
+/// Nobody could cancel a benchmark any more when a service keeps its agent, and it loads the computer for minutes. The link ends after
+/// this, so the agent is asked first.
+fn end_the_benchmark(link: &crate::link::AgentLink) {
+    if !link.connected() {
+        return log::info!("Quit: no agent answers, so no benchmark is cancelled");
+    }
+    match link.call(dyno_core::protocol::Request::CancelBenchmark) {
+        Ok(_) => log::info!("Quit: a benchmark that runs is cancelled"),
+        Err(e) => {
+            log::warn!(Error = e.message.as_str(); "Quit: the agent didn't say whether it cancelled the benchmark, so one may still run")
+        }
+    }
 }
 
 /// Notes the stop on request for the next start, before anything is stopped: a crash in between still tells the truth.
@@ -1389,5 +1404,54 @@ mod tests {
             assert!(!left.stopped());
             left.stop();
         }
+    }
+
+    /// Starts a benchmark that ends only when somebody cancels it.
+    fn measures(link: &crate::link::AgentLink) {
+        use dyno_core::protocol::{Reply, Request};
+        let start = Request::StartBenchmark {
+            kinds: vec![dyno_core::bench::BenchKind::Cpu],
+            label: "Made-up".into(),
+            group: None,
+            phase: None,
+            disk_mib: None,
+            allow_battery: true,
+            disk_volumes: Vec::new(),
+            allow_network_drives: false,
+            disk_folders: Vec::new(),
+            gpu_adapter: None,
+            sustained_minutes: None,
+            sustained_write_gib: None,
+        };
+        link.call(start).unwrap();
+        paddock_testkit::wait::wait_until(
+            "it measures",
+            || matches!(link.call(Request::Benchmarks), Ok(Reply::Benchmarks(o)) if o.running.is_some()),
+        );
+    }
+
+    /// The agent of a service stays after Quit, and its benchmark must not.
+    #[test]
+    fn a_quit_ends_a_benchmark_that_the_service_would_go_on_with() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = crate::testrig::FakeLogin::new(tmp.path()).with_state(true, true);
+        let (link, left) = with_a_left_agent(&login, tmp.path());
+        left.shared.bench.measure_with(crate::testrig::Measures::until_stopped());
+        measures(&link);
+        assert_eq!(quit_plainly(&mut steps(link, login), StopTimings::default()), Ok(Left::TheService));
+        assert!(!left.stopped());
+        paddock_testkit::wait::wait_until("the benchmark has ended", || left.shared.bench.overview().running.is_none());
+        left.stop();
+    }
+
+    #[test]
+    fn a_quit_ends_a_benchmark_with_its_agent() {
+        let rig = crate::testrig::connected();
+        rig.agent.bench_with(crate::testrig::Measures::until_stopped());
+        measures(&rig.link);
+        let login = crate::testrig::FakeLogin::new(rig.dir());
+        let quits = quit_plainly(&mut steps(rig.link.clone(), login), StopTimings::default());
+        assert_eq!(quits, Ok(Left::Nothing));
+        assert!(!rig.agent_runs());
     }
 }
