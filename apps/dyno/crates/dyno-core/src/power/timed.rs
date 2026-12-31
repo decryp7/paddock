@@ -4,7 +4,7 @@
 //! machine that warns and acts is [`super::idle::IdleMachine`]; it gets an [`Order`], which knows the entry it is from.
 
 use super::idle::IdleAction;
-use super::planned::{due, next_time, Days, Due};
+use super::planned::{due, next_time, still_stands, Days, Due};
 use crate::time::{LocalZone, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -109,21 +109,20 @@ impl TimedAction {
         (self.at_minute, self.repeat) == (other.at_minute, other.repeat)
     }
 
-    fn after(&self, at: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
-        let days = match self.repeat {
+    fn days(&self) -> Days {
+        match self.repeat {
             Repeat::Once | Repeat::Daily => Days::Every,
             Repeat::Weekdays(mask) => Days::Of(mask),
-        };
-        next_time(self.at_minute, days, at, zone)
+        }
     }
 
-    /// Whether the clock of this zone still shows the planned time then, and it is no further away than the time after the next. Otherwise
-    /// the zone was changed, or the clock was set back by days.
+    fn after(&self, at: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
+        next_time(self.at_minute, self.days(), at, zone)
+    }
+
     fn is_armed_well(&self, now: Timestamp, zone: &dyn LocalZone) -> bool {
-        let Some(at) = self.next_at else { return false };
-        let next = self.after(now, zone);
-        let far = next.and_then(|next| self.after(next, zone)).is_some_and(|second| at > second);
-        !far && self.after(at.minus(1), zone) == Some(at)
+        self.next_at
+            .is_some_and(|at| still_stands(at, self.at_minute, self.days(), now, zone))
     }
 }
 

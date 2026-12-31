@@ -12,8 +12,8 @@ use dyno_core::ports::PlatformError;
 use dyno_core::power::awake::{AwakeScope, AwakeSpec, AwakeUntil};
 use dyno_core::power::planned::Due;
 use dyno_core::power::schedule::{
-    advance, armed, fire, tag_of, validate, DynoJob, LastRun, RowState, WakeInput, WakeRoute, WakeRouteState, WakeRow, WakeSchedule,
-    WakesView,
+    advance, armed, fire, has_moved, tag_of, validate, DynoJob, LastRun, RowState, WakeInput, WakeRoute, WakeRouteState, WakeRow,
+    WakeSchedule, WakesView,
 };
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::Timestamp;
@@ -294,7 +294,7 @@ impl WakeCentre {
                 return;
             }
             let mut s = s.clone();
-            let newly_armed = on && s.enabled && s.next_at.is_none();
+            let newly_armed = on && s.enabled && (s.next_at.is_none() || has_moved(&s, now(), &*zone));
             if newly_armed {
                 s = armed(&s, now(), &*zone);
             }
@@ -333,6 +333,23 @@ impl WakeCentre {
         }
     }
 
+    /// The computer is in another time zone now, and the wake comes at the chosen time there. Says whether the page has something new.
+    /// Saved first: at the next start the system's wake is set from what is saved.
+    fn arms_anew(&self, shared: &Shared, mut s: WakeSchedule) -> bool {
+        if let Err(e) = self.save(shared, &mut s) {
+            let why = format!("The time zone changed, and its next time could not be saved. {}", e.message);
+            let known = self.fails(s.id, why.clone());
+            if known.as_ref() == Some(&why) {
+                return false;
+            }
+            log::error!(target: "dyno_agent::wakes", "schedule {}: {why}", s.id);
+            return true;
+        }
+        log::info!(target: "dyno_agent::wakes", "schedule {}: the time zone changed; next wake {:?}", s.id, s.next_at.map(|t| t.0 / 1000));
+        self.sync_one(&s);
+        true
+    }
+
     /// One look at the schedules at `at`: acts on what is due, skips what was missed, and arms the next occurrence.
     pub fn tick(&self, shared: &Arc<Shared>, at: Timestamp) {
         if !Self::enabled(shared) {
@@ -345,6 +362,10 @@ impl WakeCentre {
         for s in all {
             if shared.stopped() {
                 return;
+            }
+            if has_moved(&s, at, &*zone) {
+                acted |= self.arms_anew(shared, armed(&s, at, &*zone));
+                continue;
             }
             let what = fire(&s, at);
             if what == Due::NotYet {

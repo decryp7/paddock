@@ -37,6 +37,16 @@ pub fn next_time(minute: u16, days: Days, after: Timestamp, zone: &dyn LocalZone
         .find(|at| *at > after)
 }
 
+/// Whether the clock of this zone still shows `minute` at the planned time `at`, and it is no further away than the time after the next.
+/// Otherwise the zone was changed since it was planned, or the clock was set back by days.
+pub fn still_stands(at: Timestamp, minute: u16, days: Days, now: Timestamp, zone: &dyn LocalZone) -> bool {
+    let next = next_time(minute, days, now, zone);
+    let far = next
+        .and_then(|next| next_time(minute, days, next, zone))
+        .is_some_and(|second| at > second);
+    !far && next_time(minute, days, at.minus(1), zone) == Some(at)
+}
+
 /// Whether what is planned for a time happens now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Due {
