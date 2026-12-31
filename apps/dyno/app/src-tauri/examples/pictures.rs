@@ -1,9 +1,10 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:<height>[:<x>x<y>,...]]...]`, by default the dashboard. The page is
-//! clicked at these places before its picture. With `--laptop` the computer is another one: its memory is soldered, its benchmarks went wrong and
-//! its history is short. A page that needs more of the computer gets it in [`computer`], [`past`] or [`hardware`].
+//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:<height>][@<x>,<y>]...]...`, by default the dashboard.
+//! The points are clicked first, one after the other, such as a tab. With `--laptop` the computer is another one: its memory is soldered, its
+//! benchmarks went wrong and its history is short. A page that needs more of the computer gets it in [`computer`], [`TOOLS`], [`past`] or
+//! [`hardware`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -30,11 +31,13 @@ use dyno_core::bench::wire::PhaseProgress;
 use dyno_core::bench::{BenchHistory, BenchKind, BenchMetric, BenchPhase, BenchRun, BenchStatus, KindResult, LoadAtRun, HISTORY_VERSION};
 use dyno_core::counters::{CounterKind, CounterUnit};
 use dyno_core::disk::volume::{Freshness, NetworkProtocol, Volume, VolumeLocation};
+use dyno_core::extras::changes::{Change, ChangeKind};
 use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, HistoryPoint, Tier};
 use dyno_core::inventory::{CpuInfo, DiskInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule, SystemInventory};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
+use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
@@ -67,6 +70,26 @@ const APPS: [(&str, f32, u64); 7] = [
     ("Mail", 1.4, 820),
     ("Terminal", 0.8, 210),
     ("Notes", 0.3, 180),
+];
+
+/// What the system's own programs say. Without this the agent would ask those of the computer that this runs on.
+const TOOLS: [(&str, &str); 4] = [
+    (
+        "systemd-inhibit",
+        "WHO UID USER PID COMM WHAT WHY MODE\nMusic 1000 sam 2210 music sleep Playing audio block\nBuilder 1000 sam 2315 builder idle Building block\n",
+    ),
+    (
+        "systemd-analyze",
+        "Startup finished in 3.2s (firmware) + 2.1s (loader) + 1.5s (kernel) + 9.7s (userspace) = 16.5s\n5.1s network.service\n2.3s disks.service\n0.8s sound.service\n",
+    ),
+    (
+        "nvidia-smi",
+        "# gpu pid type sm mem enc dec fb command\n0 400 C+G 42 18 - - 2150 Studio\n0 401 G 11 6 - 3 640 Browser\n0 403 G 1 0 - - 96 Music\n",
+    ),
+    (
+        "dpkg-query",
+        "browser\t128.0.1\nbuilder\t4.7.2\nmail\t9.1\nmusic\t2.14.0\nnotes\t1.3.8\nstudio\t26.1\nterminal\t3.0.5\n",
+    ),
 ];
 
 /// How busy the computer is at a time, from 0 to 1: calm waves, more by day, and a peak now and then.
@@ -137,6 +160,13 @@ fn computer(fake: &Fake, now: Timestamp) {
         p.started = Measured::Value(Timestamp(now.millis() - 5 * HOUR));
         fake.add_process(p);
     }
+    let traffic = APPS.into_iter().enumerate().map(|(n, (name, _, mib))| TrafficCounter {
+        pid: 400 + n as u32,
+        name: name.into(),
+        bytes_in: mib * mib * 90,
+        bytes_out: mib * 21_000,
+    });
+    fake.with(|f| f.traffic = Some(traffic.collect()));
     for n in 0..600 {
         fake.push_sample(sample(Timestamp(now.millis() + n * 7_000)));
     }
@@ -182,12 +212,15 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
         store.put_disk_free("Archive", at, 4_000 * GB, (640 + day / 9) * GB).unwrap();
         store.put_score(at, 78 + (day % 9) as u32).unwrap();
     }
-    let boot = BootRecord {
-        at: Timestamp(end - 5 * HOUR),
-        boot_secs: Some(14.0),
-        ready_secs: Some(22.0),
-    };
-    store.put_boot(&boot).unwrap();
+    for (days, seconds) in [16.5, 13.2, 15.1, 13.6, 21.4, 13.9, 14.4].into_iter().enumerate() {
+        let boot = BootRecord {
+            at: Timestamp(end - 5 * HOUR - days as i64 * 3 * DAY),
+            boot_secs: Some(seconds),
+            ready_secs: None,
+        };
+        store.put_boot(&boot).unwrap();
+    }
+    store.set_meta("changes.since", &(end - 30 * DAY).to_string()).unwrap();
     let alert = Alert {
         id: "busy".into(),
         at: Timestamp(end - 2 * HOUR),
@@ -208,6 +241,19 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
     ] {
         store.put_event(&e).unwrap();
     }
+    let change = |back, kind, title: &str, detail: &str| Change {
+        at: Timestamp(end - back),
+        kind,
+        title: title.into(),
+        detail: detail.into(),
+    };
+    let changes = [
+        change(HOUR, ChangeKind::Updated, "Updated Browser", "127.0.4 to 128.0.1"),
+        change(3 * HOUR, ChangeKind::Installed, "Installed Notes", "Version 1.3.8"),
+        change(26 * HOUR, ChangeKind::StartupAdded, "Music starts with the computer", "Turned on"),
+        change(27 * HOUR, ChangeKind::Removed, "Removed Old Player", ""),
+    ];
+    store.put_changes(&changes, now).unwrap();
     if machine == Machine::Laptop {
         too_little_wear(store, end);
         return all.commit().unwrap();
@@ -645,6 +691,7 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
         lives(&mut studio, 1);
     }
     hardware(&agent, machine, Timestamp(jiff::Timestamp::now().as_millisecond()));
+    agent.tools("linux", testrig::Tools::new(TOOLS));
     take(&mut studio);
     let link = studio.update(|cx| app::link(cx));
     drop(studio);
@@ -673,25 +720,39 @@ fn main() {
     for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
         with_dyno(machine, scheme, |studio| {
             for id in &ids {
-                let mut said = id.split(':');
-                let (id, height, clicks) = (said.next().unwrap(), said.next().unwrap_or("1000"), said.next());
+                let mut said = id.split('@');
+                let id = said.next().unwrap_or_default();
+                let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();
+                let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let height = height.parse().expect("a height in units of length");
                 studio.update(|cx| {
                     let window = cx.windows()[0];
-                    window.update(cx, |_, w, _| w.resize(size(px(1440.0), px(height)))).unwrap();
+                    let ready = window.update(cx, |_, w, _| {
+                        w.resize(size(px(1440.0), px(height)));
+                        // A person looks at it, so the end of a job that the page waits for is not told. It is a window in memory.
+                        w.activate_window();
+                    });
+                    ready.unwrap();
                     pages::go(id, cx);
                 });
                 let window = studio.update(|cx| cx.windows()[0]);
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
-                lives(studio, 6);
-                for at in clicks.into_iter().flat_map(|c| c.split(',')) {
-                    let (x, y) = at.split_once('x').expect("a place as 300x420");
-                    studio.click(window, x.parse().unwrap(), y.parse().unwrap());
-                    drop(studio.picture(window));
-                    lives(studio, 2);
+                let mut file = format!("{id}-{name}.png");
+                if !points.is_empty() {
+                    // What is clicked may first have to come from the agent.
+                    lives(studio, 6);
                 }
-                let file = Path::new(&out).join(format!("{id}-{name}.png"));
+                for (x, y) in points {
+                    let number = |n: &str| n.parse().expect("a place in the window");
+                    studio.click(window, number(x), number(y));
+                    lives(studio, 1);
+                    // What came by the click is there only once it was drawn.
+                    drop(studio.picture(window));
+                    file = format!("{id}-{x}-{y}-{name}.png");
+                }
+                lives(studio, 6);
+                let file = Path::new(&out).join(file);
                 studio.picture(window).expect("it can be drawn").save(&file).unwrap();
                 println!("{}", file.display());
             }

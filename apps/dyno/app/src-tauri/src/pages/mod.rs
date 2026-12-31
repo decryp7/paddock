@@ -5,6 +5,8 @@ pub(crate) mod causes;
 pub(crate) mod cores;
 pub mod counters;
 pub mod dashboard;
+pub mod disk_map;
+pub mod extras;
 pub mod inventory;
 pub mod lifespan;
 mod marks;
@@ -94,7 +96,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|_, cx| cx.new(inventory::Inventory::new).into()),
     },
-    later("disk-map", "Disk map", IconName::HardDrive, "What takes the space on each drive."),
+    Place {
+        id: "disk-map",
+        name: "Disk map",
+        icon: IconName::HardDrive,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| disk_map::DiskMap::new(window, cx)).into()),
+    },
     later("network", "Network", IconName::Network, "Which programs are connected to what."),
     later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
     later("lists", "IP lists", IconName::Ban, "The lists of addresses that Dyno marks."),
@@ -138,12 +146,13 @@ pub const PLACES: [Place; 21] = [
         IconName::Moon,
         "Keeping the computer awake, putting it to sleep, waking others.",
     ),
-    later(
-        "extras",
-        "Extras",
-        IconName::Inbox,
-        "What changed, sleep, start, large files and software.",
-    ),
+    Place {
+        id: "extras",
+        name: "Extras",
+        icon: IconName::Inbox,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| extras::Extras::new(window, cx)).into()),
+    },
     Place {
         id: "lifespan",
         name: "Lifespan",

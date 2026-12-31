@@ -46,6 +46,7 @@
         "version": "8.4"
       }
     ],
+    "readAt": null,
     "savedAt": null,
     "truncated": false,
     "unavailable": null
@@ -63,12 +64,14 @@
         "version": "8.4"
       }
     ],
+    "readAt": null,
     "savedAt": 1700000100000,
     "truncated": false,
     "unavailable": null
   },
   "softwareUnavailable": {
     "items": [],
+    "readAt": null,
     "savedAt": null,
     "truncated": false,
     "unavailable": "No package manager Dyno knows answered."

@@ -99,7 +99,7 @@ pub struct Volume {
     /// Whether it is a spinning disk (`None` when unknown).
     pub rotational: Option<bool>,
     /// The volume's own identity, read from its mount point for this list. The id, a drive letter and the name may be another drive's a moment
-    /// later. `None` where the system tells none (network drives) or it could not be read.
+    /// later. `None` where the system tells none (a drive in memory) or it could not be read.
     #[serde(default)]
     pub identity: Option<String>,
     /// Whether it is mounted read-only.
@@ -159,7 +159,7 @@ pub struct MediaTraits {
     pub rotational: Option<bool>,
     /// The bus, "USB" or "Thunderbolt".
     pub bus: Option<String>,
-    /// What tells this disk from another mounted at the same place later. `None` where the OS gives none (network shares), which is never read
+    /// What tells this disk from another mounted at the same place later. `None` where the OS gives none (a drive in memory), which is never read
     /// as a different disk.
     pub identity: Option<String>,
 }

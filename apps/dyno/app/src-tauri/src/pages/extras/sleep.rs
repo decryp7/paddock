@@ -1,0 +1,244 @@
+//! What keeps the computer awake, and what woke it.
+
+use super::lines::{answered, fixed, list, short, wide, words, Holds, Line, List};
+use crate::data::{Asked, Counts, From, How, Question};
+use crate::pages::parts::{column, row, said, title};
+use crate::pages::source::source;
+use crate::pages::words::{count, duration, Short};
+use dyno_core::extras::sleep::{Prevents, SleepBlocker, SleepReport, WakeEvent};
+use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::read_via::ReadVia;
+use gpui::component::scroll::ScrollableElement;
+use gpui::number::Region;
+use gpui::theme::Theme;
+use gpui::{div, AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use paddock_desktop::state::Instead;
+
+/// The tab.
+pub(super) struct Sleep {
+    read: Entity<Asked<Awake>>,
+    blockers: List,
+    wakes: List,
+    _hears: [Subscription; 2],
+}
+
+/// What keeps it awake.
+#[derive(Debug, Clone, PartialEq)]
+struct Awake;
+
+impl Question for Awake {
+    type Answer = SleepReport;
+    const COUNTS: Counts = Counts::Once;
+
+    fn how(&self) -> How<SleepReport> {
+        How::Job(JobSpec::SleepBlockers, |output| match output {
+            JobOutput::Sleep(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    fn words(&self, _: &Region) -> String {
+        "sleep".into()
+    }
+
+    fn from(_: &SleepReport) -> From {
+        From::Asked
+    }
+}
+
+impl Sleep {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let blockers = vec![
+            wide("name", "Program", 1.4).always(),
+            fixed("prevents", "It prevents", 190.0).from_width(560.0),
+            wide("reason", "Reason", 2.0).from_width(700.0),
+            fixed("held", "Held for", 120.0).number(),
+        ];
+        let wakes = vec![fixed("when", "When", 190.0).always(), wide("reason", "What woke it", 1.0)];
+        let read = Asked::<Awake>::kept(cx);
+        read.update(cx, |read, cx| read.first(Awake, cx));
+        let mut tab = Self {
+            blockers: list(blockers, None, "", cx),
+            wakes: list(wakes, None, "", cx),
+            _hears: super::hears(&read, Self::sees, cx),
+            read,
+        };
+        tab.sees(cx);
+        tab
+    }
+
+    fn sees(&mut self, cx: &mut Context<Self>) {
+        let report = answered(&self.read, cx);
+        let blockers = report.map(|r| r.blockers.iter().map(blocker).collect());
+        let wakes = report.map(|r| r.wakes.iter().map(|w| wake(w, Region::get(cx))).collect());
+        self.blockers.holds_lines(blockers.unwrap_or_default(), cx);
+        self.wakes.holds_lines(wakes.unwrap_or_default(), cx);
+        cx.notify();
+    }
+
+    fn report(&self, report: &SleepReport, cx: &App) -> AnyElement {
+        let (t, region) = (Theme::get(cx), Region::get(cx));
+        let heading = |name, many: Option<String>| {
+            row(t.space.s2)
+                .child(title(name, cx))
+                .children(many.map(|many| said(t.text.body, many).text_color(t.colors.text_muted)))
+        };
+        let whole = |list: &List| {
+            let high = list.read(cx).whole_height(cx);
+            div().h(high).flex_none().child(list.clone()).into_any_element()
+        };
+        let read = self.read.clone();
+        let via = source(
+            "sleep-source",
+            &report.blockers_via,
+            None,
+            move |cx| read.update(cx, |read, cx| read.again(cx)),
+            cx,
+        );
+        let blockers = match &report.blockers_unavailable {
+            Some(why) => {
+                // The line above says the reason, and has the button for it.
+                let why = if matches!(report.blockers_via, ReadVia::NeedsHelper { .. }) {
+                    ""
+                } else {
+                    why
+                };
+                Instead::away("no-blockers", "Could not read what keeps this computer awake", why.to_owned()).into_any_element()
+            }
+            None if report.blockers.is_empty() => Instead::nothing(
+                "no-blockers",
+                "Nothing is keeping this computer awake",
+                "It can go to sleep when it is idle.",
+            )
+            .into_any_element(),
+            None => whole(&self.blockers),
+        };
+        let wakes = match &report.wakes_unavailable {
+            Some(why) => Instead::away("no-wakes", "Could not read the recent wakes", why.clone()).into_any_element(),
+            None if report.wakes.is_empty() => Instead::nothing(
+                "no-wakes",
+                "No wakes recorded",
+                "The system log holds no wake events for the recent past.",
+            )
+            .into_any_element(),
+            None => whole(&self.wakes),
+        };
+        let many = |none: &Option<String>, n: usize, one, more| none.is_none().then(|| count(n as u64, one, more, region));
+        let inside = column(t.space.s3)
+            .child(
+                heading(
+                    "Keeping this computer awake",
+                    many(&report.blockers_unavailable, report.blockers.len(), "program", "programs"),
+                )
+                .child(div().flex_1())
+                .child(self.read.read(cx).refresh("read-sleep")),
+            )
+            .children(via)
+            .child(blockers)
+            .child(heading(
+                "Recent wakes",
+                many(&report.wakes_unavailable, report.wakes.len(), "wake", "wakes"),
+            ))
+            .child(wakes);
+        div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
+    }
+}
+
+impl Render for Sleep {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.read.read(cx).draw("sleep", |report| self.report(report, cx), cx))
+    }
+}
+
+fn blocker(blocker: &SleepBlocker) -> Line {
+    let prevents = match blocker.prevents {
+        Prevents::Sleep => "Sleep",
+        Prevents::DisplaySleep => "The display turning off",
+        Prevents::Other => "Something else",
+    };
+    vec![
+        words(blocker.name.clone()),
+        words(prevents),
+        words(blocker.reason.clone()),
+        short(Short::or(
+            blocker.held_for.as_deref().map(held),
+            "The system does not say since when.",
+        )),
+    ]
+}
+
+/// macOS writes "00:42:17"; what another system writes stays as it is.
+fn held(printed: &str) -> String {
+    let parts: Option<Vec<u64>> = printed
+        .split(':')
+        // conformance: dropped-error — another way to write a time, which is shown as it is
+        .map(|part| part.parse().ok())
+        .collect();
+    match parts.as_deref() {
+        Some([hours, minutes @ 0..60, seconds @ 0..60]) => duration(hours.saturating_mul(3600).saturating_add(minutes * 60 + seconds)),
+        _ => printed.into(),
+    }
+}
+
+fn wake(wake: &WakeEvent, region: &Region) -> Line {
+    let when = wake.when.as_deref().map(|when| woke(when, region));
+    vec![short(Short::or(when, "The system does not say when.")), words(wake.reason.clone())]
+}
+
+/// The time as the system's log has it, "2026-10-22 08:01:12 +0800", in the person's way. Another text stays as it is.
+fn woke(printed: &str, region: &Region) -> String {
+    let time = printed.get(..19).map(|front| front.parse::<jiff::civil::DateTime>());
+    match time {
+        Some(Ok(at)) => region.date_time(at),
+        _ => printed.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{british, plain};
+    use super::*;
+
+    #[test]
+    fn times_are_written_for_a_person_and_others_stay() {
+        let all = ["00:42:17", "26:00:00", "00:00:09", "since Monday", "1:2", "00:61:00", ""];
+        assert_eq!(
+            all.map(|t| plain(&held(t))),
+            ["42 min 17 s", "1 d 2 h", "9 s", "since Monday", "1:2", "00:61:00", ""]
+        );
+        let all = [
+            "2026-10-22 08:01:12 +0800",
+            "2026-10-22T08:01:12",
+            "Last wake: 0",
+            "é2026-10-22 08:01:1",
+        ];
+        assert_eq!(
+            all.map(|t| plain(&woke(t, &british()))),
+            ["22 Oct 2026, 08:01", "22 Oct 2026, 08:01", "Last wake: 0", "é2026-10-22 08:01:1"]
+        );
+    }
+
+    #[test]
+    fn a_blocker_says_what_it_prevents() {
+        let said = |prevents, held_for: Option<&str>| {
+            let blocker = SleepBlocker {
+                name: "Player".into(),
+                pid: Some(7),
+                prevents,
+                reason: "Playing audio".into(),
+                held_for: held_for.map(Into::into),
+            };
+            super::super::tests::line(&super::blocker(&blocker))
+        };
+        assert_eq!(said(Prevents::Sleep, None), "Player | Sleep | Playing audio | not known");
+        assert_eq!(
+            said(Prevents::DisplaySleep, Some("00:01:00")),
+            "Player | The display turning off | Playing audio | 1 min"
+        );
+        assert_eq!(said(Prevents::Other, None), "Player | Something else | Playing audio | not known");
+    }
+}

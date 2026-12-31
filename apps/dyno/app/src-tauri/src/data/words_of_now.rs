@@ -20,7 +20,7 @@ const LOOKS: [&str; 6] = [
 ///
 /// Of Benchmarks, Counters, Inventory and Lifespan the files whose models keep tables, choices and buttons by the last answer. What is drawn of an
 /// answer is drawn inside of `draw`.
-const LOOKERS: [&str; 9] = [
+const LOOKERS: [&str; 11] = [
     "pages/benchmarks/view.rs",
     "pages/counters/asks.rs",
     "pages/counters/browser.rs",
@@ -30,6 +30,10 @@ const LOOKERS: [&str; 9] = [
     "pages/dashboard/view.rs",
     "pages/inventory/view.rs",
     "pages/lifespan/view.rs",
+    // The rows of a table, which stands only in what `Asked::draw` draws.
+    "pages/extras/lines.rs",
+    // It chooses the map from the last list, and says above it why that is not up to date.
+    "pages/disk_map/model.rs",
 ];
 /// A plain value of the agent, without its time. On the line before stands what becomes of it at once.
 const PLAIN: &str = ".into_result()";

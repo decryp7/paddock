@@ -62,6 +62,8 @@ pub struct FakeState {
     pub net: Option<dyno_core::netchange::NetState>,
     /// The sockets the network port shows (default: none).
     pub sockets: Vec<dyno_core::network::SocketRow>,
+    /// What each program sent and received (default: nobody can tell).
+    pub traffic: Option<Vec<dyno_core::network_traffic::TrafficCounter>>,
     /// Injected failures and how many more calls they affect (`None`: every call).
     pub failures: HashMap<FakeOp, (PlatformError, Option<u32>)>,
     /// The thread role the last sample was taken at ([`crate::priority::current_role`]).
@@ -296,7 +298,8 @@ impl ReverseDns for Fake {
 
 impl ProcessTraffic for Fake {
     fn counters(&self) -> Result<Vec<dyno_core::network_traffic::TrafficCounter>, PlatformError> {
-        Err(PlatformError::Unsupported("The fake machine has no per-process traffic.".into()))
+        let none = || PlatformError::Unsupported("The fake machine has no per-process traffic.".into());
+        self.lock().traffic.clone().ok_or_else(none)
     }
 }
 
