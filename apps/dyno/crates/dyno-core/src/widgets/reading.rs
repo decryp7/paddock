@@ -5,7 +5,7 @@
 
 use super::dashboard::{Thresholds, ValueTone};
 use super::metric::Metric;
-use crate::metrics::MemoryPressure;
+use crate::metrics::{MemoryPressure, Reading, SystemSample};
 use crate::protocol::LiveUpdate;
 use serde::{Deserialize, Serialize};
 
@@ -135,12 +135,9 @@ pub fn read_metric(metric: &Metric, update: &LiveUpdate, thresholds: &Thresholds
             Some(d) => percent_reading(d.free as f64 / d.total as f64 * 100.0, thresholds),
             None => unavailable("No drive was reported."),
         },
-        Metric::NetworkDown => rate_reading(s.network_totals().0, thresholds),
-        Metric::NetworkUp => rate_reading(s.network_totals().1, thresholds),
-        Metric::NetworkBoth => {
-            let (down, up) = s.network_totals();
-            rate_reading(down + up, thresholds)
-        }
+        Metric::NetworkDown => network(s, |(down, _)| down, thresholds),
+        Metric::NetworkUp => network(s, |(_, up)| up, thresholds),
+        Metric::NetworkBoth => network(s, |(down, up)| down + up, thresholds),
         Metric::GpuLoad => match s.gpu.value() {
             Some(g) => percent_reading(f64::from(g.utilization), thresholds),
             None => unavailable("No GPU load is reported here."),
@@ -167,9 +164,11 @@ pub fn read_metric(metric: &Metric, update: &LiveUpdate, thresholds: &Thresholds
             },
             None => unavailable("No fan was reported."),
         },
-        Metric::Battery => match s.battery.value() {
-            Some(b) => percent_reading(f64::from(b.charge), thresholds),
-            None => unavailable("No battery was reported."),
+        Metric::Battery => match s.battery() {
+            // A part of the charge is compared with no limit.
+            Ok(b) if b.missing.is_some() => percent_reading(f64::from(b.charge), &Thresholds::default()),
+            Ok(b) => percent_reading(f64::from(b.charge), thresholds),
+            Err(why) => unavailable(why),
         },
         Metric::Process(name) => {
             let cpu = update
@@ -180,6 +179,14 @@ pub fn read_metric(metric: &Metric, update: &LiveUpdate, thresholds: &Thresholds
             percent_reading(f64::from(cpu), thresholds)
         }
         Metric::PerfCounter(_) => unavailable("Counters are read separately."),
+    }
+}
+
+/// The rate that `of` takes from what all interfaces receive and send.
+fn network(s: &SystemSample, of: fn((f64, f64)) -> f64, thresholds: &Thresholds) -> MetricReading {
+    match s.network_totals() {
+        Reading::Available(totals) => rate_reading(of(totals), thresholds),
+        Reading::Unavailable(why) => unavailable(why),
     }
 }
 
@@ -226,7 +233,6 @@ mod tests {
     use super::*;
     use crate::grouping::AppGroup;
     use crate::metrics::fixtures::sample;
-    use crate::metrics::Reading;
     use crate::process::Measured;
 
     fn update() -> LiveUpdate {
@@ -238,6 +244,7 @@ mod tests {
                 name: "Chrome".into(),
                 exe: None,
                 pids: vec![],
+                started: None,
                 cpu: Measured::Value(33.0),
                 memory: Measured::Value(1),
                 disk_bps: Measured::Value(0.0),
@@ -323,23 +330,28 @@ mod tests {
     #[test]
     fn rates_use_decimal_units_and_have_no_percent() {
         let mut u = update();
-        u.system.network = vec![crate::metrics::NetworkSample {
+        u.system.network = Reading::Available(vec![crate::metrics::NetworkSample {
             name: "en0".into(),
             rx_bps: 5_000_000.0,
             tx_bps: 1_500.0,
-        }];
+        }]);
         let down = read_metric(&Metric::NetworkDown, &u, &none());
         assert_eq!((down.text.as_str(), down.unit.as_str(), down.percent), ("5.0", "MB/s", None));
         let up = read_metric(&Metric::NetworkUp, &u, &none());
         assert_eq!((up.text.as_str(), up.unit.as_str()), ("1.5", "KB/s"));
-        u.system.network.clear();
+        u.system.network = Reading::unavailable("Measuring");
+        for metric in [Metric::NetworkDown, Metric::NetworkUp, Metric::NetworkBoth] {
+            let unread = read_metric(&metric, &u, &none());
+            assert_eq!((unread.value, unread.reason.as_deref()), (None, Some("Measuring")));
+        }
+        u.system.network = Reading::Available(vec![]);
         let idle = read_metric(&Metric::NetworkDown, &u, &none());
         assert_eq!((idle.text.as_str(), idle.unit.as_str(), idle.value), ("0", "B/s", Some(0.0)));
-        u.system.network = vec![crate::metrics::NetworkSample {
+        u.system.network = Reading::Available(vec![crate::metrics::NetworkSample {
             name: "x".into(),
             rx_bps: f64::NAN,
             tx_bps: 3e9,
-        }];
+        }]);
         assert_eq!(read_metric(&Metric::NetworkDown, &u, &none()).value, Some(0.0));
         assert_eq!(read_metric(&Metric::NetworkUp, &u, &none()).unit, "GB/s");
     }
@@ -381,7 +393,7 @@ mod tests {
         assert_eq!(read_metric(&Metric::Fan, &u, &none()).unit, "rpm");
         u.system.fans = Reading::Unavailable("none".into());
         assert_eq!(read_metric(&Metric::Fan, &u, &none()).value, None);
-        u.system.battery = Reading::Unavailable("No battery".into());
+        u.system.battery = Reading::Available(None);
         let b = read_metric(&Metric::Battery, &u, &none());
         assert_eq!((b.value, b.text.as_str(), b.tone), (None, "—", ValueTone::Ok));
     }

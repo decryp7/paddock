@@ -12,11 +12,11 @@
 
 use crate::helper_first::{HelperCalls, HelperFirst, HelperPort, HelperReading, ReadClass};
 use crate::helper_link::CallError;
-use dyno_core::helper_counters::{CounterAnswer, CounterValue, EnergyDomain};
+use dyno_core::helper_counters::{CounterAnswer, CounterValue, EnergyDomain, NO_MAC_TEMPERATURES};
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::helper_requests::{CounterId, CounterQuery, RequestClass};
 use dyno_core::metrics::{Fan, Reading, SystemSample, Temperature};
-use dyno_core::ports::SystemSensors;
+use dyno_core::ports::{PlatformError, SystemSensors};
 use dyno_core::power::energy::{cpu_package_domains, CpuEnergyMeter};
 use dyno_core::read_via::{sentence, ReadVia};
 use dyno_core::time::{LocalZone, Timestamp};
@@ -136,6 +136,8 @@ struct State {
 /// The helper's temperatures, fans and CPU energy, kept between reads. `active` is false where the helper has nothing to add (not
 /// macOS, or a test agent that must not touch the machine): then nothing is read and nothing is claimed.
 pub struct HelperClimate {
+    /// Whether the totals are saved.
+    keeps: bool,
     active: bool,
     reading: Mutex<HelperFirst<MacCounters>>,
     state: Mutex<State>,
@@ -153,16 +155,17 @@ pub fn parse_saved(text: Option<&str>) -> BTreeMap<i64, f64> {
 }
 
 impl HelperClimate {
-    /// A climate over `port`; `saved` is what the database held.
-    pub fn new(port: Box<dyn HelperPort>, active: bool, saved: BTreeMap<i64, f64>) -> HelperClimate {
+    /// A climate over `port`; `saved` is what the database held. `None`: it could not be read, and then nothing is written over it.
+    pub fn new(port: Box<dyn HelperPort>, active: bool, saved: Option<BTreeMap<i64, f64>>) -> HelperClimate {
         HelperClimate {
+            keeps: saved.is_some(),
             active,
             reading: Mutex::new(HelperFirst::new(MacCounters { active }, port)),
             state: Mutex::new(State {
                 view: None,
                 at: None,
                 epoch: 0,
-                meter: CpuEnergyMeter::new(saved),
+                meter: CpuEnergyMeter::new(saved.unwrap_or_default()),
                 live_via: ReadVia::Local,
             }),
         }
@@ -183,7 +186,7 @@ impl HelperClimate {
         s.epoch != epoch || s.at.is_none_or(|at| now.since(at) >= EVERY || now < at)
     }
 
-    /// Reads once at `at`. Returns the day totals to save when they changed.
+    /// Reads once at `at`. Returns the day totals to save when they changed, and none when the saved ones could not be read.
     pub fn refresh(&self, at: Timestamp, zone: &dyn LocalZone) -> Option<BTreeMap<i64, f64>> {
         if !self.active {
             return None;
@@ -239,8 +242,9 @@ impl HelperClimate {
                     Reading::Available(_) => String::new(),
                 };
                 View {
-                    temperatures: Reading::Unavailable(why.clone()),
-                    temperatures_via: via.clone(),
+                    // The helper has none either, so nobody turns it on for them.
+                    temperatures: Reading::unavailable(NO_MAC_TEMPERATURES),
+                    temperatures_via: ReadVia::unavailable(NO_MAC_TEMPERATURES),
                     fans: Reading::Unavailable(why),
                     cpu_via: via,
                 }
@@ -254,7 +258,7 @@ impl HelperClimate {
             if view.cpu_via == ReadVia::Helper { "read" } else { "not available" },
         );
         s.view = Some(view);
-        (s.meter.days() != &before).then(|| s.meter.days().clone())
+        (self.keeps && s.meter.days() != &before).then(|| s.meter.days().clone())
     }
 
     /// Puts the last read into `sample`: the helper's values when it gave them, else what the sensors already found, else the
@@ -341,10 +345,10 @@ impl HelperSensors {
 }
 
 impl SystemSensors for HelperSensors {
-    fn sample(&mut self, now: Timestamp) -> SystemSample {
-        let mut sample = self.inner.sample(now);
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
+        let mut sample = self.inner.sample(now)?;
         self.climate.apply(&mut sample);
-        sample
+        Ok(sample)
     }
 }
 
@@ -380,8 +384,6 @@ mod tests {
         }])
     }
 
-    const APPLE_SILICON_NO_TEMPS: &str = "macOS reports a thermal pressure level, not temperatures, to software.";
-
     fn rig(answers: Vec<Result<dyno_core::helper_wire::HelperReply, crate::helper_link::TransportError>>, up: bool) -> HelperClimate {
         rig_net(answers, up).0
     }
@@ -393,7 +395,7 @@ mod tests {
         use crate::helper_first::testkit::{centre, port, Net};
         let net = Net::new(up, answers);
         let c = centre(&net, &paddock_jobs::time::FakeClock::new());
-        (HelperClimate::new(port(&c), true, BTreeMap::new()), net)
+        (HelperClimate::new(port(&c), true, Some(BTreeMap::new())), net)
     }
 
     #[test]
@@ -436,12 +438,12 @@ mod tests {
         let c = rig(
             vec![
                 reply(answer(
-                    CounterValue::Unavailable(APPLE_SILICON_NO_TEMPS.into()),
+                    CounterValue::Unavailable(NO_MAC_TEMPERATURES.into()),
                     CounterValue::Unavailable("No fans.".into()),
                     power(2_000),
                 )),
                 reply(answer(
-                    CounterValue::Unavailable(APPLE_SILICON_NO_TEMPS.into()),
+                    CounterValue::Unavailable(NO_MAC_TEMPERATURES.into()),
                     CounterValue::Unavailable("No fans.".into()),
                     power(4_000),
                 )),
@@ -457,9 +459,25 @@ mod tests {
         assert_eq!(c.cpu_energy().1, ReadVia::Helper);
         let mut sample = blank();
         let via = c.apply(&mut sample);
-        assert_eq!(via, ReadVia::unavailable(APPLE_SILICON_NO_TEMPS));
-        assert_eq!(sample.temperatures, Reading::Unavailable(APPLE_SILICON_NO_TEMPS.into()));
+        assert_eq!(via, ReadVia::unavailable(NO_MAC_TEMPERATURES));
+        assert_eq!(sample.temperatures, Reading::Unavailable(NO_MAC_TEMPERATURES.into()));
         assert_eq!(c.live_via(), via);
+    }
+
+    /// What could not be read is not written over.
+    #[test]
+    fn totals_that_could_not_be_read_are_not_replaced() {
+        let none = || CounterValue::Unavailable("n".into());
+        let of = |saved| {
+            let answers = [2_000, 4_000].map(|watts| reply(answer(none(), none(), power(watts)))).into();
+            let c = HelperClimate {
+                keeps: saved,
+                ..rig(answers, true)
+            };
+            c.refresh(T0, &UTC);
+            c.refresh(T0.plus(EVERY), &UTC).is_some()
+        };
+        assert_eq!((of(true), of(false)), (true, false));
     }
 
     #[test]
@@ -490,9 +508,8 @@ mod tests {
         let c = rig(vec![], false);
         c.refresh(T0, &UTC);
         let mut sample = blank();
-        let via = c.apply(&mut sample);
-        assert!(matches!(via, ReadVia::NeedsHelper { .. }), "{via:?}");
-        assert!(sample.temperatures.value().is_none());
+        assert_eq!(c.apply(&mut sample), ReadVia::unavailable(NO_MAC_TEMPERATURES));
+        assert_eq!(sample.temperatures, Reading::Unavailable(NO_MAC_TEMPERATURES.into()));
         let (days, cpu_via) = c.cpu_energy();
         assert!(days.is_empty() && matches!(cpu_via, ReadVia::NeedsHelper { .. }));
     }
@@ -514,7 +531,7 @@ mod tests {
     #[test]
     fn an_inactive_climate_reads_nothing_and_claims_nothing() {
         use crate::helper_first::OffPort;
-        let c = HelperClimate::new(Box::new(OffPort), false, BTreeMap::new());
+        let c = HelperClimate::new(Box::new(OffPort), false, Some(BTreeMap::new()));
         assert!(!c.due(T0));
         assert!(c.refresh(T0, &UTC).is_none());
         let mut sample = blank();

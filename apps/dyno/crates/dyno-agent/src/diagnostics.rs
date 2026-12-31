@@ -8,6 +8,7 @@ use crate::helper_link::CallError;
 use dyno_core::diagnostics::{DiagnosticsFile, DiagnosticsFiles};
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::metrics::Reading;
+use dyno_core::read_at::Wants;
 use dyno_core::recorder::CaptureReason;
 use serde::Serialize;
 
@@ -66,7 +67,7 @@ fn json<T: Serialize>(v: &T) -> String {
 /// Collects the agent's files. Slow only the first time (the inventory is read then). A part that cannot be collected becomes a
 /// note, never a failure of the rest.
 pub fn collect(shared: &Shared) -> DiagnosticsFiles {
-    let inventory = crate::inventory::get(shared);
+    let inventory = crate::inventory::get(shared, Wants::WhatIsKept);
     let t = now();
     let (zone, settings, alarms, stats, events, activity, alerts, recorder) = {
         let core = lock(&shared.core);
@@ -84,10 +85,10 @@ pub fn collect(shared: &Shared) -> DiagnosticsFiles {
                 },
                 t,
             ),
-            core.alarms.stats(t),
-            core.store.alarm_events(None, RECENT).unwrap_or_default(),
-            core.store.activity(RECENT).unwrap_or_default().into_iter().collect::<Vec<_>>(),
-            core.store.alerts(RECENT).unwrap_or_default(),
+            core.alarms.stats(&core.settings.custom_alerts),
+            core.store.alarm_events(None, RECENT),
+            core.store.activity(RECENT),
+            core.store.alerts(RECENT),
             core.recorder.snapshot(CaptureReason::Manual, t),
         )
     };
@@ -97,6 +98,7 @@ pub fn collect(shared: &Shared) -> DiagnosticsFiles {
             show_loopback: true,
             ..Default::default()
         },
+        dyno_core::read_at::Wants::WhatIsKept,
     );
     let mut out = DiagnosticsFiles::default();
     let mut add = |name: &str, what: &str, text: String| out.files.push(DiagnosticsFile::new(name, what, text));
@@ -109,10 +111,19 @@ pub fn collect(shared: &Shared) -> DiagnosticsFiles {
     add("system/time-zone.json", "The time zone local days are counted in", json(&zone));
     add("alarms/open.json", "Alarms", json(&alarms));
     add("alarms/stats.json", "Alarm statistics", json(&stats));
-    add("alarms/history.json", "Recent alarm changes", json(&events));
-    add("activity.json", "What Dyno recorded recently", json(&activity));
-    add("alerts.json", "Recent alerts", json(&alerts));
     let mut notes = Vec::new();
+    match activity {
+        Ok(activity) => add("activity.json", "What Dyno recorded recently", json(&activity)),
+        Err(e) => notes.push(format!("What Dyno recorded recently could not be read: {e}.")),
+    }
+    match alerts {
+        Ok(alerts) => add("alerts.json", "Recent alerts", json(&alerts)),
+        Err(e) => notes.push(format!("The recent alerts could not be read: {e}.")),
+    }
+    match events {
+        Ok(events) => add("alarms/history.json", "Recent alarm changes", json(&events)),
+        Err(e) => notes.push(format!("The recent changes of the alarms could not be read: {e}.")),
+    }
     match network {
         Ok(n) => add(
             "network/sockets.json",

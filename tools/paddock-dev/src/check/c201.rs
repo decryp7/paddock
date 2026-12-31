@@ -21,6 +21,8 @@
 //!   a `panic!` or a `format!`: elapsed time in a verdict.
 //! - **R4** `thread::sleep(`: a real sleep.
 //! - **R5** `let _ =` over `wait_timeout`, `recv_timeout` or `*_within(`: a wait result thrown away.
+//! - **R6** a name with a hang-guard word that a test binds to a `Duration` of its own: the word promises the shared bound, and every line that
+//!   uses it is exempt.
 //!
 //! Blind spots (a finding is a place to read; a miss is a function the reading skips): a limit passed through a helper in another file, a
 //! value computed at run time (`limit * 2`), a Duration inside a macro other than the print and assert forms, and, in a source file's
@@ -74,7 +76,7 @@ static FN_NAME: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+([A-Za-z_][A-Za-z
 static FN_ITEM: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+[A-Za-z_]"));
 static BINDING: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*Duration::(from_|new\()",
+        r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*(?:std::time::|time::)?Duration::(from_|new\()",
     )
 });
 /// A marker with its reason: the dash and some text after it are part of it.
@@ -195,6 +197,8 @@ pub enum Rule {
     R4,
     /// A discarded wait result.
     R5,
+    /// A hang bound of the test's own.
+    R6,
 }
 
 /// Whether line `i` carries a marker: on it, on the line above, or in the comment block directly above.
@@ -538,13 +542,17 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
     let marked = |i: usize| covered(&raw, &m, &depth, i, &MARKER);
     // The names a literal Duration is bound to in test code of this file.
     let mut names: Vec<(String, usize)> = Vec::new();
+    let mut out = Vec::new();
     for (i, line) in m.iter().enumerate().take(n) {
         if test_line(i)
             && !marked(i)
             && let Some(c) = BINDING.captures(line)
-            && !hang.iter().any(|h| line.contains(h.as_str()))
         {
-            names.push((c[1].to_string(), i));
+            if hang.iter().any(|h| c[1].contains(h.as_str())) {
+                out.push((i + 1, Rule::R6));
+            } else {
+                names.push((c[1].to_string(), i));
+            }
         }
     }
     let spans = fn_spans(&m[..n]);
@@ -608,7 +616,6 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
             break;
         }
     }
-    let mut out = Vec::new();
     for (k, &(start, end)) in spans.iter().enumerate() {
         if !active[k] {
             continue;
@@ -795,6 +802,7 @@ impl Check for C201 {
                     Rule::R3 => "elapsed time decides a test's verdict",
                     Rule::R4 => "a real sleep in a test",
                     Rule::R5 => "a wait result is thrown away",
+                    Rule::R6 => "a hang bound of the test's own has the name of the shared one",
                 };
                 findings.push(Finding::error(
                     "C201",
@@ -978,6 +986,21 @@ mod tests {
     fn a_sleep_an_elapsed_compare_a_discarded_wait_and_a_duration_string_are_r4_r3_r5_r2() {
         let t = "fn t() {\n    thread::sleep(w);\n    assert!(t.elapsed() < w);\n    let _ = cv.wait_timeout(g, w);\n    cmd.arg(\"60s\");\n}\n";
         assert_eq!(hits(t), vec![(2, Rule::R4), (3, Rule::R3), (4, Rule::R5), (5, Rule::R2)]);
+    }
+
+    /// Nine tests had a `HANG_GUARD` of 30 to 60 seconds, and the check let every line with it through.
+    #[test]
+    fn a_hang_guard_of_the_tests_own_is_no_hang_guard() {
+        let t = "const HANG_GUARD: Duration = Duration::from_secs(30);\nfn t() {\n    run(HANG_GUARD);\n}\n";
+        assert_eq!(hits(t), vec![(1, Rule::R6)]);
+        let longer = "const CHILD_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(45);\n";
+        assert_eq!(hits(longer), vec![(1, Rule::R6)]);
+        let unit = "#[cfg(test)]\nmod tests {\n    const HANG_GUARD: Duration = Duration::from_secs(60);\n}\n";
+        assert_eq!(unit_hits(unit), vec![(3, Rule::R6)]);
+        let shared = "use paddock_testkit::HANG_GUARD;\nconst BOUND: Duration = HANG_GUARD;\nfn t() {\n    run(HANG_GUARD);\n}\n";
+        assert!(hits(shared).is_empty());
+        let shipped = "pub const HANG_GUARD: Duration = Duration::from_secs(300);\n";
+        assert!(unit_hits(shipped).is_empty(), "where it is made");
     }
 
     #[test]

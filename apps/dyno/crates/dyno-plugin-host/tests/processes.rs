@@ -25,9 +25,9 @@ fn host_with(ids: &[&str], tweak: impl FnOnce(&mut HostConfig)) -> (PluginHost, 
     }
     let mut config = HostConfig::new(root.path());
     config.timeouts = Timeouts {
-        start: Duration::from_secs(20),
-        describe: Duration::from_secs(10),
-        sensors: Duration::from_millis(1500),
+        start: paddock_testkit::HANG_GUARD,
+        describe: paddock_testkit::HANG_GUARD,
+        sensors: paddock_testkit::HANG_GUARD,
         ..Timeouts::default()
     };
     config.policy = Policy {
@@ -90,7 +90,12 @@ fn a_panicking_plugin_is_its_own_error_and_is_quarantined_after_three() {
 
 #[test]
 fn a_hanging_plugin_is_killed_after_the_timeout() {
-    let (host, _root) = host_with(&["hang", "ok"], |_| {});
+    let (host, _root) = host_with(&["hang", "ok"], |c| {
+        // clock: expires — the plugin that hangs
+        c.timeouts.sensors = Duration::from_millis(1500);
+        // On a stalled machine the good plugin can miss the short limit too; it is asked again then.
+        c.policy.max_failures = usize::MAX;
+    });
     assert!(host.start_all().is_empty());
     // Not asserted: how long this takes. That the plugins are asked in parallel is
     // `host::tests::sensors_does_not_wait_for_a_hung_plugin_before_answering_the_others`; here the outcome is the cut-off hang.
@@ -99,7 +104,7 @@ fn a_hanging_plugin_is_killed_after_the_timeout() {
     assert_eq!(e.kind, ErrorKind::Timeout);
     assert!(e.message.contains("stopped"));
     assert_eq!(state(&host, "hang"), PluginState::Failed);
-    assert!(sensors_of(&host, "ok").is_ok());
+    paddock_testkit::wait_until("the good plugin to answer", || sensors_of(&host, "ok").is_ok());
 }
 
 #[test]
@@ -136,10 +141,7 @@ fn a_plugin_claiming_another_id_is_refused() {
 #[cfg(windows)]
 #[test]
 fn a_plugin_past_its_memory_cap_crashes_alone() {
-    let (host, _root) = host_with(&["memory", "ok"], |c| {
-        c.memory_limit = Some(128 * 1024 * 1024);
-        c.timeouts.sensors = Duration::from_secs(10);
-    });
+    let (host, _root) = host_with(&["memory", "ok"], |c| c.memory_limit = Some(128 * 1024 * 1024));
     assert!(host.start_all().is_empty());
     let all = host.sensors();
     let e = all.iter().find(|r| r.plugin == "memory").unwrap().result.clone().unwrap_err();

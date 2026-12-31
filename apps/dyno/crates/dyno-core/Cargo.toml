@@ -17,6 +17,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 # The family's job model: a job's status travels between the agent and the app in its postcard-safe wire form.
 paddock-jobs = { path = "../../../../crates/paddock-jobs" }
+# Only the shared hang guard, for `limits` in a build for tests.
+paddock-env = { path = "../../../../crates/paddock-env" }
 # Median, spread and CV of the benchmark repetitions: one implementation, tested once (ER-22).
 paddock-bench = { path = "../../../../crates/paddock-bench" }
 # Widget layouts (family ADR 0035): the closed catalogues of the popup, the dashboard and the menu bar live here.
@@ -25,7 +27,7 @@ paddock-widgets = { path = "../../../../crates/paddock-widgets" }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
 [features]
-# The in-memory Wake-on-LAN doubles (`wol::fake`). Enable it in [dev-dependencies] only (ADR 0033): a build without test targets then cannot name them.
+# The in-memory Wake-on-LAN doubles (`wol::fake`) and the longer waits (`limits`). Enable it in [dev-dependencies] only (ADR 0033): a build without test targets then cannot name them.
 test-support = []
 
 [dev-dependencies]

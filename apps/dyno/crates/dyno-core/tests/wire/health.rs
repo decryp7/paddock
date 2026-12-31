@@ -20,7 +20,8 @@ fn report() -> HealthReport {
         kind,
     };
     HealthReport {
-        at: Timestamp(1),
+        at: Timestamp(2),
+        facts_at: Timestamp(1),
         score: 100,
         grade: Grade::Good,
         performance_score: 100,
@@ -75,7 +76,7 @@ struct HealthReportV7 {
 #[test]
 fn a_report_written_by_protocol_7_is_refused_not_read_wrongly() {
     let old = HealthReportV7 {
-        at: Timestamp(1),
+        at: Timestamp(2),
         score: 100,
         grade: Grade::Good,
         performance_score: 100,
@@ -89,6 +90,6 @@ fn a_report_written_by_protocol_7_is_refused_not_read_wrongly() {
     assert!(postcard::from_bytes::<Reply>(&bytes).is_err(), "the missing list must be an error");
 }
 
-/// Reply::Health (0b), at 1, score 100, Good, performance 100, no cap, no reasons, then three entries: what (count, strings), why,
+/// Reply::Health (0b), at 2 (04), facts at 1 (02), score 100, Good, performance 100, no cap, no reasons, then three entries: what (count, strings), why,
 /// kind (0 could not read, 1 not read here, 2 not read yet).
-const EXPECTED: &str = "0b02640064000003010b4469736b206865616c74681a4e656564732061646d696e6973747261746f722072696768747300010f50656e64696e6720757064617465731f44796e6f20646f6573206e6f7420636865636b20666f72207570646174657301020e52657374617274206e65656465640d53746172747570206974656d731c44796e6f20646f6573206e6f7420636865636b20746869732079657402";
+const EXPECTED: &str = "0b0402640064000003010b4469736b206865616c74681a4e656564732061646d696e6973747261746f722072696768747300010f50656e64696e6720757064617465731f44796e6f20646f6573206e6f7420636865636b20666f72207570646174657301020e52657374617274206e65656465640d53746172747570206974656d731c44796e6f20646f6573206e6f7420636865636b20746869732079657402";

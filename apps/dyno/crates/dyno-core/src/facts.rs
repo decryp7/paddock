@@ -44,18 +44,6 @@ pub struct PowerPlan {
     pub power_saver: bool,
 }
 
-/// A folder developers build in (detected from project markers) and whether the OS indexes / scans it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DevFolder {
-    /// The folder.
-    pub path: String,
-    /// Whether the search indexer includes it, when known.
-    pub indexed: Option<bool>,
-    /// Whether the antivirus excludes it, when known (reading Defender's exclusions needs administrator rights).
-    pub av_excluded: Option<bool>,
-}
-
 /// A fact in [`SystemFacts`] that a source may declare it does not read on its OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,8 +95,6 @@ pub struct SystemFacts {
     pub visual_effects_full: Reading<bool>,
     /// Number of apps allowed to run in the background (Windows), when known.
     pub background_apps: Reading<u32>,
-    /// Developer folders found in the user's profile.
-    pub dev_folders: Vec<DevFolder>,
     /// Seconds the last boot took (from firmware hand-off to the desktop), when the OS reports it.
     pub last_boot_secs: Reading<f32>,
     /// Facts this OS's source never reads, by design (as opposed to one that failed this time). Health tells the cases apart.
@@ -132,7 +118,6 @@ impl SystemFacts {
             power_plan: r(),
             visual_effects_full: r(),
             background_apps: r(),
-            dev_folders: Vec::new(),
             last_boot_secs: r(),
             not_read_here: Vec::new(),
             not_read_yet: Vec::new(),
@@ -192,7 +177,6 @@ mod tests {
     fn unknown_facts_say_not_checked() {
         let f = SystemFacts::unknown("Windows 11");
         assert_eq!(f.restart_pending, Reading::Unavailable("Not checked yet".into()));
-        assert!(f.dev_folders.is_empty());
         assert_eq!(f.os, "Windows 11");
     }
 }

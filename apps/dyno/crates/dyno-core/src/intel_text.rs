@@ -216,6 +216,8 @@ pub struct Removed {
 pub struct Deduped {
     /// What stays, in the original order.
     pub entries: Vec<Entry>,
+    /// For each entry that was given, whether it stays.
+    pub stays: Vec<bool>,
     /// Exact duplicates removed.
     pub duplicates: u32,
     /// Covered entries removed.
@@ -285,7 +287,10 @@ pub fn dedupe(entries: Vec<Entry>) -> Deduped {
             }
         }
     }
-    let mut out = Deduped::default();
+    let mut out = Deduped {
+        stays: removed.iter().map(Option::is_none).collect(),
+        ..Default::default()
+    };
     for (i, e) in entries.iter().enumerate() {
         match removed[i] {
             None => out.entries.push(e.clone()),

@@ -2,7 +2,7 @@
 //! kind, device and time, the JSON document in `data`) and `throttle_episodes` (one row per finished throttling
 //! episode). Added with `IF NOT EXISTS` like the other late tables.
 
-use super::{json, parse, Result, Store};
+use super::{document, json, understood, Result, Store};
 use dyno_core::throttle::ThrottleEpisode;
 use dyno_core::time::{Timestamp, DAY};
 use rusqlite::{params, OptionalExtension};
@@ -48,7 +48,7 @@ impl Store {
             .conn
             .prepare("SELECT DISTINCT device FROM hardware_readings WHERE kind = ?1 ORDER BY device")?;
         let rows = st.query_map([kind], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// A device's readings, oldest first, at most [`MAX_READINGS`] (the newest); rows that no longer parse are skipped.
@@ -57,12 +57,10 @@ impl Store {
             "SELECT at, data FROM (SELECT at, data FROM hardware_readings WHERE kind = ?1 AND device = ?2 ORDER BY at DESC LIMIT ?3) ORDER BY at",
         )?;
         let rows = st.query_map(params![kind, device, MAX_READINGS], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            let at = Timestamp(r.get(0)?);
+            Ok(document(r, 1)?.map(|read| (at, read)))
         })?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(at, s)| parse::<T>(&s).map(|d| (Timestamp(at), d)))
-            .collect())
+        understood("readings of the disks and the battery", rows)
     }
 
     /// When the newest reading of a device was stored.
@@ -88,23 +86,17 @@ impl Store {
         Ok(())
     }
 
-    /// Episodes that began at or after `from`, newest first, at most `limit`.
-    pub fn throttle_episodes(&self, from: Timestamp, limit: u32) -> Result<Vec<ThrottleEpisode>> {
+    /// The episodes that began at or after `from`, newest first. One lasts at least 20 seconds, and [`EPISODES_KEEP_DAYS`] bounds them.
+    pub fn throttle_episodes(&self, from: Timestamp) -> Result<Vec<ThrottleEpisode>> {
         let mut st = self
             .conn
-            .prepare("SELECT data FROM throttle_episodes WHERE start >= ?1 ORDER BY start DESC LIMIT ?2")?;
-        let rows = st.query_map(params![from.millis(), i64::from(limit)], |r| r.get::<_, String>(0))?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|s| parse::<ThrottleEpisode>(&s))
-            .map(|mut e| {
-                // Rows saved before episodes had an id get theirs from when they began.
-                if e.id.is_empty() {
-                    e.id = ThrottleEpisode::id_for(e.start);
-                }
-                e
-            })
-            .collect())
+            .prepare("SELECT data FROM throttle_episodes WHERE start >= ?1 ORDER BY start DESC")?;
+        let mut episodes: Vec<ThrottleEpisode> = understood("throttling", st.query_map([from.millis()], |r| document(r, 0))?)?;
+        // Rows saved before episodes had an id get theirs from when they began.
+        for e in episodes.iter_mut().filter(|e| e.id.is_empty()) {
+            e.id = ThrottleEpisode::id_for(e.start);
+        }
+        Ok(episodes)
     }
 
     /// When Dyno first saw this machine: stored on the first call, the same afterwards.
@@ -143,6 +135,7 @@ mod tests {
             full,
             cycles: Some(10),
             rated_cycles: None,
+            place: None,
         }
     }
 
@@ -184,13 +177,12 @@ mod tests {
         s.put_throttle_episode(&old).unwrap();
         s.put_throttle_episode(&recent).unwrap();
         s.put_throttle_episode(&recent).unwrap();
-        assert_eq!(s.throttle_episodes(Timestamp(0), 10).unwrap(), vec![recent.clone(), old]);
-        assert_eq!(s.throttle_episodes(now.minus(30 * DAY), 10).unwrap(), vec![recent.clone()]);
-        assert_eq!(s.throttle_episodes(Timestamp(0), 1).unwrap().len(), 1);
+        assert_eq!(s.throttle_episodes(Timestamp(0)).unwrap(), vec![recent.clone(), old]);
+        assert_eq!(s.throttle_episodes(now.minus(30 * DAY)).unwrap(), vec![recent.clone()]);
         s.put_hardware_reading(kind::SSD, "d", now.minus(1_200 * DAY), &cap(1)).unwrap();
         s.put_hardware_reading(kind::SSD, "d", now.minus(DAY), &cap(1)).unwrap();
         s.prune_hardware(now).unwrap();
-        assert_eq!(s.throttle_episodes(Timestamp(0), 10).unwrap(), vec![recent]);
+        assert_eq!(s.throttle_episodes(Timestamp(0)).unwrap(), vec![recent]);
         assert_eq!(s.hardware_readings::<BatteryCapacity>(kind::SSD, "d").unwrap().len(), 1);
     }
 
@@ -201,7 +193,7 @@ mod tests {
         s.conn
             .execute("INSERT INTO throttle_episodes (start, data) VALUES (42, ?1)", params![old])
             .unwrap();
-        assert_eq!(s.throttle_episodes(Timestamp(0), 10).unwrap()[0].id, "throttle-42");
+        assert_eq!(s.throttle_episodes(Timestamp(0)).unwrap()[0].id, "throttle-42");
     }
 
     #[test]

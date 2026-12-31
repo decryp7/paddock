@@ -14,25 +14,19 @@
 
 use dyno_core::helper_paths::WindowsRoots;
 use dyno_core::helper_wire::{HelperAction, HelperUser, HELPER_API};
+use dyno_core::names::HELPER;
 use paddock_env::Os;
 use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
 use paddock_service::privileged::{
     assess as assess_installed, backend_for, layout, run_elevated, start_kind, Assessment, BundledHelper, Cause, ElevationError,
-    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
+    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProgramFolders, ProgramHash, ProtectedFiles, Report, Roots,
+    MAX_PROGRAM,
 };
 use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use paddock_service::{Elevator, ServiceError, Start, Switch, System};
 use std::path::{Path, PathBuf};
 
-/// The launchd label (also the protected file's name on macOS).
-pub const LABEL: &str = "net.decryptology.dyno.helper";
-/// The Windows service name.
-pub const SERVICE_NAME: &str = "DynoHelper";
-/// The program's file name without `.exe`, and the systemd unit's name.
-pub const PROGRAM: &str = "dyno-helper";
-/// The folder under Program Files (Windows).
-pub const WINDOWS_FOLDER: &str = "Dyno Helper";
 /// The oldest installed helper this Dyno accepts (ADR 0027 §4: raised only when a helper fix must reach users). WP-3
 /// moves it next to `HELPER_API` in `dyno_core::helper_wire`.
 pub const MIN_HELPER_VERSION: &str = "1.1.0";
@@ -44,6 +38,8 @@ pub const OWNER_FLAG: &str = "--for";
 pub const TURN_ON_FLAG: &str = "--turn-on";
 /// See [`TURN_ON_FLAG`].
 pub const LEAVE_FLAG: &str = "--leave";
+/// The flag of `install` for the SHA-256 of the one helper that may be installed. macOS needs it ([`the_released_helper`]).
+pub const SHA256_FLAG: &str = "--sha256";
 /// See [`INSTALL_VERB`].
 pub const UNINSTALL_VERB: &str = "uninstall";
 
@@ -52,7 +48,7 @@ pub const UNINSTALL_VERB: &str = "uninstall";
 /// ADR 0027 §1 (no network, only `/proc`, root-only files, SMART pass-through and `nft`).
 ///
 /// # Panics
-/// Never: the constants above are valid (a test builds it).
+/// Never: the names in [`dyno_core::names`] are valid (a test builds it).
 pub fn spec() -> ServiceSpec {
     let hardening = Hardening::new()
         .windows_privileges(["SeChangeNotifyPrivilege"])
@@ -67,13 +63,13 @@ pub fn spec() -> ServiceSpec {
                     "CAP_NET_ADMIN",
                 ])
                 .address_families(["AF_UNIX", "AF_NETLINK"])
-                .state_dir("dyno-helper")
-                .runtime_dir("dyno-helper")
-                .logs_dir("dyno-helper"),
+                .state_dir(HELPER.program)
+                .runtime_dir(HELPER.program)
+                .logs_dir(HELPER.program),
         );
-    ServiceSpec::builder(LABEL, SERVICE_NAME, PROGRAM)
-        .unit(PROGRAM)
-        .display_name("Dyno helper")
+    ServiceSpec::builder(HELPER.label, HELPER.service, HELPER.program)
+        .unit(HELPER.program)
+        .display_name(HELPER.display)
         .description(DESCRIPTION)
         .args(["serve"])
         .kind(Kind::SystemService)
@@ -131,17 +127,25 @@ pub fn install_roots(folders: &dyn KnownFolders) -> Result<Roots, ServiceError> 
 /// # Errors
 /// Never for the constant spec; the error type is the layout's.
 pub fn helper_layout(os: Os, roots: &Roots) -> Result<Layout, ServiceError> {
-    layout(os, &spec(), WINDOWS_FOLDER, roots)
+    let folders = ProgramFolders {
+        windows: HELPER.program_folder,
+        linux: dyno_core::names::LINUX_FOLDER,
+    };
+    layout(os, &spec(), folders, roots)
 }
 
 /// What to tell the user before the OS prompt (ADR 0027 R1: the prompt does not always name Dyno).
-pub fn prompt_notice(os: Os) -> &'static str {
+pub fn prompt_notice(os: Os) -> String {
     match os {
-        Os::MacOs => "macOS will ask for your password for osascript, on behalf of Dyno. It installs Dyno's helper once.",
-        Os::Windows => {
-            "Windows will ask you to allow dyno-helper.exe (publisher: Unknown) to make changes. It installs Dyno's helper once."
-        }
-        Os::Linux => "Your desktop will ask you to authenticate to run /usr/bin/dyno-helper. It starts Dyno's helper once.",
+        Os::MacOs => "macOS will ask for your password for osascript, on behalf of Dyno. It installs Dyno's helper once.".into(),
+        Os::Windows => format!(
+            "Windows will ask you to allow {}.exe (publisher: Unknown) to make changes. It installs Dyno's helper once.",
+            HELPER.program
+        ),
+        Os::Linux => format!(
+            "Your desktop will ask you to authenticate to run {}. It starts Dyno's helper once.",
+            HELPER.linux_program().display()
+        ),
     }
 }
 
@@ -167,27 +171,124 @@ pub fn switch_for(action: HelperAction) -> Switch {
     }
 }
 
-/// Turns the helper on, repairs it or updates it: runs `<bundled helper> install` through the OS's one prompt and waits. `bundled`
-/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: `/usr/bin/dyno-helper`).
+/// Which helper of the app may be started, asked before the person types a password. On macOS the app belongs to its user, so no rule about its folder can
+/// vouch for the helper in it: Dyno's build puts the SHA-256 of the helper into the agent (`number`), and the one at `bundled` has to be that one.
+/// The helper compares itself with the number once more, on the bytes that it copies ([`install_in_place`]). Whoever can replace the agent as
+/// well gets past both; that is the risk that ADR 0027 accepts. `None`: elsewhere the system's installer has put the helper into a folder that
+/// only administrators can change.
+///
+/// # Errors
+/// Why it may not be installed, with the next step.
+pub fn the_released_helper(
+    os: Os,
+    number: Option<&str>,
+    bundled: &Path,
+    files: &mut dyn ProtectedFiles,
+) -> Result<Option<ProgramHash>, String> {
+    if os != Os::MacOs {
+        return Ok(None);
+    }
+    let Some(number) = number else {
+        return Err(
+            "This build of Dyno doesn't know which helper belongs to it, so it installs none. Install Dyno from the official download."
+                .into(),
+        );
+    };
+    let released: ProgramHash = number
+        .parse()
+        .map_err(|why| format!("What this build of Dyno knows about its helper {why}. Install Dyno from the official download."))?;
+    let held = files
+        .open_source(bundled, MAX_PROGRAM)
+        .map_err(|e| format!("Dyno's helper can't be read: {e}. Install Dyno from the official download."))?
+        .ok_or("Dyno's helper is missing. Install Dyno from the official download.")?;
+    if ProgramHash::of(&held.bytes) != released {
+        return Err("The helper in the app is not the one that came with this Dyno, so somebody may have replaced it. Install Dyno from the official download, then turn the helper on.".into());
+    }
+    Ok(Some(released))
+}
+
+/// A helper program that is to be started with administrator rights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperProgram<'a> {
+    /// The one that came with the agent. It is started only when [`the_released_helper`] knows it.
+    InTheApp {
+        /// Where it lies (Linux: the package's own, `HELPER.linux_program()`).
+        path: &'a Path,
+        /// The SHA-256 that Dyno's build put into the agent.
+        released: Option<&'a str>,
+    },
+    /// The installed one, in a folder that only administrators can change.
+    Installed(&'a Path),
+}
+
+/// Why a step with administrator rights did not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepError {
+    /// The helper in the app is not the one that Dyno was built with, or that is not known. Nothing was started and nobody was asked for a password.
+    NotStarted(String),
+    /// What the user did at the prompt or what went wrong behind it.
+    Elevation(ElevationError),
+}
+
+impl From<ElevationError> for StepError {
+    fn from(e: ElevationError) -> Self {
+        StepError::Elevation(e)
+    }
+}
+
+/// A program that may be started with administrator rights. Only [`HelperProgram::asked`] makes one, so no start can leave the question out.
+struct MayStart<'a> {
+    path: &'a Path,
+    only: Option<ProgramHash>,
+}
+
+impl<'a> HelperProgram<'a> {
+    fn asked(self, os: Os, files: &mut dyn ProtectedFiles) -> Result<MayStart<'a>, StepError> {
+        let (path, only) = match self {
+            HelperProgram::Installed(path) => (path, None),
+            HelperProgram::InTheApp { path, released } => {
+                let only = the_released_helper(os, released, path, files).map_err(|why| {
+                    log::warn!(why = why.as_str(); "the helper in the app was not started");
+                    StepError::NotStarted(why)
+                })?;
+                (path, only)
+            }
+        };
+        Ok(MayStart { path, only })
+    }
+}
+
+impl MayStart<'_> {
+    fn start(&self, os: Os, args: &[&str], prompt: &str, sys: &mut dyn System, elevator: &mut dyn Elevator) -> Result<(), StepError> {
+        Ok(run_elevated(os, sys, elevator, self.path, args, prompt)?)
+    }
+}
+
+/// Turns the helper on, repairs it or updates it: runs `<helper> install` through the OS's one prompt and waits. `program` is the helper in the
+/// app (macOS and Windows: the program that is copied).
 ///
 /// # Errors
 /// What the user did or what went wrong.
 pub fn install_for(
     os: Os,
-    bundled: &Path,
+    program: HelperProgram<'_>,
     owner: &HelperUser,
     action: HelperAction,
+    files: &mut dyn ProtectedFiles,
     sys: &mut dyn System,
     elevator: &mut dyn Elevator,
-) -> Result<(), ElevationError> {
+) -> Result<(), StepError> {
     let flag = match switch_for(action) {
         Switch::TurnOn => TURN_ON_FLAG,
         Switch::Leave => LEAVE_FLAG,
     };
     log::info!(os:? = os, action:? = action, switch = flag; "installing the helper");
+    let program = program.asked(os, files)?;
     let owner = owner.to_arg();
-    let args = [INSTALL_VERB, OWNER_FLAG, &owner, flag];
-    run_elevated(os, sys, elevator, bundled, &args, macos_prompt(action))
+    let only = program.only.as_ref().map(ToString::to_string);
+    let mut args = vec![INSTALL_VERB, OWNER_FLAG, &owner, flag];
+    args.extend(only.iter().flat_map(|sha256| [SHA256_FLAG, sha256.as_str()]));
+    program.start(os, &args, macos_prompt(action), sys, elevator)
 }
 
 /// How the helper's service starts, read with the rights of any user; `None`: it isn't registered.
@@ -198,28 +299,20 @@ pub fn registered_start(os: Os, roots: &Roots, sys: Box<dyn System>) -> Result<O
     start_kind(&helper_layout(os, roots).map_err(|e| e.to_string())?, &spec(), sys)
 }
 
-/// Turns the helper off when it does not answer the authenticated `Uninstall` request: runs the installed helper's
-/// `uninstall` through the one prompt.
+/// Turns the helper off when it does not answer the authenticated `Uninstall` request: runs the `uninstall` of `program` through the one prompt.
 ///
 /// # Errors
 /// What the user did or what went wrong.
-pub fn turn_off(os: Os, installed: &Path, sys: &mut dyn System, elevator: &mut dyn Elevator) -> Result<(), ElevationError> {
-    turn_off_with(os, installed, sys, elevator, macos_prompt(HelperAction::TurnOff))
-}
-
-/// [`turn_off`] with the macOS dialog's text given.
-///
-/// # Errors
-/// What the user did or what went wrong.
-pub fn turn_off_with(
+pub fn turn_off(
     os: Os,
-    installed: &Path,
+    program: HelperProgram<'_>,
+    files: &mut dyn ProtectedFiles,
     sys: &mut dyn System,
     elevator: &mut dyn Elevator,
-    prompt: &str,
-) -> Result<(), ElevationError> {
+) -> Result<(), StepError> {
     log::info!(os:? = os; "turning the helper off");
-    run_elevated(os, sys, elevator, installed, &[UNINSTALL_VERB], prompt)
+    let program = program.asked(os, files)?;
+    program.start(os, &[UNINSTALL_VERB], macos_prompt(HelperAction::TurnOff), sys, elevator)
 }
 
 /// What the agent does about the helper that answered `answer` (`(version, protocol)`), or about none.
@@ -249,8 +342,8 @@ pub fn assess(answer: Option<(&str, u32)>) -> Assessment {
 /// An [`InstallError`] (also when the layout cannot be built).
 ///
 /// Windows: `trust` judges Program Files, the helper's folder and the copy, and the source must sit in a folder only
-/// administrators can change. macOS: `verifier` must accept the bytes of `source` against the signature next to it
-/// ([`source_check::signature_locations`]). Both fail closed (security review F1, F2).
+/// administrators can change. macOS: `source` has to be the program `only`, and without it none is installed. Both fail closed (security
+/// review F1, F2).
 #[allow(clippy::too_many_arguments, reason = "each is one port or one decision of the caller")]
 pub fn install_in_place(
     os: Os,
@@ -260,7 +353,7 @@ pub fn install_in_place(
     prepare: Prepare<'_>,
     files: &mut dyn ProtectedFiles,
     trust: &mut dyn TrustPort,
-    verifier: &dyn SourceVerifier,
+    only: Option<ProgramHash>,
     make_system: &dyn Fn() -> Box<dyn System>,
 ) -> Result<Report, InstallError> {
     let spec = spec();
@@ -268,17 +361,18 @@ pub fn install_in_place(
     let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| Cause::Refused(e.to_string()))?;
     let mut sys = make_system();
     let mut installer = Installer::new(&layout, files, backend.as_mut(), sys.as_mut()).with_trust(trust);
-    if os == Os::MacOs {
-        installer = installer.with_signature(SignatureCheck {
-            verifier,
-            locations: source_check::signature_locations(source),
-        });
+    match only {
+        Some(program) => installer = installer.only(program),
+        None if os == Os::MacOs => {
+            let why = "nobody said which helper belongs to this Dyno, so none is installed; turn it on in Dyno's Settings, or install Dyno from the official download";
+            return Err(Cause::Refused(why.into()).into());
+        }
+        None => {}
     }
     let report = installer.with_preparation(prepare).install(source, switch)?;
     log::info!(
         os:? = os,
         sha256 = report.sha256.as_deref().unwrap_or(""),
-        signature = report.signature.as_deref().unwrap_or("not required"),
         replaced = report.replaced_existing,
         stays_off = report.stays_off;
         "the helper was installed"
@@ -323,7 +417,6 @@ pub fn uninstall_self_in_place(
 }
 
 pub mod client;
-pub mod source_check;
 
 #[cfg(test)]
 mod tests;

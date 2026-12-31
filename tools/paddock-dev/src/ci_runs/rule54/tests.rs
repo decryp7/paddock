@@ -627,12 +627,13 @@ fn the_release_workflows_come_from_each_apps_declared_contract() {
     );
 }
 
-/// `landing-held` stops when one contract can't be read, so the repository's own are read here as they are. No app releases until its GPUI version
-/// (roadmap 1706). Debrief still has a workflow of its own, so its contract says that this one releases nothing.
+/// `landing-held` stops when one contract can't be read, so the repository's own are read here as they are. An app releases nothing until its GPUI version
+/// (roadmap 1706), and Dyno's is the first. Debrief still has a workflow of its own, so its contract says that this one releases nothing.
 #[test]
-fn the_repositorys_own_contracts_say_that_they_release_nothing() {
+fn the_repositorys_own_contracts_say_which_app_releases_something() {
     let read = releases(&Checkout(repo_root())).unwrap();
-    assert_eq!(read.workflows.keys().collect::<Vec<_>>(), Vec::<&String>::new());
+    assert_eq!(read.workflows.keys().map(String::as_str).collect::<Vec<_>>(), ["dyno"]);
+    assert!(read.workflows["dyno"].takes_gates, "`ci rule54` can leave the gates out");
     assert_eq!(read.nothing.keys().map(String::as_str).collect::<Vec<_>>(), ["debrief"]);
 }
 

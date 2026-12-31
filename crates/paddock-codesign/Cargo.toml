@@ -8,8 +8,6 @@ repository.workspace = true
 publish = ["decryp7"]
 
 [package.metadata.paddock]
-# Unfinished until the job that signs with a real identity is there (plan-gpui-kit, 4b).
-scaffold = true
 # The tests put copies of their own program into an app; `current_exe` is that program, no file of the repository.
 test-reads = []
 

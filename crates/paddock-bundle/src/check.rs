@@ -3,11 +3,11 @@
 use crate::icon;
 use crate::linked;
 use crate::macos;
-use crate::manifest::{Manifest, SETUP};
+use crate::manifest::SETUP;
 use crate::ran;
-use crate::stage::{BundleError, Content, Item, Source, files, unread};
+use crate::stage::{BundleError, Content, Item, Purpose, Source, files, unread};
 use crate::updates;
-use paddock_codesign::{Maker, Seal, SealError, look, verify};
+use paddock_codesign::{Certificate, Maker, Seal, SealError, Signer, look, made_by, verify};
 use paddock_proc::{Limits, Output, command, run_bounded, self_test};
 use std::collections::BTreeSet;
 use std::env::consts::EXE_SUFFIX;
@@ -33,10 +33,12 @@ pub enum Fault {
     Start,
     /// A program of another version.
     Version,
-    /// A try build in the place of a release.
+    /// A preview in the place of a release.
     Preview,
     /// An installed copy could not update itself, or a test could change how it does.
     Updates,
+    /// No program knows the helper in the app, so it could never be turned on.
+    Helper,
 }
 
 /// One fault, in words.
@@ -67,15 +69,6 @@ impl fmt::Display for Finding {
     }
 }
 
-/// What a package is made for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// Everybody gets it.
-    Release,
-    /// To try it from the folder where it was built.
-    Try,
-}
-
 /// What only a Mac knows about a program or an app.
 pub trait Mac {
     /// Whether the seal of the app and of everything in it holds.
@@ -88,6 +81,17 @@ pub trait Mac {
     /// # Errors
     /// There is none, or it could not be read.
     fn look(&self, path: &Path) -> Result<Seal, SealError>;
+    /// Whether the seal carries the name `identifier` and is made with `certificate`: what macOS itself asks before it lets a new version
+    /// have the rights of the old one.
+    ///
+    /// # Errors
+    /// It isn't, or that could not be asked.
+    fn made_by(
+        &self,
+        path: &Path,
+        identifier: &str,
+        certificate: &Certificate,
+    ) -> Result<(), SealError>;
     /// What `otool -l` prints about a program.
     ///
     /// # Errors
@@ -107,18 +111,28 @@ impl Mac for Apple {
         look(path)
     }
 
+    fn made_by(
+        &self,
+        path: &Path,
+        identifier: &str,
+        certificate: &Certificate,
+    ) -> Result<(), SealError> {
+        made_by(path, identifier, certificate)
+    }
+
     fn otool(&self, path: &Path) -> Result<String, BundleError> {
         otool(path)
     }
 }
 
-/// Compares the finished `app` with what `bundle.toml` says, on a Mac, and starts each program in it with `--self-test`.
+/// Compares the finished `app` with what `bundle.toml` says, on a Mac, and starts each program in it with `--self-test`. `signer` is who
+/// should have sealed it; a release that nobody sealed is a fault.
 ///
 /// # Errors
 /// There is no such app, or something could not be looked at: a file can't be read, `codesign` or `otool` doesn't run or says what we
 /// don't know. Then it is not known whether the app is good.
-pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>, BundleError> {
-    app_by(&Apple, app, source, purpose)
+pub fn app(app: &Path, source: &Source, signer: &Signer) -> Result<Vec<Finding>, BundleError> {
+    app_by(&Apple, app, source, signer)
 }
 
 /// [`app`], with the answers of `mac`.
@@ -129,13 +143,11 @@ pub fn app_by(
     mac: &impl Mac,
     app: &Path,
     source: &Source,
-    purpose: Purpose,
+    signer: &Signer,
 ) -> Result<Vec<Finding>, BundleError> {
     let items = macos::items(source)?;
     let there = files(app)?;
-    let mut found: Vec<Finding> = purpose_fits(&source.manifest, purpose)
-        .into_iter()
-        .collect();
+    let mut found: Vec<Finding> = purpose_fits(source).into_iter().collect();
     // The seal of the app itself is the one file that is not an item.
     let seal = "Contents/_CodeSignature/CodeResources";
     let whole = tree(app, &items)?;
@@ -153,6 +165,10 @@ pub fn app_by(
                 .map(|what| Finding::new(Fault::Icon, macos::ICON, what)),
         );
     }
+    if source.purpose == Purpose::Release && *signer == Signer::Nobody {
+        let what = "it is sealed without our identity, and this is a release. macOS would take every new version for another app and ask the person for its rights again";
+        found.push(Finding::new(Fault::Seal, "the app", what));
+    }
     if let Err(why) = mac.verify(app) {
         found.push(broken("the app", why)?);
     }
@@ -169,11 +185,13 @@ pub fn app_by(
         let path = &there[&place];
         // The seal of the main program is that of the app.
         let sealed = if name == manifest.program { app } else { path };
-        found.extend(seal_problems(
-            mac.look(sealed),
-            &place,
-            &macos::identifier(source, name),
-        )?);
+        let identifier = macos::identifier(source, name);
+        found.extend(seal_problems(mac.look(sealed), &place, &identifier)?);
+        if let Signer::Identity { certificate, .. } = signer
+            && let Err(why) = mac.made_by(sealed, &identifier, certificate)
+        {
+            found.push(broken(&place, why)?);
+        }
         let folder = place.rsplit_once('/').map_or("", |(folder, _)| folder);
         let printed = mac.otool(path)?;
         let linked = linked::read(&printed)
@@ -186,8 +204,37 @@ pub fn app_by(
         );
         programs.push((path.as_path(), place));
     }
-    start_all(&mut found, manifest, &programs)?;
+    if let Some(helper) = &manifest.macos.helper {
+        found.extend(unknown_helper(helper, &programs)?);
+    }
+    start_all(&mut found, source, &programs)?;
     Ok(found)
+}
+
+/// Whether one of the other `programs` was built with the number of the `helper` ([`crate::manifest::HELPER_NUMBER`]). A changed helper has
+/// another number.
+fn unknown_helper(
+    helper: &str,
+    programs: &[(&Path, String)],
+) -> Result<Option<Finding>, BundleError> {
+    let place = macos::program(helper);
+    let read = |path: &Path| std::fs::read(path).map_err(unread(path));
+    let Some((path, _)) = programs.iter().find(|(_, at)| *at == place) else {
+        // A missing one is found by its name already.
+        return Ok(None);
+    };
+    let number = macos::number(&read(path)?);
+    for (path, _) in programs.iter().filter(|(_, at)| *at != place) {
+        let holds = read(path)?;
+        if holds
+            .windows(number.len())
+            .any(|part| part == number.as_bytes())
+        {
+            return Ok(None);
+        }
+    }
+    let what = "no program of the app was built with its number, so it could never be turned on: it was changed after the build, or nobody reads PADDOCK_HELPER_SHA256";
+    Ok(Some(Finding::new(Fault::Helper, &place, what)))
 }
 
 /// Starts the `programs` of a package, each with its place in it ([`starts`]), and adds what is wrong to `found`. What they say about the
@@ -200,7 +247,7 @@ pub fn app_by(
 /// A program can't be read.
 pub fn start_all(
     found: &mut Vec<Finding>,
-    manifest: &Manifest,
+    source: &Source,
     programs: &[(&Path, String)],
 ) -> Result<(), BundleError> {
     if found
@@ -223,33 +270,28 @@ pub fn start_all(
         match says {
             Err(finding) => found.push(finding),
             Ok(says) if name == SETUP => setup = Some((place, says)),
-            Ok(says) if name == manifest.program => app = Some((place, says)),
+            Ok(says) if name == source.manifest.program => app = Some((place, says)),
             Ok(_) => {}
         }
     }
     // Without the app's own answer there is nothing to compare with, and that it is missing is found above.
     if let Some((place, says)) = &app {
-        let wrong = updates::of_app(manifest, says);
+        let wrong = updates::of_app(source, says);
         found.extend(wrong.map(|what| Finding::new(Fault::Updates, place, what)));
     }
     if let Some((place, says)) = &setup {
         let app = app.as_ref().map(|(_, says)| says.as_str());
-        let wrong = updates::of_setup(manifest, app, says).into_iter();
+        let wrong = updates::of_setup(source, app, says).into_iter();
         found.extend(wrong.map(|what| Finding::new(Fault::Updates, place, what)));
     }
     Ok(())
 }
 
-/// A release never carries the name of a try build, and an installed copy can update itself.
-pub fn purpose_fits(manifest: &Manifest, purpose: Purpose) -> Option<Finding> {
-    let wrong = purpose == Purpose::Release && (manifest.is_preview() || !manifest.updates);
-    let what = match manifest.updates {
-        true => "it is a try build, and this is a release",
-        false => {
-            "bundle.toml says updates = false, so an installed copy could never update itself, and this is a release"
-        }
-    };
-    wrong.then(|| Finding::new(Fault::Preview, &manifest.name, what))
+/// A release never carries the name of a preview.
+pub fn purpose_fits(source: &Source) -> Option<Finding> {
+    let wrong = source.purpose == Purpose::Release && source.manifest.is_preview();
+    let what = "it is a preview, and this is a release";
+    wrong.then(|| Finding::new(Fault::Preview, &source.manifest.name, what))
 }
 
 /// Compares the files of `package` with `items`. A program only has to be there: sealing changes it.
@@ -355,8 +397,9 @@ fn seal_problems(
         Maker::Linker => {
             wrong.push("only the linker sealed it, and macOS calls such an app damaged".to_string())
         }
-        Maker::Nobody if seal.hardened => {
-            wrong.push("it has the hardened runtime without an identity, so it can't load the libraries of other makers".into());
+        // Our own certificate has no team either.
+        Maker::Nobody | Maker::Identity { team: None } if seal.hardened => {
+            wrong.push("it has the hardened runtime without Apple's identity, so it can't load the libraries of other makers".into());
         }
         Maker::Nobody | Maker::Identity { .. } => {}
     }

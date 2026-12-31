@@ -84,6 +84,7 @@ mod tests {
         assert_eq!(sum.fract(), 0.0, "integer inputs give an exact sum");
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn a_short_run_reports_a_positive_rate() {
         assert!(gflops(Duration::from_millis(5)) > 0.0);
