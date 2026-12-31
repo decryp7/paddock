@@ -386,7 +386,9 @@ fn a_command_reads_the_history_again(cx: &mut TestAppContext) {
     };
     assert!(!is_there());
     let page = AnyView::from(dash.dashboard.clone());
-    stage.cx.update(|cx| Act::RefreshHistory.on(&page, cx));
+    let main = stage.main();
+    let does = |_, window: &mut gpui::Window, cx: &mut gpui::App| Act::RefreshHistory.on(&page, window, cx);
+    stage.cx.update(|cx| main.window().update(cx, does)).unwrap();
     stage.until("it is read again", is_there);
     // The button of the widget does the same.
     dash.answers(&stage, Err(CommandError::internal("No answer.")));

@@ -1,8 +1,8 @@
 //! What the command palette offers of the pages. Each command shows its page and does what a button there does, with the same refusals.
 
-use super::{dashboard, place, recorder, reports, why_slow, Place, Shows};
+use super::{alarms, dashboard, place, recorder, reports, why_slow, Place, Shows};
 use crate::data;
-use gpui::{AnyView, App, Context, EventEmitter, Render};
+use gpui::{AnyView, App, Context, EventEmitter, Render, Window};
 use paddock_desktop::menus::{self, Entry};
 
 /// A button of a page that the palette can press.
@@ -57,21 +57,22 @@ impl Act {
     }
 
     /// Does it on its page.
-    pub fn on(self, page: &AnyView, cx: &mut App) {
+    pub fn on(self, page: &AnyView, window: &mut Window, cx: &mut App) {
         match self {
             Act::RefreshHistory => with(page, cx, dashboard::Dashboard::renews_the_history),
             Act::RunWhySlow => why_slow::checks(cx).update(cx, why_slow::checks::Checks::run),
             Act::Capture => with(page, cx, recorder::Recorder::captures),
             Act::ExportReport => with(page, cx, reports::Reports::exports),
-            // Their pages take the line away that says so when they come.
-            Act::ReadSystemLogs | Act::ExportIssues | Act::AddAlarmRule => log::error!("no page does {self:?}"),
+            Act::AddAlarmRule => with(page, cx, |page: &mut alarms::Alarms, cx| page.adds_rule(window, cx)),
+            // Its page takes this line away when it comes.
+            Act::ReadSystemLogs | Act::ExportIssues => log::error!("no page does {self:?}"),
         }
     }
 
     /// Whether [`Act::on`] does it.
     #[cfg(test)]
     fn is_done(self) -> bool {
-        matches!(self, Act::RefreshHistory | Act::RunWhySlow | Act::Capture | Act::ExportReport)
+        !matches!(self, Act::ReadSystemLogs | Act::ExportIssues)
     }
 }
 
@@ -103,7 +104,7 @@ pub(crate) mod tests {
     use gpui::test_support::Page;
     use gpui::TestAppContext;
 
-    /// The three that are missing today wait for "Issues" and "Alarms". When such a page comes, this asks for its command.
+    /// The two that are missing today wait for "Issues". When the page comes, this asks for its commands.
     #[test]
     fn a_page_that_is_there_has_its_commands() {
         for act in Act::ALL {
@@ -187,6 +188,22 @@ pub(crate) mod tests {
         main.click("dashboard").click("reports").click("read-report");
         stage.until("the week is read again", || main.shows("report-time"));
         assert!(!stage.cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn a_rule_is_added_from_any_page(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        runs(&stage, &main, "add rule");
+        assert!(main.shows("page-alarms") && main.shows("add-rule"));
+        let of = main.window().window_id();
+        let form = stage
+            .cx
+            .read(|cx| paddock_desktop::dialogs::blocking(of, cx))
+            .expect("the form of a rule");
+        let form = Page::new("form", form, &stage.cx);
+        assert!(form.shows("rule-name"));
+        form.press("escape");
     }
 
     #[gpui::test]
