@@ -137,7 +137,7 @@ fn update_now_waits_for_the_hour_and_says_until_when() {
 #[test]
 fn what_is_lost_with_a_list_is_said_before() {
     let of = |source| goes(&list_of(source));
-    assert!(of(ListSource::Manual).contains("can't be undone"));
+    assert!(of(ListSource::Manual).contains("can't be brought back"));
     assert!(of(ListSource::File { name: "bad.txt".into() }).starts_with("The file it came from stays."));
     assert!(of(fetched(Schedule::Manual)).contains("no longer fetches it"));
 }
