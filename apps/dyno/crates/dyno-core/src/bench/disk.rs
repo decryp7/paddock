@@ -203,7 +203,17 @@ pub fn refusal(v: &Volume, allow_network: bool) -> Option<String> {
             v.name
         ));
     }
+    if v.identity.is_none() {
+        return Some(cannot_tell(&v.name));
+    }
     None
+}
+
+/// Without an identity of its own, a drive can't be told from another one that is connected in its place.
+pub fn cannot_tell(name: &str) -> String {
+    format!(
+        "{name} has no identity of its own that the system tells, so Dyno can't be sure that it writes to this drive and doesn't test it."
+    )
 }
 
 /// A short id for a drive in metric ids: the lowercase letters and digits of its mount point (at most 16), then a hash of the whole
@@ -254,6 +264,7 @@ mod tests {
             capacity: Some(100 * GIB),
             free: Some(50 * GIB),
             rotational: Some(false),
+            identity: Some("one".into()),
             read_only: false,
             reachable: true,
             whole_volume: true,

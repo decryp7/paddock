@@ -2,9 +2,10 @@
 //! "signed by" is the distribution package that owns the file (`dpkg -S`, `rpm -qf`, `pacman -Qo`). Distribution
 //! packages are signed by their repository, which is what that answer rests on.
 
-use super::tools::Tools;
+use super::tools::{ToolOutput, Tools};
 use crate::parse::linux_tools::{dpkg_owner, dpkg_owners, pacman_owner, pacman_owners, rpm_owner};
 use crate::signatures::{Looked, SignatureLookup};
+use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::process::SignatureInfo;
 use std::path::Path;
@@ -60,7 +61,10 @@ impl PackageLookup {
                     .iter()
                     .map(|p| match found.iter().find(|(path, _)| path == p) {
                         Some((_, pkg)) => Looked::Kept(from_package(manager, pkg)),
-                        None => Looked::Kept(not_from_a_package()),
+                        // In every language its complaint names the path that nobody owns. Another one is about something else.
+                        None if out.stderr.contains(p) => Looked::Kept(not_from_a_package()),
+                        None if out.ok => Looked::Kept(SignatureInfo::Unknown(not_understood(manager))),
+                        None => refused(manager, &out),
                     })
                     .collect()
             }
@@ -71,6 +75,14 @@ impl PackageLookup {
 
 fn from_package(manager: &str, pkg: &str) -> SignatureInfo {
     SignatureInfo::Signed(format!("Installed from the {manager} package {pkg}"))
+}
+
+/// Asked again next time: another program may hold its database now.
+fn refused(manager: &str, out: &ToolOutput) -> Looked {
+    Looked::Once(SignatureInfo::Unknown(format!(
+        "{manager} did not answer: {}",
+        out.first_error_line()
+    )))
 }
 
 fn failed(manager: &str, e: &PlatformError) -> Looked {
@@ -113,8 +125,14 @@ impl SignatureLookup for PackageLookup {
                     let mut full: Vec<&str> = args.to_vec();
                     full.push(p);
                     match self.tools.run(manager, &full, LOOKUP_TIMEOUT) {
-                        Ok(o) if o.ok => Looked::Kept(parse(&o.stdout).map_or_else(not_from_a_package, |pkg| from_package(manager, &pkg))),
-                        Ok(_) => Looked::Kept(not_from_a_package()),
+                        Ok(o) if o.ok => Looked::Kept(match parse(&o.stdout) {
+                            Some(pkg) => from_package(manager, &pkg),
+                            None => SignatureInfo::Unknown(not_understood(manager)),
+                        }),
+                        // "file ... is not owned by any package" stands on its ordinary output, in every language with the path, and a
+                        // warning beside it, for example of an old key, changes nothing (rpm's lib/query.cc).
+                        Ok(o) if o.stdout.contains(p) => Looked::Kept(not_from_a_package()),
+                        Ok(o) => refused(manager, &o),
                         Err(e) => failed(manager, &e),
                     }
                 })
@@ -136,7 +154,6 @@ fn not_from_a_package() -> SignatureInfo {
 #[cfg(test)]
 mod tests {
     use super::super::tools::fake::FakeTools;
-    use super::super::tools::ToolOutput;
     use super::*;
     use crate::signatures::CachedSignatures;
     use dyno_core::ports::SignatureProbe;
@@ -211,10 +228,52 @@ mod tests {
             Ok(ToolOutput {
                 ok: false,
                 stdout: String::new(),
-                stderr: "no path found".into(),
+                stderr: "dpkg-query: no path found matching pattern /home/me/tool".into(),
             }),
         );
         assert!(matches!(one(&owners(none), "/home/me/tool"), SignatureInfo::Unknown(m) if m.contains("Not installed from a package")));
+    }
+
+    #[test]
+    fn a_manager_that_failed_does_not_say_that_nobody_owns_the_file() {
+        let ends = |stdout: &str, stderr: &str| {
+            Ok(ToolOutput {
+                ok: false,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let says = |manager: &str, out| {
+            let tools = Arc::new(FakeTools::default());
+            tools.answer(manager, out);
+            one(&owners(tools), "/opt/own/c")
+        };
+        for manager in ["dpkg", "rpm", "pacman"] {
+            let got = says(manager, ends("", "error: the database is locked"));
+            assert!(
+                matches!(&got, SignatureInfo::Unknown(m) if m.contains("did not answer") && m.contains("locked")),
+                "{got:?}"
+            );
+        }
+        let nobody = |got| matches!(got, SignatureInfo::Unknown(m) if m.contains("Not installed from a package"));
+        assert!(nobody(says("rpm", ends("file /opt/own/c is not owned by any package\n", ""))));
+        let warned = ends("file /opt/own/c is not owned by any package\n", "warning: an old key\n");
+        assert!(nobody(says("rpm", warned)), "1174");
+        let said_nothing = says("rpm", ends("", ""));
+        assert!(matches!(said_nothing, SignatureInfo::Unknown(m) if m.contains("did not answer")));
+        assert!(nobody(says("pacman", ends("", "error: No package owns /opt/own/c"))));
+        // Every file has an owner, and it is told in words that are not known here, as in another language.
+        for manager in ["dpkg", "rpm", "pacman"] {
+            let got = says(
+                manager,
+                Ok(ToolOutput {
+                    ok: true,
+                    stdout: "/opt/own/c geh\u{f6}rt zu bash 5.2-1\n".into(),
+                    stderr: String::new(),
+                }),
+            );
+            assert_eq!(got, SignatureInfo::Unknown(not_understood(manager)));
+        }
     }
 
     #[test]

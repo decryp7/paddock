@@ -6,6 +6,8 @@ use dyno_core::metrics::CoreKind;
 const MAX_CPUS: usize = 4096;
 
 /// A kernel cpulist such as `0-7,16,18-19` → the indices. Junk, reversed or oversized ranges are skipped.
+///
+/// Empty is an answer: the caller then shows the cores without their kinds.
 pub fn parse_cpulist(text: &str) -> Vec<usize> {
     let mut out = Vec::new();
     for part in text.trim().split(',') {

@@ -5,10 +5,13 @@
 # on the external volume /Volumes/vault-dev. A self-signed certificate gives a DR of `identifier "<id>" and certificate leaf =
 # H"<sha1>"`, which the next build signed the same way satisfies too, so a Full Disk Access grant given once by the user stays
 # (Apple TN3127, "Designated requirement"). Only the runner and the programs that are their own responsible process are
-# signed (the runner's children inherit its grant); CI builds are not.
+# signed (the runner's children inherit its grant). A release of an app is sealed with it too (roadmap 1659): so an updated app keeps
+# the rights that a person gave it. Every other CI build is sealed without an identity.
 #
 #   bash tools/mac-ci-signing.sh create [--dry-run]           once, by the user: the keychain, the certificate and its key
 #   bash tools/mac-ci-signing.sh identity                     read-only: the identity's name, SHA-1 and keychain
+#   bash tools/mac-ci-signing.sh unlock                       only in a CI job: the bundler of a release may use the identity then
+#   bash tools/mac-ci-signing.sh lock                         only in a CI job: the keychain is locked again
 #   bash tools/mac-ci-signing.sh sign [--identifier ID] [--if-configured|--ci-hook] PATH...
 #   bash tools/mac-ci-signing.sh check [--identifier ID] [--leaf-sha1 HEX] PATH...
 #
@@ -19,6 +22,9 @@
 # --ci-hook, the one rule of the CI hooks (install-test-browser.mjs): outside a CI job
 # (GITEA_ACTIONS or GITHUB_ACTIONS, which the runner sets to true in every job) it does nothing and says nothing, so a developer's Mac and the
 # tests never sign or unlock anything (ER-14); in a job it is --if-configured.
+# unlock: names the certificate and the keychain to the later steps, in GITHUB_ENV: PADDOCK_SEAL_CERTIFICATE and PADDOCK_SEAL_KEYCHAIN. The
+# bundler seals with them (crates/paddock-bundle/src/packages.rs). Outside a CI job it is refused.
+# lock: the last use of the keychain in a job is over. A later job unlocks it again for itself.
 # check: `codesign --verify --strict -R=<the DR above>`, the same test TCC applies to a stored requirement.
 # Exit: 0 ok, 1 error, 2 usage, 5 a program does not carry the identity, 6 not measured (no identity to check against, ER-33).
 #
@@ -46,7 +52,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$cmd" in create | identity | sign | check) ;; *) fail "the command must be create, identity, sign or check, not '${cmd}'" "see the header of $0" 2 ;; esac
+case "$cmd" in create | identity | unlock | lock | sign | check) ;; *) fail "the command must be create, identity, unlock, lock, sign or check, not '${cmd}'" "see the header of $0" 2 ;; esac
 [ "${PADDOCK_TOOLS_OS:-$(uname -s)}" = Darwin ] || fail "code signing identities are a macOS matter; this runs on the Mac only" "" 2
 
 # Not a CI job: a hook ends here, before any keychain is looked at.
@@ -206,6 +212,19 @@ case "$cmd" in
     echo "name      $name"
     echo "sha1      $sha"
     echo "keychain  $keychain"
+    ;;
+  unlock)
+    ci_job || fail "unlock is for the job of a release on the Mac runner" "" 2
+    [ -n "${GITHUB_ENV:-}" ] || fail "this job has no GITHUB_ENV, so no later step would learn of the identity" ""
+    need_identity
+    unlock
+    printf 'PADDOCK_SEAL_CERTIFICATE=%s\nPADDOCK_SEAL_KEYCHAIN=%s\n' "$sha" "$keychain" >>"$GITHUB_ENV" || fail "cannot write $GITHUB_ENV" ""
+    echo "ok: this job may seal with '$name', SHA-1 $sha"
+    ;;
+  lock)
+    ci_job || fail "lock is for the job of a release on the Mac runner" "" 2
+    security lock-keychain "$keychain" || fail "$keychain is still unlocked" "run: security lock-keychain \"$keychain\""
+    echo "ok: $keychain is locked"
     ;;
   check)
     [ ${#paths[@]} -gt 0 ] || fail "check needs at least one path" "" 2

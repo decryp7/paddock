@@ -1,7 +1,7 @@
 //! The saved Wake-on-LAN computers (ADR 0032, D6): one row per device, its JSON document in `data` (versioned by serde
 //! defaults). The SecureOn password is never here: it lives in the credential store.
 
-use super::{json, parse, Result, Store};
+use super::{document, json, some_understood, Result, Store};
 use dyno_core::wol::WolDevice;
 use rusqlite::params;
 
@@ -11,18 +11,14 @@ CREATE TABLE IF NOT EXISTS wol_devices (id INTEGER PRIMARY KEY, data TEXT NOT NU
 ";
 
 impl Store {
-    /// The saved computers, by id; a row that no longer parses is skipped.
+    /// The saved computers, by id. A row that this Dyno does not understand is left out, so that others can still be added.
     pub fn wol_devices(&self) -> Result<Vec<WolDevice>> {
         let mut st = self.conn.prepare("SELECT id, data FROM wol_devices ORDER BY id")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(id, data)| {
-                let mut d: WolDevice = parse(&data)?;
-                d.id = u64::try_from(id).ok()?;
-                Some(d)
-            })
-            .collect())
+        let rows = st.query_map([], |r| {
+            let id = r.get::<_, u32>(0)?.into();
+            Ok(document(r, 1)?.map(|device| WolDevice { id, ..device }))
+        })?;
+        Ok(some_understood("computers to wake", rows)?.0)
     }
 
     /// Stores `device`: a new row when its id is 0 (the new id is returned and set), else replaces that row.

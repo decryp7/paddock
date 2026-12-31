@@ -74,17 +74,27 @@ pub struct SocketOwnerStep {
     seam: HelperFirst<SocketOwnerReading>,
     parents: Parents,
     map: Option<OwnerMap>,
+    /// How long the map counts: [`OWNERS_TTL`].
+    counts: Duration,
 }
 
 impl SocketOwnerStep {
     /// A step over `seam`, folding holders that inherited a socket from their parent with `parents`.
     pub fn new(seam: HelperFirst<SocketOwnerReading>, parents: Parents) -> SocketOwnerStep {
-        SocketOwnerStep { seam, parents, map: None }
+        SocketOwnerStep {
+            seam,
+            parents,
+            map: None,
+            counts: OWNERS_TTL,
+        }
     }
 
     /// A step that reads the parents from this computer's process table.
     pub fn for_this_os(seam: HelperFirst<SocketOwnerReading>) -> SocketOwnerStep {
-        SocketOwnerStep::new(seam, Box::new(os_parents))
+        SocketOwnerStep {
+            counts: dyno_core::limits::at_most(OWNERS_TTL),
+            ..SocketOwnerStep::new(seam, Box::new(os_parents))
+        }
     }
 
     /// A person asked to try again: the helper is asked at the next fill, whatever was kept or left alone.
@@ -104,7 +114,7 @@ impl SocketOwnerStep {
         if hidden == 0 {
             return (fold(rows), ReadVia::Local);
         }
-        if self.map.as_ref().is_none_or(|m| now.saturating_duration_since(m.at) >= OWNERS_TTL) {
+        if self.map.as_ref().is_none_or(|m| now.saturating_duration_since(m.at) >= self.counts) {
             let got = self.seam.read();
             let by_inode = match &got.value {
                 Reading::Available(o) => self.index(o),
@@ -257,6 +267,7 @@ impl HelperReading for FileHolderReading {
             lockers: holders.iter().map(locker_of).collect(),
             not_listed: others,
             truncated,
+            out_of_sight: 0,
         })
     }
 
@@ -405,6 +416,7 @@ mod tests {
         );
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_helper_map_is_reused_for_ten_seconds() {
         let (mut s, _) = step(true, vec![Ok(owners(&[(900, 7001)])), Ok(owners(&[(900, 7002)]))]);

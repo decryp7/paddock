@@ -71,6 +71,7 @@ mod tests {
         assert_eq!(info.uid, unsafe { libc::getuid() });
         assert_eq!(info.parent, std::os::unix::process::parent_id());
         let started = start_secs(me).expect("own start time");
+        // clock: data — the time of day
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

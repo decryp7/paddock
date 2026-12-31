@@ -263,6 +263,7 @@ mod tests {
         assert_eq!(&c[3..], &[0.0; 2]);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn threads_cover_the_arrays_in_contiguous_slices_and_count_stream_bytes() {
         let mut arrays = Arrays::new(MIB);
@@ -279,6 +280,7 @@ mod tests {
         assert!(a.c.iter().all(|x| *x == 1.0));
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn the_chain_is_one_cycle_through_every_line() {
         let bytes = 64 * 1024;
@@ -295,6 +297,7 @@ mod tests {
         assert!(walk_ns(&buf, Duration::from_millis(5)) > 0.0);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn a_run_reports_stream_and_the_sweep_with_a_headline_and_refuses_without_room() {
         struct Quiet;

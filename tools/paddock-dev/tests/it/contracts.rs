@@ -227,7 +227,7 @@ fn an_app_that_releases_nothing_has_no_workflow_that_builds_or_publishes_an_inst
     ] {
         assert_eq!(release_signs(&more), [sign], "{more}");
     }
-    // The real workflow that publishes shows two of them; no app's workflow does (the test below).
+    // The real workflow that publishes shows two of them; an app that releases something says so in its contract (the test below).
     assert_eq!(
         release_signs(&read(".gitea/workflows/publish.yml")),
         ["a tag starts it", "the job publish can publish"]
@@ -290,8 +290,8 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
         }
         with.push(name);
     }
-    // No app releases before its GPUI version (roadmap 1706); the first one that does moves from the second list to the first.
-    assert_eq!((with, releases_nothing), (Vec::new(), vec!["debrief".to_string()]));
+    // An app releases nothing before its GPUI version (roadmap 1706); then it moves from the second list to the first.
+    assert_eq!((with, releases_nothing), (vec!["dyno".to_string()], vec!["debrief".to_string()]));
 }
 
 /// `dev ci isolation pattern <pattern>`, the command the host-cleanup step runs for each pattern. Run 7724's log showed a `[^/\\]` class

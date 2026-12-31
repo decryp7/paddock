@@ -10,12 +10,13 @@ use dyno_core::counters::{
 };
 use dyno_core::metrics::Reading;
 use dyno_core::protocol::{Request, TimelineEvent, TimelineEventKind};
+use dyno_core::read_at::{Newer, ReadAt};
 use dyno_core::time::Timestamp;
 use serde_json::{json, to_value, Value};
 use std::path::PathBuf;
 
-fn list(saved_at: Option<Timestamp>) -> CounterObjectList {
-    CounterObjectList {
+fn list(newer: Newer) -> ReadAt<CounterObjectList> {
+    let list = CounterObjectList {
         objects: vec![
             CounterObjectSummary {
                 name: "Memory".into(),
@@ -29,8 +30,8 @@ fn list(saved_at: Option<Timestamp>) -> CounterObjectList {
             },
         ],
         truncated: false,
-        saved_at,
-    }
+    };
+    ReadAt::new(list, Timestamp(1_700_000_000_000)).with_newer(newer)
 }
 
 fn sample() -> Value {
@@ -89,10 +90,10 @@ fn sample() -> Value {
             "values": to_value(Request::CounterValues { paths: vec![hit.path.clone()] }).unwrap(),
             "history": to_value(Request::CounterHistory { paths: vec![hit.path.clone()], minutes: 5 }).unwrap(),
         },
-        "objectList": to_value(list(None)).unwrap(),
-        "objectListSaved": to_value(list(Some(Timestamp(1_700_000_100_000)))).unwrap(),
-        "object": to_value(&object).unwrap(),
-        "hits": [to_value(&hit).unwrap(), to_value(&global).unwrap()],
+        "objectList": to_value(list(Newer::None)).unwrap(),
+        "objectListSaved": to_value(list(Newer::Failed("Windows did not answer.".into()))).unwrap(),
+        "object": to_value(ReadAt::new(object, Timestamp(1_700_000_000_000))).unwrap(),
+        "hits": to_value(ReadAt::new(vec![hit.clone(), global.clone()], Timestamp(1_700_000_000_000)).with_newer(Newer::IsRead)).unwrap(),
         "readings": [
             to_value(CounterReading::new(hit.path.clone(), CounterUnit::Percent, Reading::Available(12.5))).unwrap(),
             to_value(CounterReading::new(hit.path.clone(), CounterUnit::Percent, Reading::Available(95.0))).unwrap(),
@@ -119,11 +120,4 @@ fn the_wire_fixture_matches_the_rust_types() {
         on_disk, now,
         "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
-}
-
-#[test]
-fn an_older_saved_answer_without_the_saved_time_still_reads() {
-    // New keys are optional (the cache keeps documents across versions).
-    let l: CounterObjectList = serde_json::from_value(json!({"objects": [], "truncated": false})).unwrap();
-    assert_eq!(l.saved_at, None);
 }

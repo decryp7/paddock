@@ -26,25 +26,33 @@ use std::time::{Duration, Instant};
 
 /// The largest program the installer copies (it is read whole through one handle, so what is checked is what is written).
 pub const MAX_PROGRAM: u64 = 256 * 1024 * 1024;
-/// The largest signature file read.
-pub const MAX_SIGNATURE: u64 = 16 * 1024;
+/// The SHA-256 of one program: the only one that may be installed. For a program that lies where its user can change it, so that no rule about
+/// its folder can vouch for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramHash(String);
 
-/// Checks the bytes of the program that is about to be copied against a signature (macOS: a minisign signature of the family
-/// update key, because the bundle is user-owned and no ownership check can vouch for it).
-pub trait SourceVerifier: Send + Sync {
-    /// `Ok` with a short verdict for the log, or the reason in words (with the next step) the program is not accepted.
-    ///
-    /// # Errors
-    /// Why the bytes are not accepted.
-    fn verify(&self, program: &[u8], signature: &[u8]) -> Result<String, String>;
+impl ProgramHash {
+    /// That of a program with these bytes.
+    pub fn of(program: &[u8]) -> ProgramHash {
+        ProgramHash(hash_bytes(program))
+    }
 }
 
-/// The signature check of an install: the verifier and where the signature file may be (the first that exists is read).
-pub struct SignatureCheck<'a> {
-    /// What judges the bytes.
-    pub verifier: &'a dyn SourceVerifier,
-    /// The places of the signature file, in order.
-    pub locations: Vec<std::path::PathBuf>,
+impl std::str::FromStr for ProgramHash {
+    type Err = &'static str;
+
+    /// Takes 64 hex digits in small letters and nothing else.
+    fn from_str(text: &str) -> Result<ProgramHash, &'static str> {
+        let good = text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        good.then(|| ProgramHash(text.to_string()))
+            .ok_or("is no SHA-256, which has 64 hex digits in small letters")
+    }
+}
+
+impl std::fmt::Display for ProgramHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// One thing the installer does.
@@ -165,8 +173,6 @@ pub struct Report {
     pub phases: Vec<PhaseRecord>,
     /// The SHA-256 of the protected copy that was written (for the audit log).
     pub sha256: Option<String>,
-    /// The signature verdict on the source program, when a signature check ran.
-    pub signature: Option<String>,
     /// An older registration was replaced.
     pub replaced_existing: bool,
     /// The update is done, and the service is still switched off, as the person left it.
@@ -337,7 +343,7 @@ pub struct Installer<'a> {
     backend: &'a mut dyn Backend,
     sys: &'a mut dyn System,
     trust: Option<&'a mut dyn TrustPort>,
-    signature: Option<SignatureCheck<'a>>,
+    only: Option<ProgramHash>,
     prepare: Option<Prepare<'a>>,
     held: Option<HeldSource>,
     waits: Waits,
@@ -369,7 +375,7 @@ impl<'a> Installer<'a> {
             backend,
             sys,
             trust: None,
-            signature: None,
+            only: None,
             prepare: None,
             held: None,
             waits: Waits::default(),
@@ -390,10 +396,10 @@ impl<'a> Installer<'a> {
         self
     }
 
-    /// Requires the program to carry a valid signature (see [`SignatureCheck`]); without one the install is refused.
+    /// Installs this program and no other one. The bytes that are compared are the ones that are copied.
     #[must_use]
-    pub fn with_signature(mut self, check: SignatureCheck<'a>) -> Self {
-        self.signature = Some(check);
+    pub fn only(mut self, program: ProgramHash) -> Self {
+        self.only = Some(program);
         self
     }
 
@@ -728,49 +734,20 @@ impl<'a> Installer<'a> {
             ));
         }
         let sha = hash_bytes(&held.bytes);
-        let verdict = self.check_signature(&held.bytes)?;
+        if let Some(only) = self.only.as_ref().filter(|only| only.0 != sha) {
+            log::error!(sha256 = sha.as_str(), expected = only.0.as_str(); "install: another program than the expected one");
+            return Err(Cause::Refused(
+                "this is not the program that came with the app, so somebody may have replaced it; install the app from its official download and try again".into(),
+            ));
+        }
         log::info!(
             sha256 = sha.as_str(),
             bytes = held.bytes.len(),
-            signature = verdict.as_deref().unwrap_or("not required");
+            compared = self.only.is_some();
             "install: the source program was read through one handle and checked"
         );
-        self.report.signature = verdict;
         self.held = Some(held);
         Ok(())
-    }
-
-    /// The signature verdict on `program`, or a refusal (no signature file, a bad one, none configured is no check).
-    fn check_signature(&mut self, program: &[u8]) -> Result<Option<String>, Cause> {
-        let Some(check) = &self.signature else {
-            return Ok(None);
-        };
-        let mut found = None;
-        for location in &check.locations {
-            match self.files.open_source(location, MAX_SIGNATURE) {
-                Ok(Some(h)) if h.facts.kind == FileKind::File => {
-                    found = Some(h.bytes);
-                    break;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    log::warn!(signature_file = "unreadable", error:% = e; "install: a signature location could not be read")
-                }
-            }
-        }
-        let Some(signature) = found else {
-            log::error!(verdict = "missing"; "install: the program has no signature file");
-            return Err(Cause::Refused(
-                "the helper has no signature file next to it, so it cannot be told from a replaced copy; reinstall Dyno from the official download and try again".into(),
-            ));
-        };
-        match check.verifier.verify(program, &signature) {
-            Ok(verdict) => Ok(Some(verdict)),
-            Err(why) => {
-                log::error!(verdict = "refused", reason = why.as_str(); "install: the program's signature was refused");
-                Err(Cause::Refused(why))
-            }
-        }
     }
 
     fn run_step(&mut self, step: Step, source: Option<&Path>) -> Result<(), Stop> {
