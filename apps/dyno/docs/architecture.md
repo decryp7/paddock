@@ -73,6 +73,7 @@ block with a `// SAFETY:` comment.
 - **`discovery`**, **`paths`**, **`files`**: `agent.json`, the data-folder layout and atomic JSON writes with a backup.
 - **`instance`**: one agent per data folder. The agent holds an OS lock on `agent.lock` (`flock`, `LockFileEx`) while
   it runs; a second agent cannot take it, opens nothing and exits with code 3 (`cli::EXIT_ALREADY_RUNNING`).
+  The one that the login service starts (`run --wait`) waits instead and takes over when the first one ends.
 - **`diskusage`**: the bounded disk-space map.
 - **`cli`**: `run`, `status`, `stop`, `once`, `bench`, `service …`.
 

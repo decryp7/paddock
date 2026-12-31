@@ -58,7 +58,7 @@ fn the_unit_is_where_systemd_reads_user_units_and_says_what_it_starts() {
     assert_eq!(rig.unit, PathBuf::from("/home/ana/.config/systemd/user/paddock-dyno-agent.service"));
     let text = rig.unit_text().unwrap();
     for line in [
-        "ExecStart=\"/opt/dyno/paddock-dyno-agent\" \"run\"",
+        "ExecStart=\"/opt/dyno/paddock-dyno-agent\" \"run\" \"--wait\"",
         "Restart=always",
         "RestartSec=5",
         "Nice=10",
@@ -98,7 +98,7 @@ fn a_program_path_with_a_space_is_quoted_in_the_unit() {
     assert!(
         rig.unit_text()
             .unwrap()
-            .contains("ExecStart=\"/opt/Dyno App/paddock-dyno-agent\" \"run\""),
+            .contains("ExecStart=\"/opt/Dyno App/paddock-dyno-agent\" \"run\" \"--wait\""),
         "{:?}",
         rig.unit_text()
     );
@@ -173,7 +173,7 @@ fn ensure_registers_a_stale_unit_again_and_leaves_a_current_one_a_missing_one_an
     assert!(rig
         .unit_text()
         .unwrap()
-        .contains("ExecStart=\"/opt/dyno/paddock-dyno-agent\" \"run\""));
+        .contains("ExecStart=\"/opt/dyno/paddock-dyno-agent\" \"run\" \"--wait\""));
 
     // What the user disabled stays disabled.
     rig.ctl.user_disables();
