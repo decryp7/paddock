@@ -14,6 +14,7 @@ use futures::channel::oneshot;
 use gpui::base::ElementExt;
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
+use gpui::prelude::FluentBuilder;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
 use gpui::{
@@ -25,10 +26,18 @@ use paddock_dialogs::contract::{self, CAP_FRACTION, DIALOG_MIN};
 use paddock_dialogs::placement::{Monitor, Rect, TITLE_BAR, place};
 use std::collections::HashMap;
 
-use keys::{Cancel, Confirm};
+use keys::Cancel;
+pub use keys::Confirm;
 
 mod keys {
-    gpui::actions!(paddock_dialog, [Confirm, Cancel]);
+    gpui::actions!(
+        paddock_dialog,
+        [
+            /// Enter was pressed. A view shown by [`own`](super::own) hears it from its text fields, with `on_action`.
+            Confirm,
+            Cancel
+        ]
+    );
 }
 
 const CONTEXT: &str = "PaddockDialog";
@@ -117,7 +126,7 @@ pub fn blocking(window: WindowId, cx: &App) -> Option<AnyWindowHandle> {
 /// nowhere.
 pub fn ask(parent: AnyWindowHandle, question: Question, cx: &mut App) -> Task<Result<Option<&'static str>, NotAsked>> {
     let Question { title, message, choices } = question;
-    let asked = open(parent, contract::Kind::Decision, title, choices, cx, move |_, cx| {
+    let asked = open(parent, contract::Kind::Decision, title, Some(choices), cx, move |_, cx| {
         cx.new(|_| Message(message))
     });
     cx.spawn(async move |_| Ok(asked.await?.map(|(id, _)| id)))
@@ -148,8 +157,21 @@ pub fn form<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Task<Result<Option<Entity<V>>, NotAsked>> {
     let choices = vec![Choice::new("confirm", confirm)];
-    let asked = open(parent, contract::Kind::Form, title.into(), choices, cx, build);
+    let asked = open(parent, contract::Kind::Form, title.into(), Some(choices), cx, build);
     cx.spawn(async move |_| Ok(asked.await?.map(|(_, view)| view)))
+}
+
+/// Shows a view that draws its own buttons: for work that can fail and then says so in the same window, or a button that isn't always on.
+/// The view closes with `window.remove_window()`, and Escape closes it too. When it goes, it stops what it began, in its `Drop`. The task ends
+/// when the window is closed.
+pub fn own<V: Render>(
+    parent: AnyWindowHandle,
+    title: impl Into<SharedString>,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<Result<(), NotAsked>> {
+    let closed = open(parent, contract::Kind::Form, title.into(), None, cx, build);
+    cx.spawn(async move |_| closed.await.map(drop))
 }
 
 type Answer<V> = Result<Option<(&'static str, Entity<V>)>, NotAsked>;
@@ -158,7 +180,7 @@ fn open<V: Render>(
     parent: AnyWindowHandle,
     kind: contract::Kind,
     title: SharedString,
-    choices: Vec<Choice>,
+    choices: Option<Vec<Choice>>,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Task<Answer<V>> {
@@ -181,7 +203,7 @@ async fn show<V: Render>(
     parent: AnyWindowHandle,
     kind: contract::Kind,
     title: SharedString,
-    choices: Vec<Choice>,
+    choices: Option<Vec<Choice>>,
     cx: &mut AsyncApp,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Answer<V> {
@@ -218,7 +240,8 @@ async fn show<V: Render>(
     });
     // conformance: dropped-error — no answer means that the window went by itself: nobody chose anything
     let choice = answered.await.ok().flatten();
-    Ok(choice.map(|id| (id, body)))
+    // Without a choice nobody needs the body. It goes inside an update, for the same reason, so that it stops at once what it began.
+    Ok(cx.update(move |_| choice.map(|id| (id, body))))
 }
 
 /// Makes the parent wait, and says where its dialog opens and how high it may be.
@@ -333,7 +356,10 @@ impl<V: Render> Render for Holder<V> {
 struct Dialog {
     title: SharedString,
     body: AnyView,
+    /// The body draws its own buttons.
+    own: bool,
     choices: Vec<(Choice, FocusHandle)>,
+    /// Of the cancel button; without buttons, of the window.
     cancel: FocusHandle,
     /// How high the window may be.
     most: Pixels,
@@ -347,14 +373,15 @@ impl Dialog {
     fn new(
         parent: AnyWindowHandle,
         title: SharedString,
-        choices: Vec<Choice>,
+        choices: Option<Vec<Choice>>,
         body: AnyView,
         most: Pixels,
         answer: oneshot::Sender<Option<&'static str>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let choices: Vec<_> = choices.into_iter().map(|c| (c, cx.focus_handle())).collect();
+        let own = choices.is_none();
+        let choices: Vec<_> = choices.into_iter().flatten().map(|c| (c, cx.focus_handle())).collect();
         let cancel = cx.focus_handle();
         // A form has put the focus into its first field already.
         if window.focused(cx).is_none() {
@@ -379,6 +406,7 @@ impl Dialog {
         Self {
             title,
             body,
+            own,
             choices,
             cancel,
             most,
@@ -399,6 +427,9 @@ impl Dialog {
     }
 
     fn confirm(&mut self, window: &mut Window) {
+        if self.own {
+            return;
+        }
         if self.cancel.is_focused(window) {
             return self.finish(None, window);
         }
@@ -469,7 +500,7 @@ impl Render for Dialog {
             .pt(theme.space.s2)
             .child(heading)
             .child(body)
-            .child(div().pt(theme.space.s3).child(self.buttons(cx)))
+            .children((!self.own).then(|| div().pt(theme.space.s3).child(self.buttons(cx))))
             .vertical_scrollbar(&self.scroll)
             .on_prepaint(move |bounds, window, cx| {
                 // The window is as high as its content. A second time changes nothing.
@@ -480,7 +511,8 @@ impl Render for Dialog {
             });
         div()
             .size_full()
-            .key_context(CONTEXT)
+            .key_context(if self.own { "PaddockDialog own" } else { CONTEXT })
+            .when(self.own, |d| d.track_focus(&self.cancel))
             .on_action(cx.listener(|d, _: &Confirm, window, _| d.confirm(window)))
             .on_action(cx.listener(|d, _: &Cancel, window, _| d.finish(None, window)))
             .child(Frame::new("").without_controls().child(content))
@@ -494,7 +526,9 @@ fn once(cx: &mut App) {
     if !cx.has_global::<Bound>() {
         cx.set_global(Bound);
         cx.bind_keys([
-            KeyBinding::new("enter", Confirm, Some(CONTEXT)),
+            KeyBinding::new("enter", Confirm, Some("PaddockDialog && !own")),
+            // In a view with its own buttons, Enter is a click on the button that has the focus. This part knows none of them.
+            KeyBinding::new("enter", Confirm, Some("(PaddockDialog && own) > Input")),
             KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         ]);
         // A window that waits hears no key. The dialog doesn't always get the focus back: Wayland may refuse it. Every key of every window

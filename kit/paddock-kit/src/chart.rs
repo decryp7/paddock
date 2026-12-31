@@ -482,12 +482,18 @@ impl Chart {
         let values = self.shown(&Theme::get(cx).colors).skip(first).take(most).map(|(line, color)| {
             // Another line may have been read at other times: a value counts as long as the place is the same for the eye.
             let near = line.nearest(at).filter(|r| (axis.x(r.at as f64, self.width()) - x).abs() <= NEAR);
-            let known = near.and_then(|r| r.value);
+            let says = near.and_then(|r| {
+                let value = r.value?;
+                Some(match &line.says {
+                    Some(says) => says(&r, region),
+                    None => self.measure.write(value, region),
+                })
+            });
             Value {
                 name: line.name.clone(),
                 color,
-                known: known.is_some(),
-                says: known.map_or_else(|| t("chart-not-known"), |v| self.measure.write(v, region)),
+                known: says.is_some(),
+                says: says.unwrap_or_else(|| t("chart-not-known")),
             }
         });
         Some(AtCursor {

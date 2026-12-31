@@ -1,6 +1,7 @@
 //! The readings of a chart, and what of them is drawn.
 
 use super::axis::Axis;
+use crate::number::Region;
 use gpui::{Hsla, SharedString};
 use std::rc::Rc;
 
@@ -40,6 +41,8 @@ pub enum Style {
 /// A place in a chart: pixels from its left side, and the value.
 pub type Place = (f32, f64);
 
+type Says = Rc<dyn Fn(&Reading, &Region) -> SharedString>;
+
 /// Readings under one name.
 #[derive(Clone)]
 pub struct Line {
@@ -50,6 +53,7 @@ pub struct Line {
     pub(super) readings: Rc<[Reading]>,
     pub(super) range: Option<(f64, f64)>,
     gap: i64,
+    pub(super) says: Option<Says>,
 }
 
 impl Line {
@@ -72,7 +76,15 @@ impl Line {
             readings: readings.into(),
             range,
             gap: i64::MAX,
+            says: None,
         }
+    }
+
+    /// What stands at the cursor instead of the plain value of a reading, for example with the lowest and the highest of its time. It is asked
+    /// only for a reading that has a value.
+    pub fn says(mut self, words: impl Fn(&Reading, &Region) -> SharedString + 'static) -> Self {
+        self.says = Some(Rc::new(words));
+        self
     }
 
     /// Draws it another way.
