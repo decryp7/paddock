@@ -4,10 +4,11 @@ use crate::icon;
 use crate::linked;
 use crate::macos;
 use crate::manifest::{Manifest, SETUP};
+use crate::ran;
 use crate::stage::{BundleError, Content, Item, Source, files, unread};
 use crate::updates;
 use paddock_codesign::{Maker, Seal, SealError, look, verify};
-use paddock_proc::{Limits, Outcome, Output, command, run_bounded, self_test};
+use paddock_proc::{Limits, Output, command, run_bounded, self_test};
 use std::collections::BTreeSet;
 use std::env::consts::EXE_SUFFIX;
 use std::fmt;
@@ -317,20 +318,9 @@ pub(crate) fn made_self_test(
     out: &Output,
     proves: impl Fn(&str) -> bool,
 ) -> Result<String, String> {
-    let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
-    let ended = &out.outcome;
-    let text = match (ended, out.stdout().text()) {
-        (Outcome::Exited(status), Ok(text)) if status.success() => text,
-        (Outcome::Exited(status), Err(cut)) if status.success() => return Err(cut.into()),
-        _ => {
-            return Err(format!(
-                "its self-test ended with {ended:?}: {}",
-                said.trim()
-            ));
-        }
-    };
+    let text = ran::whole(out.clone()).map_err(|why| format!("failed its self-test: {why}"))?;
     if !text.lines().any(proves) {
-        return Err(format!("made no self-test, and said: {}", said.trim()));
+        return Err(format!("made no self-test: {}", ran::end(out)));
     }
     Ok(text)
 }
@@ -417,26 +407,18 @@ fn otool(path: &Path) -> Result<String, BundleError> {
     asked.arg("-l").arg(path);
     run_bounded(asked, Limits::hang_guarded())
         .map_err(|e| e.to_string())
-        .and_then(|out| answer(&out))
+        .and_then(ran::whole)
         .map_err(|why| BundleError::Refused(format!("otool can't read {}: {why}", path.display())))
-}
-
-/// The whole answer of a program that ended well.
-fn answer(out: &Output) -> Result<String, String> {
-    match out.outcome {
-        Outcome::Exited(status) if status.success() => out.stdout().text().map_err(String::from),
-        ended => Err(format!("{ended:?} {}", out.stderr().last_words().trim())),
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paddock_proc::RunError;
+    use paddock_proc::{Outcome, RunError};
 
     #[test]
     fn an_otool_that_failed_has_no_answer() {
-        let after = |outcome| answer(&Output::fake(outcome, "cmd LC_MAIN", "words"));
+        let after = |outcome| ran::whole(Output::fake(outcome, "cmd LC_MAIN", "words"));
         assert_eq!(after(Outcome::fake_exit(0)).unwrap(), "cmd LC_MAIN");
         for outcome in [Outcome::fake_exit(1), Outcome::TimedOut] {
             assert!(after(outcome).unwrap_err().contains("words"));

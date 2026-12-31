@@ -6,13 +6,14 @@ use crate::check::c202::types::FOLDER;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// One row for each of the two workspaces whose own code changed (`own`), and the tool's too when a crate that it uses changed.
+/// One row for each of the three workspaces whose own code changed (`own`), and for the kit and the tool also when a crate that they use changed.
 pub(super) fn dropped_errors(plan: &Value, own: &BTreeSet<String>, facts: &Facts) -> Vec<Planned> {
     let crates = own.contains("crates");
-    let tool = own.contains(DEV_TOOL_WORKSPACE) || crates && workspaces(plan).iter().any(|w| w == DEV_TOOL_WORKSPACE);
+    let reached = workspaces(plan);
+    let due = |ws: &str| own.contains(ws) || crates && reached.iter().any(|w| w == ws);
     let mut out = Vec::new();
-    for (ws, due, more) in [("crates", crates, None), (DEV_TOOL_WORKSPACE, tool, Some("--tool"))] {
-        if !due {
+    for (ws, more) in [("crates", None), ("kit", Some("--kit")), (DEV_TOOL_WORKSPACE, Some("--tool"))] {
+        if !due(ws) {
             continue;
         }
         let mut args = strs(&["check", "dropped-errors"]);

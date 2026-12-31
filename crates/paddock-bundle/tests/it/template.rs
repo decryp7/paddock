@@ -51,11 +51,11 @@ fn what_the_installer_knows_about_the_app() {
 !define PADDOCK_SETUP_VERSION "1.2.3"
 !define APP_LIST "installed-files.txt"
 !macro APP_FILES
-  !insertmacro PUT "$INSTDIR\data\more" "a.txt" "files/data/more/a.txt"
-  !insertmacro PUT "$INSTDIR\legal" "NOTICES.md" "files/legal/NOTICES.md"
-  !insertmacro PUT "$INSTDIR" "packaged-as" "files/packaged-as"
-  !insertmacro PUT "$INSTDIR" "try-agent.exe" "files/try-agent.exe"
-  !insertmacro PUT "$INSTDIR" "try.exe" "files/try.exe"
+  !insertmacro PUT "$INSTDIR\data\more" "a.txt" "files\data\more\a.txt"
+  !insertmacro PUT "$INSTDIR\legal" "NOTICES.md" "files\legal\NOTICES.md"
+  !insertmacro PUT "$INSTDIR" "packaged-as" "files\packaged-as"
+  !insertmacro PUT "$INSTDIR" "try-agent.exe" "files\try-agent.exe"
+  !insertmacro PUT "$INSTDIR" "try.exe" "files\try.exe"
 !macroend
 !macro APP_FILES_GONE
   !insertmacro TAKE "$INSTDIR\data\more\a.txt"

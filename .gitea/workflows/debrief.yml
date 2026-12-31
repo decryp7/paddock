@@ -74,7 +74,6 @@ jobs:
     name: run page
     needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, nightly-mark]
     if: ${{ always() && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
-    continue-on-error: true
     permissions:
       contents: read
       actions: read
@@ -495,12 +494,11 @@ jobs:
             if [ -n "$HOST_PACKAGES" ]; then echo "::notice::only the packages with OS-specific code are tested on this runner (hostTests): $HOST_PACKAGES"; sel=(); for p in $HOST_PACKAGES; do sel+=(-p "$p"); done; fi
             if [ -n "$HOST_FILTER" ]; then filter=(-E "$HOST_FILTER"); fi
           fi
-          # chromium-driver's real-browser tests open real (windowed) Chrome windows: launch.rs has no headless mode. The CI Mac is a
-          # LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), so they run on Linux only (`rust tests`, under
-          # xvfb-run); on macOS they are a local run on a Mac with a login session.
-          no_window='not (package(chromium-driver) & test(/^real_browser::/))'
+          # The real-browser tests (chromium-driver's and the app's) open windows: launch.rs has no headless mode. The CI Mac is a computer
+          # that somebody works on, and its screen shows them (ER-14). So they run on Linux only (`rust tests`, under xvfb-run).
+          no_window='not test(/(^|::)real_browser::/)'
           if [ ${#filter[@]} -gt 0 ]; then filter=(-E "(${filter[1]}) & $no_window"); else filter=(-E "$no_window"); fi
-          echo "::notice::not run on this runner (no window server): chromium-driver's real_browser:: tests"
+          echo "::notice::not run on this runner (they open windows): the real_browser:: tests of every package"
           ../../dev ci step --name "Tests (workspace)" --kind test -- cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
 
       - name: No temp folders left behind

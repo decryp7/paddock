@@ -104,8 +104,8 @@ impl Seen {
         self.change(|main, cx| main.jobs.update(cx, f));
     }
 
-    fn after(&self, time: Duration) {
-        self.cx.executor().advance_clock(time);
+    fn after_seconds(&self, seconds: u64) {
+        self.cx.executor().advance_clock(Duration::from_secs(seconds));
         self.cx.run_until_parked();
     }
 }
@@ -210,15 +210,15 @@ fn time_goes_on_only_while_a_job_runs(cx: &mut TestAppContext) {
     app.seen = app.seen.with_list();
     let job = app.begin("Copy recordings");
     let before = app.seen.drawn.get();
-    app.seen.after(Duration::from_secs(3));
+    app.seen.after_seconds(3);
     assert!(app.seen.drawn.get() >= before + 3, "the window draws it by itself");
     assert!(app.seen.page.shows("Starting, 3 s"));
-    app.seen.after(Duration::from_secs(7));
+    app.seen.after_seconds(7);
     assert!(app.seen.page.shows("Still working. This step takes longer than usual."));
     drop(job.run(|_| Ok(())));
     app.told();
     let before = app.seen.drawn.get();
-    app.seen.after(Duration::from_secs(5));
+    app.seen.after_seconds(5);
     assert_eq!(app.seen.drawn.get(), before);
 }
 
@@ -256,6 +256,7 @@ fn a_message_tells_an_end_that_nobody_saw(cx: &mut TestAppContext) {
     assert!(page.shows("Copy pictures: done"));
     // Its time was over, and nobody did that.
     let limit = Duration::from_secs(60);
+    // clock: data — the registry asks the test's own clock, which is moved on below
     let job = app.registry.register_with_deadline("copy", "Copy films", None, limit);
     job.reporter().start();
     app.clock.advance_ms(60_000);
@@ -527,7 +528,7 @@ fn a_job_that_its_owner_no_longer_knows_has_an_end_that_is_not_known(cx: &mut Te
     assert!(page.shows("Copy recordings: it is not known how it ended"));
     // Its time stands still.
     let drawn = seen.drawn.get();
-    seen.after(Duration::from_secs(4));
+    seen.after_seconds(4);
     assert_eq!(seen.drawn.get(), drawn);
     page.click("jobs-status");
     let why = "The part of the program that did this work answers, and doesn't know the job any more.";

@@ -26,6 +26,7 @@ pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("tools", &["tools"]),
     ("crates", &["crates"]),
     ("crate", &["crates"]),
+    ("kit", &["kit"]),
     ("test-cache-shadow", &["crates"]),
     ("app", &["apps"]),
     ("gitleaks", &["conformance"]),

@@ -1,5 +1,5 @@
 //! The CI contract of a project (`paddock.ci.json`): ADR 0038 §1, the one source of CI's commands. An app's is
-//! `apps/<app>/paddock.ci.json`, a root project's (`crates`, `conformance`, `tools`, `icons`) is
+//! `apps/<app>/paddock.ci.json`, a root project's (`crates`, `kit`, `conformance`, `tools`) is
 //! `<project>/paddock.ci.json`.
 //!
 //! A *phase* is a top-level field whose value is an array of strings: the commands of that phase, one per line, run from the
@@ -21,7 +21,7 @@ pub fn app_of(path: &str) -> Option<&str> {
 }
 
 /// The projects that are not apps: a folder of the repository root with its own contract.
-pub const ROOT_PROJECTS: [&str; 4] = ["crates", "conformance", "tools", "icons"];
+pub const ROOT_PROJECTS: [&str; 4] = ["crates", "kit", "conformance", "tools"];
 
 /// The contract file of `project` under `root`: a root project's own folder, else the app's.
 pub fn path_of(root: &Path, project: &str) -> PathBuf {

@@ -67,7 +67,6 @@ jobs:
     name: run page
     needs: [plan, shards, record]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read

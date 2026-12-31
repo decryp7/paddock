@@ -79,7 +79,9 @@ fn copy(fails: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let end = steps(&job, fails, cx).await;
         // The job says itself how it ended.
-        let _ = job.run(|_| end);
+        if let Err(why) = job.run(|_| end) {
+            log::debug!("the job ended early: {why}");
+        }
     })
     .detach();
 }

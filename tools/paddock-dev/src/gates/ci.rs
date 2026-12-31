@@ -10,6 +10,7 @@ use super::expr::{self, Lookup, Tri, Val};
 use super::shell;
 use super::yaml::{self, Node};
 use crate::ci_files;
+use paddock_ci_config::jobs::WORKSPACE_JOBS;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,11 +244,12 @@ fn parse_matrix(n: &Node) -> Matrix {
                 {
                     m.axes.push(("shard".to_string(), vec!["1".to_string()]));
                 }
-                // The crate and paddock-dev legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
+                // The legs of the workspaces' jobs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
                 // planner writes the whole set otherwise: plan_ci::OS_LEGS), so the model runs them on all three.
                 Some(t)
-                    if t.contains("fromJSON(needs.plan.outputs.crate_legs)")
-                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)") =>
+                    if WORKSPACE_JOBS
+                        .iter()
+                        .any(|w| t.contains(&format!("fromJSON(needs.plan.outputs.{})", w.legs))) =>
                 {
                     m.axes.push(("os".to_string(), crate::plan_ci::os_legs()));
                 }

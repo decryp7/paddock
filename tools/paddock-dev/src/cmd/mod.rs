@@ -36,6 +36,7 @@ pub(crate) struct Io<'a> {
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod audit;
 mod branches;
+mod bundle;
 mod check;
 mod ci;
 mod conformance;

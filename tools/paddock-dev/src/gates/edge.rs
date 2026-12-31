@@ -71,6 +71,7 @@ pub fn load_sources(root: &Path) -> Result<Sources, String> {
 use super::register::Version;
 use super::tree::Tree;
 use crate::input_hash::{Exec, Real};
+use paddock_ci_config::jobs::PROJECT_OUTPUTS;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -371,20 +372,15 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
 /// What the planner said per file, or why it could not.
 type Answers = Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>;
 
-/// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): `crates`,
-/// `conformance`, `tools`, `paddock_dev`, `c99` and `any_app`.
+/// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): those of
+/// [`PROJECT_OUTPUTS`] and `any_app`.
 pub fn outputs_of(plan: &serde_json::Value) -> std::collections::BTreeSet<String> {
     let on = |k: &str| plan[k].as_bool().unwrap_or(false);
-    let mut out: std::collections::BTreeSet<String> = ["crates", "conformance", "tools"]
-        .into_iter()
-        .filter(|k| on(k))
-        .map(String::from)
+    let mut out: std::collections::BTreeSet<String> = PROJECT_OUTPUTS
+        .iter()
+        .filter(|(_, _, key)| on(key))
+        .map(|(name, _, _)| name.to_string())
         .collect();
-    for (key, name) in [("paddockDev", "paddock_dev"), ("c99", "c99")] {
-        if on(key) {
-            out.insert(name.into());
-        }
-    }
     if plan["apps"].as_array().is_some_and(|a| !a.is_empty()) {
         out.insert("any_app".into());
     }

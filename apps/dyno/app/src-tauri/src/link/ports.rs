@@ -214,7 +214,7 @@ pub fn launch_route(os: &str) -> LaunchRoute {
     }
 }
 
-/// The agent program to start: `DYNO_AGENT_BIN` when set and valid (development), else the edition's agent next to the app
+/// The agent program to start: `DYNO_AGENT_BIN` when set and valid (development), else the agent next to the app
 /// (where the installers put it). An empty file is a placeholder of a build and counts as missing.
 pub fn agent_exe(app_exe: &std::path::Path, env_override: Option<&std::ffi::OsStr>) -> Result<std::path::PathBuf, String> {
     let usable = |p: &std::path::Path| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);

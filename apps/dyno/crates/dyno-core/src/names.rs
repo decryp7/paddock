@@ -1,5 +1,7 @@
 //! Every name under which something of Dyno stands on a computer: folders, services, programs, entries. The Dyno that was
-//! installed before this one has other names, so the two meet nowhere, and no other place writes one down.
+//! installed before this one has other names, and no other place
+//! writes one down. The two meet in one name only: the command for a terminal is `dyno` in both, as the user decided (31 December 2026).
+//! On Debian and Ubuntu both packages own `/usr/bin/dyno`, so the earlier Dyno has to be removed there first.
 
 /// The name that people read. It is the folder's name on macOS and Windows, and passwords are kept under it.
 pub const NAME: &str = "Paddock Dyno";
@@ -16,6 +18,16 @@ pub const AGENT_JOB: &str = "net.decryptology.paddock.dyno.agent.ondemand";
 /// The variable that names another folder for the agent.
 pub const DATA_VARIABLE: &str = "PADDOCK_DYNO_DATA_DIR";
 
+/// Whether `seen` is `program` as a system shows it that keeps only the first `kept` characters of a name.
+pub fn is_cut(program: &str, seen: &str, kept: usize) -> bool {
+    seen.len() == kept && program.len() > kept && program.get(..kept).is_some_and(|start| start.eq_ignore_ascii_case(seen))
+}
+
+/// `program` as Windows names its file, on every system.
+pub fn file_name_on_windows(program: &str) -> String {
+    format!("{program}.exe")
+}
+
 /// Linux cuts a process's name after this many characters (`TASK_COMM_LEN`, `man 5 proc`).
 const LINUX_NAME: usize = 15;
 
@@ -23,12 +35,12 @@ const LINUX_NAME: usize = 15;
 pub fn is_own_program(program: &str) -> bool {
     let program = program.to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
-    programs().any(|own| own == program || (program.len() == LINUX_NAME && own.starts_with(program)))
+    programs().any(|own| own == program || is_cut(own, program, LINUX_NAME))
 }
 
-/// Every program that Dyno runs.
+/// Every program that Dyno runs. On macOS the installed helper has its label as its file's name.
 pub fn programs() -> impl Iterator<Item = &'static str> {
-    [WINDOW, AGENT, COMMAND, HELPER.program].into_iter().chain(BENCHMARKS)
+    [WINDOW, AGENT, COMMAND, HELPER.program, HELPER.label].into_iter().chain(BENCHMARKS)
 }
 
 /// The agent's folder below each of the app's own.
@@ -127,6 +139,7 @@ mod tests {
             "paddock-dyno-bench",
             "paddock-dyno-bench-gpu.exe",
             "paddock-dyno-helper",
+            "net.decryptology.paddock.dyno.helper",
             // As Linux cuts them.
             "paddock-dyno-ag",
             "paddock-dyno-he",
@@ -143,6 +156,8 @@ mod tests {
             "paddock-dyno-agent-2",
             "my-paddock-dyno",
             "dyno-agent",
+            // The installed Dyno's helper.
+            "net.decryptology.dyno.helper",
         ] {
             assert!(!is_own_program(foreign), "{foreign}");
         }

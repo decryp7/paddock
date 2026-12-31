@@ -53,16 +53,19 @@ impl Step {
                 let into = at.duration_since(day.to_datetime(Time::midnight())).as_millis() as i64;
                 day.to_datetime(Time::midnight())
                     .checked_add((into - into % millis).milliseconds())
+                    // conformance: dropped-error — a time that no calendar holds has no mark
                     .ok()
             }
             Self::Days(days) => {
                 // A Monday: weeks begin there.
                 let since = day.duration_since(jiff::civil::date(1970, 1, 5)).as_hours() / 24;
+                // conformance: dropped-error — a time that no calendar holds has no mark
                 Some(day.checked_sub(since.rem_euclid(days).days()).ok()?.to_datetime(Time::midnight()))
             }
             Self::Months(months) => {
                 let month = i64::from(day.year()) * 12 + i64::from(day.month()) - 1;
                 let back = month.rem_euclid(months);
+                // conformance: dropped-error — a time that no calendar holds has no mark
                 Some(day.first_of_month().checked_sub(back.months()).ok()?.to_datetime(Time::midnight()))
             }
         }
@@ -74,6 +77,7 @@ impl Step {
             Self::Days(days) => days.days(),
             Self::Months(months) => months.months(),
         };
+        // conformance: dropped-error — a time that no calendar holds has no mark
         at.checked_add(span).ok()
     }
 }
@@ -240,6 +244,7 @@ impl Axis {
 
     /// The date and time of day at a time, in the zone of the axis. `None` for a time that no calendar holds.
     pub fn date_time(&self, at: i64) -> Option<DateTime> {
+        // conformance: dropped-error — a time that no calendar holds is the answer None
         Some(Timestamp::from_millisecond(at).ok()?.to_zoned(self.zone.clone()).datetime())
     }
 
@@ -250,6 +255,7 @@ impl Axis {
         let step = STEPS.into_iter().find(|s| s.least() >= least).unwrap_or(STEPS[STEPS.len() - 1]);
         let first = self.date_time(self.seen.0 as i64).and_then(|at| step.floor(at));
         let times = std::iter::successors(first, |at| step.next(*at));
+        // conformance: dropped-error — a time that no calendar holds has no mark
         let millis = times.map_while(|at| Some(at.to_zoned(self.zone.clone()).ok()?.timestamp().as_millisecond()));
         let mut ticks: Vec<i64> = Vec::new();
         // In an hour that the clocks leave out, two places are the same time.

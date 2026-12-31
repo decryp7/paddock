@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub fn os_store(name: &str, dir: &Path) -> Arc<dyn Secrets> {
     // Owner-only files (0600 on Unix, written through a temporary file and renamed), one per password; a file others can read is
     // refused on read. The folder is created on the first write.
-    let _ = name; // the folder is the edition's own already
+    let _ = name; // the folder is Dyno's own already
     Arc::new(FileSecrets::new(dir))
 }
 

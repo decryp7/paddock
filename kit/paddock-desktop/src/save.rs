@@ -56,7 +56,7 @@ pub(crate) fn written(cx: &mut App) -> impl Future<Output = ()> + use<> {
     async move {
         for file in all {
             // Its sender goes with the work.
-            let _ = file.await;
+            gpui::if_there(file.await);
         }
     }
 }
@@ -140,7 +140,7 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
                     return true;
                 }
                 Ok(None) if file.done.clone().now_or_never().is_none() => return false,
-                // It is there by now; or another dialog came first, and it is asked again.
+                // conformance: dropped-error — it is there by now; or another dialog came first, and it is asked again
                 Ok(None) | Err(_) => {}
             }
         }
@@ -156,7 +156,7 @@ pub fn ask_where(name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
         // A folder on a server that is away answers late.
         let folder = cx.background_executor().spawn(async move { start_in(kept) }).await;
         let asked = cx.update(|cx| cx.prompt_for_new_path(&folder, Some(&name)));
-        // Nobody answers when the program ends.
+        // conformance: dropped-error — nobody answers when the program ends
         let Ok(answer) = asked.await else { return Ok(None) };
         let place = answer?;
         // One that JSON can't hold is asked for again the next time.
@@ -176,7 +176,7 @@ pub fn ask_folder(cx: &mut App) -> Task<Result<Option<PathBuf>>> {
         prompt: None,
     });
     cx.spawn(async move |_| {
-        // Nobody answers when the program ends.
+        // conformance: dropped-error — nobody answers when the program ends
         let Ok(answer) = asked.await else { return Ok(None) };
         Ok(answer?.and_then(|folders| folders.into_iter().next()))
     })
@@ -196,7 +196,9 @@ pub fn save(
     cx.spawn(async move |cx| {
         let saved = run(parent, &name, make, cx).await;
         // Whoever asked may have stopped waiting.
-        let _ = tell.send(saved);
+        if tell.send(saved).is_err() {
+            log::debug!("nobody waits for the answer any more");
+        }
     })
     .detach();
     cx.spawn(async move |_| told.await.unwrap_or(None))

@@ -5,12 +5,18 @@
 //! implements those two, [`front::Desk`] and [`tray::IconOps`], and asks through [`commands::Commands`].
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+// The kit gives GPUI under its own name; its macros write `gpui::`.
+extern crate paddock_kit as gpui;
+
 pub mod actions;
 pub mod agent_start;
+pub mod app;
 pub mod background;
 pub mod breadcrumb;
 pub mod commands;
 pub mod crash_reports;
+pub mod data;
+pub mod desk;
 pub mod dto;
 pub mod first_data;
 pub mod front;
@@ -22,6 +28,7 @@ pub mod login;
 pub mod mcp;
 pub mod mcp_readings;
 pub mod old_app_folders;
+pub mod pages;
 pub mod per_machine;
 pub mod popover;
 pub mod power_menu;
@@ -48,6 +55,7 @@ pub mod tray_shown;
 pub mod tray_start;
 #[cfg(target_os = "macos")]
 pub mod tray_text;
+pub mod window;
 pub mod wol_menu;
 
 /// The app's id: its folders and its log target.
@@ -64,10 +72,10 @@ pub const IDENTIFIER: &str = dyno_core::names::ID;
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.
 pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/releases?q=dyno-v";
-/// The feed the updater reads.
-pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json";
+/// The feed the updater reads. It is not the older Dyno's, which would offer this Dyno as its own update.
+pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json";
 /// The key that an update must be signed with. A build without it can't update itself, and says so.
-pub const UPDATE_KEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
+pub const UPDATE_KEY: Option<&str> = option_env!("PADDOCK_UPDATE_PUBKEY");
 /// What changed in each version.
 pub const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
@@ -122,10 +130,11 @@ mod tests {
 
     /// Installed copies read this file, so whoever changes the address cuts them off.
     #[test]
-    fn the_update_feed_is_the_moving_release() {
+    fn the_update_feed_is_the_moving_release_and_not_the_older_dynos() {
         assert_eq!(
             UPDATE_FEED.strip_prefix(HOMEPAGE),
-            Some("/releases/download/dyno-latest/latest.json")
+            Some("/releases/download/paddock-dyno-latest/latest.json")
         );
+        assert!(!UPDATE_FEED.contains("/dyno-latest/"), "the installed Dyno reads that one");
     }
 }

@@ -60,10 +60,18 @@ pub enum Freshness {
 pub fn freshness(measured_at: Option<i64>, now_ms: i64, interval_secs: u32) -> Freshness {
     let Some(at) = measured_at else { return Freshness::Fresh };
     let age = u64::try_from(now_ms.saturating_sub(at)).unwrap_or(0);
-    let interval = u64::from(interval_secs.max(1)) * 1000;
-    if age > 5 * interval {
+    freshness_of(
+        std::time::Duration::from_millis(age),
+        std::time::Duration::from_secs(u64::from(interval_secs.max(1))),
+    )
+}
+
+/// The freshness of something that came `age` ago and is meant to come every `interval`. The age is counted by whoever waits, so a clock
+/// that was set changes nothing.
+pub fn freshness_of(age: std::time::Duration, interval: std::time::Duration) -> Freshness {
+    if age > interval * 5 {
         Freshness::Stale
-    } else if age > 2 * interval {
+    } else if age > interval * 2 {
         Freshness::Late
     } else {
         Freshness::Fresh
@@ -336,6 +344,15 @@ mod tests {
         assert_eq!(freshness(None, i64::MAX, 60), Fresh, "never stamped");
         assert_eq!(freshness(at, 0, 60), Fresh, "a clock that went back");
         assert_eq!(freshness(at, 1_000_000 + 21_000, 10), Late, "a 10 s interval is late after 20 s");
+    }
+
+    #[test]
+    fn an_age_that_somebody_counted_has_the_same_two_limits() {
+        use super::{freshness_of, Freshness::*};
+        let ms = std::time::Duration::from_millis;
+        for (age, want) in [(0, Fresh), (1_000, Fresh), (1_001, Late), (2_500, Late), (2_501, Stale)] {
+            assert_eq!(freshness_of(ms(age), ms(500)), want, "{age} ms with one each 500 ms");
+        }
     }
 
     use super::*;

@@ -32,6 +32,7 @@ Commands:
   sccache            The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
   deps               The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
   rules              The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields
+  bundle             The packages of an app, made from its `bundle.toml`: an app for macOS, an installer for Windows, a .deb and an AppImage for Linux. Each system makes its own
   debrief            Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)
   disk               Disk watch and clean-up: free-space check, usage report, scan, owner records, clean
   plan               The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
@@ -1530,8 +1531,9 @@ Arguments:
   [MINIMUM]  The lowest line coverage in percent that passes (default 90)
 
 Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
+      --json            Write exactly one JSON object to standard output (errors included)
+      --library <NAME>  A library that has to reach the minimum itself; repeat it for each. Then no minimum holds for the whole
+  -h, --help            Print help
 
 === svg-drift
 The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
@@ -1827,7 +1829,7 @@ Commands:
   ipc-endpoints         C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks
   test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
   unresolved            The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
-  dropped-errors        C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
+  dropped-errors        C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, with `--kit` in the kit or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
   main-reads            The push row `main-reads`: warns when origin/main's own tool can't read what the branch brings. It stops no push
 
 Options:
@@ -1980,13 +1982,14 @@ Options:
   -h, --help           Print help
 
 === check dropped-errors
-C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
+C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, with `--kit` in the kit or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
 
 Usage: dev check dropped-errors [OPTIONS]
 
 Options:
       --json                     Write exactly one JSON object to standard output (errors included)
       --tool                     Read the developer tool (`tools/paddock-dev`) instead of the shared crates
+      --kit                      Read the GPUI kit (`kit`) instead of the shared crates
       --target-dir <TARGET_DIR>  The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace). In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`
       --windows                  Read what Windows builds, from another system (needs `cargo xwin`)
       --root <ROOT>              The repository root (default: the folder containing .git, found from the current folder)
@@ -2621,6 +2624,44 @@ Options:
       --dry-run       Print the plan; write nothing
       --no-follow-up  Skip `check lists` and `gen check` after the rewrite (the rewrite and rustfmt still run)
   -h, --help          Print help
+
+=== bundle
+The packages of an app, made from its `bundle.toml`: an app for macOS, an installer for Windows, a .deb and an AppImage for Linux. Each system makes its own
+
+Usage: dev bundle [OPTIONS] <COMMAND>
+
+Commands:
+  make   Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with a key. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
+  tools  Fetches what `bundle make` needs on this system from our package store, each file known by its hash (`crates/paddock-bundle/packing-tools.toml`), with the read token in PADDOCK_DEV_TOKEN. In a CI job the later steps find the tools. Exit 6: the store doesn't have a file yet, and its line says who puts it there
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== bundle make
+Builds an app, makes its packages for this system and compares each with `bundle.toml`. Nothing is installed or signed with a key. Exit 0: every package is there and right. 1: one is not. 6: a package was not made because its tool is missing (`bundle tools`)
+
+Usage: dev bundle make [OPTIONS] <APP> <OUT>
+
+Arguments:
+  <APP>  The folder of the app's `bundle.toml`, for example kit/sample
+  <OUT>  A new folder, where the packages go
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== bundle tools
+Fetches what `bundle make` needs on this system from our package store, each file known by its hash (`crates/paddock-bundle/packing-tools.toml`), with the read token in PADDOCK_DEV_TOKEN. In a CI job the later steps find the tools. Exit 6: the store doesn't have a file yet, and its line says who puts it there
+
+Usage: dev bundle tools [OPTIONS] <FOLDER>
+
+Arguments:
+  <FOLDER>  A new folder, where the tools go
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
 
 === debrief
 Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)

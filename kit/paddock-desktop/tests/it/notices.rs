@@ -350,6 +350,7 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
 
 /// Twelve quiet hours that neither begin nor end within an hour of now.
 pub(crate) fn around_now() -> QuietHours {
+    // clock: data — only which hours are quiet now, twelve hours wide; no wait
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
     let hours = (0..24).map(|h| QuietHours {
         start: ClockTime::new(h, 0).unwrap(),

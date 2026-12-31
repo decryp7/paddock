@@ -36,6 +36,8 @@ pub enum Failed {
         stderr: String,
         /// Tries made.
         tries: u32,
+        /// The HTTP status of the last one, 0 when there was none.
+        status: u32,
     },
 }
 
@@ -146,7 +148,12 @@ pub fn fetch(
         };
         note(log, &format!("download: try {n} of {shown}: {how}, HTTP {status}; {next}."));
         let Some(pause) = pause else {
-            return Err(Failed::Tries { how, stderr, tries: n });
+            return Err(Failed::Tries {
+                how,
+                stderr,
+                tries: n,
+                status,
+            });
         };
         clock.sleep(pause);
     }
@@ -280,7 +287,7 @@ mod tests {
             assert_eq!((sleeps.len(), sleeps.iter().sum()), (9, paddock_proc::STALL));
             assert!(!exists);
             let (r, sleeps, _, _) = run("printf 404; exit 22");
-            assert!(matches!(r, Err(Failed::Tries { tries: 1, .. })), "{r:?}");
+            assert!(matches!(r, Err(Failed::Tries { tries: 1, status: 404, .. })), "{r:?}");
             assert!(sleeps.is_empty());
         }
 

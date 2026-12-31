@@ -269,6 +269,7 @@ impl Program {
         if let Some(First { mut told, held }) = self.first.take() {
             // A later start gets a program of its own from here on. What it handed over until now is opened by this one.
             drop(held);
+            // conformance: dropped-error — empty and closed are the same here: nothing more was handed over
             while let Ok(asked) = told.try_recv() {
                 self.open.add(asked_for(asked, spec, cx).await);
             }
@@ -392,6 +393,7 @@ fn self_test(spec: &Spec, out: &mut dyn std::io::Write) -> i32 {
     let code = paddock_proc::self_test::run(spec.id, spec.version, &[check], out);
     match updates.map(|lines| write!(out, "{lines}")) {
         Ok(Ok(())) => code,
+        // conformance: dropped-error — the check above says why the key is wrong; a line that cannot be written has nowhere else to go
         _ => 1,
     }
 }
@@ -432,7 +434,7 @@ pub fn run(
     let (tell, told) = unbounded();
     app.on_open_urls(move |urls| {
         // Nobody listens only when the program ends.
-        let _ = tell.unbounded_send(urls);
+        gpui::if_there(tell.unbounded_send(urls));
     });
     app.run(move |cx| {
         #[cfg(target_os = "macos")]

@@ -39,7 +39,7 @@ fn posix(variable: impl Fn(&str) -> Option<String>) -> Formats {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn formats() -> Formats {
-    // A value that is no Unicode names no region.
+    // conformance: dropped-error — a value that is no Unicode names no region
     posix(|name| std::env::var(name).ok())
 }
 

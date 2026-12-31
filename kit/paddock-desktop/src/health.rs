@@ -50,7 +50,7 @@ pub fn watched(services: Vec<ServiceSpec>) -> Result<(Arc<paddock_health::Health
     let (tell, news) = unbounded();
     let sink = Box::new(move |snapshot: &Snapshot, _: &Change| {
         // Nobody listens only when the program ends.
-        let _ = tell.unbounded_send(snapshot.clone());
+        gpui::if_there(tell.unbounded_send(snapshot.clone()));
     });
     Ok((paddock_health::Health::new(services, sink)?, News(news)))
 }
@@ -136,14 +136,14 @@ impl Health {
         self.asking = Some(cx.spawn(async move |health, cx| {
             let answer = answer.await;
             // The program ends, or somebody dropped it.
-            let _ = health.update(cx, |health, cx| {
+            gpui::if_there(health.update(cx, |health, cx| {
                 health.asking = None;
                 match answer {
                     Ok(snapshot) => health.hear(snapshot, cx),
                     Err(why) => health.missing = Some(why),
                 }
                 cx.notify();
-            });
+            }));
         }));
         cx.notify();
     }
@@ -211,14 +211,14 @@ impl Health {
         cx.spawn(async move |health, cx| {
             let begun = begun.await;
             // The program ends, or somebody dropped it.
-            let _ = health.update(cx, |health, cx| {
+            gpui::if_there(health.update(cx, |health, cx| {
                 match begun {
                     _ if health.begun != run => {}
                     Ok(snapshot) => health.hear(snapshot, cx),
                     Err(why) => drop(health.refused.insert(service, why)),
                 }
                 cx.notify();
-            });
+            }));
         })
         .detach();
         cx.notify();
@@ -257,6 +257,7 @@ pub fn actions(health: &Entity<Health>) -> [Action; 2] {
         Action::new(NoticeAction::OPEN_SETTINGS, t("health-settings"), move |action, cx| {
             let section = text(action, "section").unwrap_or_default();
             let show = shows.read_with(cx, |health, _| health.program.settings.clone());
+            // conformance: dropped-error — the page that knew the settings is gone; the person reads that the message is old
             let show = show.ok().flatten().ok_or_else(|| t("health-old-message"))?;
             show(&section, cx);
             Ok(())

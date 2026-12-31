@@ -21,7 +21,7 @@ fn every_recorded_case_prints_what_the_script_printed() {
     for c in cases() {
         let name = c["name"].as_str().unwrap();
         let minimum = c["minimum"].as_str().unwrap_or(coverage_gate::DEFAULT_MINIMUM);
-        let (exit, lines) = gate(c["lcov"].as_str().unwrap(), minimum);
+        let (exit, lines) = gate(c["lcov"].as_str().unwrap(), minimum, &[]);
         // The one deliberate difference in the text: the warning names the file that holds the list now.
         let want = c["stdout"]
             .as_str()
@@ -144,4 +144,31 @@ fn a_minimum_that_is_not_a_number_is_refused_with_the_next_step_not_judged_as_na
     }
     // Positive control: a plain number still gates.
     assert!(coverage_gate::command(&CoverageGateArgs::new(Some(ok), Some("66.5".into()))).is_ok());
+}
+
+/// Each library that is named has the floor of its own; what isn't named is shown without one.
+#[test]
+fn the_floor_holds_for_each_named_library_and_a_missing_one_is_no_pass() {
+    let file = |name: &str, hit: u32, missed: u32| {
+        let lines: String = (0..hit + missed).map(|n| format!("DA:{n},{}\n", u32::from(n < hit))).collect();
+        format!("SF:/w/kit/{name}/src/a.rs\n{lines}end_of_record\n")
+    };
+    let lcov = [file("paddock-kit", 9, 1), file("paddock-desktop", 89, 11), file("sample", 1, 9)].concat();
+    let ask = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| (*n).into()).collect();
+        let (exit, lines) = gate(&lcov, "90", &names);
+        let errors: Vec<String> = lines.into_iter().filter(|l| l.starts_with("::")).collect();
+        (exit, errors)
+    };
+    assert_eq!(
+        ask(&["paddock-kit"]),
+        (Exit::Ok, vec![]),
+        "exactly the floor, and the sample has none"
+    );
+    let (exit, errors) = ask(&["paddock-kit", "paddock-desktop"]);
+    assert_eq!((exit, errors.len()), (Exit::Failure, 1), "{errors:?}");
+    assert!(errors[0].contains("paddock-desktop: line coverage 89.00%"), "{errors:?}");
+    let (exit, errors) = ask(&["paddock-kit", "paddock-kti"]);
+    assert_eq!((exit, errors.len()), (Exit::Failure, 1), "{errors:?}");
+    assert!(errors[0].contains("paddock-kti: not measured"), "{errors:?}");
 }

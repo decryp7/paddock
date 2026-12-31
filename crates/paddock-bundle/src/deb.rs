@@ -4,6 +4,7 @@ use crate::check::{Fault, Finding, Purpose, purpose_fits, tree};
 use crate::elf::{self, Glibc, Needs};
 use crate::linux::{self, LIBC, Linux, home, make_links, of, open_folders, take_links};
 use crate::manifest::SETUP;
+use crate::ran;
 use crate::stage::{BundleError, Content, Item, Source, files, set_rights, unread, unwritten};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use paddock_updater::packaging::{Packaging, policy};
@@ -77,7 +78,8 @@ pub fn pack(folder: &Path, source: &Source, output: &Path) -> Result<PathBuf, Bu
         .args(["--root-owner-group", "-Zxz", "--build"])
         .arg(folder)
         .arg(&package);
-    dpkg_deb(asked, "make the package")?;
+    // It writes the parts of the package into a file for temporary things first.
+    dpkg_deb(asked, &folder.join(".."), "make the package")?;
     Ok(package)
 }
 
@@ -93,16 +95,17 @@ pub fn check(
 ) -> Result<Vec<Finding>, BundleError> {
     let linux = of(&source.manifest)?;
     std::fs::create_dir(into).map_err(unwritten(into))?;
+    let work = into;
     let (about, into) = (into.join("about"), &into.join("files"));
     for (way, folder) in [("--control", &about), ("--extract", into)] {
         let mut asked = command("dpkg-deb");
         asked.arg(way).arg(package).arg(folder);
-        dpkg_deb(asked, "open the package")?;
+        dpkg_deb(asked, work, "open the package")?;
     }
     // Unpacked they belong to whoever unpacks, so owner and rights can only be read in the package itself.
     let mut asked = command("dpkg-deb");
     asked.arg("--contents").arg(package).env("LC_ALL", "C");
-    let listed = dpkg_deb(asked, "list the package")?;
+    let listed = dpkg_deb(asked, work, "list the package")?;
 
     let mut found = Vec::from_iter(purpose_fits(&source.manifest, purpose));
     let name = package.file_name().unwrap_or_default().to_string_lossy();
@@ -350,12 +353,13 @@ fn script_problem(path: &Path, name: &str) -> Result<Option<Finding>, BundleErro
     let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
     match out.outcome {
         Outcome::Exited(status) if status.success() => Ok(None),
-        Outcome::Exited(_) => Ok(Some(Finding::new(
+        // Without a code it was killed, and has judged nothing.
+        Outcome::Exited(status) if status.code().is_some() => Ok(Some(Finding::new(
             Fault::Changed,
             name,
             out.stderr().last_words(),
         ))),
-        ended => Err(refused(format!("{ended:?}"))),
+        _ => Err(refused(ran::end(&out))),
     }
 }
 
@@ -377,15 +381,10 @@ fn write(path: &Path, bytes: &[u8], program: bool) -> Result<(), BundleError> {
         .map_err(unwritten(path))
 }
 
-fn dpkg_deb(asked: std::process::Command, what: &str) -> Result<String, BundleError> {
-    let refused = |why: String| BundleError::Refused(format!("dpkg-deb could not {what}: {why}"));
-    let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
-    match out.outcome {
-        Outcome::Exited(status) if status.success() => {
-            out.stdout().text().map_err(|cut| refused(cut.into()))
-        }
-        _ => Err(refused(out.stderr().last_words())),
-    }
+fn dpkg_deb(asked: std::process::Command, work: &Path, what: &str) -> Result<String, BundleError> {
+    ran::started(asked, work)
+        .and_then(ran::whole)
+        .map_err(|why| BundleError::Refused(format!("dpkg-deb could not {what}: {why}")))
 }
 
 #[cfg(test)]

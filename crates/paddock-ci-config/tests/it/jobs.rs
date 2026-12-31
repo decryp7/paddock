@@ -1,6 +1,7 @@
 use paddock_ci_config::jobs::{
-    APPS_PROJECT, Declared, JobModel, Leg, Legs, MatrixValues, PROJECT_OUTPUTS, Problem, model,
-    named_jobs, render, render_name, runner_jobs, tool_cache_actions, triggers,
+    APPS_PROJECT, Declared, JobModel, Leg, Legs, MatrixValues, PAGE_WORKFLOW, PROJECT_OUTPUTS,
+    Problem, WORKSPACE_JOBS, model, named_jobs, render, render_name, runner_jobs,
+    tool_cache_actions, triggers,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +33,7 @@ jobs:
   e2e:
     needs: [plan]
     name: reference apps (shard ${{ matrix.shard }}/2)
-    if: ${{ needs.plan.outputs.tools == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
+    if: ${{ needs.plan.outputs.tools == 'true' && (needs.plan.outputs.partial == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
     strategy:
       matrix:
         shard: [1, 2]
@@ -75,6 +76,7 @@ fn declared() -> Declared {
             ("gitleaks".to_string(), vec!["conformance".to_string()]),
         ]),
         tool_cache_actions: BTreeSet::from(["setup-rust".to_string()]),
+        ..Declared::default()
     }
 }
 
@@ -98,15 +100,38 @@ fn leg(pairs: &[(&str, &str)]) -> Leg {
 }
 
 #[test]
-fn the_project_output_table_is_the_planners_five() {
+fn the_project_output_table_is_the_planners_six() {
     let names: Vec<&str> = PROJECT_OUTPUTS.iter().map(|(n, _, _)| *n).collect();
     assert_eq!(
         names,
-        ["crates", "conformance", "c99", "tools", "paddock_dev"]
+        [
+            "crates",
+            "kit",
+            "conformance",
+            "c99",
+            "tools",
+            "paddock_dev"
+        ]
     );
     assert_eq!(
-        PROJECT_OUTPUTS[4],
+        PROJECT_OUTPUTS[5],
         ("paddock_dev", "paddock-dev", "paddockDev")
+    );
+}
+
+#[test]
+fn every_workspace_with_a_job_is_a_project_of_the_plan() {
+    let known: Vec<_> = WORKSPACE_JOBS
+        .iter()
+        .map(|w| (w.job, w.switch(), w.key()))
+        .collect();
+    assert_eq!(
+        known,
+        [
+            ("crate", "crates", "crates"),
+            ("kit", "kit", "kit"),
+            ("paddock-dev", "paddock_dev", "paddockDev")
+        ]
     );
 }
 
@@ -171,9 +196,9 @@ fn declared_projects_are_added_to_the_derived_ones() {
 
 #[test]
 fn outputs_that_shape_legs_or_filters_add_no_project() {
-    // rerun_jobs, webkit, selection and the *_legs outputs are read by these jobs and name no project.
+    // rerun_jobs, partial, selection and the *_legs outputs are read by these jobs and name no project.
     let m = built();
-    assert!(!m.job("e2e").unwrap().projects.contains("webkit"));
+    assert!(!m.job("e2e").unwrap().projects.contains("partial"));
     assert!(!m.job("app").unwrap().projects.contains("selection"));
 }
 
@@ -203,11 +228,19 @@ fn an_optional_job_that_needs_every_other_one_belongs_to_the_run_and_to_no_proje
         };
         model(&text, &declared)
     };
-    let whole = of("    needs: [a, b]\n    continue-on-error: true\n").unwrap();
-    assert!(whole.job("last").unwrap().projects.is_empty());
+    let calls = format!("    uses: {PAGE_WORKFLOW}\n");
+    for says in ["    continue-on-error: true\n", &calls] {
+        let whole = of(&format!("    needs: [a, b]\n{says}")).unwrap();
+        let last = whole.job("last").unwrap();
+        assert!(
+            last.projects.is_empty() && last.reports && last.optional,
+            "{says}"
+        );
+    }
     for short in [
         "    needs: [a]\n    continue-on-error: true\n",
         "    needs: [a, b]\n",
+        "    needs: [a, b]\n    uses: ./.gitea/workflows/other.yml\n",
         "    continue-on-error: true\n",
     ] {
         let found = of(short).unwrap_err();
@@ -218,16 +251,34 @@ fn an_optional_job_that_needs_every_other_one_belongs_to_the_run_and_to_no_proje
     }
 }
 
-/// Main's ci.yml asks for these two until roadmap 1706 has landed, and a branch reads that file as well as its own.
+/// A new workspace is declared in docs/repo-graph.toml. Its job in ci.yml is then read without a change of this crate, by main's tool too.
 #[test]
-fn the_plan_outputs_of_the_deleted_web_jobs_can_still_be_read_but_are_not_written() {
-    for name in ["ui", "icons"] {
+fn the_plan_output_of_a_declared_project_is_known_without_a_list() {
+    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    steps:\n      - run: a\n";
+    let with = |ids: &[&str]| {
+        let declared = Declared {
+            project_ids: set(ids),
+            ..Declared::default()
+        };
+        model(wf, &declared).map(|m| m.job("j").unwrap().projects.clone())
+    };
+    assert_eq!(with(&["other", "new-place"]).unwrap(), set(&["new-place"]));
+    let undeclared = with(&["other"]).unwrap_err();
+    assert!(
+        undeclared.iter().any(|p| p.message.contains("`new_place`")),
+        "{undeclared:?}"
+    );
+}
+
+/// The web jobs went with roadmap 1706: nothing declares them, so their outputs are unknown like any other.
+#[test]
+fn the_plan_outputs_of_the_deleted_web_jobs_are_not_known() {
+    for name in ["ui", "webkit"] {
         let wf = format!(
             "jobs:\n  j:\n    if: needs.plan.outputs.{name} == 'true'\n    steps:\n      - run: a\n"
         );
-        let m = model(&wf, &Declared::default()).unwrap();
-        assert!(format!("{m:?}").contains(&format!("{name:?}")), "{m:?}");
-        assert!(!PROJECT_OUTPUTS.iter().any(|(output, _, _)| *output == name));
+        let p = problems(&wf, &Declared::default());
+        assert!(p.iter().any(|p| p.message.contains(name)), "{p:?}");
     }
 }
 
@@ -647,6 +698,7 @@ fn the_producer_is_the_first_tool_cache_use_with_producer_true_directly_or_throu
             ("c".to_string(), vec!["ui".to_string()]),
         ]),
         tool_cache_actions: set(extra),
+        ..Declared::default()
     };
     let wf = "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/runner-wait\n        with:\n          producer: \"true\"\n      - run: ./dev plan --ci\n  b:\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n        with:\n          producer: true\n  c:\n    steps:\n      - uses: ./.gitea/actions/runner-wait\n      - uses: ./.gitea/actions/dev-tool-cache\n        with:\n          producer: \"true\"\n";
     let m = model(wf, &d(&["runner-wait"])).unwrap();

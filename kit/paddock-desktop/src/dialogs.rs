@@ -168,7 +168,9 @@ fn open<V: Render>(
     cx.spawn(async move |cx| {
         let answer = show(parent, kind, title, choices, cx, build).await;
         // Whoever asked may have stopped waiting.
-        let _ = tell.send(answer);
+        if tell.send(answer).is_err() {
+            log::debug!("nobody waits for the answer any more");
+        }
     })
     .detach();
     // Nobody tells when the program ends: then nobody chose anything.
@@ -195,7 +197,7 @@ async fn show<V: Render>(
             let shown = body.clone().into();
             let view = cx.new(|cx| Dialog::new(parent, title, choices, shown, most, answer, window, cx));
             // The parent draws its shield. When it closed just now, the dialog goes too, and that is seen below.
-            let _ = parent.update(cx, |_, w, _| w.refresh());
+            gpui::if_there(parent.update(cx, |_, w, _| w.refresh()));
             cx.new(|_| Holder { view, body })
         })
     });
@@ -214,7 +216,7 @@ async fn show<V: Render>(
         }
         opened.view.read(cx).body.clone()
     });
-    // No answer means that the window went by itself: nobody chose anything.
+    // conformance: dropped-error — no answer means that the window went by itself: nobody chose anything
     let choice = answered.await.ok().flatten();
     Ok(choice.map(|id| (id, body)))
 }
@@ -281,7 +283,7 @@ fn focus_blocking(window: WindowId, cx: &mut App) -> bool {
     let Some(dialog) = blocking(window, cx) else { return false };
     cx.defer(move |cx| {
         // A dialog that closed just now needs no focus.
-        let _ = dialog.update(cx, |_, w, _| w.activate_window());
+        gpui::if_there(dialog.update(cx, |_, w, _| w.activate_window()));
     });
     true
 }
@@ -363,10 +365,10 @@ impl Dialog {
             free(parent.window_id(), Some(this), cx);
             cx.defer(move |cx| {
                 // A parent that is closed needs neither.
-                let _ = parent.update(cx, |_, w, _| {
+                gpui::if_there(parent.update(cx, |_, w, _| {
                     w.refresh();
                     w.activate_window();
-                });
+                }));
             });
         });
         let orphan = cx.on_window_closed(move |cx, closed| {
@@ -389,7 +391,9 @@ impl Dialog {
     fn finish(&mut self, choice: Option<&'static str>, window: &mut Window) {
         if let Some(answer) = self.answer.take() {
             // Whoever asked may have stopped waiting.
-            let _ = answer.send(choice);
+            if answer.send(choice).is_err() {
+                log::debug!("nobody waits for the answer any more");
+            }
         }
         window.remove_window();
     }
@@ -513,7 +517,7 @@ fn once(cx: &mut App) {
 fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
     use objc2_app_kit::NSWindowOrderingMode;
     let Some(child) = windows::ns_window(dialog) else { return };
-    // A parent that closed just now has no window to stand above.
+    // conformance: dropped-error — a parent that closed just now has no window to stand above
     if let Ok(Some(parent)) = parent.update(cx, |_, w, _| windows::ns_window(w)) {
         unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
     }
@@ -529,14 +533,14 @@ fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
     fn hwnd(window: &Window) -> Option<isize> {
-        // A window in memory has no window of the system.
+        // conformance: dropped-error — a window in memory has no window of the system
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
             _ => None,
         }
     }
     let Some(child) = hwnd(dialog) else { return };
-    // A parent that closed just now can't be the owner.
+    // conformance: dropped-error — a parent that closed just now can't be the owner
     if let Ok(Some(owner)) = parent.update(cx, |_, w, _| hwnd(w)) {
         unsafe { SetWindowLongPtrW(child as _, GWLP_HWNDPARENT, owner) };
     }

@@ -390,7 +390,8 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
     out.push(registrations(facts));
     for ws in workspaces(plan) {
-        let all_features = ws == "crates";
+        // CI also lints the kit with its default features; here one look with all of them is enough.
+        let all_features = matches!(ws.as_str(), "crates" | "kit");
         out.push(Planned::Run(gate(
             format!("lockfile {ws}"),
             &ws,

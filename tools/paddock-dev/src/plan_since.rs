@@ -28,7 +28,7 @@ use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::plan_gitea::workflow_jobs;
 use crate::run_scope::ExpectedMap;
-use paddock_ci_config::jobs::PROJECT_OUTPUTS;
+use paddock_ci_config::jobs::{PROJECT_OUTPUTS, WORKSPACE_JOBS};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +60,7 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
         false,
         StepFilter::Filterset,
     ),
+    ("ci.yml", "kit", &["Tests"], false, StepFilter::Filterset),
     ("ci.yml", "paddock-dev", &["Tests"], false, StepFilter::Filterset),
     ("ci.yml", "app", &["Run ./.gitea/actions/app-gates"], true, StepFilter::Filterset),
     (
@@ -1048,8 +1049,8 @@ impl SincePlan {
             ("rerun_jobs".into(), json!(keys).to_string()),
         ]);
         // The legs of a job that reruns, or every leg whole: ci.yml has no fallback of its own.
-        for (name, key) in [("crate_legs", "crate"), ("paddock_dev_legs", "paddock-dev")] {
-            out.push((name.into(), os_legs(key)));
+        for w in &WORKSPACE_JOBS {
+            out.push((w.legs.into(), os_legs(w.job)));
         }
         out
     }

@@ -5,7 +5,7 @@
 #[cfg(test)]
 use super::Scope;
 use paddock_ci_config::expr::{self, Lookup, Tri, Val};
-use paddock_ci_config::jobs::{self, Declared as ModelDeclared, Job, JobModel, Leg, Legs};
+use paddock_ci_config::jobs::{self, Job, JobModel, Leg, Legs};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,28 +26,19 @@ pub struct Expected {
 /// The expected jobs of a run by display name.
 pub type ExpectedMap = BTreeMap<String, Expected>;
 
-/// The legs the planner emitted for the three planned matrices of ci.yml.
-#[derive(Debug, Default, Clone, Copy)]
+/// The legs the planner emitted for the planned matrices of ci.yml.
+#[derive(Debug, Default, Clone)]
 pub struct PlannedLegs<'a> {
-    /// `crate_legs`.
-    pub crate_legs: &'a [Value],
-    /// `paddock_dev_legs`.
-    pub paddock_dev_legs: &'a [Value],
+    /// Those of the workspaces' jobs, by job id ([`jobs::WORKSPACE_JOBS`]).
+    pub workspaces: BTreeMap<&'a str, &'a [Value]>,
     /// `apps`.
     pub apps: &'a [Value],
 }
 
 /// The job model of a workflow text with the declared projects of the inputs file text.
 pub fn load_model_from(workflow_text: &str, inputs_text: &str) -> Result<JobModel, String> {
-    let projects = crate::repo_inputs::ci_jobs(inputs_text)?;
-    jobs::model(
-        workflow_text,
-        &ModelDeclared {
-            projects,
-            ..ModelDeclared::default()
-        },
-    )
-    .map_err(|p| {
+    let declared = crate::repo_inputs::job_model_declared(inputs_text)?;
+    jobs::model(workflow_text, &declared).map_err(|p| {
         let lines: Vec<String> = p
             .iter()
             .map(|p| format!("{} (line {}): {}", p.job.as_deref().unwrap_or("-"), p.line, p.message))
@@ -194,10 +185,11 @@ fn legs_of(job: &Job, planned: &PlannedLegs) -> Result<Vec<Leg>, String> {
         Legs::None => vec![Leg::new()],
         Legs::Static(legs) => legs.clone(),
         Legs::Planned(output) => {
+            let workspace = jobs::WORKSPACE_JOBS.iter().any(|w| w.job == job.id && w.legs == output);
             let legs = match (job.id.as_str(), output.as_str()) {
-                ("crate", "crate_legs") => planned.crate_legs,
-                ("paddock-dev", "paddock_dev_legs") => planned.paddock_dev_legs,
                 ("app", "apps") => planned.apps,
+                // A job whose legs the planner gave no list for has none, as before for an empty one.
+                (id, _) if workspace => planned.workspaces.get(id).copied().unwrap_or_default(),
                 _ => return Err(format!("job {} has planned legs `{output}` that the planner does not name", job.id)),
             };
             legs.iter().map(text_leg).collect()
@@ -273,6 +265,7 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_ci_config::jobs::Declared as ModelDeclared;
     use serde_json::json;
 
     fn model() -> JobModel {
@@ -305,8 +298,9 @@ mod tests {
 
     #[test]
     fn the_linux_crate_job_is_expected_once_per_partition_and_each_name_carries_its_leg() {
+        let crates = crate_legs();
         let planned = PlannedLegs {
-            crate_legs: &crate_legs(),
+            workspaces: [("crate", &*crates)].into(),
             ..PlannedLegs::default()
         };
         let map = expected_of(&model(), &test_outputs(&all_crate_keys()), &planned).unwrap();
@@ -334,8 +328,9 @@ mod tests {
 
     #[test]
     fn a_rerun_round_expects_only_the_jobs_it_names() {
+        let crates = crate_legs();
         let planned = PlannedLegs {
-            crate_legs: &crate_legs(),
+            workspaces: [("crate", &*crates)].into(),
             ..PlannedLegs::default()
         };
         let map = expected_of(
@@ -382,8 +377,8 @@ mod tests {
             "the finder sees an action that starts with the tool cache: {actions:?}"
         );
         let declared = ModelDeclared {
-            projects: crate::repo_inputs::ci_jobs(&read("docs/repo-graph.toml")).unwrap(),
             tool_cache_actions: actions,
+            ..crate::repo_inputs::job_model_declared(&read("docs/repo-graph.toml")).unwrap()
         };
         let model = jobs::model(&read(".gitea/workflows/ci.yml"), &declared).unwrap();
         let producers: Vec<&str> = model.jobs.iter().filter(|j| j.tool_cache_producer).map(|j| j.id.as_str()).collect();
@@ -487,7 +482,7 @@ mod tests {
     fn two_legs_that_render_one_name_are_refused_because_a_lookup_would_be_ambiguous() {
         let legs = vec![json!({"os": "windows-latest"}), json!({"os": "windows-latest"})];
         let planned = PlannedLegs {
-            crate_legs: &legs,
+            workspaces: [("crate", &*legs)].into(),
             ..PlannedLegs::default()
         };
         let err = expected_of(&model(), &test_outputs(&ran(&["crates", "crate@windows-latest"])), &planned).unwrap_err();
@@ -499,7 +494,7 @@ mod tests {
         // The planner emitted the Windows leg only (the others dropped by the OS split).
         let windows = vec![json!({"os": "windows-latest"})];
         let planned = PlannedLegs {
-            crate_legs: &windows,
+            workspaces: [("crate", &*windows)].into(),
             ..PlannedLegs::default()
         };
         let map = expected_of(&model(), &test_outputs(&ran(&["crates", "crate@windows-latest"])), &planned).unwrap();

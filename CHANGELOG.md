@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The old Dyno's start entry is no longer looked for (roadmap 937)
+
+- `paddock-service` (breaking): `login::LegacyLaunchAgent` and `login::LegacyPlist` are gone. Only the web version of Dyno used them, and the new Dyno changes nothing of it.
+
 ### Updates without Tauri on macOS and Linux (roadmap 1928)
 
 - `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a
@@ -23,6 +27,7 @@ Conventional Commits; one semver tag for the whole repo.
 - A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, no address in the app, two different keys, another app's
   `paddock-setup`, or one built with the test seams. `updates = false` in `bundle.toml` is for a package to try; its file name says "(no updates)".
 - For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
+- `./dev bundle make` builds an app and makes its packages for the system it runs on. `./dev bundle tools` fetches what that needs from our package store, by hash.
 - `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater reads it there.
 
 ### A file that is given as an address opens (roadmap 1928)

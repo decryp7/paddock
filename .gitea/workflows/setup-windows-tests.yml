@@ -55,7 +55,6 @@ jobs:
     name: run page
     needs: [setup-windows-tests]
     if: ${{ always() && inputs.called != true }}
-    continue-on-error: true
     permissions:
       contents: read
       actions: read

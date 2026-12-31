@@ -134,7 +134,7 @@ impl Drop for Held {
         let (id, layer, mut window) = (self.id, self.layer.clone(), self.window.clone());
         let back = async move {
             // Without its window there is no keyboard to give back.
-            let _ = window.update(|window, cx| leave(id, &layer, window, cx));
+            crate::if_there(window.update(|window, cx| leave(id, &layer, window, cx)));
         };
         self.window.foreground_executor().spawn(back).detach();
     }

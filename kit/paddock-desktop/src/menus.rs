@@ -350,7 +350,7 @@ fn standard(what: &Standard, cx: &mut App) {
 
 fn on(window: AnyWindowHandle, f: fn(&mut Window), cx: &mut App) {
     // A window that closed just now needs nothing.
-    let _ = window.update(cx, |_, w, _| f(w));
+    gpui::if_there(window.update(cx, |_, w, _| f(w)));
 }
 
 fn menu(label: &str, items: impl IntoIterator<Item = MenuItem>) -> gpui::Menu {
@@ -438,7 +438,7 @@ fn keys_of(id: &str, commands: &HashMap<String, Command>) -> String {
 /// Keys as the person of this system reads them.
 fn shown(keys: &str) -> Option<String> {
     let written = Keys::read(keys)?.written(if cfg!(target_os = "macos") { "cmd" } else { "ctrl" });
-    // `set` refused what can't be read. No name in it depends on the system any more.
+    // conformance: dropped-error — `set` refused what can't be read, and no name in it depends on the system any more
     let key = Keystroke::parse_with_os(&written, OperatingSystem::Unknown).ok()?;
     Some(Kbd::format(&key))
 }

@@ -5,7 +5,6 @@
 #     name: run page
 #     needs: [<every other job>]
 #     if: always()
-#     continue-on-error: true
 #     permissions:
 #       contents: read
 #       actions: read
@@ -13,9 +12,12 @@
 #     secrets:
 #       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 #
-# Measured on the server (runs 13737 to 13739): with `always()` in both places the page is also made when a job failed or the run was cancelled,
-# and with `continue-on-error: true` here a page that fails makes no run red. The server lists two jobs, the calling one and this one under its
-# own name alone, so both are named `run page`: by that name the readers of a run leave them out (ci_runs/client.rs, PAGE_JOB).
+# Measured on the server: with `always()` in both places the page is also made when a job failed or the run was cancelled (runs 13737 to 13739).
+# The job below has `continue-on-error: true`, and that alone keeps a run green whose page fails (14555, and 14556 red without it). The calling
+# job must not have that line: Gitea 29 then starts no run of the whole file (`tests/it/workflow_steps.rs` has the keys that it takes). The
+# server lists two jobs, the calling one and this one under its own name alone, so both are named `run page`: by that name the readers of a run
+# leave them out (ci_runs/client.rs, PAGE_JOB), and a job that calls this file counts for them as one that may fail (paddock-ci-config,
+# PAGE_WORKFLOW).
 # tests/it/workflow_steps.rs holds all this and that every workflow that starts by itself has a page.
 name: run-page
 

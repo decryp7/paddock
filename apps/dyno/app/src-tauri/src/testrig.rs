@@ -12,6 +12,7 @@ use dyno_core::alerts::Alert;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_platform::fake::{process, Fake};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,15 +32,23 @@ pub(crate) fn noted(log: &Log) -> Vec<String> {
 pub(crate) struct InProcess {
     dirs: Dirs,
     running: Arc<Mutex<Option<Running>>>,
+    /// It was started at least once. One that ended then has an end, as a process has.
+    launched: Arc<AtomicBool>,
     pub log: Log,
+    /// The computer that it measures.
+    pub fake: Fake,
 }
 
 impl InProcess {
     pub(crate) fn new(dirs: Dirs, log: Log) -> InProcess {
+        let fake = Fake::new();
+        fake.add_process(process(100, "busy", 60.0));
         InProcess {
             dirs,
             running: Arc::default(),
+            launched: Arc::default(),
             log,
+            fake,
         }
     }
 
@@ -54,15 +63,21 @@ impl Launcher for InProcess {
             return Ok(());
         }
         note(&self.log, "agent launched");
-        let fake = Fake::new();
-        fake.add_process(process(100, "busy", 60.0));
-        let running = Running::start(self.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(())))?;
+        let running = Running::start(
+            self.dirs.clone(),
+            self.fake.platform(),
+            Box::new(self.fake.clone()),
+            Box::new(|_| Ok(())),
+        )?;
         *self.running.lock().unwrap() = Some(running);
+        self.launched.store(true, Ordering::SeqCst);
         Ok(())
     }
     fn child(&self) -> Child {
         if self.runs() {
             Child::Running { pid: std::process::id() }
+        } else if self.launched.load(Ordering::SeqCst) {
+            Child::Exited { code: Some(0) }
         } else {
             Child::None
         }
@@ -129,6 +144,12 @@ pub(crate) fn idle_link(dir: &Path) -> Arc<AgentLink> {
     AgentLink::new(dirs, env!("CARGO_PKG_VERSION"), Arc::new(Deaf), Box::new(agent))
 }
 
+/// The settings in the folder `data` say that Dyno starts at login.
+pub(crate) fn at_login(data: &Path) {
+    paddock_env::create_private_dir_all(data).unwrap();
+    std::fs::write(Dirs::at(data).settings(), r#"{"launchAtLogin":true}"#).unwrap();
+}
+
 /// A start-at-login that writes down what it was asked and touches no real registration.
 #[derive(Clone)]
 pub(crate) struct FakeLogin {
@@ -140,6 +161,8 @@ pub(crate) struct FakeLogin {
     pub fails: Arc<Mutex<Option<String>>>,
     /// A registration waits until it is cancelled.
     pub waits: bool,
+    /// A registration is in a step of the system that no cancel ends: it goes on until this is true.
+    pub step: Option<Arc<AtomicBool>>,
     pub marker: Option<PathBuf>,
     pub files: paddock_service::testing::FakeSystem,
 }
@@ -152,6 +175,7 @@ impl FakeLogin {
             refused: None,
             fails: Arc::default(),
             waits: false,
+            step: None,
             marker: Some(dir.join("first-run")),
             files: paddock_service::testing::FakeSystem::default(),
         }
@@ -196,6 +220,9 @@ impl paddock_service::login::LoginService for Item {
             let cancel = self.cancel.clone().unwrap();
             paddock_testkit::wait::wait_until("the registration is cancelled", || cancel.is_cancelled());
             return Err("cancelled".into());
+        }
+        if let Some(over) = &self.login.step {
+            paddock_testkit::wait::wait_until("the system's step is over", || over.load(Ordering::SeqCst));
         }
         self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)
     }
@@ -289,5 +316,39 @@ impl crate::link::Agent for Scripted {
     }
     fn connected(&self) -> bool {
         self.connected
+    }
+}
+
+/// A reading whose agent used this much of the processor.
+pub(crate) fn live(agent_cpu: f32) -> LiveUpdate {
+    // Each is of a moment of its own, as real ones are.
+    static AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    let at = AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    LiveUpdate {
+        system: dyno_platform::fake::quiet_sample(dyno_core::time::Timestamp(at)),
+        pressure: dyno_core::metrics::MemoryPressure::Normal,
+        top_cpu: Vec::new(),
+        top_memory: Vec::new(),
+        overhead: dyno_core::protocol::Overhead {
+            agent_cpu,
+            sampling_interval_ms: 1_000,
+            ..Default::default()
+        },
+        processes: None,
+        groups: None,
+        other_users: None,
+        via: Default::default(),
+    }
+}
+
+/// An alert with this id.
+pub(crate) fn alert(id: &str) -> Alert {
+    Alert {
+        id: id.into(),
+        at: dyno_core::time::Timestamp(1),
+        kind: dyno_core::alerts::AlertKind::LowDisk,
+        severity: dyno_core::health::Severity::Warning,
+        title: String::new(),
+        detail: String::new(),
     }
 }

@@ -540,14 +540,86 @@ fn it_starts_an_agent_when_none_runs_forwards_requests_and_stops_what_it_started
         })
         .unwrap_err();
     assert_ne!(err.code, ErrorCode::AgentUnavailable);
-    // Windows vote for a detail.
-    r.link.set_detail("main", LiveDetail::Processes).unwrap();
-    r.link.drop_window("main");
     // Quit: the agent this app started is asked to exit.
     assert!(r.link.quit());
     handle.join().unwrap();
     assert!(!r.link.dirs.discovery().exists(), "the agent removed its discovery file");
     assert_eq!(r.link.call(Request::Settings).unwrap_err().code, ErrorCode::AgentUnavailable);
+}
+
+/// Pages come and go faster than the agent answers.
+#[test]
+fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    let sent = || *lock(&r.link.sent);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    let idle = Arc::strong_count(&r.link);
+    // The thread looks at this first, so it stands still.
+    let still = lock(&r.link.sent);
+    for _ in 0..20 {
+        r.link.wish("page", Some(LiveDetail::Summary));
+        r.link.wish("page", None);
+    }
+    r.link.wish("page", Some(LiveDetail::Processes));
+    // Each thread holds the link once.
+    assert!(
+        Arc::strong_count(&r.link) <= idle + 1,
+        "{} threads",
+        Arc::strong_count(&r.link) - idle
+    );
+    drop(still);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(
+        until(HANG_GUARD, || !lock(&r.link.detail).runs),
+        "the thread ends when nothing is due"
+    );
+    r.link.quit();
+    handle.join().unwrap();
+}
+
+/// The connection stays open, so nothing else would ask again.
+#[test]
+fn a_subscription_that_failed_on_an_open_connection_is_tried_again() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    let sent = || *lock(&r.link.sent);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    let peer = lock(&r.link.peer).take();
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(r.link.connected());
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    // The first request of a new connection fails.
+    let peer = lock(&r.link.peer).take();
+    r.link.on_connected();
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert_eq!(sent(), None);
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    r.link.quit();
+    handle.join().unwrap();
+}
+
+/// The pause is longer than any test, so only Quit can end it.
+#[test]
+fn quit_ends_the_pause_before_the_next_try() {
+    let mut r = rig(false);
+    Arc::get_mut(&mut r.link).expect("nobody else has the link yet").retry = Duration::from_secs(3600);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Tray)));
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    lock(&r.link.peer).take();
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    r.link.quit();
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "the thread ended");
+    handle.join().unwrap();
 }
 
 #[test]
