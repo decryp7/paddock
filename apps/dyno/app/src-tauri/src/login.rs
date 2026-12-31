@@ -66,7 +66,8 @@ fn state_of(manager: &mut paddock_service::Manager) -> Result<ServiceState, Stri
             log::debug!(Error = why.0.as_str(); "The job of the agent service could not be asked about");
             "The system did not say whether the service runs.".to_string()
         })?;
-        // It answers now. It may have been silent a moment ago.
+        // It answers now. It may have been silent a moment ago. Silent, one answer and silent again still reads as "does not supervise": that
+        // needs two failures around a good answer.
         supervises = job.is_some() && manager.supervises();
     }
     Ok(ServiceState {
