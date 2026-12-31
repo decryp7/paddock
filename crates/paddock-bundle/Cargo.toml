@@ -40,7 +40,7 @@ paddock-setup = { workspace = true }
 paddock-updater = { workspace = true }
 plist = "1"
 png = "0.18"
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 # What `cargo metadata` says.
 serde_json = "1"
