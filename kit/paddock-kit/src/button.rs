@@ -1,5 +1,6 @@
 //! The button. `clippy.toml` refuses GPUI Kit's own, so that every page has the one of the design guide (section 8).
 
+use crate::press::Still;
 use crate::theme::Theme;
 use crate::tip::tip;
 use gpui::prelude::FluentBuilder;
@@ -200,7 +201,7 @@ impl RenderOnce for Button {
             _ => (c.surface_2.blend(c.text.opacity(0.07)), c.surface_2.blend(c.pressed)),
         };
         let hover_text = if self.kind == Kind::Quiet { c.text } else { face.text };
-        Plain::new(self.id)
+        let button = Plain::new(self.id.clone())
             .accessibility_label(self.label.clone())
             .disabled(self.off)
             .flex_none()
@@ -223,7 +224,12 @@ impl RenderOnce for Button {
             .relative()
             .when_some(self.on_click, |b, f| b.on_click(f))
             .child(self.label)
-            .children(ring)
+            .children(ring);
+        // Other words during a press, such as "Saving...", don't move the button beside it. A wide one has the width of its place.
+        match self.wide {
+            true => button.into_any_element(),
+            false => Still::new(self.id, button).into_any_element(),
+        }
     }
 }
 
