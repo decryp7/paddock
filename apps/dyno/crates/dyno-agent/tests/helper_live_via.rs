@@ -15,7 +15,6 @@ use paddock_ipc::{BodyOptions, BodyPeer};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The fake's process table, saying the helper read it and counted three other accounts' processes. It counts how often it was told to ask
 /// the helper again.
@@ -74,7 +73,7 @@ fn with_a_subscriber(test: impl FnOnce(&Receiver<LiveUpdate>, &dyn Fn(LiveDetail
 }
 
 fn next(updates: &Receiver<LiveUpdate>) -> LiveUpdate {
-    updates.recv_timeout(Duration::from_secs(30)).expect("a live update")
+    paddock_testkit::wait::recv("a live update", updates)
 }
 
 #[test]
