@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Apps look for updates by themselves, with a switch (roadmap 937)
+
+- `paddock-settings`: "Check for updates automatically" of the shared section Updates is on by default, and its text says what goes where. Only the kit uses the section; Debrief has
+  its own, which stays off.
+- `paddock-desktop`: `same_as_sample::check` (feature `test-support`) says which part of the kit the sample uses and an app doesn't. Dyno is the first to be checked.
+
 ### Critical messages always get through (roadmap 1968)
 
 - `paddock-health` (breaking): `OsSettings::critical_in_quiet_hours` is gone. A critical message is shown in quiet hours and past the limit of 5 in 5 minutes; only a

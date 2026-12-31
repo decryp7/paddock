@@ -20,6 +20,7 @@
 
 ### Changed
 
+- Dyno looks for a newer version by itself, a minute after it starts and then once a day. Turn that off in the settings under "Updates". It asks the release server for the newest version, says nothing about you, and downloads nothing without asking. Before, it looked only after you had switched it on.
 - Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
 - Critical alarms are always announced, in quiet hours too. The setting that could silence them is gone; if you had switched it off, critical alarms are heard again.
@@ -34,6 +35,7 @@
 
 ### Fixed
 
+- When Dyno is closed or updated while it warns that the computer is about to sleep or shut down, it says afterwards that this was not carried out. Before, a planned shutdown was gone without a word.
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
 - Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
 - Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.

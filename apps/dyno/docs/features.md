@@ -259,8 +259,8 @@ a memory cap and quarantine) are built and listed in Settings; they are sensors 
 
 ## Updates
 
-**Built in the family's kit; switched on with the release** ([releasing.md](releasing.md#what-has-to-be-there-first)). Dyno looks for a newer version when you
-ask, or once a day if you turn that on. Download and install are a click each, and only a package that is signed for Dyno is installed. How it goes on
+Dyno looks for a newer version a minute after it starts and then once a day, until you turn that off, and whenever you ask. A build that is no
+release has no key for updates: it never looks, and its page says so. Download and install are a click each, and only a package that is signed for Dyno is installed. How it goes on
 each system: [user guide](user-guide.md#updates).
 
 ## Later

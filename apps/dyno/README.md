@@ -83,7 +83,7 @@ Every feature, with its state, is in [docs/features.md](docs/features.md). Built
     ([ADR 0007](docs/adr/0007-extensibility-three-tiers.md), [docs/plugins.md](docs/plugins.md)).
 13. **Power:** keep awake, sleep, hibernate (Windows and Linux) or shut down after idle or at a set time, scheduled
     wakes and Wake-on-LAN, each only when you use it or turn it on ([ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)).
-14. **Updates** from inside Dyno: it looks when you ask, or once a day if you turn that on. It downloads and installs nothing without
+14. **Updates** from inside Dyno: it looks once a day until you turn that off, and when you ask. It downloads and installs nothing without
     asking, and only what is signed for Dyno ([Updates](docs/user-guide.md#updates)).
 15. **AI access** (off by default): a local MCP client reads eight reading tools and two power readings; it can wake a
     saved computer or keep this one awake for up to 12 hours only if you allow each action. Dyno must be open; `dyno mcp`

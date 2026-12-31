@@ -27,19 +27,18 @@ makes its own packages; `./dev bundle tools` fetches what that needs. No key is 
 
 ## What has to be there first
 
-1. `updates = false` goes out of `bundle.toml`, and `app::spec()` gets its `updates`: the public key and the address of `latest.json`.
-2. The app starts the updater: the section Updates in the settings, the message about a new version and the menu's "Check for updates...", as
-   the kit's sample does.
-3. A workflow for the tag `dyno-v*` that builds on the three systems with the key, signs the packages and publishes them with `latest.json`.
-4. The macOS helper is signed (roadmap 1597), see [below](#the-helpers-signature-macos-and-how-to-test-it-locally).
-5. The rows about updates in [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm) pass on each system.
+1. `updates = false` goes out of `bundle.toml`, and the release builds with the public key. Then `app::spec()` has `updates`.
+2. A workflow for the tag `dyno-v*` that builds on the three systems with the key, signs the packages and publishes them with `latest.json`.
+3. The macOS helper is signed (roadmap 1597), see [below](#the-helpers-signature-macos-and-how-to-test-it-locally).
+4. The rows about updates in [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm) pass on each system.
 
 ## How Dyno's updates work
 
 What a person sees is in the [user guide](user-guide.md#updates). The code is `crates/paddock-updater`, `crates/paddock-setup` and the kit's
 page (`kit/paddock-desktop/src/updates.rs`).
 
-- **Opt-in.** Dyno looks by itself only when the person turns that on: a minute after the start, then daily. "Check now" always works. A check is
+- **On, with a switch.** Dyno looks by itself a minute after the start, then daily, until the person turns that off (decided on 3 November 2026:
+  useful network features are on, each with a switch and a note of what goes where). "Check now" always works. A check is
   one HTTPS request for `latest.json`. It carries nothing about the person or the computer.
 - **Nothing without asking.** Download and install are a click each.
 - **Signatures are mandatory.** Every package is checked with the public key built into the app, once after the download and again before it is

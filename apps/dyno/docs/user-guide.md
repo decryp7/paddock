@@ -72,9 +72,9 @@ Dyno can look for a newer version, fetch it and install it. Each step waits for 
    older version.
 4. Choose **Restart to update**. Dyno closes, installs the new version and opens again. If you don't want it, choose **Discard the download**.
 
-Turn on **Check for updates automatically** if Dyno should look by itself: a minute after it starts, then once a day. It is off until you
-do that. When Dyno finds something, it tells you; **Show the update** opens the page. It downloads nothing without asking. The page names
-the server that it asks.
+Dyno also looks by itself: a minute after it starts, then once a day. It asks the server that the page names for the newest version, and
+says nothing about you or your computer. When it finds something, it tells you; **Show the update** opens the page. It downloads nothing
+without asking. If you don't want that, turn off **Check for updates automatically**. **Check for updates...** in the menu always looks.
 
 | System | What happens at "Restart to update" |
 | --- | --- |
@@ -84,6 +84,10 @@ the server that it asks.
 | Linux, AppImage | The new file takes the place of the old one, under the same name. You must be allowed to change its folder |
 
 On macOS and with the AppImage you can also turn on **Install it when the program quits**. Then nothing is restarted now.
+
+**What a restart ends.** Dyno stops measuring for a moment. A benchmark that runs is cancelled, and **Keep awake** ends. What you
+planned for later still comes. A sleep or shutdown whose warning has begun, or whose time falls into the restart, isn't carried out; Power
+and the Dashboard say so.
 
 **If it doesn't work,** the version that you have stays, and the page says why and what helps. Do what the page says. Install by hand
 only when the page offers it, never after a failed signature check.
