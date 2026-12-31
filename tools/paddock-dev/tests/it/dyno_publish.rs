@@ -1,5 +1,6 @@
 //! The last step of Dyno's release (`.gitea/workflows/dyno-release.yml`), taken out of the workflow and run with the real `curl` against a small
 //! server on this computer, which answers as Gitea does (routers/api/v1/repo/release.go and release_attachment.go, read 31 December 2026).
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::dyno_release::started::{Job, of_the_job, said};
 use serde_json::{Value, json};
@@ -313,7 +314,7 @@ fn a_job_that_was_cut_short_anywhere_shows_nothing_half_done_and_the_next_one_fi
         run.state(|state| {
             assert_eq!(state.did.len(), changes);
             if let Some(page) = state.public("dyno-v1.2.3") {
-                assert_eq!(page.assets.len(), FILES.len(), "{changes}");
+                assert_eq!(page.assets.len(), FILES.len(), "cut after {changes} changes: people saw a page with a part of the files");
                 seen += 1;
             }
             // Between two changes there is none; it says so, and never names a wrong one.

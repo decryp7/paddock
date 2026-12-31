@@ -724,7 +724,7 @@ jobs:
           list=$(put "$home" texts/latest.json "latest-$VERSION.json")
           for old in $(ask GET "releases/$home" | jq -r --argjson list "$list" '.assets[] | select(.name | startswith("latest")) | .id | select(. != $list)'); do ask DELETE "releases/$home/assets/$old"; done
           ask PATCH "releases/$home/assets/$list" "${json[@]}" <<< '{"name":"latest.json"}' > /dev/null
-          if ! curl -sS --fail --retry 3 --max-time 60 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$MOVING/latest.json" | cmp - texts/latest.json; then
+          if ! curl -sS --fail --max-time 60 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$MOVING/latest.json" | cmp - texts/latest.json; then
             echo "::error::publish: installed copies don't get the new latest.json. Next: run this job again; it repairs the release $MOVING."
             exit 1
           fi

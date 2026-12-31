@@ -26,7 +26,7 @@ runs:
         address="$GITHUB_SERVER_URL/api/packages/paddock-build-inputs/generic/minisign/$VERSION/$archive"
         folder=$(mktemp -d)
         # The token goes to curl on standard input, where no other program of the machine can read it.
-        if ! printf 'header = "Authorization: token %s"\n' "$PADDOCK_STORE_TOKEN" | curl -sS --fail --retry 3 --max-time 120 -K - -o "$folder/$archive" "$address"; then
+        if ! printf 'header = "Authorization: token %s"\n' "$PADDOCK_STORE_TOKEN" | curl -sS --fail --max-time 120 -K - -o "$folder/$archive" "$address"; then
           echo "::error::minisign: $archive could not be fetched from our package store. Next: see whether the store has it and whether BUILD_INPUTS_TOKEN may read it."
           exit 1
         fi

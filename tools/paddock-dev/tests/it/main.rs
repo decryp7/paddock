@@ -87,7 +87,6 @@ mod dev_toolchain_lock;
 mod doc_blocks;
 mod doctests_off;
 mod download_lint;
-#[cfg(unix)]
 mod dyno_publish;
 mod dyno_release;
 mod fixture_inputs_lint;

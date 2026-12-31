@@ -394,8 +394,11 @@ fn a_changed_helper_in_the_app_is_never_started_with_administrator_rights() {
         (HELPER_BYTES, None, "doesn't know which helper"),
     ] {
         let (ended, calls) = both(bytes, released);
-        for ended in ended {
-            assert!(matches!(&ended, Err(StepError::NotStarted(why)) if why.contains(says)), "{ended:?}");
+        for (step, ended) in ["turning on", "updating", "repairing", "turning off"].iter().zip(ended) {
+            assert!(
+                matches!(&ended, Err(StepError::NotStarted(why)) if why.contains(says)),
+                "{step} did not ask for the hash of the helper: {ended:?}"
+            );
         }
         assert_eq!(calls, 0, "nothing was started");
     }

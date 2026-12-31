@@ -536,7 +536,11 @@ pub(crate) mod started {
         job.set("GITHUB_REF", "refs/tags/dyno-v1.2.3");
         job.set("GITHUB_EVENT_NAME", "workflow_dispatch");
         let out = job.run(&look);
-        assert!(!out.status.success() && said(&out).contains("never by hand"), "{}", said(&out));
+        assert!(
+            !out.status.success() && said(&out).contains("never by hand"),
+            "a run by hand on a tag went on: {}",
+            said(&out)
+        );
         job.set("GITHUB_REF", "refs/heads/main");
         assert!(job.run(&look).status.success(), "a rehearsal");
         job.write("work/apps/dyno/Cargo.toml", "[package]\nversion = \"1.2.3\"\n");
