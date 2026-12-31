@@ -461,7 +461,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   program for it until the bundler of the GPUI apps does (roadmap 1597).
 - **The sccache shim (ER-47).** cc-rs puts `RUSTC_WRAPPER` in front of the C compiler when its file name is `sccache`, cargo hands that
   variable to every build script, and sccache 0.19 cannot probe `clang-cl` (it reads `/Users/...` as `/U` options), so every
-  `cargo xwin` lint that compiles C (ring) failed. cc-rs 1.8 to 1.11 has no switch for one target, so `./dev sccache env` (and the
+  `cargo xwin` lint that compiles C (ring) failed. cc-rs 1.8 to 1.14 has no switch for one target, so `./dev sccache env` (and the
   gates, `./dev gen check`) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/<key>/shim/sccache`, a shell
   program named `sccache` that runs `clang-cl`/`cl` (or a compiler with `--target=...-windows-msvc`) directly and everything else
   through the real sccache. Native C stays cached on macOS and Linux; only the cross C compiles are not. Written by `./dev sccache env`

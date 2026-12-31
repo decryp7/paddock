@@ -208,6 +208,7 @@ fn report() -> HealthReport {
     let costs = [1, 9, 5, 7].map(|n| reason(&n.to_string(), n, None));
     HealthReport {
         at: Timestamp(NOW),
+        facts_at: Timestamp(NOW),
         score: 60,
         grade: Grade::Fair,
         performance_score: 88,
@@ -230,7 +231,7 @@ fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
         peak_cpu: 0.0,
         avg_memory: 0.0,
         top_apps: Vec::new(),
-        crashes: 0,
+        crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
         alerts: 0,
         highlights: Vec::new(),
         score_trend: Vec::new(),
@@ -362,7 +363,7 @@ fn history(change: impl FnOnce(&mut History)) -> History {
         top_consumers: Vec::new(),
         disk_trends: Vec::new(),
         boots: Vec::new(),
-        crashes: Vec::new(),
+        crashes: Reading::Available(dyno_core::issues::Counted::all(Vec::new())),
         core_points: Vec::new(),
     };
     change(&mut history);
@@ -570,7 +571,7 @@ fn a_battery_says_how_it_is_used() {
             cycles: None,
             seconds_to_empty: None,
         };
-        let known = known(|u| u.system.battery = Reading::Available(battery));
+        let known = known(|u| u.system.battery = Reading::Available(Some(battery)));
         let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::Battery);
         match at(&widget, &known, &made::standing(1)) {
             Some(WidgetState::Ready {
@@ -580,8 +581,14 @@ fn a_battery_says_how_it_is_used() {
             _ => panic!("a number"),
         }
     };
-    let words = [(PowerSource::Battery, 80.0), (PowerSource::Ac, 80.0), (PowerSource::Ac, 100.0)].map(|(s, c)| word(s, c));
-    assert_eq!(words, ["On battery", "Plugged in", "Full"].map(Some));
+    let words = [
+        (PowerSource::Battery, 80.0),
+        (PowerSource::Ac, 80.0),
+        (PowerSource::Ac, 100.0),
+        (PowerSource::NotKnown, 100.0),
+    ]
+    .map(|(s, c)| word(s, c));
+    assert_eq!(words, ["On battery", "Plugged in", "Full", "Not known if plugged in"].map(Some));
 }
 
 /// A computer that doesn't tell the load of each core.

@@ -26,8 +26,13 @@ fn main() {
     {
         println!("cargo:rustc-cfg=has_proc_installed");
     }
-    for name in ["IDENTIFIER", "PRODUCT", "MAIN", "UPDATE_KEY"] {
-        println!("cargo:rerun-if-env-changed=PADDOCK_SETUP_{name}");
+    for name in [
+        "SETUP_IDENTIFIER",
+        "SETUP_PRODUCT",
+        "SETUP_MAIN",
+        "UPDATE_PUBKEY",
+    ] {
+        println!("cargo:rerun-if-env-changed=PADDOCK_{name}");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -37,6 +42,9 @@ fn main() {
         // No PDB and no CodeView record: lld derives the `/Brepro` hash from the PDB too, and a PDB holds the build folder's absolute
         // paths, so the same source would give another hash in another checkout or target folder.
         println!("cargo:rustc-link-arg-bins=/DEBUG:NONE");
+        // Windows looks for the libraries that the program names only in its own folder, not beside the program: the installer starts
+        // it from a temporary folder. 0x800 is LOAD_LIBRARY_SEARCH_SYSTEM32. The bundler reads it back from the finished file.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
     let Ok(product) = std::env::var("PADDOCK_SETUP_PRODUCT") else {
         return;

@@ -647,7 +647,8 @@ impl<T> Live<T> {
     }
 }
 
-fn reason(why: &Trouble) -> SharedString {
+/// Why, in the words that came with it.
+pub fn reason(why: &Trouble) -> SharedString {
     let (Trouble::Failed(why) | Trouble::Away(why) | Trouble::Never(why)) = why;
     why.clone()
 }

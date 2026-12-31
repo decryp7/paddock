@@ -3,7 +3,7 @@
 use crate::front::{Front, Push};
 use crate::link::{AgentLink, AgentRun};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
-use paddock_desktop::notices::NewNotice;
+use paddock_desktop::notices::{NewNotice, NoticeSeverity};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -27,6 +27,14 @@ pub struct Missed {
 /// Something that was told, and which agent was there then.
 pub(crate) type Told = (Push, Option<AgentRun>);
 
+/// About the messages to the person.
+#[derive(Debug)]
+pub(crate) enum Message {
+    Says(Box<NewNotice>),
+    /// The one with this cause goes.
+    Over(String),
+}
+
 /// What waited for the window.
 #[derive(Debug, Default)]
 pub(crate) struct Waiting {
@@ -34,14 +42,11 @@ pub(crate) struct Waiting {
     pub newest: Vec<Told>,
     /// These are news: each one counts, in its order.
     pub in_order: VecDeque<Told>,
-    pub notices: VecDeque<NewNotice>,
+    pub messages: VecDeque<Message>,
     pub missed: Missed,
     /// The window was told and hasn't looked yet.
     called: bool,
 }
-
-/// Shows a notification of the system: its title and its text.
-pub type Toast = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
 /// The windows, as the shell sees them.
 pub(crate) struct Bridge {
@@ -49,20 +54,18 @@ pub(crate) struct Bridge {
     call: UnboundedSender<()>,
     /// How many pages watch the readings.
     pub watching: AtomicUsize,
-    toast: Toast,
     /// Whose news it is. It isn't known before the link is there.
     agent: OnceLock<Arc<AgentLink>>,
 }
 
 impl Bridge {
     /// The bridge, and what calls the window when something waits. One call is out at a time.
-    pub fn new(toast: Toast) -> (Arc<Self>, UnboundedReceiver<()>) {
+    pub fn new() -> (Arc<Self>, UnboundedReceiver<()>) {
         let (call, called) = unbounded();
         let bridge = Self {
             waiting: Mutex::default(),
             call,
             watching: AtomicUsize::new(0),
-            toast,
             agent: OnceLock::new(),
         };
         (Arc::new(bridge), called)
@@ -103,6 +106,13 @@ fn replaces(new: &Push, old: &Push) -> bool {
     }
 }
 
+fn not_shown(notice: &NewNotice) {
+    log::error!(
+        "a message is not shown, because {MOST} others wait for the window: {}",
+        notice.cause
+    );
+}
+
 impl Waiting {
     fn push(&mut self, push: Push, from: Option<AgentRun>) {
         let missed = match push {
@@ -116,6 +126,35 @@ impl Waiting {
         } else {
             *missed += 1;
         }
+    }
+
+    /// What waits about this cause is no longer true.
+    fn forget(&mut self, cause: &str) {
+        self.messages.retain(|m| match m {
+            Message::Says(old) => old.cause != cause,
+            Message::Over(old) => *old != cause,
+        });
+    }
+
+    /// Whether one more message has its place. For a critical one the oldest that is not critical goes, else the oldest of all.
+    fn room_for(&mut self, critical: bool) -> bool {
+        if self.messages.len() < MOST {
+            return true;
+        }
+        if !critical {
+            return false;
+        }
+        let says = |m: &Message| matches!(m, Message::Says(_));
+        let lesser = |m: &Message| matches!(m, Message::Says(n) if n.severity != NoticeSeverity::Critical);
+        let goes = self
+            .messages
+            .iter()
+            .position(lesser)
+            .or_else(|| self.messages.iter().position(says));
+        if let Some(Message::Says(old)) = goes.and_then(|at| self.messages.remove(at)) {
+            not_shown(&old);
+        }
+        true
     }
 
     fn replace(&mut self, push: Push, from: Option<AgentRun>) {
@@ -144,18 +183,24 @@ impl Front for Bridge {
     }
     fn post(&self, notice: NewNotice) {
         self.add(|waiting| {
-            if waiting.notices.len() < MOST {
-                waiting.notices.push_back(notice);
+            // The countdown and critical alarms: the newest of each waits.
+            let critical = notice.severity == NoticeSeverity::Critical;
+            if critical {
+                waiting.forget(&notice.cause);
+            }
+            if waiting.room_for(critical) {
+                waiting.messages.push_back(Message::Says(Box::new(notice)));
             } else {
-                log::error!(
-                    "a message is not shown, because {MOST} others wait for the window: {}",
-                    notice.cause
-                );
+                not_shown(&notice);
             }
         });
     }
-    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-        (self.toast)(title, body)
+    fn over(&self, cause: String) {
+        self.add(|waiting| {
+            // Also when much waits: a message that is over must not stay. One for each cause is all there can be.
+            waiting.forget(&cause);
+            waiting.messages.push_back(Message::Over(cause));
+        });
     }
 }
 
@@ -170,7 +215,7 @@ mod tests {
 
     #[test]
     fn the_newest_reading_waits_and_older_ones_do_not() {
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         for cpu in [10.0, 20.0, 30.0] {
             bridge.tell(Push::Live(Box::new(crate::testrig::live(cpu))));
         }
@@ -212,7 +257,7 @@ mod tests {
                 not_saved: None,
             }))
         };
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         for (scan, state) in [(1, ScanState::Running), (1, ScanState::Done), (2, ScanState::Running)] {
             bridge.tell(news(scan, state));
         }
@@ -228,7 +273,7 @@ mod tests {
     #[test]
     fn what_came_last_is_heard_last() {
         use crate::dto::{AgentState::*, AgentStatus};
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         bridge.tell(Push::Agent(AgentStatus::new(Running, None)));
         bridge.tell(Push::Live(Box::new(crate::testrig::live(1.0))));
         bridge.tell(Push::Agent(AgentStatus::new(Restarting, None)));
@@ -237,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_full_bridge_counts_what_it_drops() {
-        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, _called) = Bridge::new();
         for id in 0..(MOST as i64 + 3) {
             bridge.tell(alert(id));
         }
@@ -248,9 +293,36 @@ mod tests {
         assert!(matches!(&waited.in_order[0], (Push::Alert(a), _) if a.id == "0"), "in their order");
     }
 
+    /// Much waits, and the computer is about to sleep: that comes through, and what is over does not come later.
+    #[test]
+    fn a_critical_message_waits_behind_nobody() {
+        use paddock_desktop::notices::NoticeScope;
+        let (bridge, _called) = Bridge::new();
+        let post = |cause: &str, severity| bridge.post(NewNotice::new(cause, "x", severity, cause, NoticeScope::App));
+        for n in 0..MOST + 3 {
+            post(&n.to_string(), NoticeSeverity::Error);
+        }
+        post("sleep", NoticeSeverity::Critical);
+        post("sleep", NoticeSeverity::Critical);
+        let waited = bridge.take().messages;
+        assert_eq!(waited.len(), MOST);
+        assert!(
+            matches!(waited.front(), Some(Message::Says(n)) if n.cause == "1"),
+            "the oldest makes room"
+        );
+        assert!(matches!(waited.back(), Some(Message::Says(n)) if n.cause == "sleep"));
+        post("sleep", NoticeSeverity::Critical);
+        bridge.over("sleep".into());
+        assert!(matches!(bridge.take().messages.make_contiguous(), [Message::Over(cause)] if cause == "sleep"));
+        for n in 0..MOST + 3 {
+            post(&n.to_string(), NoticeSeverity::Critical);
+        }
+        assert_eq!(bridge.take().messages.len(), MOST, "many critical ones have a limit too");
+    }
+
     #[test]
     fn the_window_is_called_once_until_it_looks() {
-        let (bridge, mut called) = Bridge::new(Box::new(|_, _| Ok(())));
+        let (bridge, mut called) = Bridge::new();
         let mut calls = || std::iter::from_fn(|| called.try_recv().ok()).count();
         bridge.tell(alert(1));
         bridge.tell(alert(2));

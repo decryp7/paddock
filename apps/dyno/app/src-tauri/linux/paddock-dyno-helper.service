@@ -5,7 +5,7 @@ Documentation=https://dev.decryptology.net/decryp7/dyno
 
 [Service]
 Type=simple
-ExecStart="/usr/bin/paddock-dyno-helper" "serve"
+ExecStart="/usr/lib/paddock-dyno/paddock-dyno-helper" "serve"
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=60

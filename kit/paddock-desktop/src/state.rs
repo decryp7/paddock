@@ -133,10 +133,11 @@ impl<V> Reading<V> {
             let button = (!matches!(why, Trouble::Never(_))).then(|| button.off(self.asking).on_click(again));
             button.into_iter().chain(help).collect::<Vec<_>>()
         };
-        let (above, inside) = match self.shows() {
-            Shows::Unasked => (None, div().into_any_element()),
-            Shows::Waiting => (None, Instead::waiting(id).into_any_element()),
+        let (above, below, inside) = match self.shows() {
+            Shows::Unasked => (None, None, div().into_any_element()),
+            Shows::Waiting => (None, None, Instead::waiting(id).into_any_element()),
             Shows::Trouble(why) => (
+                None,
                 None,
                 Instead {
                     buttons: buttons(why),
@@ -144,9 +145,9 @@ impl<V> Reading<V> {
                 }
                 .into_any_element(),
             ),
-            Shows::Value(value) => (None, draw(value).into_any_element()),
-            Shows::Again(value, at) => (Some(above(id, at, None, Vec::new(), cx)), draw(value).into_any_element()),
-            Shows::Old(value, at, why) => (Some(above(id, at, Some(why), buttons(why), cx)), draw(value).into_any_element()),
+            Shows::Value(value) => (None, None, draw(value).into_any_element()),
+            Shows::Again(value, at) => (None, Some(age(id, at, None, Vec::new(), cx)), draw(value).into_any_element()),
+            Shows::Old(value, at, why) => (Some(age(id, at, Some(why), buttons(why), cx)), None, draw(value).into_any_element()),
         };
         div()
             .size_full()
@@ -155,12 +156,15 @@ impl<V> Reading<V> {
             .gap(Theme::get(cx).space.s2)
             .children(above)
             .child(div().flex_1().min_h(px(0.0)).child(inside))
+            .children(below)
             .into_any_element()
     }
 }
 
-/// Above a value that isn't the newest: from when it is, and why, or that a newer one is read.
-fn above(id: &'static str, at: DateTime, why: Option<&Trouble>, buttons: Vec<Button>, cx: &App) -> impl IntoElement + use<> {
+/// Beside a value that isn't the newest: from when it is, and why, or that a newer one is read. The second stands below the value, because
+/// it comes and goes within milliseconds when a page opens: above, it would push the value down and up again, and a click in between would
+/// hit nothing.
+fn age(id: &'static str, at: DateTime, why: Option<&Trouble>, buttons: Vec<Button>, cx: &App) -> impl IntoElement + use<> {
     let theme = Theme::get(cx);
     let c = theme.colors;
     let (text, icon, color, back) = match why {

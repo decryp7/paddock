@@ -12,6 +12,7 @@ use dyno_core::btm::LoginItemsLink;
 use dyno_core::ports::{PlatformError, StartupItems};
 use dyno_core::read_via::ReadVia;
 use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::time::Timestamp;
 use paddock_jobs::time::{Clock, SystemClock};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -173,6 +174,8 @@ const BTM_FRESH: Duration = Duration::from_secs(300);
 struct BtmCache {
     /// The clock's monotonic reading when the answer was read.
     at: Duration,
+    /// The same on the calendar, for the page.
+    read_at: Timestamp,
     result: Result<Vec<BtmItem>, PlatformError>,
 }
 
@@ -285,7 +288,6 @@ fn btm_entry(item: &BtmItem) -> StartupEntry {
         } else {
             StartupState::Disabled
         },
-        publisher: None,
         impact: StartupImpact {
             cpu_secs: 0.0,
             disk_bytes: 0,
@@ -314,7 +316,6 @@ fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String,
         } else {
             StartupState::Enabled
         },
-        publisher: None,
         impact: StartupImpact {
             cpu_secs: 0.0,
             disk_bytes: 0,
@@ -361,8 +362,9 @@ impl StartupItems for LaunchAgents {
             self.btm_cache = None;
         }
         if !self.btm_cache.as_ref().is_some_and(|c| c.usable(now)) {
+            let read_at = Timestamp(self.clock.wall_ms());
             let result = self.btm.items();
-            self.btm_cache = Some(BtmCache { at: now, result });
+            self.btm_cache = Some(BtmCache { at: now, read_at, result });
         } else {
             log::debug!("Startup items: login items taken from the cached read");
         }
@@ -403,6 +405,10 @@ impl StartupItems for LaunchAgents {
 
     fn btm_via(&self) -> ReadVia {
         self.btm.via()
+    }
+
+    fn btm_at(&self) -> Option<Timestamp> {
+        self.btm_cache.as_ref().map(|kept| kept.read_at)
     }
 
     fn unavailable(&self) -> Vec<String> {
@@ -576,12 +582,15 @@ mod tests {
         la.btm = Box::new(CountingBtm(calls.clone(), Ok(DUMP.into())));
         let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
         la.list().unwrap();
+        let first = la.btm_at().expect("they are kept");
         clock.advance(Duration::from_secs(299));
         la.list().unwrap();
         assert_eq!(n(), 1, "still fresh");
+        assert_eq!(la.btm_at(), Some(first), "a kept answer keeps the time it was read");
         clock.advance(Duration::from_secs(2));
         la.list().unwrap();
         assert_eq!(n(), 2, "older than five minutes: read again");
+        assert_eq!(la.btm_at(), Some(Timestamp(first.0 + 301_000)));
     }
 
     #[test]

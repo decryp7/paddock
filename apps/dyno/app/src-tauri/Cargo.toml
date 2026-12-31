@@ -50,7 +50,6 @@ paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-mcp = { path = "../../../../crates/paddock-mcp" }
 # The shared launchd readers and the repair decision (a pending or running job is never stale).
 paddock-service = { path = "../../../../crates/paddock-service" }
-paddock-startup = { path = "../../../../crates/paddock-startup" }
 paddock-updater = { path = "../../../../crates/paddock-updater" }
 # The per-machine hand-off's contract (which download `apply-update` accepts, its exit codes' sentences) and the installer lock
 # (ADR 0053 section 4), wired up in `per_machine`.
@@ -87,7 +86,11 @@ objc2-core-text = { version = "0.3.2", features = ["CTLine", "CTFont", "CTString
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSUserDefaults", "NSObject", "NSArray", "NSDictionary", "NSValue"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService"] }
 
+[build-dependencies]
+paddock-bundle = { path = "../../../../crates/paddock-bundle" }
+
 [dev-dependencies]
+paddock-bundle = { path = "../../../../crates/paddock-bundle" }
 paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
 # With leak detection, the tests can count what stays in memory.
 paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support", "leak-detection"] }
@@ -98,6 +101,8 @@ paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Tests start an in-process agent over the fake platform (never the real sensors); the doubles exist only here (ADR 0033).
 dyno-platform = { workspace = true, features = ["test-support"] }
+# Its benchmarks run through a stand-in there.
+dyno-agent = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # Writes the PNGs of the tray style sheet (examples/tray_style_sheet.rs).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }

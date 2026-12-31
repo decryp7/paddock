@@ -10,6 +10,7 @@ use dyno_core::grouping::AppGroup;
 use dyno_core::health::Severity;
 use dyno_core::metrics::{MemoryPressure, Reading};
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::time::{Timestamp, SECOND};
 use dyno_core::units::{bytes, duration, storage};
 use serde::Serialize;
 
@@ -154,7 +155,7 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
         s.network.iter().map(|n| n.tx_bps).sum::<f64>(),
     );
     out += &format!("Network   down {}, up {}\n", rate(down), rate(up));
-    if let Reading::Available(b) = &s.battery {
+    if let Ok(b) = s.battery() {
         out += &format!("Battery   {:.0}%\n", b.charge);
     }
     out += &format!("Uptime    {}\n", duration(s.uptime_secs));
@@ -264,6 +265,15 @@ pub fn objects_text(l: &CounterObjectList) -> String {
         out += "(The list was cut to keep it small; search by name to find the rest.)\n";
     }
     out
+}
+
+/// "(Dyno read this 12m ago.)"; nothing for a list of the last minute.
+pub fn read_ago(at: Timestamp, now: Timestamp) -> String {
+    let secs = now.since(at) / SECOND;
+    if secs < 60 {
+        return String::new();
+    }
+    format!("(Dyno read this {} ago.)\n", duration(secs.unsigned_abs()))
 }
 
 /// One object's counters and instances.
@@ -378,12 +388,63 @@ pub fn idle_text(v: &dyno_core::power::idle::IdleView) -> String {
     }
 }
 
+/// `idle --json`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RulesJson<'a> {
+    /// The rule for a computer that nobody uses, and the countdown that runs.
+    pub idle: &'a dyno_core::power::idle::IdleView,
+    /// The actions at a time of day.
+    pub timed: &'a dyno_core::power::timed::TimedView,
+}
+
+/// `idle`: the actions at a time of day, those with something to say.
+pub fn timed_text(v: &dyno_core::power::timed::TimedView, now: dyno_core::time::Timestamp) -> String {
+    let until = |at: dyno_core::time::Timestamp| duration(u64::try_from(at.since(now) / 1000).unwrap_or(0));
+    let name = |action: dyno_core::power::idle::IdleAction| action.verb();
+    let mut t = String::new();
+    if let Some(s) = &v.snoozed {
+        let (what, rest) = (name(s.action), until(s.until));
+        t.push_str(&format!(
+            "Snoozed: {what}. The warning comes back in {rest}. Stop it with: dyno idle cancel\n"
+        ));
+    }
+    if let Some(w) = &v.waiting {
+        t.push_str(&format!(
+            "Not begun: {}. {} Dyno tries for {} more.\n",
+            name(w.action),
+            w.why,
+            until(w.until)
+        ));
+    }
+    for e in &v.entries {
+        if let Some(at) = e.next_at {
+            t.push_str(&format!("{}: next in {}.\n", e.title(), until(at)));
+        }
+        if let Some(run) = e.last_run.as_ref().filter(|run| run.end.is_news()) {
+            t.push_str(&format!("{} was not carried out the last time. {}\n", e.title(), run.words));
+        }
+    }
+    if let Some(run) = &v.idle_missed {
+        t.push_str(&format!("The idle rule did not act the last time. {}\n", run.words));
+    }
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dyno_core::counters::{CounterInfo, CounterKind, CounterObjectSummary};
     use dyno_core::protocol::Overhead;
     use dyno_platform::fake::quiet_sample as sample;
+
+    #[test]
+    fn a_kept_list_says_how_old_it_is() {
+        let ago = |secs: i64| read_ago(Timestamp(10_000_000), Timestamp(10_000_000 + secs * SECOND));
+        assert_eq!((ago(0), ago(59)), (String::new(), String::new()));
+        assert_eq!(ago(12 * 60), "(Dyno read this 12m ago.)\n");
+        assert_eq!(ago(-5), "", "the clock was set back");
+    }
 
     fn live() -> LiveUpdate {
         let mut system = sample(dyno_core::time::Timestamp(1));
@@ -451,7 +512,6 @@ mod tests {
                 instances_total: 0,
             }],
             truncated: true,
-            saved_at: None,
         };
         let t = objects_text(&objects);
         assert!(t.contains("Memory") && t.contains("cut"));
@@ -493,5 +553,48 @@ mod tests {
             why: "Shutdown did not happen: an app may be asking you to save".into(),
         });
         assert!(t.starts_with("Shutdown did not happen: an app may be asking you to save. It will not"));
+    }
+
+    #[test]
+    fn a_timed_action_says_what_becomes_of_it() {
+        use dyno_core::power::idle::IdleAction;
+        use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedRun, TimedSnooze, TimedView, TimedWait};
+        use dyno_core::time::{Timestamp, HOUR, MINUTE};
+        let now = Timestamp(1_700_000_000_000);
+        assert_eq!(timed_text(&TimedView::default(), now), "");
+        let not_seen = TimedRun {
+            at: now,
+            end: TimedEnd::NotSeen,
+            words: "Nobody could see it.".into(),
+        };
+        let view = TimedView {
+            entries: vec![TimedAction {
+                next_at: Some(now.plus(2 * HOUR)),
+                last_run: Some(not_seen.clone()),
+                ..TimedAction::new(1, IdleAction::ShutDown, 1410, Repeat::Daily)
+            }],
+            snoozed: Some(TimedSnooze {
+                action: IdleAction::Sleep,
+                until: now.plus(12 * MINUTE),
+            }),
+            waiting: Some(TimedWait {
+                action: IdleAction::ShutDown,
+                why: "The disk is full.".into(),
+                until: now.plus(5 * MINUTE),
+            }),
+            idle_missed: Some(not_seen),
+        };
+        let text = timed_text(&view, now);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "Snoozed: sleep. The warning comes back in 12m. Stop it with: dyno idle cancel",
+                "Not begun: shut down. The disk is full. Dyno tries for 5m more.",
+                "Shut down at 23:30: next in 2h.",
+                "Shut down at 23:30 was not carried out the last time. Nobody could see it.",
+                "The idle rule did not act the last time. Nobody could see it.",
+            ]
+        );
     }
 }

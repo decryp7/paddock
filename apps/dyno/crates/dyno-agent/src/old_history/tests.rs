@@ -683,12 +683,12 @@ fn an_agent_starts_with_the_settings_of_the_earlier_dyno() {
         crate::agent::Shared::build(dirs, fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap()
     };
     let (shared, _sensors, _processes) = start();
-    let ask = |shared: &_, request| match crate::handlers::handle(shared, &conn, request) {
+    let ask = |shared: &_, request| match crate::handlers::handle(shared, &conn, request, Default::default()) {
         Ok(Reply::OldHistory(answer)) => *answer,
         other => panic!("{other:?}"),
     };
     assert!(!ask(&shared, Request::OldHistory).to_tell().is_empty());
-    match crate::handlers::handle(&shared, &conn, Request::Settings) {
+    match crate::handlers::handle(&shared, &conn, Request::Settings, Default::default()) {
         Ok(Reply::Settings(in_force)) => assert_eq!(in_force.notifications, settings.notifications),
         other => panic!("{other:?}"),
     }

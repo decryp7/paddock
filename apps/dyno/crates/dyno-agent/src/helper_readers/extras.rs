@@ -114,6 +114,7 @@ mod tests {
     use dyno_core::extras::sleep::Prevents;
     use dyno_core::helper_extras::parse_requests;
     use dyno_core::helper_wire::HelperReply;
+    use dyno_core::process::ListOrReason;
     use dyno_core::read_via::ReadVia;
     use paddock_jobs::time::FakeClock;
 
@@ -136,7 +137,7 @@ mod tests {
     fn wake_requests_come_from_the_helper_when_powercfg_is_refused() {
         let answer = ExtrasAnswer::WakeRequests {
             count: 1,
-            items: Some(parse_requests(REQUESTS)),
+            items: Some(parse_requests(REQUESTS).unwrap()),
         };
         let got = wakes(true, vec![Ok(HelperReply::Extras(answer))], Box::new(denied)).read();
         let list = got.value.value().expect("the helper's list");
@@ -160,7 +161,7 @@ mod tests {
 
     #[test]
     fn without_the_helper_the_own_rights_still_read_what_they_can() {
-        let local: LocalWakes = Box::new(|| Ok(blockers_from_requests(&parse_requests(REQUESTS))));
+        let local: LocalWakes = Box::new(|| Ok(blockers_from_requests(&parse_requests(REQUESTS).unwrap())));
         let got = wakes(false, vec![], local).read();
         assert_eq!(got.value.value().map(Vec::len), Some(1));
         assert_eq!(got.via, ReadVia::Local);
@@ -199,19 +200,19 @@ mod tests {
     fn the_sleep_report_lists_the_requesters_the_helper_read_and_says_so() {
         let answer = ExtrasAnswer::WakeRequests {
             count: 1,
-            items: Some(parse_requests(REQUESTS)),
+            items: Some(parse_requests(REQUESTS).unwrap()),
         };
         let report = windows_centre(true, vec![Ok(HelperReply::Extras(answer))]).sleep_report();
-        assert_eq!(report.blockers.len(), 1);
+        assert_eq!(report.blockers.items().map(<[_]>::len), Some(1));
         assert_eq!(report.blockers_via, ReadVia::Helper);
-        assert!(report.blockers_unavailable.is_none());
     }
 
     #[test]
     fn the_sleep_report_keeps_todays_sentence_and_asks_for_the_helper_when_it_is_off() {
         let report = windows_centre(false, vec![]).sleep_report();
-        assert!(report.blockers.is_empty());
-        let why = report.blockers_unavailable.unwrap_or_default();
+        let ListOrReason::Unavailable(why) = report.blockers else {
+            panic!("nobody read it")
+        };
         assert!(why.contains("Windows only lets an administrator list what keeps it awake"), "{why}");
         assert!(
             matches!(report.blockers_via, ReadVia::NeedsHelper { .. }),

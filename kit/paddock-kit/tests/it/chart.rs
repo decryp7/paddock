@@ -488,3 +488,31 @@ fn a_zoom_moves_no_plot_and_the_legend_is_whole(cx: &mut TestAppContext) {
     let line = s.cx.read(|cx| Theme::get(cx).text.label.line);
     assert_eq!(s.page.bounds("chart-line-0").unwrap().size.height, line);
 }
+
+/// Chosen by a click or with Enter, a time stays when the pointer goes, and it is the time of a reading.
+#[gpui::test]
+fn a_chosen_time_stays_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    s.set(0, Data::Lines(vec![Line::new("a", every_minute())]));
+    let chosen = || s.cx.read(|cx| s.axis.read(cx).chosen());
+    s.page.click("chart-plot").press("end enter");
+    assert_eq!(chosen(), None, "this axis lets nobody choose");
+    s.cx.update(|cx| s.axis.update(cx, |axis, _| *axis = axis.clone().choosing()));
+    s.page.click("chart-plot");
+    let at = chosen().unwrap();
+    assert!((280 * MINUTE..310 * MINUTE).contains(&at) && at % MINUTE == 0, "{at}");
+    s.page.point_at("box-1", 0.0, 0.0);
+    assert_eq!(chosen(), Some(at));
+    s.page.click("chart-plot").press("end enter");
+    assert_eq!(chosen(), Some(599 * MINUTE));
+    s.page.press("escape");
+    assert_eq!((s.cursor(), chosen()), (None, Some(599 * MINUTE)));
+    s.page.press("left");
+    assert_eq!(s.cursor(), Some(598 * MINUTE), "the arrows begin at the chosen time");
+    s.page.press("escape");
+    // Moving the time and choosing a part are no choice of a time.
+    s.cx.update(|cx| s.axis.update(cx, |axis, _| axis.show(0.0, (300 * MINUTE) as f64)));
+    s.page.drag("chart-plot", 100.0, 0.0);
+    s.page.click_with("chart-plot", Modifiers::shift()).press("escape enter");
+    assert_eq!(chosen(), Some(599 * MINUTE));
+}

@@ -6,6 +6,7 @@
 //! The devices and addresses are invented (documentation ranges, a locally administered hardware address).
 
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::metrics::Reading;
 use dyno_core::power::Capability;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
@@ -93,11 +94,11 @@ fn sample() -> Value {
             }))),
         },
         "candidates": reply(Reply::WolCandidates(vec![
-            Neighbour { name: Some("laptop.example".into()), mac: Mac([2, 0, 0x5e, 0x10, 0, 2]), ip: "192.0.2.50".into(), interface: "en0".into(), state: NeighbourState::Reachable },
-            Neighbour { name: None, mac: Mac([2, 0, 0x5e, 0x10, 0, 3]), ip: "192.0.2.51".into(), interface: "en0".into(), state: NeighbourState::Stale },
-            Neighbour { name: None, mac: Mac([2, 0, 0x5e, 0x10, 0, 4]), ip: "2001:db8::4".into(), interface: "en1".into(), state: NeighbourState::Probe },
-            Neighbour { name: None, mac: Mac([2, 0, 0x5e, 0x10, 0, 5]), ip: "192.0.2.52".into(), interface: "en0".into(), state: NeighbourState::Permanent },
-            Neighbour { name: None, mac: Mac([2, 0, 0x5e, 0x10, 0, 6]), ip: "192.0.2.53".into(), interface: "en0".into(), state: NeighbourState::Unknown },
+            Neighbour { name: Reading::Available(Some("laptop.example".into())), mac: Mac([2, 0, 0x5e, 0x10, 0, 2]), ip: "192.0.2.50".into(), interface: "en0".into(), state: NeighbourState::Reachable },
+            Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 3]), ip: "192.0.2.51".into(), interface: "en0".into(), state: NeighbourState::Stale },
+            Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 4]), ip: "2001:db8::4".into(), interface: "en1".into(), state: NeighbourState::Probe },
+            Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 5]), ip: "192.0.2.52".into(), interface: "en0".into(), state: NeighbourState::Permanent },
+            Neighbour { name: Reading::Available(None), mac: Mac([2, 0, 0x5e, 0x10, 0, 6]), ip: "192.0.2.53".into(), interface: "en0".into(), state: NeighbourState::Unknown },
         ])),
         "readiness": reply(Reply::WolReadiness(Box::new(ThisPcWol {
             items: vec![

@@ -473,7 +473,7 @@ mod tests {
             .contains("which account"));
     }
 
-    /// Measured on Ubuntu (Orb): with the program in /usr/bin and the service not enabled the card said "Not running" instead of "Off". The
+    /// Measured on Ubuntu (Orb): with the program in the package's folder and the service not enabled the card said "Not running" instead of "Off". The
     /// same goes for a helper that is switched off, or that an update that was cut off left without a service. Without an answer it isn't "Off".
     #[test]
     fn the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on() {
@@ -489,7 +489,7 @@ mod tests {
             let sys = FakeSystem::new();
             sys.put_file(
                 "/usr/lib/systemd/system/paddock-dyno-helper.service",
-                "[Service]\nExecStart=\"/usr/bin/paddock-dyno-helper\" \"serve\"\n",
+                "[Service]\nExecStart=\"/usr/lib/paddock-dyno/paddock-dyno-helper\" \"serve\"\n",
             );
             for (question, answer) in says {
                 sys.answer(question, answer.clone());

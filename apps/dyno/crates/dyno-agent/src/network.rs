@@ -4,12 +4,15 @@
 
 use crate::agent::{lock, now, Shared};
 use crate::helper_readers::holders::SocketOwnerStep;
+use crate::keeps::{Keeps, Readers};
 use dyno_core::activity::ActivityKind;
-use dyno_core::network::{NetEvent, NetworkQuery, NetworkSnapshot, SocketRow, Tracker};
+use dyno_core::metrics::Reading;
+use dyno_core::network::{NetEvent, NetworkQuery, NetworkSnapshot, SocketRow, Tracker, TRAFFIC_IS_READ};
 use dyno_core::network_names::{clean_name, parse_addresses, HostName};
-use dyno_core::network_traffic::{OthersTraffic, TrafficRow, TrafficTracker};
+use dyno_core::network_traffic::{Traffic, TrafficTracker};
 use dyno_core::ports::{NetworkSockets, PlatformError, ProcessTraffic, ReverseDns};
 use dyno_core::protocol::{AgentError, ErrorCode};
+use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -35,40 +38,42 @@ const MAX_NAMES: usize = 2048;
 const RESOLVE_WORKERS: usize = 8;
 const RESOLVE_DEADLINE: Duration = Duration::from_secs(3);
 
-struct State {
-    tracker: Tracker,
-    cache: Option<(Instant, Vec<SocketRow>)>,
-    /// Who read the owners of the cached rows (Linux: the helper fills those the kernel hides).
+/// The sockets as one reading found them.
+#[derive(Clone)]
+struct Sockets {
+    rows: Arc<Vec<SocketRow>>,
+    /// Who read the owners (Linux: the helper fills those the kernel hides).
     owners_via: ReadVia,
 }
 
-/// What one traffic read left behind.
-struct TrafficCache {
-    at: Instant,
-    rows: Vec<TrafficRow>,
-    note: Option<String>,
-    via: ReadVia,
-    others: Option<OthersTraffic>,
+impl Readers for Sockets {
+    fn readers(&self) -> Vec<&ReadVia> {
+        vec![&self.owners_via]
+    }
 }
 
-struct Traffic {
-    tracker: TrafficTracker,
-    /// The last read: when, rows, why there are none, who read them and what other accounts moved.
-    cache: Option<TrafficCache>,
-    refreshing: bool,
+impl Readers for Traffic {
+    fn readers(&self) -> Vec<&ReadVia> {
+        vec![&self.via]
+    }
 }
 
-type Names = Arc<Mutex<HashMap<IpAddr, (Instant, Option<String>, Duration)>>>;
+/// The name of an address, that it has none, or why it is not known.
+type Name = Reading<Option<String>>;
+type Names = Arc<Mutex<HashMap<IpAddr, (Instant, Name, Duration)>>>;
 
 /// The network view.
 pub struct NetCentre {
     sockets: Box<dyn NetworkSockets>,
     dns: Arc<dyn ReverseDns>,
     traffic_source: Arc<dyn ProcessTraffic>,
-    state: Mutex<State>,
+    seen: Mutex<Tracker>,
+    kept: Keeps<Sockets>,
     /// The helper's map of hidden socket owners (Linux); none where the OS names every owner itself.
     owners: Option<Mutex<SocketOwnerStep>>,
-    traffic: Arc<Mutex<Traffic>>,
+    rates: Arc<Mutex<TrafficTracker>>,
+    /// One that failed is there too, with its reason, until the next one is read.
+    traffic: Keeps<Traffic>,
     names: Names,
 }
 
@@ -90,17 +95,11 @@ impl NetCentre {
             sockets,
             dns,
             traffic_source: Arc::from(traffic),
-            state: Mutex::new(State {
-                tracker: Tracker::new(),
-                cache: None,
-                owners_via: ReadVia::Local,
-            }),
+            seen: Mutex::new(Tracker::new()),
+            kept: Keeps::new(CACHE),
             owners: None,
-            traffic: Arc::new(Mutex::new(Traffic {
-                tracker: TrafficTracker::new(),
-                cache: None,
-                refreshing: false,
-            })),
+            rates: Arc::new(Mutex::new(TrafficTracker::new())),
+            traffic: Keeps::new(TRAFFIC_EVERY),
             names: Arc::default(),
         }
     }
@@ -111,35 +110,26 @@ impl NetCentre {
         self
     }
 
-    /// Reads the rows (from the cache when fresh), learns them and returns them with the events they imply.
-    fn look(&self, processes: &[dyno_core::process::ProcessSample]) -> Result<(Vec<SocketRow>, Vec<NetEvent>), AgentError> {
-        let mut s = lock(&self.state);
-        if let Some((at, rows)) = &s.cache {
-            if at.elapsed() < CACHE {
-                return Ok((rows.clone(), Vec::new()));
+    /// The rows, learned when they were read just now, with the events they imply.
+    fn look(&self, processes: &[dyno_core::process::ProcessSample], wants: Wants) -> Result<(ReadAt<Sockets>, Vec<NetEvent>), AgentError> {
+        let mut events = Vec::new();
+        let sockets = self.kept.get(wants, |_| {
+            // A person wants to know it now, so a helper that was left alone after a failure is asked too.
+            if let (Wants::Anew, Some(step)) = (wants, &self.owners) {
+                lock(step).retry_now();
             }
-        }
-        let rows = self.sockets.sockets().map_err(|e| AgentError::new(error_code(&e), e.to_string()))?;
-        let rows = self.with_owners_filled(rows, &mut s);
-        let events = s.tracker.update(now(), &rows, processes);
-        s.cache = Some((Instant::now(), rows.clone()));
-        Ok((rows, events))
-    }
-
-    /// A person pressed "Try again": the helper is asked at the next look, and the cached rows are not reused.
-    fn retry_owners(&self) {
-        if let Some(step) = &self.owners {
-            lock(step).retry_now();
-        }
-        lock(&self.state).cache = None;
-    }
-
-    /// `rows` with the hidden owners filled in by the helper; records where they came from in `state`.
-    fn with_owners_filled(&self, rows: Vec<SocketRow>, state: &mut State) -> Vec<SocketRow> {
-        let Some(step) = &self.owners else { return rows };
-        let (rows, via) = lock(step).fill(rows, Instant::now());
-        state.owners_via = via;
-        rows
+            let rows = self.sockets.sockets().map_err(|e| AgentError::new(error_code(&e), e.to_string()))?;
+            let (rows, owners_via) = match &self.owners {
+                Some(step) => lock(step).fill(rows, Instant::now()),
+                None => (rows, ReadVia::Local),
+            };
+            events = lock(&self.seen).update(now(), &rows, processes);
+            Ok(Sockets {
+                rows: Arc::new(rows),
+                owners_via,
+            })
+        })?;
+        Ok((sockets, events))
     }
 
     /// Established connections per process id, for the program baseline. A refused read (a cut-down list on macOS
@@ -171,63 +161,57 @@ impl NetCentre {
         self.traffic_source.counters()
     }
 
-    /// Bytes per second per program, or why there are none. The OS tool can take seconds (macOS `nettop`), so this
-    /// never waits for it: it returns the last read and starts a refresh in the background when that is stale.
-    fn traffic(&self) -> (Vec<TrafficRow>, Option<String>, ReadVia, Option<OthersTraffic>) {
-        let mut t = lock(&self.traffic);
-        let stale = t.cache.as_ref().is_none_or(|c| c.at.elapsed() >= TRAFFIC_EVERY);
-        if stale && !t.refreshing {
-            t.refreshing = true;
-            let (source, state) = (self.traffic_source.clone(), self.traffic.clone());
-            std::thread::spawn(move || {
-                // The Network page waits for it: live work (rule 52).
-                dyno_platform::priority::set_current_thread(dyno_platform::priority::ThreadRole::Live);
-                refresh_traffic(source.as_ref(), &state)
-            });
-        }
-        match &t.cache {
-            Some(c) => (c.rows.clone(), c.note.clone(), c.via.clone(), c.others),
-            None => (Vec::new(), Some("Reading traffic per program…".into()), ReadVia::Local, None),
-        }
+    /// Bytes per second per program, or why there are none. The OS tool can take seconds (macOS `nettop`), so this never waits for it: it
+    /// gives the last reading with its time, and a stale one is read again meanwhile.
+    fn traffic(&self) -> Reading<ReadAt<Traffic>> {
+        let (source, rates) = (self.traffic_source.clone(), self.rates.clone());
+        let read = self
+            .traffic
+            .meanwhile("dyno-traffic", move |_| Ok(read_traffic(source.as_ref(), &rates)));
+        read.map_or_else(
+            |first| {
+                Reading::unavailable(match first {
+                    Newer::Failed(why) => why,
+                    _ => TRAFFIC_IS_READ.into(),
+                })
+            },
+            Reading::Available,
+        )
     }
 
     /// The page's snapshot for `query`.
-    pub fn snapshot(&self, shared: &Shared, query: NetworkQuery) -> Result<NetworkSnapshot, AgentError> {
+    pub fn snapshot(&self, shared: &Shared, query: NetworkQuery, wants: Wants) -> Result<NetworkSnapshot, AgentError> {
         let processes = lock(&shared.core).latest.processes.clone();
-        if query.retry_helper {
-            self.retry_owners();
-        }
-        let (rows, events) = self.look(&processes)?;
+        let (sockets, events) = self.look(&processes, wants)?;
         record(shared, &events);
-        let mut snapshot = {
-            let s = lock(&self.state);
+        let snapshot = {
+            let seen = lock(&self.seen);
             let geo = shared.intel.geo();
             dyno_core::network::build_with_geo(
-                now(),
-                &rows,
+                sockets.at(),
+                &sockets.value().rows,
                 &processes,
                 &query.normalised(),
-                &s.tracker,
+                &seen,
                 geo.is_on().then_some(&*geo as &dyn dyno_core::geo::GeoLookup),
                 Some(&|ip: &IpAddr| shared.intel.flagged_by(ip)),
             )
         };
-        snapshot.owners_via = lock(&self.state).owners_via.clone();
-        (
-            snapshot.traffic,
-            snapshot.traffic_note,
-            snapshot.traffic_via,
-            snapshot.traffic_others,
-        ) = self.traffic();
-        Ok(snapshot)
+        Ok(NetworkSnapshot {
+            owners_via: sockets.into_value().owners_via,
+            traffic: self.traffic(),
+            ..snapshot
+        })
     }
 
     /// The remote address and program name of every connected socket now, for the map: every row, before any page cap.
     pub fn remote_rows(&self, shared: &Shared) -> Result<Vec<(IpAddr, String)>, AgentError> {
         let processes = lock(&shared.core).latest.processes.clone();
-        let (rows, _) = self.look(&processes)?;
+        let (sockets, _) = self.look(&processes, Wants::WhatIsKept)?;
         let names: HashMap<u32, &str> = processes.iter().map(|p| (p.pid, p.name.as_str())).collect();
-        Ok(rows
+        Ok(sockets
+            .value()
+            .rows
             .iter()
             .filter_map(|r| {
                 let (ip, _) = r.remote?;
@@ -240,7 +224,7 @@ impl NetCentre {
     /// One background look (for the slow loop).
     pub fn tick(&self, shared: &Shared) {
         let processes = lock(&shared.core).latest.processes.clone();
-        if let Ok((_, events)) = self.look(&processes) {
+        if let Ok((_, events)) = self.look(&processes, Wants::WhatIsKept) {
             record(shared, &events);
         }
     }
@@ -249,7 +233,7 @@ impl NetCentre {
     /// that did not answer in time come back without a name and finish into the cache for the next request.
     pub fn resolve(&self, addresses: &[String]) -> Result<Vec<HostName>, AgentError> {
         let ips = parse_addresses(addresses).map_err(|m| AgentError::new(ErrorCode::BadRequest, m))?;
-        let mut found: HashMap<IpAddr, Option<String>> = HashMap::new();
+        let mut found: HashMap<IpAddr, Name> = HashMap::new();
         let mut pending: VecDeque<IpAddr> = VecDeque::new();
         {
             let cache = lock(&self.names);
@@ -265,7 +249,7 @@ impl NetCentre {
         if !pending.is_empty() {
             let total = pending.len();
             let queue = Arc::new(Mutex::new(pending));
-            let (tx, rx) = mpsc::channel::<(IpAddr, Option<String>)>();
+            let (tx, rx) = mpsc::channel::<(IpAddr, Name)>();
             for _ in 0..RESOLVE_WORKERS.min(total) {
                 let (queue, tx, dns, names) = (queue.clone(), tx.clone(), self.dns.clone(), self.names.clone());
                 std::thread::spawn(move || {
@@ -274,9 +258,9 @@ impl NetCentre {
                     loop {
                         let Some(ip) = lock(&queue).pop_front() else { break };
                         let (name, ttl) = match dns.lookup(ip) {
-                            Ok(Some(n)) => (clean_name(&n), NAME_TTL),
-                            Ok(None) => (None, NO_NAME_TTL),
-                            Err(_) => (None, FAILED_TTL),
+                            Ok(Some(n)) => (Reading::Available(clean_name(&n)), NAME_TTL),
+                            Ok(None) => (Reading::Available(None), NO_NAME_TTL),
+                            Err(e) => (Reading::unavailable(format!("The name could not be looked up: {e}")), FAILED_TTL),
                         };
                         {
                             let mut cache = lock(&names);
@@ -305,29 +289,30 @@ impl NetCentre {
             .iter()
             .map(|a| HostName {
                 address: a.clone(),
-                name: a.trim().parse::<IpAddr>().ok().and_then(|ip| found.get(&ip).cloned().flatten()),
+                name: a
+                    .trim()
+                    .parse::<IpAddr>()
+                    .ok()
+                    .and_then(|ip| found.get(&ip).cloned())
+                    .unwrap_or_else(|| Reading::unavailable("The name server has not answered yet. Try again in a moment.")),
             })
             .collect())
     }
 }
 
-/// Reads the counters once and stores the rates (or the reason there are none) with who read them.
-fn refresh_traffic(source: &dyn ProcessTraffic, state: &Mutex<Traffic>) {
+/// Reads the counters once and makes the rates of them, or says why there are none.
+fn read_traffic(source: &dyn ProcessTraffic, rates: &Mutex<TrafficTracker>) -> Traffic {
     let read = source.read();
-    let mut t = lock(state);
-    let (rows, note, others) = match read.answer {
-        Ok(a) => (t.tracker.update(now(), &a.counters), None, a.others),
-        Err(PlatformError::Unsupported(why)) => (Vec::new(), Some(why), None),
-        Err(e) => (Vec::new(), Some(format!("Traffic per program could not be read ({e}).")), None),
+    let (rows, others) = match read.answer {
+        Ok(a) => (lock(rates).update(now(), &a.counters), a.others),
+        Err(PlatformError::Unsupported(why)) => (Reading::Unavailable(why), None),
+        Err(e) => (Reading::Unavailable(format!("Traffic per program could not be read ({e}).")), None),
     };
-    t.cache = Some(TrafficCache {
-        at: Instant::now(),
+    Traffic {
         rows,
-        note,
         via: read.via,
         others,
-    });
-    t.refreshing = false;
+    }
 }
 
 /// Writes the notable events to the activity log, a few at a time, and raises an alarm for the ones the user asked to
@@ -374,6 +359,7 @@ fn record(shared: &Shared, events: &[NetEvent]) {
 mod tests {
     use super::*;
     use dyno_core::network::{Proto, SocketState};
+    use dyno_core::network_traffic::{OthersTraffic, NO_RATES_YET};
     use dyno_core::ports::PlatformError;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::{Arc, Mutex as StdMutex};
@@ -458,8 +444,14 @@ mod tests {
             .map(String::from)
             .to_vec();
         let out = c.resolve(&asked).unwrap();
-        let names: Vec<Option<&str>> = out.iter().map(|h| h.name.as_deref()).collect();
-        assert_eq!(names, vec![Some("router.lan"), None, None, None, Some("router.lan")]);
+        let names: Vec<_> = out.iter().map(|h| h.name.value().map(Option::as_deref)).collect();
+        let router = Some(Some("router.lan"));
+        assert_eq!(names, [router, Some(None), None, Some(None), router], "{out:?}");
+        assert_eq!(
+            out[2].name.unavailable_reason(),
+            Some("The name could not be looked up: resolver down"),
+            "a server that doesn't answer is not an address without a name"
+        );
         assert_eq!(calls.lock().unwrap().len(), 4, "a repeated address is looked up once");
         c.resolve(&asked).unwrap();
         assert_eq!(calls.lock().unwrap().len(), 4, "the second request is answered from the cache");
@@ -474,21 +466,17 @@ mod tests {
         assert_eq!(c.resolve(&many).unwrap_err().code, ErrorCode::BadRequest);
     }
 
-    fn settled(c: &NetCentre) -> (Vec<TrafficRow>, Option<String>) {
-        let first = c.traffic();
+    fn settled(c: &NetCentre) -> Traffic {
         assert_eq!(
-            first.1.as_deref(),
-            Some("Reading traffic per program…"),
+            c.traffic(),
+            Reading::unavailable(TRAFFIC_IS_READ),
             "the first call never waits for the OS"
         );
-        for _ in 0..200 {
-            if !lock(&c.traffic).refreshing {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        assert!(c.traffic.is_quiet(Duration::from_secs(60)), "a hang guard");
+        match c.traffic() {
+            Reading::Available(read) => read.into_value(),
+            Reading::Unavailable(why) => panic!("{why}"),
         }
-        let (rows, note, ..) = c.traffic();
-        (rows, note)
     }
 
     /// A traffic port that says who read the counters and what the other accounts moved (the helper's scoped answer).
@@ -514,14 +502,7 @@ mod tests {
 
     #[test]
     fn the_snapshot_carries_who_read_the_traffic_and_the_total_of_the_others() {
-        let state = Mutex::new(Traffic {
-            tracker: TrafficTracker::new(),
-            cache: None,
-            refreshing: true,
-        });
-        refresh_traffic(&Sourced, &state);
-        let t = lock(&state);
-        let c = t.cache.as_ref().unwrap();
+        let c = read_traffic(&Sourced, &Mutex::default());
         assert_eq!(c.via, ReadVia::Helper);
         assert_eq!(
             c.others,
@@ -531,7 +512,7 @@ mod tests {
                 bytes_out: 8
             })
         );
-        assert!(c.note.is_none() && !t.refreshing);
+        assert_eq!(c.rows, Reading::unavailable(NO_RATES_YET));
     }
 
     #[test]
@@ -552,28 +533,23 @@ mod tests {
                 }
             }
         }
-        let state = Mutex::new(Traffic {
-            tracker: TrafficTracker::new(),
-            cache: None,
-            refreshing: true,
-        });
-        refresh_traffic(&Refused, &state);
-        let t = lock(&state);
-        let c = t.cache.as_ref().unwrap();
-        assert!(c.note.as_deref().unwrap().contains("administrator rights"));
+        let c = read_traffic(&Refused, &Mutex::default());
+        assert!(c.rows.unavailable_reason().unwrap().contains("administrator rights"));
         assert!(matches!(c.via, ReadVia::NeedsHelper { .. }));
     }
 
     #[test]
     fn traffic_is_read_in_the_background_and_is_a_note_when_the_os_cannot_say() {
-        let c = centre(Arc::default(), Err(PlatformError::Unsupported("only on macOS".into())));
-        let (rows, note) = settled(&c);
-        assert!(rows.is_empty());
-        assert_eq!(note.as_deref(), Some("only on macOS"));
-        let c = centre(Arc::default(), Err(PlatformError::Failed("boom".into())));
-        assert!(settled(&c).1.unwrap().contains("boom"));
-        let c = centre(Arc::default(), Ok(vec![]));
-        assert_eq!(settled(&c).1, None);
+        let says = |answer| {
+            settled(&centre(Arc::default(), answer))
+                .rows
+                .unavailable_reason()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(says(Err(PlatformError::Unsupported("only on macOS".into()))), "only on macOS");
+        assert!(says(Err(PlatformError::Failed("boom".into()))).contains("boom"));
+        assert_eq!(says(Ok(vec![])), NO_RATES_YET, "nothing to compare with is not nothing moved");
     }
 
     #[test]
@@ -584,18 +560,17 @@ mod tests {
             Arc::new(Dns(Arc::default())),
             Box::new(NoTraffic(Ok(vec![]))),
         );
-        let (rows, ev) = c.look(&[]).unwrap();
+        let look = |wants| c.look(&[], wants).map(|(sockets, events)| (sockets.into_value().rows, events));
+        let (rows, ev) = look(Wants::WhatIsKept).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(ev.is_empty(), "the first look only learns");
         *src.lock().unwrap() = Ok(vec![listener(80), listener(81)]);
-        assert_eq!(c.look(&[]).unwrap().0.len(), 1, "served from the cache");
-        lock(&c.state).cache = None;
-        let (rows, ev) = c.look(&[]).unwrap();
+        assert_eq!(look(Wants::WhatIsKept).unwrap().0.len(), 1, "served from the cache");
+        let (rows, ev) = look(Wants::Anew).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(ev.len(), 1, "port 81 is new");
         *src.lock().unwrap() = Err("denied".into());
-        lock(&c.state).cache = None;
-        let e = c.look(&[]).unwrap_err();
+        let e = look(Wants::Anew).unwrap_err();
         assert_eq!(e.code, ErrorCode::Internal);
         assert!(e.to_string().contains("denied"));
     }
@@ -614,7 +589,7 @@ mod tests {
                 Arc::new(Dns(Arc::default())),
                 Box::new(NoTraffic(Ok(vec![]))),
             );
-            let e = c.look(&[]).unwrap_err();
+            let e = c.look(&[], Wants::WhatIsKept).map(|_| ()).unwrap_err();
             assert_eq!(e.code, code, "{e:?}");
         }
     }

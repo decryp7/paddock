@@ -122,6 +122,17 @@ impl ReadVia {
         }
     }
 
+    /// Whether it asks to try again: the reading may work the next time.
+    pub fn asks_to_retry(&self) -> bool {
+        matches!(
+            self,
+            ReadVia::Unavailable {
+                next: Some(NextStep::Retry),
+                ..
+            }
+        )
+    }
+
     /// Whether this is the default, `Local`.
     pub fn is_local(&self) -> bool {
         matches!(self, ReadVia::Local)

@@ -345,7 +345,7 @@ fn only_the_last_few_finished_jobs_are_kept_and_an_unknown_id_is_not_found() {
     assert!(all.iter().any(|j| !j.is_terminal()), "the job that has not ended is listed");
     assert!(all.windows(2).all(|w| w[0].id < w[1].id && w[0].seq >= 1));
     let err = peer
-        .call(Message::Request(Box::new(Request::JobResult { id: 9999 })), Duration::from_secs(5))
+        .call(Message::request(Request::JobResult { id: 9999 }), Duration::from_secs(5))
         .unwrap();
     assert!(matches!(err, Message::Reply(r) if matches!(*r, Err(ref e) if e.code == ErrorCode::NotFound)));
     // Cancelling an unknown or finished job is harmless.

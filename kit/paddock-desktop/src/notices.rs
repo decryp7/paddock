@@ -188,7 +188,7 @@ pub fn post(new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
         return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
-    let (seen, quiet) = (is_seen(cx), new.quiet);
+    let (seen, quiet, stays, level) = (is_seen(cx), new.quiet, new.until_over, new.system);
     let notices = cx.global_mut::<Notices>();
     let posted = notices.centre.post(None, new);
     if posted.unchanged {
@@ -201,9 +201,10 @@ pub fn post(new: NewNotice, cx: &mut App) {
     let notice = posted.notice;
     notices.showing.lost += posted.lost.len();
     if !notice.cause.starts_with(HEALTH) {
-        notices.showing.show(notice.id, notice.severity < NoticeSeverity::Error);
+        notices.showing.show(notice.id, !stays && notice.severity < NoticeSeverity::Error);
     }
-    if notices.os.offer(&notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
+    let level = level.unwrap_or(notices.program.settings.get().level);
+    if notices.os.offer_at(level, &notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
         cx.global_mut::<Notices>().quiet = Some(after_quiet_hours(cx));
     }
     settle(cx);
@@ -249,6 +250,14 @@ fn is_seen(cx: &App) -> bool {
     // One that closed just now shows nothing.
     let known = cx.global::<Notices>().windows.get(&window.window_id());
     cx.windows().contains(&window) && known.is_some_and(|w| w.visible)
+}
+
+/// Whether a window of the program is on the screen, where its messages stand. It may be behind another program's. Whether the system
+/// showed a notification can't be asked: GPUI doesn't know.
+pub fn in_a_window(cx: &App) -> bool {
+    let Some(notices) = cx.try_global::<Notices>() else { return false };
+    let on_screen = |w: &gpui::AnyWindowHandle| notices.windows.get(&w.window_id()).is_some_and(|w| w.visible);
+    cx.windows().iter().any(on_screen)
 }
 
 /// Takes away what is over, draws the windows and waits for the next time that a message goes.

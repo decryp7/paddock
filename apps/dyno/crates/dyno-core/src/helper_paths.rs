@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(mac.endpoint_dir, Some(PathBuf::from("/var/run/paddock-dyno-helper")));
         let lin = HelperPaths::for_host(HelperHost::Linux, &roots());
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        assert_eq!(lin.binary, PathBuf::from("/usr/bin/paddock-dyno-helper"));
+        assert_eq!(lin.binary, PathBuf::from("/usr/lib/paddock-dyno/paddock-dyno-helper"));
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         assert_eq!(lin.endpoint_dir, Some(PathBuf::from("/run/paddock-dyno-helper")));
         assert!(lin.registration.unwrap().ends_with("paddock-dyno-helper.service"));

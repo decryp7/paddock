@@ -4,6 +4,9 @@
 
 use super::{clean, clip};
 use crate::inventory::SystemInventory;
+use crate::metrics::Reading;
+use crate::process::ListOrReason;
+use crate::read_at::ReadAt;
 use crate::time::Timestamp;
 use crate::units::bytes;
 use serde::{Deserialize, Serialize};
@@ -23,20 +26,16 @@ pub struct SoftwareItem {
     pub publisher: Option<String>,
 }
 
-/// The software list, or why it is unavailable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// The software list as one reading found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoftwareInventory {
     /// Items by name.
     pub items: Vec<SoftwareItem>,
     /// More items exist than were kept.
     pub truncated: bool,
-    /// Why the list could not be read.
-    pub unavailable: Option<String>,
-    /// When the list was last read, when this answer is the saved one of an earlier run (shown at once while the agent reads
-    /// again); `None` when it was read just now (ADR 0029).
-    #[serde(default)]
-    pub saved_at: Option<crate::time::Timestamp>,
+    /// The system keeps its list in several places, and one of them could not be read: which one, and why. `items` is then not all of it.
+    pub left_out: Option<String>,
 }
 
 impl SoftwareInventory {
@@ -49,16 +48,7 @@ impl SoftwareInventory {
         SoftwareInventory {
             items,
             truncated,
-            unavailable: None,
-            saved_at: None,
-        }
-    }
-
-    /// An empty list with the reason.
-    pub fn unavailable(why: impl Into<String>) -> SoftwareInventory {
-        SoftwareInventory {
-            unavailable: Some(why.into()),
-            ..Default::default()
+            left_out: None,
         }
     }
 }
@@ -77,21 +67,20 @@ fn item(name: &str, version: Option<&str>, publisher: Option<&str>) -> Option<So
 }
 
 /// `system_profiler SPApplicationsDataType -json`.
-pub fn parse_system_profiler(text: &str) -> Vec<SoftwareItem> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    v.get("SPApplicationsDataType")
-        .and_then(|a| a.as_array())
-        .map(|apps| {
-            apps.iter()
-                .filter_map(|a| {
-                    let s = |k: &str| a.get(k).and_then(|x| x.as_str());
-                    item(s("_name")?, s("version"), s("obtained_from"))
-                })
-                .collect()
+///
+/// # Errors
+/// The text is not such a list.
+pub fn parse_system_profiler(text: &str) -> Result<Vec<SoftwareItem>, String> {
+    let list: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("its answer is not JSON ({e})"))?;
+    let apps = list.get("SPApplicationsDataType").and_then(|apps| apps.as_array());
+    let apps = apps.ok_or("its answer has no list of programs")?;
+    Ok(apps
+        .iter()
+        .filter_map(|a| {
+            let s = |k: &str| a.get(k).and_then(|x| x.as_str());
+            item(s("_name")?, s("version"), s("obtained_from"))
         })
-        .unwrap_or_default()
+        .collect())
 }
 
 /// `reg query HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall /s`: a key line, then
@@ -132,14 +121,16 @@ pub fn parse_reg_uninstall(text: &str) -> Vec<SoftwareItem> {
     out
 }
 
-/// `name<TAB>version` per line (`dpkg-query -W -f='${Package}\t${Version}\n'`, `rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n'`)
-/// or `name version` (`pacman -Q`).
+/// `name<TAB>version<TAB>publisher` per line, from `dpkg-query` and `rpm`, or `name version` from `pacman -Q`, which names no publisher.
+/// A maintainer of a Debian package is written as `Name <address>`; the address is left out.
 pub fn parse_package_list(text: &str) -> Vec<SoftwareItem> {
     text.lines()
         .map(clean)
         .filter_map(|l| {
-            let (n, v) = l.split_once('\t').or_else(|| l.split_once(' '))?;
-            item(n, Some(v), None)
+            let (n, rest) = l.split_once('\t').or_else(|| l.split_once(' '))?;
+            let (v, publisher) = rest.split_once('\t').unwrap_or((rest, ""));
+            let publisher = publisher.split_once(" <").map_or(publisher, |(name, _)| name);
+            item(n, Some(v), Some(publisher))
         })
         .collect()
 }
@@ -190,12 +181,17 @@ pub fn validate_destination(path: &str, format: InventoryFormat) -> Result<std::
 struct JsonReport<'a> {
     generated_at: Timestamp,
     hardware: &'a SystemInventory,
-    software: &'a SoftwareInventory,
+    software: &'a Reading<ReadAt<SoftwareInventory>>,
 }
 
 /// Renders the report. Local text only: no serial numbers or user names are included (the hardware inventory holds
 /// none), and nothing is sent anywhere.
-pub fn render_report(format: InventoryFormat, at: Timestamp, hardware: &SystemInventory, software: &SoftwareInventory) -> String {
+pub fn render_report(
+    format: InventoryFormat,
+    at: Timestamp,
+    hardware: &SystemInventory,
+    software: &Reading<ReadAt<SoftwareInventory>>,
+) -> String {
     match format {
         InventoryFormat::Json => serde_json::to_string_pretty(&JsonReport {
             generated_at: at,
@@ -207,7 +203,7 @@ pub fn render_report(format: InventoryFormat, at: Timestamp, hardware: &SystemIn
     }
 }
 
-fn markdown(at: Timestamp, hw: &SystemInventory, sw: &SoftwareInventory) -> String {
+fn markdown(at: Timestamp, hw: &SystemInventory, sw: &Reading<ReadAt<SoftwareInventory>>) -> String {
     let mut s = String::new();
     s.push_str("# Inventory report\n\n");
     s.push_str(&format!(
@@ -219,30 +215,44 @@ fn markdown(at: Timestamp, hw: &SystemInventory, sw: &SoftwareInventory) -> Stri
     if let Some(h) = &hw.host_name {
         s.push_str(&format!("- Computer name: {}\n", cell(h)));
     }
-    s.push_str(&format!(
-        "- Processor: {} ({} cores, {} threads{})\n",
-        cell(&hw.cpu.name),
-        hw.cpu.physical_cores,
-        hw.cpu.logical_cores,
-        if hw.cpu.frequency_mhz > 0 {
-            format!(", {} MHz", hw.cpu.frequency_mhz)
-        } else {
-            String::new()
+    match &hw.cpu {
+        Reading::Unavailable(why) => s.push_str(&format!("- Processor: not known. {}\n", cell(why))),
+        Reading::Available(cpu) => {
+            let physical = cpu.physical_cores.map_or("not known how many".into(), |n| n.to_string());
+            let speed = cpu.frequency_mhz.map(|mhz| format!(", {mhz} MHz")).unwrap_or_default();
+            let (name, threads) = (cell(&cpu.name), cpu.logical_cores);
+            s.push_str(&format!("- Processor: {name} ({physical} cores, {threads} threads{speed})\n"));
         }
-    ));
-    s.push_str(&format!("- Memory: {}\n", bytes(hw.memory.total())));
-    for d in &hw.disks {
-        s.push_str(&format!(
-            "- Disk: {}, {}{}\n",
-            cell(&d.name),
-            bytes(d.total_bytes),
-            if d.removable { " (removable)" } else { "" }
-        ));
+    }
+    match &hw.memory {
+        Reading::Unavailable(why) => s.push_str(&format!("- Memory: not known. {}\n", cell(why))),
+        Reading::Available(memory) => s.push_str(&format!("- Memory: {}\n", bytes(memory.total()))),
+    }
+    match &hw.disks {
+        ListOrReason::Unavailable(why) => s.push_str(&format!("- Disks: not known. {}\n", cell(why))),
+        ListOrReason::Items { items, truncated } => {
+            for d in items {
+                s.push_str(&format!(
+                    "- Disk: {}, {}{}\n",
+                    cell(&d.name),
+                    bytes(d.total_bytes),
+                    if d.removable { " (removable)" } else { "" }
+                ));
+            }
+            if *truncated {
+                s.push_str("- There are more disks than this list holds.\n");
+            }
+        }
     }
     s.push_str("\n## Software\n\n");
-    match &sw.unavailable {
-        Some(why) => s.push_str(&format!("The software list could not be read: {}\n", cell(why))),
-        None => {
+    match sw {
+        Reading::Unavailable(why) => s.push_str(&format!("The software list could not be read: {}\n", cell(why))),
+        Reading::Available(read) => {
+            let sw = read.value();
+            s.push_str(&format!("Read at {} (Unix ms).\n\n", read.at().millis()));
+            if let Some(why) = &sw.left_out {
+                s.push_str(&format!("Programs are missing from this list. {}\n\n", cell(why)));
+            }
             s.push_str("| Name | Version | Publisher |\n| --- | --- | --- |\n");
             for i in &sw.items {
                 s.push_str(&format!(
@@ -282,12 +292,12 @@ mod tests {
           {"_name":"Safari","version":"26.0","obtained_from":"apple","path":"/Applications/Safari.app"},
           {"_name":"Code","version":"1.99","obtained_from":"identified_developer"},
           {"version":"1"}, {"_name":" "}]}"#;
-        let items = parse_system_profiler(j);
+        let items = parse_system_profiler(j).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].name, "Safari");
         assert_eq!(items[0].publisher.as_deref(), Some("apple"));
-        assert!(parse_system_profiler("not json").is_empty());
-        assert!(parse_system_profiler("{}").is_empty());
+        assert!(parse_system_profiler("not json").is_err() && parse_system_profiler("{}").is_err());
+        assert_eq!(parse_system_profiler(r#"{"SPApplicationsDataType":[]}"#), Ok(vec![]));
     }
 
     #[test]
@@ -316,6 +326,10 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CC
         let items = parse_package_list("bash\t5.2\ncurl 8.4\n\nbroken\n");
         assert_eq!(items.len(), 2);
         assert_eq!(items[1].version.as_deref(), Some("8.4"));
+        let named = parse_package_list("bash\t5.2\tUbuntu Developers <list@example.org>\nplayer\t1.0-1\tFedora Project\nown\t1.0\t\n");
+        let publishers: Vec<_> = named.iter().map(|i| i.publisher.as_deref()).collect();
+        assert_eq!(publishers, [Some("Ubuntu Developers"), Some("Fedora Project"), None]);
+        assert_eq!(named[0].version.as_deref(), Some("5.2"));
     }
 
     #[test]
@@ -331,25 +345,24 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CC
         let inv = SoftwareInventory::from_items(many);
         assert!(inv.truncated);
         assert_eq!(inv.items.len(), MAX_ITEMS);
-        assert_eq!(SoftwareInventory::unavailable("no tool").unavailable.as_deref(), Some("no tool"));
     }
 
     fn hardware() -> SystemInventory {
         SystemInventory::new(
             "macOS 26".into(),
             Some("studio".into()),
-            CpuInfo {
+            Reading::Available(CpuInfo {
                 name: "Apple M4".into(),
-                physical_cores: 10,
+                physical_cores: Some(10),
                 logical_cores: 10,
-                frequency_mhz: 0,
-            },
-            MemoryLayout::unified(16 * 1024 * 1024 * 1024, MemoryKind::default(), None),
-            vec![DiskInfo {
+                frequency_mhz: None,
+            }),
+            Reading::Available(MemoryLayout::unified(16 * 1024 * 1024 * 1024, MemoryKind::default(), None)),
+            ListOrReason::capped(vec![DiskInfo {
                 name: "Macintosh HD".into(),
                 total_bytes: 1_000_000_000_000,
                 removable: false,
-            }],
+            }]),
         )
     }
 
@@ -374,21 +387,41 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CC
 
     #[test]
     fn the_report_renders_in_both_formats_and_escapes_cells() {
-        let sw = SoftwareInventory::from_items(vec![SoftwareItem {
-            name: "A|B <b>x</b>".into(),
-            version: Some("1".into()),
-            publisher: None,
-        }]);
+        let list = SoftwareInventory {
+            left_out: Some("One place could not be read.".into()),
+            ..SoftwareInventory::from_items(vec![SoftwareItem {
+                name: "A|B <b>x</b>".into(),
+                version: Some("1".into()),
+                publisher: None,
+            }])
+        };
+        let sw = Reading::Available(ReadAt::new(list, Timestamp(4)));
         let md = render_report(InventoryFormat::Markdown, Timestamp(5), &hardware(), &sw);
         assert!(md.contains("# Inventory report") && md.contains("Apple M4") && md.contains("Macintosh HD"));
         assert!(md.contains("| A/B  b x /b  | 1 |  |"));
         assert!(!md.contains("<b>"));
+        assert!(md.contains("Read at 4 (Unix ms).") && md.contains("Programs are missing from this list. One place"));
         let js = render_report(InventoryFormat::Json, Timestamp(5), &hardware(), &sw);
         let v: serde_json::Value = serde_json::from_str(&js).unwrap();
         assert_eq!(v["generatedAt"], 5);
-        assert_eq!(v["software"]["items"][0]["version"], "1");
-        let none = SoftwareInventory::unavailable("system_profiler is not available");
+        assert_eq!(v["software"]["available"]["value"]["items"][0]["version"], "1");
+        let none = Reading::unavailable("system_profiler is not available");
         assert!(render_report(InventoryFormat::Markdown, Timestamp(5), &hardware(), &none).contains("could not be read"));
+        let unknown = SystemInventory::new(
+            "Linux".into(),
+            None,
+            Reading::unavailable("No processor."),
+            Reading::unavailable("No memory."),
+            ListOrReason::Unavailable("No disks.".into()),
+        );
+        let said = render_report(InventoryFormat::Markdown, Timestamp(5), &unknown, &none);
+        for part in [
+            "Processor: not known. No processor.",
+            "Memory: not known. No memory.",
+            "Disks: not known. No disks.",
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
         assert_eq!(InventoryFormat::Markdown.extension(), "md");
         assert_eq!(InventoryFormat::Json.extension(), "json");
     }

@@ -34,43 +34,43 @@
     "path": "/tmp/inventory.md"
   },
   "software": {
-    "items": [
-      {
-        "name": "bash",
-        "publisher": "GNU",
-        "version": "5.2"
-      },
-      {
-        "name": "curl",
-        "publisher": null,
-        "version": "8.4"
-      }
-    ],
-    "savedAt": null,
-    "truncated": false,
-    "unavailable": null
+    "at": 1700000100000,
+    "newer": "none",
+    "value": {
+      "items": [
+        {
+          "name": "bash",
+          "publisher": "GNU",
+          "version": "5.2"
+        },
+        {
+          "name": "curl",
+          "publisher": null,
+          "version": "8.4"
+        }
+      ],
+      "leftOut": null,
+      "truncated": false
+    }
   },
-  "softwareSaved": {
-    "items": [
-      {
-        "name": "bash",
-        "publisher": "GNU",
-        "version": "5.2"
-      },
-      {
-        "name": "curl",
-        "publisher": null,
-        "version": "8.4"
-      }
-    ],
-    "savedAt": 1700000100000,
-    "truncated": false,
-    "unavailable": null
-  },
-  "softwareUnavailable": {
-    "items": [],
-    "savedAt": null,
-    "truncated": false,
-    "unavailable": "No package manager Dyno knows answered."
+  "softwareInPart": {
+    "at": 1700000100000,
+    "newer": "isRead",
+    "value": {
+      "items": [
+        {
+          "name": "bash",
+          "publisher": "GNU",
+          "version": "5.2"
+        },
+        {
+          "name": "curl",
+          "publisher": null,
+          "version": "8.4"
+        }
+      ],
+      "leftOut": "One place could not be read.",
+      "truncated": false
+    }
   }
 }

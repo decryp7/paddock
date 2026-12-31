@@ -9,6 +9,7 @@
 use crate::extras::files::{FinderQuery, FinderResult};
 use crate::extras::{boot::BootReport, sleep::SleepReport, software::SoftwareInventory, usage::UsageReport};
 use crate::issues::{IssuesOverview, IssuesQuery};
+use crate::read_at::ReadAt;
 use crate::threads::Threads;
 use crate::weblinks::{FileHashInfo, HashSource};
 use serde::{Deserialize, Serialize};
@@ -247,7 +248,7 @@ pub enum JobOutput {
     /// From [`JobSpec::AppUsage`].
     AppUsage(Box<UsageReport>),
     /// From [`JobSpec::SoftwareInventory`].
-    Software(Box<SoftwareInventory>),
+    Software(Box<ReadAt<SoftwareInventory>>),
     /// From [`JobSpec::InstallTool`]: what the helper holds of the tool now.
     Tool(Box<crate::helper_wire::ToolStatus>),
     /// From [`JobSpec::Helper`]: the helper as it is now.
@@ -262,6 +263,7 @@ pub enum JobOutput {
 mod tests {
     use super::*;
     use crate::extras::files::FinderMode;
+    use crate::time::Timestamp;
 
     fn round<T: Serialize + serde::de::DeserializeOwned>(v: &T) -> T {
         postcard::from_bytes(&postcard::to_stdvec(v).unwrap()).unwrap()
@@ -335,7 +337,10 @@ mod tests {
 
     #[test]
     fn an_output_survives_the_wire() {
-        assert_eq!(round(&JobOutput::Sleep(Box::default())), JobOutput::Sleep(Box::default()));
+        assert_eq!(
+            round(&JobOutput::Sleep(Box::new(crate::extras::sleep::SleepReport::at(Timestamp(1))))),
+            JobOutput::Sleep(Box::new(crate::extras::sleep::SleepReport::at(Timestamp(1))))
+        );
         assert_eq!(
             serde_json::to_value(JobOutput::FileHash(FileHashInfo {
                 path: "/a".into(),

@@ -95,16 +95,16 @@ impl JobSlot {
 /// newer one (also when the newer one was already taken), and the list is never dropped for a full queue. Built on the newer-only
 /// slot of Dyno ADR 0034.
 #[derive(Default)]
-pub struct VolumesSlot(NewerSlot<Vec<dyno_core::disk::volume::Volume>>);
+pub struct VolumesSlot(NewerSlot<dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>>);
 
 impl VolumesSlot {
     /// Keeps the list unless a newer listing's was stored before.
-    pub fn put(&self, ticket: u64, volumes: Vec<dyno_core::disk::volume::Volume>) {
+    pub fn put(&self, ticket: u64, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
         self.0.put(ticket, volumes);
     }
 
     /// The list waiting, if any; the slot is empty afterwards.
-    pub fn take(&self) -> Option<Vec<dyno_core::disk::volume::Volume>> {
+    pub fn take(&self) -> Option<dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>> {
         self.0.take()
     }
 }
@@ -344,14 +344,8 @@ pub struct Core {
     pub recent: VecDeque<SystemSample>,
     /// History writer state.
     pub writer: HistoryWriter,
-    /// Facts and when they were read.
-    pub facts: Option<(std::time::Instant, SystemFacts)>,
     /// Activity ids made this run.
     pub counter: u64,
-    /// The hardware inventory, read once (at start or on first request).
-    pub inventory: Option<dyno_core::inventory::SystemInventory>,
-    /// The helper epoch the cached inventory's helper readings were made at; when it moves they are read again.
-    pub inventory_epoch: u64,
     /// Alarms: the engine and its persistence.
     pub alarms: crate::alarms::AlarmCentre,
     /// The flight recorder.
@@ -379,16 +373,29 @@ impl Core {
         dirs: &Dirs,
         change: impl FnOnce(&mut Settings) -> Result<R, AgentError>,
     ) -> Result<R, AgentError> {
+        let done = self.write_settings_first(dirs, change);
+        if let Err(e) = done.as_ref() {
+            log::error!("dyno-agent: a change of the settings was refused: {e}");
+        }
+        done
+    }
+
+    /// The same for a caller that tries again by itself and tells of a refusal once.
+    pub fn write_settings_first<R>(
+        &mut self,
+        dirs: &Dirs,
+        change: impl FnOnce(&mut Settings) -> Result<R, AgentError>,
+    ) -> Result<R, AgentError> {
         let mut settings = self.settings.clone();
         let done = change(&mut settings)?;
         files::save(&dirs.settings(), &settings).map_err(|e| {
-            log::error!("dyno-agent: a change of the settings was refused, because it could not be written: {e}");
             AgentError::new(
                 ErrorCode::Internal,
                 format!("Dyno could not save the change, so nothing was changed: {e}"),
             )
         })?;
         self.settings = settings;
+        self.recorder.turn(self.settings.flight_recorder);
         Ok(done)
     }
 
@@ -498,6 +505,10 @@ pub struct Shared {
     pub helper: Arc<crate::helper_centre::HelperCentre<Box<dyn crate::helper_link::HelperTransport>>>,
     /// The memory layout: the helper first, then this computer (the seam's second instance, plan section 8.3).
     pub memory: Mutex<crate::helper_first::HelperFirst<crate::helper_readers::memory::MemoryModules>>,
+    /// The facts about this computer's protection and age, for its health.
+    pub facts: crate::keeps::Keeps<SystemFacts>,
+    /// The processor and the memory, for the inventory.
+    pub machine: crate::keeps::Keeps<crate::inventory::Machine>,
     /// The helper's own log for the diagnostics bundle (plan section 7.1).
     pub helper_log: Mutex<crate::helper_first::HelperFirst<crate::diagnostics::HelperLog>>,
     /// Temperatures, fans and CPU energy from the helper (macOS; plan section 2.7).
@@ -520,10 +531,17 @@ pub struct Shared {
     next_conn: AtomicU64,
 }
 
+impl crate::keeps::Readers for SystemFacts {}
+
 /// What the benchmark centre gets from the agent: a job in the Jobs view and the latest power source.
 struct AgentBenchEnv(Weak<Shared>);
 
 impl crate::bench::BenchEnv for AgentBenchEnv {
+    fn identity(&self, folder: &std::path::Path) -> std::io::Result<String> {
+        let shared = self.0.upgrade().ok_or_else(|| std::io::Error::other("the agent is stopping"))?;
+        shared.disk.identity_of(folder)
+    }
+
     fn register_job(&self, title: &str, subject: Option<&str>) -> Option<paddock_jobs::JobContext> {
         Some(self.0.upgrade()?.jobs.register_external("benchmark", title, subject))
     }
@@ -531,13 +549,15 @@ impl crate::bench::BenchEnv for AgentBenchEnv {
     fn on_battery(&self) -> Option<bool> {
         let shared = self.0.upgrade()?;
         let core = lock(&shared.core);
-        core.recent
-            .back()
-            .and_then(|s| s.battery.value().map(|b| b.source == dyno_core::metrics::PowerSource::Battery))
+        core.recent.back().and_then(|s| s.on_battery().value().copied())
     }
 
-    fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-        self.0.upgrade().map(|shared| shared.disk.volumes()).unwrap_or_default()
+    fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+        match self.0.upgrade().map(|shared| shared.disk.volumes()) {
+            Some(dyno_core::process::ListOrReason::Items { items, .. }) => Ok(items),
+            Some(dyno_core::process::ListOrReason::Unavailable(why)) => Err(why),
+            None => Err("Dyno's agent is ending.".into()),
+        }
     }
 
     fn available_memory(&self) -> Option<u64> {
@@ -730,10 +750,7 @@ impl Shared {
             latest: Latest::default(),
             recent: VecDeque::new(),
             writer: HistoryWriter::default(),
-            facts: None,
             counter: 0,
-            inventory: None,
-            inventory_epoch: 0,
             alarms,
             recorder: crate::recorder::Recorder::new(),
             crash_loops: Vec::new(),
@@ -893,6 +910,8 @@ impl Shared {
                 wol
             }),
             helper: Arc::new(helper_centre),
+            facts: crate::keeps::Keeps::new(FACTS_TTL),
+            machine: crate::inventory::keeps(),
             memory: Mutex::new(crate::helper_first::HelperFirst::new(
                 crate::helper_readers::memory::MemoryModules::new(host, local_memory),
                 port(me),
@@ -1036,10 +1055,10 @@ impl Shared {
     }
 
     /// Hands a changed volume list to every connected app, newest listing wins; like scan statuses it is never lost to a full queue.
-    pub fn broadcast_volumes(&self, ticket: u64, volumes: &[dyno_core::disk::volume::Volume]) {
+    pub fn broadcast_volumes(&self, ticket: u64, volumes: &dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
         for s in lock(&self.subs).iter() {
-            s.volumes.put(ticket, volumes.to_vec());
-            let _ = s.tx.try_send(Message::DiskVolumes(Vec::new()));
+            s.volumes.put(ticket, volumes.clone());
+            let _ = s.tx.try_send(Message::DiskVolumes(volumes.clone()));
         }
     }
 

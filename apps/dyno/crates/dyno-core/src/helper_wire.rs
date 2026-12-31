@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 /// - 6: `HelperReply::Counters(Vec<TrafficCounter>)` became `Traffic(TrafficAnswer)` (helper-wiring plan, WP-TRF): the helper
 ///   scopes the counters to the asking account and adds the other accounts' programs as one total. A helper of API 5 would send a
 ///   reply the agent cannot read, so every dev machine with an older helper must Repair.
-pub const HELPER_API: u32 = 6;
+/// - 7: in `FirewallSource`, what could not be read is `Reading::Unavailable` instead of "off", "allow" or "names none" (roadmap 937).
+///   The helper of Dyno 1.1.0 has other names and is never asked, so only dev machines with an earlier helper of this Dyno must Repair.
+pub const HELPER_API: u32 = 7;
 
 /// The oldest helper build this Dyno accepts as `Ready`. Raised only when a helper fix must reach users (ADR 0027 section 4).
 pub const MIN_HELPER_VERSION: &str = "1.1.0";

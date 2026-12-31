@@ -39,6 +39,7 @@ pub mod intel_fetch;
 pub mod inventory;
 pub mod issues;
 pub mod jobs;
+pub mod keeps;
 pub mod logging;
 pub mod netwatch;
 pub mod network;

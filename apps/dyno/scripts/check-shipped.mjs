@@ -4,18 +4,14 @@
 //  3. no shipped package enables `test-support` (the test doubles, ADR 0033) on dyno-platform, dyno-core or paddock-power, by
 //     `cargo tree -e normal -f '{p} {f}'` on every target, with a positive control (ER-33): the same probe with dev edges must see
 //     the feature, or the check reports `check broken` instead of passing.
-// The shipped set is the list of the installed programs, `programs` in app/src-tauri/windows/per-machine.json. A program of the workspace
+// The shipped set is the programs that app/src-tauri/bundle.toml puts into the packages. A program of the workspace
 // that is neither there nor in `NOT_SHIPPED` stops the check, so nobody can forget a new one.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-/** The package of the app itself. Until the GPUI version it is a library without a program (roadmap 1706). */
-export const APP_PACKAGE = 'dyno-app';
-/** The app's program. */
-export const APP_PROGRAM = 'paddock-dyno';
-/** The list of the installed programs, from the folder `apps/dyno`. */
-export const INSTALLED = 'app/src-tauri/windows/per-machine.json';
+/** What is in the packages, from the folder `apps/dyno`. */
+export const INSTALLED = 'app/src-tauri/bundle.toml';
 /** The programs that stay in the repository, each with its reason. */
 export const NOT_SHIPPED = {
   'dyno-test-plugin': 'a plugin that the tests of the plugin host start',
@@ -29,17 +25,16 @@ export const TEST_SUPPORT_CRATES = ['dyno-platform', 'dyno-core', 'paddock-power
 export const TEST_SUPPORT_FEATURE = 'test-support';
 
 /**
- * The programs that ship, each with its package: `installed` (the installer's list), looked up in `metadata` (`cargo metadata --no-deps`).
+ * The programs that ship, each with its package: `installed` (those in the packages), looked up in `metadata` (`cargo metadata --no-deps`).
  * It throws for a program that no package builds, and for one of the workspace that is in neither list or in both.
  */
 export function shippedPrograms(metadata, installed, notShipped = NOT_SHIPPED) {
   const byBin = new Map();
   for (const p of metadata.packages) for (const t of p.targets) if (t.kind.includes('bin')) byBin.set(t.name, p.name);
-  if (metadata.packages.some((p) => p.name === APP_PACKAGE)) byBin.set(APP_PROGRAM, APP_PACKAGE);
   for (const bin of [...installed, ...Object.keys(notShipped)]) if (!byBin.has(bin)) throw new Error(`no package of the workspace builds ${bin}, which a list names`);
   for (const bin of byBin.keys()) {
     if (installed.includes(bin) === Object.hasOwn(notShipped, bin)) {
-      throw new Error(`${bin} must be in exactly one list: \`programs\` in ${INSTALLED} when it ships, NOT_SHIPPED in scripts/check-shipped.mjs with a reason when it does not`);
+      throw new Error(`${bin} must be in exactly one list: ${INSTALLED} when it ships, NOT_SHIPPED in scripts/check-shipped.mjs with a reason when it does not`);
     }
   }
   return new Map(installed.map((bin) => [bin, byBin.get(bin)]));
@@ -50,9 +45,17 @@ export function workspace(root) {
   return JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }));
 }
 
-/** The programs that the installer of the app under `root` installs. */
+/** The programs that a `bundle.toml` names, the app's own first. Both stand in one line each; anything else is refused, not guessed. */
+export function programsOf(text) {
+  const main = /^program = "([\w-]+)"$/m.exec(text);
+  const side = /^side_programs = \[((?:"[\w-]+"(?:, |(?=\])))+)\]$/m.exec(text);
+  if (!main || !side) throw new Error(`${INSTALLED} needs one line \`program = "..."\` and one line \`side_programs = ["...", "..."]\``);
+  return [main[1], ...[...side[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])];
+}
+
+/** The programs in the packages of the app under `root`. */
 export function installedPrograms(root) {
-  return JSON.parse(readFileSync(join(root, INSTALLED), 'utf8')).programs;
+  return programsOf(readFileSync(join(root, INSTALLED), 'utf8'));
 }
 
 /** The shipped packages of the workspace under `root`. */

@@ -163,6 +163,7 @@ fn every_store_writer_keeps_and_announces_nothing_it_did_not_store() {
         total: 100,
         free: 1,
         removable: false,
+        read_at: dyno_core::time::Timestamp(0),
     });
     let overhead = Overhead {
         agent_cpu: 0.0,
@@ -301,6 +302,7 @@ fn ticks(refused: Option<&str>) -> Ticked {
             total: 100,
             free: 1,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         });
         sampler.record_with_table_for_test(&shared, &s, (procs.clone(), groups.clone()), overhead, t);
     }

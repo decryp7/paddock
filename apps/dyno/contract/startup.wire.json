@@ -1,4 +1,5 @@
 {
+  "btmAt": 1000,
   "btmVia": "local",
   "coverage": "Lists Run entries.",
   "entries": [
@@ -13,7 +14,6 @@
       },
       "location": "userRunOnceKey",
       "name": "a",
-      "publisher": null,
       "state": "enabled"
     },
     {
@@ -27,7 +27,6 @@
       },
       "location": "machineRunOnceKey",
       "name": "b",
-      "publisher": null,
       "state": "enabled"
     },
     {
@@ -41,13 +40,10 @@
       },
       "location": "packagedApp",
       "name": "c",
-      "publisher": null,
       "state": "enabled"
     }
   ],
   "osCount": 0,
-  "signedCount": 0,
-  "signerRead": false,
   "total": 3,
   "unavailable": [
     "The all-users Run key (32-bit) could not be read: access denied (error 5)."

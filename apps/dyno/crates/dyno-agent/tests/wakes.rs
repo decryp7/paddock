@@ -358,6 +358,65 @@ fn a_due_schedule_acts_stays_awake_wakes_the_computers_runs_its_job_and_arms_the
     assert_eq!(e.next_at.unwrap().since(due), 24 * 3_600_000, "armed for the next day");
 }
 
+/// The store refuses the note that the schedule ran. It would act at every look, because it stays due.
+#[test]
+fn a_due_schedule_that_cannot_be_saved_does_not_act_and_says_why() {
+    let h = Harness::start();
+    let c = h.client();
+    h.allow(&c, true);
+    let due = set(&c, input("Morning")).unwrap().rows[0].entry.next_at.unwrap();
+    let store = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    store
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON wake_schedules BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")
+        .unwrap();
+    let shared = h.shared();
+    for later in [1000, 5000] {
+        shared.wakes.tick(&shared, due.plus(later));
+        assert!(matches!(shared.power.view().awake, AwakeView::Off), "it did not act");
+        let v = view(ask(&c, Request::PowerWakes).unwrap());
+        let RowState::Failed { why } = &v.rows[0].state else {
+            panic!("the row says so: {:?}", v.rows[0].state)
+        };
+        assert!(why.contains("has not acted") && why.contains("the disk is full"), "{why}");
+        assert_eq!(v.rows[0].entry.next_at, Some(due), "it is still due");
+    }
+    store.execute_batch("DROP TRIGGER full").unwrap();
+    shared.wakes.tick(&shared, due.plus(9000));
+    assert!(matches!(shared.power.view().awake, AwakeView::Holding { .. }));
+    let v = view(ask(&c, Request::PowerWakes).unwrap());
+    assert!(matches!(v.rows[0].state, RowState::Armed { .. }), "{:?}", v.rows[0].state);
+}
+
+/// Without its next time a schedule is never due: the computer would wake and nothing would follow.
+#[test]
+fn a_next_time_that_cannot_be_saved_is_said_on_the_row() {
+    let h = Harness::start();
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    let shared = h.shared();
+    {
+        let core = shared.core.lock().unwrap();
+        let mut unarmed = core.store.wake_schedules().unwrap().remove(0);
+        unarmed.next_at = None;
+        core.store.put_wake_schedule(&mut unarmed).unwrap();
+    }
+    let store = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    store
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON wake_schedules BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")
+        .unwrap();
+    shared.wakes.sync_all(&shared);
+    let state = || view(ask(&c, Request::PowerWakes).unwrap()).rows[0].state.clone();
+    assert!(
+        matches!(state(), RowState::Failed { ref why } if why.contains("next time could not be saved")),
+        "{:?}",
+        state()
+    );
+    store.execute_batch("DROP TRIGGER full").unwrap();
+    shared.wakes.sync_all(&shared);
+    assert!(matches!(state(), RowState::Armed { .. }), "{:?}", state());
+}
+
 #[test]
 fn a_wake_that_passed_while_nothing_ran_is_missed_never_run_late_and_a_one_time_wake_switches_off() {
     let h = Harness::start();

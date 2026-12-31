@@ -251,7 +251,13 @@ fn awake_while_busy_uses_the_limits_from_settings_and_a_program_needs_a_running_
     assert!(out.starts_with("Keeping the computer awake while the computer is busy"), "{out}");
     let (code, _, err) = h.dyno("awake on --while-pid 999999");
     assert_eq!(code, 1);
-    assert!(err.contains("not running"), "{err}");
+    assert!(err.contains("No program with the number 999999"), "{err}");
+    let (code, out, err) = h.dyno("awake on --while-pid 100");
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("Keeping the computer awake while the program you chose runs"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -262,6 +268,29 @@ fn idle_says_the_rules_are_off_and_cancel_is_harmless() {
     assert_eq!((code, out.as_str()), (0, "Sleep and shut down rules are off.\n"));
     let (code, _, err) = h.dyno("idle snooze 0");
     assert_eq!(code, 2, "{err}");
+}
+
+/// The agent's power is a stand-in: nothing of this computer is asked.
+#[test]
+fn idle_cancel_stops_a_planned_shutdown() {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd};
+    let h = Harness::start();
+    let shared = h.running.as_ref().unwrap().shared.clone();
+    {
+        let mut core = shared.core.lock().unwrap();
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction::new(7, IdleAction::ShutDown, 12 * 60, Repeat::Daily)];
+    }
+    shared.power.configure_idle(&shared);
+    let next = shared.power.view().timed.entries[0].next_at.unwrap();
+    shared.power.skew_clock(next.since(dyno_agent::agent::now()));
+    shared.power.idle_tick(&shared);
+    assert!(h.dyno("idle").1.contains("shut down"), "{}", h.dyno("idle").1);
+    let (code, _, err) = h.dyno("idle cancel");
+    assert_eq!(code, 0, "{err}");
+    let ended = shared.power.view().timed.entries[0].last_run.clone().unwrap();
+    assert_eq!(ended.end, TimedEnd::Cancelled);
 }
 
 #[test]

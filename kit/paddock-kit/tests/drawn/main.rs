@@ -6,7 +6,7 @@ extern crate paddock_kit as gpui;
 use gpui::font::{MONO, SANS};
 use gpui::test_support::pictures::{NotMeasured, Studio, run};
 use gpui::theme::{Accent, Look};
-use gpui::{Font, FontStyle, FontWeight, font};
+use gpui::{Font, FontStyle, FontWeight, font, px};
 
 fn main() {
     run(
@@ -16,31 +16,25 @@ fn main() {
 }
 
 fn every_weight_is_a_file_of_its_own() -> Result<(), NotMeasured> {
-    if cfg!(windows) {
-        let next = "look at the text of a real window there";
-        return Err(NotMeasured::new("GPUI reads no fonts on Windows without a window", next));
-    }
     let mut studio = Studio::new(Look::new(Accent::GRAPHITE), ());
     studio.update(|cx| {
-        let of = |font: Font| cx.text_system().resolve_font(&font);
-        let sans = |weight| of(Font { weight, ..font(SANS) });
-        let italic = of(Font {
+        // How wide "M" and "a" are in thousandths of the size, as the font's file says: a number of GPUI's doesn't tell one file from another.
+        let widths = |font: Font| {
+            let id = cx.text_system().resolve_font(&font);
+            ['M', 'a'].map(|c| f32::from(cx.text_system().advance(id, px(1000.0), c).unwrap().width).round())
+        };
+        let sans = |weight| widths(Font { weight, ..font(SANS) });
+        let italic = Font {
             style: FontStyle::Italic,
             ..font(SANS)
-        });
-        let faces = [
-            sans(FontWeight::NORMAL),
-            sans(FontWeight::MEDIUM),
-            sans(FontWeight::SEMIBOLD),
-            italic,
-            of(font(MONO)),
-            of(font("a font that nobody has")),
-        ];
-        for (i, a) in faces.iter().enumerate() {
-            assert!(!faces[..i].contains(a), "face {i} is another one again: {faces:?}");
-        }
+        };
+        assert_eq!(sans(FontWeight::NORMAL), [812.0, 534.0]);
+        assert_eq!(sans(FontWeight::MEDIUM), [814.0, 549.0]);
+        assert_eq!(sans(FontWeight::SEMIBOLD), [816.0, 559.0]);
+        assert_eq!(widths(italic), [784.0, 583.0]);
+        assert_eq!(widths(font(MONO)), [600.0, 600.0]);
         // The test can see a weight without a file: there is none for the thinnest, so it takes the nearest.
-        assert_eq!(sans(FontWeight::THIN), faces[0]);
+        assert_eq!(sans(FontWeight::THIN), sans(FontWeight::NORMAL));
     });
     Ok(())
 }

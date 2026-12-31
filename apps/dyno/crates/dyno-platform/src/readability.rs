@@ -30,6 +30,15 @@ impl Os {
         }
     }
 
+    /// Its name as a person knows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Os::Windows => "Windows",
+            Os::Macos => "macOS",
+            Os::Linux => "Linux",
+        }
+    }
+
     /// Why a refused process value was refused.
     fn refused(self) -> UnavailableReason {
         match self {

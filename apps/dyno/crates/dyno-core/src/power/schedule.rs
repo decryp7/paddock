@@ -3,7 +3,9 @@
 //! ([`DynoJob`]: never a command line). Pure: the zone and the clock are passed in; the OS wake events and the actions are the
 //! agent's. Nothing wakes a computer that is shut down; the page says so.
 
-use crate::time::{from_local, to_local, LocalZone, Timestamp, DAY, MINUTE};
+use super::planned::{due, next_time, Days, Due};
+use crate::refused::Refused;
+use crate::time::{LocalZone, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// The most schedules Dyno keeps: the helper holds at most 8 pending wakes (`MAX_WAKES`), one per schedule.
@@ -14,8 +16,6 @@ pub const MAX_DEVICES: usize = 8;
 pub const MAX_STAY_MINUTES: u32 = 12 * 60;
 /// The longest name, in characters.
 pub const MAX_NAME_CHARS: usize = 48;
-/// How late a wake may still be acted on (the agent was busy or just started): ten minutes. Later than that it is "missed".
-pub const GRACE_MS: i64 = 10 * MINUTE;
 
 /// When it repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,48 +120,74 @@ pub fn tag_of(id: u32) -> String {
     format!("dyno-{id}")
 }
 
-/// Checks what the UI sent (the agent re-validates). The message says what to fix. `known_devices` are the saved computers.
-pub fn validate(input: &WakeInput, saved: &[WakeSchedule], known_devices: &[u64]) -> Result<WakeSchedule, String> {
+/// The fields of the form of a scheduled wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeField {
+    /// Its name.
+    Name,
+    /// The time of day.
+    Time,
+    /// When it repeats.
+    Repeat,
+    /// What happens after the wake.
+    Then,
+}
+
+/// Checks what the UI sent (the agent re-validates). The answer names the field and says what to fix. `known_devices` are the saved computers.
+pub fn validate(input: &WakeInput, saved: &[WakeSchedule], known_devices: &[u64]) -> Result<WakeSchedule, Refused<WakeField>> {
     let name = input.name.trim();
     if name.is_empty() {
-        return Err("Give the schedule a name.".into());
+        return Err(Refused::at(WakeField::Name, "Give the schedule a name."));
     }
     if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
-        return Err(format!(
-            "A name is at most {MAX_NAME_CHARS} characters, with no control characters."
+        return Err(Refused::at(
+            WakeField::Name,
+            format!("A name is at most {MAX_NAME_CHARS} characters, with no control characters."),
         ));
     }
     if input.minute_of_day >= 24 * 60 {
-        return Err("The time is a time of day, 00:00 to 23:59.".into());
+        return Err(Refused::at(WakeField::Time, "The time is a time of day, 00:00 to 23:59."));
     }
     if let Repeat::Days { mask } = input.repeat {
         if mask == 0 || mask > 0b111_1111 {
-            return Err("Choose at least one day.".into());
+            return Err(Refused::at(WakeField::Repeat, "Choose at least one day."));
         }
     }
     if let Some(m) = input.stay_awake_minutes {
         if !(1..=MAX_STAY_MINUTES).contains(&m) {
-            return Err(format!("Stay awake for 1 to {MAX_STAY_MINUTES} minutes."));
+            return Err(Refused::at(
+                WakeField::Then,
+                format!("Stay awake for 1 to {MAX_STAY_MINUTES} minutes."),
+            ));
         }
     }
     if input.wake_devices.len() > MAX_DEVICES {
-        return Err(format!("A schedule wakes at most {MAX_DEVICES} computers."));
+        return Err(Refused::at(
+            WakeField::Then,
+            format!("A schedule wakes at most {MAX_DEVICES} computers."),
+        ));
     }
     for (i, d) in input.wake_devices.iter().enumerate() {
         if !known_devices.contains(d) {
-            return Err("One of the computers to wake is no longer in the Wake devices list.".into());
+            return Err(Refused::at(
+                WakeField::Then,
+                "One of the computers to wake is no longer in the Wake devices list.",
+            ));
         }
         if input.wake_devices[..i].contains(d) {
-            return Err("A computer is listed twice.".into());
+            return Err(Refused::at(WakeField::Then, "A computer is listed twice."));
         }
     }
     match input.id {
-        Some(id) if !saved.iter().any(|s| s.id == id) => return Err("That schedule is no longer in the list.".into()),
-        None if saved.len() >= MAX_ENTRIES => return Err(format!("At most {MAX_ENTRIES} schedules; remove one first.")),
+        Some(id) if !saved.iter().any(|s| s.id == id) => return Err(Refused::whole("That schedule is no longer in the list.")),
+        None if saved.len() >= MAX_ENTRIES => return Err(Refused::whole(format!("At most {MAX_ENTRIES} schedules; remove one first."))),
         _ => {}
     }
     if input.stay_awake_minutes.is_none() && input.wake_devices.is_empty() && input.job.is_none() {
-        return Err("Choose what happens after the wake: stay awake, wake a computer or run a job.".into());
+        return Err(Refused::at(
+            WakeField::Then,
+            "Choose what happens after the wake: stay awake, wake a computer or run a job.",
+        ));
     }
     let base = input
         .id
@@ -182,50 +208,18 @@ pub fn validate(input: &WakeInput, saved: &[WakeSchedule], known_devices: &[u64]
     })
 }
 
-fn weekday_of_local_day(epoch_day: i64) -> u32 {
-    // 1970-01-01 was a Thursday; Monday is 0.
-    u32::try_from((epoch_day + 3).rem_euclid(7)).unwrap_or(0)
-}
-
-/// The first local occurrence of the schedule's time strictly after `after` (a nonexistent local time in a DST gap runs at the first
-/// minute after it, a repeated one once: through the zone port). `None` for a schedule with no day.
+/// The first local occurrence of the schedule's time strictly after `after` ([`next_time`]). `None` for a schedule with no day.
 pub fn next_occurrence(s: &WakeSchedule, after: Timestamp, zone: &dyn LocalZone) -> Option<Timestamp> {
-    let day0 = to_local(after, zone).div_euclid(DAY);
-    let offset = i64::from(s.minute_of_day) * MINUTE;
-    (0..9).find_map(|k| {
-        let day = day0 + k;
-        let on = match s.repeat {
-            Repeat::Once | Repeat::Daily => true,
-            Repeat::Days { mask } => mask & (1 << weekday_of_local_day(day)) != 0,
-        };
-        let cand = from_local(day * DAY + offset, zone);
-        (on && cand > after).then_some(cand)
-    })
+    let days = match s.repeat {
+        Repeat::Once | Repeat::Daily => Days::Every,
+        Repeat::Days { mask } => Days::Of(mask),
+    };
+    next_time(s.minute_of_day, days, after, zone)
 }
 
-/// What a schedule does at `now`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fire {
-    /// Its time has not come, or it is switched off.
-    NotYet,
-    /// It is due and within the grace: run its actions.
-    Run,
-    /// Its time passed more than [`GRACE_MS`] ago (the computer was off or the agent was not running): skip it.
-    Missed,
-}
-
-/// Whether `s` is due at `now`, by its armed time.
-pub fn fire(s: &WakeSchedule, now: Timestamp) -> Fire {
-    match s.next_at {
-        Some(at) if s.enabled && now >= at => {
-            if now.since(at) <= GRACE_MS {
-                Fire::Run
-            } else {
-                Fire::Missed
-            }
-        }
-        _ => Fire::NotYet,
-    }
+/// Whether `s` is due at `now`, by its armed time. A schedule that is switched off never is.
+pub fn fire(s: &WakeSchedule, now: Timestamp) -> Due {
+    due(s.next_at.filter(|_| s.enabled), now)
 }
 
 /// The schedule after its armed time was handled: armed for the next occurrence, or switched off when it was a one-time wake.
@@ -328,7 +322,8 @@ pub struct WakesView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::FixedZone;
+    use crate::power::planned::GRACE_MS;
+    use crate::time::{to_local, FixedZone, DAY, MINUTE};
 
     const T0: Timestamp = Timestamp(1_700_000_000_000); // 2023-11-14 22:13:20 UTC = 06:13:20 on the 15th at +08:00 (a Wednesday)
 
@@ -389,13 +384,13 @@ mod tests {
     fn a_due_schedule_runs_within_the_grace_and_is_missed_after_it() {
         let mut x = s(420, Repeat::Daily);
         x.next_at = Some(T0);
-        assert_eq!(fire(&x, T0.minus(1)), Fire::NotYet);
-        assert_eq!(fire(&x, T0), Fire::Run);
-        assert_eq!(fire(&x, T0.plus(GRACE_MS)), Fire::Run);
-        assert_eq!(fire(&x, T0.plus(GRACE_MS + 1)), Fire::Missed);
+        assert_eq!(fire(&x, T0.minus(1)), Due::NotYet);
+        assert_eq!(fire(&x, T0), Due::Now);
+        assert_eq!(fire(&x, T0.plus(GRACE_MS)), Due::Now);
+        assert_eq!(fire(&x, T0.plus(GRACE_MS + 1)), Due::Missed);
         x.enabled = false;
-        assert_eq!(fire(&x, T0.plus(1)), Fire::NotYet);
-        assert_eq!(fire(&s(420, Repeat::Daily), T0), Fire::NotYet, "an unarmed schedule never fires");
+        assert_eq!(fire(&x, T0.plus(1)), Due::NotYet);
+        assert_eq!(fire(&s(420, Repeat::Daily), T0), Due::NotYet, "an unarmed schedule never fires");
     }
 
     #[test]
@@ -439,34 +434,46 @@ mod tests {
 
     #[test]
     fn bad_inputs_say_what_to_fix() {
-        let err = |f: &dyn Fn(&mut WakeInput)| {
+        let says = |f: &dyn Fn(&mut WakeInput), field: Option<WakeField>, words: &str| {
             let mut i = input();
             f(&mut i);
-            validate(&i, &[s(1, Repeat::Daily)], &[1]).unwrap_err()
+            let refused = validate(&i, &[s(1, Repeat::Daily)], &[1]).unwrap_err();
+            assert!(refused.field == field && refused.why.contains(words), "{refused:?}");
         };
-        assert!(err(&|i| i.name = "  ".into()).contains("name"));
-        assert!(err(&|i| i.name = "x".repeat(49)).contains("at most 48"));
-        assert!(err(&|i| i.minute_of_day = 1440).contains("time of day"));
-        assert!(err(&|i| i.repeat = Repeat::Days { mask: 0 }).contains("at least one day"));
-        assert!(err(&|i| i.repeat = Repeat::Days { mask: 0x80 }).contains("at least one day"));
-        assert!(err(&|i| i.stay_awake_minutes = Some(0)).contains("1 to 720"));
-        assert!(err(&|i| i.stay_awake_minutes = Some(721)).contains("1 to 720"));
-        assert!(err(&|i| i.wake_devices = vec![9]).contains("no longer"));
-        assert!(err(&|i| i.wake_devices = vec![1, 1]).contains("twice"));
-        assert!(err(&|i| i.wake_devices = (1..=9).collect()).contains("at most 8"));
-        assert!(err(&|i| i.id = Some(5)).contains("no longer"));
-        assert!(err(&|i| {
-            i.stay_awake_minutes = None;
-            i.wake_devices = vec![];
-        })
-        .contains("what happens"));
+        says(&|i| i.name = "  ".into(), Some(WakeField::Name), "name");
+        says(&|i| i.name = "x".repeat(49), Some(WakeField::Name), "at most 48");
+        says(&|i| i.minute_of_day = 1440, Some(WakeField::Time), "time of day");
+        says(
+            &|i| i.repeat = Repeat::Days { mask: 0 },
+            Some(WakeField::Repeat),
+            "at least one day",
+        );
+        says(
+            &|i| i.repeat = Repeat::Days { mask: 0x80 },
+            Some(WakeField::Repeat),
+            "at least one day",
+        );
+        says(&|i| i.stay_awake_minutes = Some(0), Some(WakeField::Then), "1 to 720");
+        says(&|i| i.stay_awake_minutes = Some(721), Some(WakeField::Then), "1 to 720");
+        says(&|i| i.wake_devices = vec![9], Some(WakeField::Then), "no longer");
+        says(&|i| i.wake_devices = vec![1, 1], Some(WakeField::Then), "twice");
+        says(&|i| i.wake_devices = (1..=9).collect(), Some(WakeField::Then), "at most 8");
+        says(&|i| i.id = Some(5), None, "no longer");
+        says(
+            &|i| {
+                i.stay_awake_minutes = None;
+                i.wake_devices = vec![];
+            },
+            Some(WakeField::Then),
+            "what happens",
+        );
         let full: Vec<WakeSchedule> = (1..=8)
             .map(|n| WakeSchedule {
                 id: n,
                 ..s(1, Repeat::Daily)
             })
             .collect();
-        assert!(validate(&input(), &full, &[1]).unwrap_err().contains("At most 8"));
+        assert!(validate(&input(), &full, &[1]).unwrap_err().why.contains("At most 8"));
     }
 
     /// A zone whose offset changes once, at `at` (a DST step).
@@ -518,11 +525,7 @@ mod tests {
         };
         let eve = Timestamp(1_678_564_800_000); // 2023-03-11 20:00 UTC = 15:00 EST
         let next = next_occurrence(&s(150, Repeat::Daily), eve, &spring).unwrap(); // 02:30 daily
-        assert_eq!(
-            local_minute_of(next, &spring),
-            3 * 60 + 30,
-            "02:30 does not exist that night: 03:30"
-        );
+        assert_eq!(local_minute_of(next, &spring), 3 * 60, "02:30 does not exist that night: 03:00");
         assert!(next >= spring.at);
         let fall = StepZone {
             at: Timestamp(1_699_164_000_000),
@@ -538,12 +541,5 @@ mod tests {
             DAY + 3_600_000,
             "once that night: the next is the next day's 01:30 EST"
         );
-    }
-
-    #[test]
-    fn the_weekday_of_a_day_counts_from_monday() {
-        assert_eq!(weekday_of_local_day(0), 3, "1970-01-01 was a Thursday");
-        assert_eq!(weekday_of_local_day(4), 0);
-        assert_eq!(weekday_of_local_day(-3), 0);
     }
 }

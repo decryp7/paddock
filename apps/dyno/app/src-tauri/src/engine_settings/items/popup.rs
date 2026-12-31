@@ -6,6 +6,7 @@ use crate::data::{all, Asked, Came, Counts, From, How, Question};
 use crate::engine_settings::doing::looks_each;
 use crate::pages::parts::Tone;
 use dyno_core::disk::volume::Volume;
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover::{PopoverKind, PopoverWidget, VolumeChoice};
 use dyno_core::widgets::{widget_choices, DynoSurface, SurfaceEdit, SurfaceView, TrayPlatform};
@@ -27,10 +28,10 @@ const ONE: &str = "volume:";
 struct Volumes;
 
 impl Question for Volumes {
-    type Answer = Vec<Volume>;
+    type Answer = ListOrReason<Volume>;
     const COUNTS: Counts = Counts::each(EACH);
 
-    fn how(&self) -> How<Vec<Volume>> {
+    fn how(&self) -> How<ListOrReason<Volume>> {
         How::Ask(Request::DiskVolumes, |reply| match reply {
             Reply::DiskVolumes(all) => Some(all),
             _ => None,
@@ -41,7 +42,7 @@ impl Question for Volumes {
         "the volumes".into()
     }
 
-    fn from(_: &Vec<Volume>) -> From {
+    fn from(_: &ListOrReason<Volume>) -> From {
         From::Asked
     }
 }
@@ -121,8 +122,8 @@ fn fields(widget: &PopoverWidget, volumes: Option<&[Volume]>) -> Vec<Field> {
 }
 
 impl Popup {
-    fn volumes(&self, cx: &App) -> Reading<Vec<Volume>> {
-        all(self.volumes.read(cx)).reading(Vec::clone, cx)
+    fn volumes(&self, cx: &App) -> Reading<ListOrReason<Volume>> {
+        all(self.volumes.read(cx)).reading(Clone::clone, cx)
     }
 }
 
@@ -135,7 +136,11 @@ impl Look for Popup {
         let volumes = Asked::<Volumes>::kept(cx);
         volumes.update(cx, |asked, cx| asked.ask(Volumes, cx));
         let came = |editor: &mut Editor<Self>, volumes: Entity<Asked<Volumes>>, _: &Came, cx: &mut Context<Editor<Self>>| {
-            editor.look.missing = volumes.read(cx).current(cx).err();
+            editor.look.missing = match volumes.read(cx).current(cx) {
+                Ok(ListOrReason::Items { .. }) => None,
+                Ok(ListOrReason::Unavailable(why)) => Some(why.clone().into()),
+                Err(why) => Some(why),
+            };
             cx.notify();
         };
         cx.subscribe(&volumes, came).detach();
@@ -147,7 +152,7 @@ impl Look for Popup {
     }
 
     fn fields(&self, widget: &PopoverWidget, cx: &App) -> Vec<Field> {
-        fields(widget, self.volumes(cx).last().map(Vec::as_slice))
+        fields(widget, self.volumes(cx).last().and_then(ListOrReason::items))
     }
 
     fn again(kind: PopoverKind) -> &'static str {
@@ -210,5 +215,13 @@ mod tests {
         stage.cx.update(|cx| asked.update(cx, |asked, cx| asked.answer(failed, cx)));
         stage.cx.run_until_parked();
         assert!(page.shows("volumes-unknown") && page.shows("volume-disk-space"));
+        let said = |answer| {
+            stage.cx.update(|cx| asked.update(cx, |asked, cx| asked.answer(Ok(answer), cx)));
+            stage.cx.run_until_parked();
+            page.shows("volumes-unknown")
+        };
+        assert!(!said(ListOrReason::capped(Vec::new())));
+        // The agent answers, but the system gives it no list.
+        assert!(said(ListOrReason::Unavailable("Access denied.".into())));
     }
 }

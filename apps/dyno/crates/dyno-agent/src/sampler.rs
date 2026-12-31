@@ -3,8 +3,8 @@
 
 use crate::agent::{lock, now, Shared, RECENT_SAMPLES};
 use dyno_core::grouping::{group, AppGroup};
-use dyno_core::metrics::{derive_pressure, MemoryPressure, PowerSource, SystemSample};
-use dyno_core::ports::{ProcessSource, SystemSensors};
+use dyno_core::metrics::{derive_pressure, MemoryPressure, SystemSample};
+use dyno_core::ports::{PlatformError, ProcessSource, SystemSensors};
 use dyno_core::process::ProcessSample;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, TimelineEvent, TimelineEventKind};
 use dyno_core::recorder::system_interval_ms;
@@ -26,6 +26,8 @@ pub struct Sampler {
     own_cpu: f32,
     own_memory: u64,
     ticks: u64,
+    /// Ticks in a row at which the system could not be measured.
+    missed: u32,
     last_pinned: Option<Instant>,
     /// Where the process table came from (the helper's part of it), kept between the ticks that read it.
     provenance: dyno_core::others::ProcessProvenance,
@@ -41,6 +43,7 @@ impl Sampler {
             own_cpu: 0.0,
             own_memory: 0,
             ticks: 0,
+            missed: 0,
             last_pinned: None,
             provenance: Default::default(),
         }
@@ -77,10 +80,7 @@ impl Sampler {
             (
                 core.settings.sampling,
                 core.settings.flight_recorder,
-                core.recent
-                    .back()
-                    .and_then(|s| s.battery.value())
-                    .is_some_and(|b| b.source == PowerSource::Battery),
+                core.recent.back().is_some_and(|s| s.on_battery().value() == Some(&true)),
             )
         };
         let watching = shared.watching();
@@ -101,7 +101,16 @@ impl Sampler {
             system_ms: system_interval_ms(iv.system_ms, recorder_on, on_battery, self.own_cpu),
             process_ms: iv.process_ms,
         };
-        let mut sample = self.sensors.sample(t);
+        let mut sample = match self.sensors.sample(t) {
+            Ok(sample) => sample,
+            Err(why) => {
+                self.not_measured(shared, &why);
+                return iv;
+            }
+        };
+        if std::mem::take(&mut self.missed) > 0 {
+            log::info!("dyno-agent: the system can be measured again");
+        }
         sample.at = t;
         let process_due = self
             .last_processes
@@ -133,6 +142,17 @@ impl Sampler {
         self.read_pinned_counters(shared, t);
         self.ticks += 1;
         iv
+    }
+
+    /// A tick without a sample. Nothing is stored, so the charts have a gap there, and no rule counts the time as if it had looked.
+    fn not_measured(&mut self, shared: &Shared, why: &PlatformError) {
+        if self.missed == 0 {
+            log::warn!("dyno-agent: the system could not be measured, no sample is taken until it can: {why}");
+        }
+        self.missed = self.missed.saturating_add(1);
+        let mut core = lock(&shared.core);
+        core.alerts.not_measured();
+        core.custom.not_measured();
     }
 
     /// Gives the pinned performance counters history in the background (WP-12): a slow, bounded reading that never
@@ -198,9 +218,8 @@ impl Sampler {
             core.recent.pop_front();
         }
         let core = &mut *core;
-        if core.settings.flight_recorder {
-            core.recorder.record(sample, &core.latest.groups);
-        }
+        core.recorder.turn(core.settings.flight_recorder);
+        core.recorder.record(sample, &core.latest.groups);
         // The tick's writes (history, disks, prune, alerts, alarms) are one transaction, not one commit per statement under the
         // core lock (rule 85; ADR 0108 DY-7). What they announce waits for the commit: an app is never told of an alert or an
         // alarm change that was not stored, and a tick that was not stored leaves the history writer as it was.
@@ -447,6 +466,47 @@ mod tests {
         (alarms, stored)
     }
 
+    #[test]
+    fn a_tick_without_a_reading_stores_nothing_and_no_rule_counts_it() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, sensors, processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let minute = dyno_core::alarms::custom::CustomAlertRule {
+            for_secs: 60,
+            ..always_on()
+        };
+        lock(&shared.core).settings.custom_alerts = vec![minute];
+        let mut sampler = Sampler::new(sensors, processes);
+        let measured = |sampler: &mut Sampler, secs: i64| {
+            let t = Timestamp(HOUR + secs * 1_000);
+            sampler.record(&shared, &quiet_sample(t), None, OVERHEAD, t);
+            lock(&shared.core).store.alarms(10).unwrap().len()
+        };
+        assert_eq!(measured(&mut sampler, 0), 0);
+        fake.with(|f| f.no_sample = Some("no processor load".into()));
+        let before = lock(&shared.core).recent.len();
+        sampler.tick(&shared);
+        assert_eq!(lock(&shared.core).recent.len(), before, "a gap, and no calm sample of 0");
+        assert_eq!(
+            lock(&shared.core)
+                .store
+                .points(dyno_core::history::Tier::Raw, Timestamp(2 * HOUR), Timestamp(i64::MAX))
+                .unwrap(),
+            []
+        );
+        assert_eq!(measured(&mut sampler, 61), 0, "nobody saw that it held for the minute");
+        assert_eq!(measured(&mut sampler, 122), 1);
+        fake.with(|f| f.no_sample = None);
+        sampler.tick(&shared);
+        assert_eq!(lock(&shared.core).recent.len(), before + 3);
+    }
+
     /// Review P2-1: a tick announces its alarms after they are stored, and not at all when its commit fails.
     #[test]
     fn a_tick_announces_its_alarms_only_once_they_are_stored() {
@@ -590,6 +650,7 @@ mod tests {
             total: 100,
             free: 1,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         });
         s
     }
@@ -719,6 +780,7 @@ mod tests {
                 total: 100,
                 free: 1,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
             sampler.record(&shared, &s, None, overhead, t);
         }
@@ -769,6 +831,7 @@ mod tests {
                 total: 100,
                 free: 1,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
             s
         };
@@ -827,6 +890,7 @@ mod tests {
                 total: 100,
                 free: 40,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
         }
         let procs = vec![process(100, "busy", 60.0)];

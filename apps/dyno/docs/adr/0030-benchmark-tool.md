@@ -438,7 +438,7 @@ It follows from decision 934 of 2026-12-23 (the move to GPUI). What it says abou
 Finding 1's rule stays: every program that the agent starts by name is shipped. Its source is
 another one, because there is no `tauri.conf.json` any more.
 
-- `scripts/check-shipped.mjs` takes the shipped programs from `programs` in `app/src-tauri/windows/per-machine.json`, the list of the installer.
+- `scripts/check-shipped.mjs` takes the shipped programs from `app/src-tauri/bundle.toml`, which says what is in the packages.
   A program of Dyno's workspace that is neither there nor named in the script as not shipped, with a reason, stops the check.
 - `scripts/check-shipped.test.mjs` still checks that the runners the agent starts are among them.
 - **Not checked today:** that a finished bundle holds the runners and that they start from it. That comes back with the bundler of the GPUI apps.

@@ -10,13 +10,15 @@
 
 use crate::helper_first::{HelperCalls, HelperFirst, HelperPort, HelperReading, OffPort, ReadClass};
 use crate::helper_link::CallError;
+use crate::keeps::{Keeps, Turn};
 use dyno_core::firewall::{FirewallReader, FirewallSource, FirewallView, RuleSource};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::metrics::Reading;
 use dyno_core::protocol::{AgentError, ErrorCode};
+use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long a read is reused.
@@ -124,14 +126,13 @@ fn presented(mut source: FirewallSource, via: ReadVia) -> FirewallSource {
     source
 }
 
-type Readers = Vec<(RuleSource, Box<dyn FirewallReader>)>;
-
-#[derive(Default)]
-struct State {
-    last: Option<(Instant, u64, Result<FirewallView, AgentError>)>,
-    reading: bool,
-    generation: u64,
+impl crate::keeps::Readers for FirewallView {
+    fn readers(&self) -> Vec<&ReadVia> {
+        self.sources.iter().map(|source| &source.via).collect()
+    }
 }
+
+type Readers = Vec<(RuleSource, Box<dyn FirewallReader>)>;
 
 struct Inner {
     os: HelperHost,
@@ -142,8 +143,7 @@ struct Inner {
     has_helper_sources: std::sync::atomic::AtomicBool,
     /// The helper the sources over the seam ask; [`FirewallCentre::bind_helper`] replaces the "no helper" one it starts with.
     helper_port: Mutex<Arc<dyn HelperPort>>,
-    state: Mutex<State>,
-    done: Condvar,
+    kept: Keeps<FirewallView>,
 }
 
 /// The agent's readers and the last view. The readers run through the one tool runner (a timeout and bounded output each) on a
@@ -167,7 +167,7 @@ impl Inner {
     }
 
     /// Reads every reader. A reader that fails becomes a source with a note saying why, so one broken reader never hides the others.
-    fn read_all(&self) -> Result<FirewallView, AgentError> {
+    fn read_all(&self, wants: Wants) -> Result<FirewallView, AgentError> {
         let mut sources = Vec::new();
         for (source, reader) in &self.readers {
             let started = Instant::now();
@@ -183,6 +183,10 @@ impl Inner {
             }
         }
         for (source, first) in self.helper_sources.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+            // A person wants to know it now, so a helper that was left alone after a failure is asked too.
+            if wants == Wants::Anew {
+                first.retry_now();
+            }
             let got = first.read();
             match got.value {
                 Reading::Available(s) => sources.push(presented(s, ReadVia::Helper)),
@@ -238,7 +242,7 @@ impl FirewallCentre {
             .has_helper_sources
             .store(!sources.is_empty(), std::sync::atomic::Ordering::SeqCst);
         *self.inner.helper_port.lock().unwrap_or_else(PoisonError::into_inner) = port;
-        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).last = None;
+        self.inner.kept.forget();
     }
 
     /// As [`new`](Self::new) with a given longest wait (tests).
@@ -251,8 +255,7 @@ impl FirewallCentre {
                 has_helper_sources: std::sync::atomic::AtomicBool::new(!helper_sources.is_empty()),
                 helper_sources: Mutex::new(helper_sources_over(&helper_sources, &off)),
                 helper_port: Mutex::new(off),
-                state: Mutex::new(State::default()),
-                done: Condvar::new(),
+                kept: Keeps::new(REUSE),
             }),
             wait,
         }
@@ -260,59 +263,45 @@ impl FirewallCentre {
 
     /// The view now, or the one read a moment ago. The read runs on its own thread; when it takes longer than the wait, the
     /// request answers `Busy` ("still reading") and the result is there for the next one.
-    pub fn view(&self) -> Result<FirewallView, AgentError> {
+    pub fn view(&self, wants: Wants) -> Result<ReadAt<FirewallView>, AgentError> {
         // The helper turned on, off or repaired since the kept view: it is read again (the epoch moves then).
-        let epoch = self.inner.epoch();
-        let mut st = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, kept, r)) = st.last.as_ref() {
-            if at.elapsed() < REUSE && *kept == epoch {
-                return r.clone();
+        self.inner.kept.belongs_to(self.inner.epoch());
+        let joined = match self.inner.kept.turn(wants) {
+            Turn::Have(kept) => return kept,
+            Turn::Join(joined) => joined,
+            Turn::Read(mine) => {
+                let (joined, inner) = (mine.joined(), self.inner.clone());
+                std::thread::Builder::new()
+                    .name("dyno-firewall".into())
+                    .spawn(move || {
+                        let started = Instant::now();
+                        let read = inner.read_all(wants);
+                        log::info!(target: "dyno::firewall", "read done: ms={} ok={}", started.elapsed().as_millis(), read.is_ok());
+                        // Whoever waits for it gets it, also why there is none.
+                        drop(mine.ends(read));
+                    })
+                    .map_err(|e| {
+                        AgentError::new(
+                            ErrorCode::Internal,
+                            format!("The firewall could not be read: Dyno got no thread ({e})."),
+                        )
+                    })?;
+                joined
             }
-        }
-        if !st.reading {
-            st.reading = true;
-            let inner = self.inner.clone();
-            let spawned = std::thread::Builder::new().name("dyno-firewall".into()).spawn(move || {
-                let started = Instant::now();
-                let epoch = inner.epoch();
-                let r = inner.read_all();
-                log::info!(target: "dyno::firewall", "read done: ms={} ok={}", started.elapsed().as_millis(), r.is_ok());
-                let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.last = Some((Instant::now(), epoch, r));
-                st.reading = false;
-                st.generation += 1;
-                inner.done.notify_all();
-            });
-            if spawned.is_err() {
-                st.reading = false;
-                return Err(AgentError::new(
-                    ErrorCode::Internal,
-                    "The firewall could not be read: no thread was available.",
-                ));
-            }
-        }
-        let started_at = st.generation;
-        let (st, timeout) = self
-            .inner
-            .done
-            .wait_timeout_while(st, self.wait, |s| s.generation == started_at)
-            .unwrap_or_else(PoisonError::into_inner);
-        if timeout.timed_out() {
-            return Err(AgentError::new(
+        };
+        joined.waits(self.wait).unwrap_or_else(|| {
+            Err(AgentError::new(
                 ErrorCode::Busy,
                 "Still reading the firewall. Try Refresh in a moment.",
-            ));
-        }
-        st.last.as_ref().map_or_else(
-            || Err(AgentError::new(ErrorCode::Internal, "The firewall read left no result.")),
-            |(_, _, r)| r.clone(),
-        )
+            ))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Wants::{Anew, WhatIsKept};
 
     /// How long a test waits before it calls a run hung (a guard, never the expected wait).
     const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -346,7 +335,7 @@ mod tests {
             ],
             vec![RuleSource::Pf],
         );
-        let v = c.view().unwrap();
+        let v = c.view(WhatIsKept).unwrap().into_value();
         assert_eq!(v.sources.len(), 3);
         assert_eq!((v.sources[0].note.as_deref(), &v.sources[0].via), (None, &ReadVia::Local));
         assert!(v.sources[1].rules_hidden && v.sources[1].note.as_deref().unwrap().contains("failed"));
@@ -376,18 +365,13 @@ mod tests {
         FirewallSource::new(RuleSource::Nftables).with_rules(
             (0..rules)
                 .map(|i| dyno_core::firewall::FirewallRule {
-                    name: format!("rule {i}"),
-                    direction: dyno_core::firewall::RuleDirection::In,
-                    action: dyno_core::firewall::RuleAction::Allow,
-                    enabled: true,
-                    program: None,
-                    ports: Some("22".into()),
-                    addresses: None,
-                    profile: dyno_core::firewall::FirewallProfile::All,
-                    source: RuleSource::Nftables,
-                    group: None,
-                    service: None,
-                    protocol: None,
+                    ports: Reading::Available(Some("22".into())),
+                    ..dyno_core::firewall::FirewallRule::new(
+                        RuleSource::Nftables,
+                        format!("rule {i}"),
+                        dyno_core::firewall::RuleDirection::In,
+                        dyno_core::firewall::RuleAction::Allow,
+                    )
                 })
                 .collect(),
         )
@@ -396,7 +380,8 @@ mod tests {
     #[test]
     fn a_ready_helper_gives_the_rules_and_the_agent_says_so() {
         let (c, _, _) = bound(true, vec![Ok(HelperReply::Firewall(nft(2)))]);
-        let s = &c.view().unwrap().sources[0];
+        let view = c.view(WhatIsKept).unwrap();
+        let s = &view.value().sources[0];
         assert_eq!((s.rules.len(), &s.via, s.rules_hidden), (2, &ReadVia::Helper, false));
     }
 
@@ -406,7 +391,7 @@ mod tests {
         let lie = |via| HelperReply::Firewall(nft(1).with_via(via));
         let (c, _, _) = bound(true, vec![Ok(lie(ReadVia::Local))]);
         assert_eq!(
-            c.view().unwrap().sources[0].via,
+            c.view(WhatIsKept).unwrap().value().sources[0].via,
             ReadVia::Helper,
             "what the helper answered was read by the helper"
         );
@@ -418,7 +403,7 @@ mod tests {
         }
         let c = FirewallCentre::new(HelperHost::Macos, vec![(RuleSource::ApplicationFirewall, Box::new(Claims))], vec![]);
         assert_eq!(
-            c.view().unwrap().sources[0].via,
+            c.view(WhatIsKept).unwrap().value().sources[0].via,
             ReadVia::Local,
             "a reader of this computer was read locally"
         );
@@ -427,7 +412,8 @@ mod tests {
     #[test]
     fn a_caller_who_may_only_count_gets_the_counts_and_the_helper_is_still_the_reader() {
         let (c, _, _) = bound(true, vec![Ok(HelperReply::Firewall(nft(12).counts_only()))]);
-        let s = &c.view().unwrap().sources[0];
+        let view = c.view(WhatIsKept).unwrap();
+        let s = &view.value().sources[0];
         assert_eq!(
             (s.rule_count, s.rules.len(), s.rules_hidden, &s.via),
             (12, 0, true, &ReadVia::Helper)
@@ -441,23 +427,39 @@ mod tests {
             message: "nftables is not installed".into(),
         });
         let (c, _, _) = bound(true, vec![refused]);
-        let s = &c.view().unwrap().sources[0];
+        let view = c.view(WhatIsKept).unwrap();
+        let s = &view.value().sources[0];
         assert!(s.rules_hidden && s.rules.is_empty());
         assert_ne!(s.via, ReadVia::Helper);
         assert!(s.note.as_deref().unwrap().contains("nftables is not installed"), "{:?}", s.note);
+    }
+
+    /// After a failure the helper is left alone for a while. A person who reads again doesn't wait for that.
+    #[test]
+    fn read_again_asks_a_helper_that_was_left_alone() {
+        for (wants, wanted) in [(WhatIsKept, 0), (Anew, 3)] {
+            let (c, _, _) = bound(
+                true,
+                vec![Err(TransportError::Silent("late".into())), Ok(HelperReply::Firewall(nft(3)))],
+            );
+            let late = c.view(WhatIsKept).unwrap().into_value();
+            assert!(late.sources[0].via.asks_to_retry(), "{:?}", late.sources[0].via);
+            let view = c.view(wants).unwrap().into_value();
+            assert_eq!(view.sources[0].rules.len(), wanted, "{wants:?}");
+        }
     }
 
     #[test]
     fn turning_the_helper_on_makes_the_next_view_read_again_inside_the_reuse_window() {
         let (c, net, clock) = bound(false, vec![Ok(HelperReply::Firewall(nft(3)))]);
         assert!(
-            matches!(c.view().unwrap().sources[0].via, ReadVia::NeedsHelper { .. }),
+            matches!(c.view(WhatIsKept).unwrap().value().sources[0].via, ReadVia::NeedsHelper { .. }),
             "the helper is not there yet"
         );
         net.set(Mode::Up);
         // The kept view is younger than the reuse time, but the helper's standing changed: Ready now.
         clock.advance(Duration::from_secs(6));
-        let v = c.view().unwrap();
+        let v = c.view(WhatIsKept).unwrap().into_value();
         assert_eq!((&v.sources[0].via, v.sources[0].rules.len()), (&ReadVia::Helper, 3));
     }
 
@@ -470,7 +472,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
             s.spawn(|| {
-                let _ = tx.send(c.view());
+                let _ = tx.send(c.view(WhatIsKept));
             });
             // A guard, never the expected wait: a view that waits for the held lock does not answer at all.
             let answered = rx.recv_timeout(HANG_GUARD);
@@ -482,7 +484,7 @@ mod tests {
 
     #[test]
     fn no_reader_and_no_helper_source_is_an_unsupported_system() {
-        let e = FirewallCentre::new(HelperHost::Linux, vec![], vec![]).view().unwrap_err();
+        let e = FirewallCentre::new(HelperHost::Linux, vec![], vec![]).view(WhatIsKept).unwrap_err();
         assert_eq!(e.code, ErrorCode::Unsupported);
     }
 
@@ -502,8 +504,8 @@ mod tests {
             vec![(RuleSource::ApplicationFirewall, Box::new(Count(n.clone())))],
             vec![],
         );
-        c.view().unwrap();
-        c.view().unwrap();
+        c.view(WhatIsKept).unwrap();
+        c.view(WhatIsKept).unwrap();
         assert_eq!(n.load(Ordering::SeqCst), 1);
     }
 
@@ -516,24 +518,27 @@ mod tests {
                 Ok(FirewallSource::new(RuleSource::WindowsFirewall))
             }
         }
-        let (go, wait_for) = std::sync::mpsc::channel();
-        let c = FirewallCentre::with_wait(
-            HelperHost::Windows,
-            vec![(RuleSource::WindowsFirewall, Box::new(Gate(std::sync::Mutex::new(wait_for))))],
-            vec![],
-            Duration::from_millis(30),
-        );
-        assert_eq!(c.view().unwrap_err().code, ErrorCode::Busy);
-        assert_eq!(
-            c.view().unwrap_err().code,
-            ErrorCode::Busy,
-            "a second request does not start a second read"
-        );
-        go.send(()).unwrap();
-        let got = paddock_testkit::poll_for(Duration::from_secs(20), || c.view().ok());
-        assert_eq!(
-            got.expect("the finished read is served").sources[0].source,
-            RuleSource::WindowsFirewall
-        );
+        for first in [WhatIsKept, Anew] {
+            let (go, wait_for) = std::sync::mpsc::channel();
+            let c = FirewallCentre::with_wait(
+                HelperHost::Windows,
+                vec![(RuleSource::WindowsFirewall, Box::new(Gate(std::sync::Mutex::new(wait_for))))],
+                vec![],
+                Duration::from_millis(30),
+            );
+            assert_eq!(c.view(first).unwrap_err().code, ErrorCode::Busy);
+            assert_eq!(
+                c.view(Anew).unwrap_err().code,
+                ErrorCode::Busy,
+                "a second request does not start a second read"
+            );
+            go.send(()).unwrap();
+            // No second `go`: another read would never end.
+            let got = paddock_testkit::poll_for(Duration::from_secs(60), || c.view(Anew).ok());
+            assert_eq!(
+                got.expect("the finished read is served").value().sources[0].source,
+                RuleSource::WindowsFirewall
+            );
+        }
     }
 }

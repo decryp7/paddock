@@ -2,7 +2,9 @@
 
 use gpui::component::{Icon, IconName};
 use gpui::theme::{TextSize, Theme};
-use gpui::{div, px, App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful, Styled};
+use gpui::{
+    div, px, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful, Styled,
+};
 
 /// Text in a size of the design guide.
 pub(crate) fn text(size: TextSize) -> Div {
@@ -27,7 +29,6 @@ pub(crate) fn said(size: TextSize, words: impl Into<SharedString>) -> Div {
 }
 
 /// The title of a page, with a line of words below it.
-#[expect(dead_code, reason = "the first page that uses it takes this line away")]
 pub(crate) fn heading(title: &'static str, about: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
     column(t.space.s0)
@@ -37,7 +38,6 @@ pub(crate) fn heading(title: &'static str, about: impl Into<SharedString>, cx: &
 }
 
 /// A frame around a part of a page.
-#[expect(dead_code, reason = "the first page that uses it takes this line away")]
 pub(crate) fn card(cx: &App) -> Div {
     let t = Theme::get(cx);
     column(t.space.s3)
@@ -49,7 +49,6 @@ pub(crate) fn card(cx: &App) -> Div {
 }
 
 /// The title of a part of a page.
-#[expect(dead_code, reason = "the first page that uses it takes this line away")]
 pub(crate) fn title(words: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
     said(t.text.subtitle, words).font_weight(FontWeight::SEMIBOLD)
@@ -104,4 +103,11 @@ pub(crate) fn badge(words: impl Into<SharedString>, tone: Tone, cx: &App) -> Div
         .bg(back)
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
+}
+
+/// `drawn` as high as its value, or `high` as long as something stands in the place of the value.
+pub(super) fn in_place(is_there: bool, high: Pixels, drawn: AnyElement) -> AnyElement {
+    let body = div().flex_none().w_full().min_h(px(0.0)).child(drawn);
+    let body = if is_there { body } else { body.h(high) };
+    body.into_any_element()
 }

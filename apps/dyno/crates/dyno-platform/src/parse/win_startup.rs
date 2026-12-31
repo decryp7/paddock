@@ -401,7 +401,6 @@ fn registry_entries(
             command,
             location: src.location(),
             state: approved_state_of(reads, src.hive, src.approved_key(), &value.name),
-            publisher: None,
             impact: not_measured(),
         });
     }
@@ -438,7 +437,6 @@ fn folder_entries(reads: &Reads, kind: FolderKind, read: &FolderRead) -> (Vec<St
             exe,
             location: kind.location(),
             state: approved_state_of(reads, kind.approved_hive(), Some(ApprovedKey::StartupFolder), &file.name),
-            publisher: None,
             impact: not_measured(),
         });
     }
@@ -582,7 +580,6 @@ mod tests {
         assert_eq!(e.exe.as_deref(), Some("C:\\Apps\\Spotify.exe"));
         assert_eq!(e.location, StartupLocation::UserRunKey);
         assert_eq!(e.state, StartupState::Enabled);
-        assert_eq!(e.publisher, None, "signers are not read in 1.1.1");
         assert_eq!(e.impact.rating, ImpactRating::NotMeasured);
         assert!(a.unavailable.is_empty() && !a.all_failed);
         assert_eq!(a.sources.len(), RegSource::ALL.len() + FolderKind::ALL.len());

@@ -33,7 +33,7 @@ pub enum Push {
     /// How a disk scan goes.
     DiskScan(Box<DiskScanStatus>),
     /// The volumes that are mounted now.
-    DiskVolumes(Vec<Volume>),
+    DiskVolumes(dyno_core::process::ListOrReason<Volume>),
     /// How a job of the agent goes (the app's own jobs come from its [`paddock_jobs::JobRegistry`]).
     Job(Box<paddock_jobs::JobSnapshot>),
     /// The values of the tray popup. Only sent while it is open.
@@ -65,11 +65,8 @@ pub trait Front: Send + Sync {
     fn tell(&self, push: Push);
     /// Puts a message into the app's own list of notices.
     fn post(&self, notice: NewNotice);
-    /// Shows a notification of the system.
-    ///
-    /// # Errors
-    /// The system did not take it, and why.
-    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+    /// What the message with this cause was about is over: the message goes.
+    fn over(&self, cause: String);
 }
 
 /// What the system's save dialog says.
@@ -117,7 +114,7 @@ pub(crate) mod fake {
         pub popover: AtomicBool,
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
-        pub notified: Mutex<Vec<(String, String)>>,
+        pub over: Mutex<Vec<String>>,
     }
 
     impl FakeFront {
@@ -148,9 +145,8 @@ pub(crate) mod fake {
         fn post(&self, notice: NewNotice) {
             self.posted.lock().unwrap().push(notice);
         }
-        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-            self.notified.lock().unwrap().push((title.into(), body.into()));
-            Ok(())
+        fn over(&self, cause: String) {
+            self.over.lock().unwrap().push(cause);
         }
     }
 

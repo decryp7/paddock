@@ -161,14 +161,14 @@ saying why, never an empty screen.
 - **Sleep**: what keeps the computer awake (`pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list`) and what woke it
   (`pmset -g log`, `powercfg /lastwake`). Windows lists blockers only to administrators and says so.
 - **Boot**: how long each start-up took until the desktop settled (recorded by the agent from now on), a sentence comparing the last
-  one with the usual, and on Linux and Windows what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
+  recorded one with the usual, and on Linux and Windows which start-up the system measured last, how long it says it took, and what slowed it (`systemd-analyze blame`, Diagnostics-Performance events). macOS keeps
   no breakdown and says so.
 - **Apps**: bytes received and sent per app (the OS's counters; macOS) and energy impact per app (macOS `top`); Windows and Linux say
   why there is no energy number.
 - **GPU**: GPU use per process (macOS accelerator client time, Windows GPU Engine counters, NVIDIA `nvidia-smi pmon`); Linux with
   other graphics says it needs the vendor's tool.
 - **Files**: large and duplicate files in a folder you choose. Duplicates are matched by SHA-256 after size and the first 64 KiB.
-  View only: Dyno lists them and opens their location; it removes nothing.
+  View only: Dyno lists them with their folder; it opens, moves and removes nothing.
 - **Inventory**: the installed software next to the hardware; **Export report** saves Markdown or JSON where you choose.
 - **Maintenance**: windows (days and times) when Dyno's heavier background work may run: reading the OS logs and
   change recording. A click always runs.
@@ -182,7 +182,7 @@ saying why, never an empty screen.
 
 **Built** (view only). `Health` returns a score and grade with reasons (no fix buttons). `StartupEntries` lists what starts at
 login (Windows: not wired yet; macOS: launch agents, and login items through the privileged helper (Dyno 1.1.0; without it the page says they need administrator rights); Linux: autostart and user units), with a filter that hides
-the operating system's entries and signed apps. Dyno does not enable or disable an entry.
+the operating system's entries. Dyno does not enable or disable an entry.
 
 ## Throttling, hardware life and what is normal
 
@@ -364,6 +364,8 @@ and `dyno wake-schedule`.
   while a program runs, or while the computer is busy (up to 7 days with `dyno awake on --for`). The hold ends if Dyno restarts.
 - **Idle and timed actions:** sleep, hibernate (Windows and Linux) or shut down after the computer has been truly idle for a
   while, or at a time of day, by the OS's normal path and never forced. Off by default; a countdown with Cancel comes first.
+  Shutting down (and hibernating on Linux) needs Dyno to be running, because somebody has to be able to see the countdown; turn on "Start at login"
+  for that. An action whose time passed while the computer slept or was off is not made up for: Dyno waits for its next time and says so.
 - **Scheduled wakes:** wake this computer at a time you choose, keep it awake for a while, wake chosen computers and run one
   fixed task. Off until you turn it on in Settings; on macOS and Linux the administrator helper sets the wake.
 - **Wake-on-LAN:** save other computers and wake them, or test whether one wakes; a check of this computer says whether it can
@@ -407,7 +409,7 @@ a memory cap and quarantine) are built and listed in Settings; they are sensors 
   leaves the computer until Search, which opens your browser.
 - **Search file hash on VirusTotal**: Dyno computes the SHA-256 on your computer, shows it, and on a click opens VirusTotal's page
   for that hash. Nothing is uploaded.
-- **Startup filter** (Health): hide the operating system's entries and signed apps, with counts; remembered.
+- **Startup filter** (Health): hide the operating system's entries, with a count; remembered.
 - **Network changes on the timeline**: Wi-Fi joins and leaves, VPN up and down, IPv4 address changes.
 ## Later
 

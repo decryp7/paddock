@@ -226,3 +226,19 @@ fn a_reason_can_be_copied(cx: &mut TestAppContext) {
         assert!(why.contains(&text) && !text.is_empty(), "old {old}: {text:?}");
     }
 }
+
+/// A page asks again when it opens, and the answer comes at once. A click in between hits what the person pointed at only when nothing moves.
+#[gpui::test]
+fn a_value_stays_in_its_place_while_a_newer_one_is_read(cx: &mut TestAppContext) {
+    let app = Seen::new(cx);
+    let at = date(2026, 12, 31).at(14, 28, 0, 0);
+    app.change(|page| page.read.came("42", at));
+    let before = app.page.bounds("value").unwrap();
+    app.change(|page| page.read.asks());
+    assert_eq!(app.page.bounds("value"), Some(before));
+    let words = app.page.bounds("page-above").unwrap();
+    assert!(words.top() >= before.bottom(), "they cover nothing");
+    assert!(words.bottom() <= app.page.frame().bottom());
+    app.change(|page| page.read.came("43", at));
+    assert_eq!(app.page.bounds("value"), Some(before));
+}
