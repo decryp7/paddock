@@ -51,28 +51,6 @@ impl Default for Sampling {
     }
 }
 
-/// The optional local web page / API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct WebApi {
-    /// Off by default.
-    pub enabled: bool,
-    /// Port (1024–65 535).
-    pub port: u16,
-    /// Listen on the LAN (opt-in; requires TLS and the access key).
-    pub lan: bool,
-}
-
-impl Default for WebApi {
-    fn default() -> Self {
-        WebApi {
-            enabled: false,
-            port: 47_800,
-            lan: false,
-        }
-    }
-}
-
 /// All settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -88,8 +66,6 @@ pub struct Settings {
     pub retention: Retention,
     /// Alerts.
     pub alerts: AlertSettings,
-    /// Local web API.
-    pub web_api: WebApi,
     /// The dashboard's widgets and presets on the grid (ADR 0044), under its own key `dashboardGrid`. Edited only through
     /// `EditWidgetLayout` (a saved `Settings` never replaces it). Absent in a file written by Dyno 1.0: [`Settings::normalised`]
     /// then builds it from `dashboard_v1`.
@@ -166,7 +142,6 @@ impl Default for Settings {
             sampling: Sampling::default(),
             retention: Retention::default(),
             alerts: AlertSettings::default(),
-            web_api: WebApi::default(),
             dashboard: Default::default(),
             dashboard_v1: None,
             menu_bar: Default::default(),
@@ -216,7 +191,6 @@ impl Settings {
         self.power = self.power.normalised();
         self.alerts = self.alerts.clamped();
         self.baselines = self.baselines.clamped();
-        self.web_api.port = self.web_api.port.max(1024);
         self.alarms = self.alarms.clamped();
         self.ip_lookup = self.ip_lookup.normalised();
         self.custom_alerts = crate::alarms::custom::normalise_rules(self.custom_alerts);
@@ -293,6 +267,14 @@ mod tests {
         assert_eq!(parse("{}").0, Settings::default());
     }
 
+    /// An earlier Dyno wrote them, and nothing ever read them.
+    #[test]
+    fn the_settings_of_the_web_page_that_never_came_are_left_out() {
+        let (s, w) = parse(r#"{"launchAtLogin":true,"webApi":{"enabled":true,"port":80,"lan":true}}"#);
+        assert!(w.is_none() && s.launch_at_login);
+        assert!(serde_json::to_value(&s).unwrap().get("webApi").is_none());
+    }
+
     #[test]
     fn damage_and_newer_versions_fall_back() {
         let (s, w) = parse("{not json");
@@ -312,13 +294,9 @@ mod tests {
             process_interval_ms: 999_999,
             helper_sweep_ms: Some(1),
         };
-        s.web_api.port = 80;
         let n = s.normalised();
         assert_eq!((n.sampling.interval_ms, n.sampling.process_interval_ms), (500, 30_000));
         assert_eq!(n.sampling.helper_sweep_ms, Some(2_000));
-        assert_eq!(n.web_api.port, 1024);
-        let j = serde_json::to_value(Settings::default()).unwrap();
-        assert_eq!(j["webApi"]["port"], 47_800);
     }
 
     #[test]

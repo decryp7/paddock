@@ -13,8 +13,7 @@
 //! the same token and speaks the same `Request`/`Reply` frames, so a request added for the app is available to the CLI
 //! without new server code, and every handler keeps validating its arguments because it cannot know who is asking.
 //! The CLI must therefore check `protocolVersion` in `agent.json` before connecting and say "update Dyno" when it is
-//! newer than the CLI knows. The optional local web API (`Settings.webApi`) is a separate, opt-in adapter that maps
-//! HTTP onto these same requests; it is not a second protocol.
+//! newer than the CLI knows.
 
 use crate::agent::{lock, JobSlot, Pending, ScanSlot, Shared, Sub, VolumesSlot};
 use crate::discovery::Discovery;
