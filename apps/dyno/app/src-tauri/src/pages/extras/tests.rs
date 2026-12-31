@@ -453,7 +453,8 @@ fn another_search_takes_the_place_of_the_one_that_waits(cx: &mut TestAppContext)
     };
     stage.until("the first search waits", || main.shows("Cancel") && searches().len() == 1);
     main.click("1 GB");
-    stage.cx.run_until_parked();
+    // The agent takes the second one only when it has heard that the first one is cancelled.
+    stage.until("the second search waits", || searches().len() == 2);
     drop(goes_on);
     stage.until("the second one has ended", || {
         main.shows("row-1") && !main.shows("Cancel") && searches().len() == 2
