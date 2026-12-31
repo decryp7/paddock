@@ -7,7 +7,7 @@ use crate::testrig::{FakeLogin, InProcess};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
-use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
+use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::FakeToaster;
 use paddock_testkit::wait::wait_until;
