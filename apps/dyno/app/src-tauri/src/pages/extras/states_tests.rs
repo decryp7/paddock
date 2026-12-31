@@ -337,12 +337,12 @@ fn the_report_is_saved_as_json_or_says_why_not(cx: &mut TestAppContext) {
         stage.cx.simulate_new_path_selection(|_| Some(to));
     };
     saves(tmp.path().join("no-such-folder").join("software.json"));
-    stage.until("it is said why not", || main.shows("report-refused"));
-    assert!(!main.shows("report-saved") && main.shows("Export report…"));
+    stage.until("it is said why not", || main.shows("file-refused"));
+    assert!(!main.shows("file-saved") && main.shows("Export report…"));
     let wanted = tmp.path().join("software.json");
     saves(wanted.clone());
-    stage.until("it is said where it is", || main.shows("report-saved"));
-    assert!(!main.shows("report-refused"));
+    stage.until("it is said where it is", || main.shows("file-saved"));
+    assert!(!main.shows("file-refused"));
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(wanted).unwrap()).unwrap();
     assert!(saved.to_string().contains("plotter"), "{saved}");
 }
