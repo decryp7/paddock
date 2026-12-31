@@ -484,6 +484,9 @@ pub(crate) fn at_login(data: &Path) {
     std::fs::write(Dirs::at(data).settings(), r#"{"launchAtLogin":true}"#).unwrap();
 }
 
+/// What happens once.
+type Once = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// A start-at-login that writes down what it was asked and touches no real registration.
 #[derive(Clone)]
 pub(crate) struct FakeLogin {
@@ -493,7 +496,7 @@ pub(crate) struct FakeLogin {
     pub refused: Option<String>,
     pub in_appimage: bool,
     /// Taking the service away ends its agent, as macOS does.
-    pub ends: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    pub ends: Once,
     /// The next registration fails with this.
     pub fails: Arc<Mutex<Option<String>>>,
     /// A registration waits until it is cancelled.
