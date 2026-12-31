@@ -104,7 +104,8 @@ In this order. What people look at comes first, because every later change is a 
 
    A test that passed only at its second try (FLAKY) counts as red for the tag. When the landing accepts the run all the same (`./dev ci verdict --landing --workflow ci.yml --sha <commit>`), land first
    (step 7), because the landing waits for every unfinished run of its commit. Then run the failed tests (`--input since_run=<run>`), and after them the whole run again. A rehearsal starts again, whole.
-   Never "Run failed jobs again" in these two runs: a run with a second try can't count for the tag.
+   When a machine was the cause and not a test, run the failed jobs again once. The tag accepts that only for a few causes, so ask before you land:
+   `./dev ci verdict --tag --app dyno --workflow ci.yml --sha <commit>`. Without "full green" the whole run is due again.
 7. When the run of `ci.yml` is green, land with `./dev land <branch>@<commit>`. It takes that run and adds no commit.
 8. With the packages of the second rehearsal: the commit, one start and one quit on each system. The checks of step 4 still count when only texts and `docs/gates.toml` changed since; after a change of a program, those that it can touch are due again.
 9. Ask for the tag on that same commit ("Releasing from a tag" below).
