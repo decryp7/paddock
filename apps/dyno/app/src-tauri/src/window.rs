@@ -1,7 +1,7 @@
 //! The main window: the sidebar, the page that is open, and the status bar.
 
 use crate::data;
-use crate::pages::{self, Place};
+use crate::pages::{self, Go, Place};
 use dyno_core::widgets::popover_values::Navigate;
 use gpui::{
     div, AnyView, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
@@ -19,7 +19,7 @@ pub struct Main {
     page: AnyView,
     faults: Entity<health::Status>,
     jobs: Entity<jobs::Status>,
-    _hears: [Subscription; 2],
+    _hears: [Subscription; 3],
 }
 
 impl Main {
@@ -33,6 +33,10 @@ impl Main {
     ) -> Self {
         let sidebar = cx.new(|cx| Sidebar::new(pages::entries(), cx));
         let chosen = cx.subscribe_in(&sidebar, window, |main, _, Chosen(id), window, cx| {
+            // The line of a page that has none of its own was marked, and the page is open already.
+            if main.place.inside == Some(*id) {
+                return;
+            }
             if let Some(place) = pages::place(id) {
                 main.open(place, window, cx);
             }
@@ -43,6 +47,7 @@ impl Main {
             link.read(cx).started().shell.take_navigation();
             main.navigate(*to, window, cx);
         });
+        let goes = cx.subscribe_in(&link, window, |main, _, Go(place), window, cx| main.go(place.id, window, cx));
         #[expect(clippy::expect_used, reason = "the list of pages is fixed, and a test opens each")]
         let place = pages::place("dashboard").expect("the first page");
         let mut main = Self {
@@ -52,7 +57,7 @@ impl Main {
             page: place.open(window, cx),
             faults: cx.new(|cx| health::Status::new(faults, cx)),
             jobs: cx.new(|cx| jobs::Status::new(work, cx)),
-            _hears: [chosen, told],
+            _hears: [chosen, told, goes],
         };
         if let Some(to) = link.read(cx).started().shell.take_navigation() {
             main.navigate(to, window, cx);
