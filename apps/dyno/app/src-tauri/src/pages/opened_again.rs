@@ -36,7 +36,7 @@ fn all_answered(stage: &Stage, id: &str) {
     stage.until(id, || stage.cx.update(|cx| cx.global::<Heard>().waiting.is_empty()));
 }
 
-fn stage(cx: &TestAppContext) -> (Stage, Page) {
+pub(super) fn stage(cx: &TestAppContext) -> (Stage, Page) {
     let stage = Stage::new(cx);
     stage.agent.tools("linux", Tools::new([("dpkg-query", "player\t1.0\n")]));
     stage.cx.update(|cx| cx.set_global(Heard::default()));
@@ -60,7 +60,7 @@ fn page_of(id: &'static str) -> &'static str {
 }
 
 /// Opens each page and each tab, and hands over its id with what it asked.
-fn each_page(stage: &Stage, main: &Page, mut looks: impl FnMut(&'static str, Vec<&'static str>)) {
+pub(super) fn each_page(stage: &Stage, main: &Page, mut looks: impl FnMut(&'static str, Vec<&'static str>)) {
     for place in &PLACES {
         let ids: Vec<_> = match place.id {
             "extras" => extras::TABS.iter().map(|tab| tab.id).collect(),

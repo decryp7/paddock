@@ -17,7 +17,7 @@ use gpui::number::{Region, Thousand};
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
-    div, img, px, relative, App, Context, Div, FontWeight, InteractiveElement, ObjectFit, ParentElement, SharedString,
+    div, img, px, relative, App, Context, Div, FontWeight, InteractiveElement, ObjectFit, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage,
 };
 use jiff::tz::TimeZone;
@@ -146,7 +146,7 @@ fn metric(n: usize, r: &KindResult, m: &BenchMetric, older: &[BenchRun], against
 
 impl Benchmarks {
     /// The run at this place of the saved ones.
-    pub(super) fn result_card(&self, runs: &[BenchRun], at: usize, cx: &Context<Self>) -> Div {
+    pub(super) fn result_card(&self, runs: &[BenchRun], at: usize, cx: &Context<Self>) -> Stateful<Div> {
         let (run, older) = (&runs[at], &runs[at + 1..]);
         let t = *Theme::get(cx);
         let region = Region::get(cx);
@@ -168,7 +168,9 @@ impl Benchmarks {
             "Each bar shows the range of a number's repetitions, on a scale from 0 to the highest repetition or your best earlier run, \
                       whichever is larger. The mark is the median.";
         let results = run.results.iter().enumerate();
+        // What stands in it belongs to this run: "Retry" of another one is another button.
         card(cx)
+            .id(SharedString::from(format!("run {}", run.id)))
             .child(head)
             .children(self.running(cx).map(|_| small(earlier, cx)))
             .children(run.old_way.then(|| small(old, cx)))

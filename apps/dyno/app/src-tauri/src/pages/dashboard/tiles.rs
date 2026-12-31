@@ -224,7 +224,7 @@ pub(crate) fn draw_score(id: &str, score: &Score, cx: &App) -> Div {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .child(title.child(parts::said(t.text.body, r.title.clone())))
+                    .child(title.child(parts::said(t.text.body, r.title.clone()).max_w_full()))
                     .child(muted(r.detail.clone(), cx)),
             )
             .children(costs)

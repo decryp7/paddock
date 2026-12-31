@@ -16,11 +16,11 @@ use dyno_core::jobs::{JobKind, JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::switch::Switch;
 use gpui::component::{Disableable, IconName};
 use gpui::font::MONO;
 use gpui::number::Region;
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{
     div, px, AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
 };

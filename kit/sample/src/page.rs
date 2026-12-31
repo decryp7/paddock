@@ -3,14 +3,14 @@
 use crate::card::{card, column, hero, row, status, text};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::switch::Switch;
 use gpui::font::MONO;
 use gpui::number::{Region, Thousand};
 use gpui::path::path;
 use gpui::theme::{Density, Look, Scheme, TextSize, Theme};
+use gpui::toggle::Checkbox;
+use gpui::toggle::Switch;
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
     px,

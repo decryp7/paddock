@@ -13,6 +13,8 @@ pub mod agent_start;
 mod ai_access;
 pub mod app;
 pub mod background;
+#[cfg(test)]
+mod bans;
 pub mod breadcrumb;
 pub mod commands;
 pub mod crash_reports;

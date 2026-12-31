@@ -132,7 +132,8 @@ fn faults(name: &str, source: &str) -> Vec<String> {
     found
 }
 
-fn sources(folder: &Path, within: &str, found: &mut Vec<(String, String)>) {
+/// The files of the program below `folder`, without its tests, each with its name and what stands in it.
+pub(crate) fn sources(folder: &Path, within: &str, found: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         let name = format!("{within}{}", path.file_name().unwrap().to_str().unwrap());
