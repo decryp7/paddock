@@ -84,6 +84,7 @@ fn replaces(new: &Push, old: &Push) -> bool {
     match (new, old) {
         (Push::WidgetLayout(new), Push::WidgetLayout(old)) => new == old,
         (Push::Job(new), Push::Job(old)) => new.id == old.id,
+        (Push::DiskScan(new), Push::DiskScan(old)) => new.scan == old.scan,
         _ => std::mem::discriminant(new) == std::mem::discriminant(old),
     }
 }
@@ -166,6 +167,45 @@ mod tests {
         assert!(matches!(&waited.newest[0], Push::Live(u) if u.overhead.agent_cpu == 30.0));
         assert_eq!(waited.missed, Missed::default());
         assert!(bridge.take().newest.is_empty());
+    }
+
+    /// Two scans run at once, and one of them ends: the news of the other one must not take that away.
+    #[test]
+    fn the_end_of_one_disk_scan_is_not_replaced_by_another_scan() {
+        use dyno_core::disk::scan::{DiskScanStatus, DiskTarget, ScanPhase, ScanProgress, ScanState};
+        let news = |scan, state| {
+            Push::DiskScan(Box::new(DiskScanStatus {
+                scan,
+                seq: 1,
+                name: "x".into(),
+                target: DiskTarget::Folder { path: "/x".into() },
+                volume: None,
+                state,
+                phase: ScanPhase::ReadingFolders,
+                progress: ScanProgress::default(),
+                truncated: false,
+                unreadable_first: Vec::new(),
+                needs_full_disk_access: false,
+                items_per_second: None,
+                eta_seconds: None,
+                hidden_bytes: None,
+                scanned_at: None,
+                origin: Default::default(),
+                changed_bytes: None,
+                replaces: None,
+                not_saved: None,
+            }))
+        };
+        let (bridge, _called) = Bridge::new(Box::new(|_, _| Ok(())));
+        for (scan, state) in [(1, ScanState::Running), (1, ScanState::Done), (2, ScanState::Running)] {
+            bridge.tell(news(scan, state));
+        }
+        let waited = bridge.take().newest;
+        let states = waited.iter().filter_map(|p| match p {
+            Push::DiskScan(s) => Some((s.scan, s.state.clone())),
+            _ => None,
+        });
+        assert_eq!(states.collect::<Vec<_>>(), [(1, ScanState::Done), (2, ScanState::Running)]);
     }
 
     /// An old reading must not end the trouble that came after it.
