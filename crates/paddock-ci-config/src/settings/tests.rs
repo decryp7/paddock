@@ -484,3 +484,9 @@ fn a_release_run_is_a_tag_a_rehearsal_or_a_strict_download_setting_and_nothing_e
         assert_eq!(why(&[("PADDOCK_DEV_DOWNLOAD", branch)]), None, "{branch:?}");
     }
 }
+
+/// Planted for the live proof of roadmap 1994: it always fails, and the next commit takes it out.
+#[test]
+fn planted_red_for_the_live_proof_of_1994() {
+    assert_eq!(ci_prefix("Linux", "x86_64"), "planted: roadmap 1994");
+}
