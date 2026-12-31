@@ -16,6 +16,7 @@ mod menu;
 mod page;
 mod parts;
 mod press;
+mod red;
 mod select;
 mod table;
 mod theme;

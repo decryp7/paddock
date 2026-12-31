@@ -57,7 +57,7 @@ pub(crate) fn counts(press: &MouseDownEvent, thing: String, window: &Window, cx:
         return true;
     };
     if press.click_count > 1 {
-        return first.contains(&thing);
+        return first.contains(&thing) && !crate::red::red("second-never");
     }
     first.push(thing);
     true
@@ -230,7 +230,7 @@ pub(crate) fn hears(window: &mut Window, cx: &mut App) -> impl IntoElement + use
                     let firsts = &mut cx.default_global::<Firsts>().0;
                     firsts.retain(|w, _| *w == id || open.contains(w));
                     let first = firsts.entry(id).or_default();
-                    if e.click_count < 2 {
+                    if e.click_count < 2 && !crate::red::red("first-kept") {
                         first.clear();
                     }
                     let presses = &mut cx.default_global::<Presses>().0;
@@ -307,7 +307,10 @@ pub trait Clicks: ParentElement + Sized {
         does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         let (others, ear) = click(means, does);
-        self.others(others).child(Ear { row: Some(row), ..ear })
+        self.others(others).child(Ear {
+            row: Some(row).filter(|_| !crate::red::red("cross-own")),
+            ..ear
+        })
     }
 }
 
@@ -443,7 +446,7 @@ impl Element for Ear {
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
             DispatchPhase::Capture => was.borrow_mut().one = None,
             DispatchPhase::Bubble if e.button == MouseButton::Left && at.is_hovered(window) => {
-                if counts(e, thing.clone(), window, cx) {
+                if crate::red::red("thing-any") || counts(e, thing.clone(), window, cx) {
                     was.borrow_mut().one = Some((nth, means.clone(), e.clone()));
                 }
             }

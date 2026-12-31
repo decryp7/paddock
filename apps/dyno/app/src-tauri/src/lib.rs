@@ -39,6 +39,7 @@ pub mod popover;
 pub mod power_menu;
 mod pulse;
 pub mod quit;
+pub mod red;
 pub mod report;
 pub mod service_ops;
 pub mod shell;

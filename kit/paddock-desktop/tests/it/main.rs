@@ -20,6 +20,7 @@ mod menus;
 mod notices;
 mod palette;
 mod past;
+mod red;
 mod report;
 mod save;
 mod screens;

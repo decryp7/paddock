@@ -777,7 +777,7 @@ impl<R: Rows> Table<R> {
                 cx.listener(move |table, e: &MouseDownEvent, window, cx| {
                     // A row that has come under the pointer since the first click is neither chosen nor opened.
                     let row = format!("{} {id:?}", cx.entity_id());
-                    if !counts(e, row, window, cx) {
+                    if !crate::red::red("row-any") && !counts(e, row, window, cx) {
                         return;
                     }
                     table.focus.focus(window, cx);
