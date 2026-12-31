@@ -265,6 +265,7 @@ fn repair_the_service(link: Arc<AgentLink>, ops: Arc<ServiceOps>, login: Arc<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dto::AgentState;
     use crate::front::fake::FakeFront;
     use crate::front::Push;
     use crate::link::machine::Phase;
@@ -503,12 +504,11 @@ mod tests {
     #[test]
     fn a_window_that_opens_late_is_told_how_the_agent_is() {
         let rig = started_with(|_| (), |l| l);
-        wait_until("the link is connected", || rig.started.link.connected());
-        rig.front.take();
+        let running = |p: &Push| matches!(p, Push::Agent(a) if a.state == AgentState::Running);
+        // The news itself comes a moment after the link is connected. From here on only a repeat can tell the window.
+        wait_until("the news that the agent runs is over", || rig.front.take().iter().any(running));
         rig.front.show_window(true);
-        wait_until("the window hears of the agent", || {
-            rig.front.take().iter().any(|p| matches!(p, Push::Agent(_)))
-        });
+        wait_until("the window hears of the agent", || rig.front.take().iter().any(running));
     }
 
     /// Once per start where a service runs the agent. Windows has none; there the app's own entry is written by the first run and again when

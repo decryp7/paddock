@@ -132,7 +132,12 @@ fn contract_one_agent_then_quit(l: &dyn Launcher, starts: &dyn Fn() -> usize) {
     l.close();
     // clock: expires — the stand-in agent, which does not end by itself
     l.finish(Duration::from_millis(200));
-    assert!(matches!(l.child(), Child::Exited { .. }), "ended by the quit: {:?}", l.child());
+    // A stand-in that nobody ends comes to its own end, with 0.
+    assert!(
+        matches!(l.child(), Child::Exited { code } if code != Some(0)),
+        "ended by the quit: {:?}",
+        l.child()
+    );
     assert!(l.launch().is_err(), "a closed launcher starts nothing");
     assert_eq!(starts(), 1);
 }
