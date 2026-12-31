@@ -936,6 +936,33 @@ impl Probe for PidProbe {
 
 // ---- --ci-run ----
 
+/// The server that a run is on, for a [`RunLook`].
+pub struct OnServer<'a> {
+    /// The connection.
+    pub http: &'a mut dyn Http,
+    /// The server's address.
+    pub server: &'a str,
+    /// The repository, `owner/name`.
+    pub repo: &'a str,
+    /// The token; never printed.
+    pub token: &'a str,
+}
+
+/// What a look at a run that goes on found.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// What ends the wait; the run goes on.
+    pub told: Option<String>,
+    /// Lines for the person who waits; they end nothing.
+    pub notes: Vec<String>,
+}
+
+/// Looks at a run while it goes on, at every look of the wait. What is worth an early end is the caller's to say, not the wait's.
+pub trait RunLook {
+    /// `run` is the server's answer about the run.
+    fn look(&mut self, on: OnServer<'_>, run: &Value) -> Seen;
+}
+
 /// Waits for a Gitea Actions run to complete.
 pub struct CiRunProbe<'a> {
     http: &'a mut dyn Http,
@@ -947,8 +974,8 @@ pub struct CiRunProbe<'a> {
     /// Looks in a row that Gitea refused the token after `good_looks` > 0: held, not failed ([`REFUSED_HOLD_LOOKS`]).
     refused_in_a_row: u32,
     notes: Vec<String>,
-    /// Looks for the first real red while the run goes on; `None`: the wait is for the run's end.
-    first_red: Option<(crate::ci_runs::first_red::Watch, crate::ci_runs::first_red::Reaches<'a>)>,
+    /// What may end the wait while the run goes on; `None`: the wait is for the run's end.
+    look: Option<&'a mut dyn RunLook>,
     /// The server and the repository, for the reader of the jobs.
     at: (String, String),
 }
@@ -976,24 +1003,28 @@ impl<'a> CiRunProbe<'a> {
             good_looks: 0,
             refused_in_a_row: 0,
             notes: Vec::new(),
-            first_red: None,
+            look: None,
             at: (server.to_string(), repo.to_string()),
         }
     }
 
-    /// The same wait, ended also by the first job that is really red ([`crate::ci_runs::first_red`]). `touched` says what a trial changed.
-    pub fn telling(mut self, touched: crate::ci_runs::first_red::Reaches<'a>) -> CiRunProbe<'a> {
-        self.first_red = Some((crate::ci_runs::first_red::Watch::default(), touched));
+    /// The same wait, ended also by what `look` tells of.
+    pub fn telling(mut self, look: &'a mut dyn RunLook) -> CiRunProbe<'a> {
+        self.look = Some(look);
         self
     }
 
-    /// The first real red among the jobs that have ended so far, if this wait tells of one.
+    /// What the caller's look tells of the run so far, if this wait ends early at all.
     fn red_so_far(&mut self, run: &Value) -> Option<String> {
-        let (watch, touched) = self.first_red.as_mut()?;
-        let mut client = crate::ci_runs::client::Client::new(&mut *self.http, &self.at.0, &self.at.1, &self.token);
-        let look = watch.look(&mut client, &crate::ci_runs::client::RunInfo::from_json(run), *touched);
-        self.notes.extend(look.notes);
-        look.red.map(|red| red.line())
+        let on = OnServer {
+            http: &mut *self.http,
+            server: &self.at.0,
+            repo: &self.at.1,
+            token: &self.token,
+        };
+        let seen = self.look.as_mut()?.look(on, run);
+        self.notes.extend(seen.notes);
+        seen.told
     }
 
     /// A 401 after good looks: the token is not wrong (it worked), so the wait holds up to [`REFUSED_HOLD_LOOKS`] looks in a row,
@@ -1586,8 +1617,8 @@ pub struct Env<'a> {
     pub files: &'a dyn Files,
     /// HTTP.
     pub http: &'a mut dyn Http,
-    /// What a trial's change touched, for a test of it that passed only at its second try.
-    pub touched: crate::ci_runs::first_red::Reaches<'a>,
+    /// What ends a `--ci-run` wait before its run has ended.
+    pub run_look: &'a mut dyn RunLook,
     /// Whether the process `ProcessId` names is alive.
     pub alive: Box<dyn Fn(ProcessId) -> Presence>,
     /// The process with this pid now, if any.
@@ -1602,8 +1633,8 @@ pub struct Env<'a> {
     pub health: Option<Health<'a>>,
 }
 
-/// Runs the command against the real machine.
-pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
+/// Runs the command against the real machine. `run_look`: what ends a `--ci-run` wait before its run has ended.
+pub fn command(args: &WaitArgs, run_look: &mut dyn RunLook) -> Result<Report, CliError> {
     let var = crate::process_env::var;
     let here = repo_here();
     let presence = |id: ProcessId| id.presence();
@@ -1613,13 +1644,11 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
     let mut reach = crate::health::CurlReach;
     let vars: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
     let services = wait_services(&args.server, &vars);
-    // conformance: dropped-error — a folder that can't be read holds no commit, and then the reach of a flaky test is "not known"
-    let root = std::env::current_dir().unwrap_or_default();
     let env = Env {
         var: &var,
         files: &DiskFiles,
         http: &mut http,
-        touched: &|client, run| crate::ci_runs::first_red::trial_touched(&root, client, run),
+        run_look,
         alive: Box::new(ProcessId::presence),
         process: &ProcessId::of,
         look: &paddock_proc::presence,
@@ -2020,7 +2049,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             .filter(|t| !t.trim().is_empty())
             .ok_or_else(|| usage("GITEA_TOKEN is not set; --ci-run needs it to ask the Gitea API (run `source ~/.zshenv`).".into()))?;
         let probe = CiRunProbe::new(env.http, &args.server, &args.repo, run, token.trim().to_string());
-        early = Some(Box::new(if args.to_end { probe } else { probe.telling(env.touched) }));
+        early = Some(Box::new(if args.to_end { probe } else { probe.telling(env.run_look) }));
     }
     // One wait per event in the whole repository (ER-32). A clock time is read, not asked for: two waits for it disturb nobody.
     let _lock = match env.locks.as_ref().filter(|_| !target.is_empty() && args.until.is_none()) {
@@ -3208,6 +3237,14 @@ mod tests {
         run_looking(a, files, http, vars, &paddock_proc::presence)
     }
 
+    /// A look that finds nothing.
+    struct NoLook;
+    impl RunLook for NoLook {
+        fn look(&mut self, _: OnServer<'_>, _: &Value) -> Seen {
+            Seen::default()
+        }
+    }
+
     fn run_looking(
         a: &WaitArgs,
         files: &FakeFiles,
@@ -3221,7 +3258,7 @@ mod tests {
             var: &var,
             files,
             http,
-            touched: &|_, _| None,
+            run_look: &mut NoLook,
             alive: Box::new(|_| Presence::Running),
             process: &process,
             look,
@@ -3248,7 +3285,7 @@ mod tests {
             var: &|_| None,
             files: &files,
             http: &mut http,
-            touched: &|_, _| None,
+            run_look: &mut NoLook,
             alive: Box::new(|_| Presence::Running),
             process: &process,
             look: &|_| Presence::Running,
@@ -3335,7 +3372,7 @@ mod tests {
             var: &var,
             files: &files,
             http,
-            touched: &|_, _| None,
+            run_look: &mut NoLook,
             alive: Box::new(|_| Presence::Running),
             process: &process,
             look: &|_| Presence::Running,
@@ -3448,7 +3485,7 @@ mod tests {
                 var: &var,
                 files: &files,
                 http: &mut http,
-                touched: &|_, _| None,
+                run_look: &mut NoLook,
                 alive: Box::new(|_| Presence::Running),
                 process: &process,
                 look: &|_| Presence::Running,
@@ -3663,6 +3700,18 @@ mod tests {
         root: &str,
         clock: &mut dyn Clock,
     ) -> (Result<Report, CliError>, String) {
+        run_beside_looking(argv, files, http, dir, root, clock, &mut NoLook)
+    }
+
+    fn run_beside_looking(
+        argv: &[&str],
+        files: &dyn Files,
+        http: &mut FakeHttp,
+        dir: &Path,
+        root: &str,
+        clock: &mut dyn Clock,
+        run_look: &mut dyn RunLook,
+    ) -> (Result<Report, CliError>, String) {
         use crate::wait_lock::{Locks, WorktreeLocks};
         use paddock_proc::StartTime;
         let me = ProcessId::new(5, StartTime::from_micros(9));
@@ -3671,7 +3720,7 @@ mod tests {
             var: &|name| (name == "GITEA_TOKEN").then(|| "tok".to_string()),
             files,
             http,
-            touched: &|_, _| None,
+            run_look,
             alive: Box::new(|_| Presence::Running),
             process: &|_| None,
             look: &|_| Presence::Running,
@@ -3756,6 +3805,44 @@ mod tests {
         let e = finish("ci-run", (told, String::new()), &mut Vec::new()).unwrap_err();
         assert_eq!(e.exit, paddock_cli::Exit::Findings);
         assert!(e.text().contains("--to-end") && !e.text().contains("finished"), "{}", e.text());
+    }
+
+    /// The command itself tells of a red while the run goes on; with `--to-end` it asks nothing and ends with the run.
+    #[test]
+    fn a_wait_ends_when_its_look_tells_of_a_red_and_with_to_end_only_with_the_run() {
+        struct Tells;
+        impl RunLook for Tells {
+            fn look(&mut self, on: OnServer<'_>, run: &Value) -> Seen {
+                assert_eq!((on.token, run["status"].as_str()), ("tok", Some("in_progress")));
+                Seen {
+                    told: Some("run 77 has its first real red: job \"crate\"".into()),
+                    notes: vec!["a note".into()],
+                }
+            }
+        }
+        let ask = |argv: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut http = runs(&["in_progress", "in_progress", "success"]);
+            run_beside_looking(
+                argv,
+                &FakeFiles::default(),
+                &mut http,
+                dir.path(),
+                "/wt/a",
+                &mut FakeClock::default(),
+                &mut Tells,
+            )
+        };
+        let (told, log) = ask(&CI_WAIT[..8]);
+        let e = told.unwrap_err();
+        assert!(
+            e.exit == paddock_cli::Exit::Findings && e.text().contains("first real red"),
+            "{}",
+            e.text()
+        );
+        assert!(log.contains("a note"), "{log}");
+        let (end, log) = ask(&CI_WAIT);
+        assert!(end.is_ok() && !log.contains("a note"), "{log}");
     }
 
     /// 28 December 2026: a landing stopped because an agent in another worktree watched its CI run. `./dev land` waits with this command and reads
@@ -4021,7 +4108,7 @@ mod tests {
             var: &var,
             files,
             http: &mut http,
-            touched: &|_, _| None,
+            run_look: &mut NoLook,
             alive,
             process,
             look: &|_| look,
@@ -4177,7 +4264,7 @@ mod tests {
             var: &var,
             files: &files,
             http: &mut http,
-            touched: &|_, _| None,
+            run_look: &mut NoLook,
             alive: Box::new(move |_| if gone.replace(true) { Presence::Gone } else { Presence::Running }),
             process: &process,
             look: &|_| Presence::Running,

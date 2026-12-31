@@ -1,0 +1,61 @@
+2026-12-13T10:32:28.5768248Z ::group::Runner Information
+2026-12-13T10:32:28.5768298Z Job: app
+2026-12-13T10:32:28.5768336Z ::group::Inputs
+2026-12-13T10:32:28.5768406Z ::group::Operating System
+2026-12-13T10:32:28.5945027Z ::group::Starting job container
+2026-12-13T10:32:29.3072332Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:32:29.4295129Z ::group::Getting Git version info
+2026-12-13T10:32:29.4407880Z ::group::Initializing the repository
+2026-12-13T10:32:29.4470413Z ::group::Disabling automatic garbage collection
+2026-12-13T10:32:29.4495688Z ::group::Setting up auth
+2026-12-13T10:32:29.5130210Z ::group::Fetching the repository
+2026-12-13T10:32:37.6516242Z ::group::Determining the checkout info
+2026-12-13T10:32:37.6565215Z ::group::Checking out the ref
+2026-12-13T10:32:39.4878811Z ::group::Removing auth
+2026-12-13T10:32:39.5775346Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-13T10:32:39.5867980Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:32:39.5954348Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-13T10:32:39.6582337Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-13T10:32:40.0624177Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:32:40.1534896Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:32:40.5725604Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:32:40.6586896Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-13T10:32:41.0361354Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:32:41.0482269Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:32:41.2121805Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-13T10:32:41.3492930Z ::group::Run set -euo pipefail
+2026-12-13T10:32:41.5089244Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:32:41.5526923Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-13T10:32:41.6239912Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-13T10:32:41.8153375Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-13T10:32:41.9796777Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-13T10:32:42.8015710Z ::group::Run ./.gitea/actions/node-caches
+2026-12-13T10:32:42.8094319Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:32:42.8375317Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-13T10:32:42.9953636Z ::group::Run echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+2026-12-13T10:32:43.1086172Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-13T10:32:44.8162191Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-13T10:32:45.1535560Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-13T10:32:45.2921759Z ::group::Run npm ci
+2026-12-13T10:33:31.7412978Z ::group::Run ./.gitea/actions/app-gates
+2026-12-13T10:33:31.7533043Z ::group::Run ./dev ci run "$APP" "$E2E_PHASE"
+2026-12-13T10:33:31.8537628Z ::group::npm run build -w ui
+2026-12-13T10:33:50.3946598Z ::group::npm run build:e2e -w ui
+2026-12-13T10:33:53.5707882Z ::group::PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=$E2E_SHARD
+2026-12-13T10:34:08.4503811Z Running 227 tests using 1 worker, shard 2 of 2
+2026-12-13T10:45:08.3753285Z   4 skipped
+2026-12-13T10:45:08.3753325Z   223 passed (11.2m)
+2026-12-13T10:45:08.5216299Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-13T10:45:08.5343797Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-13T10:45:09.1941998Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-13T10:45:09.4443867Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:45:09.4616864Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:45:09.6426127Z ::group::Run ./.gitea/actions/job-record
+2026-12-13T10:45:09.6548314Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-13T10:45:09.8358140Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-13T10:45:11.0919265Z Success - Post Angular build cache
+2026-12-13T10:45:11.3391708Z Success - Post npm download cache
+2026-12-13T10:45:11.3762988Z Success - Post ./.gitea/actions/node-caches
+2026-12-13T10:45:11.6628967Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:45:11.6630800Z Cleaning up container for job app dyno (ubuntu-latest, e2e-2)
+2026-12-13T10:45:18.8269572Z Job succeeded

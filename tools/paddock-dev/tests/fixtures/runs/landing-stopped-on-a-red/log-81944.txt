@@ -1,0 +1,13 @@
+2026-12-20T19:24:06.4358302Z ::group::Runner Information
+2026-12-20T19:24:06.4358302Z Job: bundle
+2026-12-20T19:24:06.4358302Z ::group::Inputs
+2026-12-20T19:24:06.4358302Z ::group::Operating System
+2026-12-20T19:24:07.0749205Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:24:08.2285871Z ::group::Getting Git version info
+2026-12-20T19:24:08.6488539Z ::group::Initializing the repository
+2026-12-20T19:24:09.5694682Z ::group::Disabling automatic garbage collection
+2026-12-20T19:24:09.6594070Z ::group::Setting up auth
+2026-12-20T19:24:14.8165351Z ::group::Fetching the repository
+2026-12-20T19:24:27.5746371Z ##[error]can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action "./.gitea/actions/job-record": file does not exist
+2026-12-20T19:24:30.9938749Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:24:30.9938749Z Cleaning up container for job bundle workbench-demo (windows-latest)

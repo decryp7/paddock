@@ -1,0 +1,58 @@
+2026-12-13T10:27:50.3545542Z ::group::Runner Information
+2026-12-13T10:27:50.3545542Z Job: app
+2026-12-13T10:27:50.3545542Z ::group::Inputs
+2026-12-13T10:27:50.3545542Z ::group::Operating System
+2026-12-13T10:27:50.3780256Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:27:50.7429369Z ::group::Getting Git version info
+2026-12-13T10:27:50.9340937Z ::group::Initializing the repository
+2026-12-13T10:27:51.0854071Z ::group::Disabling automatic garbage collection
+2026-12-13T10:27:51.1474079Z ::group::Setting up auth
+2026-12-13T10:27:54.8215404Z ::group::Fetching the repository
+2026-12-13T10:27:55.2472965Z ::group::Determining the checkout info
+2026-12-13T10:27:55.2479108Z ::group::Setting up sparse checkout
+2026-12-13T10:27:55.3085239Z ::group::Checking out the ref
+2026-12-13T10:28:07.1270392Z ::group::Removing auth
+2026-12-13T10:28:11.9124055Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-13T10:28:11.9902592Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-13T10:28:11.9943140Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:28:12.0139749Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-13T10:28:16.9664027Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:28:16.9705974Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:28:23.1596149Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-13T10:28:23.1628927Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-13T10:28:35.0599136Z ::group::Run ./.gitea/actions/build-folder
+2026-12-13T10:28:35.0617006Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-13T10:28:36.2277221Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-13T10:28:36.2302744Z ::group::Run set -euo pipefail
+2026-12-13T10:28:48.3789507Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:28:48.3908525Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-13T10:28:48.4795131Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-13T10:28:50.9890054Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-13T10:28:51.0765482Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-13T10:28:55.8323416Z ::group::Run ./.gitea/actions/host-tools
+2026-12-13T10:28:55.8346107Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-13T10:28:57.3682062Z ::group::Run ./.gitea/actions/app-gates
+2026-12-13T10:28:57.4630008Z ::group::Run set -uo pipefail
+2026-12-13T10:28:57.5870582Z ::group::cargo clippy -p dyno-agent -p dyno-app -p dyno-bench -p dyno-bench-gpu -p dyno-cli -p dyno-core -p dyno-helper -p dyno-helper-service -p dyno-platform -p dyno-plugin-host --all-targets -- -D warnings
+2026-12-13T10:29:14.8330640Z [1m[92m   Compiling[0m paddock-build v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s1\crates\paddock-build)
+2026-12-13T10:30:34.8707032Z ::group::cargo nextest run -p dyno-agent -p dyno-app -p dyno-bench -p dyno-bench-gpu -p dyno-cli -p dyno-core -p dyno-helper -p dyno-helper-service -p dyno-platform -p dyno-plugin-host --profile ci
+2026-12-13T10:30:41.5557075Z [1m[92m   Compiling[0m paddock-env v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s1\crates\paddock-env)
+2026-12-13T10:33:17.0569235Z [32;1m    Starting[0m [1m2911[0m tests across [1m68[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-13T10:36:05.7636977Z [32;1m     Summary[0m [ 168.721s] [1m2911[0m tests run: [1m2911[0m [32;1mpassed[0m ([1m77[0m [33;1mleaky[0m), [1m16[0m [33;1mskipped[0m
+2026-12-13T10:36:05.9177707Z ::group::Run ./dev ci run "$APP" hostRustChecks
+2026-12-13T10:36:08.5253563Z ::group::cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+2026-12-13T10:36:11.6325618Z [1m[92m   Compiling[0m paddock-build v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s1\crates\paddock-build)
+2026-12-13T10:36:19.2650340Z ::group::Run ./.gitea/actions/host-cleanup
+2026-12-13T10:36:19.2680686Z ::group::Run args=(--id "$APP_ID")
+2026-12-13T10:36:20.6074453Z ::group::Run ./.gitea/actions/prune-build-folder
+2026-12-13T10:36:20.6170872Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/prune-build-folder/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+2026-12-13T10:36:24.6537756Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-13T10:36:24.6563634Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-13T10:36:28.0558081Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:36:28.0582146Z ::group::Run bash "C:\gitea-runner\work\e3c61ba5bc4cb128\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:36:33.4231065Z ::group::Run ./.gitea/actions/job-record
+2026-12-13T10:36:33.4265140Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-13T10:36:36.4059058Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-13T10:36:42.0930558Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:36:42.0931347Z Cleaning up container for job app dyno (windows-latest)
+2026-12-13T10:36:46.2395265Z Job succeeded

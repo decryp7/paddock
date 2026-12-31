@@ -75,6 +75,8 @@ pub struct Real {
     quiet: bool,
     /// Where a warning of a long step goes while the step runs: this console.
     console: fn(&str),
+    /// The second look at a run that the wait told is red: a run is stopped for the answer.
+    second_look: fn(&Real, u64) -> Result<Option<crate::ci_runs::first_red::Red>, String>,
 }
 
 /// A child's end: its exit code (`None` when we ended it, with the reason in `ended`) and its log.
@@ -443,6 +445,7 @@ impl Real {
             tree: None,
             quiet: false,
             console: |line| eprintln!("land: {line}"),
+            second_look: Real::first_red,
         }
     }
 
@@ -722,10 +725,47 @@ fn warnings_shown(run: u64, said: Result<String, String>) -> String {
     }
 }
 
-/// Whether one of the runs of a head can count for its landing. One that was cancelled can't, and it holds nothing up either: a landing that
-/// stopped at a red is started again on the same commit. Its red is not hidden: that landing said it, and the new run shows it again.
-fn one_can_count(runs: &[RunInfo]) -> bool {
-    runs.iter().any(|r| r.workflow() == "ci.yml" && r.conclusion != "cancelled")
+/// How CI stands at the commit `head`: the runs of it are asked for at the server, `root` is the tree whose registers judge them.
+fn ci_state_at(client: &mut Client, head: &str, root: &Path) -> CiState {
+    // A run of the head still going is waited on, never dispatched again.
+    let page = match client.runs_page_where(1, &format!("head_sha={head}")) {
+        Ok(p) => p,
+        Err(e) => return CiState::NotMeasured(format!("the runs of {head} could not be listed: {e}")),
+    };
+    let mut runs: Vec<&RunInfo> = page.runs.iter().filter(|r| r.workflow() == "ci.yml").collect();
+    runs.sort_by_key(|r| std::cmp::Reverse(r.id));
+    if let Some(r) = runs.iter().find(|r| r.status != "completed") {
+        return CiState::Running { run: r.id };
+    }
+    let (why, may_start) = match verdict::verdict_landing_at(client, "ci.yml", head, root) {
+        verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => return CiState::Green { run },
+        verdict::Verdict::Red { run: Some(run), reason } => return CiState::Red { run, reason },
+        verdict::Verdict::Red { run: None, reason } => (reason, true),
+        verdict::Verdict::NotMeasured(why) => (why, !runs.iter().any(|r| r.conclusion != "cancelled")),
+    };
+    // A run that was stopped at its first real red is a red of this commit. Else the test could pass at the next try, and nobody would hear of it.
+    for run in runs.iter().filter(|r| r.conclusion == "cancelled") {
+        // per-item: no bulk call gives the jobs of several runs, and a commit has few stopped ones
+        match crate::ci_runs::first_red::shown(client, run) {
+            Err(why) => return CiState::NotMeasured(format!("what the stopped run {} had shown is not known: {why}", run.id)),
+            Ok(look) => {
+                for note in &look.notes {
+                    eprintln!("land: {note}");
+                }
+                if let Some(red) = look.red {
+                    return CiState::Red {
+                        run: run.id,
+                        reason: format!("{}; the run was stopped after that", red.line()),
+                    };
+                }
+            }
+        }
+    }
+    if may_start {
+        CiState::NoRun(why)
+    } else {
+        CiState::NotMeasured(why)
+    }
 }
 
 /// Why the red run `read` failed; `page` is its page on the server. A job that is really red speaks first. One of which nobody can tell (no log,
@@ -1219,28 +1259,8 @@ impl Ports for Real {
         };
         let mut http = CurlHttp;
         let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
-        // A run of the head still going is waited on, never dispatched again.
-        let page = match client.runs_page_where(1, &format!("head_sha={head}")) {
-            Ok(p) => p,
-            Err(e) => return CiState::NotMeasured(format!("the runs of {head} could not be listed: {e}")),
-        };
-        if let Some(r) = page
-            .runs
-            .iter()
-            .filter(|r| r.workflow() == "ci.yml" && r.status != "completed")
-            .max_by_key(|r| r.id)
-        {
-            return CiState::Running { run: r.id };
-        }
-        let any_ci = one_can_count(&page.runs);
         let root = self.worktree.clone().unwrap_or_else(|| self.root.clone());
-        match verdict::verdict_landing_at(&mut client, "ci.yml", head, &root) {
-            verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => CiState::Green { run },
-            verdict::Verdict::Red { run: Some(run), reason } => CiState::Red { run, reason },
-            verdict::Verdict::Red { run: None, reason } => CiState::NoRun(reason),
-            verdict::Verdict::NotMeasured(why) if !any_ci => CiState::NoRun(why),
-            verdict::Verdict::NotMeasured(why) => CiState::NotMeasured(why),
-        }
+        ci_state_at(&mut client, head, &root)
     }
 
     fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, NoRun> {
@@ -1290,7 +1310,7 @@ impl Ports for Real {
         };
         if until == Until::FirstRed && ran.code == Some(paddock_cli::Exit::Findings as i32) {
             // It is judged here once more, from the server and not from the words of the wait: a run may be stopped for the answer.
-            if let Some(red) = self.first_red(run)? {
+            if let Some(red) = (self.second_look)(self, run)? {
                 return Ok(RunWait::FirstRed(red));
             }
             eprintln!("land: run {run} was told to be red, and a second look finds no real red: it goes on to its end");
@@ -2027,18 +2047,67 @@ mod tests {
         }
     }
 
+    /// The commit's only run was stopped: with a real red in it the commit is red, without one a new run may start.
     #[test]
-    fn a_landing_that_stopped_its_run_can_start_again_on_the_same_commit() {
-        let run = |path: &str, conclusion: &str| RunInfo::from_json(&serde_json::json!({"id": 1, "path": path, "conclusion": conclusion}));
-        assert!(!one_can_count(&[
-            run("ci.yml@refs/heads/x", "cancelled"),
-            run("other.yml@refs/heads/x", "success")
-        ]));
-        assert!(!one_can_count(&[]));
-        assert!(one_can_count(&[
-            run("ci.yml@refs/heads/x", "cancelled"),
-            run("ci.yml@refs/heads/x", "failure")
-        ]));
+    fn a_stopped_run_makes_its_commit_red_only_when_a_job_of_it_was_really_red() {
+        use crate::ci_runs::testutil::Fake;
+        const REPO: &str = "example/paddock";
+        let state = |shape: &str, run: u64| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(shape);
+            let read =
+                |name: String| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
+            let of = read(format!("run-{run}.json"));
+            let head = of["head_sha"].as_str().unwrap().to_string();
+            let mut http = Fake::from_dir(&dir, REPO);
+            http.json(
+                &format!("https://gitea.invalid/api/v1/repos/{REPO}/actions/runs?head_sha={head}&limit=50&page=1"),
+                serde_json::json!({"total_count": 1, "workflow_runs": [of]}),
+            );
+            let mut client = Client::new(&mut http, "https://gitea.invalid", REPO, "t");
+            ci_state_at(&mut client, &head, &dir)
+        };
+        for (shape, run) in [("landing-stopped-on-a-red", 11278), ("landing-stopped-on-a-red-2", 11339)] {
+            let is = state(shape, run);
+            assert!(
+                matches!(&is, CiState::Red { run: r, reason } if *r == run && reason.contains("failed both tries")),
+                "{is:?}"
+            );
+        }
+        // Run 12992: only the step that writes the job's record failed, when the run was stopped, and the log has no end.
+        let is = state("stopped-without-a-red", 12992);
+        assert!(matches!(&is, CiState::NoRun(_)), "{is:?}");
+    }
+
+    /// The wait says "a job is red" and the server is asked once more: with a red the landing hears of it, without one it waits on for the end.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_the_wait_calls_red_is_looked_at_again_before_the_landing_hears_of_it() {
+        use crate::ci_runs::first_red::Red;
+        type Look = fn(&Real, u64) -> Result<Option<Red>, String>;
+        fn red(run: u64) -> Red {
+            Red {
+                run,
+                job: "crate".into(),
+                job_id: 3,
+                url: "u".into(),
+                what: "a test failed both tries".into(),
+            }
+        }
+        let looks: [(Look, Result<RunWait, String>, bool); 3] = [
+            (|_, run| Ok(Some(red(run))), Ok(RunWait::FirstRed(red(7))), false),
+            (|_, _| Ok(None), Ok(RunWait::Ended), true),
+            (|_, _| Err("the server is away".into()), Err("the server is away".into()), false),
+        ];
+        for (look, expected, to_the_end) in looks {
+            let d = tempfile::tempdir().unwrap();
+            let mut p = ports_at(d.path(), &d.path().join("logs"));
+            p.tool = d.path().join("tool");
+            p.second_look = look;
+            let text = "#!/bin/sh\ncase \"$*\" in\n  *--to-end*) echo 'run 7 finished: failure'; touch \"$0.end\"; exit 1 ;;\n  wait*) echo 'run 7 has its first real red'; exit 5 ;;\nesac\n";
+            paddock_testkit::exe::write_program(&p.tool, text).unwrap();
+            assert_eq!(p.wait(7, Until::FirstRed, Duration::from_secs(60)), expected);
+            assert_eq!(d.path().join("tool.end").try_exists().unwrap(), to_the_end, "{expected:?}");
+        }
     }
 
     /// The run ended; its warnings cannot be shown, because the command fails, or because it is not there any more.

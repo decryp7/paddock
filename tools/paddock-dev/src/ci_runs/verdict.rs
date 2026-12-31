@@ -781,13 +781,6 @@ fn graded_failures(
     }
 }
 
-/// Whether a job of `run` failed; a list that can't be read shows none.
-fn any_failed(client: &mut Client, run: &RunInfo) -> bool {
-    let jobs = crate::log_text::or_warn(client.all_jobs(run.id), "whether a job of the cancelled run failed is not known");
-    jobs.flatten()
-        .is_some_and(|jobs| jobs.iter().any(|j| j.outcome == JobOutcome::Failed && !j.is_caller()))
-}
-
 fn state_of(
     client: &mut Client,
     run: &RunInfo,
@@ -808,16 +801,23 @@ fn state_of(
             Err(t) => t,
         },
         // A cancelled run is never a pass. A red that one of its jobs had shown before stays a red (the next push of a trial cancels the old run).
-        "cancelled"
-            if any_failed(client, run)
-                && let Err(red @ Trial::Red { .. }) = graded_failures(client, run, touched) =>
-        {
-            red
-        }
-        other => Trial::NotMeasured(format!(
-            "run {} ended {:?}: a cancelled or skipped run proves nothing",
-            run.id, other
-        )),
+        "cancelled" => match super::first_red::shown(client, run) {
+            Ok(look) => match look.red {
+                Some(red) => Trial::Red {
+                    run: run.id,
+                    reason: red.line(),
+                },
+                None => Trial::NotMeasured(format!(
+                    "run {} was cancelled, and none of its jobs had shown a real red: it proves nothing",
+                    run.id
+                )),
+            },
+            Err(why) => Trial::NotMeasured(format!(
+                "run {} was cancelled; whether it had shown a red is not known: {why}",
+                run.id
+            )),
+        },
+        other => Trial::NotMeasured(format!("run {} ended {:?}: such a run proves nothing", run.id, other)),
     }
 }
 
@@ -1124,7 +1124,7 @@ fn verdict_decide(
             let going = mine.iter().any(|r| r.id == id && !r.finished());
             if going {
                 Verdict::NotMeasured(format!(
-                    "the newest full {workflow} run ({id}) for {} is not finished ({why}): wait for it (`./dev wait --ci-run {id} --max 2h`), then ask again",
+                    "the newest full {workflow} run ({id}) for {} is not finished ({why}): wait for it (`./dev wait --ci-run {id} --to-end --max 2h`), then ask again",
                     short(sha)
                 ))
             } else {
@@ -2626,38 +2626,32 @@ mod tests {
         f
     }
 
-    /// Run 14602 as if the repaired trial had cancelled it: its red jobs had proven the red before. A cancelled run without one proves nothing.
+    /// A cancelled run keeps the red that it had shown (11278). A test that passed its second try is no real red (10276), and neither is a job
+    /// that failed because the run was stopped (12992).
     #[test]
     fn a_cancelled_trial_with_a_real_red_job_is_red() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/red-first-of-six");
-        let mut run: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("run-14602.json")).unwrap()).unwrap();
-        run["conclusion"] = "cancelled".into();
-        let state = |f: &mut Fake| {
-            let mut c = Client::new(f, "https://gitea.invalid", "example/paddock", "t");
-            state_of(&mut c, &RunInfo::from_json(&run), &[], &mut |_, _| None)
+        let state = |shape: &str, run: u64| {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/runs")
+                .join(shape);
+            let of: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join(format!("run-{run}.json"))).unwrap()).unwrap();
+            let mut f = Fake::from_dir(&dir, "example/paddock");
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+            state_of(&mut c, &RunInfo::from_json(&of), &[], &mut |_, _| None)
         };
-        let red = state(&mut Fake::from_dir(&dir, "example/paddock"));
+        let red = state("landing-stopped-on-a-red", 11278);
         assert!(
-            matches!(&red, Trial::Red { run: 14602, reason } if reason.contains("a test failed both tries")),
+            matches!(&red, Trial::Red { run: 11278, reason } if reason.contains("first real red")),
             "{red:?}"
         );
-
-        let mut jobs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("jobs-14602.json")).unwrap()).unwrap();
-        for j in jobs["jobs"].as_array_mut().unwrap() {
-            if j["conclusion"] == "failure" {
-                j["conclusion"] = "cancelled".into();
-            }
+        for (shape, run) in [("trial-stopped-after-a-flaky-test", 10276), ("stopped-without-a-red", 12992)] {
+            let none = state(shape, run);
+            assert!(
+                matches!(&none, Trial::NotMeasured(why) if why.contains("proves nothing")),
+                "{none:?}"
+            );
         }
-        let mut f = Fake::from_dir(&dir, "example/paddock");
-        f.json(
-            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602/jobs?limit=50&page=1",
-            jobs,
-        );
-        let none = state(&mut f);
-        assert!(
-            matches!(&none, Trial::NotMeasured(why) if why.contains("proves nothing")),
-            "{none:?}"
-        );
     }
 
     fn ask_trial(f: &mut Fake) -> Trial {

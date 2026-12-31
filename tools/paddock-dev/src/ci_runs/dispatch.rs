@@ -273,7 +273,7 @@ impl Probe for LandingFirstProbe<'_, '_> {
         })
     }
     fn next_step(&self) -> String {
-        "wait for that run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; a landing always goes first".into()
+        "wait for that run (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again; a landing always goes first".into()
     }
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()

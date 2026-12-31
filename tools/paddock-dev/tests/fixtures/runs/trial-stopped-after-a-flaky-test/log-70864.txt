@@ -1,0 +1,51 @@
+2026-12-13T10:25:16.2371304Z ::group::Runner Information
+2026-12-13T10:25:16.2371360Z Job: quick
+2026-12-13T10:25:16.2371413Z ::group::Inputs
+2026-12-13T10:25:16.2371548Z ::group::Operating System
+2026-12-13T10:25:16.2473994Z ::group::Starting job container
+2026-12-13T10:25:17.2741113Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:25:17.4218042Z ::group::Getting Git version info
+2026-12-13T10:25:17.4368984Z ::group::Initializing the repository
+2026-12-13T10:25:17.4437328Z ::group::Disabling automatic garbage collection
+2026-12-13T10:25:17.4463208Z ::group::Setting up auth
+2026-12-13T10:25:17.5076319Z ::group::Fetching the repository
+2026-12-13T10:25:53.7873547Z ::group::Determining the checkout info
+2026-12-13T10:25:53.8032029Z ::group::Checking out the ref
+2026-12-13T10:25:55.9406681Z ::group::Removing auth
+2026-12-13T10:25:56.1725734Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-13T10:25:56.1872122Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:25:56.2037333Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-13T10:25:56.3510639Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-13T10:25:57.4083251Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:25:57.5315927Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:25:57.9071337Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:25:58.0229318Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-13T10:25:58.5535450Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-13T10:25:58.5693436Z ::group::Run set -euo pipefail
+2026-12-13T10:26:06.3298107Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:26:06.5034247Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-13T10:26:06.7653074Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-13T10:26:07.1879836Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-13T10:26:07.6315178Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-13T10:26:08.8844639Z ::group::Run ./.gitea/actions/keychain
+2026-12-13T10:26:08.9272922Z ::group::Run set -euo pipefail
+2026-12-13T10:26:37.4707548Z ::group::Run enforce=()
+2026-12-13T10:26:52.8128694Z ::group::Run cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-13T10:26:53.0821748Z ::group::Run cargo fmt --check
+2026-12-13T10:26:53.2191785Z ::group::Run cargo clippy --all-targets --locked -- -D warnings
+2026-12-13T10:26:53.5672397Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-13T10:26:59.2921335Z ::group::Run cargo nextest run --profile ci --locked --no-fail-fast
+2026-12-13T10:26:59.6005121Z [1m[92m   Compiling[0m stable_deref_trait v1.2.1
+2026-12-13T10:27:02.0596713Z [32;1m    Starting[0m [1m58[0m tests across [1m2[0m binaries
+2026-12-13T10:27:12.4094046Z [32;1m     Summary[0m [  10.348s] [1m58[0m tests run: [1m58[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T10:27:12.4745344Z ::group::Run cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+2026-12-13T10:27:13.7838623Z ::group::Run # bash -e -o pipefail: every command that may legitimately fail is handled by hand. grep exits 1 when it finds nothing,
+2026-12-13T10:27:13.9935288Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-13T10:27:14.0108277Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-13T10:27:14.3586260Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-13T10:27:14.6183276Z ::group::Run ./.gitea/actions/job-record
+2026-12-13T10:27:14.6317769Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-13T10:27:14.8014603Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-13T10:27:15.6470466Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:27:15.6477351Z Cleaning up container for job quick checks (C99, audit, heavy tool)
+2026-12-13T10:27:21.1492215Z Job succeeded

@@ -1,0 +1,23 @@
+2026-12-13T10:25:12.6958861Z ::group::Runner Information
+2026-12-13T10:25:12.6958937Z Job: gitleaks
+2026-12-13T10:25:12.6958974Z ::group::Inputs
+2026-12-13T10:25:12.6959046Z ::group::Operating System
+2026-12-13T10:25:12.7066857Z ::group::Starting job container
+2026-12-13T10:25:16.6280777Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:25:16.7815632Z ::group::Getting Git version info
+2026-12-13T10:25:16.8152983Z ::group::Initializing the repository
+2026-12-13T10:25:16.8382169Z ::group::Disabling automatic garbage collection
+2026-12-13T10:25:16.8452179Z ::group::Setting up auth
+2026-12-13T10:25:16.9260257Z ::group::Fetching the repository
+2026-12-13T10:25:53.7223179Z ::group::Determining the checkout info
+2026-12-13T10:25:53.7669702Z ::group::Checking out the ref
+2026-12-13T10:25:55.8424783Z ::group::Removing auth
+2026-12-13T10:25:56.0902601Z ::group::Run ./.gitea/actions/gitleaks
+2026-12-13T10:25:56.1041056Z ::group::Run set -euo pipefail
+2026-12-13T10:26:01.2001552Z ::group::Run ./.gitea/actions/job-record
+2026-12-13T10:26:01.2161726Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-13T10:26:13.7885779Z dev: built paddock-dev 227c2b3c2b847b3a60e5034604cb370bd206cf82 in 11 s (not downloaded).
+2026-12-13T10:26:13.9658886Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-13T10:26:14.7935822Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:26:14.7937014Z Cleaning up container for job gitleaks (secret scan)
+2026-12-13T10:26:21.3285536Z Job succeeded

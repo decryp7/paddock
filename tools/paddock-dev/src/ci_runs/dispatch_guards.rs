@@ -278,7 +278,7 @@ pub fn failed_first(runs: &[PastRun], head: &str, workflow: &str, git_ref: &str)
         format!("run the failed-only round first: ./dev ci dispatch {workflow} --ref {git_ref} --input since_run={newest_red} --max 2h");
     if !going.is_empty() {
         next = format!(
-            "wait for failed-only round(s) {} (`./dev wait --ci-run <id> --max 2h`), or {next}",
+            "wait for failed-only round(s) {} (`./dev wait --ci-run <id> --to-end --max 2h`), or {next}",
             going.join(", ")
         );
     }

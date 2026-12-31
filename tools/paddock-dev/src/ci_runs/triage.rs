@@ -678,7 +678,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         .ok_or_else(|| format!("run {} does not exist on this server", req.run))?;
     if !run.finished() {
         return Err(format!(
-            "run {} is {}: wait until it finishes (`./dev wait --ci-run {} --max 2h`), then triage it",
+            "run {} is {}: wait until it finishes (`./dev wait --ci-run {} --to-end --max 2h`), then triage it",
             run.id, run.status, run.id
         ));
     }

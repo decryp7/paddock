@@ -1,3 +1,4 @@
+use crate::ci_runs::first_red::{Teller, trial_touched};
 use crate::cmd::{Flow, Io};
 use crate::wait;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
@@ -13,5 +14,10 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let a = args.inner;
-    Flow::Report(wait::command(&a))
+    // conformance: dropped-error — a folder that can't be read holds no commit, and then the reach of a flaky test is "not known"
+    let root = std::env::current_dir().unwrap_or_default();
+    Flow::Report(wait::command(
+        &a,
+        &mut Teller::new(&|client, run| trial_touched(&root, client, run)),
+    ))
 }

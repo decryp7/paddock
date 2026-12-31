@@ -1136,7 +1136,7 @@ pub fn since_run(
     let status = run["status"].as_str().unwrap_or("unknown");
     if !matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") {
         return Err(format!(
-            "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --max 2h`), then plan its rerun"
+            "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --to-end --max 2h`), then plan its rerun"
         ));
     }
     let jobs = all_jobs(runs, id).map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?;

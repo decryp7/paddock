@@ -329,7 +329,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
         Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: {last}.")).with_hint(
-            "Wait for what it names (a run: `./dev wait --ci-run <id> --max <duration>`), or give a longer --max, then dispatch again.",
+            "Wait for what it names (a run: `./dev wait --ci-run <id> --to-end --max <duration>`), or give a longer --max, then dispatch again.",
         )),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");
@@ -382,7 +382,7 @@ fn wait_for_turn(
         }
         Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
             Err(CliError::failure(format!("not dispatched: {last}."))
-                .with_hint("The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again."))
+                .with_hint("The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again."))
         }
         Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
             .with_hint("Bring the runner back online, then dispatch again.")),

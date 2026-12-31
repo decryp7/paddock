@@ -4,6 +4,7 @@
 //! A run goes on for up to half an hour after its first job failed. Whoever waits for it wants to know at once, and a landing wants to stop then.
 //! [`judge`] says of one failed job whether it is a real red, and [`act`] what follows from that for a run of this role. Both are pure: a job's
 //! facts go in, a typed answer comes out. [`Watch`] is the reader around them: it looks at a run's jobs and reads each newly failed job once.
+//! [`shown`] asks the same of a run that was stopped.
 //!
 //! A real red needs proof. The job's log must be there and read to its end, with a test that failed both tries or a step that says what failed.
 //! A fault of the server or a runner ends nothing. What can't be read is "not known": it is looked at again for a while, and the run goes on.
@@ -159,11 +160,19 @@ pub struct Red {
     pub url: String,
     /// What failed, in one line: the tests and the first error.
     pub what: String,
-    /// Whether the one that started the run stops it.
-    pub stops: bool,
 }
 
 impl Red {
+    fn of(run: &RunInfo, job: &TimedJob, judged: &Judgement) -> Red {
+        Red {
+            run: run.id,
+            job: job.name.clone(),
+            job_id: job.id,
+            url: job.html_url.clone(),
+            what: what(judged),
+        }
+    }
+
     /// The sentence that a wait and a landing print.
     pub fn line(&self) -> String {
         format!(
@@ -239,9 +248,7 @@ impl Watch {
             }
         };
         self.said_unread = false;
-        let mut failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
-        failed.sort_by(|a, b| a.end.unwrap_or(f64::MAX).total_cmp(&b.end.unwrap_or(f64::MAX)));
-        for job in failed {
+        for job in failed_in_order(&jobs) {
             let looks = match self.seen.get(&job.id) {
                 Some(None) => continue,
                 Some(Some(n)) => *n + 1,
@@ -298,17 +305,71 @@ impl Watch {
                 });
                 continue;
             }
-            found.red = Some(Red {
-                run: run.id,
-                job: job.name.clone(),
-                job_id: job.id,
-                url: job.html_url.clone(),
-                what,
-                stops: act == Act::Stop,
-            });
+            found.red = Some(Red::of(run, job, &judged));
             break;
         }
         found
+    }
+}
+
+/// The real red that a run had shown, whatever became of the run after it: the first by the time the jobs ended. A run that is stopped or
+/// replaced ends "cancelled", and only its jobs still know. A job that proves nothing is a note.
+///
+/// A step that failed without a reason is no proof here: a stop makes steps fail like that.
+pub fn shown(client: &mut Client, run: &RunInfo) -> Result<Look, String> {
+    let jobs = client
+        .all_jobs(run.id)?
+        .ok_or_else(|| format!("the server has no list of the jobs of run {}", run.id))?;
+    let mut classifier = infra::Classifier::default();
+    let mut found = Look::default();
+    for job in failed_in_order(&jobs) {
+        // per-item: the server has no bulk log call; it ends at the first real red
+        let judged = judge(&facts(client, &mut classifier, run, job));
+        if matches!(judged, Judgement::Real { cause_known: true, .. }) {
+            found.red = Some(Red::of(run, job, &judged));
+            break;
+        }
+        found.notes.push(format!(
+            "job {:?} of run {} failed, and it proves no red: {}",
+            job.name,
+            run.id,
+            what(&judged)
+        ));
+    }
+    Ok(found)
+}
+
+/// The failed jobs, the first to end first.
+fn failed_in_order(jobs: &[TimedJob]) -> Vec<&TimedJob> {
+    let mut failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
+    failed.sort_by(|a, b| a.end.unwrap_or(f64::MAX).total_cmp(&b.end.unwrap_or(f64::MAX)));
+    failed
+}
+
+/// Tells `./dev wait --ci-run` of the first real red.
+pub struct Teller<'a> {
+    watch: Watch,
+    reaches: Reaches<'a>,
+}
+
+impl<'a> Teller<'a> {
+    /// `reaches` says what a trial changed.
+    pub fn new(reaches: Reaches<'a>) -> Teller<'a> {
+        Teller {
+            watch: Watch::default(),
+            reaches,
+        }
+    }
+}
+
+impl crate::wait::RunLook for Teller<'_> {
+    fn look(&mut self, on: crate::wait::OnServer<'_>, run: &serde_json::Value) -> crate::wait::Seen {
+        let mut client = Client::new(on.http, on.server, on.repo, on.token);
+        let look = self.watch.look(&mut client, &RunInfo::from_json(run), self.reaches);
+        crate::wait::Seen {
+            told: look.red.map(|red| red.line()),
+            notes: look.notes,
+        }
     }
 }
 

@@ -355,8 +355,9 @@ fn play(shape: &str, run: u64, how: Play) -> Played {
         without_log: how.without_log,
     };
     let touched = move |_: &mut Client, _: &RunInfo| (how.touched)();
+    let mut teller = Teller::new(&touched);
     let probe = CiRunProbe::new(&mut http, SERVER, REPO, run, "t".into());
-    let mut probe = if how.tells { probe.telling(&touched) } else { probe };
+    let mut probe = if how.tells { probe.telling(&mut teller) } else { probe };
     let mut said = Vec::new();
     let mut clock = RunClock { began, at: at.clone() };
     let outcome = wait_for(
@@ -514,7 +515,8 @@ fn a_job_list_that_cannot_be_read_does_not_break_the_wait() {
     }
     let mut http = NoJobs(0);
     let none = |_: &mut Client, _: &RunInfo| None;
-    let mut probe = CiRunProbe::new(&mut http, SERVER, REPO, 7, "t".into()).telling(&none);
+    let mut teller = Teller::new(&none);
+    let mut probe = CiRunProbe::new(&mut http, SERVER, REPO, 7, "t".into()).telling(&mut teller);
     let at = Rc::new(Cell::new(0.0));
     let mut said = Vec::new();
     let outcome = wait_for(

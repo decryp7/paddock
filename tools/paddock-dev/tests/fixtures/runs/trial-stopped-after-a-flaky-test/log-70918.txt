@@ -1,0 +1,55 @@
+2026-12-13T10:18:12.8821722Z ::group::Runner Information
+2026-12-13T10:18:12.8821722Z Job: paddock-dev
+2026-12-13T10:18:12.8821722Z ::group::Inputs
+2026-12-13T10:18:12.8821722Z ::group::Operating System
+2026-12-13T10:18:12.9044747Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:18:13.1989549Z ::group::Getting Git version info
+2026-12-13T10:18:13.3995526Z ::group::Initializing the repository
+2026-12-13T10:18:13.5575440Z ::group::Disabling automatic garbage collection
+2026-12-13T10:18:13.6136860Z ::group::Setting up auth
+2026-12-13T10:18:16.9720958Z ::group::Fetching the repository
+2026-12-13T10:18:17.6232852Z ::group::Determining the checkout info
+2026-12-13T10:18:17.6232852Z ::group::Setting up sparse checkout
+2026-12-13T10:18:17.6869997Z ::group::Checking out the ref
+2026-12-13T10:18:25.4965447Z ::group::Removing auth
+2026-12-13T10:18:30.4397311Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-13T10:18:30.4926954Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-13T10:18:30.4964865Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:18:30.9375025Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-13T10:18:37.1168137Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:18:37.1208828Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:18:41.5302067Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-13T10:18:41.5333623Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-13T10:18:59.7864379Z ::group::Run ./.gitea/actions/build-folder
+2026-12-13T10:18:59.7900929Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-13T10:19:02.1802015Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-13T10:19:02.1848103Z ::group::Run set -euo pipefail
+2026-12-13T10:19:12.3292687Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:19:12.3489742Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-13T10:19:12.4565572Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-13T10:19:15.0107678Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-13T10:19:15.0841072Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-13T10:19:19.5591640Z ::group::Run ./.gitea/actions/host-tools
+2026-12-13T10:19:19.5610682Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-13T10:19:20.9419170Z ::group::Run cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-13T10:19:22.4160551Z ::group::Run cargo fmt --check
+2026-12-13T10:19:42.7238730Z ::group::Run cargo clippy --all-targets --locked -- -D warnings
+2026-12-13T10:19:48.9102743Z [1m[92m   Compiling[0m paddock-dev v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s3\tools\paddock-dev)
+2026-12-13T10:21:11.0719708Z ::group::Run for t in throttle; do
+2026-12-13T10:21:12.8412735Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-13T10:21:20.8594689Z [1m[92m   Compiling[0m paddock-env v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s3\crates\paddock-env)
+2026-12-13T10:24:18.2528376Z [32;1m    Starting[0m [1m1162[0m tests across [1m3[0m binaries ([1m2314[0m tests [33;1mskipped[0m, including [1m114[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-13T10:28:10.5930976Z [32;1m     Summary[0m [ 232.337s] [1m1162[0m tests run: [1m1162[0m [32;1mpassed[0m ([1m1[0m [33;1mslow[0m), [1m2314[0m [33;1mskipped[0m
+2026-12-13T10:28:10.6625075Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-10276-1.jsonl"
+2026-12-13T10:28:18.4504103Z ::group::Run ./.gitea/actions/prune-build-folder
+2026-12-13T10:28:18.4521708Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/prune-build-folder/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+2026-12-13T10:28:39.1427392Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-13T10:28:39.1453747Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-13T10:28:42.5731047Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:28:42.5762247Z ::group::Run bash "C:\gitea-runner\work\b1c19802a3d0c564\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:28:47.6826388Z ::group::Run ./.gitea/actions/job-record
+2026-12-13T10:28:47.6866364Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-13T10:28:50.1882926Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-13T10:28:56.3014837Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:28:56.3014837Z Cleaning up container for job paddock-dev (windows-latest)
+2026-12-13T10:28:58.8411081Z Job succeeded

@@ -1579,7 +1579,6 @@ fn a_red(run: u64) -> crate::ci_runs::first_red::Red {
         job_id: 77,
         url: "https://ci.example/77".into(),
         what: "failed both tries: bin a::t; first error: panicked".into(),
-        stops: true,
     }
 }
 

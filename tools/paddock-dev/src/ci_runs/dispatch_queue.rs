@@ -421,7 +421,7 @@ impl Probe for TurnProbe<'_, '_> {
     }
 
     fn next_step(&self) -> String {
-        "the queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again".into()
+        "the queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again".into()
     }
 }
 
