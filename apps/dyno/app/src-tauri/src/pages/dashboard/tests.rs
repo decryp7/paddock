@@ -134,8 +134,19 @@ fn what_dyno_needs_is_not_called_nothing_when_nobody_measured_it(cx: &mut TestAp
     let stage = Stage::new(cx);
     let main = stage.main();
     stage.until("the page is there", || main.shows("own-cost"));
-    let (line, sign) = (main.bounds("own-cost").unwrap(), main.bounds("not-known").unwrap());
-    assert!(line.contains(&sign.center()), "{sign:?} in {line:?}");
+    let line = main.bounds("own-cost").unwrap();
+    // Each of the two says why, one after the other and back again.
+    for sign in ["own-cpu", "own-memory", "own-cpu"] {
+        assert!(line.contains(&main.bounds(sign).unwrap().center()), "{sign}");
+        main.point_at(sign, 0.0, 0.0);
+        stage.later(std::time::Duration::from_secs(1));
+        stage.cx.run_until_parked();
+        assert!(main.shows("tip"), "{sign} says why");
+        main.point_at("own-cost", 0.0, 300.0);
+        stage.later(std::time::Duration::from_secs(1));
+        stage.cx.run_until_parked();
+        assert!(!main.shows("tip"), "{sign} is left");
+    }
 }
 
 /// The graphics card of this computer tells nothing.

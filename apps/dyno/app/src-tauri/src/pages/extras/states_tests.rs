@@ -429,12 +429,13 @@ fn each_part_of_a_window_is_saved(cx: &mut TestAppContext) {
     assert_eq!((windows[0].start_minute, windows[0].end_minute), (22 * 60, 4 * 60 + 45));
     assert_eq!(windows[1].days, [Mon, Tue, Wed, Thu, Fri]);
     assert_eq!((windows[1].start_minute, windows[1].end_minute), (23 * 60 + 15, 2 * 60));
-    // The other one stays, with its own times in the fields.
-    stage.until("the page has them", || main.shows("Save windows"));
-    main.click("remove-window-0").click("save-windows");
+    // The other one stays, with its own times in the fields. The times came back in full ("04:45"), so these are new
+    // windows with numbers of their own.
+    stage.until("the page has them", || main.shows("remove-window-2"));
+    main.click("remove-window-2").click("save-windows");
     stage.until("one is gone", || saved().windows.len() == 1);
     assert_eq!(saved().windows[0], windows[1]);
-    assert!(saved().enabled && main.shows("from-0") && !main.shows("from-1"));
+    assert!(saved().enabled && main.shows("from-3") && !main.shows("from-2"));
 }
 
 /// Windows that nobody could read are not "no windows": there is nothing to change or to save (616).
