@@ -503,6 +503,10 @@ pub struct Shared {
 struct AgentBenchEnv(Weak<Shared>);
 
 impl crate::bench::BenchEnv for AgentBenchEnv {
+    fn identity(&self, folder: &std::path::Path) -> std::io::Result<String> {
+        dyno_platform::volume_identity::of_folder(folder)
+    }
+
     fn register_job(&self, title: &str, subject: Option<&str>) -> Option<paddock_jobs::JobContext> {
         Some(self.0.upgrade()?.jobs.register_external("benchmark", title, subject))
     }

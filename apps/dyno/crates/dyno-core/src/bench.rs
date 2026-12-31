@@ -312,6 +312,10 @@ pub struct KindResult {
     /// The device measured, for a kind that runs once per device (the drive's name for the disk test); `None` otherwise.
     #[serde(default)]
     pub device: Option<String>,
+    /// The own identity of the drive that was chosen ([`ChosenDrive::identity`]), so that a second try goes to the same one. `None` for the
+    /// other kinds and in results of an earlier Dyno.
+    #[serde(default)]
+    pub drive: Option<String>,
 }
 
 impl KindResult {
@@ -425,6 +429,17 @@ pub struct DiskFolder {
     pub folder: String,
 }
 
+/// A drive that the person chose for the disk test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChosenDrive {
+    /// The volume's id (its mount point), from the disk map's list.
+    pub volume: String,
+    /// The volume's own identity ([`crate::disk::volume::Volume::identity`]), as it was when the person chose it. Only a volume with this
+    /// identity is written to, whatever is mounted there by then; without one, none is.
+    pub identity: Option<String>,
+}
+
 /// What a request to start a run may ask, after parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunPlan {
@@ -432,8 +447,8 @@ pub struct RunPlan {
     pub kinds: Vec<BenchKind>,
     /// Scratch file size, MiB.
     pub disk_mib: u32,
-    /// The volumes to test (their ids, which are their mount points); empty means the system drive.
-    pub drives: Vec<String>,
+    /// The volumes to test; empty means the system drive.
+    pub drives: Vec<ChosenDrive>,
     /// Network drives may be tested in this run (the person agreed).
     pub allow_network: bool,
     /// Folders chosen for drives whose top is not writable.
@@ -457,11 +472,15 @@ impl RunPlan {
     /// Sets the drives to test and whether network drives may be included. The ids are the volumes' mount points as the list
     /// gave them; the agent checks each against the list it has, so an id that names no volume is refused there. Here only the
     /// shape is checked: a bounded count, printable and not empty, without repeats.
-    pub fn with_drives(mut self, drives: &[String], allow_network: bool) -> Result<RunPlan, String> {
-        let mut unique: Vec<String> = Vec::new();
+    pub fn with_drives(mut self, drives: &[ChosenDrive], allow_network: bool) -> Result<RunPlan, String> {
+        let unusable = |text: &str| text.is_empty() || text.chars().count() > 512 || text.chars().any(char::is_control);
+        let mut unique: Vec<ChosenDrive> = Vec::new();
         for d in drives {
-            if d.is_empty() || d.chars().count() > 512 || d.chars().any(char::is_control) {
+            if unusable(&d.volume) || d.identity.as_deref().is_some_and(unusable) {
                 return Err("A drive to test has an unusable name.".into());
+            }
+            if unique.iter().any(|u| u.volume == d.volume && u.identity != d.identity) {
+                return Err("One drive to test is named as two different ones.".into());
             }
             if !unique.contains(d) {
                 unique.push(d.clone());
@@ -483,7 +502,7 @@ impl RunPlan {
             if f.folder.is_empty() || f.folder.chars().count() > 1024 || f.folder.chars().any(char::is_control) {
                 return Err("A chosen folder has an unusable path.".into());
             }
-            if !self.drives.contains(&f.volume) {
+            if !self.drives.iter().any(|d| d.volume == f.volume) {
                 return Err("A chosen folder belongs to a drive that is not in the run.".into());
             }
         }
@@ -847,6 +866,7 @@ mod tests {
                 millis: 10,
                 method: 2,
                 device: None,
+                drive: None,
                 trace: Vec::new(),
                 details: Vec::new(),
                 needs_folder: false,
@@ -874,11 +894,18 @@ mod tests {
         assert_eq!(BenchKind::parse("nope"), None);
     }
 
+    fn chosen(volume: &str) -> ChosenDrive {
+        ChosenDrive {
+            volume: volume.into(),
+            identity: Some(format!("identity of {volume}")),
+        }
+    }
+
     #[test]
     fn chosen_folders_must_belong_to_drives_in_the_plan() {
         let base = plan_with(&[BenchKind::Disk], None, "", None, true)
             .unwrap()
-            .with_drives(&["/Volumes/A".into()], false)
+            .with_drives(&[chosen("/Volumes/A")], false)
             .unwrap();
         let ok = DiskFolder {
             volume: "/Volumes/A".into(),
@@ -916,13 +943,18 @@ mod tests {
         assert!(base.drives.is_empty(), "no drive chosen means the system drive");
         let p = base
             .clone()
-            .with_drives(&["/Volumes/A".into(), "/Volumes/A".into(), "/Volumes/B".into()], true)
+            .with_drives(&[chosen("/Volumes/A"), chosen("/Volumes/A"), chosen("/Volumes/B")], true)
             .unwrap();
-        assert_eq!(p.drives, vec!["/Volumes/A", "/Volumes/B"]);
+        assert_eq!(p.drives, vec![chosen("/Volumes/A"), chosen("/Volumes/B")]);
         assert!(p.allow_network);
-        assert!(base.clone().with_drives(&["".into()], false).is_err());
-        assert!(base.clone().with_drives(&["a\nb".to_string()], false).is_err());
-        let many: Vec<String> = (0..=MAX_DRIVES).map(|i| format!("/v{i}")).collect();
+        assert!(base.clone().with_drives(&[chosen("")], false).is_err());
+        assert!(base.clone().with_drives(&[chosen("a\nb")], false).is_err());
+        let other = ChosenDrive {
+            identity: Some("another".into()),
+            ..chosen("/Volumes/A")
+        };
+        assert!(base.clone().with_drives(&[chosen("/Volumes/A"), other], false).is_err());
+        let many: Vec<ChosenDrive> = (0..=MAX_DRIVES).map(|i| chosen(&format!("/v{i}"))).collect();
         assert!(base.with_drives(&many, false).is_err());
     }
 
@@ -1007,6 +1039,7 @@ mod tests {
             millis: 0,
             method: 1,
             device: None,
+            drive: None,
             trace: Vec::new(),
             details: Vec::new(),
             needs_folder: false,
@@ -1022,6 +1055,7 @@ mod tests {
             millis: 1,
             method,
             device: None,
+            drive: None,
             trace: Vec::new(),
             details: Vec::new(),
             needs_folder: false,

@@ -4,7 +4,7 @@
 
 use dyno_core::disk::volume::{classify, is_listed, network_protocol, MediaTraits, RawMount, Volume};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -18,9 +18,6 @@ pub struct ListedVolume {
     pub volume: Volume,
     /// Where the walk starts (the mount point, except on the macOS startup disk).
     pub root: PathBuf,
-    /// The disk's identity (volume UUID or GUID) where the OS gives one: a saved map of another disk mounted at the same
-    /// place is not offered (ADR 0029).
-    pub identity: Option<String>,
 }
 
 /// Lists volumes. The real one asks the OS; tests give a fixed list.
@@ -135,17 +132,20 @@ pub fn list_mounts(
             ListedVolume {
                 volume: classify(&m, &medium, size, reachable),
                 root,
-                identity: medium.identity.clone(),
             }
         })
         .collect()
 }
 
+/// A mount point, its source and the volume's identity.
+type Medium = (String, String, Option<String>);
+
 /// The real list. What a medium is does not change while it stays mounted, so `diskutil` and the like are asked once per mount.
 #[derive(Default)]
 pub struct OsVolumes {
     inflight: InFlight,
-    media: Mutex<HashMap<(String, String), MediaTraits>>,
+    /// By the volume's identity too: another stick at the same drive letter is another medium.
+    media: Mutex<HashMap<Medium, MediaTraits>>,
 }
 
 impl VolumeLister for OsVolumes {
@@ -170,11 +170,22 @@ impl VolumeLister for OsVolumes {
         list_mounts(
             dyno_platform::volumes::mounts(),
             |m| {
-                let key = (m.mount.clone(), m.source.clone());
+                let root = m.scan_root.as_deref().unwrap_or(&m.mount);
+                let identity = match dyno_platform::volume_identity::of_mount(Path::new(root)) {
+                    Ok(identity) => Some(identity),
+                    Err(e) => {
+                        log::debug!("dyno-agent: disk {}: its identity is not known: {e}", m.mount);
+                        None
+                    }
+                };
+                let key = (m.mount.clone(), m.source.clone(), identity.clone());
                 if let Some(t) = lock(&self.media).get(&key) {
                     return t.clone();
                 }
-                let t = dyno_platform::volumes::media_traits(m);
+                let t = MediaTraits {
+                    identity,
+                    ..dyno_platform::volumes::media_traits(m)
+                };
                 lock(&self.media).insert(key, t.clone());
                 t
             },
@@ -244,11 +255,11 @@ mod tests {
         assert_eq!(names, ["/", "/Volumes/usb", "/Volumes/media"], "proc is not a volume");
         assert_eq!(listed[0].root, PathBuf::from("/System/Volumes/Data"));
         assert_eq!(
-            listed[0].identity.as_deref(),
+            listed[0].volume.identity.as_deref(),
             Some("UUID-ROOT"),
             "the identity of the medium is kept with the volume"
         );
-        assert_eq!(listed[2].identity, None, "a share has none");
+        assert_eq!(listed[2].volume.identity, None, "a share has none");
         assert_eq!(listed[0].volume.used(), Some(750));
         assert!(matches!(listed[1].volume.location, VolumeLocation::External { .. }));
         assert_eq!(listed[1].root, PathBuf::from("/Volumes/usb"));

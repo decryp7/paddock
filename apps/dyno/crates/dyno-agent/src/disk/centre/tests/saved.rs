@@ -32,7 +32,7 @@ fn volume_target() -> DiskTarget {
 fn restarted(old: Rig, fs: &Arc<FakeFs>, dir: &Path, identity: Option<&str>) -> (Rig, Cache) {
     drop(old);
     let mut v = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
-    v.identity = identity.map(str::to_string);
+    v.volume.identity = identity.map(str::to_string);
     let r = rig(fs.clone(), vec![v]);
     let cache = attach(&r, dir, Arc::new(Roomy), CacheSettings::default());
     (r, cache)
@@ -40,7 +40,7 @@ fn restarted(old: Rig, fs: &Arc<FakeFs>, dir: &Path, identity: Option<&str>) -> 
 
 fn scanned_and_saved(fs: &Arc<FakeFs>, dir: &Path, identity: Option<&str>) -> Rig {
     let mut v = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
-    v.identity = identity.map(str::to_string);
+    v.volume.identity = identity.map(str::to_string);
     let r = rig(fs.clone(), vec![v]);
     let cache = attach(&r, dir, Arc::new(Roomy), CacheSettings::default());
     let s = r.centre.start(volume_target()).unwrap();
@@ -428,7 +428,7 @@ fn a_map_of_a_different_disk_is_not_offered_and_comes_back_with_its_disk() {
     assert!(e.message.contains("different disk"), "{}", e.message);
     assert_eq!(cache.list().len(), 1, "it stays in the cache, in case the other disk returns");
     let mut a = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
-    a.identity = Some("DISK-A".into());
+    a.volume.identity = Some("DISK-A".into());
     *lock(&r.lister.0) = vec![a];
     r.centre.refresh();
     assert!(!r.centre.hidden(&lock(&r.centre.scans)[0].clone()));

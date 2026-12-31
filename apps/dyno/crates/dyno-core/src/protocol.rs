@@ -293,9 +293,9 @@ pub enum Request {
         /// The person agreed to run on battery, for this run only (ADR 0030 D6). Without it a run on battery answers `NeedsConsent`.
         #[serde(default)]
         allow_battery: bool,
-        /// The volumes the disk test measures, by id (their mount points, from the disk map's list); empty means the system drive.
+        /// The volumes the disk test measures, each with its own identity; empty means the system drive.
         #[serde(default)]
-        disk_volumes: Vec<String>,
+        disk_volumes: Vec<crate::bench::ChosenDrive>,
         /// Network drives may be tested in this run (the person ticked it); their results are marked network.
         #[serde(default)]
         allow_network_drives: bool,

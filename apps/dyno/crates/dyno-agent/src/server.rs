@@ -622,6 +622,7 @@ mod tests {
             capacity: None,
             free: None,
             rotational: None,
+            identity: None,
             read_only: false,
             reachable: true,
             whole_volume: true,

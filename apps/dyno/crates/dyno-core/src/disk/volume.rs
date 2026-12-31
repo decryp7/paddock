@@ -98,6 +98,10 @@ pub struct Volume {
     pub free: Option<u64>,
     /// Whether it is a spinning disk (`None` when unknown).
     pub rotational: Option<bool>,
+    /// The volume's own identity, read from its mount point for this list. The id, a drive letter and the name may be another drive's a moment
+    /// later. `None` where the system tells none (network drives) or it could not be read.
+    #[serde(default)]
+    pub identity: Option<String>,
     /// Whether it is mounted read-only.
     pub read_only: bool,
     /// False when a network volume did not answer within the limit.
@@ -153,8 +157,8 @@ pub struct MediaTraits {
     pub rotational: Option<bool>,
     /// The bus, "USB" or "Thunderbolt".
     pub bus: Option<String>,
-    /// What tells this disk from another mounted at the same place later: the volume UUID (macOS, Linux) or the volume GUID
-    /// path (Windows). `None` where the OS gives none (network shares), which is never read as a different disk.
+    /// What tells this disk from another mounted at the same place later. `None` where the OS gives none (network shares), which is never read
+    /// as a different disk.
     pub identity: Option<String>,
 }
 
@@ -275,6 +279,7 @@ pub fn classify(m: &RawMount, traits: &MediaTraits, capacity: Option<(u64, u64)>
         capacity: capacity.map(|(t, _)| t),
         free: capacity.map(|(t, f)| f.min(t)),
         rotational: traits.rotational,
+        identity: traits.identity.clone(),
         read_only: m.read_only,
         reachable,
         whole_volume,
@@ -286,6 +291,12 @@ pub fn classify(m: &RawMount, traits: &MediaTraits, capacity: Option<(u64, u64)>
 /// Parses `/proc/self/mountinfo`: one [`RawMount`] per line, lines it cannot read are skipped.
 pub fn parse_mountinfo(text: &str) -> Vec<RawMount> {
     text.lines().filter_map(parse_mountinfo_line).collect()
+}
+
+/// The mount with this id (the first field of `/proc/self/mountinfo`, `mnt_id` of an open file).
+pub fn mount_with_id(text: &str, id: &str) -> Option<RawMount> {
+    let line = text.lines().find(|l| l.split(' ').next() == Some(id))?;
+    parse_mountinfo_line(line)
 }
 
 fn parse_mountinfo_line(line: &str) -> Option<RawMount> {

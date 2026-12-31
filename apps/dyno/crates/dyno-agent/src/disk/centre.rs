@@ -764,7 +764,11 @@ impl DiskCentre {
             if !self.listing_applied.put(ticket, ()) {
                 return listed;
             }
-            let identity = |l: &Vec<ListedVolume>| l.iter().map(|v| (v.volume.id.clone(), v.volume.reachable)).collect::<Vec<_>>();
+            let identity = |l: &Vec<ListedVolume>| {
+                l.iter()
+                    .map(|v| (v.volume.id.clone(), v.volume.identity.clone(), v.volume.reachable))
+                    .collect::<Vec<_>>()
+            };
             let changed = known
                 .as_ref()
                 .is_some_and(|old| identity(old) != identity(&listed) || old.iter().zip(&listed).any(|(o, n)| moved(&o.volume, &n.volume)));
@@ -969,7 +973,7 @@ impl DiskCentre {
     fn begin(&self, target: DiskTarget, r: &Resolved, key: &str, replaces: Option<u64>) -> Result<DiskScanStatus, AgentError> {
         let live = lock(&self.live).entry(r.host.clone()).or_default().clone();
         let scan = self.next.fetch_add(1, Ordering::Relaxed);
-        let kept = Arc::new(Kept::live(r.listed.as_ref().and_then(|l| l.identity.clone())));
+        let kept = Arc::new(Kept::live(r.listed.as_ref().and_then(|l| l.volume.identity.clone())));
         let meta = Arc::new_cyclic(|this| Meta {
             scan,
             replaces,
@@ -1106,7 +1110,7 @@ impl DiskCentre {
         known
             .as_ref()
             .and_then(|k| k.iter().find(|l| &l.volume.id == id))
-            .and_then(|l| l.identity.as_ref())
+            .and_then(|l| l.volume.identity.as_ref())
             .is_some_and(|now| *now != was)
     }
 
@@ -1546,6 +1550,7 @@ mod tests {
                 capacity: Some(1000 * MB),
                 free: Some(400 * MB),
                 rotational: Some(false),
+                identity: None,
                 read_only: false,
                 reachable: true,
                 whole_volume: !network,
@@ -1553,7 +1558,6 @@ mod tests {
                 freshness: Default::default(),
             },
             root: root.to_path_buf(),
-            identity: None,
         }
     }
 
