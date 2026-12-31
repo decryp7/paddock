@@ -14,6 +14,7 @@ pub use small::{Bar, Bars, Ring, Sparkline};
 
 use crate::button::{Button, Kind, focus_ring, own_focus};
 use crate::number::{Region, Thousand};
+use crate::press::Clicks;
 use crate::text::t;
 use crate::theme::{Colors, Contrast, Theme};
 use crate::tip::named;
@@ -476,6 +477,10 @@ impl Chart {
         let focus = own_focus(&id, window, cx);
         let ring = focus_ring(&focus, px(2.0), window, cx);
         let label = words((id.clone(), "name"), name.clone(), px(180.0), theme, window);
+        let switches = {
+            let name = name.clone();
+            cx.listener(move |chart: &mut Self, _: &gpui::ClickEvent, _, cx| chart.switch(&name, cx))
+        };
         gpui_kit::base::Button::new(id)
             .accessibility_label(name.clone())
             .aria_toggled(Toggled::from(!off))
@@ -489,7 +494,7 @@ impl Chart {
             .line_height(theme.text.label.line)
             .child(div().flex_none().when(off, |d| d.opacity(0.3)).child(key))
             .child(label.when(off, |d| d.line_through()))
-            .on_click(cx.listener(move |chart, _, _, cx| chart.switch(&name, cx)))
+            .clicks(format!("{name} {off}"), switches)
             .children(ring)
             .into_any_element()
     }

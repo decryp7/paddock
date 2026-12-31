@@ -22,6 +22,7 @@ use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
 use gpui::button::{Button, Kind, focus_ring, own_focus};
 use gpui::component::{Icon, IconName};
+use gpui::press::Clicks;
 use gpui::text::t;
 use gpui::theme::{Colors, Theme};
 use gpui::{
@@ -503,12 +504,19 @@ fn title(notice: &Notice) -> SharedString {
 }
 
 /// The button with a cross, as high as a hand can hit.
-fn cross(id: SharedString, label: SharedString, focus: &FocusHandle, window: &Window, cx: &mut App) -> Plain {
+fn cross(
+    id: SharedString,
+    label: SharedString,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &mut App,
+    does: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Plain {
     let theme = *Theme::get(cx);
     let c = theme.colors;
     let ring = focus_ring(focus, px(0.0), window, cx);
     Plain::new(id)
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .track_focus(focus)
         .relative()
         .flex_none()
@@ -518,6 +526,7 @@ fn cross(id: SharedString, label: SharedString, focus: &FocusHandle, window: &Wi
         .hover(move |s| s.bg(c.hover).text_color(c.text))
         .active(move |s| s.bg(c.pressed))
         .child(Icon::new(IconName::Close).size(px(14.0)))
+        .clicks(label, does)
         .children(ring)
 }
 
@@ -603,12 +612,12 @@ impl Card {
             cx,
         );
 
-        let close = cross(name("dismiss"), t("notice-dismiss"), &close, window, cx)
-            .when(!line, |b| b.mt(space.s1 + (text.body.line - theme.layout.hit_min) / 2.0))
-            .on_click(move |_, _, cx| {
-                cx.global_mut::<Notices>().close(id);
-                settle(cx);
-            });
+        let closes = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.global_mut::<Notices>().close(id);
+            settle(cx);
+        };
+        let close = cross(name("dismiss"), t("notice-dismiss"), &close, window, cx, closes)
+            .when(!line, |b| b.mt(space.s1 + (text.body.line - theme.layout.hit_min) / 2.0));
         let said: Vec<&str> = [title.as_ref(), body.as_ref()].into_iter().filter(|s| !s.is_empty()).collect();
         let role = if self.notice.severity < NoticeSeverity::Error {
             Role::Status

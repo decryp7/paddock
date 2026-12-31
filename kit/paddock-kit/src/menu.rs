@@ -4,11 +4,12 @@
 //! Whoever opens it holds it ([`Open`]) and draws it with its own children.
 
 use crate::font::SANS;
+use crate::press::Clicks;
 use crate::theme::Theme;
 use crate::{focus, keys};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, Keystroke, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, TextRun, Window, accesskit, anchored, deferred, div, font, point, px, size,
 };
@@ -490,8 +491,9 @@ impl Menu {
         } else {
             accesskit::Role::MenuItem
         };
+        let chooses = cx.listener(move |menu: &mut Self, _: &ClickEvent, window, cx| menu.choose(level, i, false, window, cx));
         label(line)
-            .id(("entry", i))
+            .id(SharedString::from(format!("entry {}", entry.id)))
             .debug_selector(move || id.to_string())
             .role(role)
             .aria_label(entry.label.clone())
@@ -519,7 +521,7 @@ impl Menu {
                 )
             })
             .on_mouse_move(point)
-            .on_click(cx.listener(move |menu, _, window, cx| menu.choose(level, i, false, window, cx)))
+            .clicks(format!("{} {:?} {}", entry.label, entry.checked, entry.off), chooses)
             .into_any_element()
     }
 
