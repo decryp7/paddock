@@ -11,6 +11,7 @@ use dyno_core::time::Timestamp;
 use dyno_platform::fake::{process, Fake};
 use dyno_platform::Platform;
 use paddock_ipc::{BodyOptions, BodyPeer};
+use paddock_testkit::HANG_GUARD;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
@@ -155,14 +156,7 @@ impl Harness {
 /// every open lock file until it execs, so a lock can outlive its agent for a moment; the wait is on that condition, with a
 /// hang guard only a lost lock reaches.
 fn wait_until_free(dirs: &Dirs) {
-    let began = std::time::Instant::now();
-    while dyno_agent::instance::is_held(dirs) {
-        assert!(
-            began.elapsed() < Duration::from_secs(60),
-            "the data folder's lock was never released"
-        );
-        std::thread::yield_now();
-    }
+    paddock_testkit::wait_until("the lock of the data folder to be free", || !dyno_agent::instance::is_held(dirs));
 }
 
 impl Drop for Harness {
@@ -177,12 +171,12 @@ impl Drop for Harness {
 fn a_subscriber_gets_live_updates_with_processes_only_when_it_asks() {
     let h = Harness::start();
     let (_p, rx) = h.subscriber(LiveDetail::Processes);
-    let live = rx.recv_timeout(Duration::from_secs(10)).expect("a live update");
+    let live = rx.recv_timeout(HANG_GUARD).expect("a live update");
     assert!(live.processes.as_ref().is_some_and(|p| p.len() == 3));
     assert!(live.groups.is_some());
     assert!(live.overhead.sampling_interval_ms >= 500);
     let (_q, summary) = h.subscriber(LiveDetail::Summary);
-    let s = summary.recv_timeout(Duration::from_secs(10)).expect("a summary update");
+    let s = summary.recv_timeout(HANG_GUARD).expect("a summary update");
     assert!(s.processes.is_none() && s.groups.is_none());
     assert!(!s.top_cpu.is_empty());
 }
@@ -196,7 +190,7 @@ fn a_tray_subscriber_keeps_the_system_pace_and_the_process_table_slows_down() {
     let (_t, tray) = h.subscriber(LiveDetail::Tray);
     let wanted = dyno_core::settings::Settings::default().sampling;
     let slow = loop {
-        let l = tray.recv_timeout(Duration::from_secs(10)).expect("a tray update");
+        let l = tray.recv_timeout(HANG_GUARD).expect("a tray update");
         assert!(l.processes.is_none() && l.groups.is_none(), "the tray gets no process list");
         if l.overhead.process_interval_ms == dyno_core::sampling::UNWATCHED_PROCESS_MS {
             break l;
@@ -205,7 +199,7 @@ fn a_tray_subscriber_keeps_the_system_pace_and_the_process_table_slows_down() {
     assert_eq!(slow.overhead.sampling_interval_ms, wanted.interval_ms);
     let (_s, summary) = h.subscriber(LiveDetail::Summary);
     loop {
-        let l = summary.recv_timeout(Duration::from_secs(10)).expect("a summary update");
+        let l = summary.recv_timeout(HANG_GUARD).expect("a summary update");
         if l.overhead.process_interval_ms == wanted.process_interval_ms {
             break;
         }
@@ -228,7 +222,7 @@ fn other_users_processes_are_folded_into_one_row_in_the_live_update() {
     );
     let (_p, rx) = h.subscriber(LiveDetail::Processes);
     let live = loop {
-        let l = rx.recv_timeout(Duration::from_secs(10)).expect("a live update");
+        let l = rx.recv_timeout(HANG_GUARD).expect("a live update");
         if l.other_users.is_some() {
             break l;
         }
@@ -469,7 +463,7 @@ fn a_settings_save_taken_before_another_change_is_refused_as_stale_and_loses_not
 fn history_comes_back_in_the_shape_the_app_expects() {
     let h = Harness::start();
     let (peer, rx) = h.subscriber(LiveDetail::Summary);
-    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    rx.recv_timeout(HANG_GUARD).unwrap();
     for range in [HistoryRange::Hour, HistoryRange::Day, HistoryRange::Week, HistoryRange::Month] {
         let Reply::History(hist) = ask(&peer, Request::History { range, end: None }).unwrap() else {
             panic!("history")
@@ -525,7 +519,7 @@ fn a_program_is_shown_in_its_folder_only_while_it_is_known() {
         _tmp: tmp,
     };
     let (peer, rx) = h.subscriber(LiveDetail::Processes);
-    let live = rx.recv_timeout(Duration::from_secs(60)).expect("a live update");
+    let live = rx.recv_timeout(HANG_GUARD).expect("a live update");
     assert_eq!(live.processes.map(|p| p.len()), Some(3));
     for target in [none_is, before_is, gone_is] {
         assert_eq!(ask_code(&peer, Request::OpenLocation { target }), ErrorCode::NotFound, "{target:?}");
@@ -571,13 +565,7 @@ fn shutdown_removes_the_discovery_file_and_a_second_agent_is_not_needed() {
     // The agent may close the connection as it stops, before or after the reply arrives: both are a clean shutdown.
     let _ = ask(&peer, Request::Shutdown);
     let running = h.running.take().unwrap();
-    for _ in 0..50 {
-        if running.stopped() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(running.stopped());
+    paddock_testkit::wait_until("the agent to stop", || running.stopped());
     running.stop();
     assert!(!h.dirs.discovery().exists(), "the file goes away with the agent");
     assert!(connect(&h.dirs).is_err());
@@ -592,9 +580,6 @@ fn a_wrong_token_is_refused_and_the_agent_keeps_serving() {
     let peer = h.client();
     ask(&peer, Request::Settings).unwrap();
 }
-
-/// A generous deadline for requests that query the real machine (a loaded Windows runner needs well over 15 s).
-const SLOW: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// ER-14: the agent reads the sockets, names and traffic through the platform's ports, so a test agent over the fake sees
 /// exactly the fake's sockets and never the machine's (a real socket lister inspects every process's descriptors).
@@ -639,12 +624,12 @@ fn the_network_page_shows_the_platforms_sockets_and_nothing_of_the_machine() {
 fn the_inventory_is_read_once_and_cached() {
     let h = Harness::start();
     let peer = h.client();
-    let Reply::Inventory(a) = ask_within(&peer, Request::Inventory, SLOW).unwrap() else {
+    let Reply::Inventory(a) = ask_within(&peer, Request::Inventory, HANG_GUARD).unwrap() else {
         panic!("inventory")
     };
     assert!(!a.os.is_empty());
     assert!(a.memory.value().unwrap().total() > 0);
-    let Reply::Inventory(b) = ask_within(&peer, Request::Inventory, SLOW).unwrap() else {
+    let Reply::Inventory(b) = ask_within(&peer, Request::Inventory, HANG_GUARD).unwrap() else {
         panic!("inventory")
     };
     assert_eq!(*a, *b);
@@ -669,10 +654,7 @@ fn a_low_disk_alert_raises_one_alarm_that_can_be_acknowledged_noted_shelved_and_
     // Every connected window is told: the alert, and the alarm's raise with its notification.
     let (mut alert, mut raised) = (false, false);
     while !(alert && raised) {
-        match pushes
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the alert and the alarm are pushed")
-        {
+        match pushes.recv_timeout(HANG_GUARD).expect("the alert and the alarm are pushed") {
             Message::Alert(a) => alert |= a.kind == dyno_core::alerts::AlertKind::LowDisk,
             Message::Alarm(c) => raised |= c.alarm.id == alarm.id && c.notify && c.kind == dyno_core::alarms::ChangeKind::Raised,
             _ => {}
@@ -946,7 +928,7 @@ fn an_alarm_put_aside_until_a_restart_is_back_after_one_or_when_nobody_knows() {
         core.alarms.all().iter().find(|a| a.id == id).unwrap().shelved
     };
     let hears = || loop {
-        let pushed = pushes.recv_timeout(Duration::from_secs(60)).expect("the window hears of it");
+        let pushed = pushes.recv_timeout(HANG_GUARD).expect("the window hears of it");
         if let Message::Alarm(c) = pushed {
             break (c.alarm.id, c.kind);
         }
@@ -974,17 +956,12 @@ fn the_flight_recorder_captures_on_request_and_when_an_alarm_fires() {
         wait_for_alarm(&peer)
     };
     // The alarm captured the ring automatically.
-    let mut auto = Vec::new();
-    for _ in 0..50 {
+    let auto = paddock_testkit::wait_for("the capture of the alarm", || {
         let Reply::RecorderSnapshots(list) = ask(&peer, Request::RecorderSnapshots).unwrap() else {
             panic!("snapshots")
         };
-        auto = list;
-        if !auto.is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (!list.is_empty()).then_some(list)
+    });
     assert_eq!(auto.len(), 1, "one automatic capture");
     assert!(matches!(auto[0].reason, dyno_core::recorder::CaptureReason::Alarm { alarm_id, .. } if alarm_id == alarm.id));
     // A manual one on request, then read it back.
@@ -1004,7 +981,7 @@ fn the_flight_recorder_captures_on_request_and_when_an_alarm_fires() {
 fn the_agent_hands_over_its_data_files_for_the_report() {
     let h = Harness::start();
     let peer = h.client();
-    let Reply::DiagnosticsFiles(f) = ask_within(&peer, Request::DiagnosticsFiles, SLOW).unwrap() else {
+    let Reply::DiagnosticsFiles(f) = ask_within(&peer, Request::DiagnosticsFiles, HANG_GUARD).unwrap() else {
         panic!("files")
     };
     let names: Vec<&str> = f.files.iter().map(|f| f.name.as_str()).collect();
@@ -1124,7 +1101,7 @@ fn the_weekly_report_is_built_from_stored_data_and_exported_as_markdown_and_html
 fn the_counters_browser_lists_searches_reads_and_charts_the_platforms_counters() {
     let h = Harness::start();
     let peer = h.client();
-    let ask_slow = |r| ask_within(&peer, r, Duration::from_secs(30));
+    let ask_slow = |r| ask_within(&peer, r, HANG_GUARD);
     // Listing every counter can take longer than the agent waits on a busy machine (Windows CI run 7166); it then says to
     // try again, and the retry joins the listing still running. Asked again as the message says (a bounded hang guard).
     let objects = (0..5)
@@ -1218,7 +1195,7 @@ fn shared(h: &Harness) -> std::sync::Arc<dyno_agent::agent::Shared> {
 
 /// The code the agent refused a request with.
 fn ask_code(peer: &BodyPeer<Message>, request: Request) -> dyno_core::protocol::ErrorCode {
-    match peer.call(Message::request(request), Duration::from_secs(15)) {
+    match peer.call(Message::request(request), HANG_GUARD) {
         Ok(Message::Reply(r)) => (*r).expect_err("the request is refused").code,
         other => panic!("not a reply: {other:?}"),
     }
@@ -1433,14 +1410,9 @@ fn removing_the_own_tool_answers_at_once_and_reads_the_ssd_wear_again_in_the_bac
     assert_eq!(ask(&peer, Request::RemoveTool).unwrap(), Reply::Ok);
     assert!(reason(&peer).contains("Not read yet"), "the slow read has not ended");
     release.send(()).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while !reason(&peer).contains("the tool is gone") {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the background read never updated the reading"
-        );
-        std::thread::yield_now();
-    }
+    paddock_testkit::wait_until("the background read to update the reading", || {
+        reason(&peer).contains("the tool is gone")
+    });
 }
 
 #[test]
@@ -1460,7 +1432,7 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     // Four weeks of quiet history, first seen long ago.
     let now = dyno_agent::agent::now();
     let held = h.fake.hold_samples();
-    assert!(held.wait_parked(Duration::from_secs(20)), "the sampler reached the hold");
+    assert!(held.wait_parked(HANG_GUARD), "the sampler reached the hold");
     {
         let mut core = dyno_agent::agent::lock(&s.core);
         core.store.set_meta("firstSeen", &now.minus(30 * DAY).millis().to_string()).unwrap();
@@ -1483,22 +1455,15 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
     };
     assert!(matches!(o.learning, Learning::Ready { .. }), "{:?}", o.learning);
     assert!(o.items.is_empty(), "nothing is judged before a sample: {:?}", o.items);
-    // Sampling goes on: the CPU is judged once the agent has sampled it (waited for, whenever its sampler runs; the loop
-    // is a hang guard).
+    // Sampling goes on: the CPU is judged once the agent has sampled it (waited for, whenever its sampler runs).
     drop(held);
     s.wake_sampler();
-    let mut judged = None;
-    for _ in 0..100 {
+    let cpu = paddock_testkit::wait_for("a judged CPU", || {
         let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {
             panic!("baselines")
         };
-        judged = o.items.into_iter().find(|i| i.subject == "System" && i.label == "CPU");
-        if judged.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let cpu = judged.expect("a CPU item");
+        o.items.into_iter().find(|i| i.subject == "System" && i.label == "CPU")
+    });
     assert_eq!(cpu.judgement.state, State::Usual, "{cpu:?}");
     assert!(cpu.judgement.phrase.starts_with("Usual for"), "{}", cpu.judgement.phrase);
 
@@ -1520,21 +1485,14 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
         },
     )
     .unwrap();
-    let mut seen_high = false;
-    for _ in 0..100 {
+    paddock_testkit::wait_until("a busy CPU to be far higher than usual", || {
         let Reply::Baselines(o) = ask(&peer, Request::Baselines).unwrap() else {
             panic!("baselines")
         };
-        if o.items
+        o.items
             .iter()
             .any(|i| i.label == "CPU" && matches!(i.judgement.state, State::Higher(dyno_core::baseline::Strength::Strong)))
-        {
-            seen_high = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert!(seen_high, "a busy CPU is far higher than usual");
+    });
     assert!(alarm_rules(&peer).is_empty(), "one evaluation is not a lasting streak");
     for _ in 0..dyno_agent::baselines::ALARM_STREAK {
         dyno_agent::baselines::evaluate_alarms(&s);
@@ -1639,16 +1597,8 @@ fn baselines_learn_silently_then_judge_and_alarm_only_when_asked() {
 #[test]
 fn the_sampler_runs_as_live_work() {
     let h = Harness::start();
-    let mut role = None;
-    // Waits for the sampler's first sample (a hang guard bounds the loop).
-    for _ in 0..200 {
-        role = h.fake.with(|s| s.sample_role);
-        if role.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(role, Some(dyno_platform::priority::ThreadRole::Live));
+    let role = paddock_testkit::wait_for("the sampler's first sample", || h.fake.with(|s| s.sample_role));
+    assert_eq!(role, dyno_platform::priority::ThreadRole::Live);
 }
 
 // ------------------------------------------------------------------------------------------------- one agent per folder
@@ -1836,7 +1786,7 @@ mod widget_layouts {
         assert_eq!(popover_ids(&after), ["active-alarms", "disk-space"]);
         let SurfaceView::Popover(v) = *after else { panic!() };
         assert!(v.can_undo);
-        assert_eq!(changed.recv_timeout(Duration::from_secs(10)).unwrap(), DynoSurface::Popover);
+        assert_eq!(changed.recv_timeout(HANG_GUARD).unwrap(), DynoSurface::Popover);
         assert!(std::fs::read_to_string(h.dirs.settings()).unwrap().contains("\"popover\""));
         // The agent starts again over the same folder: the layout is still the edited one.
         h.running.take().unwrap().stop();
@@ -1870,7 +1820,7 @@ mod widget_layouts {
         )
         .unwrap();
         assert_eq!(
-            changed.recv_timeout(Duration::from_secs(10)).unwrap(),
+            changed.recv_timeout(HANG_GUARD).unwrap(),
             DynoSurface::MenuBar,
             "no change event for the refused edit"
         );
@@ -2038,21 +1988,22 @@ fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_eve
     );
     let before = reads.load(Ordering::SeqCst);
     assert!(matches!(ask(&peer, Request::ToolOffer).unwrap(), Reply::ToolOffer(_)));
-    // The re-read runs on its own thread: wait on the condition, bounded.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while reads.load(Ordering::SeqCst) == before && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    // The re-read runs on its own thread.
+    paddock_testkit::wait_until("the disks to be read again", || reads.load(Ordering::SeqCst) > before);
     assert_eq!(reads.load(Ordering::SeqCst), before + 1, "\"Check again\" reads the disks again");
     // Asked again at once: no second read (rate limit), and never two at the same time.
     assert!(matches!(ask(&peer, Request::ToolOffer).unwrap(), Reply::ToolOffer(_)));
+    // clock: data — the shortest time between two reads
     assert!(!dyno_agent::hardware::request_reread(&s, std::time::Duration::from_secs(30)));
     assert_eq!(reads.load(Ordering::SeqCst), before + 1);
 }
 
+// clock: data — how often the agent looks at its file
+const WATCH: Duration = Duration::from_millis(40);
+
 /// Waits (a condition, with the family hang guard) until `agent.json` reads as `want`.
 fn wait_for_discovery(dirs: &Dirs, want: &dyno_agent::discovery::Discovery) {
-    let held = paddock_testkit::poll_until_within(Duration::from_secs(40), || {
+    let held = paddock_testkit::poll_until_within(HANG_GUARD, || {
         dyno_agent::discovery::Discovery::read(&dirs.discovery()).as_ref() == Some(want)
     });
     assert!(
@@ -2065,7 +2016,7 @@ fn wait_for_discovery(dirs: &Dirs, want: &dyno_agent::discovery::Discovery) {
 #[test]
 fn a_deleted_discovery_file_is_written_again_by_the_agent_that_holds_the_lock() {
     let _ = captured(); // installs the log capture before the agent starts
-    dyno_agent::build_id::set_watch_every_for_tests(Duration::from_millis(40));
+    dyno_agent::build_id::set_watch_every_for_tests(WATCH);
     let h = Harness::start();
     let mine = h.running.as_ref().unwrap().discovery.clone();
     assert_eq!(dyno_agent::discovery::Discovery::read(&h.dirs.discovery()).as_ref(), Some(&mine));
@@ -2084,7 +2035,7 @@ fn a_deleted_discovery_file_is_written_again_by_the_agent_that_holds_the_lock() 
 
 #[test]
 fn a_discovery_file_naming_another_process_is_replaced_while_this_agent_holds_the_lock() {
-    dyno_agent::build_id::set_watch_every_for_tests(Duration::from_millis(40));
+    dyno_agent::build_id::set_watch_every_for_tests(WATCH);
     let h = Harness::start();
     let mine = h.running.as_ref().unwrap().discovery.clone();
     let other = dyno_agent::discovery::Discovery {

@@ -12,19 +12,17 @@ use dyno_core::metrics::Reading;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
 use dyno_core::wol::fake::{FakeClock, FakeInterfaces, FakeNeighbours, FakeProber, FakeReadiness, FakeUdp};
 use dyno_core::wol::readiness::{cant_tell, ReadinessItem, ReadinessKind};
-use dyno_core::wol::{Mac, Neighbour, NeighbourState, NetIf, SecureOnEdit, ThisPcWol, WolDeviceInput, WolOutcome, WolView};
+use dyno_core::wol::{Mac, Neighbour, NeighbourState, NetIf, SecureOnEdit, ThisPcWol, WolClock, WolDeviceInput, WolOutcome, WolView};
 use dyno_platform::fake::Fake;
 use dyno_platform::wol::WolPorts;
 use paddock_ipc::{BodyOptions, BodyPeer};
 use paddock_jobs::wire::WireSnapshot;
 use paddock_secrets::{MemorySecrets, Name, Secrets};
+use paddock_testkit::HANG_GUARD;
 use std::net::Ipv4Addr;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
-
-/// How long a test waits for the agent before it calls the run hung (a guard, never the expected wait).
-const HANG_GUARD: Duration = Duration::from_secs(30);
 
 const MAC: &str = "02:00:5e:10:00:01";
 
@@ -45,6 +43,7 @@ impl log::Log for Capture {
 
 struct Harness {
     running: Option<Running>,
+    clock: Arc<FakeClock>,
     udp: Arc<FakeUdp>,
     secrets: Arc<MemorySecrets>,
     dirs: Dirs,
@@ -68,6 +67,7 @@ impl Harness {
         std::fs::create_dir_all(dirs.root()).unwrap();
         let udp = Arc::new(FakeUdp::default());
         let secrets = Arc::new(MemorySecrets::new("Dyno"));
+        let clock = Arc::new(FakeClock::default());
         let fake = Fake::new();
         let mut platform = fake.platform();
         platform.wol = WolPorts {
@@ -87,12 +87,13 @@ impl Harness {
                 }],
             })),
             secrets: secrets.clone(),
-            clock: Arc::new(FakeClock::default()),
+            clock: clock.clone(),
             wake_timer: None,
         };
         let running = Running::start(dirs.clone(), platform, Box::new(fake), Box::new(|_| Ok(()))).unwrap();
         Harness {
             running: Some(running),
+            clock,
             udp,
             secrets,
             dirs,
@@ -376,11 +377,14 @@ fn a_test_wake_that_gets_no_answer_says_so_with_the_next_step_and_takes_no_real_
     let (_w, _lists, jobs) = h.watcher();
     let c = h.client();
     save(&c, input("Media PC", MAC)).unwrap();
-    let t = std::time::Instant::now();
     let out = wake(&c, &jobs, 1, true).unwrap();
     assert!(out.timed_out && out.answered.is_none());
     assert!(out.message.contains("off at the wall"));
-    assert!(t.elapsed() < Duration::from_secs(20), "the fake clock waited the 120 s");
+    assert!(
+        h.clock.now() >= Duration::from_secs(120),
+        "the fake clock waited: {:?}",
+        h.clock.now()
+    );
     let d = &wol(ask(&c, Request::WolDevices).unwrap()).devices[0];
     assert!(!d.last_wake.as_ref().unwrap().ok);
 }

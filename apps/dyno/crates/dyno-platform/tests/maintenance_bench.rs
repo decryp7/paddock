@@ -39,6 +39,7 @@ fn time(name: &str, zone: &dyn LocalZone) {
     for _ in 0..RUNS {
         let t = Instant::now();
         let st = s.status(NOW, zone);
+        // clock: data — a measurement
         let ms = t.elapsed().as_secs_f64() * 1_000.0;
         best = best.min(ms);
         total += ms;

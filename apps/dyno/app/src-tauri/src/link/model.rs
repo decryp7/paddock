@@ -822,6 +822,7 @@ fn assert_clean(bound: Bound) -> (Vec<(&'static str, usize)>, std::time::Duratio
         eprintln!("  {name}: {} states", r.states);
         visited.push((name, r.states));
     }
+    // clock: data — for the line that says how long it took
     (visited, t.elapsed())
 }
 

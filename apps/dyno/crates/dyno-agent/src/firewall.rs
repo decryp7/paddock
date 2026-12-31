@@ -249,12 +249,12 @@ impl FirewallCentre {
         let readers = if own_folder { local_readers(host, clock) } else { not_asked(host) };
         let asked = own_folder && cfg!(target_os = "linux") && host == HelperHost::Linux;
         let tools = asked.then(|| Box::new(dyno_platform::runner::SystemRunner) as Box<dyn ToolRunner>);
-        FirewallCentre::with(host, readers, helper_sources, WAIT, tools)
+        FirewallCentre::with(host, readers, helper_sources, crate::limits::at_most(WAIT), tools)
     }
 
     /// Readers given (tests); the helper is off until bound.
     pub fn new(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>) -> FirewallCentre {
-        FirewallCentre::with_wait(os, readers, helper_sources, WAIT)
+        FirewallCentre::with_wait(os, readers, helper_sources, crate::limits::at_most(WAIT))
     }
 
     /// Gives the sources only the helper reads the helper to ask (composition, once the agent exists). The kept view is dropped.
@@ -349,9 +349,6 @@ impl FirewallCentre {
 mod tests {
     use super::*;
     use Wants::{Anew, WhatIsKept};
-
-    /// How long a test waits before it calls a run hung (a guard, never the expected wait).
-    const HANG_GUARD: Duration = Duration::from_secs(60);
 
     use crate::helper_first::testkit::{centre, Mode, Net};
     use crate::helper_first::CentrePort;
@@ -517,6 +514,7 @@ mod tests {
     /// (`Busy`), not wait for that read to end before it asks the helper's epoch.
     #[test]
     fn a_view_asked_while_a_read_holds_the_helper_sources_still_answers_within_its_bound() {
+        // clock: expires — the read, which is held
         let c = FirewallCentre::with_wait(HelperHost::Linux, vec![], vec![RuleSource::Nftables], Duration::from_millis(100));
         let held = c.inner.helper_sources.lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -524,8 +522,8 @@ mod tests {
             s.spawn(|| {
                 let _ = tx.send(c.view(WhatIsKept));
             });
-            // A guard, never the expected wait: a view that waits for the held lock does not answer at all.
-            let answered = rx.recv_timeout(HANG_GUARD);
+            // A view that waits for the held lock does not answer at all.
+            let answered = rx.recv_timeout(paddock_testkit::HANG_GUARD);
             drop(held);
             let e = answered.expect("view() answered within its bound").unwrap_err();
             assert_eq!(e.code, ErrorCode::Busy);
@@ -546,7 +544,7 @@ mod tests {
             }
         }
         let said = |host, source, tools| {
-            let v = FirewallCentre::with(host, vec![], vec![source], HANG_GUARD, tools)
+            let v = FirewallCentre::with(host, vec![], vec![source], paddock_testkit::HANG_GUARD, tools)
                 .view(WhatIsKept)
                 .unwrap();
             v.into_value().sources[0].note.clone()
@@ -622,6 +620,7 @@ mod tests {
                 HelperHost::Windows,
                 vec![(RuleSource::WindowsFirewall, Box::new(Gate(std::sync::Mutex::new(wait_for))))],
                 vec![],
+                // clock: expires — the read, which is held
                 Duration::from_millis(30),
             );
             assert_eq!(c.view(first).unwrap_err().code, ErrorCode::Busy);
@@ -632,11 +631,8 @@ mod tests {
             );
             go.send(()).unwrap();
             // No second `go`: another read would never end.
-            let got = paddock_testkit::poll_for(Duration::from_secs(60), || c.view(Anew).ok());
-            assert_eq!(
-                got.expect("the finished read is served").value().sources[0].source,
-                RuleSource::WindowsFirewall
-            );
+            let got = paddock_testkit::wait_for("the finished read", || c.view(Anew).ok());
+            assert_eq!(got.value().sources[0].source, RuleSource::WindowsFirewall);
         }
     }
 }

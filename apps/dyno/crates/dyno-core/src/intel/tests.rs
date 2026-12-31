@@ -370,6 +370,7 @@ fn bench_index() {
         }];
         let t = Instant::now();
         let ix = IntelIndex::build(&lists, &AllowInput::default()).unwrap();
+        // clock: data — a measurement
         let build = t.elapsed();
         let probes: Vec<IpAddr> = (0..200_000)
             .map(|_| {
@@ -384,6 +385,7 @@ fn bench_index() {
             if !matches!(ix.check(p, None), Verdict::Clean) {
                 hits += 1;
             }
+            // clock: data — a measurement
             lat.push(t.elapsed().as_nanos());
         }
         lat.sort_unstable();

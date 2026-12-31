@@ -285,7 +285,7 @@ impl NetCentre {
                 });
             }
             drop(tx);
-            let deadline = Instant::now() + RESOLVE_DEADLINE;
+            let deadline = Instant::now() + crate::limits::at_most(RESOLVE_DEADLINE);
             while found.len() < ips.len() {
                 let left = deadline.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(left) {
@@ -483,7 +483,7 @@ mod tests {
             Reading::unavailable(TRAFFIC_IS_READ),
             "the first call never waits for the OS"
         );
-        assert!(c.traffic.is_quiet(Duration::from_secs(60)), "a hang guard");
+        assert!(c.traffic.is_quiet(paddock_testkit::HANG_GUARD), "the reading of the traffic ends");
         match c.traffic(Wants::WhatIsKept) {
             Reading::Available(read) => read.into_value(),
             Reading::Unavailable(why) => panic!("{why}"),

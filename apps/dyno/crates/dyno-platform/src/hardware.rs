@@ -19,17 +19,12 @@ use std::time::Duration;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What a test waits for a tool (a stand-in program), by the same rule as the product's limit: a hang detector with a wide margin.
-/// Measured (docs/benchmarks.md, 2026-12-12, "hang-detector limits"): one stall of the Windows runner host of about 12 s ended four
-/// healthy tests at the product's 10 s (CI run 10218); the same tests take 0.3 to 0.7 s, the slowest stand-in test 2.3 s.
-#[cfg(test)]
-const TEST_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The time a tool run may take: the product's limit, and in a test the measured limit of its class.
+/// The time a tool run may take: the product's limit, and in a test the shared hang guard, because one stall of the Windows runner of about
+/// 12 s ended four healthy tests at the product's 10 s (docs/benchmarks.md, 2026-12-12; CI run 10218).
 fn tool_timeout() -> Duration {
     #[cfg(test)]
     {
-        TEST_TOOL_TIMEOUT
+        paddock_testkit::HANG_GUARD
     }
     #[cfg(not(test))]
     {
@@ -604,6 +599,7 @@ fn unguessable_suffix() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
+    // clock: data — a seed
     h.write_u128(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -987,11 +983,7 @@ mod tests {
             Duration::from_secs(10),
             "the product's limit is not changed for tests"
         );
-        assert_eq!(tool_timeout(), TEST_TOOL_TIMEOUT);
-        assert!(
-            TEST_TOOL_TIMEOUT >= Duration::from_secs(30),
-            "a 12 s stall of a Windows host (run 10218) must not end a read"
-        );
+        assert_eq!(tool_timeout(), paddock_testkit::HANG_GUARD);
     }
 
     #[test]

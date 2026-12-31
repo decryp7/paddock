@@ -1026,6 +1026,7 @@ mod tests {
 
     /// Rule 48: what the sampling thread pays per tick for the merge, and the worker per sweep for the rates, at the sweep cap.
     /// Run by hand: `cargo test -p dyno-agent --release --lib measure_merge_cost -- --ignored --nocapture`.
+    // clock: data — a measurement, not a test
     #[test]
     #[ignore = "a measurement, not a test (rule 48)"]
     fn measure_merge_cost() {

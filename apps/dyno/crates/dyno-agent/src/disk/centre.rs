@@ -949,7 +949,7 @@ impl DiskCentre {
                 }
                 let (live, p) = (self.live_on(&host), path.clone());
                 let root = live
-                    .look(STAT_LIMIT, move || folder::check(&p))
+                    .look(crate::limits::at_most(STAT_LIMIT), move || folder::check(&p))
                     .ok_or_else(|| err(ErrorCode::Timeout, "That folder did not answer in time."))?
                     .map_err(|m| err(ErrorCode::BadRequest, m))?;
                 let home = self
@@ -1111,7 +1111,7 @@ impl DiskCentre {
             total_bytes: r.total_bytes,
             live,
             spawn: super::engine::os_spawn,
-            stat_limit: STAT_LIMIT,
+            stat_limit: crate::limits::at_most(STAT_LIMIT),
             listing_progress_every: super::engine::LISTING_PROGRESS_EVERY,
             reasons: dyno_core::disk::reason::ReasonContext::current(meta.fda_missing),
             unreachable_run_limit: matches!(r.location, VolumeLocation::Network { .. }).then_some(super::engine::MAX_UNREACHABLE_IN_A_ROW),
@@ -1810,24 +1810,8 @@ mod tests {
     /// missed), so the first answer can arrive while that second listing is still to come: a test that counts the lister's
     /// calls after this returns must not see the count move under it (lessons.md, the volume-cache tests under load).
     fn wait_cached(r: &Rig) -> Vec<Volume> {
-        let began = std::time::Instant::now();
-        let listed = loop {
-            if let Some(v) = r.centre.cached_volumes() {
-                break items(v);
-            }
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(60),
-                "the background listing never finished"
-            );
-            std::thread::yield_now();
-        };
-        while r.centre.is_refreshing() {
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(60),
-                "the background listing never ended"
-            );
-            std::thread::yield_now();
-        }
+        let listed = items(paddock_testkit::wait_for("the first listing", || r.centre.cached_volumes()));
+        paddock_testkit::wait_until("no listing to run any more", || !r.centre.is_refreshing());
         listed
     }
 
@@ -1918,14 +1902,9 @@ mod tests {
 
     /// Waits until `reads` space readings have been asked and none is running.
     fn wait_reads(r: &Rig, reads: usize) {
-        let began = std::time::Instant::now();
-        while r.lister.3.load(Ordering::SeqCst) < reads || r.centre.space_reading.load(Ordering::SeqCst) {
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(60),
-                "the background reading never ran"
-            );
-            std::thread::yield_now();
-        }
+        paddock_testkit::wait_until("the background reading", || {
+            r.lister.3.load(Ordering::SeqCst) >= reads && !r.centre.space_reading.load(Ordering::SeqCst)
+        });
     }
 
     fn free_of(r: &Rig) -> Option<u64> {
@@ -2091,14 +2070,7 @@ mod tests {
         }
         assert_eq!(lister.calls.load(Ordering::SeqCst), 1, "only the start listing asked the system");
         hold.open();
-        let began = std::time::Instant::now();
-        while centre.is_refreshing() {
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(60),
-                "the start listing never ended"
-            );
-            std::thread::yield_now();
-        }
+        paddock_testkit::wait_until("the end of the start listing", || !centre.is_refreshing());
     }
 
     /// A share that stops answering keeps its last figures and time, marked not answering.
@@ -2375,6 +2347,7 @@ mod tests {
 
     /// The last movement on `host` lies longer back than Dyno waits.
     fn nothing_moves_on(r: &Rig, host: &str) {
+        // clock: data — a time that the test sets back
         r.centre.live_on(host).still_for(STUCK_AFTER + Duration::from_secs(1));
     }
 
@@ -3025,11 +2998,9 @@ mod tests {
     }
 
     fn wait_listings(r: &Rig, listings: usize) {
-        let began = std::time::Instant::now();
-        while r.lister.1.load(Ordering::SeqCst) < listings || r.centre.is_refreshing() {
-            assert!(began.elapsed() < std::time::Duration::from_secs(60), "the listing never ran");
-            std::thread::yield_now();
-        }
+        paddock_testkit::wait_until("the listing", || {
+            r.lister.1.load(Ordering::SeqCst) >= listings && !r.centre.is_refreshing()
+        });
     }
 
     /// A mount event from the OS lists the mounts again at once, without waiting for the ticker.
@@ -3090,11 +3061,9 @@ mod tests {
         asked.recv().unwrap();
         centre.on_system_event("mount");
         hold.open();
-        let began = std::time::Instant::now();
-        while lister.calls.load(Ordering::SeqCst) < 2 || centre.is_refreshing() {
-            assert!(began.elapsed() < std::time::Duration::from_secs(60), "the second listing never ran");
-            std::thread::yield_now();
-        }
+        paddock_testkit::wait_until("the second listing", || {
+            lister.calls.load(Ordering::SeqCst) >= 2 && !centre.is_refreshing()
+        });
         let names: Vec<String> = lock(&centre.known)
             .clone()
             .unwrap()

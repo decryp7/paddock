@@ -15,8 +15,8 @@ use dyno_core::read_at::Wants;
 use dyno_core::read_via::{NextStep, ReadVia};
 use dyno_platform::fake::Fake;
 use dyno_platform::inventory::linux;
+use paddock_testkit::HANG_GUARD;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 #[path = "common/agent_log.rs"]
 mod agent_log;
@@ -24,7 +24,6 @@ mod agent_log;
 mod helper_rig;
 use helper_rig::{dispatcher, wiring, Caller, DispatcherTransport, Readers};
 
-const SLOW: Duration = Duration::from_secs(60);
 const TOTAL: u64 = 8 << 30;
 
 /// A small SMBIOS table: a memory array of four slots and one 8 GiB DDR4 stick (synthetic, the same shape the parser's own tests use).
@@ -159,7 +158,7 @@ impl Rig {
             Ok((peer, _)) => peer,
             Err(e) => panic!("{e} ({})", agent_log::descriptors()),
         };
-        let reply = ask_as(&peer, request, wants, SLOW).map_err(|e| format!("{e} ({})", agent_log::descriptors()));
+        let reply = ask_as(&peer, request, wants, HANG_GUARD).map_err(|e| format!("{e} ({})", agent_log::descriptors()));
         peer.close();
         reply
     }
@@ -190,7 +189,7 @@ impl Rig {
     fn network_when(&self, done: impl Fn(&dyno_core::network::NetworkSnapshot) -> bool) -> dyno_core::network::NetworkSnapshot {
         // The last snapshot is returned when the condition never holds, so the caller's assertion shows what it saw.
         let mut last = None;
-        let _ = paddock_testkit::poll_until_within(SLOW, || {
+        let _ = paddock_testkit::poll_until_within(HANG_GUARD, || {
             let n = self.network();
             let ok = done(&n);
             last = Some(n);
@@ -315,8 +314,6 @@ use dyno_core::wake::{WolMode, WolReply};
 use dyno_core::wol::readiness::{linux_wakeup_item, ItemState};
 use dyno_core::wol::{ReadinessSource, ThisPcWol};
 
-const HANG_GUARD: Duration = Duration::from_secs(30);
-
 fn apple_silicon() -> Vec<CounterAnswer> {
     vec![
         CounterAnswer {
@@ -350,21 +347,15 @@ fn counters_reach_the_energy_report_and_the_temperature_source(caller: Caller) {
         },
     );
     let shared = rig.running.as_ref().unwrap().shared.clone();
-    let began = std::time::Instant::now();
-    loop {
-        let (_, cpu) = shared.climate.cpu_energy();
-        if cpu == ReadVia::Helper && shared.climate.live_via() != ReadVia::Local {
-            break;
-        }
-        assert!(began.elapsed() < HANG_GUARD, "the climate never read through the helper");
-        std::thread::yield_now();
-    }
+    paddock_testkit::wait_until("the climate to read through the helper", || {
+        shared.climate.cpu_energy().1 == ReadVia::Helper && shared.climate.live_via() != ReadVia::Local
+    });
     let ReadVia::Unavailable { reason, .. } = shared.climate.live_via() else {
         panic!("{:?}", shared.climate.live_via())
     };
     assert!(reason.contains("thermal pressure"), "{reason}");
     let peer = connect(&rig.dirs).unwrap().0;
-    let Reply::Energy(report) = dyno_agent::cli::ask_within(&peer, Request::EnergyReport { days: 1 }, SLOW).unwrap() else {
+    let Reply::Energy(report) = dyno_agent::cli::ask_within(&peer, Request::EnergyReport { days: 1 }, HANG_GUARD).unwrap() else {
         panic!("energy")
     };
     assert_eq!(report.cpu_via, ReadVia::Helper);
@@ -678,7 +669,7 @@ fn the_cached_inventory_reads_the_memory_slots_again_when_the_helper_comes_up() 
     rig.up.store(true, Ordering::SeqCst);
     // The readiness answer is kept a few seconds: wait on the condition, not on a fixed time.
     let mut latest = None;
-    let _ = paddock_testkit::poll_until_within(SLOW, || {
+    let _ = paddock_testkit::poll_until_within(HANG_GUARD, || {
         let inv = rig.inventory();
         let ready = inv.memory_via == ReadVia::Helper;
         latest = Some(inv);

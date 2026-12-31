@@ -5,6 +5,7 @@
 //! Pure over the [`System`] port and plain closures: the tests use the shared fakes and a temporary folder, never the real
 //! launchd, systemd or the user's Dyno (ER-14).
 
+use crate::limits::at_most;
 use crate::link::ServiceState;
 use paddock_service::stop::{stop, StopError, StopMechanism, StopTimings, Stopped};
 use paddock_service::System;
@@ -285,7 +286,7 @@ impl LiveAgent {
         LiveAgent {
             dirs,
             target: None,
-            wait: StopTimings::default().gone_wait,
+            wait: at_most(StopTimings::default().gone_wait),
             pause: Box::new(|| std::thread::sleep(Duration::from_millis(100))),
         }
     }
@@ -437,7 +438,7 @@ pub fn longest_quit(timings: StopTimings) -> Duration {
 /// An agent may still run, and why. The app ends all the same.
 pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, String> {
     let timings = StopTimings {
-        gone_wait: timings.gone_wait.saturating_sub(end_what_needs_dyno(&steps.link)),
+        gone_wait: at_most(timings.gone_wait.saturating_sub(end_what_needs_dyno(&steps.link))),
         ..timings
     };
     let ((), work_ended) = close(steps, |_| ());
@@ -574,7 +575,7 @@ impl StopSteps for ThisDyno {
     }
     fn end_service_work(&mut self) -> bool {
         self.ops.quit();
-        self.ops.wait(REPAIR_END_WAIT)
+        self.ops.wait(at_most(REPAIR_END_WAIT))
     }
     fn quit_link(&mut self) {
         self.link.quit();
@@ -585,7 +586,10 @@ impl StopSteps for ThisDyno {
             sys.as_mut(),
             service,
             &mut LiveAgent::new(self.link.dirs.clone()),
-            StopTimings::default(),
+            StopTimings {
+                gone_wait: at_most(StopTimings::default().gone_wait),
+                ..StopTimings::default()
+            },
         )
     }
 }
@@ -1099,6 +1103,7 @@ mod tests {
         let dir = temp();
         let dirs = dyno_agent::paths::Dirs::at(dir.path());
         // this very process, written now (so it started before): alive, but nothing listens on the endpoint
+        // clock: data — the time a file names
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1115,15 +1120,16 @@ mod tests {
         assert_eq!(LiveAgent::new(dirs).ask_to_exit(), Ok(false));
     }
 
-    /// A process of its own that runs until it is ended (a stand-in for the agent).
-    // A test stand-in for the agent, ended by the test itself: the app's bounded, console-less spawn helper is for real children.
-    #[allow(clippy::disallowed_methods)]
-    fn long_process() -> std::process::Child {
+    /// A process that stands for the agent. It outlives every test, and it ends with the value.
+    fn long_process() -> paddock_testkit::process::TestChild {
         #[cfg(unix)]
-        let child = std::process::Command::new("sleep").arg("60").spawn();
+        let (program, args) = ("sleep", &["1200"][..]);
         #[cfg(windows)]
-        let child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).spawn();
-        child.expect("a test process")
+        let (program, args) = ("ping", &["-n", "1200", "127.0.0.1"][..]);
+        paddock_testkit::TestCommand::new(program)
+            .args(args)
+            .spawn()
+            .expect("a test process")
     }
 
     #[test]
@@ -1131,6 +1137,7 @@ mod tests {
         let dir = temp();
         let dirs = dyno_agent::paths::Dirs::at(dir.path());
         let mut child = long_process();
+        // clock: data — the time a file names
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1156,12 +1163,13 @@ mod tests {
         let dirs = dyno_agent::paths::Dirs::at(dir.path());
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(
-            LiveAgent::new(dirs.clone()).with_wait(Duration::from_millis(100)).ask_to_exit(),
+            LiveAgent::new(dirs.clone()).with_wait(paddock_testkit::HANG_GUARD).ask_to_exit(),
             Ok(false),
             "nothing holds the lock: none found"
         );
         let _agent = dyno_agent::instance::InstanceLock::acquire(&dirs).expect("the test takes the lock like an agent");
         let e = LiveAgent::new(dirs.clone())
+            // clock: expires — nobody lets go of the data folder
             .with_wait(Duration::from_millis(100))
             .ask_to_exit()
             .unwrap_err();
@@ -1169,6 +1177,7 @@ mod tests {
         std::fs::write(dirs.discovery(), "not json").unwrap();
         assert!(
             LiveAgent::new(dirs.clone())
+                // clock: expires — nobody lets go of the data folder
                 .with_wait(Duration::from_millis(100))
                 .ask_to_exit()
                 .is_err(),
@@ -1190,10 +1199,12 @@ mod tests {
         // the agent lets go in the app's own pause: the app has seen the lock held and is waiting for it
         let pauses = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (counted, held) = (pauses.clone(), std::sync::Mutex::new(Some(held)));
-        let mut live = LiveAgent::new(dirs.clone()).with_wait(Duration::from_secs(10)).with_pause(move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            drop(held.lock().unwrap().take());
-        });
+        let mut live = LiveAgent::new(dirs.clone())
+            .with_wait(paddock_testkit::HANG_GUARD)
+            .with_pause(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(held.lock().unwrap().take());
+            });
         assert_eq!(live.ask_to_exit(), Ok(false), "it left while waited for: none found");
         assert!(
             pauses.load(std::sync::atomic::Ordering::SeqCst) >= 1,
@@ -1202,6 +1213,7 @@ mod tests {
         // one that stays is the error
         let _stays = dyno_agent::instance::InstanceLock::acquire(&dirs).unwrap();
         let e = LiveAgent::new(dirs.clone())
+            // clock: expires — nobody lets go of the data folder
             .with_wait(Duration::from_millis(300))
             .ask_to_exit()
             .unwrap_err();
@@ -1214,10 +1226,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let blocker = dir.join("data");
         std::fs::write(&blocker, "a file where the data folder should be").unwrap();
-        let e = LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker))
-            .with_wait(Duration::from_millis(100))
-            .ask_to_exit()
-            .unwrap_err();
+        let e = LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker)).ask_to_exit().unwrap_err();
         assert!(e.contains("could not be looked at"), "{e}");
         let e = LeftAgent(LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker))).gone().unwrap_err();
         assert!(e.contains("could not be looked at"), "{e}");

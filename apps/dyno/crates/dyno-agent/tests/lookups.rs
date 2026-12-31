@@ -17,10 +17,10 @@ use dyno_core::time::Timestamp;
 use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, Fake};
 use paddock_ipc::{BodyOptions, BodyPeer};
+use paddock_testkit::HANG_GUARD;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::sync::Arc;
-use std::time::Duration;
 
 struct Harness {
     running: Option<Running>,
@@ -72,9 +72,7 @@ impl Harness {
         )
         .unwrap();
         loop {
-            let live = rx
-                .recv_timeout(Duration::from_secs(10))
-                .expect("a live update with the process table");
+            let live = rx.recv_timeout(HANG_GUARD).expect("a live update with the process table");
             if live.processes.is_some_and(|ps| ps.iter().any(|p| p.pid == pid)) {
                 return;
             }
@@ -130,7 +128,7 @@ fn a_search_seed_is_redacted_and_the_url_is_built_from_the_confirmed_text_only()
 
 /// Hashes through a job and waits for it.
 fn hash(peer: &BodyPeer<Message>, source: HashSource) -> Result<dyno_core::weblinks::FileHashInfo, String> {
-    match run_job(peer, JobSpec::FileHash { source }, Duration::from_secs(30))? {
+    match run_job(peer, JobSpec::FileHash { source }, HANG_GUARD)? {
         JobOutput::FileHash(info) => Ok(info),
         other => panic!("{other:?}"),
     }
@@ -255,7 +253,7 @@ fn the_startup_list_is_read_anew_only_for_a_person_who_reads_again() {
     };
     let refreshes = |request, wants| {
         let before = h.fake.with(|s| s.startup_refreshes);
-        ask_as(&peer, request, wants, Duration::from_secs(30)).unwrap();
+        ask_as(&peer, request, wants, HANG_GUARD).unwrap();
         h.fake.with(|s| s.startup_refreshes) - before
     };
     assert_eq!(

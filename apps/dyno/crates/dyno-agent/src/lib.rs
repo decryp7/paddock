@@ -40,6 +40,7 @@ pub mod inventory;
 pub mod issues;
 pub mod jobs;
 pub mod keeps;
+mod limits;
 pub mod logging;
 pub mod netwatch;
 pub mod network;

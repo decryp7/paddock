@@ -516,6 +516,7 @@ mod tests {
         (t, sys, clock, starts)
     }
 
+    // clock: data — time on the fake clock
     #[test]
     fn a_stopped_helper_service_is_started_once_without_a_prompt_and_the_call_answers() {
         let (t, _sys, _clock, starts) = after_restart(
@@ -530,6 +531,7 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1, "one start, no Repair");
     }
 
+    // clock: data — time on the fake clock
     #[test]
     fn a_helper_service_that_is_still_starting_after_the_boot_is_waited_for_not_started_again() {
         let (t, _sys, _clock, starts) = after_restart(vec![query("2  START_PENDING", 0, 0)], Duration::from_secs(9));
@@ -537,6 +539,7 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 0);
     }
 
+    // clock: data — time on the fake clock
     #[test]
     fn a_helper_service_stopped_with_an_error_is_silent_with_the_services_own_reason_and_not_started() {
         let (t, _sys, _clock, starts) = after_restart(vec![query("1  STOPPED", 1066, 3)], Duration::from_secs(2));
@@ -556,6 +559,7 @@ mod tests {
         );
     }
 
+    // clock: data — time on the fake clock
     #[test]
     fn a_live_reading_does_not_wait_out_a_slow_start_and_is_told_it_is_starting() {
         let (t, _sys, clock, _starts) = after_restart(vec![query("2  START_PENDING", 0, 0)], Duration::from_secs(60));
@@ -568,6 +572,7 @@ mod tests {
         );
     }
 
+    // clock: data — time on the fake clock
     #[test]
     fn a_helper_that_is_not_installed_is_absent_and_the_service_is_never_asked() {
         let (t, sys, _clock, _starts) = after_restart(vec![query("1  STOPPED", 0, 0)], Duration::from_secs(60));

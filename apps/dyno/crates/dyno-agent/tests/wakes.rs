@@ -20,6 +20,7 @@ use dyno_platform::fake::Fake;
 use dyno_platform::wol::FakeWakeTimer;
 use dyno_platform::wol::WolPorts;
 use paddock_ipc::BodyPeer;
+use paddock_testkit::HANG_GUARD;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -245,15 +246,14 @@ fn a_sync_held_between_reading_and_listing_never_cancels_a_wake_set_meanwhile() 
         .name("gated-sync".into())
         .spawn(move || shared.wakes.sync_all(&shared))
         .unwrap();
-    reached_rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("the sync reaches its list of OS wakes");
+    reached_rx.recv_timeout(HANG_GUARD).expect("the sync reaches its list of OS wakes");
     // A schedule is added meanwhile. Done at once without the fix; it waits for the sync with it.
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let adder = std::thread::spawn(move || {
         set(&c, input("Morning")).unwrap();
         let _ = done_tx.send(());
     });
+    // clock: absence — a schedule that is stored before the sync has ended
     let _finished_before_the_sync = done_rx.recv_timeout(std::time::Duration::from_secs(3)).is_ok();
     open_tx.send(()).unwrap();
     syncer.join().unwrap();
@@ -291,20 +291,16 @@ fn every_open_window_is_told_when_the_schedules_change() {
     )
     .unwrap();
     set(&c, input("Morning")).unwrap();
-    let pushed = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the change is pushed");
+    let pushed = rx.recv_timeout(HANG_GUARD).expect("the change is pushed");
     assert_eq!(pushed.rows.len(), 1);
     ask(&c, Request::PowerCancelWake { id: 1 }).unwrap();
-    assert!(rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("the cancel is pushed")
-        .rows
-        .is_empty());
+    assert!(rx.recv_timeout(HANG_GUARD).expect("the cancel is pushed").rows.is_empty());
     // A schedule that ran is pushed too.
     let v = set(&c, input("Evening")).unwrap();
-    let _ = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let _ = rx.recv_timeout(HANG_GUARD).unwrap();
     let shared = h.shared();
     shared.wakes.tick(&shared, v.rows[0].entry.next_at.unwrap().plus(1000));
-    let ran = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("a run is pushed");
+    let ran = rx.recv_timeout(HANG_GUARD).expect("a run is pushed");
     assert!(ran.rows[0].entry.last_run.is_some());
 }
 
@@ -380,12 +376,8 @@ fn a_due_schedule_acts_stays_awake_wakes_the_computers_runs_its_job_and_arms_the
     assert!(h.udp.sent().is_empty(), "nothing happens before its time");
     shared.wakes.tick(&shared, due.plus(1000));
     assert!(matches!(shared.power.view().awake, AwakeView::Holding { .. }), "it stays awake");
-    // The wake job runs on the pool; wait for its datagrams (a condition, not a sleep).
-    let t = std::time::Instant::now();
-    while h.udp.sent().is_empty() && t.elapsed() < std::time::Duration::from_secs(30) {
-        std::thread::yield_now();
-    }
-    assert!(!h.udp.sent().is_empty(), "the computer is woken");
+    // The wake job runs on the pool; wait for its datagrams.
+    paddock_testkit::wait_until("the computer to be woken", || !h.udp.sent().is_empty());
     let v = view(ask(&c, Request::PowerWakes).unwrap());
     let e = &v.rows[0].entry;
     let run = e.last_run.as_ref().expect("how it went is kept");
@@ -510,7 +502,7 @@ fn a_wake_that_passed_while_nothing_ran_is_missed_never_run_late_and_a_one_time_
 }
 
 fn helper(c: &BodyPeer<Message>, action: HelperAction) -> Result<JobOutput, String> {
-    dyno_agent::cli::run_job(c, JobSpec::Helper { action }, std::time::Duration::from_secs(60))
+    dyno_agent::cli::run_job(c, JobSpec::Helper { action }, HANG_GUARD)
 }
 
 /// What the helper set would stay in the system without it, and wake the computer for nothing.

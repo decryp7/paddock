@@ -433,6 +433,7 @@ impl BenchLauncher for Measures {
         self.asked.lock().unwrap().push(request.clone());
         if self.until_stopped {
             while events.stop().is_none() {
+                // clock: data — how often the made-up program looks for its stop
                 std::thread::sleep(Duration::from_millis(5));
             }
             let reason = "Cancelled.".into();

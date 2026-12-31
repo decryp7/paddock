@@ -6,6 +6,7 @@
 //! Every Rust file of the agent and of the app is read. A file on the allow-list (exact path from the `dyno` folder)
 //! may name them in its production code, but its `#[cfg(test)]` part may not; any other file may not name them at all.
 
+use paddock_testkit::HANG_GUARD;
 use std::path::{Path, PathBuf};
 
 const NEEDLES: [&str; 26] = [
@@ -158,7 +159,7 @@ fn a_test_agent_reads_no_memory_slots_from_this_machine() {
     let fake = Fake::new();
     let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
     let (peer, _) = dyno_agent::cli::connect(&dirs).unwrap();
-    let Reply::Inventory(inv) = ask_within(&peer, Request::Inventory, std::time::Duration::from_secs(60)).unwrap() else {
+    let Reply::Inventory(inv) = ask_within(&peer, Request::Inventory, HANG_GUARD).unwrap() else {
         panic!("inventory")
     };
     running.stop();

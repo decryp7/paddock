@@ -40,7 +40,7 @@ fn run_bounded_with(root: &std::path::Path, vars: &[(&str, &std::path::Path)]) -
     let id = paddock_proc::ProcessId::of(child.id());
     let (done, finished) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        if finished.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        if finished.recv_timeout(paddock_testkit::HANG_GUARD) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             if let Some(id) = id {
                 let _ = paddock_proc::end(id);
             }

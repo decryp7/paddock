@@ -679,6 +679,7 @@ mod tests {
     fn a_request_inside_its_gap_is_not_remembered_by_a_running_read() {
         let r = Reread::default();
         assert!(r.begin(Duration::ZERO), "the first request starts a read");
+        // clock: data — a gap longer than any test
         assert!(!r.begin(Duration::from_secs(3600)), "the read began inside the gap");
         assert!(!r.end(), "the read ends alone: no second read inside the gap");
         // A request with no gap (a tool installed or removed) is still remembered while a read runs.
@@ -876,10 +877,12 @@ mod tests {
 
     #[test]
     fn a_request_inside_the_gap_of_an_idle_centre_starts_nothing_and_is_not_remembered() {
+        // clock: data — a gap longer than any test
+        const GAP: Duration = Duration::from_secs(3_600);
         let r = Reread::default();
-        assert!(r.begin(Duration::from_secs(30)));
+        assert!(r.begin(GAP));
         assert!(!r.end());
-        assert!(!r.begin(Duration::from_secs(30)), "the last read began a moment ago");
+        assert!(!r.begin(GAP), "the last read began a moment ago");
         assert!(!r.flight.is_running(), "and nothing is kept for a read that does not run");
         assert!(!r.end());
     }

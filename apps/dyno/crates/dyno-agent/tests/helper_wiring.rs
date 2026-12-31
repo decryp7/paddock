@@ -198,11 +198,7 @@ fn kind_problems(wired_any: &HashSet<RequestKind>, entries: &[Unwired], today: i
 }
 
 fn today() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    (secs / 86_400) as i64
+    dyno_agent::agent::now().millis() / 86_400_000
 }
 
 #[test]

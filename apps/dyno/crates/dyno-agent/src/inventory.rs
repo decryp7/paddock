@@ -263,9 +263,7 @@ mod tests {
         super::in_background(tx, |tx| {
             let _ = tx.send(dyno_platform::priority::current_role());
         });
-        let role = rx
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .expect("the warm-up ran (a hang guard)");
+        let role = rx.recv_timeout(paddock_testkit::HANG_GUARD).expect("the warm-up ran");
         assert_eq!(role, Some(dyno_platform::priority::ThreadRole::Live));
     }
 }

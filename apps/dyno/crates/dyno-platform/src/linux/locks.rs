@@ -137,7 +137,7 @@ mod tests {
     use std::io::Write;
 
     fn real() -> LinuxLocks {
-        LinuxLocks::new(HostPaths::host(), Duration::from_secs(20))
+        LinuxLocks::new(HostPaths::host(), paddock_testkit::HANG_GUARD)
     }
 
     #[test]
@@ -189,7 +189,7 @@ mod tests {
         let proc = dir.path().join("proc");
         std::fs::create_dir_all(proc.join("500")).unwrap();
         std::fs::write(proc.join("500/fd"), "").unwrap();
-        let mut l = LinuxLocks::new(HostPaths::under(dir.path()), Duration::from_secs(5));
+        let mut l = LinuxLocks::new(HostPaths::under(dir.path()), paddock_testkit::HANG_GUARD);
         let r = l.lockers(&f);
         assert!(
             matches!(&r, Err(PlatformError::AccessDenied(m)) if m.contains("1 process of other accounts")),
@@ -216,7 +216,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let got = LinuxLocks::new(HostPaths::under(dir.path()), Duration::from_secs(5))
+        let got = LinuxLocks::new(HostPaths::under(dir.path()), paddock_testkit::HANG_GUARD)
             .lockers(&f)
             .unwrap();
         assert_eq!(got.len(), 1);

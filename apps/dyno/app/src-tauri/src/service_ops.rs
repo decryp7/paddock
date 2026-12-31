@@ -209,15 +209,15 @@ mod tests {
         let op = std::thread::spawn(move || {
             worker.run(move |cancel| {
                 began.send(()).unwrap();
-                wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                wait.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
                 flag.store(true, Ordering::SeqCst);
                 cancel.is_cancelled()
             })
         });
-        wake.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        wake.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         ops.quit();
         let joiner = ops.clone();
-        let join = std::thread::spawn(move || joiner.wait(std::time::Duration::from_secs(5)));
+        let join = std::thread::spawn(move || joiner.wait(paddock_testkit::HANG_GUARD));
         finish.send(()).unwrap();
         assert!(join.join().unwrap(), "quit's join gave up on a running operation");
         assert!(ended.load(Ordering::SeqCst), "quit's join returned before the operation ended");
@@ -236,9 +236,10 @@ mod tests {
         let ops = ServiceOps::default();
         let (first, second) = (ops.begin().unwrap(), ops.begin().unwrap());
         drop((second, first));
-        assert!(ops.wait(Duration::from_secs(5)));
+        assert!(ops.wait(paddock_testkit::HANG_GUARD));
         let _running = ops.begin().unwrap();
         drop(ops.begin().unwrap());
+        // clock: expires — the operation that is kept
         assert!(!ops.wait(Duration::from_millis(50)), "the first of two is still running");
     }
 

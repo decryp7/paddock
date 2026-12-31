@@ -1124,6 +1124,7 @@ mod tests {
 
     /// DY-2 (ADR 0108, guard D): the follow-up pages of one paged Processes read come from the sweep of its first page, so a
     /// read of N pages is one sweep, not N (and every page shows the same moment).
+    // clock: data — time that the test tells
     #[test]
     fn a_paged_processes_read_is_one_sweep() {
         use dyno_core::helper_processes::{ProcState, RawOwner, RawProcess, Sweep};

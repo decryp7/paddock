@@ -128,6 +128,7 @@ fn the_page_shows_what_the_agent_measures(cx: &mut TestAppContext) {
     stage.until("nothing waits", || !dash.page.shows("board-waiting"));
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// The stand-in's list of processes doesn't hold Dyno, so what it needs is not known, and that is no 0.
 #[gpui::test]
 fn what_dyno_needs_is_not_called_nothing_when_nobody_measured_it(cx: &mut TestAppContext) {

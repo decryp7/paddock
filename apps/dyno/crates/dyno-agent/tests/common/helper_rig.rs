@@ -347,11 +347,7 @@ pub fn dispatcher(host: HelperHost, readers: Readers, dir: &std::path::Path) -> 
         audit: AuditLog::new(dir.join("audit.jsonl")),
         // A rig that sets wakes needs the real time: the helper refuses a wake more than 31 days ahead of its clock.
         clock: if readers.wake_schedule_gate.is_some() || readers.wake_timer.is_some() {
-            Box::new(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(1_000, |d| i64::try_from(d.as_secs()).unwrap_or(1_000))
-            })
+            Box::new(|| dyno_agent::agent::now().millis() / 1_000)
         } else {
             Box::new(|| 1_000)
         },

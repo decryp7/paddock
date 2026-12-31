@@ -234,15 +234,15 @@ mod tests {
     use super::*;
     use std::process::{Child, Command};
 
-    /// A program of this test that runs for 50 s when nobody ends it.
+    /// A program of this test that runs for 10 minutes when nobody ends it.
     fn sleeper() -> (Child, ProcessId) {
         let mut cmd: Command = if cfg!(windows) {
             let mut c = crate::process::command("ping");
-            c.args(["-n", "51", "127.0.0.1"]);
+            c.args(["-n", "601", "127.0.0.1"]);
             c
         } else {
             let mut c = crate::process::command("sleep");
-            c.arg("50");
+            c.arg("600");
             c
         };
         let child = cmd.stdout(std::process::Stdio::null()).spawn().unwrap();
@@ -274,7 +274,7 @@ mod tests {
         paddock_proc::kill_tree(changer);
         changes.wait().unwrap();
         std::thread::scope(|s| {
-            let waits = s.spawn(|| tools.wait(Duration::from_secs(60)));
+            let waits = s.spawn(|| tools.wait(paddock_testkit::HANG_GUARD));
             drop(change);
             assert!(waits.join().unwrap().is_empty(), "the end of the last one ends the wait");
         });
@@ -307,7 +307,7 @@ mod tests {
         read.started(Some(reader));
         tools.end();
         assert!(
-            tools.wait(Duration::from_secs(60)).is_empty(),
+            tools.wait(paddock_testkit::HANG_GUARD).is_empty(),
             "nobody waits for the other agent's programs"
         );
         assert!(reads.try_wait().unwrap().is_none() && read.answered().is_ok());

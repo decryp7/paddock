@@ -225,6 +225,7 @@ mod tests {
     fn samples_this_mac_end_to_end() {
         let mut s = SysinfoSensors::new(Box::new(MacProbe::new()));
         s.sample(Timestamp(1)).unwrap();
+        // clock: data — the time between two readings
         std::thread::sleep(Duration::from_millis(400));
         let x = s.sample(Timestamp(2)).unwrap();
         assert!(x.cpu.per_core.len() >= 2, "per-core CPU");

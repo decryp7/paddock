@@ -1401,14 +1401,16 @@ mod tests {
     }
 
     fn wait_idle(c: &BenchCentre) -> BenchOverview {
-        c.wait_for(Duration::from_secs(60), |o| o.running.is_none())
+        c.wait_for(paddock_testkit::HANG_GUARD, |o| o.running.is_none())
             .expect("the run did not finish")
     }
 
     /// Waits until the run is measuring a kind.
     fn wait_current(c: &BenchCentre) {
-        c.wait_for(Duration::from_secs(60), |o| o.running.as_ref().is_some_and(|r| r.current.is_some()))
-            .expect("no kind started");
+        c.wait_for(paddock_testkit::HANG_GUARD, |o| {
+            o.running.as_ref().is_some_and(|r| r.current.is_some())
+        })
+        .expect("no kind started");
     }
 
     fn start(c: &BenchCentre, kinds: &[BenchKind]) -> Result<BenchOverview, AgentError> {
@@ -1460,7 +1462,7 @@ mod tests {
             let jobs = lock(&self.jobs);
             let (jobs, _) = self
                 .registered
-                .wait_timeout_while(jobs, Duration::from_secs(60), |j| j.is_empty())
+                .wait_timeout_while(jobs, paddock_testkit::HANG_GUARD, |j| j.is_empty())
                 .unwrap_or_else(|p| p.into_inner());
             jobs.first().expect("no job registered").id()
         }
@@ -1469,7 +1471,7 @@ mod tests {
         fn snapshot_where(&self, id: paddock_jobs::JobId, pred: impl Fn(&JobSnapshot) -> bool) -> JobSnapshot {
             let rx = lock(&self.snapshots);
             loop {
-                let s = rx.recv_timeout(Duration::from_secs(60)).expect("the job sent no such snapshot");
+                let s = rx.recv_timeout(paddock_testkit::HANG_GUARD).expect("the job sent no such snapshot");
                 if s.id == id && pred(&s) {
                     return s;
                 }
@@ -2013,7 +2015,9 @@ mod tests {
         *lock(&gate.0) = true;
         gate.1.notify_all();
         let seen = c
-            .wait_for(Duration::from_secs(60), |o| o.running.as_ref().is_some_and(|r| r.phase.is_some()))
+            .wait_for(paddock_testkit::HANG_GUARD, |o| {
+                o.running.as_ref().is_some_and(|r| r.phase.is_some())
+            })
             .and_then(|o| o.running)
             .and_then(|r| r.phase)
             .expect("no phase reported");
@@ -2043,8 +2047,10 @@ mod tests {
         start(&c, &[BenchKind::Cpu]).unwrap();
         let id = env.job_id();
         // The job's phase is steady per kind (the kind's name) on its own scale: the repetitions finished.
-        c.wait_for(Duration::from_secs(60), |o| o.running.as_ref().is_some_and(|r| r.phase.is_some()))
-            .expect("no phase reported");
+        c.wait_for(paddock_testkit::HANG_GUARD, |o| {
+            o.running.as_ref().is_some_and(|r| r.phase.is_some())
+        })
+        .expect("no phase reported");
         let snap = env.registry.snapshots().into_iter().find(|s| s.id == id).unwrap();
         let paddock_jobs::JobState::Running { phase: Some(phase) } = snap.state else {
             panic!("{:?}", snap.state)
@@ -2145,6 +2151,7 @@ mod tests {
         (r, looks.get(), clock.now())
     }
 
+    // clock: data — time on the injected clock
     #[test]
     fn the_invocation_wait_finds_the_id_times_out_and_honours_cancel_on_the_injected_clock() {
         let (r, looks, at) = waiting(3, &Quiet(None), Duration::from_secs(3));
@@ -2263,10 +2270,10 @@ mod tests {
             },
         );
         start(&c, &[BenchKind::Cpu]).unwrap();
-        c.shutdown(Duration::from_secs(10));
+        c.shutdown(paddock_testkit::HANG_GUARD);
         assert!(c.overview().running.is_none());
         // Idle: returns at once.
-        c.shutdown(Duration::from_secs(10));
+        c.shutdown(paddock_testkit::HANG_GUARD);
     }
 
     #[test]

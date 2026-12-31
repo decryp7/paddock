@@ -14,12 +14,9 @@ use dyno_platform::fake::Fake;
 use dyno_platform::PowerPorts;
 use paddock_ipc::{BodyOptions, BodyPeer};
 use paddock_power::{FakeEvents, FakePower, PowerError, PowerEvent};
+use paddock_testkit::HANG_GUARD;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::Duration;
-
-/// How long a test waits for the agent's power thread before it calls the run hung (a guard, never the expected wait).
-const HANG_GUARD: Duration = Duration::from_secs(30);
 
 struct Harness {
     running: Option<Running>,

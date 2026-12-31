@@ -203,7 +203,7 @@ const ASK: Duration = Duration::from_secs(15);
 
 /// Sends one request and unwraps the reply.
 pub fn ask(peer: &BodyPeer<Message>, request: Request) -> Result<Reply, String> {
-    ask_within(peer, request, ASK)
+    ask_within(peer, request, crate::limits::at_most(ASK))
 }
 
 /// Like [`ask`] with an explicit deadline, for requests that read slow system sources (hardware inventory, diagnostics).
@@ -241,11 +241,13 @@ pub fn run_job_as(
 ) -> Result<dyno_core::jobs::JobOutput, String> {
     use paddock_jobs::wire::WireState;
     let started = std::time::Instant::now();
-    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, ASK)? else {
+    // Each question has what is left of the caller's time, and never less than an ordinary answer may take.
+    let left = || within.saturating_sub(started.elapsed()).max(crate::limits::at_most(ASK));
+    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, left())? else {
         return Err("The agent sent something unexpected.".into());
     };
     loop {
-        let Reply::Jobs(all) = ask(peer, Request::Jobs)? else {
+        let Reply::Jobs(all) = ask_within(peer, Request::Jobs, left())? else {
             return Err("The agent sent something unexpected.".into());
         };
         match all.iter().find(|s| s.id == job.id).map(|s| &s.state) {
@@ -260,7 +262,7 @@ pub fn run_job_as(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    match ask(peer, Request::JobResult { id: job.id })? {
+    match ask_within(peer, Request::JobResult { id: job.id }, left())? {
         Reply::JobOutput(o) => Ok(*o),
         _ => Err("The agent sent something unexpected.".into()),
     }
@@ -598,7 +600,7 @@ mod tests {
         fn flush(&self) {}
     }
 
-    /// A stand-in of the system that prints a line and then runs for 50 s, read as the logs of the system are.
+    /// A stand-in of the system that prints a line and then runs for 10 minutes, read as the logs of the system are.
     fn read_slowly(began: std::sync::mpsc::Sender<()>) {
         struct Never;
         impl dyno_core::issues::ReadControl for Never {
@@ -611,12 +613,13 @@ mod tests {
             }
         }
         let (program, args) = if cfg!(windows) {
-            ("ping", vec!["-n".to_string(), "51".into(), "127.0.0.1".into()])
+            ("ping", vec!["-n".to_string(), "601".into(), "127.0.0.1".into()])
         } else {
-            ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 50; true".into()])
+            ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 600; true".into()])
         };
         use dyno_platform::runner::ToolRunner;
-        let limit = Duration::from_secs(60);
+        // clock: data — longer than any wait here
+        let limit = Duration::from_secs(3600);
         let ended = dyno_platform::runner::SystemRunner.run_lines(program, &args, limit, &Never, &mut |_| began.send(()).unwrap());
         eprintln!("the slow read ended: {ended:?}");
     }
@@ -630,7 +633,7 @@ mod tests {
         if let Ok(when) = std::env::var(WHEN) {
             let (began, begins) = std::sync::mpsc::channel();
             std::thread::spawn(move || read_slowly(began));
-            begins.recv_timeout(Duration::from_secs(40)).unwrap();
+            begins.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
             println!("STARTED");
             // The test has noted who they are when it answers.
             std::io::stdin().read_line(&mut String::new()).unwrap();
@@ -638,7 +641,10 @@ mod tests {
             SIGNALLED.store(true, Ordering::SeqCst);
             spawn_signal_watch(Duration::ZERO);
             let (_never, forced) = std::sync::mpsc::channel::<()>();
-            panic!("the forced end did not come: {:?}", forced.recv_timeout(Duration::from_secs(40)));
+            panic!(
+                "the forced end did not come: {:?}",
+                forced.recv_timeout(paddock_testkit::HANG_GUARD)
+            );
         }
         for when in ["start", "stop"] {
             let mut ends = dyno_platform::process::command(std::env::current_exe().unwrap())
@@ -654,12 +660,10 @@ mod tests {
             assert!(!started.is_empty());
             ends.stdin.take().unwrap().write_all(b"go\n").unwrap();
             assert_eq!(ends.wait().unwrap().code(), Some(143), "{when}");
-            // clock: matter — less than the 50 s after which they end by themselves.
-            let until = Instant::now() + Duration::from_secs(20);
-            while !started.iter().all(|p| p.has_ended()) {
-                assert!(Instant::now() < until, "{when}: a program that only reads outlived the forced end");
-                std::thread::yield_now();
-            }
+            // By themselves they would end long after this wait.
+            paddock_testkit::wait_until(&format!("{when}: the programs that only read to end"), || {
+                started.iter().all(|p| p.has_ended())
+            });
         }
     }
 
