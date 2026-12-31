@@ -190,7 +190,7 @@ impl Reports {
         let (t, report, exports) = (Theme::get(cx), self.report.read(cx), self.exports.read(cx));
         let label = if exports.is_saving() { "Saving…" } else { "Export…" };
         let export = Button::new("export", Kind::Ordinary, label)
-            .off(exports.is_saving() || report.current(&data::standing(cx)).is_err())
+            .off(exports.is_saving() || report.current(cx).is_err())
             .on_click(cx.listener(Self::opens_menu));
         let about = "A weekly summary from Dyno's own history. It is made on this computer and saved only where you choose.";
         let week = Field::choice("week", "", &self.week, cx).on(t.colors.bg);

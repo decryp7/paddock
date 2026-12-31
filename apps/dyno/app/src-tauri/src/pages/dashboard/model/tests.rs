@@ -734,7 +734,7 @@ fn a_fact_that_is_not_read_yet_is_a_gap() {
         why: "Not on Windows yet.".into(),
         kind: NotCheckedKind::NotReadYet,
     }];
-    let score = score(&known, Shows::Unasked, Timestamp(NOW), &region());
+    let score = score(&known, Shows::Unasked, Timestamp(NOW), &region(), usize::MAX);
     let gap = "Disk health, restart needed and pending updates";
     assert_eq!(score.gaps, [(gap.into(), "Not on Windows yet.".into())]);
     assert_eq!(score.calm, Some((Tone::Info, "Nothing found in what Dyno could check.")));

@@ -4,7 +4,7 @@ use super::kept;
 use crate::commands::Export;
 use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::exports::Exports;
-use crate::pages::lines::{answered, fixed, list, short, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, hears, list, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::{count, Short};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};

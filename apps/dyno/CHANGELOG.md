@@ -6,6 +6,10 @@
 
 - The new window has the disk map: rings or a table of what fills a volume or a folder, with the hidden space and what could not be read. A new scan leaves the old map in place until it is done.
 - The new window has the page Extras: what changed on this computer, what keeps it awake and what woke it, how long it took to start, use per app, the graphics processor, large files and copies in a folder that you choose, the installed software with a report, and maintenance windows.
+- The new window has the page Network: the connections and the listening ports, by program, by remote host or in one list, with the traffic of each program. The chosen connection stays the chosen one while the list changes. Dyno asks the name server for host names only after you switch that on.
+- The new window has the page Firewall: the state of the system firewall, its defaults and its rules. Rules that Dyno can't show as what they are get counted, with the reason. Dyno never changes a rule.
+- The new window has the page IP lists: lists that you type, import from a file or have fetched from an address, the allow list, and what Dyno may do online for them. A list can also be fetched only when you ask. A file over 16 MB is refused with its size. "Remove duplicates" says first what goes, and leaves your notes and lines that Dyno doesn't understand where they are.
+- The new window has the page Connections map: where in the world the connections go, as a map or a table with the same numbers. A click on a country, or Enter, shows its connections.
 - The new window has the page Throttling: whether the processor is slowed right now, by what and how sure Dyno is, and the slowdowns of the last 30 days.
 - The new window has the page Reports: one of the last 12 weeks with its score, load, busiest apps, disks, issues and alarms, and the week as Markdown or a web page where you choose.
 - The new window has the page Health: the health score with every reason, what was not checked, and what starts when you sign in. The columns for what each start costs are gone, because Dyno has never measured that.
@@ -25,6 +29,10 @@
 
 ### Fixed
 
+- A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is skipped, and Dyno says so. "Once at 06:00", set in the afternoon, means the next morning.
+- Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
+- Dyno shuts the computer down only when the warning could be seen. It opens its window for the warning; when Dyno isn't running, it doesn't shut down and says so at its next start.
+- The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.
 - The weekly report no longer makes up what it does not know. A change of the score that can't be told was shown as "no change", a week without measurements as an average load of 0 %, and a score from months ago stood in for the week before. Each now says that it is not known, and why. Alarms of older weeks are counted fully, and a disk that was last seen before the week is no longer listed.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any. The sum of the last 30 days counts every slowdown, not only the newest 100.
 - Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.

@@ -101,6 +101,8 @@ use serde::{Deserialize, Serialize};
 /// Also there: what the agent keeps for a while goes out as a [`ReadAt`], with its time. `Message::Request` carries what the asker wants
 /// ([`Wants`]) beside the request, `NetworkQuery.retry_helper` is gone, and `NetworkSnapshot.traffic` holds rows, source and time in one.
 /// `HealthReport.facts_at`, `SleepReport.at`, `WakeLog.since`, `WakeEvent.at` and `BootReport.started` are times that were missing.
+/// `SystemSample.battery` tells "no battery" from "could not be read", `PowerSource` gained `NotKnown`, and `SleepReport.blockers` holds the
+/// list or why there is none.
 ///
 /// Also there: the score, its change, the load and the crashes of a `WeeklyReport` are `Reading`s, and `ThrottleOverview` says whether a
 /// slowdown would be noticed at all (`tells`) and holds the earlier ones as a `Reading` with their number and their sum (`past`).

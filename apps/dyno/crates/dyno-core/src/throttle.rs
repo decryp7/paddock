@@ -6,8 +6,8 @@
 //! cause is only named when something measured supports it.
 
 use crate::anomaly::Evidence;
-use crate::hardware::{Confidence, OsThrottle, NO_BATTERY};
-use crate::metrics::{PowerSource, Reading, SystemSample};
+use crate::hardware::{Confidence, OsThrottle};
+use crate::metrics::{Reading, SystemSample};
 use crate::time::{Timestamp, MINUTE, SECOND};
 use crate::units::duration;
 use serde::{Deserialize, Serialize};
@@ -130,10 +130,7 @@ impl ThrottleInput {
             expected_mhz: s.cpu.base_frequency_mhz,
             temperature_c: hottest.map(|t| t.celsius),
             critical_c: hottest.and_then(|t| t.critical),
-            on_battery: match &s.battery {
-                Reading::Available(b) => Some(b.source == PowerSource::Battery),
-                Reading::Unavailable(why) => (why == NO_BATTERY).then_some(false),
-            },
+            on_battery: s.on_battery().value().copied(),
             power_saver,
             os,
         }
@@ -846,7 +843,7 @@ mod tests {
         s.cpu.frequency_mhz = 1_000;
         s.battery = Reading::Available(Some(BatterySample {
             charge: 50.0,
-            source: PowerSource::Battery,
+            source: crate::metrics::PowerSource::Battery,
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,

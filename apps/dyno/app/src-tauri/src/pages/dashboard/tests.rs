@@ -617,8 +617,10 @@ fn the_other_causes_come_when_they_are_wanted(cx: &mut TestAppContext) {
         .cx
         .update(|cx| source.update(cx, |s, cx| s.answer(Topic::Diagnosis, answer, cx)));
     stage.cx.run_until_parked();
-    let buttons = ["See the evidence", "Open tasks", "Let it finish"].map(|name| dash.page.shows(name));
-    assert_eq!(buttons, [true, true, false], "a hint without a page is only words");
+    let seen = ["See the evidence", "Open tasks", "Let it finish"].map(|name| dash.page.shows(name));
+    assert_eq!(seen, [true; 3]);
+    dash.page.click("Let it finish");
+    assert!(dash.page.shows("Open tasks"), "a hint without a page is only words");
     assert!(!dash.page.shows("cause-Low memory"));
     dash.page.click("Show 1 other possible cause");
     assert!(dash.page.shows("cause-Low memory"));

@@ -28,6 +28,11 @@ fn asked(stage: &Stage) -> Vec<&'static str> {
 
 fn opens(stage: &Stage, id: &str) {
     stage.cx.update(|cx| go(id, cx));
+    all_answered(stage, id);
+}
+
+/// A question goes with its page, so nobody would ever hear the answer that comes after the page was left.
+fn all_answered(stage: &Stage, id: &str) {
     stage.until(id, || stage.cx.update(|cx| cx.global::<Heard>().waiting.is_empty()));
 }
 
@@ -72,6 +77,10 @@ fn each_page(stage: &Stage, main: &Page, mut looks: impl FnMut(&'static str, Vec
                 main.click(id);
                 opens(stage, place.id);
             }
+            if id == "benchmarks" {
+                // Its first choice needs no drive, so it shows none.
+                main.click("preset Custom").click("kind disk");
+            }
             let mut first = asked(stage);
             first.sort_unstable();
             first.dedup();
@@ -92,6 +101,9 @@ fn a_page_that_is_opened_again_asks_again_or_says_from_when_its_answer_is(cx: &m
         opens(&stage, page_of(id));
         let again = asked(&stage);
         for question in first.into_iter().filter(|one| !again.contains(one)) {
+            if stage.cx.update(|cx| cx.global::<Heard>().counts[question]) == Counts::Told {
+                continue;
+            }
             match KEEPS.iter().find(|(of, ..)| question.ends_with(of)) {
                 Some((of, time, _)) if main.shows(time) => kept.push(*of),
                 _ => old.push((id, question)),
@@ -125,12 +137,15 @@ fn a_page_that_stays_open_asks_again_or_says_from_when_its_answer_is(cx: &mut Te
                         stage.cx.run_until_parked();
                         asked(&stage).contains(&question)
                     });
+                    all_answered(&stage, id);
                     if asks {
                         again += 1;
                     } else {
                         old.push((id, question));
                     }
                 }
+                // The agent tells each change of it.
+                (Counts::Told, _) => {}
                 (Counts::Once, Some((shown, true))) if main.shows(&format!("{shown}-time")) => dated += 1,
                 (Counts::Once, Some((_, false))) => without.push(question),
                 (Counts::Once, _) => old.push((id, question)),

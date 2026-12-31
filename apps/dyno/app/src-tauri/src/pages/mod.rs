@@ -10,10 +10,18 @@ pub mod dashboard;
 pub mod disk_map;
 pub(crate) mod exports;
 pub mod extras;
+pub mod firewall;
 pub mod health;
+pub mod inventory;
+pub mod lifespan;
 pub(crate) mod lines;
+mod lists;
+mod map;
+mod marks;
+pub mod network;
 #[cfg(test)]
 mod opened_again;
+mod paint;
 pub(crate) mod parts;
 pub mod power;
 pub mod processes;
