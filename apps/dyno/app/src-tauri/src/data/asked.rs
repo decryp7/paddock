@@ -514,9 +514,12 @@ mod tests {
         stage.until("it runs", || runs(&asked).is_some() && tools.have_begun());
         let first = runs(&asked);
         change(&stage, &asked, |a, cx| a.ask(Awake("B"), cx));
-        // The first one hears of its cancel when its tool is done, and the second has a tool of its own.
+        // The agent begins another one only when the first is cancelled. That is then the one that "B" gets.
         let (tools, second_goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
         stage.agent.tools("linux", tools);
+        let shared = stage.agent.shared();
+        let begins = || JobId(shared.jobs.start(&shared, JobSpec::SleepBlockers).unwrap().id);
+        stage.until("the first one is cancelled", || Some(begins()) != first);
         drop(goes_on);
         stage.until("the other one runs", || runs(&asked).is_some_and(|id| Some(id) != first));
         assert!(matches!(state(&stage, &asked), Shows::Waiting));
