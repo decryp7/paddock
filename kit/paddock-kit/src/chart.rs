@@ -137,7 +137,7 @@ enum Drag {
 }
 
 /// Readings over time. The wheel zooms where the pointer is, a drag moves, a drag with Shift chooses a part. The arrow keys move the cursor,
-/// `+` and `-` zoom, `0` shows all.
+/// `+` and `-` zoom, `0` shows all. Where the axis lets the person choose a time, a click or Enter does.
 pub struct Chart {
     name: SharedString,
     axis: Entity<Axis>,
@@ -150,6 +150,8 @@ pub struct Chart {
     /// The names in the legend that the person switched off.
     off: BTreeSet<SharedString>,
     drag: Option<(Drag, f32)>,
+    /// Where the button went down, for as long as it can still be a click.
+    click: Option<f32>,
     focus: FocusHandle,
     /// The row of a heat map that the cursor is in.
     row: usize,
@@ -172,6 +174,7 @@ impl Chart {
             heat: false,
             off: BTreeSet::new(),
             drag: None,
+            click: None,
             focus: cx.focus_handle(),
             row: 0,
             places: Rc::default(),
@@ -265,12 +268,7 @@ impl Chart {
         if std::mem::replace(&mut self.row, row) != row {
             cx.notify();
         }
-        let at = self.axis.read(cx).at(x.clamp(0.0, self.width()), self.width()) as i64;
-        let near = self
-            .shown(&Theme::get(cx).colors)
-            .filter_map(|(line, _)| line.nearest(at))
-            .map(|r| r.at);
-        let near = near.min_by_key(|r| r.abs_diff(at));
+        let near = self.nearest(x, cx);
         let me = cx.entity_id();
         if self.axis.read(cx).cursor() != near {
             self.turn(cx, |axis| axis.point_in(me, near));
@@ -280,10 +278,21 @@ impl Chart {
         }
     }
 
+    /// The time of the reading nearest to a place.
+    fn nearest(&self, x: f32, cx: &App) -> Option<i64> {
+        let at = self.axis.read(cx).at(x.clamp(0.0, self.width()), self.width()) as i64;
+        let near = self
+            .shown(&Theme::get(cx).colors)
+            .filter_map(|(line, _)| line.nearest(at))
+            .map(|r| r.at);
+        near.min_by_key(|r| r.abs_diff(at))
+    }
+
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let x = self.x(e.position);
         window.focus(&self.focus, cx);
         self.drag = Some((if e.modifiers.shift { Drag::Part(x) } else { Drag::Pan(x) }, x));
+        self.click = (!e.modifiers.shift).then_some(x);
         cx.notify();
     }
 
@@ -292,6 +301,7 @@ impl Chart {
         let (width, Some((drag, _))) = (self.width(), self.drag) else {
             return;
         };
+        self.click = self.click.filter(|from| (from - x).abs() < NEAR);
         if let Drag::Pan(from) = drag {
             self.turn(cx, |axis| axis.pan(f64::from(from - x) / f64::from(width.max(1.0)) * axis.span()));
             self.drag = Some((Drag::Pan(x), x));
@@ -308,6 +318,10 @@ impl Chart {
         {
             let width = self.width();
             self.turn(cx, |axis| axis.show(axis.at(from, width), axis.at(to, width)));
+        }
+        if let Some(x) = self.click.take() {
+            let near = self.nearest(x, cx);
+            self.turn(cx, |axis| axis.clicked(near));
         }
         cx.notify();
     }
@@ -346,6 +360,7 @@ impl Chart {
             "+" | "=" | "up" => self.turn(cx, |axis| axis.zoom(middle(axis), 0.8)),
             "-" | "down" => self.turn(cx, |axis| axis.zoom(middle(axis), 1.25)),
             "home" | "end" => self.point_to_end(e.keystroke.key == "end", cx),
+            "enter" if self.axis.read(cx).cursor().is_some() => self.turn(cx, |axis| axis.clicked(axis.cursor())),
             "0" => self.turn(cx, Axis::show_whole),
             "escape" if self.axis.read(cx).cursor().is_some() => self.turn(cx, |axis| axis.point_to(None)),
             _ => return,
@@ -726,6 +741,10 @@ impl Drawing {
         });
         for (x, kind, color) in &self.marks {
             draw::mark(*kind, point(plot.left() + px(*x), plot.bottom() + self.lane / 2.0), *color, window);
+        }
+        if let Some(x) = self.axis.chosen_x(width) {
+            let line = Bounds::new(point(plot.left() + px(x - 1.0), plot.top()), size(px(2.0), plot.size.height));
+            window.paint_quad(gpui::fill(line, self.theme.accent.text));
         }
         if let Some(x) = self.axis.cursor_x(width) {
             let x = plot.left() + px(x);
