@@ -18,8 +18,7 @@ use dyno_core::widgets::Metric;
 use gpui::number::Region;
 use gpui::table::Rows;
 use gpui::test_support::Page;
-use gpui::theme::Theme;
-use gpui::{App, AppContext, Context, Entity, TestAppContext, Window};
+use gpui::{AppContext, Context, Entity, TestAppContext, Window};
 use jiff::tz::TimeZone;
 
 const NOON: i64 = 1_798_718_400_000;
@@ -915,22 +914,21 @@ fn titles_and_states_stand_whole_in_a_usual_window(cx: &mut TestAppContext) {
     happens(&stage, AlarmEvent::Return { key, at });
     let returned = "Returned, not acknowledged";
     stage.until("they are there", || main.shows("row-2") && main.shows(returned));
-    let needs = |words: &str| {
-        let of = |w: &mut Window, cx: &mut App| {
-            let run = w.text_style().to_run(words.len());
-            let size = Theme::get(cx).text.body.size;
-            f32::from(w.text_system().shape_line(words.to_owned().into(), size, &[run], None).width())
-        };
-        stage.cx.update(|cx| main.window().update(cx, |_, w, cx| of(w, cx))).unwrap()
-    };
-    let has = |words: &str| f32::from(main.bounds(words).unwrap().size.width);
     // By a name of its own, because the notice in the corner says the title too.
-    let titles = titles.map(|title| (format!("title {title}"), title));
-    for (place, words) in titles.into_iter().chain([(returned.into(), returned)]) {
-        let (has, needs) = (has(&place), needs(words));
-        assert!(has >= needs - 0.6, "{words}: {has} of {needs}");
+    let names = titles.map(|title| format!("title {title}"));
+    let at = |id: &str| main.bounds(id).unwrap_or_else(|| panic!("{id}"));
+    let (alarm, state) = (at("title-alarm"), at("title-state"));
+    // Words that are cut off take all the room of their cell, up to the free 6 px at its side.
+    for (words, cell) in names.iter().map(|name| (name.as_str(), alarm)).chain([(returned, state)]) {
+        let room = f32::from(cell.right() - at(words).right());
+        assert!(room > 6.6, "{words}: {room} px to the end of its column");
     }
-    assert!(f32::from(main.bounds("title-state").unwrap().size.width) <= 200.0);
+    assert!(f32::from(state.size.width) <= 200.0);
+    // Beside a second word a title is cut off earlier: then it is wider in a wide window.
+    let wide = || names.each_ref().map(|name| f32::from(at(name).size.width));
+    let usual = wide();
+    main.resize(2400.0, 800.0);
+    assert_eq!(usual, wide(), "{titles:?}");
 }
 
 #[gpui::test]

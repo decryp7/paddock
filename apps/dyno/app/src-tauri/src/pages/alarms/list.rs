@@ -50,7 +50,7 @@ pub(super) const FIRST: Sort = Sort {
 pub(super) fn columns() -> Vec<Column> {
     let fixed = |id, title, width| Column::new(id, title).width(Width::Fixed(width));
     vec![
-        fixed("severity", "Severity", 100.0).always().sorts(Order::Down),
+        fixed("severity", "Severity", 108.0).always().sorts(Order::Down),
         Column::new("alarm", "Alarm")
             .always()
             .width(Width::Share { share: 2.4, least: 200.0 })
@@ -59,7 +59,7 @@ pub(super) fn columns() -> Vec<Column> {
             .width(Width::Share { share: 1.6, least: 160.0 })
             .sorts(Order::Up)
             .from_width(1_450.0),
-        fixed("rule", "Rule", 144.0).sorts(Order::Up).from_width(1_000.0),
+        fixed("rule", "Rule", 170.0).sorts(Order::Up).from_width(1_000.0),
         fixed("state", "State", 196.0).sorts(Order::Up),
         // Room for a date with its year and time.
         fixed("first", "First seen", 148.0).number().sorts(Order::Down).from_width(1_260.0),
