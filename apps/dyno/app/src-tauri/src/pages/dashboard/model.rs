@@ -3,7 +3,7 @@
 use super::facts::{measures, Known, Topic};
 use crate::data::{all, Shows, Standing};
 use crate::pages::cores::{self, Cores};
-use crate::pages::words;
+use crate::pages::words::{self, Short};
 use dyno_core::activity::{ActivityEntry, ActivityKind};
 use dyno_core::alerts::{Alert, AlertKind};
 use dyno_core::anomaly::AnomalyKind;
@@ -166,7 +166,7 @@ pub(super) struct Processor {
     /// `None`: the system doesn't tell the load of each core.
     pub heat: Option<Heat>,
     pub kinds: Vec<Cores>,
-    pub speed: String,
+    pub speed: Short,
     pub each: bool,
 }
 
@@ -291,11 +291,7 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing
                 line: known.line(&Metric::CpuTotal, PROCESSOR, PARTS),
                 heat: heat(&cpu.per_core, region),
                 kinds: cores::kinds(&cpu.core_kinds, cpu.per_core.len()),
-                speed: if speeds.is_empty() {
-                    words::NOTHING.into()
-                } else {
-                    speeds.join(", ")
-                },
+                speed: Short::or((!speeds.is_empty()).then(|| speeds.join(", ")), "The system did not give it."),
                 each: known.chosen.each_core,
             })))
         }
@@ -803,7 +799,6 @@ pub(super) fn chosen_drive<'a>(history: &'a History, chosen: Option<&str>) -> Op
 
 pub(super) fn drive(trend: &DiskTrend, region: &Region) -> Drive {
     let size = |bytes| region.size(bytes, Thousand::Storage);
-    let free = trend.points.last().map_or(words::NOTHING.into(), |p| size(p.free));
     let (tone, forecast) = match trend.forecast {
         Forecast::FullInDays(days) if days < 1.0 => (Tone::Warning, "Full within a day".into()),
         Forecast::FullInDays(days) => {
@@ -816,7 +811,10 @@ pub(super) fn drive(trend: &DiskTrend, region: &Region) -> Drive {
     Drive {
         tone,
         forecast,
-        free: format!("{free} free of {}", size(trend.total)),
+        free: match trend.points.last() {
+            Some(point) => format!("{} free of {}", size(point.free), size(trend.total)),
+            None => format!("Free space not known, of {}", size(trend.total)),
+        },
     }
 }
 

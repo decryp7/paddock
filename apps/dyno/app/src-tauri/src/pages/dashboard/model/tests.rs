@@ -413,6 +413,16 @@ fn the_history_says_what_happened_and_which_drive_fills_up() {
     // The chosen drive was taken away.
     assert_eq!(shown(Some("C")), ("Not filling up".into(), Tone::Good, free.into()));
     assert_eq!(shown(None).1, Tone::Good);
+    for (forecast, words, tone) in [
+        (Forecast::NotEnoughData, "Not enough history yet", Tone::Quiet),
+        (Forecast::FullInDays(0.4), "Full within a day", Tone::Warning),
+    ] {
+        let drive = drive(&one("A", forecast), &region());
+        assert_eq!((drive.forecast.as_str(), drive.tone), (words, tone));
+    }
+    let mut nothing = one("A", Forecast::NotEnoughData);
+    nothing.points.clear();
+    assert_eq!(plain(drive(&nothing, &region()).free), "Free space not known, of 2 GB");
 }
 
 #[test]
@@ -594,11 +604,16 @@ fn a_battery_says_how_it_is_used() {
 /// A computer that doesn't tell the load of each core.
 #[test]
 fn a_processor_without_cores_says_nothing_of_them() {
-    let known = known(|u| u.system.cpu.per_core.clear());
+    let known = known(|u| {
+        u.system.cpu.per_core.clear();
+        u.system.cpu.frequency_mhz = 0;
+        u.system.cpu.base_frequency_mhz = 0;
+    });
     let Shown::Cpu(cpu) = shown(DashboardKind::Cpu, &known) else {
         panic!("the processor")
     };
     assert_eq!(cpu.heat, None);
+    assert_eq!(cpu.speed, Short::NotKnown("The system did not give it.".into()));
     let heat = words_of(stands(DashboardKind::Heatmap, Metric::CpuPerCore, &known));
     assert_eq!(heat.0, "Not available on this computer");
 }

@@ -339,6 +339,9 @@ impl Place<'_> {
                 .h_full()
                 .rounded(px(2.0))
                 .bg(load_color(*load, t))
+                // One that does nothing has hardly a colour of its own.
+                .border_1()
+                .border_color(t.colors.border_control)
                 .tooltip(tip(said.clone()))
         };
         div()
@@ -470,14 +473,14 @@ impl Place<'_> {
             let line = Sparkline::new(self.name("line"), "CPU, the last 5 min", cpu.line.clone(), PARTS)
                 .scale(Scale::Zero(Some(100.0)))
                 .area();
-            let fact = |name: &'static str, value: String| row(t.space.s2).child(muted(name, cx).w(px(80.0)).flex_none()).child(value);
+            let fact = |name: &'static str, value: AnyElement| row(t.space.s2).child(muted(name, cx).w(px(80.0)).flex_none()).child(value);
             column(t.space.s3)
                 .child(div().h(px(48.0)).child(line))
                 .children(cpu.heat.as_ref().map(|heat| self.cells(heat, px(12.0), cx)))
                 .child(
                     column(t.space.s1)
-                        .child(fact("Frequency", cpu.speed.clone()))
-                        .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone()))),
+                        .child(fact("Frequency", cpu.speed.draw(cx)))
+                        .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone().into_any_element()))),
                 )
         };
         column(t.space.s3).child(head).child(body).into_any_element()
