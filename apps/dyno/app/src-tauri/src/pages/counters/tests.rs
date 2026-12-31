@@ -265,15 +265,23 @@ fn a_list_that_fails_can_be_asked_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn another_range_is_another_question(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
+    let change = TimelineEvent {
+        at: Timestamp(jiff::Timestamp::now().as_millisecond()).minus(40 * 60_000),
+        kind: TimelineEventKind::Network,
+        label: "Made-up network".into(),
+    };
+    stage.agent.shared().core.lock().unwrap().store.put_event(&change).unwrap();
     let main = opened(&stage);
     main.click("chart \\Memory\\Free");
     let past = "No alerts, restarts or network changes in this window.";
     stage.until("its past came", || main.shows(past));
     let held = stage.agent.fake.counters.hold();
-    main.click("1 h");
-    assert!(!main.shows(past), "the hour was not read yet");
+    main.click("15 min");
+    assert!(!main.shows(past), "the 15 minutes were not read yet");
     drop(held);
-    stage.until("the hour came", || main.shows(past));
+    stage.until("the 15 minutes came", || main.shows(past));
+    main.click("1 h");
+    stage.until("the hour came", || main.shows("In this window: 1\u{a0}network change."));
 }
 
 /// A charted counter becomes a widget of the dashboard.

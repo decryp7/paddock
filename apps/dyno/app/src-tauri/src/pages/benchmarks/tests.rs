@@ -1165,6 +1165,10 @@ fn the_yes_to_a_long_write_is_for_these_drives(cx: &mut TestAppContext) {
     assert!(asks());
     main.click("write-sure");
     assert!(!asks());
+    main.click("write 32");
+    assert!(main.shows("Tick Yes to confirm the 32 GB write."), "it was for 8 GB");
+    main.click("write 8").click("write-sure");
+    assert!(!asks());
     main.click(&on_system);
     assert!(asks(), "it was not for this drive too");
     main.click(&on_system).click("run-benchmarks");
@@ -1222,4 +1226,27 @@ fn the_runs_are_saved_where_the_person_says(cx: &mut TestAppContext) {
     stage.cx.simulate_new_path_selection(move |_| Some(to));
     stage.until("the page says where", || main.shows("benchmarks-say"));
     assert!(std::fs::read_to_string(file).unwrap().contains("Run 1"));
+}
+
+#[gpui::test]
+fn only_the_runs_that_are_ticked_are_saved(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = page_with(&stage, Measures::at_once(100.0));
+    main.resize(1280.0, 3000.0);
+    for (name, row) in [("Old cooler", "row-0"), ("New cooler", "row-1")] {
+        main.click("run-name").type_text(name).click("run-benchmarks");
+        while_it_runs(&stage, "it was measured", || main.shows(row) && main.shows("run-benchmarks"));
+    }
+    let runs = runs_of(&stage);
+    let old = runs.iter().find(|r| r.label == "Old cooler").unwrap();
+    main.click(&format!("tick {}", old.id)).click("export-json");
+    stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("runs.json");
+    let to = file.clone();
+    stage.cx.simulate_new_path_selection(move |_| Some(to));
+    stage.until("the page says where", || main.shows("benchmarks-say"));
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let saved = saved.to_string();
+    assert!(saved.contains("Old cooler") && !saved.contains("New cooler"), "{saved}");
 }
