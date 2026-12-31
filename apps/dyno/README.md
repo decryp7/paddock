@@ -120,7 +120,7 @@ There is no service, because a service can't see your idle time or your settings
 
 ### macOS (13 or newer)
 
-1. Move `Paddock Dyno.app` into the folder Applications and open it from there.
+1. Open the `.dmg` file, move `Paddock Dyno.app` into the folder Applications and open it from there.
 2. macOS says "Not Opened", because the app isn't notarised. Choose Done.
 3. Open System Settings > Privacy & Security, choose **Open Anyway**, then **Open Anyway** again, and enter an administrator's name and
    password. This is needed once.

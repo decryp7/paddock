@@ -1,11 +1,12 @@
 # Dyno on macOS
 
-Dyno needs macOS 13 or newer. It is signed "ad hoc", which means without a certificate of Apple's, and is not notarised. That is why macOS
-asks more the first time.
+Dyno needs macOS 13 or newer. It is sealed with our own certificate, which Apple doesn't know, and is not notarised. That is why macOS
+asks more the first time. Every version has the same seal, so the rights that you gave Dyno stay after an update
+([how a release is made](releasing.md)).
 
 ## Install
 
-1. Move `Paddock Dyno.app` into the folder Applications and open it from there.
+1. Open the `.dmg` file, move `Paddock Dyno.app` into the folder Applications and open it from there.
 2. macOS says "Not Opened". Choose Done.
 3. Open System Settings > Privacy & Security, choose **Open Anyway**, then **Open Anyway** again, and enter an administrator's name and
    password. This is needed once.
