@@ -285,7 +285,8 @@ impl Processes {
                     summary(data::all(&self.now).shows(&data::standing(cx)), Region::get(cx)),
                     cx,
                 )
-                .flex_1(),
+                // The buttons go to the next line before this one wraps.
+                .flex_auto(),
             )
             .child(row(t.space.s1).children(shapes))
             .child(div().w(px(220.0)).child(field))

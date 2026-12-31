@@ -148,7 +148,11 @@ fn a_page_that_stays_open_asks_again_or_says_from_when_its_answer_is(cx: &mut Te
                 (Counts::Told, _) => {}
                 (Counts::Once, Some((shown, true))) if main.shows(&format!("{shown}-time")) => dated += 1,
                 (Counts::Once, Some((_, false))) => without.push(question),
-                (Counts::Once, _) => old.push((id, question)),
+                (Counts::Once, drawn) => {
+                    let away = stage.cx.read(|cx| crate::data::standing(cx).away().map(ToString::to_string));
+                    println!("{question}: drawn as {drawn:?}, away: {away:?}");
+                    old.push((id, question));
+                }
             }
         }
     });

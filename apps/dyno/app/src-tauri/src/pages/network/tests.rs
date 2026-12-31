@@ -775,7 +775,10 @@ mod in_a_window {
             main.resize(width, 800.0);
             let places = all.map(|id| main.bounds(id).unwrap_or_else(|| panic!("{id}")));
             let middles = places.map(|b| f32::from(b.center().y));
-            assert!(middles.iter().all(|y| (y - middles[0]).abs() <= 2.0), "at {width}: {middles:?}");
+            assert!(
+                middles.iter().all(|y| (y - middles[0]).abs() <= 2.0),
+                "at {width}: {middles:?} {places:?}"
+            );
             assert!(places.iter().all(|b| f32::from(b.size.height) < 40.0), "at {width}: {places:?}");
         }
     }
