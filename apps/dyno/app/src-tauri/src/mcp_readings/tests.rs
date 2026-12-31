@@ -258,6 +258,7 @@ fn alarm(id: u64, rule: &str, title: &str) -> Alarm {
         first_seen: Timestamp(1_699_999_000_000),
         last_seen: Timestamp(1_699_999_900_000),
         repeat_count: 3,
+        times_begun: 1,
         current_value: Some(91.5),
         metric: None,
         notes: vec![],

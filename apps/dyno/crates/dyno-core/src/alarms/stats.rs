@@ -3,7 +3,7 @@
 use super::custom::CustomAlertRule;
 use super::{names, Alarm, AlarmState};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::BTreeMap;
 
 /// A rule is only judged after this many occurrences.
 pub const MIN_OCCURRENCES: u32 = 10;
@@ -64,18 +64,22 @@ pub struct AlarmStats {
     pub not_read: Vec<String>,
 }
 
-/// Computes the statistics from the alarm list, the per-rule occurrence counts and the acknowledge times. `own`: the person's rules, for
-/// their names.
-pub fn compute(alarms: &[Alarm], raises: &HashMap<String, u32>, acks: &VecDeque<(String, i64)>, own: &[CustomAlertRule]) -> AlarmStats {
-    let mut noisiest: Vec<RuleCount> = raises
-        .iter()
-        .map(|(rule, n)| RuleCount {
-            rule: rule.clone(),
-            occurrences: *n,
-        })
-        .collect();
+/// Computes the statistics from the alarms that are kept, so that they are the same after a new start. `own`: the person's rules, for their
+/// names.
+pub fn compute(alarms: &[Alarm], own: &[CustomAlertRule]) -> AlarmStats {
+    let mut begun: BTreeMap<&str, u32> = BTreeMap::new();
+    for a in alarms {
+        let times = begun.entry(&a.rule).or_default();
+        *times = times.saturating_add(a.times_begun.max(1));
+    }
+    let count = |(rule, occurrences): (&str, u32)| RuleCount {
+        rule: rule.into(),
+        occurrences,
+    };
+    let mut noisiest: Vec<RuleCount> = begun.into_iter().map(count).collect();
     noisiest.sort_by(|a, b| b.occurrences.cmp(&a.occurrences).then(a.rule.cmp(&b.rule)));
-    let mut times: Vec<i64> = acks.iter().map(|(_, ms)| *ms).collect();
+    let time = |a: &Alarm| a.acknowledged_at.map(|at| at.since(a.first_seen).max(0));
+    let mut times: Vec<i64> = alarms.iter().filter_map(time).collect();
     times.sort_unstable();
     let mean = (!times.is_empty()).then(|| times.iter().sum::<i64>() / times.len() as i64);
     let median = times.get(times.len() / 2).copied();
@@ -88,7 +92,7 @@ pub fn compute(alarms: &[Alarm], raises: &HashMap<String, u32>, acks: &VecDeque<
 
     let mut suggestions = Vec::new();
     for rc in noisiest.iter().filter(|r| r.occurrences >= MIN_OCCURRENCES) {
-        let acked = acks.iter().filter(|(r, _)| *r == rc.rule).count() as u32;
+        let acked = alarms.iter().filter(|a| a.rule == rc.rule && a.acknowledged_at.is_some()).count() as u32;
         let flaps = alarms.iter().any(|a| a.rule == rc.rule && a.chattering);
         let name = names::of_rule(&rc.rule, own);
         let (kind, message) = if flaps {
@@ -211,5 +215,12 @@ mod tests {
         let f = s.suggestions.iter().find(|x| x.rule == "flap").unwrap();
         assert_eq!(f.kind, SuggestionKind::Tune);
         assert!(f.message.contains("switching on and off"));
+        // A new start goes on with what was kept: six evenings stay six.
+        let zone = crate::time::FixedZone::shared(0);
+        let mut next = AlarmEngine::restore(AlarmConfig::default(), zone, e.alarms(), vec![]);
+        assert_eq!(next.stats(&[]).noisiest, s.noisiest);
+        assert_eq!(s.noisiest[0].occurrences, 12);
+        next.apply(raise("flap", "flap:1", 500_000));
+        assert_eq!(next.stats(&[]).noisiest[0].occurrences, 13);
     }
 }

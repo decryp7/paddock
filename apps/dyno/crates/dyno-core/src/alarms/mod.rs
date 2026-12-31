@@ -22,8 +22,6 @@ pub use stats::{AlarmStats, Suggestion, SuggestionKind};
 pub const MAX_TEXT: usize = 200;
 /// Most notes on one alarm.
 pub const MAX_NOTES: usize = 20;
-/// Most acknowledge times kept for the statistics.
-const MAX_ACK_SAMPLES: usize = 1_000;
 
 /// Where an alarm is in its life (ISA-18.2: active/unacknowledged, active/acknowledged, return-to-normal/unacknowledged,
 /// normal).
@@ -111,6 +109,9 @@ pub struct Alarm {
     pub last_seen: Timestamp,
     /// How many times it was observed (deduplicated).
     pub repeat_count: u32,
+    /// How often the condition began, the first time included. 0 for one that Dyno 1.1.0 saved: it did not write that down.
+    #[serde(default)]
+    pub times_begun: u32,
     /// The latest value of the measured thing, when there is one.
     pub current_value: Option<f64>,
     /// The metric to chart around `first_seen`.
@@ -374,8 +375,6 @@ pub struct AlarmEngine {
     alarms: Vec<Alarm>,
     muted_rules: BTreeSet<String>,
     transitions: HashMap<String, VecDeque<Timestamp>>,
-    raises: HashMap<String, u32>,
-    acks: VecDeque<(String, i64)>,
     next_id: u64,
 }
 
@@ -389,8 +388,6 @@ impl AlarmEngine {
             alarms: Vec::new(),
             muted_rules: BTreeSet::new(),
             transitions: HashMap::new(),
-            raises: HashMap::new(),
-            acks: VecDeque::new(),
             next_id: 1,
         }
     }
@@ -399,12 +396,6 @@ impl AlarmEngine {
     pub fn restore(config: AlarmConfig, zone: Zone, alarms: Vec<Alarm>, muted_rules: Vec<String>) -> AlarmEngine {
         let mut e = AlarmEngine::new(config, zone);
         e.next_id = alarms.iter().map(|a| a.id).max().map_or(1, |m| m.saturating_add(1));
-        for a in &alarms {
-            *e.raises.entry(a.rule.clone()).or_insert(0) += 1;
-            if let Some(ack) = a.acknowledged_at {
-                e.note_ack(&a.rule, ack.since(a.first_seen));
-            }
-        }
         e.alarms = alarms;
         e.muted_rules = muted_rules.into_iter().collect();
         e
@@ -456,15 +447,8 @@ impl AlarmEngine {
     pub fn stats(&self, own: &[custom::CustomAlertRule]) -> AlarmStats {
         AlarmStats {
             muted: self.muted_rules(),
-            ..stats::compute(&self.alarms, &self.raises, &self.acks, own)
+            ..stats::compute(&self.alarms, own)
         }
-    }
-
-    fn note_ack(&mut self, rule: &str, ms: i64) {
-        if self.acks.len() >= MAX_ACK_SAMPLES {
-            self.acks.pop_front();
-        }
-        self.acks.push_back((rule.to_string(), ms.max(0)));
     }
 
     fn quiet(&self, at: Timestamp, severity: Severity) -> bool {
@@ -562,6 +546,7 @@ impl AlarmEngine {
                 if reactivated {
                     a.state = AlarmState::Active;
                     a.cleared_at = None;
+                    a.times_begun = a.times_begun.max(1).saturating_add(1);
                 }
                 a.severity = a.severity.max(severity);
                 if !title.is_empty() {
@@ -572,9 +557,6 @@ impl AlarmEngine {
                 a.chattering = chatter;
                 let snapshot = a.clone();
                 let notify = (escalated || reactivated) && self.may_notify(&snapshot, at);
-                if reactivated {
-                    *self.raises.entry(rule).or_insert(0) += 1;
-                }
                 out.push(Self::change(ChangeKind::Repeated, &snapshot, notify, at));
                 if newly_chattering {
                     out.push(Self::change(ChangeKind::Chattering, &snapshot, false, at));
@@ -590,7 +572,7 @@ impl AlarmEngine {
                 self.next_id += 1;
                 let a = Alarm {
                     id,
-                    rule: rule.clone(),
+                    rule,
                     key,
                     severity,
                     state: AlarmState::Active,
@@ -599,6 +581,7 @@ impl AlarmEngine {
                     first_seen: at,
                     last_seen: at,
                     repeat_count: 1,
+                    times_begun: 1,
                     current_value: value,
                     metric,
                     notes: Vec::new(),
@@ -612,7 +595,6 @@ impl AlarmEngine {
                     not_known_since: None,
                 };
                 let notify = self.may_notify(&a, at);
-                *self.raises.entry(rule).or_insert(0) += 1;
                 out.push(Self::change(ChangeKind::Raised, &a, notify, at));
                 if chatter {
                     out.push(Self::change(ChangeKind::Chattering, &a, false, at));
@@ -664,7 +646,6 @@ impl AlarmEngine {
 
     fn acknowledge(&mut self, ids: &[u64], at: Timestamp) -> Vec<AlarmChange> {
         let mut out = Vec::new();
-        let mut samples = Vec::new();
         for a in self.alarms.iter_mut().filter(|a| ids.contains(&a.id)) {
             let next = match a.state {
                 AlarmState::Active => AlarmState::Acknowledged,
@@ -673,11 +654,7 @@ impl AlarmEngine {
             };
             a.state = next;
             a.acknowledged_at = Some(at);
-            samples.push((a.rule.clone(), at.since(a.first_seen)));
             out.push(Self::change(ChangeKind::Acknowledged, a, false, at));
-        }
-        for (rule, ms) in samples {
-            self.note_ack(&rule, ms);
         }
         out
     }
@@ -1256,14 +1233,6 @@ mod tests {
         assert_eq!(r.muted_rules(), vec!["a".to_string()]);
         let mut r = r;
         assert_eq!(r.apply(raise("b:1", Severity::Info, 2))[0].alarm.id, 2);
-        for i in 0..MAX_ACK_SAMPLES + 5 {
-            let c = r.apply(raise(&format!("ack:{i}"), Severity::Info, 10 + i as i64));
-            r.apply(AlarmEvent::Acknowledge {
-                ids: vec![c[0].alarm.id],
-                at: Timestamp(20 + i as i64),
-            });
-        }
-        assert!(r.stats(&[]).mean_time_to_acknowledge_ms.is_some());
         let c = AlarmConfig {
             chatter_transitions: 0,
             chatter_window_minutes: 0,

@@ -495,6 +495,7 @@ mod tests {
                 first_seen: dyno_core::time::Timestamp(0),
                 last_seen: dyno_core::time::Timestamp(0),
                 repeat_count: 1,
+                times_begun: 1,
                 current_value: None,
                 metric: None,
                 notes: vec![],

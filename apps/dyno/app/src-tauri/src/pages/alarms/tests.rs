@@ -35,6 +35,7 @@ fn alarm() -> Alarm {
         first_seen: Timestamp(NOON),
         last_seen: Timestamp(NOON),
         repeat_count: 1,
+        times_begun: 1,
         current_value: Some(4.0),
         metric: Some(Metric::DiskFree),
         notes: Vec::new(),
@@ -702,7 +703,7 @@ fn a_muted_rule_without_an_open_alarm_can_be_unmuted(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_noisy_rule_can_be_muted(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, "tab-rules");
-    stage.until("none fired", || main.shows("No rule has fired yet."));
+    stage.until("none fired", || main.shows("No rule has fired lately."));
     assert!(main.shows("Nothing to adjust.") && main.shows("No alarm has been acknowledged yet."));
     three(&stage);
     stage.until("it is listed", || main.shows("mute-alert:mid"));
