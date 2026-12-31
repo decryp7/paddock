@@ -167,8 +167,25 @@ impl JobKind {
             JobKind::Helper => "Setting up administrator readings",
             JobKind::UpdateList => "Updating a list",
             JobKind::UpdateGeo => "Updating the location databases",
-            JobKind::RebuildIntel => "Building the match index",
+            JobKind::RebuildIntel => "Preparing your IP lists",
             JobKind::WolWake => "Waking a computer",
+        }
+    }
+
+    /// Whether the agent does this by itself to keep its lists and databases ready. Nobody has to hear that it went well.
+    pub fn is_upkeep(self) -> bool {
+        match self {
+            JobKind::UpdateList | JobKind::UpdateGeo | JobKind::RebuildIntel => true,
+            JobKind::FindFiles
+            | JobKind::RescanIssues
+            | JobKind::FileHash
+            | JobKind::SleepBlockers
+            | JobKind::BootAnalysis
+            | JobKind::AppUsage
+            | JobKind::SoftwareInventory
+            | JobKind::Helper
+            | JobKind::InstallTool
+            | JobKind::WolWake => false,
         }
     }
 
