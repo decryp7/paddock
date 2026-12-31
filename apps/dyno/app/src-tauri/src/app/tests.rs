@@ -270,6 +270,8 @@ impl Stage {
         stage.until("the agent answers", || stage.link().connected());
         // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
         stage.has_measured();
+        // The readings come on a way of their own too. The icons and the popup show only what came there.
+        wait_until("the first reading came", || shell.newest_live().is_ok());
         if cfg!(windows) && has_icons {
             // The first start says where the icons are, and that would cover a corner. The person has read it.
             stage.until("the hint about the icons came", || {
