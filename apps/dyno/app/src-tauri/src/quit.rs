@@ -9,7 +9,7 @@ use crate::link::ServiceState;
 use paddock_service::stop::{stop, StopError, StopMechanism, StopTimings, Stopped};
 use paddock_service::System;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The id of the "Quit and stop measuring" entry in the tray menu.
 pub const QUIT_STOP_ID: &str = "dyno.quit-stop";
@@ -401,10 +401,11 @@ pub enum Left {
     TheService,
 }
 
-/// So long a plain Quit may take: the end of a benchmark, the service's work, then the agent, each within its limit. The end of the link and the question whether a
-/// service runs the agent come on top; they take moments, and whoever limits the whole adds something for them.
+/// So long a plain Quit may take: the service's work, then the agent, each within its limit. The end of a benchmark is part of the agent's.
+/// The end of the link and the question whether a service runs the agent come on top; they take moments, and whoever limits the whole adds
+/// something for them.
 pub fn longest_quit(timings: StopTimings) -> Duration {
-    crate::link::REQUEST_TIMEOUT + REPAIR_END_WAIT + timings.gone_wait
+    REPAIR_END_WAIT + timings.gone_wait
 }
 
 /// A plain Quit: the agent ends too, unless a service runs it. It waits until the agent is gone, so call it on a thread of its own.
@@ -412,7 +413,10 @@ pub fn longest_quit(timings: StopTimings) -> Duration {
 /// # Errors
 /// An agent may still run, and why. The app ends all the same.
 pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, String> {
-    end_the_benchmark(&steps.link);
+    let timings = StopTimings {
+        gone_wait: timings.gone_wait.saturating_sub(end_the_benchmark(&steps.link)),
+        ..timings
+    };
     close(steps, |_| ());
     let service = steps
         .login
@@ -429,17 +433,20 @@ pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, 
 }
 
 /// Nobody could cancel a benchmark any more when a service keeps its agent, and it loads the computer for minutes. The link ends after
-/// this, so the agent is asked first.
-fn end_the_benchmark(link: &crate::link::AgentLink) {
+/// this, so the agent is asked first. Tells how long that took.
+fn end_the_benchmark(link: &crate::link::AgentLink) -> Duration {
+    let begun = Instant::now();
     if !link.connected() {
-        return log::info!("Quit: no agent answers, so no benchmark is cancelled");
+        log::info!("Quit: no agent answers, so no benchmark is cancelled");
+        return begun.elapsed();
     }
-    match link.call(dyno_core::protocol::Request::CancelBenchmark) {
+    match link.call_within(dyno_core::protocol::Request::CancelBenchmark, CANCEL_WAIT) {
         Ok(_) => log::info!("Quit: a benchmark that runs is cancelled"),
         Err(e) => {
             log::warn!(Error = e.message.as_str(); "Quit: the agent didn't say whether it cancelled the benchmark, so one may still run")
         }
     }
+    begun.elapsed()
 }
 
 /// Notes the stop on request for the next start, before anything is stopped: a crash in between still tells the truth.
@@ -471,6 +478,8 @@ fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<
     }
 }
 
+/// So long Quit waits for the agent to say that it cancelled a benchmark. One that hangs has no answer.
+const CANCEL_WAIT: Duration = Duration::from_secs(2);
 /// How long the stop waits for a repair of the service that is running.
 const REPAIR_END_WAIT: Duration = Duration::from_secs(10);
 /// How long one command of the service manager may take during the stop.
