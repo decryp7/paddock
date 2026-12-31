@@ -90,7 +90,7 @@ fn the_policy_table_level_by_severity_seen_and_quiet() {
 }
 
 #[test]
-fn quiet_hours_hold_everything_but_a_critical_failure_unless_the_user_says_otherwise() {
+fn quiet_hours_hold_everything_but_a_critical_failure() {
     use NoticeSeverity::*;
     let night = QuietHours {
         start: t("22:00"),
@@ -114,13 +114,75 @@ fn quiet_hours_hold_everything_but_a_critical_failure_unless_the_user_says_other
         "the end is exclusive"
     );
     assert_eq!(screen(&s, Error, false, t("21:59")), Ok(()));
-    let strict = OsSettings {
-        critical_in_quiet_hours: false,
-        ..s
-    };
+}
+
+/// Severity, quiet hours, the limit for all causes and the same cause a moment ago, each with each. A critical message always gets
+/// through, except as a repeat of its own cause.
+#[test]
+fn a_critical_message_is_held_back_only_as_a_repeat() {
+    use NoticeSeverity::*;
+    let (quiet, burst, cooldown) = (Err(Skip::QuietHours), Err(Skip::Burst), Err(Skip::Cooldown));
+    let table = [
+        // severity, quiet hours, limit reached, same cause 29 s ago, expected
+        (Error, false, false, false, Ok(())),
+        (Error, false, false, true, cooldown),
+        (Error, false, true, false, burst),
+        (Error, false, true, true, cooldown),
+        (Error, true, false, false, quiet),
+        (Error, true, false, true, quiet),
+        (Error, true, true, false, quiet),
+        (Error, true, true, true, quiet),
+        (Critical, false, false, false, Ok(())),
+        (Critical, false, false, true, cooldown),
+        (Critical, false, true, false, Ok(())),
+        (Critical, false, true, true, cooldown),
+        (Critical, true, false, false, Ok(())),
+        (Critical, true, false, true, cooldown),
+        (Critical, true, true, false, Ok(())),
+        (Critical, true, true, true, cooldown),
+    ];
+    for (severity, at_night, limit_reached, repeat, expected) in table {
+        let r = rig(OsSettings::default(), at_hour(23, 0));
+        let offer =
+            |id: u64, cause: &str, severity| r.notifier.offer(&notice(id, cause, severity), false);
+        if repeat {
+            assert!(offer(1, "this", severity).shown());
+        }
+        if limit_reached {
+            for i in u64::from(repeat)..5 {
+                assert!(offer(10 + i, &format!("other {i}"), Error).shown());
+            }
+        }
+        r.clock.advance_ms(29_000);
+        if at_night {
+            r.settings.set(OsSettings {
+                quiet_hours: Some(QuietHours {
+                    start: t("22:00"),
+                    end: t("07:00"),
+                }),
+                ..OsSettings::default()
+            });
+        }
+        let got = match offer(2, "this", severity) {
+            Outcome::Shown(_) => Ok(()),
+            Outcome::Skipped(why) => Err(why),
+            Outcome::Failed(e) => panic!("{e}"),
+        };
+        assert_eq!(
+            got, expected,
+            "{severity:?} quiet={at_night} limit={limit_reached} repeat={repeat}"
+        );
+    }
+}
+
+/// Settings that an earlier version stored may still ask for it.
+#[test]
+fn no_stored_setting_holds_a_critical_message_back() {
+    let stored = r#"{"level":"all","quietHours":{"start":"22:00","end":"07:00"},"criticalInQuietHours":false}"#;
+    let s: OsSettings = serde_json::from_str(stored).unwrap();
     assert_eq!(
-        screen(&strict, Critical, false, t("03:00")),
-        Err(Skip::QuietHours)
+        screen(&s, NoticeSeverity::Critical, false, t("03:00")),
+        Ok(())
     );
 }
 

@@ -26,7 +26,7 @@ mod time;
 mod toast;
 
 pub use limiter::{Limited, MAX_CAUSES, RateLimiter, Reservation};
-pub use policy::{Skip, is_alert, screen};
+pub use policy::{Skip, always, is_alert, screen};
 pub use presence::{WindowPresence, user_sees};
 pub use route::{Click, Route, Target, route};
 pub use settings::{
@@ -41,7 +41,7 @@ pub use toast::{
 };
 
 use crate::Clock;
-use crate::notify::centre::{Notice, NoticeId};
+use crate::notify::centre::{Notice, NoticeId, NoticeSeverity};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -199,7 +199,7 @@ impl OsNotifier {
                 .limiter
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match limiter.allow(&settings, &notice.cause, now) {
+            match limiter.allow(&settings, notice.severity, &notice.cause, now) {
                 Ok(r) => r,
                 Err(limited) => return Outcome::Skipped(limited.into()),
             }
@@ -250,7 +250,9 @@ impl OsNotifier {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // conformance: dropped-error — a limit that holds the digest back is no failure: what is held stays for the next try
-        limiter.check(&settings, DIGEST_CAUSE, now).ok()?;
+        limiter
+            .check(&settings, NoticeSeverity::Info, DIGEST_CAUSE, now)
+            .ok()?;
         u32::try_from(n).ok()
     }
 
@@ -274,7 +276,12 @@ impl OsNotifier {
                 .limiter
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match limiter.allow(&settings, DIGEST_CAUSE, self.clock.wall_ms()) {
+            match limiter.allow(
+                &settings,
+                NoticeSeverity::Info,
+                DIGEST_CAUSE,
+                self.clock.wall_ms(),
+            ) {
                 Ok(r) => r,
                 Err(limited) => return Outcome::Skipped(limited.into()),
             }
