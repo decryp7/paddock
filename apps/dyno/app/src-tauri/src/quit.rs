@@ -14,9 +14,6 @@ use std::time::Duration;
 /// The id of the "Quit and stop measuring" entry in the tray menu.
 pub const QUIT_STOP_ID: &str = "dyno.quit-stop";
 
-/// The command id of the same entry in the menu bar (the UI's own contribution).
-pub const QUIT_STOP_COMMAND: &str = "dy.quit-stop";
-
 /// The menu entry that stops the agent too.
 pub const QUIT_STOP_LABEL: &str = "Quit and stop measuring";
 
@@ -31,15 +28,6 @@ pub fn quit_label(keeps: bool) -> &'static str {
         "Quit Dyno (keeps measuring)"
     } else {
         "Quit Dyno"
-    }
-}
-
-/// What "Quit and stop measuring" is for, in the action's help text (it never touches the administrator helper).
-pub fn quit_stop_help(helper_on: bool) -> &'static str {
-    if helper_on {
-        "Stops the agent and closes Dyno until the next login or until you open Dyno again. Launch at login stays on. The administrator helper is separate and keeps running."
-    } else {
-        "Stops the agent and closes Dyno until the next login or until you open Dyno again. Launch at login stays on."
     }
 }
 
@@ -437,6 +425,12 @@ const REPAIR_END_WAIT: Duration = Duration::from_secs(10);
 /// How long one command of the service manager may take during the stop.
 const STOP_COMMAND_LIMIT: Duration = Duration::from_secs(10);
 
+/// So long [`stop_all`] may take: the service's work, the end of the service's agent and of one that no service runs, and the commands
+/// around them.
+pub fn longest_stop() -> Duration {
+    REPAIR_END_WAIT + StopTimings::default().gone_wait * 2 + STOP_COMMAND_LIMIT * 5
+}
+
 /// What "Quit and stop measuring" does, one step per function, in the order in which [`stop_all`] calls them.
 /// [`ThisDyno`] is the real one.
 pub trait StopSteps {
@@ -544,8 +538,6 @@ mod tests {
         );
         assert_eq!(quit_label(keeps_measuring(NONE)), "Quit Dyno");
         assert_eq!(QUIT_STOP_LABEL, "Quit and stop measuring");
-        assert!(quit_stop_help(true).contains("administrator helper is separate"));
-        assert!(!quit_stop_help(false).contains("helper"));
     }
 
     #[test]

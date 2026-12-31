@@ -4,6 +4,7 @@ use gpui::theme::{Accent, Look};
 use gpui::TestAppContext;
 use paddock_jobs::FakeClock;
 use paddock_mcp::{AuditEntry, AuditLog, AuditSink, KeyStore, MemoryKeys, MemorySettings, Server, ToolDef, ToolOutput, MAX_KEYS};
+use paddock_mcp::{KeyEntry, KeyListStore, KeysLoad};
 
 /// The settings at the page, over a real control whose files are in memory.
 struct Stage {
@@ -11,15 +12,39 @@ struct Stage {
     page: Window_,
     control: Arc<McpControl>,
     settings: Arc<MemorySettings>,
-    keys: Arc<MemoryKeys>,
+    keys: Arc<Keys>,
     /// Where the server writes down what was asked.
     asked: Arc<dyn AuditSink>,
 }
 
+/// The keys in memory, or with the reason why the saved ones can't be read.
+#[derive(Default)]
+struct Keys {
+    readable: MemoryKeys,
+    damaged: Option<String>,
+}
+
+impl KeyListStore for Keys {
+    fn load(&self) -> KeysLoad {
+        let read = self.readable.load();
+        KeysLoad {
+            problem: self.damaged.clone(),
+            ..read
+        }
+    }
+    fn save(&self, entries: &[KeyEntry]) -> Result<(), String> {
+        self.readable.save(entries)
+    }
+}
+
 impl Stage {
     fn new(cx: &TestAppContext) -> Self {
+        Self::with(cx, Keys::default())
+    }
+
+    fn with(cx: &TestAppContext, keys: Keys) -> Self {
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
-        let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(MemoryKeys::default()));
+        let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(keys));
         let (tell, told) = std::sync::mpsc::channel();
         let (saved, list) = (settings.clone(), keys.clone());
         cx.update(|cx| {
@@ -97,6 +122,23 @@ fn it_is_off_until_the_person_turns_it_on(cx: &mut TestAppContext) {
     assert!(!stage.control.get().settings.enabled);
 }
 
+/// "Not known" is no "there is none".
+#[gpui::test]
+fn keys_that_cannot_be_read_are_not_called_none(cx: &mut TestAppContext) {
+    const NONE: &str = "There is no key yet. Without one, no program can connect.";
+    assert!(Stage::new(cx).page.shows(NONE));
+    let damaged = Some("The file is damaged.".into());
+    let stage = Stage::with(
+        cx,
+        Keys {
+            damaged,
+            ..Keys::default()
+        },
+    );
+    assert!(stage.page.shows("The saved keys are not in use, so no program can connect."));
+    assert!(stage.page.shows("The file is damaged.") && !stage.page.shows(NONE));
+}
+
 /// The switch shows what is in force, and why it isn't what the person wanted.
 #[gpui::test]
 fn a_change_that_was_not_saved_says_why_and_changes_nothing(cx: &mut TestAppContext) {
@@ -154,7 +196,7 @@ fn a_key_is_shown_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_key_that_was_not_saved_is_not_shown(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    *stage.keys.fail.lock().unwrap() = Some("the disk is full".into());
+    *stage.keys.readable.fail.lock().unwrap() = Some("the disk is full".into());
     stage.make_key("Claude");
     assert!(!stage.page.shows("ai-key-copy"));
     assert!(stage.page.shows("ai-key-client-wrong"));

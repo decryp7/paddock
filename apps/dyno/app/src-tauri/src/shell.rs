@@ -41,20 +41,25 @@ pub const MENU_BAR_VOTER: &str = "menu-bar";
 /// One line in the log per this many live updates (the log shows that data flows, without filling up).
 const LOG_EVERY: u64 = 60;
 
+/// How serious the message about an alarm is. A critical one passes quiet hours, so it stays critical.
+pub(crate) fn notice_severity(alarm: dyno_core::health::Severity) -> paddock_health::notify::centre::NoticeSeverity {
+    use dyno_core::health::Severity;
+    use paddock_health::notify::centre::NoticeSeverity;
+    match alarm {
+        Severity::Info => NoticeSeverity::Info,
+        Severity::Warning => NoticeSeverity::Warning,
+        Severity::Critical => NoticeSeverity::Critical,
+    }
+}
+
 /// The notice an alarm becomes in the shell's centre: its severity, title and detail, keyed by the alarm's condition so a
 /// repeat updates the message instead of adding another.
 pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify::centre::NewNotice {
-    use dyno_core::health::Severity;
-    use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
-    let severity = match alarm.severity {
-        Severity::Info => NoticeSeverity::Info,
-        Severity::Warning => NoticeSeverity::Warning,
-        Severity::Critical => NoticeSeverity::Error,
-    };
+    use paddock_health::notify::centre::{NewNotice, NoticeScope};
     let mut notice = NewNotice::new(
         format!("dy.alarm.{}", alarm.key),
         "dy.alarm",
-        severity,
+        notice_severity(alarm.severity),
         alarm.title.clone(),
         NoticeScope::App,
     );
@@ -75,9 +80,21 @@ fn countdown_notice(title: &str, text: String) -> paddock_health::notify::centre
         .primary(NoticeAction::new(STOP_COUNTDOWN))
 }
 
-/// Said when the person wanted to stop the countdown and that failed, with the reason `why`.
-pub(crate) fn still_counts(why: &str) -> paddock_health::notify::centre::NewNotice {
-    countdown_notice("The countdown goes on", format!("It could not be stopped. {why}"))
+/// When it happens, as a time of day: the message stays as it is while the seconds run, and may be read much later.
+pub(crate) fn countdown_text(verb: &str, deadline: Timestamp, zone: &jiff::tz::TimeZone) -> String {
+    match jiff::Timestamp::from_millisecond(deadline.millis()) {
+        Ok(at) => format!(
+            "Dyno will {verb} this computer at {}.",
+            at.to_zoned(zone.clone()).strftime("%H:%M:%S")
+        ),
+        // conformance: dropped-error — the message says that the time is not known
+        Err(_) => format!("Dyno will {verb} this computer. The time is not known."),
+    }
+}
+
+/// Said when the person wanted to stop the countdown and no answer says that it worked, with the reason `why`.
+fn may_still_count(why: &str) -> paddock_health::notify::centre::NewNotice {
+    countdown_notice("The countdown may go on", format!("It is not known whether it was stopped. {why}"))
 }
 
 /// The tray items in the agent's saved settings file: the layout the person made. A missing, unreadable or damaged file gives the
@@ -513,6 +530,19 @@ impl Shell {
         login::undo_if_refused(started, &value, wanted, previous)
     }
 
+    /// The message that the countdown may go on, although the person wanted to stop it. `None`: the last that the agent said is that none runs.
+    pub(crate) fn countdown_not_stopped(&self, why: &str) -> Option<paddock_health::notify::centre::NewNotice> {
+        let power = lock(&self.power);
+        let counts = matches!(power.as_ref()?.idle, dyno_core::power::idle::IdleView::Countdown { .. });
+        counts.then(|| may_still_count(why))
+    }
+
+    /// Whether Dyno's own setting "start at login" was heard, and what follows from it at a start is done.
+    #[cfg(test)]
+    pub(crate) fn knows_login(&self) -> bool {
+        lock(&self.launch_at_login).is_some()
+    }
+
     /// Start at login as the person's switch wants it, with its end. Blocking: it asks the agent and waits for the system.
     ///
     /// # Errors
@@ -856,26 +886,24 @@ impl Sink for Shell {
     }
 
     fn power_changed(&self, view: dyno_core::power::PowerView) {
-        let was_counting = lock(&self.power)
-            .as_ref()
-            .is_some_and(|v| matches!(v.idle, dyno_core::power::idle::IdleView::Countdown { .. }));
+        // First of all: whoever says something about the countdown looks here, and `over` takes away what was said before.
+        let before = lock(&self.power).replace(view.clone());
+        let was_counting = before.is_some_and(|v| matches!(v.idle, dyno_core::power::idle::IdleView::Countdown { .. }));
         if was_counting && !matches!(view.idle, dyno_core::power::idle::IdleView::Countdown { .. }) {
             self.front.over(COUNTDOWN);
         }
         if let (false, dyno_core::power::idle::IdleView::Countdown { action, deadline, .. }) = (was_counting, &view.idle) {
             // The warning before anything happens: what, how long, and where to cancel.
-            let secs = (deadline.since(Timestamp(now_millis())) / 1000).max(0);
             let verb = action.verb();
-            let body = format!("Dyno will {verb} this computer in {secs} seconds. Open Dyno's menu and choose Cancel {verb} to stop it.");
+            let what = countdown_text(verb, *deadline, &jiff::tz::TimeZone::system());
+            let body = format!("{what} Open Dyno's menu and choose Cancel {verb} to stop it.");
             let title = format!("Dyno is about to {verb}");
             // Both: the window may be on another screen, and the system may show nothing.
-            self.front
-                .post(countdown_notice(&title, format!("It will {verb} this computer in {secs} seconds.")));
+            self.front.post(countdown_notice(&title, what));
             if let Err(e) = self.front.notify(&title, &body) {
                 logging::warn(&format!("could not show the countdown notification: {e}"));
             }
         }
-        *lock(&self.power) = Some(view.clone());
         self.draw_power_menu();
         self.front.tell(Push::Power(Box::new(view)));
     }

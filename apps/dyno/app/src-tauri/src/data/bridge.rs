@@ -97,6 +97,13 @@ fn replaces(new: &Push, old: &Push) -> bool {
     }
 }
 
+fn not_shown(notice: &NewNotice) {
+    log::error!(
+        "a message is not shown, because {MOST} others wait for the window: {}",
+        notice.cause
+    );
+}
+
 impl Waiting {
     fn push(&mut self, push: Push) {
         let missed = match push {
@@ -118,6 +125,27 @@ impl Waiting {
             Message::Says(old) => old.cause != cause,
             Message::Over(old) => *old != cause,
         });
+    }
+
+    /// Whether one more message has its place. For a critical one the oldest that is not critical goes, else the oldest of all.
+    fn room_for(&mut self, critical: bool) -> bool {
+        if self.messages.len() < MOST {
+            return true;
+        }
+        if !critical {
+            return false;
+        }
+        let says = |m: &Message| matches!(m, Message::Says(_));
+        let lesser = |m: &Message| matches!(m, Message::Says(n) if n.severity != NoticeSeverity::Critical);
+        let goes = self
+            .messages
+            .iter()
+            .position(lesser)
+            .or_else(|| self.messages.iter().position(says));
+        if let Some(Message::Says(old)) = goes.and_then(|at| self.messages.remove(at)) {
+            not_shown(&old);
+        }
+        true
     }
 
     fn replace(&mut self, push: Push) {
@@ -144,18 +172,15 @@ impl Front for Bridge {
     }
     fn post(&self, notice: NewNotice) {
         self.add(|waiting| {
-            // Dyno has one critical message, and only its newest waits.
+            // The countdown and critical alarms: the newest of each waits.
             let critical = notice.severity == NoticeSeverity::Critical;
             if critical {
                 waiting.forget(&notice.cause);
             }
-            if critical || waiting.messages.len() < MOST {
+            if waiting.room_for(critical) {
                 waiting.messages.push_back(Message::Says(Box::new(notice)));
             } else {
-                log::error!(
-                    "a message is not shown, because {MOST} others wait for the window: {}",
-                    notice.cause
-                );
+                not_shown(&notice);
             }
         });
     }
@@ -272,11 +297,19 @@ mod tests {
         post("sleep", NoticeSeverity::Critical);
         post("sleep", NoticeSeverity::Critical);
         let waited = bridge.take().messages;
-        assert_eq!(waited.len(), MOST + 1);
+        assert_eq!(waited.len(), MOST);
+        assert!(
+            matches!(waited.front(), Some(Message::Says(n)) if n.cause == "1"),
+            "the oldest makes room"
+        );
         assert!(matches!(waited.back(), Some(Message::Says(n)) if n.cause == "sleep"));
         post("sleep", NoticeSeverity::Critical);
         bridge.over("sleep");
         assert!(matches!(bridge.take().messages.make_contiguous(), [Message::Over("sleep")]));
+        for n in 0..MOST + 3 {
+            post(&n.to_string(), NoticeSeverity::Critical);
+        }
+        assert_eq!(bridge.take().messages.len(), MOST, "many critical ones have a limit too");
     }
 
     #[test]

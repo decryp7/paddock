@@ -103,11 +103,14 @@ struct Dyno {
     name: SharedString,
     health: Entity<health::Health>,
     jobs: Entity<jobs::Jobs>,
-    /// "Quit and stop measuring" is under way.
-    stops: bool,
+    /// "Quit and stop measuring" while it is under way.
+    stops: Option<Stop>,
 }
 
 impl Global for Dyno {}
+
+/// The stop of everything that measures, for all who wait for it.
+type Stop = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
 
 /// Starts Dyno's own part and shows the main window. `parts` gives what the agent's link works with.
 ///
@@ -154,7 +157,7 @@ pub(crate) fn start(
         name: names::NAME.into(),
         health: faults,
         jobs,
-        stops: false,
+        stops: None,
     });
     Ok(show(cx))
 }
@@ -253,7 +256,12 @@ fn stop_countdown() -> notices::Action {
         cx.spawn(async move |cx| {
             // When it worked, the countdown's end takes the message away. It may be seconds until the computer sleeps, so a failure is said.
             if let Err(e) = asked.await {
-                cx.update(|cx| notices::post(crate::shell::still_counts(&e.message), cx));
+                cx.update(|cx| {
+                    let shell = data::link(cx).read(cx).started().shell.clone();
+                    if let Some(notice) = shell.countdown_not_stopped(&e.message) {
+                        notices::post(notice, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -278,6 +286,10 @@ fn toast(toaster: Arc<dyn Toaster>) -> Toast {
 /// Quit ends the agent, unless a service keeps it measuring.
 fn end_with_the_agent(cx: &mut App) {
     windows::before_end("the agent", cx, |cx| {
+        // An end of its own would find a service that still runs, and leave the stop half done.
+        if let Some(stop) = cx.try_global::<Dyno>().and_then(|dyno| dyno.stops.clone()) {
+            return after_the_stop(stop, cx);
+        }
         let mut steps = data::link(cx).read(cx).started().stop_steps();
         let timings = StopTimings {
             gone_wait: END,
@@ -309,42 +321,71 @@ fn end_with_the_agent(cx: &mut App) {
             limit: quit::longest_quit(timings) + Duration::from_secs(2),
             task,
             must_end: false,
-            if_stays: Some(Box::new(move |worked, cx| {
-                let (title, text) = stays(&worked, left.get().copied());
-                let notice = NewNotice::new("dy.quit.stayed", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
-                notices::post(notice.body(text), cx);
-            })),
+            if_stays: Some(Box::new(move |worked, cx| has_stayed(&worked, left.get().copied(), cx))),
         }
     });
 }
 
+/// The last work of a plain Quit during "Quit and stop measuring": that stop. When it fails Dyno stays, and the stop itself says why.
+fn after_the_stop(stop: Stop, cx: &mut App) -> LastWork {
+    LastWork {
+        limit: quit::longest_stop(),
+        task: cx.background_spawn(stop.map(|ended| ended.map_err(|why| std::io::Error::other(why).into()))),
+        must_end: true,
+        if_stays: Some(Box::new(|worked, cx| {
+            if worked == Worked::Done {
+                has_stayed(&worked, Some(Left::Nothing), cx);
+            }
+        })),
+    }
+}
+
+/// Says that the program stays after all.
+fn has_stayed(worked: &Worked, left: Option<Left>, cx: &mut App) {
+    let (title, text) = stays(worked, left);
+    let notice = NewNotice::new("dy.quit.stayed", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+    notices::post(notice.body(text), cx);
+}
+
+/// What the message about "Quit and stop measuring" is known by.
+const STOPS: &str = "dy.quit.stop";
+
 /// Stops the agent, also one that a service runs, and quits. When the stop can't be confirmed, Dyno stays and says why; the next click tries
-/// it again. A click while it is under way changes nothing. The service comes back at the next start.
+/// it again. A click while it is under way changes nothing, and a plain Quit waits for it. The service comes back at the next start.
 pub(crate) fn quit_and_stop(cx: &mut App) {
-    if std::mem::replace(&mut cx.global_mut::<Dyno>().stops, true) {
+    if cx.global::<Dyno>().stops.is_some() {
         return;
     }
+    let text = "Dyno closes when its agent has ended. That can take a minute. It measures again when you open it or, if it starts at login, when you log in.";
+    let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Info, "Dyno stops measuring...", NoticeScope::App);
+    notices::post(notice.body(text).until_over(), cx);
     let mut steps = data::link(cx).read(cx).started().stop_steps();
     let (tell, told) = futures::channel::oneshot::channel();
     let runs = crate::background::run("dyno-quit-stop", move || {
         // Only the end of the program stops listening.
         let _ = tell.send(quit::stop_all(&mut steps));
     });
-    cx.spawn(async move |cx| {
-        let stopped = told.await.unwrap_or_else(|_| {
+    let stop = told.map(move |stopped| {
+        stopped.unwrap_or_else(|_| {
             Err(if runs {
                 "The work for it broke off.".into()
             } else {
                 "The computer has no room for one more thread.".into()
             })
-        });
+        })
+    });
+    let stop = stop.boxed().shared();
+    cx.global_mut::<Dyno>().stops = Some(stop.clone());
+    cx.spawn(async move |cx| {
+        let stopped = stop.await;
         cx.update(|cx| {
-            cx.global_mut::<Dyno>().stops = false;
+            cx.global_mut::<Dyno>().stops = None;
+            notices::resolve(STOPS, cx);
             match stopped {
                 Ok(()) => windows::quit(cx),
                 Err(why) => {
                     let (title, text) = not_stopped(&why);
-                    let notice = NewNotice::new("dy.quit.stop", "dyno", NoticeSeverity::Error, title, NoticeScope::App);
+                    let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Error, title, NoticeScope::App);
                     notices::post(notice.body(text), cx);
                 }
             }

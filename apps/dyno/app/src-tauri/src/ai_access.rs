@@ -34,9 +34,10 @@ pub const SECTION: &str = "ai-access";
 
 /// The section for the program's settings. It holds no value of its own.
 pub fn section() -> SettingsSection {
-    SettingsSection::new(SECTION, "AI access", SectionOwner::App).describe(
-        "Lets a program on this computer, such as an AI assistant, ask Dyno questions over the Model Context Protocol (MCP). It is off until you turn it on. It works only on this computer, and every question is listed below.",
-    )
+    let kept = crate::mcp::KEPT_QUESTIONS;
+    SettingsSection::new(SECTION, "AI access", SectionOwner::App).describe(format!(
+        "Lets a program on this computer, such as an AI assistant, ask Dyno questions over the Model Context Protocol (MCP). It is off until you turn it on. It works only on this computer. The last {kept} questions since Dyno was opened are listed below."
+    ))
 }
 
 /// The control, once it is there. Whoever observes it hears of every question.
@@ -482,8 +483,7 @@ impl Page {
                     )
                     .child(heard("ai-keys-why", why.clone())),
             );
-        }
-        if view.keys.is_empty() {
+        } else if view.keys.is_empty() {
             all = all
                 .child(heard("ai-no-keys", "There is no key yet. Without one, no program can connect.").text_color(look.colors.text_muted));
         }

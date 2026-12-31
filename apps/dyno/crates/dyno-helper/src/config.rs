@@ -134,6 +134,8 @@ mod tests {
         assert_eq!(HelperConfig::load(&cfg).unwrap(), sample());
         let missing = HelperConfig::load(&dir.path().join("missing")).unwrap_err();
         assert!(matches!(missing, ConfigError::Missing(_)));
+        // It is there, and no file: another system says so when it is opened, or only when it is read.
+        assert!(matches!(HelperConfig::load(dir.path()), Err(ConfigError::Unreadable(_))));
         let big = dir.path().join("big");
         std::fs::write(&big, vec![b'x'; 20_000]).unwrap();
         assert!(matches!(HelperConfig::load(&big), Err(ConfigError::Invalid(_))));

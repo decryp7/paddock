@@ -178,11 +178,14 @@ fn access_over(config: &std::path::Path, supplied: bool) -> Access {
     }
 }
 
+/// So many questions of programs are listed. They are kept in memory only.
+pub const KEPT_QUESTIONS: usize = 500;
+
 /// Builds the AI access control the shell manages (`Builder::mcp`): the server with Dyno's tools (off until the user switches it on in
 /// Settings > AI access, every action off until allowed by name), the settings in the config folder, the client keys in the
 /// owner-only `mcp-keys.json` beside them (a hash per key, never the key, and never the OS credential store: opening a Keychain item of another build blocks the app before its window) and the audit log.
 pub fn control(dirs: &AppDirs, app_name: &str, version: &str, emit: Emit, calls: Arc<dyn AgentCalls>) -> Arc<McpControl> {
-    let log = Arc::new(AuditLog::new(500));
+    let log = Arc::new(AuditLog::new(KEPT_QUESTIONS));
     let sink = McpControl::announcing_sink(log.clone(), emit.clone());
     let server = Arc::new(
         Server::new(app_name, version, Arc::new(SystemClock), sink, Arc::new(paddock_log::Redactor::new())).with_instructions(

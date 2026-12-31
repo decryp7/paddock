@@ -531,6 +531,51 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
     assert_eq!(s.drew(), ["power menu: none"]);
 }
 
+/// Whoever reads it late must not be told the seconds of its first moment.
+#[test]
+fn the_message_about_a_countdown_says_when_and_not_how_long() {
+    let s = stage();
+    let mut view = countdown();
+    if let IdleView::Countdown { deadline, .. } = &mut view.idle {
+        *deadline = Timestamp(1_760_000_000_000);
+    }
+    s.shell.power_changed(view);
+    let window = s.front.posted.lock().unwrap()[0].body.shown().to_string();
+    let system = s.front.notified.lock().unwrap()[0].1.clone();
+    for text in [window, system] {
+        assert!(text.contains(" at ") && !text.contains("seconds"), "{text}");
+    }
+    let text = |at| crate::shell::countdown_text("sleep", Timestamp(at), &jiff::tz::TimeZone::UTC);
+    assert_eq!(text(1_760_000_000_000), "Dyno will sleep this computer at 08:53:20.");
+    assert_eq!(text(i64::MAX), "Dyno will sleep this computer. The time is not known.");
+}
+
+/// The answer can come after the countdown has ended, and then nothing would take the message away again.
+#[test]
+fn a_countdown_that_is_over_does_not_go_on() {
+    let s = stage();
+    let said = || {
+        s.shell
+            .countdown_not_stopped("It gave no answer.")
+            .map(|n| n.title.shown().to_string())
+    };
+    assert_eq!(said(), None);
+    s.shell.power_changed(countdown());
+    assert_eq!(said().as_deref(), Some("The countdown may go on"));
+    s.shell.power_changed(PowerView::default());
+    assert_eq!(said(), None);
+}
+
+/// Quiet hours and the limits of messages let only critical ones through.
+#[test]
+fn a_critical_alarm_stays_critical() {
+    use dyno_core::health::Severity::{Critical, Info, Warning};
+    use paddock_health::notify::centre::NoticeSeverity as Said;
+    for (alarm, said) in [(Info, Said::Info), (Warning, Said::Warning), (Critical, Said::Critical)] {
+        assert_eq!(crate::shell::notice_severity(alarm), said);
+    }
+}
+
 fn job() -> paddock_jobs::wire::WireSnapshot {
     paddock_jobs::wire::WireSnapshot {
         id: 3,

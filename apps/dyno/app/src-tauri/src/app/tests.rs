@@ -70,8 +70,14 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
+        Self::after(cx, |_, _| {})
+    }
+
+    /// A start with what an earlier run left in the data folder and with the system.
+    fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let login = FakeLogin::new(tmp.path());
+        earlier(&tmp.path().join("data"), &login);
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
         let toaster = Arc::new(FakeToaster::default());
@@ -357,6 +363,34 @@ fn a_stop_that_is_not_proven_is_said(cx: &mut TestAppContext) {
     assert_eq!(log.iter().filter(|l| l.contains("asked how to stop it")).count(), 2, "{log:?}");
 }
 
+/// A plain Quit would find the service still at work, leave the agent alone and end Dyno in the middle of the stop.
+#[gpui::test]
+fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
+    const RUNS: &str = "Dyno stops measuring...";
+    let stage = Stage::new(cx);
+    let ends = ends(&stage);
+    let system = stage.login.state.clone();
+    let known = system.lock().unwrap().clone();
+    // The system takes its time with the answer.
+    let mut answer = system.lock().unwrap();
+    stage.cx.update(quit_and_stop);
+    stage.until("it is said", || stage.main().shows(RUNS));
+    stage.cx.executor().advance_clock(Duration::from_secs(20));
+    stage.cx.run_until_parked();
+    assert!(stage.main().shows(RUNS), "as long as it runs");
+    stage.cx.update(windows::quit);
+    stage.cx.run_until_parked();
+    *answer = Err("The system did not answer.".into());
+    drop(answer);
+    // Dyno stays, as after the stop alone, and the next click works.
+    stage.until("the stop says it", || stage.main().shows("Dyno may still measure"));
+    assert!(!stage.main().shows(RUNS));
+    assert_eq!(*ends.lock().unwrap(), 1);
+    *system.lock().unwrap() = known;
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
+}
+
 #[test]
 fn a_stop_that_is_not_proven_gives_the_reason_and_the_next_step() {
     let (_, text) = not_stopped("Dyno could not confirm that the agent stopped. The system did not answer.");
@@ -429,8 +463,8 @@ fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
     stage.until("it is said", || stage.main().shows("Dyno is about to sleep"));
     stage.link().quit();
     stage.main().click("Don't do it");
-    stage.until("the countdown goes on", || {
-        ["The countdown goes on", "The countdown goes on (×2)"]
+    stage.until("it may go on", || {
+        ["The countdown may go on", "The countdown may go on (×2)"]
             .iter()
             .any(|t| stage.main().shows(t))
     });
@@ -510,8 +544,42 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
     assert_eq!(changes(&stage)[before + 2..], ["service uninstall", "app item false"]);
 }
 
-/// The person switched it off in the system's own settings. Dyno shows that, leaves it so, and the switch still works although Dyno's
-/// setting says "on" already.
+/// The next start, with Dyno's setting on. What the Task Manager switched off stays off, and the page says so. An entry that is gone comes back
+/// on Windows, where cleaners take it; elsewhere it stays away.
+#[gpui::test]
+fn the_next_start_respects_what_the_system_switched_off(cx: &mut TestAppContext) {
+    use crate::login::LoginSystem;
+    use paddock_desktop::login::State;
+    let comes_back = if cfg!(windows) { State::On } else { State::Off };
+    for (found, made, then) in [
+        (State::SwitchedOff, State::SwitchedOff, State::SwitchedOff),
+        (State::Off, State::On, comes_back),
+    ] {
+        let stage = Stage::after(cx, |data, login| {
+            crate::testrig::at_login(data);
+            // The first run was long ago.
+            let marker = login.first_run_marker().unwrap();
+            login.system(None).write(&marker, "done").unwrap();
+            let mut item = login.item.now();
+            (item.state, item.made) = (Ok(found), made);
+        });
+        let shell = stage.shell();
+        stage.until("the settings were heard", || shell.knows_login());
+        stage.until("the entry is as it should be", || stage.login.item.now().state == Ok(then));
+        assert!(says_it_starts_at_login(&stage));
+        assert!(!changes(&stage).iter().any(|c| c.starts_with("service")), "nobody asked for it");
+        drop(stage.cx.update(settings::show));
+        let page = stage.window("settings");
+        page.click(paddock_desktop::login::SECTION);
+        stage.cx.run_until_parked();
+        assert_eq!(page.shows(&gpui::text::t("login-switched-off")), then == State::SwitchedOff);
+        page.vanish();
+        stage.main().vanish();
+    }
+}
+
+/// The person switched it off in the system's own settings while Dyno runs. Dyno shows that, leaves it so, and the switch still works although
+/// Dyno's setting says "on" already.
 #[gpui::test]
 fn start_at_login_switched_off_stays_off(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
