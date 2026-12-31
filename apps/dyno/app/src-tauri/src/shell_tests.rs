@@ -887,9 +887,11 @@ fn alerts_from_the_list(news: impl Fn(&Stage)) {
     let agent = s.asks(move |asked| match asked {
         Request::Alarms { filter } => {
             assert_eq!(filter.states, [AlarmState::Active, AlarmState::Acknowledged]);
-            is_ready
-                .load(std::sync::atomic::Ordering::SeqCst)
-                .then(|| Reply::Alarms(vec![alarm(false, AlarmState::Active).alarm]))
+            let is_ready = is_ready.load(std::sync::atomic::Ordering::SeqCst);
+            Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+                alarms: is_ready.then(|| alarm(false, AlarmState::Active).alarm).into_iter().collect(),
+                not_read: (!is_ready).then(|| "The store is locked.".into()).into_iter().collect(),
+            }))
         }
         _ => Some(Reply::Ok),
     });
@@ -919,6 +921,33 @@ fn lost_alarm_news_is_read_again() {
             alarms: 3,
         });
     });
+}
+
+/// The same with the real agent, whose answer the made-up one above only repeats.
+#[gpui::test]
+fn the_icons_mark_the_alarms_of_the_real_list(cx: &mut gpui::TestAppContext) {
+    use dyno_core::alarms::feed::{from_threshold, Condition, Observation};
+    let stage = crate::app::tests::Stage::new(cx);
+    let shell = stage.shell();
+    assert_eq!(shell.alarmed(), []);
+    {
+        let shared = stage.agent.shared();
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        let core = &mut *core;
+        let memory = Observation {
+            title: "Memory is over its limit".into(),
+            metric: Some(Metric::Memory),
+            ..from_threshold("memory", Condition::Holds)
+        };
+        // Nobody is told of it.
+        assert_eq!(core.alarms.observe(&core.store, memory, dyno_agent::agent::now()).len(), 1);
+    }
+    shell.events_lost(LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    });
+    stage.until("the icon marks it", || shell.alarmed() == [Metric::Memory]);
 }
 
 /// "Keep awake" is in the tray menu while its setting is on.
