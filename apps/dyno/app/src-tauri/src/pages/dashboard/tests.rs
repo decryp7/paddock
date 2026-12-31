@@ -11,19 +11,23 @@ use crate::dto::CommandError;
 use crate::front::Push;
 use crate::pages::commands::Act;
 use crate::testrig::live;
+use dyno_core::baseline::{BaselineItem, BaselineMetric, BaselineOverview, Judgement, Learning, State, Strength};
 use dyno_core::diagnosis::Diagnosis;
+use dyno_core::hardware::Confidence;
 use dyno_core::history::HistoryRange;
 use dyno_core::metrics::Reading;
+use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::protocol::{History, Reply};
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::wire::DashboardView;
 use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit, SurfaceView};
 use gpui::test_support::Page;
+use gpui::theme::Theme;
 use gpui::{AnyView, AppContext, Entity, Modifiers, TestAppContext, WindowOptions};
 use jiff::tz::TimeZone;
 use paddock_desktop::{dialogs, windows};
-use paddock_widgets::{Edit, PlacementId, Stored};
+use paddock_widgets::{Edit, KindSize, PlacementId, StepsInfo, Stored};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -34,6 +38,11 @@ struct Shown {
 }
 
 fn shown(stage: &Stage, name: &'static str) -> Shown {
+    shown_with(stage, name, "health")
+}
+
+/// The dashboard, once it has this widget.
+fn shown_with(stage: &Stage, name: &'static str, widget: &str) -> Shown {
     // The main window's own dashboard would be a second one.
     stage.main().click("alarms");
     let made: Rc<RefCell<Option<Entity<Dashboard>>>> = Rc::default();
@@ -49,7 +58,7 @@ fn shown(stage: &Stage, name: &'static str) -> Shown {
     page.resize(1300.0, 2600.0);
     let dashboard = made.take().unwrap();
     let shown = Shown { page, dashboard };
-    stage.until("the widgets are there", || shown.has("health"));
+    stage.until("the widgets are there", || shown.has(widget));
     shown
 }
 
@@ -777,4 +786,256 @@ fn the_options_change_what_the_widget_shows(cx: &mut TestAppContext) {
     wanted.options.range_secs = 900;
     (wanted.thresholds.warning, wanted.thresholds.critical) = (Some(70.0), Some(90.0));
     assert_eq!(stored(), wanted);
+}
+
+/// How narrow a window with only the dashboard is when its widgets are the narrowest: the board has just enough for twelve columns.
+const NARROWEST: f32 = 888.0;
+
+/// Puts these widgets on the dashboard, each as small as it may be, and one below the other.
+fn smallest(stage: &Stage, widgets: Vec<(&str, DashboardKind, Metric)>) {
+    let kinds = layout_at_the_agent(stage).catalogue.kinds;
+    let mut y = 0;
+    let places = widgets.into_iter().map(|(name, kind, metric)| {
+        let size = |all: &StepsInfo| match all {
+            StepsInfo::Range { min, .. } => *min,
+            StepsInfo::Only { values } => values[0],
+        };
+        let KindSize::Cells { widths, heights, .. } = &kinds.iter().find(|k| k.kind == kind).unwrap().size else {
+            panic!("the dashboard has a grid")
+        };
+        let (w, h) = (size(widths), size(heights));
+        let rect = serde_json::json!({"id": name, "x": 0, "y": y, "w": w, "h": h, "widget": DashboardWidget::new(kind, metric)});
+        y += h;
+        rect
+    });
+    let places: Vec<_> = places.collect();
+    let (shared, count) = (stage.agent.shared(), places.len());
+    let mut core = dyno_agent::agent::lock(&shared.core);
+    let mut all = serde_json::to_value(&core.settings.dashboard).unwrap();
+    all["placements"] = places.into();
+    core.settings.dashboard = serde_json::from_value(all).unwrap();
+    assert_eq!(
+        core.settings.dashboard.read.layout.placements.len(),
+        count,
+        "the agent takes each as it is"
+    );
+}
+
+/// A value that a widget cuts off is read as another one.
+#[gpui::test]
+fn the_smallest_widgets_show_each_value_whole(cx: &mut TestAppContext) {
+    use DashboardKind as K;
+    let stage = Stage::new(cx);
+    smallest(
+        &stage,
+        vec![
+            ("number", K::BigNumber, Metric::NetworkDown),
+            ("graph", K::Graph, Metric::NetworkUp),
+            ("bar", K::Bars, Metric::Memory),
+            ("ring", K::Ring, Metric::Swap),
+            ("top", K::TopProcesses, Metric::Memory),
+            ("why", K::Diagnosis, Metric::CpuTotal),
+            ("cpu", K::Cpu, Metric::CpuTotal),
+        ],
+    );
+    let dash = shown_with(&stage, "dash", "ring");
+    shut(&stage);
+    let long = "A program with a name of many words that no tile has room for";
+    let app = |name: &str, memory| dyno_core::grouping::AppGroup {
+        id: name.into(),
+        name: name.into(),
+        exe: None,
+        pids: vec![1],
+        started: None,
+        cpu: Measured::Value(7.0),
+        memory,
+        disk_bps: Measured::Value(0.0),
+        partial: false,
+    };
+    let refused = Measured::Unavailable {
+        reason: UnavailableReason::NotPermitted,
+    };
+    let mut update = live(5.0);
+    let measured = |bytes| Measured::Value(bytes);
+    update.top_memory = vec![
+        app("Mail", measured(654 << 20)),
+        app(long, measured(987 << 20)),
+        app("Guard", refused),
+    ];
+    update.top_cpu = vec![app(long, measured(1 << 20))];
+    update.system.network = Reading::Available(vec![dyno_core::metrics::NetworkSample {
+        name: "en0".into(),
+        rx_bps: 988_700_000.0,
+        tx_bps: 977_700_000.0,
+    }]);
+    tell(&stage, Push::Live(Box::new(update)));
+    let why = crate::pages::words::why(UnavailableReason::NotPermitted);
+    let values = [
+        ("number", "Network down: 988.7 MB/s"),
+        ("graph", "Network up: 977.7 MB/s"),
+        ("bar", "Memory: 50 %"),
+        ("ring", "Swap: 0 %"),
+        ("top", "654\u{a0}MB"),
+        ("top", "987\u{a0}MB"),
+        ("top", why),
+        ("why", "figure-CPU"),
+        ("why", "figure-Disk, read and write"),
+        ("why", "figure-Busiest app"),
+    ];
+    // Twelve, six and one column, and usual tiles. So high that each widget is in view: a widget's size doesn't depend on it.
+    let mut faults = Vec::new();
+    for (width, arranges) in [
+        (NARROWEST, false),
+        (700.0, false),
+        (500.0, false),
+        (1300.0, false),
+        (NARROWEST, true),
+    ] {
+        dash.page.resize(width, 6000.0);
+        if arranges {
+            dash.page.click("board-edit");
+            assert!(dash.page.shows("board-done"));
+        }
+        let places = |name: &str| dash.page.bounds(name).unwrap_or_else(|| panic!("{name} at {width}"));
+        for (widget, value) in values {
+            let (all, value_at) = (places(&format!("board-inside-{widget}")), places(value));
+            let is_inside = value_at.left() >= all.left() && value_at.right() <= all.right() + gpui::px(0.6);
+            if !is_inside {
+                faults.push(format!("{value} at {width}, arranging {arranges}: {value_at:?} in {all:?}"));
+            }
+        }
+        // The round one is whole at any height, and a long name goes on in the next line.
+        let (all, ring) = (places("board-inside-ring"), places("ring-place"));
+        if ring.bottom() > all.bottom() + gpui::px(0.6) {
+            faults.push(format!("the ring at {width}, arranging {arranges}: {ring:?} in {all:?}"));
+        }
+        let (one, more) = (places("figure-CPU"), places("figure-Busiest app"));
+        if more.size.height < one.size.height * 2.0 {
+            faults.push(format!("the busiest app at {width}, arranging {arranges}: {more:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// What is unusual stands above the widgets, and in one column each value goes below its sentence.
+#[gpui::test]
+fn is_this_normal_has_room_in_every_window(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    shut(&stage);
+    stage.until("no answer of the agent is on its way", || {
+        dash.known(&stage, |known, _| !known.is_asking(Topic::Usual))
+    });
+    let item = |n: usize| BaselineItem {
+        id: n.to_string(),
+        subject: format!("A program with a long name, number {n}"),
+        metric: BaselineMetric::Cpu,
+        label: "Processor time".into(),
+        current: "78.4 %".into(),
+        judgement: Judgement {
+            state: State::Higher(Strength::Strong),
+            confidence: Confidence::High,
+            phrase: "Much higher than usual at this time".into(),
+            explanation: "Because.".into(),
+            usual: "12 % to 19 % on a Thursday afternoon".into(),
+        },
+    };
+    let overview = BaselineOverview {
+        at: Timestamp(1),
+        learning: Learning::Ready { days: 14 },
+        items: (1..=4).map(item).collect(),
+    };
+    let (source, found) = (dash.source(&stage), Found::Usual(Box::new(overview)));
+    stage
+        .cx
+        .update(|cx| source.update(cx, |s, cx| s.answer(Topic::Usual, Ok(found), cx)));
+    stage.cx.run_until_parked();
+    for (width, height) in [(1300.0, 2600.0), (900.0, 600.0), (500.0, 1200.0)] {
+        dash.page.resize(width, height);
+        let places = |name: &str| dash.page.bounds(name).unwrap_or_else(|| panic!("{name} at {width}"));
+        let all = places("is-usual");
+        for n in 0..4 {
+            let (one, value) = (places(&format!("unusual-{n}")), places(&format!("unusual-more-{n}")));
+            assert!(
+                one.left() >= all.left() && one.right() <= all.right(),
+                "{n} at {width}: {one:?} in {all:?}"
+            );
+            assert!(
+                value.left() >= one.left() && value.right() <= one.right(),
+                "{n} at {width}: {value:?} in {one:?}"
+            );
+        }
+        // The widgets keep a place that a person can scroll in.
+        let board = places("board-scroll");
+        assert!(
+            board.size.height >= gpui::px(200.0) && board.bottom() <= gpui::px(height),
+            "at {width}: {board:?}"
+        );
+    }
+}
+
+/// An event has two lines whatever it says, so the whole of it stands beside the pointer.
+#[gpui::test]
+fn an_event_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    shut(&stage);
+    stage.until("no answer of the agent is on its way", || {
+        dash.known(&stage, |known, _| {
+            !known.is_asking(Topic::Alerts) && !known.is_asking(Topic::Activities)
+        })
+    });
+    let mut alert = crate::testrig::alert("1");
+    (alert.title, alert.detail) = ("The disk is nearly full".into(), "Only 11 GB of 1,000 GB are free. ".repeat(6));
+    let source = dash.source(&stage);
+    for (topic, found) in [
+        (Topic::Alerts, Found::Alerts(vec![alert])),
+        (Topic::Activities, Found::Activities(Vec::new())),
+    ] {
+        stage.cx.update(|cx| source.update(cx, |s, cx| s.answer(topic, Ok(found), cx)));
+    }
+    stage.cx.run_until_parked();
+    dash.page.point_at("The disk is nearly full", 0.0, 0.0);
+    stage.later(std::time::Duration::from_secs(1));
+    stage.cx.run_until_parked();
+    let tip = dash.page.bounds("tip").expect("the whole event");
+    let line = dash.page.bounds("The disk is nearly full").unwrap().size.height;
+    assert!(tip.size.height > line * 2.0, "{tip:?}");
+    assert!(tip.left() >= gpui::px(0.0) && tip.right() <= gpui::px(1300.0), "{tip:?}");
+}
+
+/// A page has one main button. While the widgets are arranged it is "Done", and what stands in them is fainter, because it can't be used.
+#[gpui::test]
+fn while_arranging_only_done_looks_like_the_main_button(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    stage.until("the choices are there", || dash.page.shows("cpu-overall"));
+    // The places filled like a main button, and how strong the edge of a choice in a widget is.
+    let look = || {
+        let choice = dash.page.bounds("cpu-overall").unwrap();
+        let window = dash.page.window();
+        stage.cx.clone().update_window(window, |_, w, cx| {
+            let (fill, scale) = (Theme::get(cx).accent.fill, w.scale_factor());
+            let quads: Vec<_> = w.painted_quads();
+            let place = |q: &gpui::Quad| q.bounds.map(|n| gpui::px(n.0 / scale));
+            let is_main = |q: &&gpui::Quad| q.background.as_solid() == Some(fill) && place(q).size.height > gpui::px(20.0);
+            let mut main: Vec<_> = quads.iter().filter(is_main).map(place).collect();
+            // A button is painted in pieces that have one place.
+            main.dedup();
+            let edge = quads
+                .iter()
+                .filter(|q| choice.contains(&place(q).center()) && place(q).size.width > gpui::px(20.0));
+            (main, edge.map(|q| q.border_color.a).fold(0.0, f32::max))
+        })
+    };
+    let before = look().unwrap();
+    assert_eq!(before, (Vec::new(), 1.0));
+    dash.page.click("board-edit");
+    let done = dash.page.bounds("board-done").unwrap();
+    let (main, edge) = look().unwrap();
+    assert_eq!(main.len(), 1, "{main:?}");
+    assert!(done.contains(&main[0].center()), "{main:?} {done:?}");
+    assert!(edge < 0.9, "{edge}");
+    dash.page.click("board-done");
+    assert_eq!(look().unwrap(), before);
 }

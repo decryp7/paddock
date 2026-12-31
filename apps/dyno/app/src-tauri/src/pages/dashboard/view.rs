@@ -134,9 +134,13 @@ impl Dashboard {
         let quiet = || text(t.text.label).text_color(t.colors.text_muted);
         let one = |(n, item): (usize, model::Unusual)| {
             let tone = if item.strong { Tone::Warning } else { Tone::Info };
-            let words = div().min_w(px(0.0)).child(item.title).child(quiet().child(item.more));
+            let words = div()
+                .min_w(px(0.0))
+                .child(item.title)
+                .child(quiet().debug_selector(move || format!("unusual-more-{n}")).child(item.more));
             row(t.space.s2)
                 .id(("unusual", n))
+                .debug_selector(move || format!("unusual-{n}"))
                 .flex_1()
                 .min_w(px(240.0))
                 .items_start()
@@ -150,6 +154,7 @@ impl Dashboard {
             .gap(t.space.s4)
             .children(items.into_iter().enumerate().map(one));
         column(t.space.s2)
+            .debug_selector(|| "is-usual".into())
             .p(t.density.card_padding)
             .rounded(t.radius.card)
             .border_1()
