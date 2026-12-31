@@ -139,6 +139,11 @@ impl Launcher for InProcess {
         note(&self.log, "agent launched");
         let helper = self.helper.lock().unwrap().clone();
         let (dirs, platform, details) = (self.dirs.clone(), self.fake.platform(), Box::new(self.fake.clone()));
+        // The windows show the times of this computer, so the agent's days are of the same zone, as in the program.
+        let platform = dyno_platform::Platform {
+            zone: Arc::new(dyno_platform::zone::SystemZone),
+            ..platform
+        };
         let running = match helper {
             Some(helper) => Running::start_with_helper(dirs, platform, details, Box::new(|_| Ok(())), helper.wiring())?,
             None => Running::start(dirs, platform, details, Box::new(|_| Ok(())))?,
