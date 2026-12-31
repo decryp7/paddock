@@ -4,6 +4,22 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Apps look for updates by themselves, with a switch (roadmap 937)
+
+- `paddock-settings`: "Check for updates automatically" of the shared section Updates is on by default, and its text says what goes where. Only the kit uses the section; Debrief has
+  its own, which stays off.
+- `paddock-desktop`: `same_as_sample::check` (feature `test-support`) says which part of the kit the sample uses and an app doesn't. Dyno is the first to be checked.
+
+### Critical messages always get through (roadmap 1968)
+
+- `paddock-health` (breaking): `OsSettings::critical_in_quiet_hours` is gone. A critical message is shown in quiet hours and past the limit of 5 in 5 minutes; only a
+  repeat of the same cause within its cool-down (30 seconds) is held back. `RateLimiter::allow` and `check` take the severity. A stored `criticalInQuietHours` is ignored.
+- `paddock-shell` (breaking): the setting "Critical failures break the quiet" is gone.
+
+### The old Dyno's start entry is no longer looked for (roadmap 937)
+
+- `paddock-service` (breaking): `login::LegacyLaunchAgent` and `login::LegacyPlist` are gone. Only the web version of Dyno used them, and the new Dyno changes nothing of it.
+
 ### Updates without Tauri on macOS and Linux (roadmap 1928)
 
 - `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a

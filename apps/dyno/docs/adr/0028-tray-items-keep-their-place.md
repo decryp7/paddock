@@ -119,3 +119,17 @@ It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the
 - **For the GPUI version:** the identity must be set before the icon connects (macOS `autosaveName`, Windows the GUID). On the way out the
   places are copied while the icons still exist (`tray_position.rs`; on macOS 26 there is nothing to copy). The points marked [V] have to be
   shown with the new icons.
+
+## Amendment: the icons in the GPUI version (2026-12-31, roadmap 937)
+
+Status: Proposed. It replaces what the amendment above says about files, and leaves the decision as it is.
+
+- **Where it stands now:** the kit owns the icons (`kit/paddock-desktop/src/tray`). It sets the identity before an icon connects, shows one
+  icon per item, and touches only an item that is new, gone or different. Dyno says what each item shows (`tray_model.rs`, `tray_edge.rs`),
+  what the menu holds (`tray_menu.rs`) and what the popup draws (`popover/`).
+- **Removed:** `tray.rs`, `tray_identity.rs`, `tray_position.rs`, `tray_platform.rs`, `tray_shown.rs`, `tray_start.rs`, the port `IconOps`
+  and the patches of the tray crate. With `tray_position.rs` goes the copy of the places, which copied nothing on macOS 26.
+- **The first start of this version:** the icons are new ones for the system, so a place that a person gave them before is not taken over.
+- **New:** a menu that is open keeps its text, because a countdown in it names the time of day and not the seconds. "Keep awake until a
+  program quits" sends the program with its start time.
+- **Not shown yet:** the points marked [V], on a real menu bar and a real taskbar. No test puts an icon on a screen.

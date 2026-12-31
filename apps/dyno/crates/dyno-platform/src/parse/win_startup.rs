@@ -7,7 +7,8 @@
 
 use crate::parse::lnk::parse_lnk;
 use crate::parse::startup_approved::approved_state;
-use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::ports::Unread;
+use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use std::collections::HashMap;
 
 /// At most this many values are read from one Run key; the rest are counted as skipped.
@@ -293,7 +294,7 @@ pub struct Assembled {
     /// The entries, source by source.
     pub entries: Vec<StartupEntry>,
     /// One sentence for each source that could not be read.
-    pub unavailable: Vec<String>,
+    pub unavailable: Vec<Unread>,
     /// One record for each source, in list order.
     pub sources: Vec<SourceStat>,
     /// Whether every source failed (the caller then reports an error instead of an empty list).
@@ -346,14 +347,6 @@ pub fn expand_env(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<St
     push(&mut out, rest).then_some(out)
 }
 
-fn not_measured() -> StartupImpact {
-    StartupImpact {
-        cpu_secs: 0.0,
-        disk_bytes: 0,
-        rating: ImpactRating::NotMeasured,
-    }
-}
-
 fn approved_state_of(reads: &Reads, hive: Hive, key: Option<ApprovedKey>, name: &str) -> StartupState {
     let Some(key) = key else { return StartupState::Enabled };
     let Some(Ok(values)) = reads.approved.get(&(hive, key)) else {
@@ -401,8 +394,6 @@ fn registry_entries(
             command,
             location: src.location(),
             state: approved_state_of(reads, src.hive, src.approved_key(), &value.name),
-            publisher: None,
-            impact: not_measured(),
         });
     }
     entries.sort_by_cached_key(|e| e.name.to_lowercase());
@@ -438,8 +429,6 @@ fn folder_entries(reads: &Reads, kind: FolderKind, read: &FolderRead) -> (Vec<St
             exe,
             location: kind.location(),
             state: approved_state_of(reads, kind.approved_hive(), Some(ApprovedKey::StartupFolder), &file.name),
-            publisher: None,
-            impact: not_measured(),
         });
     }
     entries.sort_by_cached_key(|e| e.name.to_lowercase());
@@ -467,7 +456,8 @@ pub fn assemble(reads: &Reads, env: &dyn Fn(&str) -> Option<String>) -> Assemble
                 }
                 Some(Err(why)) => {
                     failed += 1;
-                    out.unavailable.push(format!("{sentence} could not be read: {why}."));
+                    out.unavailable
+                        .push(Unread::items(source, format!("{sentence} could not be read: {why}.")));
                     out.sources.push(SourceStat {
                         source,
                         count: 0,
@@ -479,7 +469,8 @@ pub fn assemble(reads: &Reads, env: &dyn Fn(&str) -> Option<String>) -> Assemble
                 None => {
                     failed += 1;
                     let why = "it was not read".to_string();
-                    out.unavailable.push(format!("{sentence} could not be read: {why}."));
+                    out.unavailable
+                        .push(Unread::items(source, format!("{sentence} could not be read: {why}.")));
                     out.sources.push(SourceStat {
                         source,
                         count: 0,
@@ -582,8 +573,6 @@ mod tests {
         assert_eq!(e.exe.as_deref(), Some("C:\\Apps\\Spotify.exe"));
         assert_eq!(e.location, StartupLocation::UserRunKey);
         assert_eq!(e.state, StartupState::Enabled);
-        assert_eq!(e.publisher, None, "signers are not read in 1.1.1");
-        assert_eq!(e.impact.rating, ImpactRating::NotMeasured);
         assert!(a.unavailable.is_empty() && !a.all_failed);
         assert_eq!(a.sources.len(), RegSource::ALL.len() + FolderKind::ALL.len());
     }
@@ -649,7 +638,7 @@ mod tests {
     #[test]
     fn hkcu_values_seen_through_both_views_are_one_entry() {
         let mut r = quiet();
-        let same = vec![s("Dyno", "\"C:\\Dyno\\dyno-agent.exe\"")];
+        let same = vec![s("Dyno", "\"C:\\Dyno\\paddock-dyno-agent.exe\"")];
         r.registry.insert(HKCU_RUN, key(same.clone()));
         r.registry.insert(HKCU_RUN32, key(same));
         let a = assemble(&r, &env);
@@ -920,7 +909,10 @@ mod tests {
         let a = assemble(&r, &env);
         assert_eq!(
             a.unavailable,
-            ["The all-users Run key (32-bit) could not be read: access denied (error 5)."]
+            [Unread::items(
+                "hklm-run-32",
+                "The all-users Run key (32-bit) could not be read: access denied (error 5)."
+            )]
         );
         assert_eq!(a.entries.len(), 1);
         assert!(!a.all_failed);
@@ -933,7 +925,7 @@ mod tests {
         let a = assemble(&r, &env);
         assert_eq!(a.unavailable.len(), 2);
         assert_eq!(
-            a.unavailable[1],
+            a.unavailable[1].why,
             "The all-users Startup folder could not be read: path not found (error 3)."
         );
     }

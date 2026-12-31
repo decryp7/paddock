@@ -5,6 +5,7 @@ use gpui::base::ElementExt;
 use gpui::button::focus_ring;
 use gpui::focus::{self, Held};
 use gpui::prelude::FluentBuilder;
+use gpui::press::Clicks;
 use gpui::theme::{Contrast, Theme};
 use gpui::tip::tip;
 use gpui::{
@@ -91,6 +92,9 @@ impl Above {
         let tip_text = says.clone();
         let ring = focus_ring(&self.button, px(0.0), window, cx);
         let at = self.at.clone();
+        let turns = cx.listener(move |view, _: &gpui::ClickEvent, window, cx| {
+            mine(view).turn(mine, window, cx);
+        });
         let button = Plain::new(id)
             .accessibility_label(says)
             .debug_selector(move || id.into())
@@ -101,9 +105,7 @@ impl Above {
             .when(self.is_open(), |b| b.bg(c.pressed))
             .hover(|s| s.bg(c.hover))
             .track_focus(&self.button)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                mine(view).turn(mine, window, cx);
-            }))
+            .clicks(id, turns)
             .child(face)
             .children(ring)
             .when(!self.is_open(), |b| b.tooltip(tip(tip_text)));
