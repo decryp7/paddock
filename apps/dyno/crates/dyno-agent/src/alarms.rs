@@ -17,6 +17,9 @@ const TICK_EVERY_MS: i64 = 30_000;
 /// Most alarms loaded at start.
 const LOAD_LIMIT: u32 = 5_000;
 
+/// Most one-time events that wait for a store that takes them.
+const MOST_OWED: usize = 100;
+
 /// The entry of the store that says of how many damaged alarms the person was told.
 const DAMAGED_KEY: &str = "alarm.damagedTold";
 
@@ -39,7 +42,12 @@ pub struct AlarmCentre {
     damaged: Option<String>,
     /// Which rules are muted can't be read, because what is saved is damaged.
     mutes_damaged: Option<String>,
+    /// One-time events whose alarm could not be stored, oldest first: nobody says them again, so the centre does.
+    owed: Vec<Owed>,
 }
+
+/// A one-time event, such as a full disk or a crash, and when it was.
+pub type Owed = (Observation, Timestamp);
 
 impl AlarmCentre {
     /// Restores the open alarms and muted rules from `store`.
@@ -51,6 +59,7 @@ impl AlarmCentre {
             unread: None,
             damaged: None,
             mutes_damaged: None,
+            owed: Vec::new(),
         };
         centre.reload(store);
         centre
@@ -66,7 +75,7 @@ impl AlarmCentre {
             Err(StoreError::Json(e)) => (
                 Vec::new(),
                 Some(format!(
-                    "Which rules are muted could not be read, because the list is damaged: {e}."
+                    "Which rules are muted could not be read, because the list is damaged: {e}. Mute them again."
                 )),
             ),
             Err(e) => return Err(e),
@@ -201,7 +210,8 @@ impl AlarmCentre {
     }
 
     /// Applies an event and stores its changes; the caller pushes them. None when they were not stored: that is in the log, and the
-    /// alarms are as before. Whoever watches a condition asks them which are open, so its next look says the same again.
+    /// alarms are as before. Whoever watches a condition asks them which are open, so its next look says the same again. A one-time event
+    /// goes through [`AlarmCentre::observe`], which keeps it for a later try.
     pub fn apply(&mut self, store: &Store, event: AlarmEvent) -> Vec<AlarmChange> {
         self.try_apply(store, event).unwrap_or_default()
     }
@@ -209,19 +219,54 @@ impl AlarmCentre {
     /// [`AlarmCentre::apply`] for a person's request, who hears why it was not stored.
     pub fn try_apply(&mut self, store: &Store, event: AlarmEvent) -> crate::store::Result<Vec<AlarmChange>> {
         let is_mute = matches!(event, AlarmEvent::Mute { .. });
-        self.stored_try(store, |me, store| {
+        let changes = self.stored_try(store, |me, store| {
             let changes = me.engine.apply(event);
             Self::persist(store, &changes)?;
             if is_mute {
                 store.set_muted_rules(&me.engine.muted_rules())?;
             }
             Ok(changes)
-        })
+        })?;
+        if is_mute {
+            // The saved list is a good one now.
+            self.mutes_damaged = None;
+        }
+        Ok(changes)
     }
 
     /// Raises (or returns) what `observation` describes.
     pub fn observe(&mut self, store: &Store, observation: Observation, at: Timestamp) -> Vec<AlarmChange> {
-        self.apply(store, observation.into_event(at))
+        let once = observation.one_off.then(|| observation.clone());
+        match self.try_apply(store, observation.into_event(at)) {
+            Ok(changes) => changes,
+            // The error is in the log.
+            Err(_) => {
+                if let Some(event) = once {
+                    self.owes((event, at));
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    /// Keeps a one-time event for the next [`AlarmCentre::tick`]: once for each condition, as it was seen last.
+    fn owes(&mut self, (event, at): Owed) {
+        self.owed.retain(|(kept, _)| kept.key() != event.key());
+        if self.owed.len() >= MOST_OWED {
+            let (dropped, _) = self.owed.remove(0);
+            log::error!(Rule = dropped.rule(); "dyno-agent: too many alarms wait for the store; the oldest is dropped");
+        }
+        self.owed.push((event, at));
+    }
+
+    /// The one-time events that wait for a store that takes them.
+    pub fn owed(&self) -> &[Owed] {
+        &self.owed
+    }
+
+    /// What was waiting before a tick whose commit failed: what that tick stored of it is not stored.
+    pub fn set_owed(&mut self, owed: Vec<Owed>) {
+        self.owed = owed;
     }
 
     /// An alert the alert evaluation just produced.
@@ -234,19 +279,38 @@ impl AlarmCentre {
         now.since(self.last_tick) >= TICK_EVERY_MS
     }
 
-    /// Time passing; does work at most every 30 s.
+    /// Time passing, and another try for the one-time events that could not be stored; does work at most every 30 s.
     pub fn tick(&mut self, store: &Store, now: Timestamp) -> Vec<AlarmChange> {
         if now.since(self.last_tick) < TICK_EVERY_MS {
             return Vec::new();
         }
         self.last_tick = now;
-        self.stored_try(store, |me, store| {
+        // An error of either is in the log, and the engine is as before, so a later tick does it again.
+        let mut changes = self.tell_owed(store).unwrap_or_default();
+        let passed = self.stored_try(store, |me, store| {
             let changes = me.engine.tick(now);
             Self::persist(store, &changes)?;
             Ok(changes)
-        })
-        // It is in the log, and the engine is as before, so a later tick does it again.
-        .unwrap_or_default()
+        });
+        changes.extend(passed.unwrap_or_default());
+        changes
+    }
+
+    /// Another try for the one-time events that could not be stored.
+    fn tell_owed(&mut self, store: &Store) -> crate::store::Result<Vec<AlarmChange>> {
+        if self.owed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let owed = self.owed.clone();
+        let changes = self.stored_try(store, |me, store| {
+            let raised = owed.into_iter().flat_map(|(event, at)| me.engine.apply(event.into_event(at)));
+            let changes: Vec<_> = raised.collect();
+            Self::persist(store, &changes)?;
+            Ok(changes)
+        })?;
+        log::info!(Events = self.owed.len(); "dyno-agent: alarms that could not be stored before are stored now");
+        self.owed.clear();
+        Ok(changes)
     }
 
     /// Alarms matching `filter`, newest first.
@@ -346,8 +410,13 @@ mod tests {
         );
         assert_eq!(run.list(&AlarmFilter::default(), Timestamp(1)).not_read, said[..1]);
         // A later run doesn't say it again, for a person can do nothing about it. The row stays.
-        let next = load();
+        let mut next = load();
         assert_eq!((next.damaged(), next.stats(&[]).not_read.len()), (None, 1));
+        // A new mute writes a good list, so there is nothing left to say.
+        assert!(next.stats(&[]).not_read[0].ends_with("Mute them again."));
+        let (rule, muted) = ("r".into(), true);
+        next.apply(&s, AlarmEvent::Mute { rule, muted });
+        assert!(next.stats(&[]).not_read.is_empty());
         assert_eq!(s.alarms_and_damaged(9).unwrap().1, 1);
         // One more is news.
         s.exec_for_test("INSERT INTO alarms (id, rule, key, state, last_seen, data) VALUES (10, 'r', 'l', 'active', 9, 'junk')");
@@ -429,6 +498,54 @@ mod tests {
         assert_eq!((pushed, s.alarms(10).unwrap().len(), c.exists(1)), (0, 0, false));
         s.exec_for_test("DROP TRIGGER no_alarm;");
         assert_eq!(c.apply(&s, raise("alert:a")).len(), 1, "asking again stores it");
+    }
+
+    fn event(subject: &str) -> Observation {
+        Observation {
+            source: dyno_core::alarms::feed::Source::Issue,
+            name: "diskerror".into(),
+            subject: subject.into(),
+            severity: Severity::Critical,
+            title: "A disk reported an error".into(),
+            detail: String::new(),
+            value: None,
+            metric: None,
+            condition: dyno_core::alarms::feed::Condition::Holds,
+            one_off: true,
+        }
+    }
+
+    /// 887: nobody says a one-time event again, so the centre does as soon as the store takes it.
+    #[test]
+    fn a_one_time_event_that_was_not_stored_is_told_later() {
+        let s = Store::memory().unwrap();
+        let mut c = AlarmCentre::load(&s, AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        s.exec_for_test("CREATE TRIGGER no_alarm BEFORE INSERT ON alarms BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+        assert!(c.observe(&s, event("a"), Timestamp(1)).is_empty());
+        assert!(c.observe(&s, event("a"), Timestamp(2)).is_empty());
+        let watched = Observation {
+            one_off: false,
+            ..event("b")
+        };
+        assert!(c.observe(&s, watched, Timestamp(2)).is_empty());
+        assert_eq!(
+            c.owed(),
+            [(event("a"), Timestamp(2))],
+            "what somebody watches is said again by them"
+        );
+        assert!(c.tick(&s, Timestamp(TICK_EVERY_MS)).is_empty());
+        s.exec_for_test("DROP TRIGGER no_alarm;");
+        assert!(c.tick(&s, Timestamp(TICK_EVERY_MS + 1)).is_empty(), "at most every 30 s");
+        let told = c.tick(&s, Timestamp(2 * TICK_EVERY_MS));
+        assert_eq!(
+            (told.len(), told[0].kind, told[0].alarm.last_seen),
+            (1, ChangeKind::Raised, Timestamp(2))
+        );
+        assert!(c.tick(&s, Timestamp(3 * TICK_EVERY_MS)).is_empty(), "once");
+        for n in 0..=MOST_OWED {
+            c.owes((event(&n.to_string()), Timestamp(3)));
+        }
+        assert_eq!((c.owed().len(), c.owed()[0].0.subject.as_str()), (MOST_OWED, "1"));
     }
 
     /// Second review: a request (ack, mute, shelve, raise) whose changes were not stored returns none to push and leaves the

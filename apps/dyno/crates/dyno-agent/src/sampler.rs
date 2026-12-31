@@ -753,6 +753,32 @@ mod tests {
         assert!(returns[0] < at && returns[1] > at, "{returns:?}");
     }
 
+    /// 887: a full disk is not silent for the 6 hours of its waiting time because its alarm could not be stored, nor because the commit
+    /// failed that would have stored it later.
+    #[test]
+    fn an_alarm_that_could_not_be_stored_is_raised_as_soon_as_it_can() {
+        let (shared, mut sampler, pending, _rx, _tmp) = refused_alerts_rig();
+        let commits = {
+            let mut core = lock(&shared.core);
+            core.store.exec_for_test(
+                "DROP TRIGGER no_alert; CREATE TRIGGER no_alarm BEFORE INSERT ON alarms BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            );
+            core.store.count_commits()
+        };
+        let mut at = |minutes: i64| {
+            let t = Timestamp(HOUR + 1 + minutes * MINUTE);
+            sampler.record(&shared, &full_disk(t), None, OVERHEAD, t);
+            drained(&pending)
+        };
+        assert_eq!(at(0), (vec![], 1), "the alert's own rows are stored");
+        lock(&shared.core).store.exec_for_test("DROP TRIGGER no_alarm;");
+        commits.fail(true);
+        assert_eq!(at(1), (vec![], 0));
+        commits.fail(false);
+        let (told, alerts) = at(2);
+        assert_eq!((told.first(), alerts), (Some(&dyno_core::alarms::ChangeKind::Raised), 0));
+    }
+
     /// Fourth review P1: a writer that keeps failing (every alert row refused) costs only its own rows: 60 ticks still store
     /// their 60 raw points (the batch was failed by the alert and stored none).
     #[test]
