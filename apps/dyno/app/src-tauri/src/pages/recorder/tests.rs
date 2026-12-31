@@ -113,7 +113,8 @@ fn answers(stage: &Stage, view: &gpui::Entity<super::Recorder>) {
 #[gpui::test]
 fn a_capture_opens_at_its_busiest_second(cx: &mut TestAppContext) {
     let (_stage, main, _) = filled(cx);
-    assert!(main.shows("captured-1") && main.shows("captured-2"));
+    let top = |id: &str| main.bounds(id).unwrap().top();
+    assert!(top("captured-2") < top("captured-1"), "the newest stands on top");
     assert!(main.shows("Captured by you") && main.shows("Alarm: Processor busy"));
     assert!(main.shows("program-5"), "who was busiest then");
 }
@@ -309,21 +310,43 @@ fn an_empty_capture_says_so(cx: &mut TestAppContext) {
     assert!(main.shows("no-readings") && !main.shows("Who was busiest"));
 }
 
-/// The agent of a test has recorded nothing yet or a few seconds, and either answer is right on the page.
 #[gpui::test]
-fn capture_now_opens_what_it_saved_or_says_why_not(cx: &mut TestAppContext) {
+fn capture_now_opens_what_it_saved(cx: &mut TestAppContext) {
     let (stage, main) = page(cx);
-    main.click("capture");
-    stage.until("it is saved or the reason is there", || {
-        main.shows("capture-problem") || main.shows("Who was busiest")
+    stage.until("something is recorded", || {
+        // The same question as the button's; the button is clicked once.
+        stage.link().call(Request::Capture).is_ok()
     });
-    let saved = match stage.link().call(Request::RecorderSnapshots).unwrap() {
+    let kept = saved(&stage).len();
+    main.click("capture");
+    stage.until("it is saved and open", || main.shows("Who was busiest"));
+    let all = saved(&stage);
+    assert_eq!(all.len(), kept + 1);
+    let newest = all.iter().map(|info| info.id).max().unwrap();
+    assert!(main.shows(&format!("captured-{newest}")) && !main.shows("capture-problem"));
+}
+
+/// Turned off, there is nothing to capture. The reason stands there, and the list stays.
+#[gpui::test]
+fn a_capture_that_is_refused_says_why_and_leaves_the_list(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx);
+    stage.until("something is recorded", || stage.link().call(Request::Capture).is_ok());
+    main.click("capture");
+    stage.until("it is saved and open", || main.shows("Who was busiest"));
+    let before = saved(&stage);
+    main.click("record");
+    stage.until("it records no more", || main.shows("not-recording"));
+    main.click("capture");
+    stage.until("the reason is there", || main.shows("capture-problem"));
+    assert_eq!(saved(&stage).len(), before.len());
+    assert!(before.iter().all(|info| main.shows(&format!("captured-{}", info.id))));
+    assert!(main.shows("Who was busiest"), "what was open stays open");
+}
+
+fn saved(stage: &Stage) -> Vec<RecorderSnapshotInfo> {
+    match stage.link().call(Request::RecorderSnapshots).unwrap() {
         Reply::RecorderSnapshots(list) => list,
         other => panic!("{other:?}"),
-    };
-    assert_eq!(saved.is_empty(), main.shows("capture-problem"));
-    if let Some(info) = saved.first() {
-        assert!(main.shows(&format!("captured-{}", info.id)));
     }
 }
 
@@ -337,10 +360,7 @@ fn two_quick_clicks_capture_once(cx: &mut TestAppContext) {
     };
     // The agent has to have recorded something, or there would be nothing to save twice.
     stage.until("something is recorded", || stage.link().call(Request::Capture).is_ok());
-    let saved = || match stage.link().call(Request::RecorderSnapshots).unwrap() {
-        Reply::RecorderSnapshots(list) => list.len(),
-        other => panic!("{other:?}"),
-    };
+    let saved = || saved(&stage).len();
     let before = saved();
     stage.cx.update(|cx| view.update(cx, twice));
     stage.until("it is saved", || stage.cx.read(|cx| !view.read(cx).captures_now.now));

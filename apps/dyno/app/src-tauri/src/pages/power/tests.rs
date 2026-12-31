@@ -589,7 +589,8 @@ fn a_refused_computer_keeps_what_was_typed(cx: &mut TestAppContext) {
     let form = dialog(&stage, &main);
     form.click("device-name").type_text("Attic").click("save-device");
     assert!(form.shows("device-mac-wrong") && !form.shows("device-name-wrong"));
-    form.click("device-mac").type_text("00:11:22:33:44:55");
+    // The keyboard is in the field that is wrong.
+    form.type_text("00:11:22:33:44:55");
     assert!(!form.shows("device-mac-wrong"));
     form.click("save-device");
     closed(&stage, &main);
@@ -736,8 +737,11 @@ fn a_schedule_is_added_on_chosen_days_changed_and_removed(cx: &mut TestAppContex
     main.click("add-schedule");
     let form = dialog(&stage, &main);
     form.click("schedule-name").type_text("Morning");
-    replaces(&form, "schedule-at", "6:30");
-    form.press("enter");
+    replaces(&form, "schedule-at", "6:75");
+    form.click("schedule-name").press("enter");
+    assert!(form.shows("schedule-at-wrong"));
+    // The keyboard is in the field that is wrong.
+    form.press("secondary-a").type_text("6:30").press("enter");
     closed(&stage, &main);
     let saved = schedules(&stage).remove(0);
     assert_eq!(
@@ -772,6 +776,115 @@ fn a_schedule_is_added_on_chosen_days_changed_and_removed(cx: &mut TestAppContex
     dialog(&stage, &main).click("Remove schedule");
     stage.until("it is gone", || main.shows("no-schedules"));
     assert!(schedules(&stage).is_empty());
+}
+
+/// What was not saved is said, and what the person typed or chose stays.
+#[gpui::test]
+fn a_rule_or_a_timed_action_that_was_not_saved_says_why(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("save-rule"));
+    let before = settings(&stage).power;
+    let restored = stage.settings_cannot_be_written();
+    replaces(&main, "idle-after", "15");
+    main.click("save-rule");
+    stage.until("why the rule was not saved", || main.shows("rule-problem"));
+    main.click("timed-at").type_text("23:30").click("add-timed");
+    stage.until("why the action was not saved", || main.shows("timed-problem"));
+    let now = settings(&stage).power;
+    assert_eq!((now.idle, now.timed), (before.idle, before.timed));
+    restored();
+    main.click("save-rule");
+    stage.until("the rule that was typed is saved", || settings(&stage).power.idle.after_secs == 900);
+    main.click("add-timed");
+    stage.until("the action is there", || settings(&stage).power.timed.entries.len() == 1);
+    stage.until("nothing is said any more", || {
+        !main.shows("rule-problem") && !main.shows("timed-problem")
+    });
+}
+
+/// The part was turned off in the settings while its form was open: the form says so and keeps what was typed.
+#[gpui::test]
+fn a_form_that_was_not_saved_says_why_and_stays(cx: &mut TestAppContext) {
+    let on = serde_json::json!({ "power": { "wake": { "enabled": true } } });
+    let stage = Stage::with_settings(cx, &on);
+    let main = stage.main();
+    main.resize(1200.0, 1600.0);
+    main.click("power");
+    let commands = stage.cx.read(|cx| crate::data::link(cx).read(cx).commands().clone());
+    let turns = |on: bool| {
+        let change = |s: &mut dyno_core::settings::Settings| {
+            (s.power.wol.enabled, s.power.wake.enabled) = (on, on);
+            Ok(())
+        };
+        crate::pages::saved::change_with(&commands, change).unwrap();
+    };
+    let forms = [
+        ("tab-devices", "add-device", "device-name", "device-problem"),
+        ("tab-schedule", "add-schedule", "schedule-name", "schedule-problem"),
+    ];
+    for (tab, add, name, problem) in forms {
+        main.click(tab);
+        stage.until("something can be added", || main.shows(add));
+        // The button is off until the state is known.
+        stage.until("no question is on its way", || stage.cx.read(crate::pages::told::at_rest));
+        main.click(add);
+        let form = dialog(&stage, &main);
+        form.click(name).type_text("Attic");
+        if tab == "tab-devices" {
+            form.click("device-mac").type_text("00:11:22:33:44:55");
+        }
+        turns(false);
+        form.press("enter");
+        stage.until("why it was not saved", || form.shows(problem));
+        turns(true);
+        form.press("enter");
+        closed(&stage, &main);
+    }
+    assert_eq!(devices(&stage)[0].name, "Attic");
+    assert_eq!(schedules(&stage)[0].name, "Attic");
+}
+
+/// What this system can't do is off, with its reason, in the rule and among the timed actions.
+#[gpui::test]
+fn an_action_that_the_system_cannot_do_is_off_and_says_why(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    let stage = Stage::new(cx);
+    let (page, tab) = alone(&stage, super::sleep::Sleep::new);
+    stage.until("the rules are known", || page.shows("save-rule"));
+    let view = has(&stage);
+    let caps = PowerCaps {
+        hibernate: Capability::CantTell {
+            reason: "the disk has no room for it".into(),
+        },
+        ..view.caps.clone()
+    };
+    told(&stage).power_changed(PowerView { caps, ..view });
+    let why = "Hibernate is not available here: the disk has no room for it";
+    stage.until("it says why", || page.shows(why));
+    let chosen = || stage.cx.read(|cx| tab.read(cx).chosen());
+    page.click("idle-action-1").click("timed-action-1");
+    assert_eq!(chosen(), [IdleAction::Sleep; 2], "it can't be chosen");
+    page.click("idle-action-2").click("timed-action-2");
+    assert_eq!(chosen(), [IdleAction::ShutDown; 2]);
+}
+
+/// Each tab says at the top what it is for.
+#[gpui::test]
+fn each_tab_says_what_it_is_for(cx: &mut TestAppContext) {
+    let (_stage, main) = power(cx, "tab-awake");
+    let says = [
+        ("tab-awake", "Keep your computer awake when you ask."),
+        ("tab-rules", "Sleep, hibernate or shut down when you are away,"),
+        ("tab-energy", "How long this computer was on and asleep,"),
+        ("tab-devices", "Wake computers on your network that are asleep or off,"),
+        ("tab-schedule", "Wake this computer at a time you choose,"),
+    ];
+    for (tab, words) in says {
+        main.click(tab);
+        let whole = super::ABOUT.iter().find(|about| about.starts_with(words)).unwrap();
+        assert!(main.shows(whole), "{tab}");
+        assert_eq!(super::ABOUT.iter().filter(|about| main.shows(about)).count(), 1, "{tab}");
+    }
 }
 
 fn main_window(cx: &gpui::App) -> gpui::AnyWindowHandle {

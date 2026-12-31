@@ -5,10 +5,11 @@ use crate::pages::clock::{days, of_mask};
 use crate::pages::parts::Tone;
 use crate::pages::words::{moment, NOTHING};
 use dyno_core::power::idle::{
-    loses_open_work, IdleAction, IdleSettings, IdleView, AFTER_SECS, LIMIT_BYTES, MAX_COUNTDOWN_SECS, MAX_PROGRAMS, MIN_COUNTDOWN_SECS,
+    loses_open_work, Cause, IdleAction, IdleSettings, IdleView, AFTER_SECS, LIMIT_BYTES, MAX_COUNTDOWN_SECS, MAX_PROGRAMS,
+    MIN_COUNTDOWN_SECS,
 };
 use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedSettings, TimedView, MAX_TIMED};
-use dyno_core::power::{Capability, PowerCaps};
+use dyno_core::power::{Capability, PowerCaps, PowerView};
 use dyno_core::refused::Refused;
 use dyno_core::time::Timestamp;
 use gpui::number::Region;
@@ -140,9 +141,27 @@ pub(super) fn comes(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region
     entry.next_at.map(|at| format!("Next: {}", on_day(at, now, zone, region)))
 }
 
-/// How it went the last time.
-pub(super) fn went(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region: &Region) -> Option<(Tone, String)> {
+/// The timed action whose warning runs or was put off.
+pub(super) fn under_way(view: &PowerView) -> Option<IdleAction> {
+    match (&view.timed.snoozed, &view.idle) {
+        (Some(snoozed), _) => Some(snoozed.action),
+        (_, IdleView::Countdown { action, cause, .. }) if *cause == Cause::Timed => Some(*action),
+        _ => None,
+    }
+}
+
+/// How it went the last time. What stands at an entry that is under way is for a Dyno that stops meanwhile; the state above says how that goes.
+pub(super) fn went(
+    entry: &TimedAction,
+    under_way: Option<IdleAction>,
+    now: Timestamp,
+    zone: &TimeZone,
+    region: &Region,
+) -> Option<(Tone, String)> {
     let run = entry.last_run.as_ref()?;
+    if run.end == TimedEnd::Began && under_way == Some(entry.action) {
+        return None;
+    }
     let tone = if run.end.is_news() { Tone::Warning } else { Tone::Info };
     let what = match run.end {
         TimedEnd::Began => "the warning began",
@@ -537,7 +556,7 @@ mod tests {
         use dyno_core::power::timed::{TimedRun, TimedSnooze, TimedWait};
         let mut entry = TimedAction::new(1, IdleAction::ShutDown, 360, Repeat::Daily);
         let next = |entry: &TimedAction| comes(entry, NOW, &TimeZone::UTC, &british()).map(|t| plain(&t));
-        let last = |entry: &TimedAction| went(entry, NOW, &TimeZone::UTC, &british()).map(|(tone, t)| (tone, plain(&t)));
+        let last = |entry: &TimedAction| went(entry, None, NOW, &TimeZone::UTC, &british()).map(|(tone, t)| (tone, plain(&t)));
         assert_eq!((next(&entry), last(&entry)), (None, None));
         // It is 16:00.
         for (after, words) in [
@@ -562,10 +581,31 @@ mod tests {
                 words: "Why.".into(),
             });
             assert_eq!(last(&entry), Some((tone, words.to_owned())));
+            // While its warning runs or was put off, nobody says that Dyno stopped.
+            let runs = |action| went(&entry, Some(action), NOW, &TimeZone::UTC, &british()).is_some();
+            assert_eq!(runs(IdleAction::ShutDown), end != TimedEnd::Began, "{end:?}");
+            assert!(runs(IdleAction::Sleep), "another one runs");
         }
+        let count = |cause| PowerView {
+            idle: IdleView::Countdown {
+                action: IdleAction::ShutDown,
+                deadline: NOW,
+                cause,
+            },
+            ..PowerView::default()
+        };
+        assert_eq!(under_way(&count(Cause::Timed)), Some(IdleAction::ShutDown));
+        assert_eq!(under_way(&count(Cause::Idle)), None);
+        assert_eq!(under_way(&PowerView::default()), None);
 
         let state = |view: &TimedView| timed_state(view, NOW, &TimeZone::UTC, &british()).map(|s| (plain(&s.headline), s.can));
         assert_eq!(state(&TimedView::default()), None);
+        let is_under_way = |timed: &TimedView| {
+            under_way(&PowerView {
+                timed: timed.clone(),
+                ..PowerView::default()
+            })
+        };
         let snoozed = TimedView {
             snoozed: Some(TimedSnooze {
                 action: IdleAction::ShutDown,
@@ -573,6 +613,7 @@ mod tests {
             }),
             ..TimedView::default()
         };
+        assert_eq!(is_under_way(&snoozed), Some(IdleAction::ShutDown));
         let can = Can::CancelSnoozed(IdleAction::ShutDown);
         assert_eq!(state(&snoozed), Some(("Shut down is snoozed until 16:30".into(), can)));
         let waiting = TimedView {
