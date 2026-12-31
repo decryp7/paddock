@@ -422,6 +422,11 @@ fn a_long_write_says_what_it_costs() {
     picked.turn_drive(&volumes()[0]);
     let two = picked.long_write_says(&standard()).unwrap();
     assert!(two.contains("to each of the 2 chosen drives (64 GB in all)"), "{two}");
+    let takes = |says: &str| says.split_once("takes ").unwrap().1.split(" more").next().unwrap().to_owned();
+    assert_eq!(
+        (takes(&one).as_str(), takes(&two).as_str()),
+        ("about 70 seconds", "about 2 minutes")
+    );
 }
 
 #[test]
@@ -967,13 +972,7 @@ impl OnWork {
             needs_folder,
             ..result(Disk, BenchStatus::Failed { reason: "No.".into() })
         };
-        let kept = BenchHistory {
-            version: HISTORY_VERSION,
-            runs: vec![run("1", vec![failed])],
-        };
-        let file = stage.settings_file().with_file_name("benchmarks.json");
-        std::fs::write(file, serde_json::to_string(&kept).unwrap()).unwrap();
-        another_agent(stage);
+        kept(stage, vec![run("1", vec![failed])]);
         stage.agent.bench_with(Measures::at_once(100.0));
         stage.agent.drives_with(drives);
         main.resize(1280.0, 3000.0);
@@ -982,6 +981,17 @@ impl OnWork {
         main.click("preset Full");
         main
     }
+}
+
+/// Another agent comes, and it has these runs.
+fn kept(stage: &Stage, runs: Vec<BenchRun>) {
+    let kept = BenchHistory {
+        version: HISTORY_VERSION,
+        runs,
+    };
+    let file = stage.settings_file().with_file_name("benchmarks.json");
+    std::fs::write(file, serde_json::to_string(&kept).unwrap()).unwrap();
+    another_agent(stage);
 }
 
 fn another_agent(stage: &Stage) {
@@ -1249,4 +1259,60 @@ fn only_the_runs_that_are_ticked_are_saved(cx: &mut TestAppContext) {
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let saved = saved.to_string();
     assert!(saved.contains("Old cooler") && !saved.contains("New cooler"), "{saved}");
+}
+
+#[gpui::test]
+fn a_run_that_was_measured_the_old_way_is_not_compared(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let of = |value| vec![done(Memory, vec![metric("mem-copy", "Copy", &[value; 3])])];
+    let old = BenchRun {
+        old_way: true,
+        ..run("1", of(100.0))
+    };
+    let new = BenchRun {
+        started_at: Timestamp(1),
+        ..run("2", of(200.0))
+    };
+    kept(&stage, vec![new, old.clone()]);
+    let main = stage.main();
+    main.resize(1280.0, 3000.0);
+    main.click("benchmarks");
+    let change = "+100.0\u{a0}% compared with the run before";
+    // The agent finds a change between the two. The page knows better, and has to have the answer before it can show that.
+    stage.until("the newest run is there", || main.shows("200\u{a0}MB/s"));
+    main.click("tick 1").click("tick 2").click("compare");
+    stage.until("the agent answered", || main.shows("Better"));
+    assert!(!main.shows(change));
+    kept(&stage, vec![old]);
+    let says = "Measured the old way (Dyno 1.0). It isn't compared with newer runs.";
+    stage.until("it says how it was measured", || main.shows(says));
+}
+
+#[gpui::test]
+fn two_runs_that_share_nothing_say_so(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let of = |kind| vec![done(kind, vec![metric("one", "One", &[1.0; 3])])];
+    kept(&stage, vec![run("2", of(Memory)), run("1", of(Cpu))]);
+    let main = stage.main();
+    main.resize(1280.0, 3000.0);
+    main.click("benchmarks");
+    stage.until("the runs are there", || main.shows("tick 1"));
+    main.click("tick 1").click("tick 2").click("compare");
+    stage.until("it says so", || main.shows("The two runs share no finished measurements."));
+}
+
+/// Another window deleted it first. What the agent says is shown.
+#[gpui::test]
+fn a_run_that_is_gone_already_can_not_be_deleted(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    kept(&stage, vec![run("1", vec![])]);
+    let main = stage.main();
+    main.resize(1280.0, 3000.0);
+    main.click("benchmarks");
+    stage.until("the run is there", || main.shows("tick 1"));
+    main.click_other("row-0").click("Delete…");
+    let gone = stage.link().call(Request::DeleteBenchmark { id: "1".into() });
+    assert!(gone.is_ok(), "{gone:?}");
+    main.click("delete-run");
+    stage.until("it says why", || main.shows("That benchmark run no longer exists."));
 }
