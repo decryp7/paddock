@@ -339,7 +339,8 @@ impl Log {
     fn view(&self, read: &IssuesOverview, wide: bool, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
         let gaps = model::gaps(&read.sources);
-        let gaps = (!gaps.is_empty()).then(|| note("logs-not-read", Tone::Warning, gaps.join(" "), cx));
+        // Before the first read the score says so already.
+        let gaps = (!gaps.is_empty() && read.scanned_at.is_some()).then(|| note("logs-not-read", Tone::Warning, gaps.join(" "), cx));
         let most = (!read.issues.is_empty()).then(|| self.most(cx));
         column(t.space.s3)
             .id("issues-all")

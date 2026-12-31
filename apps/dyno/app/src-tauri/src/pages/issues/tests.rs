@@ -600,6 +600,7 @@ mod in_a_window {
     fn the_logs_are_read_when_the_person_asks(cx: &mut TestAppContext) {
         let (stage, main) = page(cx, vec![Made::new(LOGS[0], three())]);
         assert!(main.shows("Not known") && main.shows("The system logs have not been read yet.") && main.shows("nothing-read"));
+        assert!(!main.shows("logs-not-read"), "said once, not as a fault");
         reads(&stage, &main);
         stage.until("the page has the issues", || main.shows("row-3"));
         assert!(main.shows("most-apps") && !main.shows("logs-not-read"));
