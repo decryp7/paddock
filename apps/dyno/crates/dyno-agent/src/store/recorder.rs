@@ -88,10 +88,10 @@ mod tests {
                 cpu_cores: vec![1.0; 4],
                 memory_used: 1,
                 memory_total: 2,
-                disk_read_bps: 0.0,
-                disk_write_bps: 0.0,
-                net_rx_bps: 0.0,
-                net_tx_bps: 0.0,
+                disk_read_bps: Some(0.0),
+                disk_write_bps: Some(0.0),
+                net_rx_bps: Some(0.0),
+                net_tx_bps: Some(0.0),
                 top: vec![],
             })
             .collect();

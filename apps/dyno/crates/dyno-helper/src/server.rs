@@ -447,10 +447,10 @@ mod tests {
         }
 
         fn call(&self, request: HelperRequest) -> Result<HelperReply, IpcError> {
-            let stream = Stream::connect(&self.name, Duration::from_secs(5)).map_err(|e| IpcError::Closed(e.to_string()))?;
+            let stream = Stream::connect(&self.name, paddock_testkit::HANG_GUARD).map_err(|e| IpcError::Closed(e.to_string()))?;
             let conn = Connection::raw(stream, FrameLimit::new(MAX_FRAME));
             let peer = BodyPeer::<HelperMessage>::start(conn, BodyOptions::new("the helper"))?;
-            let answer = peer.call(HelperMessage::Request(request), Duration::from_secs(5));
+            let answer = peer.call(HelperMessage::Request(request), paddock_testkit::HANG_GUARD);
             peer.close();
             match answer? {
                 HelperMessage::Reply(r) => Ok(r),
@@ -594,10 +594,10 @@ mod tests {
     #[test]
     fn a_reply_sent_as_a_request_is_refused() {
         let rig = Rig::start(HelperUser::Uid(own_uid()), 4);
-        let stream = Stream::connect(&rig.name, Duration::from_secs(5)).unwrap();
+        let stream = Stream::connect(&rig.name, paddock_testkit::HANG_GUARD).unwrap();
         let peer = BodyPeer::<HelperMessage>::start(Connection::raw(stream, FrameLimit::new(MAX_FRAME)), BodyOptions::new("x")).unwrap();
         let e = peer
-            .call(HelperMessage::Reply(HelperReply::Bye), Duration::from_secs(5))
+            .call(HelperMessage::Reply(HelperReply::Bye), paddock_testkit::HANG_GUARD)
             .unwrap_err();
         assert!(matches!(e, IpcError::Remote(r) if r.code == codes::REFUSED));
         peer.close();
@@ -654,7 +654,7 @@ mod tests {
         match scenario {
             Scenario::MalformedFirstFrame => {
                 let rig = Rig::start(HelperUser::Uid(own_uid()), 4);
-                let mut c = Stream::connect(&rig.name, Duration::from_secs(5)).map_err(|_| "connect")?;
+                let mut c = Stream::connect(&rig.name, paddock_testkit::HANG_GUARD).map_err(|_| "connect")?;
                 // A frame with a valid length prefix and a body that is nothing the protocol knows.
                 let mut garbage = 8u32.to_le_bytes().to_vec();
                 garbage.extend_from_slice(&[0xff; 8]);
@@ -667,10 +667,10 @@ mod tests {
                 // The 17th connection finds every session place taken: it is dropped without an answer (I16).
                 let rig = Rig::start(HelperUser::Uid(own_uid()), 4);
                 let held: Vec<Stream> = (0..MAX_SESSIONS)
-                    .map(|_| Stream::connect(&rig.name, Duration::from_secs(5)))
+                    .map(|_| Stream::connect(&rig.name, paddock_testkit::HANG_GUARD))
                     .collect::<Result<_, _>>()
                     .map_err(|_| "connect")?;
-                let c = Stream::connect(&rig.name, Duration::from_secs(5)).map_err(|_| "connect")?;
+                let c = Stream::connect(&rig.name, paddock_testkit::HANG_GUARD).map_err(|_| "connect")?;
                 // Every held session and the refused one end once.
                 let result = observe(c, Expect::reason(&["busy"]).with_ends(MAX_SESSIONS + 1));
                 drop(held);
@@ -716,6 +716,7 @@ mod tests {
                 while end_lines(&log.since(from)).is_empty() {
                     std::thread::yield_now();
                 }
+                // clock: data — how late the extra line comes
                 std::thread::sleep(Duration::from_millis(30));
                 log.push(format!("INFO {END_MARKER} id=straggler code=closed"));
             });

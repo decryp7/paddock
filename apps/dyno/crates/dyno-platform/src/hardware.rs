@@ -10,7 +10,7 @@
 use crate::parse::hardware::{parse_smartctl_ssd, smartctl_refusal_kind, Refusal};
 use crate::parse::smart::{scan_devices, ScanDevice};
 use crate::smartctl_search::{self, SearchEnv, SystemEnv};
-use dyno_core::hardware::{BatteryCapacity, DiskWear, OsThrottle};
+use dyno_core::hardware::{BatteryCapacity, DiskWear, NoLimit, OsThrottle};
 use dyno_core::helper::HelperHost;
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
@@ -19,17 +19,12 @@ use std::time::Duration;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What a test waits for a tool (a stand-in program), by the same rule as the product's limit: a hang detector with a wide margin.
-/// Measured (docs/benchmarks.md, 2026-12-12, "hang-detector limits"): one stall of the Windows runner host of about 12 s ended four
-/// healthy tests at the product's 10 s (CI run 10218); the same tests take 0.3 to 0.7 s, the slowest stand-in test 2.3 s.
-#[cfg(test)]
-const TEST_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The time a tool run may take: the product's limit, and in a test the measured limit of its class.
+/// The time a tool run may take: the product's limit, and in a test the shared hang guard, because one stall of the Windows runner of about
+/// 12 s ended four healthy tests at the product's 10 s (docs/benchmarks.md, 2026-12-12; CI run 10218).
 fn tool_timeout() -> Duration {
     #[cfg(test)]
     {
-        TEST_TOOL_TIMEOUT
+        paddock_testkit::HANG_GUARD
     }
     #[cfg(not(test))]
     {
@@ -185,15 +180,15 @@ pub struct PmsetTherm;
 
 #[cfg(target_os = "macos")]
 impl ThrottleSignals for PmsetTherm {
-    fn read(&mut self) -> Reading<OsThrottle> {
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
         let mut cmd = crate::process::command("/usr/bin/pmset");
         cmd.args(["-g", "therm"]);
         match crate::process::output_text(cmd, tool_timeout()) {
             Ok(text) => match crate::parse::hardware::parse_pmset_therm(&text) {
-                Some(t) => Reading::Available(t),
-                None => Reading::unavailable("macOS did not say whether it limits the CPU's speed."),
+                Some(t) => Ok(t),
+                None => Err(NoLimit::NotReported("macOS did not say whether it limits the CPU's speed.".into())),
             },
-            Err(e) => Reading::unavailable(e.to_string()),
+            Err(e) => Err(NoLimit::NotRead(e.to_string())),
         }
     }
 }
@@ -236,7 +231,7 @@ fn cpu_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 impl ThrottleSignals for LinuxThrottle {
-    fn read(&mut self) -> Reading<OsThrottle> {
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
         let cpus = cpu_dirs(&self.root);
         let counters: Vec<u64> = cpus
             .iter()
@@ -252,9 +247,9 @@ impl ThrottleSignals for LinuxThrottle {
             })
             .collect();
         if counters.is_empty() && limits.is_empty() {
-            return Reading::unavailable(
-                "This kernel exposes no CPU throttling counters or frequency limits (common in virtual machines).",
-            );
+            return Err(NoLimit::NotReported(
+                "This kernel exposes no CPU throttling counters or frequency limits (common in virtual machines).".into(),
+            ));
         }
         let total: u64 = counters.iter().sum();
         let thermal = if counters.is_empty() {
@@ -265,7 +260,7 @@ impl ThrottleSignals for LinuxThrottle {
             rose
         };
         let speed = limits.iter().copied().min();
-        Reading::Available(OsThrottle {
+        Ok(OsThrottle {
             speed_limit_percent: speed,
             thermal,
             power: speed.map(|s| s < 95),
@@ -277,8 +272,8 @@ impl ThrottleSignals for LinuxThrottle {
 pub struct NoThrottleSignals(pub &'static str);
 
 impl ThrottleSignals for NoThrottleSignals {
-    fn read(&mut self) -> Reading<OsThrottle> {
-        Reading::unavailable(self.0)
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
+        Err(NoLimit::NotReported(self.0.into()))
     }
 }
 
@@ -406,7 +401,13 @@ impl DiskWearSource for SmartctlWear {
                 return Reading::unavailable(format!("smartctl could not list the drives: {e}"));
             }
         };
-        let (devices, rejected) = scan_devices(&scan, MAX_DRIVES);
+        let (devices, rejected) = match scan_devices(&scan, MAX_DRIVES) {
+            Ok(found) => found,
+            Err(e) => {
+                log::warn!(target: "dyno::hardware", "SSD wear: the scan could not be read: {e}");
+                return Reading::unavailable(format!("smartctl could not list the drives: {e}"));
+            }
+        };
         log::info!(target: "dyno::hardware", "SSD wear: the scan listed {} drive(s), {rejected} left out as unusable names", devices.len());
         if devices.is_empty() {
             return Reading::unavailable(if rejected > 0 {
@@ -478,6 +479,16 @@ impl DiskWearSource for SmartctlWear {
 
 // ---------------------------------------------------------------------------------------------------- battery
 
+/// What a tool said about the battery. That there is none has words of its own, because then nobody needs to hear of it.
+#[cfg(any(windows, target_os = "macos"))]
+fn capacity(said: Result<Option<BatteryCapacity>, String>) -> Reading<BatteryCapacity> {
+    match said {
+        Ok(Some(battery)) => Reading::Available(battery),
+        Ok(None) => Reading::unavailable(NO_BATTERY),
+        Err(why) => Reading::Unavailable(why),
+    }
+}
+
 /// macOS: `ioreg -rn AppleSmartBattery` (read-only).
 #[cfg(target_os = "macos")]
 pub struct MacBattery;
@@ -488,9 +499,7 @@ impl BatteryCapacitySource for MacBattery {
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-rn", "AppleSmartBattery"]);
         match crate::process::output_text(cmd, tool_timeout()) {
-            Ok(text) => {
-                crate::parse::hardware::parse_mac_battery(&text).map_or_else(|| Reading::unavailable(NO_BATTERY), Reading::Available)
-            }
+            Ok(text) => capacity(crate::parse::hardware::parse_mac_battery(&text)),
             Err(e) => Reading::unavailable(e.to_string()),
         }
     }
@@ -510,16 +519,22 @@ impl SysfsBattery {
 
 impl BatteryCapacitySource for SysfsBattery {
     fn read(&mut self) -> Reading<BatteryCapacity> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return Reading::unavailable(NO_BATTERY);
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            // A computer whose kernel knows no batteries has no folder for them.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Reading::unavailable(NO_BATTERY),
+            Err(e) => return Reading::Unavailable(format!("{} could not be read: {e}.", self.dir.display())),
         };
+        let mut silent = false;
         let mut dirs: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
         dirs.sort();
         for d in dirs {
-            let is_battery = std::fs::read_to_string(d.join("type")).is_ok_and(|t| t.trim().eq_ignore_ascii_case("battery"));
-            if !is_battery {
+            let says = |file: &str, word: &str| std::fs::read_to_string(d.join(file)).is_ok_and(|t| t.trim().eq_ignore_ascii_case(word));
+            // The battery of a mouse or a headset is one of a device.
+            if !says("type", "battery") || says("scope", "device") {
                 continue;
             }
+            silent = true;
             let pair = |full: &str, design: &str| Some((read_u64(&d.join(full))?, read_u64(&d.join(design))?));
             let Some((full, design)) = pair("energy_full", "energy_full_design").or_else(|| pair("charge_full", "charge_full_design"))
             else {
@@ -547,7 +562,11 @@ impl BatteryCapacitySource for SysfsBattery {
                 rated_cycles: None,
             });
         }
-        Reading::unavailable(NO_BATTERY)
+        Reading::unavailable(if silent {
+            "The battery does not say its capacity."
+        } else {
+            NO_BATTERY
+        })
     }
 }
 
@@ -561,6 +580,7 @@ fn unguessable_suffix() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
+    // clock: data — a seed
     h.write_u128(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -635,10 +655,8 @@ impl BatteryCapacitySource for WindowsBattery {
         match with_report(&std::env::temp_dir(), run) {
             Err(_) => Reading::unavailable("Dyno could not create a temporary folder for the battery report."),
             Ok((Err(e), _)) => Reading::unavailable(e.to_string()),
-            Ok((Ok(_), Some(xml))) => {
-                crate::parse::hardware::parse_powercfg_battery(&xml).map_or_else(|| Reading::unavailable(NO_BATTERY), Reading::Available)
-            }
-            Ok((Ok(_), None)) => Reading::unavailable(NO_BATTERY),
+            Ok((Ok(_), Some(xml))) => capacity(crate::parse::hardware::parse_powercfg_battery(&xml)),
+            Ok((Ok(_), None)) => Reading::unavailable("Windows wrote no battery report that Dyno can read."),
         }
     }
 }
@@ -647,15 +665,18 @@ impl BatteryCapacitySource for WindowsBattery {
 
 /// A throttle reader that answers what it was given, then repeats the last answer.
 #[cfg(any(test, feature = "test-support"))]
-pub struct FakeThrottle(pub Vec<Reading<OsThrottle>>);
+pub struct FakeThrottle(pub Vec<Result<OsThrottle, NoLimit>>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl ThrottleSignals for FakeThrottle {
-    fn read(&mut self) -> Reading<OsThrottle> {
+    fn read(&mut self) -> Result<OsThrottle, NoLimit> {
         if self.0.len() > 1 {
             self.0.remove(0)
         } else {
-            self.0.first().cloned().unwrap_or_else(|| Reading::unavailable("no reading"))
+            self.0
+                .first()
+                .cloned()
+                .unwrap_or_else(|| Err(NoLimit::NotRead("no reading".into())))
         }
     }
 }
@@ -804,21 +825,20 @@ mod tests {
         write(&root.join("devices/system/cpu/cpufreq/ignored"), "x");
         let mut t = LinuxThrottle::new(root.clone());
         let first = t.read();
-        let first = first.value().unwrap();
+        let first = first.unwrap();
         assert_eq!(
             (first.thermal, first.speed_limit_percent, first.power),
             (None, Some(100), Some(false)),
             "no baseline yet"
         );
         let same = t.read();
-        assert_eq!(same.value().unwrap().thermal, Some(false));
+        assert_eq!(same.unwrap().thermal, Some(false));
         write(&cpu0.join("thermal_throttle/core_throttle_count"), "9\n");
-        assert_eq!(t.read().value().unwrap().thermal, Some(true));
-        assert_eq!(t.read().value().unwrap().thermal, Some(false), "the count did not move since");
+        assert_eq!(t.read().unwrap().thermal, Some(true));
+        assert_eq!(t.read().unwrap().thermal, Some(false), "the count did not move since");
         // A frequency cap reads as a power limit.
         write(&cpu0.join("cpufreq/scaling_max_freq"), "1200000\n");
-        let capped = t.read();
-        let capped = capped.value().unwrap();
+        let capped = t.read().unwrap();
         assert_eq!((capped.speed_limit_percent, capped.power), (Some(30), Some(true)));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -827,10 +847,10 @@ mod tests {
     fn linux_without_counters_says_so() {
         let root = temp("novm");
         let mut t = LinuxThrottle::new(root.clone());
-        assert!(matches!(t.read(), Reading::Unavailable(m) if m.contains("virtual machines")));
+        assert!(matches!(t.read(), Err(NoLimit::NotReported(m)) if m.contains("virtual machines")));
         write(&root.join("devices/system/cpu/cpu0/other"), "1");
-        assert!(t.read().value().is_none());
-        assert!(LinuxThrottle::new(PathBuf::from("/dyno/no/such/root")).read().value().is_none());
+        assert!(t.read().is_err());
+        assert!(LinuxThrottle::new(root.join("missing")).read().is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -859,7 +879,14 @@ mod tests {
         let b = b.value().unwrap();
         assert_eq!((b.id.as_str(), b.full, b.cycles), ("BAT0", 3_500_000, None));
         write(&dir.join("BAT0/charge_full_design"), "0\n");
-        assert_eq!(SysfsBattery::new(dir.clone()).read(), Reading::unavailable(NO_BATTERY));
+        let unread = SysfsBattery::new(dir.clone()).read();
+        assert_eq!(unread, Reading::unavailable("The battery does not say its capacity."));
+        write(&dir.join("BAT0/scope"), "Device\n");
+        assert_eq!(
+            SysfsBattery::new(dir.clone()).read(),
+            Reading::unavailable(NO_BATTERY),
+            "that of a mouse"
+        );
         assert_eq!(
             SysfsBattery::new(PathBuf::from("/dyno/none")).read(),
             Reading::unavailable(NO_BATTERY)
@@ -925,11 +952,7 @@ mod tests {
             Duration::from_secs(10),
             "the product's limit is not changed for tests"
         );
-        assert_eq!(tool_timeout(), TEST_TOOL_TIMEOUT);
-        assert!(
-            TEST_TOOL_TIMEOUT >= Duration::from_secs(30),
-            "a 12 s stall of a Windows host (run 10218) must not end a read"
-        );
+        assert_eq!(tool_timeout(), paddock_testkit::HANG_GUARD);
     }
 
     #[test]
@@ -1085,12 +1108,12 @@ mod tests {
             thermal: Some(true),
             ..Default::default()
         };
-        let mut f = FakeThrottle(vec![Reading::unavailable("first"), Reading::Available(t)]);
-        assert!(f.read().value().is_none());
-        assert_eq!(f.read().value(), Some(&t));
-        assert_eq!(f.read().value(), Some(&t), "the last answer repeats");
-        assert!(FakeThrottle(vec![]).read().value().is_none());
-        assert!(NoThrottleSignals("x").read().value().is_none());
+        let mut f = FakeThrottle(vec![Err(NoLimit::NotRead("first".into())), Ok(t)]);
+        assert!(f.read().is_err());
+        assert_eq!(f.read(), Ok(t));
+        assert_eq!(f.read(), Ok(t), "the last answer repeats");
+        assert!(FakeThrottle(vec![]).read().is_err());
+        assert_eq!(NoThrottleSignals("x").read(), Err(NoLimit::NotReported("x".into())));
         assert!(FakeWear(Reading::Available(vec![])).read().value().is_some());
         assert!(FakeBattery(Reading::unavailable("n")).read().value().is_none());
     }

@@ -23,6 +23,7 @@ fn volume(id: &str, location: VolumeLocation, whole: bool) -> Volume {
         capacity: Some(1000),
         free: Some(400),
         rotational: Some(false),
+        identity: None,
         read_only: false,
         reachable: true,
         whole_volume: whole,

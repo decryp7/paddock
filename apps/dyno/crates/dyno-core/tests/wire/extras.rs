@@ -7,6 +7,7 @@
 use dyno_core::extras::changes::ChangesQuery;
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::protocol::{Request, SavedInventory};
+use dyno_core::read_at::{Newer, ReadAt};
 use dyno_core::time::Timestamp;
 use serde_json::{json, to_value, Value};
 use std::path::PathBuf;
@@ -21,11 +22,11 @@ fn item(name: &str, version: Option<&str>, publisher: Option<&str>) -> SoftwareI
 
 fn sample() -> Value {
     let read_now = SoftwareInventory::from_items(vec![item("curl", Some("8.4"), None), item("bash", Some("5.2"), Some("GNU"))]);
-    let saved = SoftwareInventory {
-        saved_at: Some(Timestamp(1_700_000_100_000)),
+    let part = SoftwareInventory {
+        left_out: Some("One place could not be read.".into()),
         ..read_now.clone()
     };
-    let unavailable = SoftwareInventory::unavailable("No package manager Dyno knows answered.");
+    let at = Timestamp(1_700_000_100_000);
     json!({
         "requests": {
             "changes": to_value(Request::Changes { query: ChangesQuery { around: None, hours: 72 } }).unwrap(),
@@ -33,9 +34,8 @@ fn sample() -> Value {
             "saveReport": to_value(Request::SaveInventoryReport { path: "/tmp/inventory.md".into(), format: InventoryFormat::Markdown }).unwrap(),
             "saveReportJson": to_value(Request::SaveInventoryReport { path: "/tmp/inventory.json".into(), format: InventoryFormat::Json }).unwrap(),
         },
-        "software": to_value(&read_now).unwrap(),
-        "softwareSaved": to_value(&saved).unwrap(),
-        "softwareUnavailable": to_value(&unavailable).unwrap(),
+        "software": to_value(ReadAt::new(read_now, at)).unwrap(),
+        "softwareInPart": to_value(ReadAt::new(part, at).with_newer(Newer::IsRead)).unwrap(),
         "savedReport": to_value(SavedInventory { path: "/tmp/inventory.md".into(), bytes: 2048 }).unwrap(),
     })
 }
@@ -56,10 +56,4 @@ fn the_wire_fixture_matches_the_rust_types() {
         on_disk, now,
         "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
-}
-
-#[test]
-fn an_older_saved_list_without_the_saved_time_still_reads() {
-    let l: SoftwareInventory = serde_json::from_value(json!({"items": [], "truncated": false, "unavailable": null})).unwrap();
-    assert_eq!(l.saved_at, None);
 }

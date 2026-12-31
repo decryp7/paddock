@@ -20,11 +20,12 @@ use dyno_core::health::Severity;
 use dyno_core::history::{HistoryPoint, HistoryRange};
 use dyno_core::inventory::SystemInventory;
 use dyno_core::lifespan::{LifeForecast, LifeOutcome, LifeSubject, LifespanOverview};
-use dyno_core::metrics::{MemoryPressure, PowerSource, Reading};
+use dyno_core::metrics::{MemoryPressure, Reading};
 use dyno_core::network::{Exposure, NetworkQuery, NetworkSnapshot, SocketState};
 use dyno_core::process::{Measured, UnavailableReason};
 use dyno_core::protocol::{History, LiveUpdate, Reply, Request};
 use dyno_core::read_via::{ReadVia, NEEDS_ADMIN};
+use dyno_core::time::Timestamp;
 use paddock_mcp::{CallCtx, ToolDef, ToolError, ToolOutput};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -55,6 +56,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "system_summary",
         "System summary",
+        // now: what the tool gives when it is called.
         "A short summary of this computer right now: operating system, uptime in seconds, CPU load in percent, memory use in percent and bytes, and swap in bytes. \
          Start here for a general question about how the computer is doing. A value that cannot be read says why instead of being left out.",
         none(),
@@ -82,6 +84,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "top_processes",
         "Top processes",
+        // now: what the tool gives when it is called.
         "The busiest programs right now, ranked by CPU or by memory. Each row is a program (all its processes added together) with its name, main process id, process count, \
          CPU in percent of the whole computer and resident memory in bytes. Never command lines, user names or paths. limit is 1 to 50 (default 10); \
          while Dyno's task manager is closed Dyno keeps only a short list, and the answer says how many it could rank.",
@@ -95,6 +98,7 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     v.push(read(
         "network_summary",
         "Network summary",
+        // now: what the tool gives when it is called.
         "Network traffic now: bytes per second received and sent in total and per interface, and counts of listening ports (and how many listen on every network interface), \
          open connections and established connections. No addresses, ports or program names are given.",
         none(),
@@ -106,7 +110,8 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
         "Alarms",
         "Dyno's alarms: the active ones that still need attention (rule, severity, state, title, when first and last seen as epoch milliseconds, how often seen, latest value) \
          and the most recent changes (raised, acknowledged, returned to normal). active_limit is 1 to 50 (default 20), history_limit is 0 to 50 (default 10). \
-         No alarms is a normal answer.",
+         No alarms is a normal answer. When some could not be read, activeCount is null and mayBeMissing says why. notKnownSinceMs: since then nobody can tell whether \
+         the alarm's condition still holds.",
         json!({"type": "object", "properties": {
             "active_limit": {"type": "integer", "minimum": 1, "maximum": MAX_ROWS, "description": "How many active alarms to list (default 20)."},
             "history_limit": {"type": "integer", "minimum": 0, "maximum": MAX_ROWS, "description": "How many recent changes to list (default 10; 0 for none)."}
@@ -323,6 +328,7 @@ fn why_unread(r: UnavailableReason) -> &'static str {
         UnavailableReason::NeedsAdmin => "Needs administrator readings; turn them on in Dyno's Settings.",
         UnavailableReason::NotPermitted => "The system does not let Dyno read this program.",
         UnavailableReason::NotSupported => "Not on this operating system.",
+        UnavailableReason::NotYet => "Not measured yet: a rate needs two readings.",
         UnavailableReason::ResidentMemoryOnly => "Only resident memory is available for this program on this system.",
     }
 }
@@ -357,6 +363,7 @@ fn change_word(k: ChangeKind) -> &'static str {
         ChangeKind::Raised => "raised",
         ChangeKind::Repeated => "repeated",
         ChangeKind::Returned => "returned",
+        ChangeKind::NotKnown => "notKnown",
         ChangeKind::Acknowledged => "acknowledged",
         ChangeKind::Shelved => "shelved",
         ChangeKind::Unshelved => "unshelved",
@@ -402,7 +409,7 @@ fn system_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
     let inv = inventory(calls);
     let (os, cpu_name) = match &inv {
-        Ok(i) => (json!(clean(&i.os)), json!(clean(&i.cpu.name))),
+        Ok(i) => (json!(clean(&i.os)), reading(&i.cpu, |cpu| json!(clean(&cpu.name)))),
         Err(why) => (not_available(why), not_available(why)),
     };
     let s = &l.system;
@@ -475,7 +482,8 @@ fn lifespan(calls: &Arc<dyn AgentCalls>) -> Result<LifespanOverview, String> {
 fn health_row(f: &LifeForecast) -> Value {
     match &f.outcome {
         LifeOutcome::Unavailable { reason } => json!({"name": clean(&f.name), "available": false, "reason": clean(reason)}),
-        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence)}),
+        _ => json!({"name": clean(&f.name), "summary": clean(&f.headline), "confidence": confidence_word(f.confidence),
+            "readAtMs": f.last_at.map(Timestamp::millis)}),
     }
 }
 
@@ -491,6 +499,7 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
             let mut v = json!({
                 "name": clean(&d.name), "totalBytes": d.total, "freeBytes": d.free,
                 "usedBytes": used, "usedPercent": percent(used, d.total), "removable": d.removable,
+                "readAtMs": d.read_at.millis(),
             });
             if let Some(m) = public_mount(&d.mount) {
                 v["mount"] = json!(m);
@@ -530,8 +539,8 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         "volumes": volumes,
         "volumeCount": s.disks.len(),
         "io": {
-            "readBytesPerSecond": r1(s.disk_io.read_bps),
-            "writeBytesPerSecond": r1(s.disk_io.write_bps),
+            "readBytesPerSecond": reading(&s.disk_io.rates, |r| json!(r1(r.read_bps))),
+            "writeBytesPerSecond": reading(&s.disk_io.rates, |r| json!(r1(r.write_bps))),
             "busyPercent": reading(&s.disk_io.busy, |b| json!(r1(f64::from(*b)))),
         },
         "health": health,
@@ -608,14 +617,12 @@ fn network(calls: &Arc<dyn AgentCalls>) -> Result<NetworkSnapshot, String> {
 
 fn network_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
-    let (rx, tx) = l.system.network_totals();
-    let interfaces: Vec<Value> = l
-        .system
-        .network
-        .iter()
-        .take(MAX_ITEMS)
-        .map(|n| json!({"name": clean(&n.name), "receiveBytesPerSecond": r1(n.rx_bps), "sendBytesPerSecond": r1(n.tx_bps)}))
-        .collect();
+    let interface = |n: &dyno_core::metrics::NetworkSample| json!({"name": clean(&n.name), "receiveBytesPerSecond": r1(n.rx_bps), "sendBytesPerSecond": r1(n.tx_bps)});
+    let interfaces = reading(&l.system.network, |all| all.iter().take(MAX_ITEMS).map(interface).collect());
+    let totals = reading(
+        &l.system.network_totals(),
+        |(rx, tx)| json!({"receiveBytesPerSecond": r1(*rx), "sendBytesPerSecond": r1(*tx)}),
+    );
     let connections = match network(calls) {
         Ok(n) => {
             let established = n.connections.iter().filter(|c| c.state == SocketState::Established).count();
@@ -636,7 +643,7 @@ fn network_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         Err(why) => not_available(&why),
     };
     Ok(json!({
-        "totals": {"receiveBytesPerSecond": r1(rx), "sendBytesPerSecond": r1(tx)},
+        "totals": totals,
         "interfaces": interfaces,
         "connections": connections,
         "takenAtMs": l.system.at.millis(),
@@ -650,6 +657,7 @@ fn alarm_row(a: &Alarm) -> Value {
         "id": a.id, "rule": clean(&a.rule), "severity": severity_word(a.severity), "state": state_word(a.state), "title": clean(&no_port(&a.title)),
         "firstSeenMs": a.first_seen.millis(), "lastSeenMs": a.last_seen.millis(), "repeatCount": a.repeat_count,
         "currentValue": a.current_value.map(r1), "muted": a.muted, "chattering": a.chattering,
+        "notKnownSinceMs": a.not_known_since.map(|t| t.millis()),
     })
 }
 
@@ -669,7 +677,7 @@ fn alarms(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError>
         ..AlarmFilter::default()
     };
     let active = match calls.call(Request::Alarms { filter }).map_err(ToolError)? {
-        Reply::Alarms(a) => a,
+        Reply::AlarmList(list) => list,
         _ => return Err(unexpected()),
     };
     let changes = if history_limit == 0 {
@@ -687,8 +695,9 @@ fn alarms(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError>
         }
     };
     Ok(json!({
-        "activeCount": active.len(),
-        "active": active.iter().take(active_limit).map(alarm_row).collect::<Vec<_>>(),
+        "activeCount": active.not_read.is_empty().then_some(active.alarms.len()),
+        "mayBeMissing": active.not_read.iter().map(|why| clean(why)).collect::<Vec<_>>(),
+        "active": active.alarms.iter().take(active_limit).map(alarm_row).collect::<Vec<_>>(),
         "recentChanges": changes.iter().take(history_limit).map(change_row).collect::<Vec<_>>(),
     }))
 }
@@ -702,7 +711,16 @@ struct HistoryMetric {
     value: fn(&HistoryPoint) -> Option<f64>,
     max: fn(&HistoryPoint) -> Option<f64>,
     missing: &'static str,
+    /// What a reader has to know to compare the values with each other.
+    note: Option<&'static str>,
 }
+
+/// The history of an earlier Dyno came along as it was.
+const DISK_NOTE: Option<&str> = if cfg!(target_os = "macos") {
+    Some("Values from before Dyno 1.2 count this Mac's internal drive twice.")
+} else {
+    None
+};
 
 const METRICS: [HistoryMetric; 8] = [
     HistoryMetric {
@@ -711,6 +729,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| Some(f64::from(p.cpu)),
         max: |p| Some(f64::from(p.cpu_max)),
         missing: "",
+        note: None,
     },
     HistoryMetric {
         name: "memory",
@@ -718,34 +737,39 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| Some(f64::from(p.memory)),
         max: |p| Some(f64::from(p.memory_max)),
         missing: "",
+        note: None,
     },
     HistoryMetric {
         name: "disk_read",
         unit: "bytes per second",
-        value: |p| Some(p.disk_read_bps),
-        max: |p| Some(p.disk_read_bps),
-        missing: "",
+        value: |p| p.disk_read_bps,
+        max: |p| p.disk_read_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: DISK_NOTE,
     },
     HistoryMetric {
         name: "disk_write",
         unit: "bytes per second",
-        value: |p| Some(p.disk_write_bps),
-        max: |p| Some(p.disk_write_bps),
-        missing: "",
+        value: |p| p.disk_write_bps,
+        max: |p| p.disk_write_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: DISK_NOTE,
     },
     HistoryMetric {
         name: "network_receive",
         unit: "bytes per second",
-        value: |p| Some(p.net_rx_bps),
-        max: |p| Some(p.net_rx_bps),
-        missing: "",
+        value: |p| p.net_rx_bps,
+        max: |p| p.net_rx_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: None,
     },
     HistoryMetric {
         name: "network_send",
         unit: "bytes per second",
-        value: |p| Some(p.net_tx_bps),
-        max: |p| Some(p.net_tx_bps),
-        missing: "",
+        value: |p| p.net_tx_bps,
+        max: |p| p.net_tx_bps,
+        missing: "Dyno did not measure this in this range.",
+        note: None,
     },
     HistoryMetric {
         name: "gpu",
@@ -753,6 +777,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.gpu.map(f64::from),
         max: |p| p.gpu.map(f64::from),
         missing: "Dyno has no GPU readings in this range: this computer's graphics card is not measured, or Dyno was not running.",
+        note: None,
     },
     HistoryMetric {
         name: "temperature",
@@ -760,6 +785,7 @@ const METRICS: [HistoryMetric; 8] = [
         value: |p| p.temperature.map(f64::from),
         max: |p| p.temperature.map(f64::from),
         missing: "Dyno has no temperature readings in this range: this computer does not report them, or they need administrator readings.",
+        note: None,
     },
 ];
 
@@ -813,6 +839,7 @@ fn history(calls: &Arc<dyn AgentCalls>, args: &Value) -> Result<Value, ToolError
         "toMs": h.to.millis(),
         "resolutionMs": h.resolution_ms.saturating_mul(i64::try_from(per_bucket).unwrap_or(1)),
         "points": points,
+        "note": metric.note,
     }))
 }
 
@@ -841,13 +868,14 @@ fn sensors(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         }
         Reading::Unavailable(why) => not_available(&with_via(why, &l.via.temperatures)),
     };
-    let battery = reading(&s.battery, |b| {
+    let battery = s.battery().map_or_else(not_available, |b| {
         json!({
             "chargePercent": r1(f64::from(b.charge)),
-            "pluggedIn": b.source == PowerSource::Ac,
+            "pluggedIn": s.on_battery().value().map(|on| !on),
             "healthPercent": r1(f64::from(b.health)),
             "cycles": b.cycles,
             "secondsToEmpty": b.seconds_to_empty,
+            "note": b.missing,
         })
     });
     let gpu = reading(

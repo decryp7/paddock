@@ -204,18 +204,23 @@ mod tests {
     #[test]
     fn the_heartbeat_beats_on_its_own_until_it_is_dropped_and_stops_when_the_pipe_does() {
         let (tx, rx) = mpsc::channel();
+        // clock: data — the pace of the beats
         let hb = Heartbeat::start(Duration::from_millis(5), move || tx.send(()).is_ok());
         // Three beats arrive with nobody else doing anything: it needs no measuring thread.
         for _ in 0..3 {
-            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         }
         drop(hb);
         // Dropping joined the thread, which dropped the sender: nothing more can arrive.
         assert!(rx.try_iter().count() < 1_000);
-        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        assert_eq!(
+            rx.recv_timeout(paddock_testkit::HANG_GUARD),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
         // A beat that cannot write ends the thread by itself.
         let (tx2, rx2) = mpsc::channel::<()>();
         drop(rx2);
+        // clock: data — the pace of the beats
         let hb = Heartbeat::start(Duration::from_millis(1), move || tx2.send(()).is_ok());
         drop(hb);
     }
@@ -223,7 +228,9 @@ mod tests {
     #[test]
     fn the_first_beat_is_at_once() {
         let (tx, rx) = mpsc::channel();
+        // clock: data — an interval longer than any test
         let _hb = Heartbeat::start(Duration::from_secs(3600), move || tx.send(()).is_ok());
-        rx.recv_timeout(Duration::from_secs(10)).expect("a beat before the first interval");
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("a beat before the first interval");
     }
 }

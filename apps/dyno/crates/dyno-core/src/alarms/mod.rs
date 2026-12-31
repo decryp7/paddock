@@ -6,6 +6,7 @@
 
 pub mod custom;
 pub mod feed;
+pub mod names;
 pub mod stats;
 
 use crate::health::Severity;
@@ -14,15 +15,13 @@ use crate::widgets::Metric;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-pub use feed::Observation;
+pub use feed::{Condition, Observation};
 pub use stats::{AlarmStats, Suggestion, SuggestionKind};
 
 /// Longest key, rule, title, detail and note, in characters.
 pub const MAX_TEXT: usize = 200;
 /// Most notes on one alarm.
 pub const MAX_NOTES: usize = 20;
-/// Most acknowledge times kept for the statistics.
-const MAX_ACK_SAMPLES: usize = 1_000;
 
 /// Where an alarm is in its life (ISA-18.2: active/unacknowledged, active/acknowledged, return-to-normal/unacknowledged,
 /// normal).
@@ -110,6 +109,9 @@ pub struct Alarm {
     pub last_seen: Timestamp,
     /// How many times it was observed (deduplicated).
     pub repeat_count: u32,
+    /// How often the condition began, the first time included. 0 for one that Dyno 1.1.0 saved: it did not write that down.
+    #[serde(default)]
+    pub times_begun: u32,
     /// The latest value of the measured thing, when there is one.
     pub current_value: Option<f64>,
     /// The metric to chart around `first_seen`.
@@ -122,12 +124,28 @@ pub struct Alarm {
     pub cleared_at: Option<Timestamp>,
     /// Shelved: kept out of the way until then.
     pub shelved: Option<Shelf>,
+    /// Since when it is shelved. `None` also for one that Dyno 1.1.0 shelved: it did not write that down.
+    pub shelved_at: Option<Timestamp>,
     /// The rule is muted: recorded, never announced.
     pub muted: bool,
     /// Flagged because it flips on and off too often.
     pub chattering: bool,
     /// The agent clears the alarm itself at this time (for one-off events).
     pub expires_at: Option<Timestamp>,
+    /// The value can't be read since then, so nobody knows whether the condition still holds.
+    pub not_known_since: Option<Timestamp>,
+}
+
+/// The alarms that were asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AlarmList {
+    /// The ones that could be read, newest first.
+    pub alarms: Vec<Alarm>,
+    /// Why others may be missing, one sentence each.
+    pub not_read: Vec<String>,
+    /// The agent reads the store again by itself, so another answer can come. Not so for a saved alarm that is damaged: that one stays so.
+    pub tries_again: bool,
 }
 
 impl Alarm {
@@ -141,7 +159,7 @@ impl Alarm {
     }
 }
 
-/// Notifications held back during the night.
+/// Notifications held back during the night. Critical alarms always announce themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct QuietHours {
@@ -151,8 +169,6 @@ pub struct QuietHours {
     pub start_minute: u16,
     /// End, minutes after local midnight (0-1439); an end before the start wraps past midnight.
     pub end_minute: u16,
-    /// Critical alarms still announce themselves.
-    pub critical_bypass: bool,
 }
 
 impl Default for QuietHours {
@@ -161,7 +177,6 @@ impl Default for QuietHours {
             enabled: false,
             start_minute: 22 * 60,
             end_minute: 7 * 60,
-            critical_bypass: true,
         }
     }
 }
@@ -252,6 +267,13 @@ pub enum AlarmEvent {
         /// When.
         at: Timestamp,
     },
+    /// Nobody can tell whether the condition still holds.
+    NotKnown {
+        /// The condition's identity.
+        key: String,
+        /// When.
+        at: Timestamp,
+    },
     /// Acknowledge these alarms.
     Acknowledge {
         /// The alarm ids.
@@ -289,7 +311,7 @@ pub enum AlarmEvent {
         /// When.
         at: Timestamp,
     },
-    /// The machine restarted: reboot-length shelves end.
+    /// The computer started at that time: what was shelved until its restart before then comes back.
     Rebooted {
         /// When.
         at: Timestamp,
@@ -306,6 +328,8 @@ pub enum ChangeKind {
     Repeated,
     /// The condition went away.
     Returned,
+    /// Its value can't be read any more: whether the condition holds is not known.
+    NotKnown,
     /// Acknowledged.
     Acknowledged,
     /// Shelved.
@@ -353,8 +377,6 @@ pub struct AlarmEngine {
     alarms: Vec<Alarm>,
     muted_rules: BTreeSet<String>,
     transitions: HashMap<String, VecDeque<Timestamp>>,
-    raises: HashMap<String, u32>,
-    acks: VecDeque<(String, i64)>,
     next_id: u64,
 }
 
@@ -368,8 +390,6 @@ impl AlarmEngine {
             alarms: Vec::new(),
             muted_rules: BTreeSet::new(),
             transitions: HashMap::new(),
-            raises: HashMap::new(),
-            acks: VecDeque::new(),
             next_id: 1,
         }
     }
@@ -378,12 +398,6 @@ impl AlarmEngine {
     pub fn restore(config: AlarmConfig, zone: Zone, alarms: Vec<Alarm>, muted_rules: Vec<String>) -> AlarmEngine {
         let mut e = AlarmEngine::new(config, zone);
         e.next_id = alarms.iter().map(|a| a.id).max().map_or(1, |m| m.saturating_add(1));
-        for a in &alarms {
-            *e.raises.entry(a.rule.clone()).or_insert(0) += 1;
-            if let Some(ack) = a.acknowledged_at {
-                e.note_ack(&a.rule, ack.since(a.first_seen));
-            }
-        }
         e.alarms = alarms;
         e.muted_rules = muted_rules.into_iter().collect();
         e
@@ -426,21 +440,22 @@ impl AlarmEngine {
         self.muted_rules.iter().cloned().collect()
     }
 
-    /// The statistics over what the engine knows.
-    pub fn stats(&self, now: Timestamp) -> AlarmStats {
-        stats::compute(&self.alarms, &self.raises, &self.acks, now)
+    /// Every alarm that is kept, in no order.
+    pub fn kept(&self) -> impl Iterator<Item = &Alarm> {
+        self.alarms.iter()
     }
 
-    fn note_ack(&mut self, rule: &str, ms: i64) {
-        if self.acks.len() >= MAX_ACK_SAMPLES {
-            self.acks.pop_front();
+    /// The statistics over what the engine knows. `own`: the person's rules, for their names.
+    pub fn stats(&self, own: &[custom::CustomAlertRule]) -> AlarmStats {
+        AlarmStats {
+            muted: self.muted_rules(),
+            ..stats::compute(&self.alarms, own)
         }
-        self.acks.push_back((rule.to_string(), ms.max(0)));
     }
 
     fn quiet(&self, at: Timestamp, severity: Severity) -> bool {
         let q = self.config.quiet;
-        q.contains(local_minute(at, self.zone.as_ref())) && !(q.critical_bypass && severity == Severity::Critical)
+        q.contains(local_minute(at, self.zone.as_ref())) && severity != Severity::Critical
     }
 
     fn record_transition(&mut self, key: &str, at: Timestamp) -> bool {
@@ -478,6 +493,7 @@ impl AlarmEngine {
                 at,
             } => self.raise(rule, key, severity, title, detail, value, metric, ttl_ms, at),
             AlarmEvent::Return { key, at } => self.returned(&key, at),
+            AlarmEvent::NotKnown { key, at } => self.not_known(&key, at),
             AlarmEvent::Acknowledge { ids, at } => self.acknowledge(&ids, at),
             AlarmEvent::Shelve { id, how, at } => self.shelve(id, how, at),
             AlarmEvent::Unshelve { id } => self.unshelve(id),
@@ -527,10 +543,12 @@ impl AlarmEngine {
                 a.current_value = value.or(a.current_value);
                 a.metric = metric.or(a.metric.take());
                 a.expires_at = expires.or(a.expires_at);
+                a.not_known_since = None;
                 a.muted = muted;
                 if reactivated {
                     a.state = AlarmState::Active;
                     a.cleared_at = None;
+                    a.times_begun = a.times_begun.max(1).saturating_add(1);
                 }
                 a.severity = a.severity.max(severity);
                 if !title.is_empty() {
@@ -541,9 +559,6 @@ impl AlarmEngine {
                 a.chattering = chatter;
                 let snapshot = a.clone();
                 let notify = (escalated || reactivated) && self.may_notify(&snapshot, at);
-                if reactivated {
-                    *self.raises.entry(rule).or_insert(0) += 1;
-                }
                 out.push(Self::change(ChangeKind::Repeated, &snapshot, notify, at));
                 if newly_chattering {
                     out.push(Self::change(ChangeKind::Chattering, &snapshot, false, at));
@@ -559,7 +574,7 @@ impl AlarmEngine {
                 self.next_id += 1;
                 let a = Alarm {
                     id,
-                    rule: rule.clone(),
+                    rule,
                     key,
                     severity,
                     state: AlarmState::Active,
@@ -568,18 +583,20 @@ impl AlarmEngine {
                     first_seen: at,
                     last_seen: at,
                     repeat_count: 1,
+                    times_begun: 1,
                     current_value: value,
                     metric,
                     notes: Vec::new(),
                     acknowledged_at: None,
                     cleared_at: None,
                     shelved: None,
+                    shelved_at: None,
                     muted,
                     chattering: chatter,
                     expires_at: expires,
+                    not_known_since: None,
                 };
                 let notify = self.may_notify(&a, at);
-                *self.raises.entry(rule).or_insert(0) += 1;
                 out.push(Self::change(ChangeKind::Raised, &a, notify, at));
                 if chatter {
                     out.push(Self::change(ChangeKind::Chattering, &a, false, at));
@@ -611,14 +628,26 @@ impl AlarmEngine {
             _ => AlarmState::ClearedUnacknowledged,
         };
         a.cleared_at = Some(at);
+        a.not_known_since = None;
         let snapshot = a.clone();
         self.record_transition(key, at);
         vec![Self::change(ChangeKind::Returned, &snapshot, false, at)]
     }
 
+    /// The alarm stays as it is, and tells nobody anew. Only the first time is a change.
+    fn not_known(&mut self, key: &str, at: Timestamp) -> Vec<AlarmChange> {
+        let holding = self.alarms.iter_mut().find(|a| a.key == key && a.state.holds());
+        match holding {
+            Some(a) if a.not_known_since.is_none() => {
+                a.not_known_since = Some(at);
+                vec![Self::change(ChangeKind::NotKnown, a, false, at)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn acknowledge(&mut self, ids: &[u64], at: Timestamp) -> Vec<AlarmChange> {
         let mut out = Vec::new();
-        let mut samples = Vec::new();
         for a in self.alarms.iter_mut().filter(|a| ids.contains(&a.id)) {
             let next = match a.state {
                 AlarmState::Active => AlarmState::Acknowledged,
@@ -627,11 +656,7 @@ impl AlarmEngine {
             };
             a.state = next;
             a.acknowledged_at = Some(at);
-            samples.push((a.rule.clone(), at.since(a.first_seen)));
             out.push(Self::change(ChangeKind::Acknowledged, a, false, at));
-        }
-        for (rule, ms) in samples {
-            self.note_ack(&rule, ms);
         }
         out
     }
@@ -646,7 +671,7 @@ impl AlarmEngine {
         };
         match self.alarms.iter_mut().find(|a| a.id == id && a.state.is_open()) {
             Some(a) => {
-                a.shelved = Some(shelf);
+                (a.shelved, a.shelved_at) = (Some(shelf), Some(at));
                 vec![Self::change(ChangeKind::Shelved, a, false, at)]
             }
             None => Vec::new(),
@@ -656,7 +681,7 @@ impl AlarmEngine {
     fn unshelve(&mut self, id: u64) -> Vec<AlarmChange> {
         match self.alarms.iter_mut().find(|a| a.id == id && a.shelved.is_some()) {
             Some(a) => {
-                a.shelved = None;
+                (a.shelved, a.shelved_at) = (None, None);
                 let at = a.last_seen;
                 vec![Self::change(ChangeKind::Unshelved, a, false, at)]
             }
@@ -702,8 +727,10 @@ impl AlarmEngine {
 
     fn rebooted(&mut self, at: Timestamp) -> Vec<AlarmChange> {
         let mut out = Vec::new();
-        for a in self.alarms.iter_mut().filter(|a| a.shelved == Some(Shelf::UntilReboot)) {
-            a.shelved = None;
+        // Shelved at a time that nobody wrote down: better an alarm that comes back too early than one that never does.
+        let before = |a: &&mut Alarm| a.shelved == Some(Shelf::UntilReboot) && a.shelved_at.is_none_or(|t| t < at);
+        for a in self.alarms.iter_mut().filter(before) {
+            (a.shelved, a.shelved_at) = (None, None);
             out.push(Self::change(ChangeKind::Unshelved, a, false, at));
         }
         out
@@ -715,7 +742,7 @@ impl AlarmEngine {
         let mut out = Vec::new();
         for a in &mut self.alarms {
             if matches!(a.shelved, Some(Shelf::Until(t)) if now >= t) {
-                a.shelved = None;
+                (a.shelved, a.shelved_at) = (None, None);
                 out.push(Self::change(ChangeKind::Unshelved, a, false, now));
             }
         }
@@ -866,6 +893,37 @@ mod tests {
         e.alarm(id).unwrap().state
     }
 
+    /// Not known is not normal: the alarm stays open, is told to nobody anew, and says since when.
+    #[test]
+    fn an_alarm_whose_value_cannot_be_read_stays_and_says_since_when() {
+        let mut e = AlarmEngine::new(AlarmConfig::default(), utc());
+        let unread = |at| AlarmEvent::NotKnown {
+            key: "cpu:a".into(),
+            at: Timestamp(at),
+        };
+        assert!(e.apply(unread(1)).is_empty(), "no new alarm because of it");
+        e.apply(raise("cpu:a", Severity::Warning, 1_000));
+        let c = e.apply(unread(2_000));
+        assert_eq!((c.len(), c[0].kind, c[0].notify), (1, ChangeKind::NotKnown, false));
+        assert_eq!(
+            (c[0].alarm.state, c[0].alarm.not_known_since),
+            (AlarmState::Active, Some(Timestamp(2_000)))
+        );
+        assert!(e.apply(unread(3_000)).is_empty(), "said once, with its first moment");
+        assert_eq!(e.alarms()[0].not_known_since, Some(Timestamp(2_000)));
+        assert_eq!(e.apply(raise("cpu:a", Severity::Warning, 4_000))[0].alarm.not_known_since, None);
+        e.apply(unread(5_000));
+        let back = &e.apply(ret("cpu:a", 6_000))[0];
+        assert_eq!((back.kind, back.alarm.not_known_since), (ChangeKind::Returned, None));
+        assert!(e.apply(unread(7_000)).is_empty(), "it is over");
+        // A muted rule is known by its name when no alarm of it is open.
+        e.apply(AlarmEvent::Mute {
+            rule: "disk".into(),
+            muted: true,
+        });
+        assert_eq!(e.stats(&[]).muted, ["disk"]);
+    }
+
     #[test]
     fn lifecycle_follows_isa_18_2() {
         let mut e = AlarmEngine::new(AlarmConfig::default(), utc());
@@ -970,7 +1028,12 @@ mod tests {
         });
         assert!(e.alarm(id).unwrap().is_shelved(Timestamp(i64::MAX)));
         assert!(e.tick(Timestamp(100 * DAY)).is_empty());
+        assert!(
+            e.apply(AlarmEvent::Rebooted { at: Timestamp(0) }).is_empty(),
+            "no restart since then"
+        );
         assert_eq!(e.apply(AlarmEvent::Rebooted { at: Timestamp(5) })[0].kind, ChangeKind::Unshelved);
+        assert!(!e.alarm(id).unwrap().is_shelved(Timestamp(6)));
         assert!(e
             .apply(AlarmEvent::Shelve {
                 id: 999,
@@ -1025,18 +1088,32 @@ mod tests {
         assert_eq!(notes[MAX_NOTES - 1].text, format!("note {}", MAX_NOTES + 2));
     }
 
+    /// Critical alarms always get through (roadmap 1968). A settings file of an earlier Dyno may say otherwise.
     #[test]
-    fn quiet_hours_with_critical_bypass() {
+    fn quiet_hours_are_kept() {
+        let quiet = |text| -> QuietHours { serde_json::from_str(text).unwrap() };
+        for quiet in [quiet(r#"{"enabled":true}"#), quiet(r#"{"enabled":true,"criticalBypass":false}"#)] {
+            let mut e = AlarmEngine::new(
+                AlarmConfig {
+                    quiet,
+                    ..AlarmConfig::default()
+                },
+                utc(),
+            );
+            let mut told = |key, severity| e.apply(raise(key, severity, 23 * HOUR))[0].notify;
+            assert!(!told("a:1", Severity::Info) && !told("b:1", Severity::Warning));
+            assert!(told("c:1", Severity::Critical), "{quiet:?}");
+        }
+    }
+
+    #[test]
+    fn quiet_hours_follow_the_local_time() {
         let mut cfg = AlarmConfig::default();
         cfg.quiet.enabled = true; // 22:00 - 07:00
         let mut e = AlarmEngine::new(cfg, utc());
         let night = 23 * HOUR;
         assert!(!e.apply(raise("a:1", Severity::Warning, night))[0].notify);
-        assert!(e.apply(raise("b:1", Severity::Critical, night))[0].notify, "critical bypasses");
         assert!(e.apply(raise("c:1", Severity::Warning, 12 * HOUR))[0].notify);
-        cfg.quiet.critical_bypass = false;
-        e.set_config(cfg);
-        assert!(!e.apply(raise("d:1", Severity::Critical, night))[0].notify);
         // In UTC+3, 20:00 UTC is 23:00 local.
         let mut e = AlarmEngine::new(cfg, FixedZone::shared(3 * 60));
         assert!(!e.apply(raise("e:1", Severity::Warning, 20 * HOUR))[0].notify);
@@ -1044,7 +1121,6 @@ mod tests {
             enabled: true,
             start_minute: 60,
             end_minute: 120,
-            critical_bypass: true,
         };
         assert!(q.contains(61) && !q.contains(120) && !q.contains(0));
         assert!(!QuietHours {
@@ -1154,19 +1230,11 @@ mod tests {
             at: Timestamp(500),
         });
         let r = AlarmEngine::restore(AlarmConfig::default(), utc(), e.alarms(), e.muted_rules());
-        assert_eq!(r.stats(Timestamp(0)).mean_time_to_acknowledge_ms, Some(499));
+        assert_eq!(r.stats(&[]).mean_time_to_acknowledge_ms, Some(499));
         assert_eq!(r.alarms().len(), 1);
         assert_eq!(r.muted_rules(), vec!["a".to_string()]);
         let mut r = r;
         assert_eq!(r.apply(raise("b:1", Severity::Info, 2))[0].alarm.id, 2);
-        for i in 0..MAX_ACK_SAMPLES + 5 {
-            let c = r.apply(raise(&format!("ack:{i}"), Severity::Info, 10 + i as i64));
-            r.apply(AlarmEvent::Acknowledge {
-                ids: vec![c[0].alarm.id],
-                at: Timestamp(20 + i as i64),
-            });
-        }
-        assert!(r.stats(Timestamp(0)).mean_time_to_acknowledge_ms.is_some());
         let c = AlarmConfig {
             chatter_transitions: 0,
             chatter_window_minutes: 0,

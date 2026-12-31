@@ -28,7 +28,6 @@ pub fn connect(endpoint: &str, token: &Token) -> Result<Connection, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn a_client_of_the_same_protocol_connects_and_another_major_is_refused_with_what_to_update() {
@@ -37,11 +36,11 @@ mod tests {
         let e = endpoint.clone();
         let t = token.clone();
         let ok = std::thread::spawn(move || connect(&e, &t));
-        assert!(host.accept(Duration::from_secs(10)).is_ok());
+        assert!(host.accept(paddock_testkit::HANG_GUARD).is_ok());
         assert!(ok.join().unwrap().is_ok());
         let newer = ProtocolVersion::new(WIRE_MAJOR + 1, 0);
         let bad = std::thread::spawn(move || Client::connect(&endpoint, &token, limit(), newer));
-        assert!(matches!(host.accept(Duration::from_secs(10)), Err(IpcError::Version(m)) if m.contains("update")));
+        assert!(matches!(host.accept(paddock_testkit::HANG_GUARD), Err(IpcError::Version(m)) if m.contains("update")));
         assert!(matches!(bad.join().unwrap(), Err(IpcError::Version(_))));
         assert_eq!(limit().get(), MAX_FRAME);
     }
