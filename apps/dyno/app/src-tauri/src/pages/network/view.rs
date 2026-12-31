@@ -13,7 +13,6 @@ use dyno_core::network_traffic::OthersTraffic;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::read_via::ReadVia;
 use gpui::button::{Button, IconButton, Kind};
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::component::IconName;
 use gpui::field::Field;
@@ -21,6 +20,7 @@ use gpui::number::Region;
 use gpui::table::{Event, Table};
 use gpui::theme::Theme;
 use gpui::tip::tip;
+use gpui::toggle::Checkbox;
 use gpui::{
     div, px, AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,

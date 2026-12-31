@@ -90,6 +90,12 @@ type Shown = Arc<Mutex<Vec<PathBuf>>>;
 fn start() -> (Running, Dirs, paddock_testkit::PrivateTemp, Shown) {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
+    let (running, shown) = start_in(&dirs, tmp.path());
+    (running, dirs, tmp, shown)
+}
+
+/// The agent over what it left in `dirs`, with one disk at `volume`.
+fn start_in(dirs: &Dirs, volume: &std::path::Path) -> (Running, Shown) {
     let fake = Fake::new();
     let shown: Shown = Arc::default();
     let record = shown.clone();
@@ -101,11 +107,11 @@ fn start() -> (Running, Dirs, paddock_testkit::PrivateTemp, Shown) {
         Ok(())
     });
     let ports = DiskPorts {
-        volumes: Arc::new(OneVolume(tmp.path().to_path_buf())),
+        volumes: Arc::new(OneVolume(volume.to_path_buf())),
         access: Arc::new(NoAccess(true)),
     };
     let running = Running::start_with(dirs.clone(), fake.platform(), Box::new(fake.clone()), reveal, ports).unwrap();
-    (running, dirs, tmp, shown)
+    (running, shown)
 }
 
 /// The final status of the scan's current pass. The agent never drops a final state, and the wait is on the scan itself, so
@@ -398,5 +404,41 @@ fn the_volume_list_is_asked_for_in_the_background_and_never_holds_other_requests
     };
     assert_eq!(v.items().unwrap().len(), 1);
     drop(peer);
+    running.stop();
+}
+
+/// The maps could not be deleted when the person switched saving off. The next start does it.
+#[test]
+fn a_start_with_saving_switched_off_forgets_the_maps_that_stayed() {
+    let (running, dirs, tmp, _) = start();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.bin"), vec![1u8; 10]).unwrap();
+    let path = std::fs::canonicalize(work).unwrap().to_string_lossy().into_owned();
+    let target = DiskTarget::Folder { path };
+    let peer = connect(&dirs).unwrap().0;
+    let Reply::DiskScan(scan) = ask(&peer, Request::StartDiskScan { target, replaces: None }).unwrap() else {
+        panic!("a scan status")
+    };
+    drop(peer);
+    running.shared.disk.wait_finished(scan.scan).unwrap();
+    running.shared.cache.as_ref().unwrap().flush();
+    let lists = |running: Running, saves: bool| {
+        running.stop();
+        let settings = serde_json::json!({ "disk": { "savedMaps": { "enabled": saves } } });
+        std::fs::write(dirs.settings(), settings.to_string()).unwrap();
+        let running = start_in(&dirs, tmp.path()).0;
+        let peer = connect(&dirs).unwrap().0;
+        let Reply::DiskScans(all) = ask(&peer, Request::DiskScans).unwrap() else {
+            panic!("scans")
+        };
+        (running, all.len())
+    };
+    let (running, offered) = lists(running, true);
+    assert_eq!(offered, 1, "it is offered again");
+    let (running, offered) = lists(running, false);
+    assert_eq!(offered, 0);
+    let (running, offered) = lists(running, true);
+    assert_eq!(offered, 0, "it isn't only hidden");
     running.stop();
 }

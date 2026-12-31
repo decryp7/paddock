@@ -10,6 +10,7 @@ use gpui::focus::{self, Held};
 use gpui::keys;
 use gpui::menu;
 use gpui::prelude::FluentBuilder;
+use gpui::press::Clicks;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::tip::tip;
@@ -383,8 +384,9 @@ impl Palette {
             Some(icon) => Some(icon.clone()),
             None => thing.checked.then(|| Icon::new(IconName::Check)),
         };
+        let accepts = cx.listener(move |palette: &mut Self, _: &gpui::ClickEvent, window, cx| palette.accept(row, window, cx));
         div()
-            .id(("palette-row", row))
+            .id(SharedString::from(id.clone()))
             .debug_selector(move || id)
             .relative()
             .flex()
@@ -403,7 +405,7 @@ impl Palette {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |palette, _, window, cx| palette.accept(row, window, cx)))
+            .clicks(format!("{} {}", thing.label, thing.off), accepts)
             .child(
                 div()
                     .w(px(20.0))
@@ -531,9 +533,9 @@ impl Palette {
             .justify_center()
             .items_start()
             .pt(look.layout.title_bar_height + look.space.s4)
-            .on_click(cx.listener(|palette, _, window, cx| palette.close(window, cx)))
+            .clicks("close", cx.listener(|palette, _, window, cx| palette.close(window, cx)))
             // A click in the palette isn't one beside it.
-            .child(div().id("palette-place").on_click(|_, _, cx| cx.stop_propagation()).child(palette))
+            .child(div().id("palette-place").clicks("nothing", |_, _, _| {}).child(palette))
             .into_any_element()
     }
 }

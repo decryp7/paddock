@@ -34,13 +34,16 @@ pub(super) fn looks_each<Q: Question, V: 'static>(each: Duration, asked: &Entity
     })
 }
 
-/// The job is over, however it ended.
-pub(super) struct Over;
+/// The job is over.
+pub(super) struct Over {
+    /// It did all that was asked. Else it failed or somebody stopped it.
+    pub(super) done: bool,
+}
 
 /// At most one job, with the sentence that says what it does.
 #[derive(Default)]
 pub(super) struct Doing {
-    says: Option<&'static str>,
+    does: Option<(JobSpec, &'static str)>,
     waits: Option<Task<()>>,
     shown: Option<Entity<One>>,
     /// How the last one ended, when that needs words.
@@ -55,12 +58,17 @@ impl Doing {
         self.waits.is_some()
     }
 
+    /// What it does just now.
+    pub(super) fn at_work(&self) -> Option<&JobSpec> {
+        self.does.as_ref().map(|(spec, _)| spec)
+    }
+
     /// Has the agent do it. `says` stands above its progress. While another one is at work nothing begins.
     pub(super) fn begins(&mut self, spec: JobSpec, says: &'static str, cx: &mut Context<Self>) {
         if self.is_at_work() {
             return;
         }
-        (self.says, self.ended) = (Some(says), None);
+        (self.does, self.ended) = (Some((spec.clone(), says)), None);
         let begun = job::run(spec, |_| Some(()), Told::HowItEnded, cx);
         self.waits = Some(cx.spawn(async move |this, cx| {
             let ended = match begun.await {
@@ -80,8 +88,9 @@ impl Doing {
             };
             // conformance: dropped-error — the program ends
             let _ = this.update(cx, |this, cx| {
+                let done = ended.is_none();
                 *this = Self { ended, ..Self::default() };
-                cx.emit(Over);
+                cx.emit(Over { done });
                 cx.notify();
             });
         }));
@@ -94,7 +103,7 @@ impl Doing {
         if self.is_at_work() {
             let quiet = cancel.map(|words| said(t.text.label, words).text_color(t.colors.text_muted));
             let begins = self.shown.is_none().then(|| said(t.text.body, "Starting…"));
-            let says = self.says.map(|words| said(t.text.body, words));
+            let says = self.does.as_ref().map(|(_, words)| said(t.text.body, *words));
             return Some(
                 column(t.space.s2)
                     .children(says)

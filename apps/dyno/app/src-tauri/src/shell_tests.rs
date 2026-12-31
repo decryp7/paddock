@@ -1277,3 +1277,14 @@ fn a_new_connection_reads_what_the_shell_draws() {
         .set_items(vec![ItemSpec::new("p", Metric::Process("busy".into()), Glyph::Number)]);
     assert_eq!(rig.link.wanted_detail(), LiveDetail::Summary);
 }
+
+/// An AppImage may lie in another place at each start, or have the next version's name.
+#[test]
+fn at_the_start_the_login_entry_follows_an_appimage_that_was_moved() {
+    for (in_appimage, on, follows) in [(true, true, true), (true, false, false), (false, true, false)] {
+        let s = stage_with(|login| FakeLogin { in_appimage, ..login });
+        s.saves(on).unwrap();
+        let did = |what: &str| crate::testrig::noted(&s.login.log).iter().any(|l| l == what);
+        assert_eq!(did("app item follow"), follows, "in an AppImage: {in_appimage}, on: {on}");
+    }
+}

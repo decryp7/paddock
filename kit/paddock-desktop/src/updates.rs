@@ -18,12 +18,12 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::switch::Switch;
 use gpui::number::{Region, Thousand};
 use gpui::prelude::FluentBuilder;
 use gpui::select::selectable;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement, Render, Result, SharedString,
     Styled, Task, Window, div, px, relative,

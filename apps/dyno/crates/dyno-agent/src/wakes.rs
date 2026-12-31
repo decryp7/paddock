@@ -18,7 +18,9 @@ use dyno_core::power::schedule::{
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::Timestamp;
 use dyno_core::wake::{WakeEntry, WakeScheduler, WakeTag};
+use paddock_jobs::JobError;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -50,6 +52,28 @@ fn internal(m: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Internal, m)
 }
 
+/// A wake that may have stayed in the system.
+struct Left {
+    why: String,
+    /// The last one that was planned; it does no more after that. `None`: that is not known.
+    until: Option<Timestamp>,
+}
+
+impl Left {
+    fn is_over(&self, now: Timestamp) -> bool {
+        self.until.is_some_and(|until| until <= now)
+    }
+}
+
+/// While the helper leaves; however that ends, it is over then.
+struct Leaves<'a>(&'a AtomicBool);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The scheduled wakes.
 pub struct WakeCentre {
     local: Option<Arc<dyn WakeScheduler>>,
@@ -61,6 +85,10 @@ pub struct WakeCentre {
     /// Held by every change of the saved schedules and every sync of the OS wakes, from the first read to the last write: a sync that
     /// listed the OS wakes after a change had been saved, with the schedules it read before, cancelled the changed schedule's wake.
     exclusive: Mutex<()>,
+    /// The helper is on its way out, so nothing is set through it.
+    leaves: AtomicBool,
+    /// Why a wake may still be set by a helper that is gone.
+    left: Mutex<Option<Left>>,
     wait: (Mutex<bool>, Condvar),
 }
 
@@ -73,6 +101,8 @@ impl WakeCentre {
             failures: Mutex::new(HashMap::new()),
             said: Mutex::new(HashMap::new()),
             exclusive: Mutex::new(()),
+            leaves: AtomicBool::new(false),
+            left: Mutex::new(None),
             wait: (Mutex::new(false), Condvar::new()),
         }
     }
@@ -142,6 +172,9 @@ impl WakeCentre {
     /// Who sets the wakes now, or why nobody can. That stands in the log.
     fn scheduler(&self) -> Option<(&dyn WakeScheduler, WakeRoute)> {
         let Some(local) = &self.local else {
+            if self.leaves.load(Ordering::SeqCst) {
+                return None;
+            }
             let ready = self.helper.ready().map_err(|need| match need {
                 HelperNeed::NotIncluded(why) | HelperNeed::TurnOn(why) => why,
             });
@@ -280,6 +313,79 @@ impl WakeCentre {
                 log::warn!(target: "dyno_agent::wakes", "OS wake of schedule {id} refused through the {route:?} route: {e}");
                 failures.insert(id, e.to_string());
             }
+        }
+    }
+
+    /// Does the `work` that takes the helper away. The wakes that it set would stay in the system, so they go first, and none is set until the
+    /// work is over. The schedules stay. `is_there`: whether there is a helper to begin with.
+    ///
+    /// # Errors
+    /// The work failed, or the helper is gone and a wake may still be set. That stays the answer until a helper has cleared them or the last
+    /// one is over.
+    pub fn without_any<T>(&self, shared: &Shared, is_there: bool, work: impl FnOnce() -> Result<T, JobError>) -> Result<T, JobError> {
+        let _leaves = Leaves(&self.leaves);
+        {
+            let _one_at_a_time = self.exclusive();
+            if is_there {
+                self.clears(shared);
+            }
+            self.leaves.store(true, Ordering::SeqCst);
+        }
+        let done = work()?;
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        if left.as_ref().is_some_and(|left| left.is_over(now())) {
+            *left = None;
+        }
+        match &*left {
+            None => Ok(done),
+            Some(Left { why, .. }) => Err(JobError::Failed(format!(
+                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time. \
+                 You can quit Dyno and delete it all the same."
+            ))),
+        }
+    }
+
+    /// [`clear`](Self::clear), and what stays is remembered.
+    fn clears(&self, shared: &Shared) {
+        let left = self.clear(shared).err().map(|why| {
+            log::warn!(target: "dyno_agent::wakes", "the helper goes, and a wake may still be set: {why}");
+            let planned = self
+                .schedules(shared)
+                .inspect_err(|e| log::warn!(target: "dyno_agent::wakes", "{}", e.message));
+            let last = |all: Vec<WakeSchedule>| all.iter().filter(|s| s.enabled).filter_map(|s| s.next_at).max();
+            Left {
+                why,
+                // conformance: dropped-error — said in the log above; then the last one's time is not known
+                until: planned.ok().and_then(last),
+            }
+        });
+        *self.left.lock().unwrap_or_else(PoisonError::into_inner) = left;
+    }
+
+    /// Takes away every wake that the helper set, and looks whether they are gone.
+    fn clear(&self, shared: &Shared) -> Result<(), String> {
+        if self.local.is_some() {
+            // The agent sets them itself.
+            return Ok(());
+        }
+        if let Err(HelperNeed::NotIncluded(why) | HelperNeed::TurnOn(why)) = self.helper.ready() {
+            // It doesn't answer. Where nothing is planned, nothing is set.
+            let planned = self.schedules(shared).map_err(|e| e.message)?;
+            let may_be = |s: &WakeSchedule| s.enabled && s.next_at.is_some_and(|at| at > now());
+            return if Self::enabled(shared) && planned.iter().any(may_be) {
+                Err(why)
+            } else {
+                Ok(())
+            };
+        }
+        let sets = self.helper.wakes();
+        let pending = || sets.list().map_err(|e| e.to_string());
+        for wake in pending()? {
+            sets.cancel(&wake.tag).map_err(|e| e.to_string())?;
+        }
+        match pending()?.len() {
+            0 => Ok(()),
+            left => Err(format!("The system still has {left} of them.")),
         }
     }
 
@@ -531,5 +637,18 @@ pub fn run(shared: &Arc<Shared>) {
             break;
         }
         shared.wakes.tick(shared, now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_that_was_left_is_over_after_its_time_and_never_when_that_is_not_known() {
+        let left = |until| Left { why: String::new(), until };
+        assert!(!left(Some(Timestamp(1_000))).is_over(Timestamp(999)));
+        assert!(left(Some(Timestamp(1_000))).is_over(Timestamp(1_000)));
+        assert!(!left(None).is_over(Timestamp(i64::MAX)));
     }
 }

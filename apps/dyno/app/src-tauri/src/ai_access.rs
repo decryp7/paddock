@@ -7,9 +7,7 @@ use dyno_core::names;
 use futures::channel::mpsc;
 use futures::StreamExt;
 use gpui::button::{Button, Kind};
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
-use gpui::component::switch::Switch;
 use gpui::component::Disableable;
 use gpui::field::Field;
 use gpui::number::{Region, Thousand};
@@ -17,6 +15,8 @@ use gpui::select::selectable;
 use gpui::table::{Column, Rows, Table, Width};
 use gpui::text::heard;
 use gpui::theme::Theme;
+use gpui::toggle::Checkbox;
+use gpui::toggle::Switch;
 use gpui::{
     div, px, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Window,

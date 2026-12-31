@@ -23,7 +23,7 @@ fn at_the_agent(stage: &Stage) -> Settings {
 }
 
 /// The settings window at this section, with the values of the agent.
-pub(super) fn page(stage: &Stage, section: &'static str) -> Page {
+pub(crate) fn page(stage: &Stage, section: &'static str) -> Page {
     stage.cx.update(|cx| {
         show(None, cx);
         drop(settings::show_at(section, cx));
@@ -539,4 +539,25 @@ fn check_again_asks_the_engine(cx: &mut TestAppContext) {
     assert!(page.shows("tool-install"));
     page.click("tool-again");
     stage.until("it was asked again", || page.shows("tool-again") && !page.shows("tool-install"));
+}
+
+/// In the usual window and in the smallest one.
+#[gpui::test]
+fn every_section_fits_into_its_window(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "energy");
+    let own = stage.cx.read(|cx| settings::get(cx).expect("there are some").overview().sections);
+    let all = own.into_iter().chain(super::table::sections(&Settings::default()).unwrap());
+    let (mut faults, mut looked) = (Vec::new(), 0);
+    for id in all.map(|s| s.section.id) {
+        page.click(&id);
+        for (width, height) in [(900.0, 640.0), (560.0, 400.0)] {
+            page.resize(width, height);
+            looked += 1;
+            faults.extend(page.cut_off().into_iter().map(|what| format!("{id} at {width}: {what}")));
+        }
+        page.resize(900.0, 1400.0);
+    }
+    assert!(looked >= 30, "{looked}");
+    assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
 }

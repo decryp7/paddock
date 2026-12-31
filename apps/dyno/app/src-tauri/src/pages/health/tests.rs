@@ -92,6 +92,21 @@ fn the_number_has_all_its_reasons_and_says_what_was_not_checked(cx: &mut TestApp
     assert!(main.shows("Reason 5") && main.shows(words.trim_end_matches('.')));
 }
 
+/// It goes on in the next line. Before, it ran out of its column and was cut off in the middle of a word.
+#[gpui::test]
+fn a_long_reason_stands_whole_in_its_column(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, &[]);
+    let long = "Battery: Replace in about 9 months (7 months to 11 months), and this name of it is longer than its column";
+    let mut report = report(2);
+    report.reasons[1].title = long.into();
+    answers::<Now>(&stage, Ok(report));
+    let place = |words: &str| main.bounds(words).expect("it is drawn");
+    main.resize(1024.0, 768.0);
+    assert!(place(long).right() < place("Start-up items").left(), "{:?}", place(long));
+    // A short one stands beside its badge, as before.
+    assert!(place("Reason 1").left() > place(long).left(), "{:?}", place("Reason 1"));
+}
+
 #[gpui::test]
 fn a_long_reason_goes_on_in_the_next_line(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, &[]);

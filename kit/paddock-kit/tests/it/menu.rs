@@ -1,10 +1,11 @@
 use gpui::field::{self, Choice, Chosen, Field};
 use gpui::menu::{self, At, Entry, Event};
+use gpui::press::Clicks;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, TestAppContext, Window, WindowHandle, div, point, px,
+    Render, Styled, TestAppContext, Window, WindowHandle, div, point, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -64,7 +65,7 @@ impl Render for Main {
                     .debug_selector(|| "below".into())
                     .track_focus(&self.other)
                     .size(px(100.0))
-                    .on_click(move |_, _, _| below.borrow_mut().push("below".into())),
+                    .clicks("below", move |_, _, _| below.borrow_mut().push("below".into())),
             )
             .children(menu::shown(&self.menu))
     }

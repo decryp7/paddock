@@ -402,7 +402,6 @@ fn closing_the_window_saves_what_was_typed(cx: &mut TestAppContext) {
     assert_eq!(label(&stage, 0), "Chip");
 }
 
-/// Below the list stands the popup with the values of now. Its buttons do nothing, and the popup doesn't open for it.
 #[gpui::test]
 fn the_order_is_kept_when_the_agent_starts_anew(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -441,7 +440,7 @@ fn the_fields_of_a_row_have_room_in_a_narrow_window(cx: &mut TestAppContext) {
         fields.extend(["up", "down", "remove"].map(|does| (id.clone(), does.to_owned())));
     }
     let mut lines = Vec::new();
-    for width in [980.0, 640.0] {
+    for width in [980.0, 640.0, 420.0] {
         page.resize(width, 3000.0);
         stage.cx.run_until_parked();
         let place = |name: &str| page.bounds(name).unwrap_or_else(|| panic!("{name} at {width}"));
@@ -454,11 +453,17 @@ fn the_fields_of_a_row_have_room_in_a_narrow_window(cx: &mut TestAppContext) {
                 assert!(!at.intersects(over), "{field} of {id} and {other} of {other_id} at {width}");
             }
         }
-        lines.push(place(&format!("item-{}", all[0].0)).size.height);
+        let rows = names::<MenuBar>(&stage);
+        lines.push(
+            rows.iter()
+                .map(|id| f32::from(place(&format!("item-{id}")).size.height))
+                .sum::<f32>(),
+        );
     }
-    assert!(lines[1] >= lines[0], "{lines:?}");
+    assert!(lines[2] > lines[0], "the fields go on in another line: {lines:?}");
 }
 
+/// Below the list stands the popup with the values of now. Its buttons do nothing, and the popup doesn't open for it.
 #[gpui::test]
 fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);

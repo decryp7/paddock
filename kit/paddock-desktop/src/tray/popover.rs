@@ -4,6 +4,7 @@ use super::{Place, Tray, now};
 use crate::screens;
 use crate::windows::{self, OpenError};
 use gpui::base::Root;
+use gpui::press::Clicks;
 use gpui::theme::Theme;
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
@@ -247,7 +248,7 @@ impl Render for Body {
             .track_focus(&self.focus)
             .on_action(|_: &Leave, _, cx| close_popover(cx))
             // Whoever clicks beside the card means what is behind.
-            .on_click(|_, _, cx| close_popover(cx))
+            .clicks("close", |_, _, cx| close_popover(cx))
             .child(gpui::focus::base(window, cx));
         if self.below {
             body.child(card).child(free)

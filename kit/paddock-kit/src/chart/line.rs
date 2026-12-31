@@ -207,7 +207,6 @@ impl Line {
     /// Where the cursor stands at the reading of this time: in the middle of its column, as far as that is seen. `None`: there is no such
     /// reading, or it is not seen.
     pub(super) fn cell_x(&self, at: i64, axis: &Axis, width: f32) -> Option<f32> {
-        self.readings.binary_search_by_key(&at, |r| r.at).ok()?;
         let (_, left, right) = self.spans(axis, width).find(|(r, ..)| r.at == at)?;
         (right >= 0.0 && left <= width).then(|| ((left + right) / 2.0).clamp(0.0, width))
     }

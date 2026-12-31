@@ -597,6 +597,12 @@ impl Shell {
                 if let Err(e) = login::remove_stale_app_item(wanted, self.login.autostart().as_mut()) {
                     log::warn!(target: "dyno", Error = e.as_str(); "Start at login is off but the app's own login item could not be removed. Turn Start at login on and off in Settings.")
                 }
+                // The AppImage may have another place or name now.
+                if wanted && self.login.in_appimage() {
+                    if let Err(e) = self.login.autostart().follow() {
+                        log::warn!(target: "dyno", Error = e.as_str(); "Start at login is on, and whether its entry names this AppImage is not known. Turn Start at login off and on in Settings.")
+                    }
+                }
                 // Where the settings say "start at login", the first run registers it once. The start already tried it before the
                 // agent started; this is the same function, once per process, so a failed try is not repeated here.
                 login::run_first_run(self.login.as_ref(), &self.ops, link, true);
@@ -708,6 +714,12 @@ impl Shell {
         if let Some(ask) = ask {
             self.ask_slow(ask);
         }
+    }
+
+    /// Whether nothing is asked for the popup, and nothing is wanted.
+    #[cfg(test)]
+    pub(crate) fn popover_is_quiet(&self) -> bool {
+        !self.asking.load(Ordering::SeqCst) && !self.popover_refresh_wanted()
     }
 
     /// The popup's widgets, in the person's order.
@@ -914,12 +926,12 @@ impl Shell {
             let answer = link.call(Request::PopoverValues {
                 placements: ask.ids.clone(),
             });
-            me.asking.store(false, Ordering::SeqCst);
             match answer {
                 Ok(Reply::PopoverValues(values)) => me.popover_answered(ask.generation, values.0),
                 Ok(_) => me.popover_failed(&ask, "The agent answered something else."),
                 Err(e) => me.popover_failed(&ask, &e.message),
             }
+            me.asking.store(false, Ordering::SeqCst);
         });
         if !started {
             self.asking.store(false, Ordering::SeqCst);

@@ -179,6 +179,7 @@ impl Render for Dashboard {
         about.extend(line);
         let title = div()
             .flex_1()
+            .min_w(px(0.0))
             .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child("Dashboard"))
             .child(text(t.text.label).text_color(t.colors.text_muted).child(about.join(". ")));
         let processes = Button::new("open-processes", Kind::Ordinary, "Open Processes").on_click(|_, _, cx| pages::go("processes", cx));

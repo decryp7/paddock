@@ -10,6 +10,7 @@ use gpui::button::IconButton;
 use gpui::component::{Icon, IconName};
 use gpui::field::Field;
 use gpui::number::Region;
+use gpui::press::Clicks;
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
@@ -54,7 +55,7 @@ impl Counters {
     }
 
     /// A counter with the button that charts it.
-    fn line(&self, n: usize, path: String, name: &str, more: String, about: Option<String>, cx: &Context<Self>) -> AnyElement {
+    fn line(&self, path: String, name: &str, more: String, about: Option<String>, cx: &Context<Self>) -> AnyElement {
         let t = *Theme::get(cx);
         let on = self.charted.has(&path);
         let does = if on {
@@ -66,7 +67,7 @@ impl Counters {
         let button = SharedString::from(format!("chart {path}"));
         let about = about.unwrap_or_else(|| path.clone());
         row(t.space.s2)
-            .id(("counter", n))
+            .id(SharedString::from(format!("counter {path}")))
             .h(px(ROW))
             .w_full()
             .px(t.space.s2)
@@ -117,7 +118,7 @@ impl Counters {
             }
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
                 let hit = page.hits.as_ref()?.read(cx).last_known()?.value().get(n)?;
-                Some(page.line(n, hit.path.clone(), &model::title(&hit.path), hit.object.clone(), None, cx))
+                Some(page.line(hit.path.clone(), &model::title(&hit.path), hit.object.clone(), None, cx))
             };
             div().flex().size_full().child(list("counter-hits", hits.len(), one, cx))
         };
@@ -155,7 +156,7 @@ impl Counters {
                 let inside = opened.inside.read(cx).last_known()?.value();
                 let counter = inside.counters.get(n)?;
                 let path = model::path(&inside.name, opened.chosen.as_deref(), &counter.name)?;
-                Some(page.line(n, path, &counter.name, unit_word(counter.unit).into(), counter.help.clone(), cx))
+                Some(page.line(path, &counter.name, unit_word(counter.unit).into(), counter.help.clone(), cx))
             };
             column(t.space.s3)
                 .size_full()
@@ -182,7 +183,7 @@ impl Counters {
             let l = l.value();
             let one = |page: &Self, n: usize, cx: &Context<Self>| {
                 let object = page.objects.read(cx).last_known()?.value().objects.get(n)?;
-                Some(object_line(n, &object.name, object.counters, cx).into_any_element())
+                Some(object_line(&object.name, object.counters, cx).into_any_element())
             };
             let cut = "The list was cut to keep it small. Search by name to find the rest.";
             column(t.space.s2)
@@ -196,12 +197,12 @@ impl Counters {
     }
 }
 
-fn object_line(n: usize, name: &str, counters: u32, cx: &Context<Counters>) -> Stateful<Div> {
+fn object_line(name: &str, counters: u32, cx: &Context<Counters>) -> Stateful<Div> {
     let t = *Theme::get(cx);
     let (open, shown) = (name.to_owned(), SharedString::from(name.to_owned()));
     let (whole, named) = (shown.clone(), format!("open {name}"));
     row(t.space.s2)
-        .id(("counter-object", n))
+        .id(shown.clone())
         .debug_selector(move || named)
         .h(px(ROW))
         .w_full()
@@ -210,7 +211,7 @@ fn object_line(n: usize, name: &str, counters: u32, cx: &Context<Counters>) -> S
         .cursor_pointer()
         .hover(|s| s.bg(t.colors.hover))
         .tooltip(tip(whole))
-        .on_click(cx.listener(move |page, _, _, cx| page.open(open.clone(), cx)))
+        .clicks("open", cx.listener(move |page, _, _, cx| page.open(open.clone(), cx)))
         .child(said(t.text.body, shown).flex_1().min_w(px(0.0)).truncate())
         .child(
             text(t.text.label)
