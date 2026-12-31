@@ -58,8 +58,9 @@ An app on the kit has no gates workflow of its own and no copy of a kit script. 
    An app with host legs needs `include = [{ path = "ci.toml", optional = true }]` in its `.cargo/config.toml` and `.cargo/ci.toml`
    in its `.gitignore` (`build-folder` fails the leg otherwise).
 2. **An app gets its release workflow, `<app>-release.yml`, with its GPUI version (roadmap 1706);** Dyno has one, and its contract's
-   `releaseProof` names the jobs that must have passed. Until then an app releases nothing. One that already has a workflow of its
-   own says so in its contract (`releaseProof` `{"none": "<why>"}`), and `./dev ci rule54` leaves it out with that reason. The workflow's name marks only that app in the plan (`appOfWorkflow`).
+   `releaseProof` names the jobs that must have passed. Until then an app releases nothing. An app that has a workflow for its
+   gates but no release yet (Debrief) says so in its contract (`releaseProof` `{"none": "<why>"}`), and `./dev ci rule54` leaves it out with
+   that reason; its first release replaces the entry. The workflow's name marks only that app in the plan (`appOfWorkflow`).
 3. **Delete the copies**, after checking each is the kit's (diff it; port any behaviour the copy has and the kit lacks into the kit as a
    parameter or a default, with a test in `conformance/test/`, never keep the copy): `scripts/commit-lint.mjs`
    (`./dev conformance commit-lint`, run by the push gate and by C23 in `ci.yml`'s conformance job), `scripts/export-diagrams.sh`
