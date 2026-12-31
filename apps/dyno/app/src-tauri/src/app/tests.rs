@@ -75,6 +75,50 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
+/// Says where everything stood when a wait gave up: what the app and its agent logged, and on Linux what each thread waits for. A start
+/// that hangs now and then is seen once in a thousand runs, and then this is all there is (671).
+struct Tells<'a>(&'a InProcess);
+
+impl Drop for Tells<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", where_it_stands(self.0));
+        }
+    }
+}
+
+fn where_it_stands(agent: &InProcess) -> String {
+    use std::fmt::Write as _;
+    let mut says = format!("where it stands: the agent runs: {}. The log:\n", agent.running_now());
+    let log = crate::logging::testlog::timed();
+    for (at, line) in &log[log.len().saturating_sub(200)..] {
+        writeln!(says, "  +{:.3} {line}", at.as_secs_f64()).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // A thread in state D waits for a disk; what it waits in stands beside it, when the system tells.
+        says.push_str("The threads (name, state, waits in):\n");
+        for thread in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let of = |what: &str| std::fs::read_to_string(thread.path().join(what)).unwrap_or_else(|e| e.to_string());
+            let status = of("status");
+            let state = status.lines().find(|l| l.starts_with("State:")).unwrap_or("State: not known");
+            writeln!(
+                says,
+                "  {} | {state} | {} | {}",
+                of("comm").trim(),
+                of("wchan"),
+                of("syscall").trim()
+            )
+            .unwrap();
+        }
+        for file in ["loadavg", "pressure/io", "pressure/cpu", "pressure/memory"] {
+            let read = std::fs::read_to_string(Path::new("/proc").join(file));
+            writeln!(says, "{file}: {}", read.unwrap_or_else(|e| e.to_string()).trim()).unwrap();
+        }
+    }
+    says
+}
+
 /// A whole Dyno whose windows are in memory. Its agent runs in this process and measures a computer that isn't there.
 pub(crate) struct Stage {
     pub cx: TestAppContext,
@@ -113,6 +157,8 @@ impl Stage {
     }
 
     fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+        // From here on the log is kept, for a wait that gives up.
+        drop(crate::logging::testlog::timed());
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -204,6 +250,7 @@ impl Stage {
     pub fn has_measured(&self) {
         use dyno_core::metrics::Reading;
         use dyno_core::protocol::{Reply, Request};
+        let _tells = Tells(&self.agent);
         wait_until("the agent has a sample", || {
             matches!(self.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
         });
@@ -225,6 +272,7 @@ impl Stage {
 
     /// Lets the windows work until this holds.
     pub fn until(&self, what: &str, holds: impl Fn() -> bool) {
+        let _tells = Tells(&self.agent);
         wait_until(what, || {
             self.cx.run_until_parked();
             holds()
@@ -305,6 +353,27 @@ fn the_folder_is_checked_before_anything_is_read() {
     assert!(matches!(&did_refused[..], [why] if why.contains("chmod go-w")), "{did_refused:?}");
     let (code, did_own) = start(&tmp.path().join("own"));
     assert_eq!((code, did_own), (format!("{:?}", ExitCode::SUCCESS), vec!["windows".to_string()]));
+}
+
+/// A wait that gives up says how far the start came.
+#[gpui::test]
+fn the_report_of_a_wait_names_each_step_of_the_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let says = where_it_stands(&stage.agent);
+    for step in [
+        "the agent runs: yes",
+        "starting the agent",
+        "Agent lock taken",
+        "Agent store open",
+        "Agent file read for its build id",
+        "Agent endpoint bound",
+        "connected to the agent",
+    ] {
+        assert!(says.contains(step), "{step}: {says}");
+    }
+    assert_eq!(says.contains("The threads"), cfg!(target_os = "linux"), "{says}");
+    stage.agent_goes();
+    assert!(where_it_stands(&stage.agent).contains("the agent runs: no, it has ended"));
 }
 
 #[gpui::test]

@@ -108,6 +108,16 @@ impl InProcess {
         extras.use_tools(tools);
     }
 
+    /// Whether it runs, for a report: it never waits, because the start itself may be what hangs.
+    pub(crate) fn running_now(&self) -> &'static str {
+        match self.running.try_lock() {
+            Ok(running) if running.as_ref().is_some_and(|r| !r.stopped()) => "yes",
+            Ok(_) if self.launched.load(Ordering::SeqCst) => "no, it has ended",
+            Ok(_) => "no, its start has not come to an end",
+            Err(_) => "not known, somebody holds it",
+        }
+    }
+
     pub(crate) fn runs(&self) -> bool {
         self.running.lock().unwrap().as_ref().is_some_and(|r| !r.stopped())
     }

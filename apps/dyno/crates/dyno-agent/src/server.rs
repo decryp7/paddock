@@ -31,6 +31,9 @@ const QUEUE: usize = 4;
 /// Binds the endpoint and writes the discovery file. Returns the host and the file's content.
 pub fn bind(shared: &Shared) -> std::io::Result<(Host, Discovery)> {
     let host = crate::wire::listen()?;
+    // It reads the whole program file, which takes long while the disk is busy: a slow start shows here where the time went.
+    let build = crate::build_id::own_build_id();
+    log::info!(ElapsedMs = crate::logging::elapsed_ms(); "Agent file read for its build id");
     let d = Discovery {
         endpoint: host.endpoint().to_string(),
         token: host.token().to_hex(),
@@ -38,7 +41,7 @@ pub fn bind(shared: &Shared) -> std::io::Result<(Host, Discovery)> {
         started: crate::agent::now().millis(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         protocol: PROTOCOL_VERSION,
-        build: crate::build_id::own_build_id(),
+        build,
     };
     d.write(&shared.dirs.discovery())?;
     Ok((host, d))
