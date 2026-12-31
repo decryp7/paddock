@@ -152,7 +152,7 @@ pub enum Act {
     Open,
     /// Quit; the agent goes on when a service runs it.
     Quit,
-    /// Quit and stop the agent ([`crate::quit::quit_and_stop`]).
+    /// Quit and stop the agent (`crate::app::quit_and_stop`).
     QuitAndStop,
 }
 

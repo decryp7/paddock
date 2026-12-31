@@ -28,7 +28,9 @@ pub struct HelperConfig {
 /// Why the daemon cannot start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    /// A file is missing or unreadable.
+    /// There is no such file.
+    Missing(String),
+    /// A file is there, or may be, and can't be read.
     Unreadable(String),
     /// A file is damaged or of another schema.
     Invalid(String),
@@ -37,7 +39,7 @@ pub enum ConfigError {
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigError::Unreadable(m) | ConfigError::Invalid(m) => f.write_str(m),
+            ConfigError::Missing(m) | ConfigError::Unreadable(m) | ConfigError::Invalid(m) => f.write_str(m),
         }
     }
 }
@@ -83,11 +85,18 @@ impl HelperConfig {
     /// # Errors
     /// [`ConfigError`].
     pub fn load(path: &Path) -> Result<HelperConfig, ConfigError> {
-        let meta = std::fs::metadata(path).map_err(|e| ConfigError::Unreadable(format!("{} cannot be read: {e}", path.display())))?;
+        let failed = |e: std::io::Error| {
+            let why = format!("{} cannot be read: {e}", path.display());
+            match e.kind() {
+                std::io::ErrorKind::NotFound => ConfigError::Missing(why),
+                _ => ConfigError::Unreadable(why),
+            }
+        };
+        let meta = std::fs::metadata(path).map_err(failed)?;
         if meta.len() > MAX_FILE {
             return Err(ConfigError::Invalid(format!("{} is too large to be Dyno's file.", path.display())));
         }
-        let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Unreadable(format!("{} cannot be read: {e}", path.display())))?;
+        let text = std::fs::read_to_string(path).map_err(failed)?;
         HelperConfig::parse(&text)
     }
 
@@ -124,7 +133,9 @@ mod tests {
         std::fs::write(&cfg, sample().to_text()).unwrap();
         assert_eq!(HelperConfig::load(&cfg).unwrap(), sample());
         let missing = HelperConfig::load(&dir.path().join("missing")).unwrap_err();
-        assert!(matches!(missing, ConfigError::Unreadable(_)));
+        assert!(matches!(missing, ConfigError::Missing(_)));
+        // It is there, and no file: another system says so when it is opened, or only when it is read.
+        assert!(matches!(HelperConfig::load(dir.path()), Err(ConfigError::Unreadable(_))));
         let big = dir.path().join("big");
         std::fs::write(&big, vec![b'x'; 20_000]).unwrap();
         assert!(matches!(HelperConfig::load(&big), Err(ConfigError::Invalid(_))));

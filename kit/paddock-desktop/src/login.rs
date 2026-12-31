@@ -31,6 +31,8 @@ pub enum State {
     Off,
     /// It will, once the person allows it in the system's settings.
     Waits,
+    /// It doesn't, because the person switched it off in the system's own list (Windows). Only that list switches it on again.
+    SwitchedOff,
 }
 
 /// The program's entry with the system. All of it may take a while and runs off the windows' thread. The errors are said to the person.
@@ -188,6 +190,7 @@ impl Render for LoginSwitch {
             .map(|d| match state {
                 None => d.child(below("login-asking", t("login-asking"), quiet)),
                 Some(Ok(State::On | State::Off)) => d.child(below("login-tray", t("login-tray"), quiet)),
+                Some(Ok(State::SwitchedOff)) => d.child(below("login-switched-off", t("login-switched-off"), quiet)),
                 Some(Ok(State::Waits)) => d
                     .child(below("login-waits", t("login-waits"), quiet))
                     .child(Button::new("login-allow", Kind::Ordinary, t("login-allow")).on_click(allow)),

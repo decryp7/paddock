@@ -122,6 +122,24 @@ fn the_person_allows_it_in_the_system(cx: &mut TestAppContext) {
     assert!(!app.page.shows("login-allow"));
 }
 
+/// Windows keeps the Task Manager's "disabled" apart from the entry, so the switch alone changes nothing, and says where it does.
+#[gpui::test]
+fn what_the_task_manager_switched_off_is_said(cx: &mut TestAppContext) {
+    let entry = Memory::default();
+    {
+        let mut now = entry.now();
+        (now.state, now.made) = (Ok(State::SwitchedOff), State::SwitchedOff);
+    }
+    let app = App::login(cx, entry);
+    let says = || app.page.shows(&gpui::text::t("login-switched-off"));
+    assert!(says());
+    app.press("login-switch");
+    assert!(says() && !app.page.shows(&gpui::text::t("login-not-taken")));
+    app.entry.now().state = Ok(State::On);
+    app.come_back();
+    assert!(!says());
+}
+
 #[gpui::test]
 fn prepare_removal_leaves_no_entry(cx: &mut TestAppContext) {
     let entry = Memory::default();

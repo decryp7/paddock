@@ -266,6 +266,7 @@ fn with_dyno(scheme: Scheme, take: impl FnOnce(&mut Studio)) {
         jobs,
         clock: Arc::new(paddock_jobs::SystemClock),
         paces: Paces::default(),
+        report: |_, _| Vec::new(),
         #[cfg(windows)]
         setup_dir: None,
     };

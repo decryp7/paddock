@@ -128,20 +128,46 @@ impl UserRunEntry {
     }
 }
 
+/// How Windows treats a program's own `Run` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// It starts the program at log-in.
+    On,
+    /// There is no value that starts this program.
+    Off,
+    /// The value is there, and the person switched it off in the Task Manager or in Windows' settings. Windows keeps that apart from the
+    /// value, so writing the value again changes nothing.
+    SwitchedOff,
+}
+
 impl UserRunEntry {
+    /// Whether the value starts this program at log-in.
+    ///
+    /// # Errors
+    /// As [`UserRunEntry::state`].
+    pub fn is_on(&mut self) -> Result<bool, String> {
+        Ok(self.state()? == RunState::On)
+    }
+
     /// Whether the per-user value is there and starts this program (a value of another program is not this entry's) and
     /// was not switched off in Startup apps (`StartupApproved\Run`). Reads only: it is the answer for a Settings switch, so it works elevated too.
-    pub fn is_on(&mut self) -> Result<bool, String> {
+    ///
+    /// # Errors
+    /// The registry could not be read, so it is not known.
+    pub fn state(&mut self) -> Result<RunState, String> {
         let found = self.value_of(WINDOWS_RUN_KEY)?;
         let ours = found.is_some_and(|data| {
             windows_program_of(&data)
                 .is_some_and(|p| p.eq_ignore_ascii_case(&self.exe.to_string_lossy()))
         });
         if !ours {
-            return Ok(false);
+            return Ok(RunState::Off);
         }
         // Task Manager > Startup apps and Settings > Apps > Startup switch an entry off in StartupApproved\Run, not in Run itself.
-        switched_off_by_user(self.sys.as_mut(), &self.name).map(|off| !off)
+        Ok(match switched_off_by_user(self.sys.as_mut(), &self.name)? {
+            true => RunState::SwitchedOff,
+            false => RunState::On,
+        })
     }
 }
 
@@ -810,6 +836,7 @@ mod tests {
             approved("0300000000000000000000"),
         );
         assert_eq!(entry(&sys, false).is_on(), Ok(false), "03: switched off");
+        assert_eq!(entry(&sys, false).state(), Ok(RunState::SwitchedOff));
         sys.on(
             "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
             approved("0600000000000000000000"),

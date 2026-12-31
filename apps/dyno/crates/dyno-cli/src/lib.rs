@@ -12,6 +12,7 @@ pub mod render;
 pub use connection::{Agent, Env, IpcAgent, Problem};
 
 use args::{Command, Invocation};
+use dyno_core::names::MCP_KEY_VARIABLE;
 use dyno_core::protocol::{LiveDetail, Reply, Request};
 use std::io::Write;
 
@@ -25,9 +26,6 @@ pub fn agent_args(args: &[String]) -> Option<&[String]> {
     }
 }
 
-/// The environment variable that holds the AI access key `dyno mcp` sends (a key on a command line shows in process lists).
-pub const MCP_KEY_VAR: &str = "DYNO_MCP_KEY";
-
 /// Whether `args` is `mcp` (the bridge a host such as Claude Desktop starts; ADR 0007 rule 1).
 pub fn is_mcp(args: &[String]) -> bool {
     matches!(args, [first, ..] if first == "mcp")
@@ -39,12 +37,15 @@ pub fn run_mcp(args: &[String], env_key: Option<String>, err: &mut dyn Write) ->
     if args.len() > 1 {
         let _ = writeln!(
             err,
-            "dyno mcp: takes no options; set {MCP_KEY_VAR} to the key from Settings > AI access"
+            "dyno mcp: takes no options; set {MCP_KEY_VARIABLE} to the key from Settings > AI access"
         );
         return 2;
     }
     let Some(key) = env_key.filter(|k| !k.trim().is_empty()) else {
-        let _ = writeln!(err, "dyno mcp: set {MCP_KEY_VAR} to a key issued in Dyno's Settings > AI access");
+        let _ = writeln!(
+            err,
+            "dyno mcp: set {MCP_KEY_VARIABLE} to a key issued in Dyno's Settings > AI access"
+        );
         return 2;
     };
     let dirs =
@@ -259,7 +260,7 @@ fn awake(agent: &dyn Agent, cmd: args::AwakeCmd, json: bool) -> Result<String, P
                         grace_secs: grace_secs(agent),
                     },
                     AwakeWhen::WhileProcess(pid) => AwakeUntil::WhileProcess {
-                        process: dyno_core::process::ProcessRef { pid, started: None },
+                        process: running(agent, pid)?,
                     },
                 },
             },
@@ -269,6 +270,20 @@ fn awake(agent: &dyn Agent, cmd: args::AwakeCmd, json: bool) -> Result<String, P
         Reply::Power(v) => Ok(data(json, &*v, || render::awake_text(&v))),
         _ => Err(unexpected()),
     }
+}
+
+/// The program that has the number now, with its start time: later the number may belong to another one.
+fn running(agent: &dyn Agent, pid: u32) -> Result<dyno_core::process::ProcessRef, Problem> {
+    let Some(processes) = agent.live(LiveDetail::Processes)?.processes else {
+        return Err(Problem::Failed("Dyno didn't say which programs run. Try again.".into()));
+    };
+    let Some(program) = processes.iter().find(|p| p.pid == pid) else {
+        let what = format!("No program with the number {pid} is among those that Dyno shows. Look the number up with: dyno snapshot");
+        return Err(Problem::Failed(what));
+    };
+    // Without a start time the agent refuses it, and says why.
+    let started = program.started.value().copied();
+    Ok(dyno_core::process::ProcessRef { pid, started })
 }
 
 /// `dyno wake`: find the saved computer by name (without case) or hardware address, start the wake job and follow it to its end.

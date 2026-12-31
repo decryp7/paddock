@@ -301,11 +301,16 @@ impl paddock_service::login::LoginService for Item {
 
 impl AgentService for Item {
     fn state(&mut self) -> Result<ServiceState, String> {
+        self.did("asked whether it runs");
         self.login.state.lock().unwrap().clone()
     }
     fn repair(&mut self, _: crate::login::AnswerFn) -> Result<bool, String> {
         self.did("repair");
         Ok(true)
+    }
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        self.did("asked how to stop it");
+        self.login.state.lock().unwrap().clone().map(|_| None)
     }
     fn resume(&mut self) -> Result<bool, String> {
         self.did("resume");

@@ -9,7 +9,11 @@ fn main() {
         std::process::exit(run_agent(rest));
     }
     if dyno_cli::is_mcp(&args) {
-        let code = dyno_cli::run_mcp(&args, std::env::var(dyno_cli::MCP_KEY_VAR).ok(), &mut std::io::stderr().lock());
+        let code = dyno_cli::run_mcp(
+            &args,
+            std::env::var(dyno_core::names::MCP_KEY_VARIABLE).ok(),
+            &mut std::io::stderr().lock(),
+        );
         std::process::exit(code);
     }
     let env = match dyno_cli::Env::from_process() {

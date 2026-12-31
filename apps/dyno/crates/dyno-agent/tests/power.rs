@@ -306,52 +306,28 @@ fn a_clean_stop_of_the_agent_releases_the_hold_and_removes_the_marker() {
     assert!(!marker.exists());
 }
 
+/// The number may belong to another program by the time the request arrives.
 #[test]
-fn a_program_is_followed_by_pid_and_start_time_the_agent_adds_the_start_time() {
+fn a_program_without_its_start_time_is_not_followed() {
     let h = Harness::start();
     let c = h.client();
-    // The fake machine's processes (pids 100..102) are in the table after the sampler's first round; wait on that condition.
-    let spec = |pid| AwakeSpec {
-        scope: AwakeScope::System,
-        until: AwakeUntil::WhileProcess {
-            process: dyno_core::process::ProcessRef { pid, started: None },
-        },
+    let follow = |started| {
+        let process = dyno_core::process::ProcessRef { pid: 100, started };
+        let spec = AwakeSpec {
+            scope: AwakeScope::System,
+            until: AwakeUntil::WhileProcess { process },
+        };
+        ask(&c, Request::PowerKeepAwake { spec })
     };
-    let began = std::time::Instant::now();
-    let view = loop {
-        match ask(&c, Request::PowerKeepAwake { spec: spec(100) }) {
-            Ok(r) => break power(r),
-            Err(e) => {
-                assert!(e.contains("not running"), "{e}");
-                assert!(began.elapsed() < HANG_GUARD, "the process table never filled");
-                std::thread::yield_now();
-            }
-        }
-    };
-    let AwakeView::Holding { spec, .. } = view.awake else {
+    let refused = follow(None).unwrap_err();
+    assert!(refused.contains("Choose the program again"), "{refused}");
+    assert_eq!(h.os.live(), 0);
+
+    let started = Some(dyno_core::time::Timestamp(5));
+    let AwakeView::Holding { spec, .. } = power(follow(started).unwrap()).awake else {
         panic!("not holding")
     };
-    let AwakeUntil::WhileProcess { process } = spec.until else {
-        panic!("not a program hold")
-    };
-    assert_eq!(process.pid, 100);
-    assert!(process.started.is_some(), "the agent filled the start time in");
-    let e = ask(
-        &c,
-        Request::PowerKeepAwake {
-            spec: AwakeSpec {
-                scope: AwakeScope::System,
-                until: AwakeUntil::WhileProcess {
-                    process: dyno_core::process::ProcessRef {
-                        pid: 999_999,
-                        started: None,
-                    },
-                },
-            },
-        },
-    )
-    .unwrap_err();
-    assert!(e.contains("not running"), "{e}");
+    assert!(matches!(spec.until, AwakeUntil::WhileProcess { process } if process.started == started));
 }
 
 fn energy(c: &BodyPeer<Message>, days: u32) -> dyno_core::power::energy::EnergyReport {

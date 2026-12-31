@@ -1,6 +1,7 @@
 use super::*;
 use crate::front::Push;
 use crate::link::ports::Launcher;
+use crate::link::Sink;
 use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
@@ -36,8 +37,22 @@ impl Front for Door {
     fn post(&self, notice: NewNotice) {
         self.front.post(notice);
     }
-    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-        self.front.notify(title, body)
+    fn over(&self, cause: String) {
+        self.front.over(cause);
+    }
+}
+
+/// A part of the report that asks the agent. The real parts ask this computer's system.
+struct AgentSays(Arc<dyn crate::report::AgentPort>);
+
+impl paddock_diag::Section for AgentSays {
+    fn id(&self) -> &str {
+        "agent-says"
+    }
+    fn collect(&self, _: &paddock_diag::Context<'_>) -> paddock_diag::SectionOutput {
+        let says = if self.0.files().is_ok() { "It answers." } else { "It is silent." };
+        let text = paddock_diag::Content::Text(says.into());
+        paddock_diag::SectionOutput::one(paddock_diag::SectionFile::app("agent.txt", says, text))
     }
 }
 
@@ -54,16 +69,26 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::with_settings(cx, &serde_json::json!({}))
+        Self::made(cx, &serde_json::json!({}), |_, _| {})
+    }
+
+    /// A start with what an earlier run left in the data folder and with the system.
+    fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+        Self::made(cx, &serde_json::json!({}), earlier)
     }
 
     /// These settings are there from an earlier run.
     pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
+        Self::made(cx, settings, |_, _| {})
+    }
+
+    fn made(cx: &TestAppContext, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
         std::fs::write(earlier.settings(), settings.to_string()).unwrap();
         let login = FakeLogin::new(tmp.path());
+        left(&tmp.path().join("data"), &login);
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
         let toaster = Arc::new(FakeToaster::default());
@@ -83,6 +108,7 @@ impl Stage {
             jobs,
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: agent_start::Paces::default(),
+            report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -96,7 +122,9 @@ impl Stage {
             login,
             tmp,
         };
-        stage.until("the agent answers", || stage.link().connected());
+        // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
+        let shell = stage.shell();
+        stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
         stage
     }
 
@@ -295,6 +323,99 @@ fn quit_ends_the_agent_and_closing_the_window_does_not(cx: &mut TestAppContext) 
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+/// Counts how often Dyno begins to end.
+fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
+    let ends = Arc::new(Mutex::new(0));
+    let count = ends.clone();
+    stage.cx.update(|cx| {
+        windows::before_end("the count", cx, move |_| {
+            *count.lock().unwrap() += 1;
+            LastWork {
+                limit: END,
+                task: gpui::Task::ready(Ok(())),
+                must_end: false,
+                if_stays: None,
+            }
+        });
+    });
+    ends
+}
+
+/// The marker is what brings the service back at the next start.
+#[gpui::test]
+fn quit_and_stop_ends_the_agent_and_notes_it_for_the_next_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (root, ends) = (stage.link().dirs.root().to_path_buf(), ends(&stage));
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+    assert!(!stage.agent.runs() && quit::peek_marker(&root).is_some());
+}
+
+/// The system doesn't answer, so a service could start the agent again. Dyno stays and says so, and the next click works.
+#[gpui::test]
+fn a_stop_that_is_not_proven_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let ends = ends(&stage);
+    let known = stage.login.state.lock().unwrap().clone();
+    *stage.login.state.lock().unwrap() = Err("The system did not answer.".into());
+    // The second click comes too early and starts no second stop.
+    stage.cx.update(quit_and_stop);
+    stage.cx.update(quit_and_stop);
+    stage.until("it is said", || stage.main().shows("Dyno may still measure"));
+    assert_eq!(*ends.lock().unwrap(), 0, "Dyno stays");
+    *stage.login.state.lock().unwrap() = known;
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+    let log = crate::testrig::noted(&stage.login.log);
+    assert_eq!(log.iter().filter(|l| l.contains("asked how to stop it")).count(), 2, "{log:?}");
+}
+
+/// A plain Quit would find the service still at work, leave the agent alone and end Dyno in the middle of the stop.
+#[gpui::test]
+fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
+    const RUNS: &str = "Dyno stops measuring...";
+    let stage = Stage::new(cx);
+    let ends = ends(&stage);
+    // A message goes only while the person looks.
+    let main = stage.main().window();
+    stage.cx.update(|cx| main.update(cx, |_, w, _| w.activate_window())).unwrap();
+    let system = stage.login.state.clone();
+    let known = system.lock().unwrap().clone();
+    // The system takes its time with the answer.
+    let mut answer = system.lock().unwrap();
+    stage.cx.update(quit_and_stop);
+    stage.until("it is said", || stage.main().shows(RUNS));
+    stage.cx.executor().advance_clock(Duration::from_secs(20));
+    stage.cx.run_until_parked();
+    assert!(stage.main().shows(RUNS), "as long as it runs");
+    stage.cx.update(windows::quit);
+    stage.cx.run_until_parked();
+    *answer = Err("The system did not answer.".into());
+    drop(answer);
+    // Dyno stays, as after the stop alone, and the next click works.
+    stage.until("the stop says it", || stage.main().shows("Dyno may still measure"));
+    assert!(!stage.main().shows(RUNS));
+    assert_eq!(*ends.lock().unwrap(), 1);
+    *system.lock().unwrap() = known;
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
+    // The first quit is over by now, so whatever it asked is in the log.
+    let log = crate::testrig::noted(&stage.login.log);
+    assert!(
+        !log.iter().any(|l| l.contains("asked whether it runs")),
+        "a quit of its own: {log:?}"
+    );
+}
+
+#[test]
+fn a_stop_that_is_not_proven_gives_the_reason_and_the_next_step() {
+    let (_, text) = not_stopped("Dyno could not confirm that the agent stopped. The system did not answer.");
+    assert_eq!(
+        text,
+        "Dyno could not confirm that the agent stopped. The system did not answer. This window shows nothing new until you quit Dyno and open it again."
+    );
+}
+
 #[test]
 fn a_program_that_stays_says_whether_something_still_measures() {
     let title = |worked, left| stays(&worked, left).0;
@@ -307,14 +428,110 @@ fn a_program_that_stays_says_whether_something_still_measures() {
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
 }
 
-/// The shell decided already that the system shows it, so the window doesn't decide again.
+/// The person sees what is in it before it is saved, and the running agent has its part.
 #[gpui::test]
-fn what_the_shell_tells_the_system_is_shown_at_once(cx: &mut TestAppContext) {
+fn a_problem_report_holds_what_the_agent_says(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.cx.update(|cx| drop(report::show(cx)));
+    stage.until("it is put together", || stage.window("report").shows("agent.txt"));
+    assert!(stage.window("report").shows("It answers."));
+}
+
+/// Where no window opens, a report can still be written. Another word than that starts Dyno.
+#[test]
+fn a_report_without_a_window_is_no_start() {
+    let of = |word: &str| without_a_window(&[word.to_string()]).map(|code| format!("{code:?}"));
+    // Without a name for the file nothing is written.
+    assert_eq!(of("--export-diagnostics="), Some(format!("{:?}", ExitCode::FAILURE)));
+    assert_eq!(of("--hidden"), None);
+}
+
+fn counts() -> dyno_core::power::PowerView {
+    counts_until(i64::MAX / 2)
+}
+
+fn counts_until(ms: i64) -> dyno_core::power::PowerView {
+    use dyno_core::power::idle::{Cause, IdleAction, IdleView};
+    dyno_core::power::PowerView {
+        idle: IdleView::Countdown {
+            action: IdleAction::Sleep,
+            deadline: dyno_core::time::Timestamp(ms),
+            cause: Cause::Idle,
+        },
+        ..Default::default()
+    }
+}
+
+/// The system shows it too, although the window is in front: it may be on another screen.
+#[gpui::test]
+fn a_countdown_stands_in_the_window_until_it_is_over(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let title = "Dyno is about to sleep";
+    stage.shell().power_changed(counts());
+    stage.until("it is said", || stage.main().shows(title));
+    let shown: Vec<_> = stage.toaster.shown().iter().map(|t| t.title.shown().to_string()).collect();
+    assert_eq!(shown, [title]);
+    stage.shell().power_changed(Default::default());
+    stage.until("it is over", || !stage.main().shows(title));
+}
+
+/// Nobody may believe that the computer stays on when it doesn't.
+#[gpui::test]
+fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.shell().power_changed(counts());
+    stage.until("it is said", || stage.main().shows("Dyno is about to sleep"));
+    stage.link().quit();
+    stage.main().click("Don't do it");
+    stage.until("it may go on", || {
+        ["The countdown may go on", "The countdown may go on (×2)"]
+            .iter()
+            .any(|t| stage.main().shows(t))
+    });
+    let shown = stage.toaster.shown();
+    let last = shown.last().unwrap().title.shown();
+    assert_eq!(last, "The countdown may go on", "the click may have come from the system's message");
+}
+
+/// Two actions can be due at the same time. When the person stops the first after a few seconds, the other one counts, and with Dyno only in
+/// the tray the system's message is all there is to see.
+#[gpui::test]
+fn the_system_shows_every_countdown(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    for ends in [1_000_000, 2_000_000] {
+        let shown = stage.toaster.shown().len();
+        stage.shell().power_changed(counts_until(ends));
+        stage.until("the system shows it", || stage.toaster.shown().len() > shown);
+        stage.shell().power_changed(Default::default());
+    }
+}
+
+/// There is one way to the person, and it knows whether the system shows a message too: not while Dyno's window is in front, unless it is
+/// critical, and as an alarm's switch says.
+#[gpui::test]
+fn the_system_shows_what_the_person_does_not_see(cx: &mut TestAppContext) {
+    use paddock_health::notify::os::OsLevel::{All, Off};
+    use NoticeSeverity::{Critical, Info, Warning};
     let stage = Stage::new(cx);
     let front = stage.cx.read(|cx| data::link(cx).read(cx).front());
-    front.notify("Disk full", "The drive has 2 GB left.").unwrap();
+    let post = |cause: &'static str, severity, system| {
+        let mut notice = NewNotice::new(cause, "x", severity, cause, NoticeScope::App);
+        notice.system = system;
+        front.post(notice);
+        stage.cx.run_until_parked();
+    };
+    let main = stage.main().window();
+    stage.cx.update(|cx| main.update(cx, |_, w, _| w.activate_window())).unwrap();
+    stage.cx.run_until_parked();
+    post("seen", Warning, None);
+    post("critical", Critical, None);
+    post("a critical alarm, switched off", Critical, Some(Off));
+    stage.main().vanish();
+    post("a job is done", Info, None);
+    post("an alarm", Info, Some(All));
+    post("an alarm, switched off", Warning, Some(Off));
     let shown: Vec<_> = stage.toaster.shown().iter().map(|t| t.title.shown().to_string()).collect();
-    assert_eq!(shown, ["Disk full"]);
+    assert_eq!(shown, ["critical", "an alarm"]);
 }
 
 /// A page that was left is gone, with what it watched.
@@ -381,8 +598,40 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
     assert_eq!(changes(&stage)[before + 2..], ["service uninstall", "app item false"]);
 }
 
-/// The person switched it off in the system's own settings. Dyno shows that, leaves it so, and the switch still works although Dyno's
-/// setting says "on" already.
+/// The next start, with Dyno's setting on. What the Task Manager switched off stays off, and the page says so. An entry that is gone comes back
+/// on Windows, where cleaners take it; elsewhere it stays away.
+#[gpui::test]
+fn the_next_start_respects_what_the_system_switched_off(cx: &mut TestAppContext) {
+    use crate::login::LoginSystem;
+    use paddock_desktop::login::State;
+    let comes_back = if cfg!(windows) { State::On } else { State::Off };
+    for (found, made, then) in [
+        (State::SwitchedOff, State::SwitchedOff, State::SwitchedOff),
+        (State::Off, State::On, comes_back),
+    ] {
+        let stage = Stage::after(cx, |data, login| {
+            crate::testrig::at_login(data);
+            // The first run was long ago.
+            let marker = login.first_run_marker().unwrap();
+            login.system(None).write(&marker, "done").unwrap();
+            let mut item = login.item.now();
+            (item.state, item.made) = (Ok(found), made);
+        });
+        stage.until("the entry is as it should be", || stage.login.item.now().state == Ok(then));
+        assert!(says_it_starts_at_login(&stage));
+        assert!(!changes(&stage).iter().any(|c| c.starts_with("service")), "nobody asked for it");
+        drop(stage.cx.update(settings::show));
+        let page = stage.window("settings");
+        page.click(paddock_desktop::login::SECTION);
+        stage.cx.run_until_parked();
+        assert_eq!(page.shows(&gpui::text::t("login-switched-off")), then == State::SwitchedOff);
+        page.vanish();
+        stage.main().vanish();
+    }
+}
+
+/// The person switched it off in the system's own settings while Dyno runs. Dyno shows that, leaves it so, and the switch still works although
+/// Dyno's setting says "on" already.
 #[gpui::test]
 fn start_at_login_switched_off_stays_off(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -423,4 +672,16 @@ fn a_refused_start_at_login_says_why(cx: &mut TestAppContext) {
     page.click("login-switch");
     stage.until("it is on", || !page.shows(REFUSED));
     assert_eq!(stage.login.item.now().state, Ok(paddock_desktop::login::State::On));
+}
+
+/// The page is there with the tools that ask this Dyno's own agent, and everything is off.
+#[gpui::test]
+fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    drop(stage.cx.update(|cx| settings::show_at(ai_access::SECTION, cx)));
+    let page = stage.window("settings");
+    page.resize(1000.0, 3000.0);
+    stage.until("it is read", || page.shows("AI access is off"));
+    assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
+    assert!(page.shows("Nothing listens, because AI access is off."));
 }

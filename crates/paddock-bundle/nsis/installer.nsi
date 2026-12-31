@@ -327,6 +327,72 @@ Function StartApp
   !insertmacro _PADDOCK_START_AS_USER "$INSTDIR\${MAINBINARYNAME}.exe"
 FunctionEnd
 
+; ---- The helper with administrator rights ----
+; `[windows.helper]` in bundle.toml. It runs as a service, from a protected copy in a folder of its own.
+!ifdef HELPER
+!ifdef PADDOCK_TEST_HARNESS
+  !define SERVICES "${SOFTWARE}\Services"
+  !define SC "$INSTDIR\${MAINBINARYNAME}.exe"
+!else
+  !define SERVICES "SYSTEM\CurrentControlSet\Services"
+  !define SC "$SYSDIR\sc.exe"
+!endif
+; 1: the programs of the folder may be started.
+Var FolderIsSafe
+
+!macro HELPER_SERVICE_IN _VAR
+  ReadRegStr ${_VAR} ${PADDOCK_HIVE} "${SERVICES}\${HELPER_SERVICE}" "ImagePath"
+!macroend
+
+; $0: how it ended, or "timeout" when it said nothing for two minutes and was ended.
+!macro HELPER_CALL _PROGRAM _WORDS
+  DetailPrint "${_PROGRAM} ${_WORDS}"
+  nsExec::ExecToLog /TIMEOUT=120000 '"${_PROGRAM}" ${_WORDS}'
+  Pop $0
+  DetailPrint "exit code: $0"
+!macroend
+
+; Only one that is there: nobody but the user switches it on. The app runs with the older one too, and offers the update again.
+!macro HELPER_REFRESHED
+  !insertmacro HELPER_SERVICE_IN $0
+  ${If} $0 != ""
+    !insertmacro HELPER_CALL "$INSTDIR\${HELPER}" refresh
+    ${If} $0 != 0
+      !insertmacro _PADDOCK_NOTE "the helper with administrator rights was not updated (code $0). ${PRODUCTNAME} offers it in its settings"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Before the first file goes. Afterwards nobody could remove a service that runs with all rights.
+!macro HELPER_GONE
+  !insertmacro HELPER_SERVICE_IN $0
+  ${If} $0 != ""
+    ${If} $FolderIsSafe = 1
+    ${AndIf} ${FileExists} "$INSTDIR\${HELPER}"
+      !insertmacro HELPER_CALL "$INSTDIR\${HELPER}" uninstall
+      StrCpy $1 $0
+    ${Else}
+      ; The program is gone, or nothing of the folder may run. Windows' own tool can take the service away. A service that doesn't stop
+      ; is gone after the next restart, so only the second answer counts.
+      !insertmacro HELPER_CALL "${SC}" "stop ${HELPER_SERVICE}"
+      !insertmacro HELPER_CALL "${SC}" "delete ${HELPER_SERVICE}"
+      StrCpy $1 $0
+      ${If} $0 == 0
+        DetailPrint "NOTE only the helper's service was removed"
+        !insertmacro _PADDOCK_TEST_LOG "NOTE only the helper's service was removed"
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The helper of ${PRODUCTNAME} is switched off for good, but its files are still there. After a restart of Windows you can delete them: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
+      ${EndIf}
+    ${EndIf}
+    ${If} $1 != 0
+      ${If} $PaddockHaveSetup == 1
+        !insertmacro _PADDOCK_NOTE "the helper with administrator rights could not be removed (code $1)"
+      ${EndIf}
+      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not uninstalled: its helper with administrator rights could not be removed (code $1). Restart Windows and uninstall ${PRODUCTNAME} again." ${PADDOCK_LEVEL_TOOL_FAILED} ""
+    ${EndIf}
+  ${EndIf}
+!macroend
+!endif
+
 ; ---- Install ----
 Section Install
   !insertmacro PADDOCK_INSTALLING
@@ -390,6 +456,9 @@ Section Install
   SetOutPath "$INSTDIR"
   !insertmacro PADDOCK_INSTALL_SETUP
   !insertmacro PADDOCK_CLEAN_RUN_VALUES
+  !ifdef HELPER
+    !insertmacro HELPER_REFRESHED
+  !endif
   !insertmacro PADDOCK_FINISH_INSTALL
 SectionEnd
 
@@ -410,7 +479,16 @@ Section Uninstall
   !insertmacro PADDOCK_REFUSE_IN_PLACE
   ; For the steps of an app that start one of its programs: they do so only after 0.
   !insertmacro PADDOCK_DIR_ACCEPTED
+  !ifdef HELPER
+    StrCpy $FolderIsSafe 0
+    ${If} $0 == 0
+      StrCpy $FolderIsSafe 1
+    ${EndIf}
+  !endif
   !insertmacro PADDOCK_STOP_ALL
+  !ifdef HELPER
+    !insertmacro HELPER_GONE
+  !endif
 
   ; While the installed tool is there: the user at the desktop runs it.
   ${If} $DeleteData = 1

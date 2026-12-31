@@ -141,7 +141,7 @@ impl Alarm {
     }
 }
 
-/// Notifications held back during the night.
+/// Notifications held back during the night. Critical alarms always announce themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct QuietHours {
@@ -151,8 +151,6 @@ pub struct QuietHours {
     pub start_minute: u16,
     /// End, minutes after local midnight (0-1439); an end before the start wraps past midnight.
     pub end_minute: u16,
-    /// Critical alarms still announce themselves.
-    pub critical_bypass: bool,
 }
 
 impl Default for QuietHours {
@@ -161,7 +159,6 @@ impl Default for QuietHours {
             enabled: false,
             start_minute: 22 * 60,
             end_minute: 7 * 60,
-            critical_bypass: true,
         }
     }
 }
@@ -440,7 +437,7 @@ impl AlarmEngine {
 
     fn quiet(&self, at: Timestamp, severity: Severity) -> bool {
         let q = self.config.quiet;
-        q.contains(local_minute(at, self.zone.as_ref())) && !(q.critical_bypass && severity == Severity::Critical)
+        q.contains(local_minute(at, self.zone.as_ref())) && severity != Severity::Critical
     }
 
     fn record_transition(&mut self, key: &str, at: Timestamp) -> bool {
@@ -1025,18 +1022,32 @@ mod tests {
         assert_eq!(notes[MAX_NOTES - 1].text, format!("note {}", MAX_NOTES + 2));
     }
 
+    /// Critical alarms always get through (roadmap 1968). A settings file of an earlier Dyno may say otherwise.
     #[test]
-    fn quiet_hours_with_critical_bypass() {
+    fn quiet_hours_are_kept() {
+        let quiet = |text| -> QuietHours { serde_json::from_str(text).unwrap() };
+        for quiet in [quiet(r#"{"enabled":true}"#), quiet(r#"{"enabled":true,"criticalBypass":false}"#)] {
+            let mut e = AlarmEngine::new(
+                AlarmConfig {
+                    quiet,
+                    ..AlarmConfig::default()
+                },
+                utc(),
+            );
+            let mut told = |key, severity| e.apply(raise(key, severity, 23 * HOUR))[0].notify;
+            assert!(!told("a:1", Severity::Info) && !told("b:1", Severity::Warning));
+            assert!(told("c:1", Severity::Critical), "{quiet:?}");
+        }
+    }
+
+    #[test]
+    fn quiet_hours_follow_the_local_time() {
         let mut cfg = AlarmConfig::default();
         cfg.quiet.enabled = true; // 22:00 - 07:00
         let mut e = AlarmEngine::new(cfg, utc());
         let night = 23 * HOUR;
         assert!(!e.apply(raise("a:1", Severity::Warning, night))[0].notify);
-        assert!(e.apply(raise("b:1", Severity::Critical, night))[0].notify, "critical bypasses");
         assert!(e.apply(raise("c:1", Severity::Warning, 12 * HOUR))[0].notify);
-        cfg.quiet.critical_bypass = false;
-        e.set_config(cfg);
-        assert!(!e.apply(raise("d:1", Severity::Critical, night))[0].notify);
         // In UTC+3, 20:00 UTC is 23:00 local.
         let mut e = AlarmEngine::new(cfg, FixedZone::shared(3 * 60));
         assert!(!e.apply(raise("e:1", Severity::Warning, 20 * HOUR))[0].notify);
@@ -1044,7 +1055,6 @@ mod tests {
             enabled: true,
             start_minute: 60,
             end_minute: 120,
-            critical_bypass: true,
         };
         assert!(q.contains(61) && !q.contains(120) && !q.contains(0));
         assert!(!QuietHours {
