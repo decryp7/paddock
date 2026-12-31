@@ -16,10 +16,6 @@ fn main() {
 }
 
 fn every_weight_is_a_file_of_its_own() -> Result<(), NotMeasured> {
-    if cfg!(windows) {
-        let next = "look at the text of a real window there";
-        return Err(NotMeasured::new("GPUI reads no fonts on Windows without a window", next));
-    }
     let mut studio = Studio::new(Look::new(Accent::GRAPHITE), ());
     studio.update(|cx| {
         let of = |font: Font| cx.text_system().resolve_font(&font);
