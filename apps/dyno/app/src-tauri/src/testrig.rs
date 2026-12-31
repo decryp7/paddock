@@ -139,6 +139,11 @@ impl Launcher for InProcess {
         note(&self.log, "agent launched");
         let helper = self.helper.lock().unwrap().clone();
         let (dirs, platform, details) = (self.dirs.clone(), self.fake.platform(), Box::new(self.fake.clone()));
+        // The windows show the times of this computer, so the agent's days are of the same zone, as in the program.
+        let platform = dyno_platform::Platform {
+            zone: Arc::new(dyno_platform::zone::SystemZone),
+            ..platform
+        };
         let running = match helper {
             Some(helper) => Running::start_with_helper(dirs, platform, details, Box::new(|_| Ok(())), helper.wiring())?,
             None => Running::start(dirs, platform, details, Box::new(|_| Ok(())))?,
@@ -484,6 +489,9 @@ pub(crate) fn at_login(data: &Path) {
     std::fs::write(Dirs::at(data).settings(), r#"{"launchAtLogin":true}"#).unwrap();
 }
 
+/// What happens once.
+type Once = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// A start-at-login that writes down what it was asked and touches no real registration.
 #[derive(Clone)]
 pub(crate) struct FakeLogin {
@@ -491,6 +499,9 @@ pub(crate) struct FakeLogin {
     pub state: Arc<Mutex<Result<ServiceState, String>>>,
     /// Why nothing may be registered from here, if so.
     pub refused: Option<String>,
+    pub in_appimage: bool,
+    /// Taking the service away ends its agent, as macOS does.
+    pub ends: Once,
     /// The next registration fails with this.
     pub fails: Arc<Mutex<Option<String>>>,
     /// A registration waits until it is cancelled.
@@ -509,6 +520,8 @@ impl FakeLogin {
             log: Log::default(),
             state: Arc::new(Mutex::new(Ok(ServiceState::default()))),
             refused: None,
+            in_appimage: false,
+            ends: Arc::default(),
             fails: Arc::default(),
             waits: false,
             step: None,
@@ -565,6 +578,9 @@ impl paddock_service::login::LoginService for Item {
     }
     fn uninstall(&mut self) -> Result<(), String> {
         self.did("uninstall");
+        if let Some(ends) = self.login.ends.lock().unwrap().take() {
+            ends();
+        }
         self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)
     }
 }
@@ -593,6 +609,10 @@ impl Autostart for Item {
         self.did(&format!("{on}"));
         paddock_desktop::login::Item::set(&mut self.login.item, on)
     }
+    fn follow(&mut self) -> Result<bool, String> {
+        self.did("follow");
+        Ok(true)
+    }
 }
 
 impl LoginSystem for FakeLogin {
@@ -607,6 +627,9 @@ impl LoginSystem for FakeLogin {
     }
     fn location(&self) -> Result<(), String> {
         self.refused.clone().map_or(Ok(()), Err)
+    }
+    fn in_appimage(&self) -> bool {
+        self.in_appimage
     }
     fn app_item(&self) -> Box<dyn paddock_desktop::login::Item> {
         Box::new(self.item.clone())

@@ -245,7 +245,10 @@ impl Stage {
     pub fn window(&self, name: &'static str) -> Page {
         self.cx.run_until_parked();
         let window = self.cx.read(|cx| windows::get(name, cx));
-        Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx)
+        let page = Page::new(name, window.unwrap_or_else(|| panic!("the window {name:?} is open")), &self.cx);
+        // Every window that a test looks at, so every dialog too, at the size that it has there.
+        assert_eq!(page.cut_off(), Vec::<String>::new(), "of the window {name:?}");
+        page
     }
 
     /// A part of a page in a window of its own, so that a test can reach into it.
@@ -256,6 +259,8 @@ impl Stage {
     ) -> (Page, Entity<V>) {
         let made = Rc::new(std::cell::RefCell::new(None));
         let keeps = made.clone();
+        // One of this name that a test made before goes.
+        self.cx.update(|cx| windows::close(name, cx));
         drop(self.cx.update(|cx| {
             windows::show(name, WindowOptions::default(), cx, move |window, cx| {
                 let view = cx.new(|cx| make(window, cx));
@@ -330,6 +335,11 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         self.link().quit();
+        // Of two things with one id a click could go to the wrong one when a list moves. This looks at all that the test has drawn.
+        if !std::thread::panicking() {
+            let same = self.cx.update(gpui::press::twins);
+            assert_eq!(same, Vec::<String>::new(), "things to click with one id");
+        }
     }
 }
 
@@ -1110,15 +1120,38 @@ fn before_dyno_goes_it_takes_away_what_it_set_up(cx: &mut TestAppContext) {
     stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
     let before = changes(&stage).len();
     page.click(paddock_desktop::removal::SECTION);
+    // The system ends the agent with its service.
+    let (agent, running) = (stage.agent.refuses.clone(), stage.agent.clone());
+    *stage.login.ends.lock().unwrap() = Some(Box::new(move || {
+        agent.store(true, Ordering::SeqCst);
+        running.finish(Duration::ZERO);
+    }));
     // What the person will say to the system. A test's background work runs on its own thread, so it can't answer in between.
     answer.send(Err("You chose Cancel, so the helper is still there.".into())).unwrap();
     prepares_removal(&stage, &page);
     assert_eq!(changes(&stage)[before..], ["service uninstall", "app item false"]);
     let agent_waits = format!("The agent: {}", gpui::text::t("removal-waits"));
     let said = format!("The helper: You chose Cancel, so the helper is still there.\n{agent_waits}");
-    assert!(page.shows(&said) && !page.shows("removal-quit") && stage.agent.runs());
+    assert!(
+        page.shows(&said) && !page.shows("removal-quit"),
+        "the helper was asked before the agent ended"
+    );
+    stage.next_agent();
     answer.send(Ok(())).unwrap();
     prepares_removal(&stage, &page);
     assert!(page.shows("removal-quit") && !stage.agent.runs());
     assert_eq!(helper.prompts.load(Ordering::SeqCst), 2);
+}
+
+/// As in an AppImage, which has no helper.
+#[gpui::test]
+fn where_there_is_no_helper_the_removal_ends_too(cx: &mut TestAppContext) {
+    use dyno_core::helper_wire::HelperState;
+    let stage = Stage::new(cx);
+    let helper = stage.link().call(Request::HelperStatus).unwrap();
+    assert!(matches!(helper, Reply::HelperStatus(s) if s.state == HelperState::NotIncluded));
+    let page = at_login_settings(&stage);
+    page.click(paddock_desktop::removal::SECTION);
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
 }

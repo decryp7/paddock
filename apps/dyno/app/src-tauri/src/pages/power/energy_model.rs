@@ -25,6 +25,27 @@ fn time(seconds: u64) -> String {
     }
 }
 
+/// Time that was seen, on a day or in the whole range. `None`: nobody saw any of it, so nobody knows.
+fn seen(seconds: u64, of: &EnergyDay) -> Option<String> {
+    match (seconds, of.unknown_secs) {
+        _ if saw_nothing(of) => None,
+        (0, 1..) => Some("None seen".into()),
+        (seconds, _) => Some(least(time(seconds), of)),
+    }
+}
+
+fn saw_nothing(of: &EnergyDay) -> bool {
+    of.on_secs + of.sleep_secs == 0 && of.unknown_secs > 0
+}
+
+/// A sum says "at least" when Dyno didn't see all of the time.
+fn least(words: String, of: &EnergyDay) -> String {
+    match of.unknown_secs {
+        0 => words,
+        _ => format!("At least {words}"),
+    }
+}
+
 fn energy(kwh: f64, region: &Region) -> String {
     format!("{}\u{a0}kWh", region.number(kwh, if kwh < 10.0 { 2 } else { 1 }))
 }
@@ -38,18 +59,18 @@ fn co2(kg: f64, region: &Region) -> String {
     format!("{}\u{a0}kg", region.number(kg, 2))
 }
 
-/// The whole range. A sum says "at least" when Dyno didn't see all of the time; a number that the person never gave is "Not set".
+/// What stands for an amount when the person never gave the number for it.
+const NOT_SET: &str = "Not set";
+
+/// The whole range.
 pub(super) fn totals(report: &EnergyReport, region: &Region) -> Vec<(&'static str, String)> {
     let all = &report.totals;
-    let least = |words: String| match all.unknown_secs {
-        0 => words,
-        _ => format!("At least {words}"),
+    let seen = |seconds| seen(seconds, all).unwrap_or_else(|| "Not known".into());
+    let estimated = |words: Option<String>| match words {
+        None => NOT_SET.into(),
+        Some(_) if saw_nothing(all) => "Not known".into(),
+        Some(words) => format!("{} (estimated)", least(words, all)),
     };
-    let seen = |seconds| match (seconds, all.unknown_secs) {
-        (0, 1..) => "None seen".into(),
-        (seconds, _) => least(time(seconds)),
-    };
-    let estimated = |words: Option<String>| words.map_or_else(|| "Not set".into(), |words| format!("{} (estimated)", least(words)));
     vec![
         ("On", seen(all.on_secs)),
         ("Asleep", seen(all.sleep_secs)),
@@ -130,7 +151,7 @@ pub(super) fn columns(days: &[EnergyDay]) -> [Drawn; 2] {
         let days = days.to_vec();
         move |reading: &Reading, _: &Region| {
             let day = days.iter().find(|day| day.day_start.millis() == reading.at);
-            day.map_or_else(|| NOTHING.into(), |day| time(of(day)).into())
+            day.and_then(|day| seen(of(day), day)).unwrap_or_else(|| "Not known".into()).into()
         }
     };
     let draws = |name: &'static str, high, of| {
@@ -145,8 +166,8 @@ pub(super) fn columns(days: &[EnergyDay]) -> [Drawn; 2] {
     ]
 }
 
-/// Why a day has no energy, cost or CO₂.
-const NOT_GIVEN: &str = "You have not given Dyno your numbers for it.";
+/// Why nobody knows a day's times and amounts.
+const NOT_SEEN: &str = "Dyno did not see this computer on that day.";
 
 /// The days for the table, the newest first.
 pub(super) fn lines(report: &EnergyReport, zone: &TimeZone, region: &Region) -> Vec<Line> {
@@ -157,14 +178,23 @@ pub(super) fn lines(report: &EnergyReport, zone: &TimeZone, region: &Region) -> 
     };
     let seconds = |seconds: u64| number(seconds as f64, |_| time(seconds));
     let line = |day: &EnergyDay| {
+        let when = |secs: u64| {
+            number_or((!saw_nothing(day)).then_some(secs as f64), NOT_SEEN, |_| {
+                seen(secs, day).unwrap_or_default()
+            })
+        };
+        let amount = |amount: Option<f64>, says: &dyn Fn(f64) -> String| match amount {
+            None => words(NOT_SET),
+            Some(amount) => number_or((!saw_nothing(day)).then_some(amount), NOT_SEEN, |v| least(says(v), day)),
+        };
         vec![
             words(date(day)),
-            seconds(day.on_secs),
-            seconds(day.sleep_secs),
+            when(day.on_secs),
+            when(day.sleep_secs),
             seconds(day.unknown_secs),
-            number_or(day.kwh, NOT_GIVEN, |v| energy(v, region)),
-            number_or(day.cost, NOT_GIVEN, |v| cost(v, report.currency.as_deref(), region)),
-            number_or(day.co2_kg, NOT_GIVEN, |v| co2(v, region)),
+            amount(day.kwh, &|v| energy(v, region)),
+            amount(day.cost, &|v| cost(v, report.currency.as_deref(), region)),
+            amount(day.co2_kg, &|v| co2(v, region)),
         ]
     };
     report.days.iter().rev().map(line).collect()
@@ -217,7 +247,7 @@ pub(super) mod tests {
         assert_eq!(totals[3..], ["Energy: Not set", "Cost: Not set", "CO₂: Not set"]);
         assert!(from(&report).starts_with("There are no energy figures yet"));
         let lines = lines(&report, &TimeZone::UTC, &british());
-        assert!(lines.iter().all(|line| line[4..].iter().all(|cell| cell.says() == "not known")));
+        assert!(lines.iter().all(|line| line[4..].iter().all(|cell| cell.says() == "Not set")));
         assert_eq!(own_numbers(&EnergySettings::default(), &british()), None);
     }
 
@@ -330,6 +360,39 @@ pub(super) mod tests {
         };
         assert_eq!(highs(&asleep)[..2], [None, Some(14.0)]);
         assert_eq!(highs(&on)[..2], [None, Some(10.0)]);
+    }
+
+    /// The table says the same as the sums above it.
+    #[test]
+    fn a_day_nobody_saw_is_not_known_and_one_seen_in_part_says_at_least() {
+        let mut report = two_days(&own());
+        let day = |on, asleep, unknown| EnergyDay {
+            on_secs: on,
+            sleep_secs: asleep,
+            unknown_secs: unknown,
+            ..report.days[0].clone()
+        };
+        let gone = EnergyDay {
+            kwh: Some(0.0),
+            cost: Some(0.0),
+            co2_kg: Some(0.0),
+            ..day(0, 0, 86_400)
+        };
+        report.days = vec![day(3600, 0, 0), day(3600, 0, 60), gone.clone()];
+        report.totals = gone;
+        let says = |line: Line| line[1..].iter().map(|cell| plain(cell.says())).collect::<Vec<_>>();
+        let mut table = lines(&report, &TimeZone::UTC, &british()).into_iter().map(says);
+        let unknown = "not known";
+        assert_eq!(table.next().unwrap(), [unknown, unknown, "1 d", unknown, unknown, unknown]);
+        let part = table.next().unwrap();
+        assert_eq!(part[..3], ["At least 1 h", "None seen", "1 min"]);
+        assert!(part[3..].iter().all(|amount| amount.starts_with("At least ")), "{part:?}");
+        let whole = table.next().unwrap();
+        assert_eq!(whole[..3], ["1 h", "None", "None"]);
+        assert!(whole.iter().all(|says| !says.contains("least")), "{whole:?}");
+        let all = said(totals(&report, &british()));
+        assert_eq!(all[..2], ["On: Not known", "Asleep: Not known"]);
+        assert_eq!(all[3..], ["Energy: Not known", "Cost: Not known", "CO₂: Not known"]);
     }
 
     #[test]

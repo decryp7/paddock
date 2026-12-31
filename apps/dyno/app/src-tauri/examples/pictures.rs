@@ -1,7 +1,7 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:<height>][@<x>,<y>]...]...`, by default the dashboard.
+//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop] [<id of a page>[:[<width>x]<height>][@<x>,<y>]...]...`, by default the dashboard.
 //! `settings/<id>` is a section of the settings. The points are clicked first, one after the other, such as a tab. With `--laptop` the
 //! computer is another one: its memory is soldered, its benchmarks went wrong and its history is short. A page that needs more of the
 //! computer gets it in [`computer`], [`TOOLS`], [`past`] or [`hardware`].
@@ -1002,6 +1002,9 @@ fn main() {
                 let id = said.next().unwrap_or_default();
                 let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
+                let (own_width, height) = height
+                    .split_once('x')
+                    .map_or((None, height), |(width, height)| (Some(width), height));
                 let height = height.parse().expect("a height in units of length");
                 let section = id.strip_prefix("settings/");
                 studio.update(|cx| match section {
@@ -1010,6 +1013,7 @@ fn main() {
                 });
                 lives(studio, 1);
                 let (name, width) = section.map_or(("main", 1440.0), |_| ("settings", 900.0));
+                let width = own_width.map_or(width, |width| width.parse().expect("a width in units of length"));
                 let window = studio.update(|cx| {
                     let window = windows::get(name, cx).expect("the window is open");
                     let ready = window.update(cx, |_, w, _| {
@@ -1023,6 +1027,7 @@ fn main() {
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
                 let id = id.replace('/', "-");
+                let id = own_width.map_or(id.clone(), |width| format!("{id}-{width}"));
                 let mut file = format!("{id}-{look}.png");
                 if !points.is_empty() {
                     // What is clicked may first have to come from the agent.

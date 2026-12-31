@@ -9,6 +9,7 @@
 - The new window has the page Network: the connections and the listening ports, by program, by remote host or in one list, with the traffic of each program (on Windows only when Dyno has administrator rights). The chosen connection stays the chosen one while the list changes. Dyno asks the name server for host names only after you switch that on.
 - The new window has the page Firewall: the state of the system firewall, its defaults and its rules (those of pf on macOS and of nftables on Linux need the administrator helper). Rules that Dyno can't show as what they are get counted, with the reason. Dyno never changes a rule.
 - The new window has the page Issues: how steady the computer was on each day, the programs with the most trouble, and each crash or other problem that the system logged, under its day, with the system's own words. A day whose logs Dyno did not read has no score, and a log that can't be read is named with the reason. "New and unusual" lists the programs that are new here and why one may be worth a look.
+- The new window has the page Alarms: what is wrong now, with a button to acknowledge, shelve or mute, what happened before, your own rules, quiet hours, and which rules go off most often. An alarm whose value can't be read any more stays open and says so.
 - The new window has the page IP lists: lists that you type, import from a file or have fetched from an address, the allow list, and what Dyno may do online for them. A list can also be fetched only when you ask. A file over 16 MB is refused with its size. "Remove duplicates" says first what goes, and leaves your notes and lines that Dyno doesn't understand where they are.
 - The new window has the page Connections map: where in the world the connections go, as a map or a table with the same numbers. A click on a country, or Enter, shows its connections.
 - The new window has the page Throttling: whether the processor is slowed right now, by what and how sure Dyno is, and the slowdowns of the last 30 days.
@@ -23,7 +24,7 @@
 ### Changed
 
 - Dyno looks for a newer version by itself, a minute after it starts and then once a day. Turn that off in the settings under "Updates". It asks the release server for the newest version, says nothing about you, and downloads nothing without asking. Before, it looked only after you had switched it on.
-- The AppImage sets up no service for the agent. With "Start at login" on, Dyno itself opens when you log in, and it measures only while it is open. Before, the service named a folder that is gone after the next login.
+- The AppImage sets up no service for the agent. With "Start at login" on, Dyno itself opens when you log in, and it measures only while it is open. Before, the service named a folder that is gone after the next login. After you moved the AppImage or replaced it by a newer one, open Dyno once: it then names the new file for the next login.
 - Start at login is off until you switch it on. Without it, and always on Windows, Quit ends the measuring too, and a planned sleep doesn't come until you open Dyno again. Settings says so under "Start at login".
 - When Dyno is about to put the computer to sleep or shut it down, the window says so too, with a button that stops it. Before, only the system's notification and the menu said it.
 - Quiet hours no longer hold back critical alarms. The setting that could do that is gone; if you had switched it off, critical alarms are heard again. A rule that you muted or shelved stays silent.
@@ -43,6 +44,11 @@
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
 - Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
 - Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.
+- An alarm that you shelved until the next restart comes back after it. Before, it never did.
+- The advice for a rule that goes off often counts across restarts of Dyno. Before, it began at 0 with each start, so it hardly ever came.
+- An icon in the menu bar or the taskbar also marks an alarm that began before the window's program did, and its tip says "(alarm)". Before, the tip said "above its limit" for a value that was too low, too.
+- The popup no longer says "All clear" when some alarms could not be read. It says so beside the others, with the reason.
+- When a program of the system took too long, the message names it as one and says that Dyno stopped it. Before, it was "log did not finish within 120 s."
 - After a journey to another time zone a scheduled wake comes at the hour that you chose, in the new place. Before, it came once more at the hour of the old one.
 - When the system can't say its time zone for a moment, planned times stay where they are. Before, Dyno counted in UTC until it could read the zone again.
 - The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.

@@ -905,12 +905,19 @@ fn lasting_file(exe: PathBuf, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) 
 /// The app's own login item ([`APP_ITEM`]): `SMAppService.mainApp` on macOS, the per-user `Run` value on Windows (never
 /// written while elevated) and an XDG autostart file on Linux, each starting the app hidden in the tray.
 pub fn platform_autostart() -> Box<dyn Autostart> {
-    let env = |key: &str| std::env::var_os(key);
-    APP_ITEM.for_this_os(
-        std::env::current_exe().map(|exe| lasting_file(exe, &env)),
-        &env,
+    autostart_of(
+        std::env::current_exe(),
+        &|key| std::env::var_os(key),
         Box::new(paddock_service::RealSystem::new()),
     )
+}
+
+fn autostart_of(
+    exe: std::io::Result<PathBuf>,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    sys: Box<dyn paddock_service::System>,
+) -> Box<dyn Autostart> {
+    APP_ITEM.for_this_os(exe.map(|exe| lasting_file(exe, env)), env, sys)
 }
 
 /// Start at login as the system does it: the agent's service, the app's own login item, and what decides whether they may be registered.
@@ -927,6 +934,8 @@ pub trait LoginSystem: Send + Sync {
     /// # Errors
     /// It may not, with what to do.
     fn location(&self) -> Result<(), String>;
+    /// Whether Dyno runs from an AppImage, which the person can move or replace by one of another name.
+    fn in_appimage(&self) -> bool;
     /// What the system says about the app's own login item, for the switch in the settings. It is never changed through this one.
     fn app_item(&self) -> Box<dyn paddock_desktop::login::Item>;
     /// The file that says that the first run was done; `None` when there is no folder for it.
@@ -952,6 +961,9 @@ impl LoginSystem for ThisSystem {
     }
     fn location(&self) -> Result<(), String> {
         current_location()
+    }
+    fn in_appimage(&self) -> bool {
+        paddock_desktop::login::is_appimage()
     }
     fn app_item(&self) -> Box<dyn paddock_desktop::login::Item> {
         Box::new(paddock_desktop::login::Native::of(APP_ITEM))
@@ -1379,6 +1391,24 @@ mod tests {
             ] {
                 assert_eq!(lasting_file(PathBuf::from(program), &env), PathBuf::from(file));
             }
+        }
+
+        /// The whole way to the file that the desktop reads at login.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn the_file_that_the_desktop_reads_starts_the_appimage() {
+            let sys = FakeSystem::new();
+            let env = |name: &str| match name {
+                "HOME" => Some("/home/ana".into()),
+                "APPDIR" => Some("/tmp/.mount_x".into()),
+                "APPIMAGE" => Some("/home/ana/Dyno.AppImage".into()),
+                _ => None,
+            };
+            let program = Ok("/tmp/.mount_x/usr/bin/paddock-dyno".into());
+            autostart_of(program, &env, Box::new(sys.clone())).set(true).unwrap();
+            let file = format!("/home/ana/.config/autostart/{}.desktop", APP_ITEM.file_stem);
+            let text = sys.file(std::path::Path::new(&file)).unwrap();
+            assert!(text.contains("Exec=\"/home/ana/Dyno.AppImage\""), "{text}");
         }
 
         /// The unit of the installed Dyno stands in the same folder, and neither switching on nor off says a word about it.

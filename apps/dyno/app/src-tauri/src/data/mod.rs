@@ -9,7 +9,7 @@ mod bridge;
 pub mod job;
 mod live;
 #[cfg(test)]
-mod words_of_now;
+pub(crate) mod words_of_now;
 
 pub use asked::{Asked, Came, From, How, Question};
 pub(crate) use bridge::Bridge;

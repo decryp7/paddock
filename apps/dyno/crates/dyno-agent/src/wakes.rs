@@ -52,6 +52,28 @@ fn internal(m: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Internal, m)
 }
 
+/// A wake that may have stayed in the system.
+struct Left {
+    why: String,
+    /// The last one that was planned; it does no more after that. `None`: that is not known.
+    until: Option<Timestamp>,
+}
+
+/// What to say of a wake that stayed. It is forgotten when its time is over.
+fn still_left(left: &mut Option<Left>, now: Timestamp) -> Result<(), JobError> {
+    match left {
+        Some(Left { until: Some(until), .. }) if *until <= now => *left = None,
+        Some(Left { why, .. }) => {
+            return Err(JobError::Failed(format!(
+                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time. \
+                 You can quit Dyno and delete it all the same."
+            )))
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 /// While the helper leaves; however that ends, it is over then.
 struct Leaves<'a>(&'a AtomicBool);
 
@@ -74,6 +96,8 @@ pub struct WakeCentre {
     exclusive: Mutex<()>,
     /// The helper is on its way out, so nothing is set through it.
     leaves: AtomicBool,
+    /// Why a wake may still be set by a helper that is gone.
+    left: Mutex<Option<Left>>,
     wait: (Mutex<bool>, Condvar),
 }
 
@@ -87,6 +111,7 @@ impl WakeCentre {
             said: Mutex::new(HashMap::new()),
             exclusive: Mutex::new(()),
             leaves: AtomicBool::new(false),
+            left: Mutex::new(None),
             wait: (Mutex::new(false), Condvar::new()),
         }
     }
@@ -301,27 +326,39 @@ impl WakeCentre {
     }
 
     /// Does the `work` that takes the helper away. The wakes that it set would stay in the system, so they go first, and none is set until the
-    /// work is over. The schedules stay.
+    /// work is over. The schedules stay. `is_there`: whether there is a helper to begin with.
     ///
     /// # Errors
-    /// The work failed, or the helper is gone and a wake may still be set.
-    pub fn without_any<T>(&self, shared: &Shared, work: impl FnOnce() -> Result<T, JobError>) -> Result<T, JobError> {
+    /// The work failed, or the helper is gone and a wake may still be set. That stays the answer until a helper has cleared them or the last
+    /// one is over.
+    pub fn without_any<T>(&self, shared: &Shared, is_there: bool, work: impl FnOnce() -> Result<T, JobError>) -> Result<T, JobError> {
         let _leaves = Leaves(&self.leaves);
-        let cleared = {
+        {
             let _one_at_a_time = self.exclusive();
-            let cleared = self.clear(shared);
+            if is_there {
+                self.clears(shared);
+            }
             self.leaves.store(true, Ordering::SeqCst);
-            cleared
-        };
-        if let Err(why) = &cleared {
-            log::warn!(target: "dyno_agent::wakes", "the helper goes, and a wake may still be set: {why}");
         }
         let done = work()?;
-        cleared.map(|()| done).map_err(|why| {
-            JobError::Failed(format!(
-                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time."
-            ))
-        })
+        still_left(&mut self.left.lock().unwrap_or_else(PoisonError::into_inner), now()).map(|()| done)
+    }
+
+    /// [`clear`](Self::clear), and what stays is remembered.
+    fn clears(&self, shared: &Shared) {
+        let left = self.clear(shared).err().map(|why| {
+            log::warn!(target: "dyno_agent::wakes", "the helper goes, and a wake may still be set: {why}");
+            let planned = self
+                .schedules(shared)
+                .inspect_err(|e| log::warn!(target: "dyno_agent::wakes", "{}", e.message));
+            let last = |all: Vec<WakeSchedule>| all.iter().filter(|s| s.enabled).filter_map(|s| s.next_at).max();
+            Left {
+                why,
+                // conformance: dropped-error — said in the log above; then the last one's time is not known
+                until: planned.ok().and_then(last),
+            }
+        });
+        *self.left.lock().unwrap_or_else(PoisonError::into_inner) = left;
     }
 
     /// Takes away every wake that the helper set, and looks whether they are gone.
@@ -599,5 +636,26 @@ pub fn run(shared: &Arc<Shared>) {
             break;
         }
         shared.wakes.tick(shared, now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_that_was_left_is_over_after_its_time_and_never_when_that_is_not_known() {
+        let mut left = Some(Left {
+            why: "The system keeps it.".into(),
+            until: Some(Timestamp(1_000)),
+        });
+        assert!(still_left(&mut left, Timestamp(999)).is_err());
+        assert!(still_left(&mut left, Timestamp(1_000)).is_ok() && left.is_none());
+        assert!(still_left(&mut left, Timestamp(999)).is_ok(), "it was forgotten");
+        left = Some(Left {
+            why: String::new(),
+            until: None,
+        });
+        assert!(still_left(&mut left, Timestamp(i64::MAX)).is_err());
     }
 }

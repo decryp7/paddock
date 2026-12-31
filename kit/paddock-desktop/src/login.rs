@@ -12,10 +12,10 @@ use crate::settings::store::{SectionOwner, SettingsSection};
 use crate::settings::{self, Part};
 use gpui::button::{Button, Kind};
 use gpui::component::Disableable;
-use gpui::component::switch::Switch;
 use gpui::prelude::FluentBuilder;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{App, AppContext, Context, Global, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use std::sync::{Arc, Mutex, PoisonError};
 

@@ -6,6 +6,7 @@ use crate::front::fake::FakeDesk;
 use dyno_core::jobs::{JobKind, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::process::{Locker, ProcessRef};
+use dyno_core::read_via::ReadVia;
 use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, FakeOp};
 use gpui::test_support::Page;
@@ -72,6 +73,39 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     stage.until("the reason is there", || {
         page.shows("lockers-reason") && page.shows("lockers-above")
     });
+    page.click("lockers-close");
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
+/// Who found the programs, with the way out that each reason has (610).
+#[gpui::test]
+fn the_line_about_the_helper_leads_to_what_helps(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let holds = |via| {
+        let one = Locker::new(editor(), "editor".into(), None).with_via(via);
+        stage.agent.fake.with(|s| s.lockers.insert(path("made/up").into(), vec![one]));
+    };
+    let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
+    page.type_text(&path("made/up"));
+    for (via, label) in [
+        (ReadVia::needs_admin("Why"), "Turn on administrator readings"),
+        (ReadVia::needs_update("Why"), "Update the helper"),
+    ] {
+        holds(via);
+        page.click("lockers-find");
+        stage.until("the reason is there", || page.shows(label));
+        page.click("lockers-source-step");
+        let settings = stage.window("settings");
+        stage.until("its settings are there", || settings.shows("Not available here"));
+        settings.vanish();
+    }
+    holds(ReadVia::retry("Why"));
+    page.click("lockers-find");
+    stage.until("it can be tried again", || page.shows("Try again"));
+    holds(ReadVia::Helper);
+    page.click("lockers-source-step");
+    stage.until("the helper read it", || page.shows("lockers-source-helper"));
+    assert!(page.shows("editor (PID 10)") && !page.shows("lockers-source-step"));
     page.click("lockers-close");
     stage.until("it is closed", || dialog(&stage).is_none());
 }
@@ -318,4 +352,60 @@ fn the_hash_is_computed_here_and_only_a_click_opens_the_page(cx: &mut TestAppCon
     page.click("hash-open");
     stage.until("it is closed", || dialog(&stage).is_none());
     assert!(sent(&stage).unwrap().ends_with(ABC));
+}
+
+/// The buttons in the text of a dialog, and what they are for.
+const INSIDE: [(&str, &str, &str); 8] = [
+    ("dialogs/lockers.rs", "\"lockers-find\"", "It looks for what the field above names."),
+    ("dialogs/web_search.rs", "\"search-again\"", "It reads what is missing in the text."),
+    ("pages/alarms/rule_window.rs", "id", "It is a choice."),
+    ("pages/alarms/rule_window.rs", "id", "It changes the number beside it."),
+    ("pages/lists/add.rs", "\"add-file\"", "It fills the field beside it."),
+    (
+        "pages/lists/edit.rs",
+        "\"duplicates-again\"",
+        "It reads what is missing in the text.",
+    ),
+    ("pages/power/schedule_form.rs", "(\"day\", i)", "It is a choice."),
+    ("pages/power/schedule_form.rs", "\"workdays\"", "It makes the choices beside it."),
+];
+
+/// The buttons that a file with dialogs makes outside `buttons`.
+fn inside(source: &str) -> Vec<&str> {
+    let own = source.split("\nmod tests {").next().unwrap();
+    let behind = |part| str::split_once(part, "\n    }\n").expect("the function ends").1;
+    let mut parts = own.split("\n    fn buttons(");
+    let texts = parts.next().into_iter().chain(parts.map(behind));
+    let made = |text| {
+        let named = |makes| {
+            str::split(text, makes).skip(1).map(|rest| {
+                let line = rest.lines().next().unwrap();
+                let (id, _) = line.split_once(", Kind::").or_else(|| line.split_once(',')).unwrap_or((line, ""));
+                id
+            })
+        };
+        named("Button::new(").chain(named("(close(")).collect::<Vec<_>>()
+    };
+    texts.flat_map(made).collect()
+}
+
+/// A button that answers stands in the last row, which is always in view and doesn't move under a press. In the text a person would have
+/// to scroll to it on a low display.
+#[test]
+fn no_button_that_answers_a_dialog_stands_in_its_text() {
+    let made =
+        "impl OwnButtons for A {\n    fn inside() {\n        Button::new(\"b\", Kind::Main, \"B\");\n    }\n\n    fn buttons() {\n        \
+        Button::new(\"c\", Kind::Main, \"C\");\n    }\n}\n\nfn helps() {\n    buttons(cx).child(close(\"d\", \"D\"));\n}\n";
+    assert_eq!(inside(made), ["\"b\"", "\"d\""], "it sees them");
+    let mut all = Vec::new();
+    data::words_of_now::sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), "", &mut all);
+    all.retain(|(_, source)| source.contains("OwnButtons for "));
+    all.sort();
+    assert!(all.len() >= 8, "{} files", all.len());
+    let found: Vec<_> = all
+        .iter()
+        .flat_map(|(name, source)| inside(source).into_iter().map(move |button| (name.as_str(), button)))
+        .collect();
+    let known: Vec<_> = INSIDE.iter().map(|(file, button, _)| (*file, *button)).collect();
+    assert_eq!(found, known, "put it into `buttons`, or write here what it is for");
 }

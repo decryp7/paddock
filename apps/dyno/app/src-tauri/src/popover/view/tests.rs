@@ -5,9 +5,8 @@ use crate::app::tests::Stage;
 use dyno_core::disk::volume::Freshness;
 use dyno_core::widgets::dashboard::ValueTone;
 use dyno_core::widgets::popover_values::{AlarmRow, Level, PopoverValue, VolumeRow};
-use futures::FutureExt;
 use gpui::test_support::Page;
-use gpui::{size, TestAppContext, WindowOptions};
+use gpui::{size, TestAppContext};
 use paddock_widgets::{WidgetAction, WidgetState};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -26,12 +25,7 @@ impl<'a> Shown<'a> {
         let shell = stage.shell();
         // The shell asks at a reading of the agent, so without them an answer may never come.
         *shell.shut.lock().unwrap() = false;
-        let window = stage
-            .cx
-            .update(|cx| gpui::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|cx| Popup::new(shell, cx))));
-        stage.cx.run_until_parked();
-        let (window, popup) = window.now_or_never().expect("it is open").unwrap();
-        let page = Page::new("popup", window, &stage.cx);
+        let (page, popup) = stage.alone("popup", |_, cx| Popup::new(shell, cx));
         // The layout comes from the agent too, and before it is there nothing waits.
         let is_there = |id: &str| page.shows(&format!("popup-{id}")) && !page.shows(&format!("{id}-waits"));
         stage.until("its values are there", || {
@@ -94,6 +88,7 @@ fn alarms(count: u64, more: usize) -> State {
     ready(PopoverValue::ActiveAlarms {
         rows: (0..count).map(one).collect(),
         more: more.try_into().unwrap(),
+        not_read: vec![],
     })
 }
 
@@ -194,6 +189,25 @@ fn the_first_popup_shows_all_its_widgets_at_once(cx: &mut TestAppContext) {
     // It can see that something doesn't fit.
     shown.is_high(320.0);
     assert!(shown.scrolls() > 0.0);
+}
+
+/// 890: beside the alarms that are there stands that others could not be read, and why.
+#[gpui::test]
+fn alarms_that_could_not_be_read_are_named_beside_the_others(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shown = Shown::new(&stage);
+    shown.gives("active-alarms", alarms(2, 0));
+    assert!(!shown.page.shows("others-not-read") && shown.page.shows("2 active"));
+    let mut some = alarms(2, 0);
+    if let WidgetState::Ready {
+        value: PopoverValue::ActiveAlarms { not_read, .. },
+        ..
+    } = &mut some
+    {
+        not_read.push("One saved alarm is damaged.".into());
+    }
+    shown.gives("active-alarms", some);
+    assert!(shown.page.shows("There may be others: One saved alarm is damaged.") && shown.page.shows("at least 2 active"));
 }
 
 /// The Tab key goes through the widgets from the top, and then to the buttons.

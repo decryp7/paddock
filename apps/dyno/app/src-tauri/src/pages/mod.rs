@@ -10,6 +10,7 @@ pub mod counters;
 pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
+mod earlier;
 pub(crate) mod exports;
 pub mod extras;
 pub mod firewall;
@@ -31,6 +32,8 @@ pub mod processes;
 pub mod recorder;
 pub mod reports;
 pub(crate) mod saved;
+#[cfg(test)]
+mod sizes;
 pub(crate) mod source;
 pub(crate) mod tabs;
 pub mod throttling;

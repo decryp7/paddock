@@ -86,7 +86,7 @@ pub(super) fn waits(of: &ListStatus, by: &Reader) -> Option<String> {
 /// What the person has to know before a list goes.
 pub(super) fn goes(of: &ListStatus) -> &'static str {
     match of.source {
-        ListSource::Manual => "Its entries stand nowhere else. This can't be undone.",
+        ListSource::Manual => "Its entries stand nowhere else and can't be brought back.",
         ListSource::File { .. } => "The file it came from stays. What you changed in the list can't be brought back.",
         ListSource::Url { .. } => "Dyno no longer fetches it. You can add its address again later.",
     }

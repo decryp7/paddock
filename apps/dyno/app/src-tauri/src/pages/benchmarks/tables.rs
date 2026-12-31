@@ -8,12 +8,12 @@ use crate::pages::parts::{badge, row, Tone};
 use crate::pages::words::{moment, percent};
 use dyno_core::bench::{BenchPhase, BenchRun, MetricDelta};
 use dyno_core::time::Timestamp;
-use gpui::component::checkbox::Checkbox;
 use gpui::menu::Entry;
 use gpui::number::Region;
 use gpui::table::{Column, Rows, Width};
 use gpui::theme::Theme;
 use gpui::tip::tip;
+use gpui::toggle::Checkbox;
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
     Window,
