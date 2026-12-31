@@ -33,6 +33,13 @@ fn put(path: &Path, text: &str) {
 
 /// A repository, a linked worktree of it named `name` (`wt`) and one build output or test leftover of each kind, all eight days old.
 fn world(name: &str) -> World {
+    let at = std::time::Instant::now();
+    let w = made_world(name);
+    eprintln!("1924 world {:.2}", at.elapsed().as_secs_f64());
+    w
+}
+
+fn made_world(name: &str) -> World {
     let made = template("disk-leftover", include_str!("tests.rs"), |build, _| {
         git(build, &["init", "-q", "-b", "main"]);
         let config = std::fs::read_to_string(build.join(".git/config")).unwrap();
@@ -1311,8 +1318,10 @@ impl Build {
 
     fn ends_well(mut self) {
         use std::io::Read;
+        let at = std::time::Instant::now();
         self.1.read_to_string(&mut self.2).unwrap();
         assert!(self.0.wait().unwrap().success(), "{}", self.2);
+        eprintln!("1924 build {:.2}", at.elapsed().as_secs_f64());
     }
 }
 
