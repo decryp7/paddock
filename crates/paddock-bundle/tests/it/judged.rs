@@ -167,6 +167,11 @@ fn a_release_sealed_by_another_certificate_is_red() {
         found[..2].iter().all(|f| f.fault == Fault::Seal),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_release_without_our_seal_is_red_on_every_system() {
+    let made = staged(|_| {});
     let nobody = app_by(
         &Said::default(),
         &made.out(),

@@ -310,16 +310,17 @@ mod tests {
         assert!(Workspace::parse("{}").is_err());
     }
 
+    /// A public key. Nobody has the other half.
+    const PUBLIC: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFgKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
+
     #[test]
     fn a_release_is_built_with_the_key_and_a_package_to_try_never() {
-        // A public key. Nobody has the other half.
-        let public = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFgKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
         let given = |purpose, key| key_for(purpose, key).unwrap().map(str::to_string);
         assert_eq!(
-            given(Purpose::Release, Some(public)).as_deref(),
-            Some(public)
+            given(Purpose::Release, Some(PUBLIC)).as_deref(),
+            Some(PUBLIC)
         );
-        assert_eq!(given(Purpose::Try, Some(public)), None);
+        assert_eq!(given(Purpose::Try, Some(PUBLIC)), None);
         for (none, says) in [
             (None, "holds nothing"),
             (Some(" "), "holds nothing"),
@@ -328,12 +329,16 @@ mod tests {
             let why = key_for(Purpose::Release, none).unwrap_err().to_string();
             assert!(why.contains(says) && why.contains(KEY), "{why}");
         }
+    }
+
+    #[test]
+    fn a_key_in_the_environment_of_the_job_reaches_no_package_to_try() {
         let told = |key| {
             let asked = cargo_build(Path::new("a"), Path::new("b"), key);
             let mut told = asked.get_envs().filter(|(name, _)| *name == KEY);
             told.next().map(|(_, value)| value.map(ToOwned::to_owned))
         };
-        assert_eq!(told(Some(public)), Some(Some(public.into())));
+        assert_eq!(told(Some(PUBLIC)), Some(Some(PUBLIC.into())));
         assert_eq!(told(None), Some(None), "one of the job stays outside");
     }
 
