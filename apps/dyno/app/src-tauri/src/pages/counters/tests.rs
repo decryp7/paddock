@@ -275,3 +275,52 @@ fn the_table_stays_where_it_is_when_the_past_comes(cx: &mut TestAppContext) {
     assert!(!main.shows(past));
     assert_eq!(place(), with_it);
 }
+
+/// The person's choice among the instances stays when the object is read again.
+#[gpui::test]
+fn the_chosen_instance_stays(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let reads = |drive| Entry::new("Drives", Some(drive), "Reads", CounterUnit::PerSec, CounterKind::Gauge, 1.0);
+    stage.agent.fake.counters.set(vec![reads("_Total"), reads("System"), reads("Work")]);
+    let main = stage.main();
+    main.click("counters");
+    stage.until("the objects came", || main.shows("open Drives"));
+    main.click("open Drives");
+    stage.until("all together first", || main.shows("chart \\Drives(_Total)\\Reads"));
+    main.click("instance").press("down down enter");
+    assert!(main.shows("chart \\Drives(Work)\\Reads"));
+    let before = stage.link().connection().unwrap().number;
+    stage.link().reconnect();
+    stage.until("it is connected again", || {
+        stage.link().connection().is_some_and(|now| now.number > before)
+    });
+    stage.until("its counters came again", || main.shows("chart \\Drives(Work)\\Reads"));
+    assert!(!main.shows("chart \\Drives(_Total)\\Reads"));
+}
+
+/// One counter more is no reason to call the others old.
+#[gpui::test]
+fn a_counter_that_is_added_leaves_the_others_as_they_are(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = opened(&stage);
+    main.click("chart \\Memory\\Free");
+    stage.until("its past came", || {
+        main.shows("No alerts, restarts or network changes in this window.")
+    });
+    let held = stage.agent.fake.counters.hold();
+    main.click("chart \\Memory\\Used");
+    assert!(main.shows("2 of 32") && !main.shows("7\u{a0}B"), "the answer is held");
+    assert!(!main.shows("counters-values-above"));
+    drop(held);
+    stage.until("the other came", || main.shows("7\u{a0}B"));
+}
+
+/// Somebody may have pinned counters that nobody can read now.
+#[gpui::test]
+fn pins_that_are_not_known_are_not_none(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.link().quit();
+    main.click("counters");
+    stage.until("the page says why", || main.shows("Pinned"));
+}

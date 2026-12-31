@@ -45,3 +45,39 @@ pub(crate) fn change_with(commands: &Commands, change: impl Fn(&mut Settings) ->
 pub(crate) fn change(change: impl Fn(&mut Settings) -> Result<(), String> + Send + 'static, cx: &App) -> Task<Outcome<Settings>> {
     data::command(cx, move |commands| change_with(commands, change))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::Stage;
+    use gpui::TestAppContext;
+    use std::cell::Cell;
+
+    /// Somebody else saves between the reading and the saving. Both changes are there afterwards.
+    #[gpui::test]
+    fn a_change_is_made_again_on_newer_settings(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.main();
+        let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+        let pin = |s: &mut Settings, path: &str| s.counters.pinned.push(path.into());
+        let times = Cell::new(0);
+        let after = change_with(&commands, |s| {
+            times.set(times.get() + 1);
+            if times.get() == 1 {
+                change_with(&commands, |other| {
+                    pin(other, r"\Memory\Theirs");
+                    Ok(())
+                })
+                .unwrap();
+            }
+            pin(s, r"\Memory\Mine");
+            Ok(())
+        });
+        assert_eq!(
+            (times.get(), after.unwrap().counters.pinned),
+            (2, vec![r"\Memory\Theirs".to_owned(), r"\Memory\Mine".into()])
+        );
+        let refused = change_with(&commands, |_| Err("There is no room.".into())).unwrap_err();
+        assert_eq!(refused.message, "There is no room.");
+    }
+}

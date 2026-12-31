@@ -84,8 +84,8 @@ impl<T: Send + 'static> Asked<T> {
     }
 
     /// Whether the last answer is one, and not an error.
-    pub fn is_good(&self) -> bool {
-        matches!(self.live.shows(&Standing::default()), Shows::Now(_) | Shows::Renews(..))
+    pub fn is_good(&self, cx: &App) -> bool {
+        matches!(self.live.shows(&data::standing(cx)), Shows::Now(_) | Shows::Renews(..))
     }
 
     /// Why there is no answer, in words. None while there is one, or while nobody knows yet.

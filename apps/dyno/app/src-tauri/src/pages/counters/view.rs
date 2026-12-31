@@ -3,17 +3,18 @@ use super::model::{self, Charted, RANGES};
 use crate::data::{self, Asker, Outcome};
 use crate::dto::CommandError;
 use crate::pages::asked::Asked;
+use crate::pages::marks;
 use crate::pages::parts::{card, column, heading, note, row, said, text, title, Tone};
 use crate::pages::{saved, trouble};
 use dyno_core::counters::{
     CounterHistory, CounterHit, CounterObject, CounterObjectList, CounterReading, CounterSet, CounterSettings, CounterUnit, MAX_NAME,
     MAX_READ,
 };
-use dyno_core::protocol::{Reply, Request, TimelineEventKind};
+use dyno_core::protocol::{Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::widgets::{DashboardKind, DashboardWidget, DynoSurface, Metric, SurfaceEdit, SurfaceView};
 use gpui::button::{Button, IconButton, Kind};
-use gpui::chart::{Axis, Chart, Data, Line, Mark, MarkKind, Measure, Reading as Point, Scale};
+use gpui::chart::{Axis, Chart, Data, Line, Mark, Measure, Reading as Point, Scale};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::IconName;
 use gpui::field::{Choice, Chosen, Entry as Instance, Field};
@@ -90,23 +91,6 @@ pub struct Counters {
     told: Option<Told>,
     _again: Task<()>,
     _hears: [Subscription; 2],
-}
-
-fn kinds() -> Vec<MarkKind> {
-    let kind = |name: &'static str, color| MarkKind { name: name.into(), color };
-    vec![
-        kind("Alert", |c| c.warning),
-        kind("Restart", |c| c.danger),
-        kind("Network", |c| c.info),
-    ]
-}
-
-fn place_of(kind: TimelineEventKind) -> usize {
-    match kind {
-        TimelineEventKind::Alert => 0,
-        TimelineEventKind::Boot => 1,
-        TimelineEventKind::Network => 2,
-    }
 }
 
 fn measure(unit: CounterUnit) -> Measure {
@@ -305,8 +289,10 @@ impl Counters {
             return;
         }
         // One counter more is no reason to say of the others that they are old.
-        if waits && !self.values.is_good() {
+        if waits && !self.values.is_good(cx) {
             self.values.waits();
+        }
+        if waits && !self.history.is_good(cx) {
             self.history.waits();
         }
         let read = |reply| match reply {
@@ -369,7 +355,7 @@ impl Counters {
             .iter()
             .map(|e| Mark {
                 at: e.at.millis(),
-                kind: place_of(e.kind),
+                kind: marks::place(e.kind),
                 name: e.label.clone().into(),
             })
             .collect();
@@ -391,7 +377,7 @@ impl Counters {
                     Chart::new(model::unit_word(unit), self.axis.clone(), cx)
                         .scale(Scale::Zero(full))
                         .measure(measure(unit))
-                        .kinds(kinds())
+                        .kinds(marks::kinds())
                 })
             });
             chart.update(cx, |chart, cx| {
@@ -778,7 +764,15 @@ impl Counters {
 
     fn pinned(&self, cx: &Context<Self>) -> Option<Div> {
         let t = *Theme::get(cx);
-        let kept = &self.kept.last()?.counters;
+        let again = cx.listener(|page, _, _, cx| page.settings(cx));
+        let Some(kept) = self.kept.last() else {
+            // Somebody may have pinned some.
+            self.kept.why_not(cx)?;
+            let none = |_: &Settings| div();
+            let why = self.kept.draw("counters-pinned", px(96.0), again, none, cx);
+            return Some(card(cx).child(title("Pinned", cx)).child(why));
+        };
+        let kept = &kept.counters;
         let outside: Vec<_> = kept.pinned.iter().filter(|p| !self.charted.has(p)).collect();
         if outside.is_empty() {
             return None;
@@ -808,7 +802,6 @@ impl Counters {
             .child(title("Pinned", cx).flex_1())
             .child(text(t.text.label).text_color(t.colors.text_muted).child(count));
         let lines = |_: &Settings| div().children(outside.into_iter().map(line));
-        let again = cx.listener(|page, _, _, cx| page.settings(cx));
         Some(
             card(cx)
                 .child(head)

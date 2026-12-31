@@ -84,6 +84,11 @@ impl FakeCounters {
         *self.entries.lock().unwrap_or_else(|e| e.into_inner()) = entries;
     }
 
+    /// As long as this is held, no reading is answered.
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Makes `catalog` fail with `error` (or work again with `None`).
     pub fn fail_catalog(&self, error: Option<PlatformError>) {
         *self.catalog_error.lock().unwrap_or_else(|e| e.into_inner()) = error;

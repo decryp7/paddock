@@ -3,10 +3,11 @@
 use super::model::{chosen_drive, restarts};
 use super::source::Source;
 use crate::data;
+use crate::pages::marks;
 use dyno_core::forecast::{DiskTrend, Forecast};
 use dyno_core::history::HistoryRange;
 use dyno_core::protocol::{History, TimelineEventKind};
-use gpui::chart::{Axis, Chart, Data, Line, Mark, MarkKind, Measure, Reading, Scale, Style};
+use gpui::chart::{Axis, Chart, Data, Line, Mark, Measure, Reading, Scale, Style};
 use gpui::number::Thousand;
 use gpui::{AppContext, Context, Entity, IntoElement, Render, Window};
 use jiff::tz::TimeZone;
@@ -15,8 +16,6 @@ use std::rc::Rc;
 const DAY: f64 = 86_400_000.0;
 /// The line has a gap when so many readings in a row are missing: the computer was off or slept.
 const MISSING: i64 = 3;
-/// The kinds of marks, in the order of the chart's.
-const KINDS: [TimelineEventKind; 3] = [TimelineEventKind::Alert, TimelineEventKind::Boot, TimelineEventKind::Network];
 
 /// What a chart shows of the history.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,7 +41,7 @@ impl Past {
             Of::Load => Chart::new("Processor and memory", axis, cx)
                 .scale(Scale::Zero(Some(100.0)))
                 .measure(Measure::percent())
-                .kinds(kinds()),
+                .kinds(marks::kinds()),
             Of::Free => Chart::new("Free space", axis, cx).measure(Measure::bytes(Thousand::Storage, "")),
         });
         let mut this = Self { of, chart, now: None };
@@ -101,24 +100,6 @@ impl Render for Past {
     }
 }
 
-fn kinds() -> Vec<MarkKind> {
-    let kind = |kind: &TimelineEventKind| match kind {
-        TimelineEventKind::Alert => MarkKind {
-            name: "Alert".into(),
-            color: |c| c.danger,
-        },
-        TimelineEventKind::Boot => MarkKind {
-            name: "Restart".into(),
-            color: |c| c.chart_4,
-        },
-        TimelineEventKind::Network => MarkKind {
-            name: "Network change".into(),
-            color: |c| c.chart_7,
-        },
-    };
-    KINDS.iter().map(kind).collect()
-}
-
 fn load(history: &History) -> Vec<Line> {
     // The history without a point is an empty chart, which says so.
     if history.points.is_empty() {
@@ -132,23 +113,18 @@ fn load(history: &History) -> Vec<Line> {
 }
 
 fn marks(history: &History) -> Vec<Mark> {
-    let place = |kind| KINDS.iter().position(|k| *k == kind);
-    let mark = |e: &dyno_core::protocol::TimelineEvent| {
-        Some(Mark {
-            at: e.at.millis(),
-            kind: place(e.kind)?,
-            name: e.label.clone().into(),
-        })
+    let mark = |e: &dyno_core::protocol::TimelineEvent| Mark {
+        at: e.at.millis(),
+        kind: marks::place(e.kind),
+        name: e.label.clone().into(),
     };
-    let happened = history.events.iter().filter(|e| e.kind != TimelineEventKind::Boot).filter_map(mark);
-    let restart = |at| {
-        Some(Mark {
-            at,
-            kind: place(TimelineEventKind::Boot)?,
-            name: "The computer was started".into(),
-        })
+    let happened = history.events.iter().filter(|e| e.kind != TimelineEventKind::Boot).map(mark);
+    let restart = |at| Mark {
+        at,
+        kind: marks::place(TimelineEventKind::Boot),
+        name: "The computer was started".into(),
     };
-    happened.chain(restarts(history).filter_map(restart)).collect()
+    happened.chain(restarts(history).map(restart)).collect()
 }
 
 /// What was free, and where that leads to. The way to a day far away is shown only so far that the past can still be seen.

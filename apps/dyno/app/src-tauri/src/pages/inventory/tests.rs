@@ -4,6 +4,9 @@ use super::model::{by_name, channel, cores, drive, facts, kind_and_speed, maker,
 use crate::app::tests::Stage;
 use crate::pages::parts::Tone;
 use dyno_core::inventory::{memory_hints, CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryModule};
+use dyno_core::metrics::DiskSample;
+use dyno_core::time::Timestamp;
+use dyno_platform::fake::quiet_sample;
 use gpui::number::Region;
 use gpui::theme::Scheme;
 use gpui::TestAppContext;
@@ -301,4 +304,38 @@ fn the_page_tells_what_the_agent_found(cx: &mut TestAppContext) {
     let why = "Dyno could not read the individual modules: The fake machine has no memory slot table.";
     assert!(main.shows(why), "the reason of the agent");
     assert!(!main.shows("Free slots: 0"), "nothing is said of slots that nobody could read");
+}
+
+/// A drive that is pulled out is not installed any more when the page is opened again.
+#[gpui::test]
+fn the_drives_are_those_of_now(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let with = |names: &[&str]| {
+        let mut sample = quiet_sample(Timestamp(jiff::Timestamp::now().as_millisecond()));
+        let drive = |name: &&str| DiskSample {
+            id: format!("/Volumes/{name}"),
+            name: (*name).into(),
+            mount: format!("/Volumes/{name}"),
+            total: 64 * GIB,
+            free: GIB,
+            removable: true,
+        };
+        sample.disks = names.iter().map(drive).collect();
+        stage.agent.fake.push_sample(sample);
+        let shared = stage.agent.shared();
+        stage.until("the agent sees them", || {
+            let core = dyno_agent::agent::lock(&shared.core);
+            core.recent
+                .back()
+                .is_some_and(|s| s.disks.iter().map(|d| d.name.as_str()).eq(names.iter().copied()))
+        });
+    };
+    let main = stage.main();
+    with(&["Made-up stick"]);
+    main.click("inventory");
+    stage.until("it is there", || main.shows("Made-up stick"));
+    with(&["Made-up card"]);
+    main.click("lifespan").click("inventory");
+    stage.until("the other is there", || main.shows("Made-up card"));
+    assert!(!main.shows("Made-up stick"));
 }

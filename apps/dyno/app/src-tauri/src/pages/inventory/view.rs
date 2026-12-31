@@ -286,7 +286,7 @@ fn devices(inventory: &SystemInventory, cx: &App) -> Div {
 }
 
 impl Inventory {
-    /// It asks once: nothing of this changes while the computer runs.
+    /// It asks when it is opened. Only the drives change while the computer runs.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let read = |reply| match reply {
             Reply::Inventory(x) => Some(*x),
