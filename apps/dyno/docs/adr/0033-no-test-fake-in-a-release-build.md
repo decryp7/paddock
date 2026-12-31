@@ -787,8 +787,8 @@ The rule stays: no test fake in a release build. What changed is where the list 
 comes from (section 3.1).
 
 - `SHIPPED` was derived from `bundle.externalBin` of `tauri.conf.json`. Now `scripts/check-shipped.mjs` and the declaration check
-  (`crates/dyno-platform/tests/no_ungated_doubles.rs`) read `programs` in `app/src-tauri/windows/per-machine.json`, the list of the
-  installer. The script also stops at a program of the workspace that is neither there nor named in it as not shipped, with a reason.
+  (`crates/dyno-platform/tests/no_ungated_doubles.rs`) read `app/src-tauri/bundle.toml`, which says what is in the
+  packages. The script also stops at a program of the workspace that is neither there nor named in it as not shipped, with a reason.
   The checks of their features and the positive control are the same.
 - The probe scripts of WP-0 (`scripts/wp0/`) are deleted; they had done their work. Their results stay in this record, and the scripts are in
   the history before roadmap 1706.

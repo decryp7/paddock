@@ -465,6 +465,16 @@ fn the_helper_of_the_installed_dyno_is_never_touched() {
     }
 }
 
+/// The installer for Windows asks for it before every uninstall that finds the service, also after one that was stopped half way.
+#[test]
+fn a_second_uninstall_finds_nothing_to_do_and_is_no_failure() {
+    let (sys, mut files) = (FakeSystem::new(), FakeFiles::new());
+    sys.on("sc", |_, _| Ok(Output::code(1060)));
+    for _ in 0..2 {
+        uninstall_in_place(Os::Windows, &roots(), &mut files, &make_system(&sys)).unwrap();
+    }
+}
+
 // ---- the Linux package files (ADR 0027 section 1, WP-13): shipped as text, checked here against what the spec says ----
 
 const PACKAGE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src-tauri/linux");
