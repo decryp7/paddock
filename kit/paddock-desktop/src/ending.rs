@@ -215,7 +215,7 @@ fn install(way: Way, ended: bool, waits: bool) -> Install {
         (_, _, false) => Install::Nothing,
         (Way::SafeMode, _, _) => Install::Later("safe mode is for this version"),
         (Way::System { waits: false }, _, _) => Install::Later("the system gives little time"),
-        (_, false, _) => Install::Later("something didn't end in time"),
+        (_, false, _) => Install::Later("something of the program may still run"),
         (Way::Restart, true, _) => Install::AndStart,
         (Way::Quit | Way::System { waits: true }, true, _) => Install::Quietly,
     }
@@ -248,6 +248,8 @@ enum Event {
     SystemEnds,
     /// The step is done.
     Done,
+    /// The step is done, and something that belongs to the program runs on, as it is meant to. Its files must not be replaced.
+    RunsOn,
     /// Something of the step failed or didn't end in time, and the end goes on.
     NotAll,
     /// The person or the program's last work wants to stay.
@@ -288,30 +290,54 @@ fn next((at, all): (Step, bool), event: Event, way: Way, waits: bool) -> (Step, 
 pub struct LastWork {
     /// So long the program waits for it.
     pub limit: Duration,
-    /// Ends when it is done. When the system ends the program, only work that runs in the background goes on.
-    pub task: Task<Result<()>>,
+    /// Ends when it is done, and says what still runs. When the system ends the program, only work that runs in the background goes on.
+    pub task: Task<Result<Ended>>,
     /// The program stays when the work fails or doesn't end in time. Without that, and when the system ends the program, only the log says so.
     pub must_end: bool,
     /// Hears that the program stays although the work was begun: because of it, or because the person wanted to stay after all. What the work
     /// has ended can be started again here.
     pub if_stays: Option<IfStays>,
+    /// The program is gone after this, and nothing starts it again. What the work has ended only for an update can be started again here. The
+    /// program waits for it as long as for the work.
+    pub if_ends: Option<IfEnds>,
 }
 
 /// See [`LastWork::if_stays`].
 pub type IfStays = Box<dyn FnOnce(Worked, &mut App)>;
 
+/// See [`LastWork::if_ends`].
+pub type IfEnds = Box<dyn FnOnce(&mut App) -> Task<()>>;
+
+/// What comes after the program's last work.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Follows {
+    /// The program goes, or starts again as it is.
+    Nothing,
+    /// An update takes the place of the program's files. Everything that runs from them must end first ([`Ended::Everything`]).
+    AnUpdate,
+}
+
+/// What the program's last work left behind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ended {
+    /// It is proven that nothing runs any more that belongs to the program. Only then an update is installed.
+    Everything,
+    /// Something goes on as it is meant to, such as a service. No update is installed in this end.
+    SomethingRunsOn,
+}
+
 /// How the program's last work ended.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Worked {
     /// As it should.
-    Done,
+    Done(Ended),
     /// With this reason.
     Failed(SharedString),
     /// Not within its limit. It may still run.
     TooLate,
 }
 
-type Work = (SharedString, Rc<dyn Fn(&mut App) -> LastWork>);
+type Work = (SharedString, Rc<dyn Fn(Follows, &mut App) -> LastWork>);
 
 /// Work that was begun. The system's end waits for the same one.
 struct Begun {
@@ -320,6 +346,7 @@ struct Begun {
     ends: Shared<LocalBoxFuture<'static, Worked>>,
     must_end: bool,
     if_stays: Option<IfStays>,
+    if_ends: Option<IfEnds>,
     worked: Option<Worked>,
 }
 
@@ -345,13 +372,13 @@ fn ending(cx: &mut App) -> &mut Ending {
     &mut cx.default_global::<Windows>().ending
 }
 
-/// Work that must end before the program does. It runs with and without a window, after the last question that can keep the program open and
+/// Work that must end before the program does. It hears whether an update follows, and answers what still runs. It runs with and without a window, after the last question that can keep the program open and
 /// before an update is installed or the program starts again. Ends that join run it once; after one that stayed it runs again. The program can
 /// still stay after the work, when something of the person's can't be stored: see [`LastWork::if_stays`]. The windows work meanwhile: a typed
 /// setting is stored after the work too, but a [`crate::settings::Part`] is told
 /// ([`crate::settings::Part::take_over`]). [`crate::windows::before_close`] isn't asked again. A work of the same name takes the place of the
 /// one before.
-pub fn before_end(name: impl Into<SharedString>, cx: &mut App, work: impl Fn(&mut App) -> LastWork + 'static) {
+pub fn before_end(name: impl Into<SharedString>, cx: &mut App, work: impl Fn(Follows, &mut App) -> LastWork + 'static) {
     let name = name.into();
     let all = &mut ending(cx).work;
     all.retain(|(known, _)| *known != name);
@@ -409,7 +436,7 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
             let event = match step {
                 Step::Asks => stays_unless(crate::windows::may_all_close(cx).await),
                 Step::Stores | Step::StoresAfterWork | Step::StoresAfterInstall => stays_unless(stored(cx).await),
-                Step::Works => work(cx).await,
+                Step::Works => work(way, cx).await,
                 Step::Installs => {
                     let did = install_beside(way, cx).await;
                     starts_itself = way == Way::Update && matches!(did, Some(ExitAction::Installed { relaunch: false }));
@@ -418,6 +445,16 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
                 Step::Runs | Step::Over => break,
             };
             step = cx.update(|cx| go(event, way, cx));
+        }
+        if step == Step::Over {
+            let again = !matches!(way, Way::Quit | Way::System { .. });
+            for (limit, ends) in cx.update(|cx| at_the_end(again, cx)) {
+                // clock: matter — the program goes; the log says what wasn't done
+                let limit = cx.background_executor().timer(limit);
+                if matches!(select(ends, limit).await, Either::Right(_)) {
+                    log::error!("what must go on without the program was not started in time");
+                }
+            }
         }
         cx.update(|cx| match step {
             Step::Over if starts_itself => cx.quit(),
@@ -474,21 +511,36 @@ async fn stored(cx: &mut AsyncApp) -> bool {
     }
 }
 
+/// Starts what must go on without the program ([`LastWork::if_ends`]), once. `again`: the program or its new version starts, and sees to it.
+fn at_the_end(again: bool, cx: &mut App) -> Vec<(Duration, Task<()>)> {
+    let all = ending(cx).begun.iter_mut().flatten();
+    let all: Vec<_> = all.filter_map(|b| Some((b.limit, b.if_ends.take()?))).collect();
+    all.into_iter()
+        .filter(|_| !again)
+        .map(|(limit, starts)| (limit, starts(cx)))
+        .collect()
+}
+
 /// Begins the program's last work, once.
-fn begin(cx: &mut App) -> &mut Vec<Begun> {
+fn begin(way: Way, cx: &mut App) -> &mut Vec<Begun> {
     if ending(cx).begun.is_none() {
         let all = ending(cx).work.clone();
+        let follows = match install(way, true, updates::waits(cx)) {
+            Install::Quietly | Install::AndStart => Follows::AnUpdate,
+            Install::Nothing | Install::Later(_) | Install::Refused => Follows::Nothing,
+        };
         let begun = all.into_iter().map(|(name, work)| {
-            log::info!("{name}: the last work of the program begins");
+            log::info!("{name}: the last work of the program begins, and {follows:?} comes after it");
             let LastWork {
                 limit,
                 task,
                 must_end,
                 if_stays,
-            } = work(cx);
+                if_ends,
+            } = work(follows, cx);
             let ends = async move {
                 match task.await {
-                    Ok(()) => Worked::Done,
+                    Ok(ended) => Worked::Done(ended),
                     Err(e) => Worked::Failed(format!("{e:#}").into()),
                 }
             };
@@ -498,6 +550,7 @@ fn begin(cx: &mut App) -> &mut Vec<Begun> {
                 ends: ends.boxed_local().shared(),
                 must_end,
                 if_stays,
+                if_ends,
                 worked: None,
             }
         });
@@ -508,24 +561,31 @@ fn begin(cx: &mut App) -> &mut Vec<Begun> {
 }
 
 /// Notes how the last work ended.
-fn worked(all: Vec<Worked>, cx: &mut App) -> Event {
+fn worked(all: Vec<Worked>, way: Way, cx: &mut App) -> Event {
     let mut event = Event::Done;
-    for (begun, worked) in begin(cx).iter_mut().zip(all) {
-        if worked != Worked::Done {
-            log::error!("{}, the last work of the program: {worked:?}", begun.name);
-            event = if begun.must_end || event == Event::Stays {
-                Event::Stays
-            } else {
-                Event::NotAll
-            };
-        }
+    for (begun, worked) in begin(way, cx).iter_mut().zip(all) {
+        event = match &worked {
+            Worked::Done(Ended::Everything) => event,
+            Worked::Done(Ended::SomethingRunsOn) => {
+                log::info!("{}: something runs on after the program", begun.name);
+                if event == Event::Done { Event::RunsOn } else { event }
+            }
+            Worked::Failed(_) | Worked::TooLate => {
+                log::error!("{}, the last work of the program: {worked:?}", begun.name);
+                if begun.must_end || event == Event::Stays {
+                    Event::Stays
+                } else {
+                    Event::NotAll
+                }
+            }
+        };
         begun.worked = Some(worked);
     }
     event
 }
 
-async fn work(cx: &mut AsyncApp) -> Event {
-    let all: Vec<_> = cx.update(|cx| begin(cx).iter().map(|b| (b.ends.clone(), b.limit)).collect());
+async fn work(way: Way, cx: &mut AsyncApp) -> Event {
+    let all: Vec<_> = cx.update(|cx| begin(way, cx).iter().map(|b| (b.ends.clone(), b.limit)).collect());
     let all = all.into_iter().map(|(ends, limit)| {
         // clock: matter — the program's own limit for its last work is over; the log names it, and the program ends, or stays when this work must be done
         let limit = cx.background_executor().timer(limit);
@@ -537,7 +597,7 @@ async fn work(cx: &mut AsyncApp) -> Event {
         }
     });
     let all = join_all(all).await;
-    cx.update(|cx| worked(all, cx))
+    cx.update(|cx| worked(all, way, cx))
 }
 
 /// Installs the update while the windows go on. `None`: it isn't ready any more.
@@ -604,7 +664,7 @@ fn by_the_system(cx: &mut App) {
             }
             Step::Works => {
                 let left = ending(cx).budget.last().left;
-                let begun = begin(cx);
+                let begun = begin(way, cx);
                 let limit = may_work(waits, left, begun.iter().map(|b| b.limit));
                 let ends: Vec<_> = begun.iter().map(|b| b.ends.clone()).collect();
                 let began = cx.background_executor().now();
@@ -615,7 +675,7 @@ fn by_the_system(cx: &mut App) {
                     ending(cx).budget.spend(took);
                 }
                 let ends = ends.into_iter().map(|e| e.now_or_never().unwrap_or(Worked::TooLate));
-                match worked(ends.collect(), cx) {
+                match worked(ends.collect(), way, cx) {
                     // Nobody can stay now.
                     Event::Stays => Event::NotAll,
                     event => event,
@@ -634,7 +694,16 @@ fn by_the_system(cx: &mut App) {
                 }
                 Event::Done
             }
-            Step::Runs | Step::Over => return,
+            Step::Over => {
+                for (limit, ends) in at_the_end(false, cx) {
+                    let limit = may_work(waits, ending(cx).budget.last().left, [limit].into_iter());
+                    if !wait(limit, ends, cx) {
+                        log::error!("what must go on without the program was not started in time");
+                    }
+                }
+                return;
+            }
+            Step::Runs => return,
         };
         if event == Event::NotAll {
             log::error!("the system ends the program, and this step didn't end as it should: {step:?}");
@@ -673,6 +742,11 @@ mod tests {
             (Over, [Asks, Over, Over, Over, Over]),
         ] {
             let events = [Event::Quits, Event::SystemEnds, Event::Done, Event::NotAll, Event::Stays];
+            // Without an update that has to wait for it, what runs on holds nothing up.
+            assert_eq!(
+                next((at, true), Event::RunsOn, Way::Quit, false).0,
+                next((at, true), Event::Done, Way::Quit, false).0
+            );
             assert_eq!(events.map(|e| next((at, true), e, Way::Quit, true).0), follow, "{at:?}");
         }
     }
@@ -707,7 +781,7 @@ mod tests {
     /// Every way, with and without something that didn't end, with and without an update for the next quit.
     #[test]
     fn what_becomes_of_an_update() {
-        let late = Install::Later("something didn't end in time");
+        let late = Install::Later("something of the program may still run");
         let safe = Install::Later("safe mode is for this version");
         let short = Install::Later("the system gives little time");
         let nothing = Install::Nothing;
@@ -769,18 +843,23 @@ mod tests {
         cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
         cx.update(|cx| {
             for (name, late) in [("agent", false), ("service", true)] {
-                before_end(name, cx, move |cx| LastWork {
+                before_end(name, cx, move |_, cx| LastWork {
                     limit: LITTLE,
-                    task: cx
-                        .background_executor()
-                        .spawn(async move { if late { std::future::pending().await } else { Ok(()) } }),
+                    task: cx.background_executor().spawn(async move {
+                        if late {
+                            std::future::pending().await
+                        } else {
+                            Ok(Ended::Everything)
+                        }
+                    }),
                     must_end: false,
                     if_stays: None,
+                    if_ends: None,
                 });
             }
             by_the_system(cx);
-            let ended: Vec<_> = begin(cx).iter().map(|b| b.worked.clone()).collect();
-            assert_eq!(ended, [Some(Worked::Done), Some(Worked::TooLate)]);
+            let ended: Vec<_> = begin(Way::Quit, cx).iter().map(|b| b.worked.clone()).collect();
+            assert_eq!(ended, [Some(Worked::Done(Ended::Everything)), Some(Worked::TooLate)]);
         });
     }
 

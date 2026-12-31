@@ -7,15 +7,18 @@ use serde_json::Value;
 /// The largest output parsed.
 const MAX_BYTES: usize = 256 * 1024;
 
-/// A JSON object or array of objects as a list of rows (PowerShell emits a bare object for a single row).
-fn rows(text: &str) -> Vec<Value> {
-    if text.len() > MAX_BYTES {
-        return Vec::new();
+/// A JSON object or array of objects as a list of rows (PowerShell emits a bare object for a single row, and nothing for none).
+fn rows(text: &str) -> Result<Vec<Value>, String> {
+    let text = text.trim().trim_start_matches('\u{feff}');
+    if text.is_empty() {
+        return Ok(Vec::new());
     }
-    match serde_json::from_str::<Value>(text.trim().trim_start_matches('\u{feff}')) {
-        Ok(Value::Array(a)) => a.into_iter().filter(Value::is_object).collect(),
-        Ok(v @ Value::Object(_)) => vec![v],
-        _ => Vec::new(),
+    let read = (text.len() <= MAX_BYTES).then(|| serde_json::from_str::<Value>(text));
+    match read {
+        Some(Ok(Value::Array(a))) => Ok(a.into_iter().filter(Value::is_object).collect()),
+        Some(Ok(v @ Value::Object(_))) => Ok(vec![v]),
+        Some(Ok(Value::Null)) => Ok(Vec::new()),
+        Some(Ok(_) | Err(_)) | None => Err(dyno_core::metrics::not_understood("PowerShell")),
     }
 }
 
@@ -40,7 +43,14 @@ fn mts(v: &Value, key: &str) -> Option<u32> {
 /// no module could be read.
 pub fn parse(modules_json: &str, array_json: &str, total: u64) -> MemoryLayout {
     let mut modules = Vec::new();
-    for r in rows(modules_json).iter().take(MAX_MODULES) {
+    let read = match rows(modules_json) {
+        Ok(read) => read,
+        Err(why) => {
+            let reason = Unavailable::failed(why);
+            return MemoryLayout::TotalOnly { total, reason };
+        }
+    };
+    for r in read.iter().take(MAX_MODULES) {
         let Some(capacity) = num(r, "Capacity").filter(|c| *c > 0) else {
             continue;
         };
@@ -66,7 +76,11 @@ pub fn parse(modules_json: &str, array_json: &str, total: u64) -> MemoryLayout {
         };
     }
     let (mut slots, mut max) = (0u64, None);
-    for r in rows(array_json) {
+    let arrays = rows(array_json).unwrap_or_else(|why| {
+        log::warn!("The number of memory slots is not known: {why}");
+        Vec::new()
+    });
+    for r in arrays {
         slots += num(&r, "MemoryDevices").unwrap_or(0);
         // MaxCapacityEx is in KB and wins over MaxCapacity (also KB, but 32-bit).
         let kb = num(&r, "MaxCapacityEx").filter(|k| *k > 0).or_else(|| num(&r, "MaxCapacity"));
@@ -146,6 +160,13 @@ mod tests {
         ] {
             assert!(matches!(parse(j, j, 7), MemoryLayout::TotalOnly { total: 7, .. }), "{j}");
         }
+        // Nothing there and not understood are told apart.
+        let why = |json: &str| match parse(json, "", 7) {
+            MemoryLayout::TotalOnly { reason, .. } => reason.reason,
+            other => panic!("{other:?}"),
+        };
+        assert!(why("").contains("did not report any memory modules"));
+        assert_eq!(why("Access denied"), dyno_core::metrics::not_understood("PowerShell"));
         let huge = format!("[{}]", "{\"Capacity\":1},".repeat(100_000));
         assert!(matches!(parse(&huge, "", 1), MemoryLayout::TotalOnly { .. }));
         let many = format!("[{}]", vec![r#"{"Capacity":1}"#; 200].join(","));

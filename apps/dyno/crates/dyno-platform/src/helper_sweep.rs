@@ -7,6 +7,7 @@ use crate::runner::ToolRunner;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_processes::{classify_owner, default_first_person, ProcState, ProcessSweeper, RawOwner, RawProcess, Sweep};
 use dyno_core::helper_wire::HelperUser;
+use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -32,21 +33,32 @@ pub const NO_HOME_TTL: Duration = Duration::from_secs(5);
 const DSLOCAL_USERS: &str = "/var/db/dslocal/nodes/Default/users";
 
 /// `name:x:uid:gid:gecos:home:shell` lines to (uid, home); other lines are skipped.
-pub fn parse_passwd(text: &str) -> Vec<(HelperUser, String)> {
-    text.lines()
-        .filter_map(|line| {
-            let f: Vec<&str> = line.split(':').collect();
-            let uid = f.get(2)?.parse::<u32>().ok()?;
-            let home = f.get(5)?.trim();
-            (!home.is_empty() && home != "/" && home != "/var/empty" && home != "/nonexistent")
-                .then(|| (HelperUser::Uid(uid), home.to_string()))
+///
+/// # Errors
+/// No line is one. Every system has accounts.
+pub fn parse_passwd(text: &str) -> Result<Vec<(HelperUser, String)>, String> {
+    let account = |line: &str| -> Option<(u32, String)> {
+        let f: Vec<&str> = line.split(':').collect();
+        Some((f.get(2)?.parse().ok()?, f.get(5)?.trim().to_string()))
+    };
+    let accounts: Vec<(u32, String)> = text.lines().filter_map(account).collect();
+    if accounts.is_empty() {
+        return Err(not_understood("/etc/passwd"));
+    }
+    Ok(accounts
+        .into_iter()
+        .filter_map(|(uid, home)| {
+            (!home.is_empty() && home != "/" && home != "/var/empty" && home != "/nonexistent").then_some((HelperUser::Uid(uid), home))
         })
         .take(MAX_HOMES)
-        .collect()
+        .collect())
 }
 
 /// `dscl . -list /Users NFSHomeDirectory` (name, spaces, home) joined with `dscl . -list /Users UniqueID` (name, spaces, uid).
-pub fn parse_dscl_homes(homes: &str, ids: &str) -> Vec<(HelperUser, String)> {
+///
+/// # Errors
+/// No name stands in both lists. Every Mac has accounts.
+pub fn parse_dscl_homes(homes: &str, ids: &str) -> Result<Vec<(HelperUser, String)>, String> {
     let split = |line: &str| -> Option<(String, String)> {
         let (name, rest) = line.trim().split_once(char::is_whitespace)?;
         Some((name.to_string(), rest.trim().to_string()))
@@ -56,17 +68,23 @@ pub fn parse_dscl_homes(homes: &str, ids: &str) -> Vec<(HelperUser, String)> {
         .filter_map(split)
         .filter_map(|(n, v)| Some((n, v.parse().ok()?)))
         .collect();
-    homes
+    if !homes.lines().filter_map(split).any(|(name, _)| uids.contains_key(&name)) {
+        return Err(not_understood("dscl"));
+    }
+    Ok(homes
         .lines()
         .filter_map(split)
         .filter(|(_, home)| !home.is_empty() && home != "/var/empty" && home != "/dev/null")
         .filter_map(|(name, home)| Some((HelperUser::Uid(*uids.get(&name)?), home)))
         .take(MAX_HOMES)
-        .collect()
+        .collect())
 }
 
 /// `reg query ...ProfileList /s` output: a key line ending in the SID, then a `ProfileImagePath    REG_EXPAND_SZ    C:\Users\x` line.
-pub fn parse_profile_list(text: &str) -> Vec<(HelperUser, String)> {
+///
+/// # Errors
+/// There is no profile in it. The system's own are always there.
+pub fn parse_profile_list(text: &str) -> Result<Vec<(HelperUser, String)>, String> {
     let mut out = Vec::new();
     let mut sid: Option<String> = None;
     for line in text.lines() {
@@ -82,20 +100,30 @@ pub fn parse_profile_list(text: &str) -> Vec<(HelperUser, String)> {
             }
         }
     }
-    out
+    if out.is_empty() {
+        return Err(not_understood("reg"));
+    }
+    Ok(out)
 }
 
 /// The machine's first person uid: `UID_MIN` of `/etc/login.defs` on Linux (default 1000), 500 on macOS.
 pub fn first_person_uid(host: HelperHost) -> u32 {
     if host == HelperHost::Linux {
-        if let Some(n) = std::fs::read_to_string("/etc/login.defs").ok().as_deref().and_then(parse_uid_min) {
-            return n;
+        match std::fs::read_to_string("/etc/login.defs") {
+            Ok(text) => {
+                if let Some(n) = parse_uid_min(&text) {
+                    return n;
+                }
+            }
+            // A small system has no such file.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::warn!("Helper: /etc/login.defs could not be read, so the usual first number of a person's account counts: {e}"),
         }
     }
     default_first_person(host)
 }
 
-/// `UID_MIN   1000` from `login.defs` text; comments and other keys are skipped.
+/// `UID_MIN   1000` from `login.defs` text; comments and other keys are skipped. `None`: it names no number, and the usual one counts.
 pub fn parse_uid_min(text: &str) -> Option<u32> {
     text.lines().find_map(|l| {
         let mut w = l.split_whitespace();
@@ -235,20 +263,21 @@ impl SystemSweeper {
             HelperHost::Linux => {
                 let text = std::fs::read_to_string("/etc/passwd")
                     .map_err(|e| PlatformError::Failed(format!("The account list /etc/passwd could not be read: {e}")))?;
-                Ok(parse_passwd(&text))
+                parse_passwd(&text)
             }
             HelperHost::Macos => {
                 let list = |attr: &str| {
                     self.runner
                         .run(DSCL, &[".".into(), "-list".into(), "/Users".into(), attr.into()], TIMEOUT)
                 };
-                Ok(parse_dscl_homes(&list("NFSHomeDirectory")?, &list("UniqueID")?))
+                parse_dscl_homes(&list("NFSHomeDirectory")?, &list("UniqueID")?)
             }
             HelperHost::Windows => {
                 let args = ["query".to_string(), PROFILE_LIST.to_string(), "/s".to_string()];
-                Ok(parse_profile_list(&self.runner.run(REG, &args, TIMEOUT)?))
+                parse_profile_list(&self.runner.run(REG, &args, TIMEOUT)?)
             }
         }
+        .map_err(PlatformError::Failed)
     }
 }
 
@@ -366,7 +395,7 @@ mod tests {
     fn passwd_lines_give_uid_and_home_and_skip_the_rest() {
         let text = "root:x:0:0:root:/root:/bin/bash\nana:x:1000:1000:Ana,,,:/home/ana:/bin/bash\nnobody:x:65534:65534::/nonexistent:/usr/sbin/nologin\nbroken\n";
         assert_eq!(
-            parse_passwd(text),
+            parse_passwd(text).unwrap(),
             [(HelperUser::Uid(0), "/root".into()), (HelperUser::Uid(1000), "/home/ana".into())]
         );
     }
@@ -376,7 +405,7 @@ mod tests {
         let homes = "_mdnsresponder          /var/empty\nana                     /Users/ana\nben                     /Users/Ben Smith\n";
         let ids = "_mdnsresponder          65\nana                     501\nben                     502\n";
         assert_eq!(
-            parse_dscl_homes(homes, ids),
+            parse_dscl_homes(homes, ids).unwrap(),
             [
                 (HelperUser::Uid(501), "/Users/ana".into()),
                 (HelperUser::Uid(502), "/Users/Ben Smith".into())
@@ -387,9 +416,23 @@ mod tests {
     #[test]
     fn the_profile_list_gives_a_home_per_sid() {
         let text = "\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-18\n    ProfileImagePath    REG_EXPAND_SZ    %systemroot%\\system32\\config\\systemprofile\n\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-21-1-2-3-1001\n    Flags    REG_DWORD    0x0\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\Ana Lee\n";
-        let got = parse_profile_list(text);
+        let got = parse_profile_list(text).unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[1], (HelperUser::Sid("S-1-5-21-1-2-3-1001".into()), r"C:\Users\Ana Lee".into()));
+    }
+
+    /// Without the homes the paths of other accounts would not be hidden (R19).
+    #[test]
+    fn an_account_list_that_is_not_understood_is_no_empty_one() {
+        for unread in ["", "something else\n", "ana:x:many:1::/home/ana:/bin/sh\n"] {
+            assert!(parse_passwd(unread).is_err(), "{unread}");
+            assert!(parse_dscl_homes(unread, "ana 501\n").is_err(), "{unread}");
+            assert!(parse_dscl_homes("ana /Users/ana\n", unread).is_err(), "{unread}");
+            assert!(parse_profile_list(unread).is_err(), "{unread}");
+        }
+        assert_eq!(parse_passwd("nobody:x:65534:65534::/nonexistent:/bin/false\n"), Ok(vec![]));
+        let win = SystemSweeper::new(HelperHost::Windows, Box::new(Fake(vec![("ProfileList", "something else\n")])));
+        assert!(win.homes().is_err());
     }
 
     #[test]

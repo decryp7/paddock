@@ -4,6 +4,7 @@
 //! they do not understand. Windows reads the table through the OS API and builds [`Neighbour`] directly.
 
 use super::mac::Mac;
+use crate::metrics::{not_understood, Reading};
 use serde::{Deserialize, Serialize};
 
 /// The most entries a read keeps.
@@ -29,6 +30,9 @@ pub enum NeighbourState {
     Unknown,
 }
 
+/// What stands for the name before anybody asked for it.
+pub const NAME_NOT_ASKED: &str = "Dyno has not asked for its name.";
+
 /// One neighbour table entry that has a hardware address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +45,24 @@ pub struct Neighbour {
     pub interface: String,
     /// How fresh it is.
     pub state: NeighbourState,
-    /// Its host name, when the agent's reverse-DNS cache or resolver knows one (filled for "Add from network" only).
-    #[serde(default)]
-    pub name: Option<String>,
+    /// Its host name. `None`: the name server knows none. Only "Add from network" asks.
+    pub name: Reading<Option<String>>,
+}
+
+/// The neighbour tables as one look found them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Neighbours {
+    /// The entries.
+    pub entries: Vec<Neighbour>,
+    /// The system keeps two tables, for IPv4 and for IPv6, and one could not be read: which one, and why. `entries` is then not all of it.
+    pub left_out: Option<String>,
+}
+
+impl From<Vec<Neighbour>> for Neighbours {
+    fn from(entries: Vec<Neighbour>) -> Neighbours {
+        Neighbours { entries, left_out: None }
+    }
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -55,10 +74,42 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text[..end].lines().filter(|l| l.len() <= MAX_LINE)
 }
 
-fn push(out: &mut Vec<Neighbour>, n: Neighbour) {
-    if out.len() < MAX_NEIGHBOURS {
-        out.push(n);
+/// What a line of a table is.
+enum Row {
+    /// An entry.
+    Is(Neighbour),
+    /// One without an address to use: incomplete, failed or no hardware address of six bytes.
+    WithoutAddress,
+    /// Nothing that this table has.
+    Odd,
+}
+
+/// The entries of a table. One odd line among good ones is left out.
+///
+/// # Errors
+/// It says something, and every line is odd.
+fn table<'a>(text: &'a str, tool: &str, row: impl Fn(&[&'a str]) -> Row) -> Result<Vec<Neighbour>, String> {
+    let (mut out, mut is_known) = (Vec::new(), text.trim().is_empty());
+    for line in lines(text) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let row = row(&words);
+        is_known |= !matches!(row, Row::Odd);
+        if let (Row::Is(n), true) = (row, out.len() < MAX_NEIGHBOURS) {
+            out.push(n);
+        }
     }
+    is_known.then_some(out).ok_or_else(|| not_understood(tool))
+}
+
+fn entry(ip: String, mac: Result<Mac, impl Sized>, interface: &str, state: NeighbourState) -> Row {
+    let Ok(mac) = mac else { return Row::WithoutAddress };
+    Row::Is(Neighbour {
+        name: Reading::unavailable(NAME_NOT_ASKED),
+        mac,
+        ip,
+        interface: interface.to_string(),
+        state,
+    })
 }
 
 fn clean_ip(token: &str) -> Option<String> {
@@ -68,147 +119,105 @@ fn clean_ip(token: &str) -> Option<String> {
     bare.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string())
 }
 
+/// The word after `name`.
+fn after<'a>(words: &[&'a str], name: &str) -> Option<&'a str> {
+    words.get(words.iter().position(|w| *w == name)? + 1).copied()
+}
+
 /// Parses BSD/macOS `arp -an`: `? (192.0.2.7) at 2:0:5e:10:0:1 on en0 ifscope [ethernet]`; `(incomplete)` lines are skipped.
-/// The state is [`NeighbourState::Unknown`] (`arp` does not say) except `permanent`.
-pub fn parse_arp_an(text: &str) -> Vec<Neighbour> {
-    let mut out = Vec::new();
-    for line in lines(text) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        // ? (ip) at mac on ifname ...
-        let (Some(ip), Some(at), Some(mac)) = (parts.get(1), parts.get(2), parts.get(3)) else {
-            continue;
+/// The state is [`NeighbourState::Unknown`] (`arp` does not say) except `permanent`. An empty table prints nothing.
+///
+/// # Errors
+/// It is something else.
+pub fn parse_arp_an(text: &str) -> Result<Vec<Neighbour>, String> {
+    table(text, "arp", |words| {
+        let [_, ip, "at", mac, ..] = words else { return Row::Odd };
+        let Some(ip) = ip.starts_with('(').then(|| clean_ip(ip)).flatten() else {
+            return Row::Odd;
         };
-        if *at != "at" || !ip.starts_with('(') {
-            continue;
-        }
-        let (Some(ip), Some(mac)) = (clean_ip(ip), Mac::parse(mac).ok()) else {
-            continue;
-        };
-        let interface = parts
-            .iter()
-            .position(|p| *p == "on")
-            .and_then(|i| parts.get(i + 1))
-            .map_or(String::new(), |s| (*s).to_string());
-        let state = if parts.contains(&"permanent") {
+        let state = if words.contains(&"permanent") {
             NeighbourState::Permanent
         } else {
             NeighbourState::Unknown
         };
-        push(
-            &mut out,
-            Neighbour {
-                name: None,
-                mac,
-                ip,
-                interface,
-                state,
-            },
-        );
-    }
-    out
+        entry(ip, Mac::parse(mac), after(words, "on").unwrap_or_default(), state)
+    })
 }
 
 /// Parses BSD/macOS `ndp -an`: `fe80::1%en0  2:0:5e:10:0:1  en0  23h59m  S  R` (columns: address, link-layer address, interface,
-/// expire, state, flags). The state letters are R reachable, S stale, D delay, P probe, N none, I incomplete (skipped).
-pub fn parse_ndp_an(text: &str) -> Vec<Neighbour> {
-    let mut out = Vec::new();
-    for line in lines(text) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 3 || parts[0] == "Neighbor" {
-            continue;
+/// expire, state, flags). The state letters are R reachable, S stale, D delay, P probe, N none, I incomplete (skipped). An empty table
+/// is the head alone.
+///
+/// # Errors
+/// It is something else.
+pub fn parse_ndp_an(text: &str) -> Result<Vec<Neighbour>, String> {
+    table(text, "ndp", |words| {
+        let [ip, mac, interface, rest @ ..] = words else { return Row::Odd };
+        if *ip == "Neighbor" {
+            return Row::WithoutAddress;
         }
-        let (Some(ip), Some(mac)) = (clean_ip(parts[0]), Mac::parse(parts[1]).ok()) else {
-            continue;
-        };
-        let state = match parts.iter().skip(3).find(|p| p.len() == 1 && "RSDPNI".contains(**p)) {
+        let Some(ip) = clean_ip(ip) else { return Row::Odd };
+        let state = match rest.iter().find(|p| p.len() == 1 && "RSDPNI".contains(**p)) {
             Some(&"R") => NeighbourState::Reachable,
             Some(&"S") => NeighbourState::Stale,
             Some(&"D") | Some(&"P") => NeighbourState::Probe,
-            Some(&"I") => continue,
+            Some(&"I") => return Row::WithoutAddress,
             _ => NeighbourState::Unknown,
         };
-        push(
-            &mut out,
-            Neighbour {
-                name: None,
-                mac,
-                ip,
-                interface: parts[2].to_string(),
-                state,
-            },
-        );
-    }
-    out
+        entry(ip, Mac::parse(mac), interface, state)
+    })
 }
 
 /// Parses Linux `/proc/net/arp`: header `IP address HW type Flags HW address Mask Device`, then rows. Flag bit 0x2 means complete
-/// and 0x4 permanent; the file does not say fresh, so the state is [`NeighbourState::Unknown`].
-pub fn parse_proc_net_arp(text: &str) -> Vec<Neighbour> {
-    let mut out = Vec::new();
-    for line in lines(text).skip(1) {
-        let p: Vec<&str> = line.split_whitespace().collect();
-        if p.len() < 6 {
-            continue;
-        }
-        let flags = u32::from_str_radix(p[2].trim_start_matches("0x"), 16).unwrap_or(0);
-        if flags & 0x2 == 0 {
-            continue;
-        }
-        let (Some(ip), Some(mac)) = (clean_ip(p[0]), Mac::parse(p[3]).ok()) else {
-            continue;
+/// and 0x4 permanent; the file does not say fresh, so the state is [`NeighbourState::Unknown`]. An empty table is the header alone.
+///
+/// # Errors
+/// It is something else.
+pub fn parse_proc_net_arp(text: &str) -> Result<Vec<Neighbour>, String> {
+    table(text, "/proc/net/arp", |words| {
+        let [ip, _, flags, mac, _, interface, ..] = words else {
+            return Row::Odd;
         };
+        if *ip == "IP" {
+            return Row::WithoutAddress;
+        }
+        let (Some(ip), Ok(flags)) = (clean_ip(ip), u32::from_str_radix(flags.trim_start_matches("0x"), 16)) else {
+            return Row::Odd;
+        };
+        if flags & 0x2 == 0 {
+            return Row::WithoutAddress;
+        }
         let state = if flags & 0x4 != 0 {
             NeighbourState::Permanent
         } else {
             NeighbourState::Unknown
         };
-        push(
-            &mut out,
-            Neighbour {
-                name: None,
-                mac,
-                ip,
-                interface: p[5].to_string(),
-                state,
-            },
-        );
-    }
-    out
+        entry(ip, Mac::parse(mac), interface, state)
+    })
 }
 
 /// Parses Linux `ip neigh show` (or `ip -o neigh`): `192.0.2.7 dev eth0 lladdr 02:00:5e:10:00:01 REACHABLE`. FAILED, INCOMPLETE
-/// and NOARP entries have no usable address and are skipped.
-pub fn parse_ip_neigh(text: &str) -> Vec<Neighbour> {
-    let mut out = Vec::new();
-    for line in lines(text) {
-        let p: Vec<&str> = line.split_whitespace().collect();
-        let (Some(ip), Some(dev), Some(ll)) = (
-            p.first().and_then(|t| clean_ip(t)),
-            p.iter().position(|t| *t == "dev").and_then(|i| p.get(i + 1)),
-            p.iter().position(|t| *t == "lladdr").and_then(|i| p.get(i + 1)),
-        ) else {
-            continue;
+/// and NOARP entries have no usable address and are skipped. Behind the state there can be `proto NAME`. An empty table prints nothing.
+///
+/// # Errors
+/// It is something else.
+pub fn parse_ip_neigh(text: &str) -> Result<Vec<Neighbour>, String> {
+    table(text, "ip", |words| {
+        let (Some(ip), Some(interface)) = (words.first().and_then(|w| clean_ip(w)), after(words, "dev")) else {
+            return Row::Odd;
         };
-        let Some(mac) = Mac::parse(ll).ok() else { continue };
-        let state = match p.last().copied().unwrap_or("") {
-            "REACHABLE" => NeighbourState::Reachable,
-            "STALE" => NeighbourState::Stale,
-            "DELAY" | "PROBE" => NeighbourState::Probe,
-            "PERMANENT" => NeighbourState::Permanent,
-            _ => NeighbourState::Unknown,
+        let Some(mac) = after(words, "lladdr") else {
+            return Row::WithoutAddress;
         };
-        push(
-            &mut out,
-            Neighbour {
-                name: None,
-                mac,
-                ip,
-                interface: (*dev).to_string(),
-                state,
-            },
-        );
-    }
-    out
+        let state = words.iter().find_map(|w| match *w {
+            "REACHABLE" => Some(NeighbourState::Reachable),
+            "STALE" => Some(NeighbourState::Stale),
+            "DELAY" | "PROBE" => Some(NeighbourState::Probe),
+            "PERMANENT" => Some(NeighbourState::Permanent),
+            _ => None,
+        });
+        entry(ip, Mac::parse(mac), interface, state.unwrap_or(NeighbourState::Unknown))
+    })
 }
 
 #[cfg(test)]
@@ -226,12 +235,12 @@ garbage line
 
     #[test]
     fn arp_an_keeps_complete_unicast_entries() {
-        let n = parse_arp_an(ARP_AN);
+        let n = parse_arp_an(ARP_AN).unwrap();
         assert_eq!(n.len(), 2);
         assert_eq!(
             n[0],
             Neighbour {
-                name: None,
+                name: Reading::unavailable(NAME_NOT_ASKED),
                 mac: Mac([2, 0, 0x5e, 0x10, 0, 1]),
                 ip: "192.0.2.1".into(),
                 interface: "en0".into(),
@@ -253,7 +262,7 @@ fe80::3%en0                     (incomplete)       en0   expired   N
 fe80::4%en0                     2:0:5e:10:0:4      en0   1s        D
 fe80::5%en0                     2:0:5e:10:0:5      en0   1s        I
 ";
-        let n = parse_ndp_an(text);
+        let n = parse_ndp_an(text).unwrap();
         let states: Vec<_> = n.iter().map(|x| x.state).collect();
         assert_eq!(
             states,
@@ -276,7 +285,7 @@ IP address       HW type     Flags       HW address            Mask     Device
 192.0.2.3        0x1         0x6         02:00:5e:10:00:03     *        eth0
 short row
 ";
-        let n = parse_proc_net_arp(text);
+        let n = parse_proc_net_arp(text).unwrap();
         assert_eq!(n.len(), 2);
         assert_eq!(n[0].interface, "eth0");
         assert_eq!(n[1].state, NeighbourState::Permanent);
@@ -291,7 +300,7 @@ short row
 2001:db8::5 dev wlan0 lladdr 02:00:5e:10:00:05 router DELAY
 192.0.2.4 dev eth0 lladdr 02:00:5e:10:00:04 PERMANENT
 ";
-        let n = parse_ip_neigh(text);
+        let n = parse_ip_neigh(text).unwrap();
         let states: Vec<_> = n.iter().map(|x| x.state).collect();
         assert_eq!(
             states,
@@ -305,16 +314,42 @@ short row
         assert_eq!(n[2].interface, "wlan0");
     }
 
+    /// "Nobody is there" is a form of its own for each tool, and never what is left of an answer that isn't understood (R13).
+    #[test]
+    fn an_empty_table_is_told_from_one_that_is_not_understood() {
+        let ndp_head = "Neighbor  Linklayer Address  Netif Expire    St Flgs Prbs\n";
+        let arp_head = "IP address       HW type     Flags       HW address            Mask     Device\n";
+        for nobody in [
+            parse_arp_an("? (192.0.2.1) at (incomplete) on en0 ifscope [ethernet]\n"),
+            parse_ndp_an(ndp_head),
+            parse_proc_net_arp(arp_head),
+            parse_ip_neigh("192.0.2.3 dev eth0  FAILED\n"),
+        ] {
+            assert_eq!(nobody, Ok(vec![]));
+        }
+        for odd in [
+            parse_arp_an("arp: something else happened\n"),
+            parse_ndp_an("ndp: something else happened here\n"),
+            parse_proc_net_arp("a table of quite another new kind\n"),
+            parse_ip_neigh("Object \"neigh\" is unknown, try \"ip help\".\n"),
+        ] {
+            assert!(odd.unwrap_err().contains("does not understand"));
+        }
+        let told = "192.0.2.1 dev eth0 lladdr 02:00:5e:10:00:01 extern_learn REACHABLE proto zebra\n";
+        assert_eq!(parse_ip_neigh(told).unwrap()[0].state, NeighbourState::Reachable);
+    }
+
     #[test]
     fn parsers_survive_any_text_and_cap_what_they_keep() {
         for f in [parse_arp_an, parse_ndp_an, parse_proc_net_arp, parse_ip_neigh] {
-            assert!(f("").is_empty());
-            assert!(f("\u{0}\u{ffff}é\n\n  \t").is_empty());
-            assert!(f(&"x".repeat(MAX_LINE + 10)).is_empty());
-            assert!(f(&"é".repeat(MAX_TABLE_TEXT)).is_empty());
+            assert_eq!(f(""), Ok(vec![]));
+            assert_eq!(f("\n  \t"), Ok(vec![]));
+            assert!(f("\u{0}\u{ffff}é\n\n  \t").is_err());
+            assert!(f(&"x".repeat(MAX_LINE + 10)).is_err());
+            assert!(f(&"é".repeat(MAX_TABLE_TEXT)).is_err());
         }
         let many = "192.0.2.1 dev eth0 lladdr 02:00:5e:10:00:01 REACHABLE\n".repeat(MAX_NEIGHBOURS + 50);
-        assert_eq!(parse_ip_neigh(&many).len(), MAX_NEIGHBOURS);
+        assert_eq!(parse_ip_neigh(&many).unwrap().len(), MAX_NEIGHBOURS);
     }
 
     proptest::proptest! {
