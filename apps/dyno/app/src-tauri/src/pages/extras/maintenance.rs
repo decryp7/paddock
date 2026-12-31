@@ -217,17 +217,6 @@ pub(super) struct Maintenance {
     _hears: [Subscription; 3],
 }
 
-fn settings(commands: &Commands) -> Result<Box<dyno_core::settings::Settings>, CommandError> {
-    match commands.ask(Request::Settings)? {
-        Reply::Settings(settings) => Ok(settings),
-        _ => Err(other_kind()),
-    }
-}
-
-fn other_kind() -> CommandError {
-    CommandError::internal("The agent gave an answer of another kind. Restart Dyno, and if it stays, reinstall it.")
-}
-
 /// Saves the windows into the settings as they are now, so that nothing else in them changes. Windows that are not those that the
 /// person has seen stay as they are (ADR 0034, decision 5).
 fn save(commands: &Commands, seen: &MaintenanceSettings, windows: MaintenanceSettings) -> Result<(), CommandError> {
