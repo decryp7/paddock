@@ -3,9 +3,10 @@ use gpui::menu;
 use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
+use gpui::tip::tip;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString, Styled,
-    TestAppContext, Window, WindowOptions, div, px,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, TestAppContext, Window, WindowOptions, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -673,4 +674,52 @@ fn a_text_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
     assert!(!whole(&s, "row-3"));
     // Row 8 holds a long text.
     assert!(whole(&s, "row-8"));
+}
+
+/// Two cells that draw the same sign, as a value does that nobody knows. Each has its own reason.
+struct Signs;
+
+impl Rows for Signs {
+    type Key = u64;
+    fn count(&self) -> u64 {
+        2
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        Some(place)
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        Some(*key)
+    }
+    fn text(&self, _: u64, _: &'static str, _: &App) -> SharedString {
+        SharedString::default()
+    }
+    fn cell(&self, place: u64, column: &'static str, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+        let sign = div()
+            .id("sign")
+            .w_full()
+            .h(px(10.0))
+            .debug_selector(move || format!("{column}-{place}"));
+        Some(sign.tooltip(tip(format!("Why {column} is not known."))).into_any_element())
+    }
+}
+
+/// A page gives its sign one name. The table keeps the cells apart, so that no page has to think of it.
+#[gpui::test]
+fn each_sign_of_a_row_says_its_own_reason(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let columns = vec![Column::new("first", "First"), Column::new("second", "Second")];
+    let window = open(&cx, |cx| Table::new(Signs, columns, cx));
+    let page = Page::new("signs", window.into(), &cx);
+    page.resize(600.0, 200.0);
+    for sign in ["first-0", "second-0", "second-1", "first-1"] {
+        page.point_at(sign, 0.0, 0.0);
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(page.shows("tip"), "{sign} says nothing");
+        // Away from every cell, so that the next one can't live on this tip.
+        page.point_at("table-head", 0.0, 0.0);
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!page.shows("tip"), "{sign}: it stays");
+    }
 }

@@ -4,10 +4,10 @@ use super::kept;
 use crate::commands::Export;
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
-use crate::pages::lines::{answered, fixed, list, name_of, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, list, name_of, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
-use crate::pages::words::{count, NOTHING};
+use crate::pages::words::{count, moment, Short};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::Reply;
@@ -22,6 +22,7 @@ use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
 };
+use jiff::tz::TimeZone;
 use paddock_desktop::state::Instead;
 
 /// What became of the report.
@@ -37,6 +38,8 @@ pub(super) struct Inventory {
     read: Entity<Asked<Installed>>,
     report: Entity<Report>,
     list: List,
+    /// The list has a column for the publisher.
+    publishers: bool,
     search: Entity<InputState>,
     menu: menu::Open,
     _hears: [Subscription; 4],
@@ -62,31 +65,25 @@ impl Question for Installed {
     }
 
     fn from(software: &SoftwareInventory) -> From {
-        match software.saved_at {
-            // The agent gives the list it has kept, and reads the system again.
-            Some(at) => From::ReadsAnother(at),
-            None => From::Asked,
+        match (software.saved_at, software.read_at) {
+            // The agent gives the list it has kept, and could not read the system again, or is reading it.
+            (Some(at), _) if software.unavailable.is_some() => From::Then(at),
+            (Some(at), _) => From::ReadsAnother(at),
+            (None, Some(at)) => From::Then(at),
+            (None, None) => From::Asked,
         }
     }
 }
 
 impl Inventory {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let columns = vec![
-            wide("name", "Name", 2.0).always().sorts(Order::Up),
-            fixed("version", "Version", 190.0).from_width(520.0).sorts(Order::Up),
-            wide("publisher", "Publisher", 1.5).from_width(640.0).sorts(Order::Up),
-        ];
-        let by_name = Sort {
-            column: "name",
-            order: Order::Up,
-        };
         let (read, report) = (Asked::<Installed>::kept(cx), kept::<Report>(cx));
         read.update(cx, |read, cx| read.first(Installed, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search installed software"));
         let [came, draws] = super::hears(&read, Self::sees, cx);
         let mut tab = Self {
-            list: list(columns, Some(by_name), "Nothing matches. Try a shorter name or the publisher.", cx),
+            list: programs_table(true, cx),
+            publishers: true,
             _hears: [
                 came,
                 draws,
@@ -109,7 +106,15 @@ impl Inventory {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let lines = answered(&self.read, cx).map(|s| s.items.iter().map(line).collect());
+        let software = answered(&self.read, cx);
+        let publishers = software.is_none_or(|s| names_publishers(&s.items));
+        let lines = software.map(|s| s.items.iter().map(line).collect());
+        if publishers != self.publishers {
+            self.publishers = publishers;
+            self.list = programs_table(publishers, cx);
+            let search = self.search.read(cx).value().to_string();
+            self.list.searches(&search, cx);
+        }
         self.list.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
     }
@@ -158,13 +163,25 @@ impl Inventory {
 
     fn software(&self, software: &SoftwareInventory, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
-        if let Some(why) = &software.unavailable {
+        let kept = !software.items.is_empty();
+        if let Some(why) = software.unavailable.as_ref().filter(|_| !kept) {
             return Instead::away("no-software", "The software list is not available", why.clone()).into_any_element();
         }
-        if software.items.is_empty() {
+        if !kept {
             let more = "The system lists no installed programs that Dyno can read.";
             return Instead::nothing("no-software", "No software found", more).into_any_element();
         }
+        let refused = software.unavailable.as_ref().map(|why| {
+            let words = match software.saved_at {
+                Some(at) => {
+                    let (now, zone) = (data::standing(cx).time(), TimeZone::system());
+                    let from = moment(at, now, &zone, Region::get(cx));
+                    format!("The list is from {from}. Reading it again failed: {why}")
+                }
+                None => format!("Reading the list again failed: {why}"),
+            };
+            note("not-read-again", Tone::Warning, words, cx)
+        });
         let cut = software.truncated.then(|| {
             let n = Region::get(cx).number(software.items.len() as f64, 0);
             let words = format!("This system has more packages than Dyno lists. The first {n} are shown.");
@@ -172,6 +189,7 @@ impl Inventory {
         });
         column(t.space.s3)
             .size_full()
+            .children(refused)
             .child(div().flex_1().min_h(px(0.0)).child(self.list.clone()))
             .children(cut)
             .into_any_element()
@@ -215,9 +233,32 @@ impl Render for Inventory {
     }
 }
 
+/// Not every system says who made a program. A column in which nothing is known helps nobody.
+fn names_publishers(items: &[SoftwareItem]) -> bool {
+    items.is_empty() || items.iter().any(|item| item.publisher.is_some())
+}
+
+fn programs_table(publishers: bool, cx: &mut App) -> List {
+    let mut columns = vec![
+        wide("name", "Name", 2.0).always().sorts(Order::Up),
+        fixed("version", "Version", 190.0).from_width(520.0).sorts(Order::Up),
+    ];
+    let nothing = if publishers {
+        columns.push(wide("publisher", "Publisher", 1.5).from_width(640.0).sorts(Order::Up));
+        "Nothing matches. Try a shorter name or the publisher."
+    } else {
+        "Nothing matches. Try a shorter name."
+    };
+    let by_name = Sort {
+        column: "name",
+        order: Order::Up,
+    };
+    list(columns, Some(by_name), nothing, cx)
+}
+
 fn line(item: &SoftwareItem) -> Line {
-    let or_nothing = |text: &Option<String>| words(text.clone().unwrap_or_else(|| NOTHING.into()));
-    vec![words(item.name.clone()), or_nothing(&item.version), or_nothing(&item.publisher)]
+    let named = |text: &Option<String>| short(Short::or(text.clone(), "The system's list does not name it."));
+    vec![words(item.name.clone()), named(&item.version), named(&item.publisher)]
 }
 
 /// "120 programs", "3 of 120 programs", or nothing when there is no list.
@@ -249,15 +290,51 @@ mod tests {
     use super::super::tests::{british, plain};
     use super::*;
     use dyno_core::protocol::SavedInventory;
+    use dyno_core::time::Timestamp;
 
     #[test]
-    fn what_is_not_known_of_a_program_has_a_dash() {
+    fn what_is_not_known_of_a_program_is_said() {
         let item = SoftwareItem {
             name: "Player".into(),
             version: None,
             publisher: Some("Studio".into()),
         };
-        assert_eq!(super::super::tests::line(&line(&item)), "Player | – | Studio");
+        assert_eq!(super::super::tests::line(&line(&item)), "Player | not known | Studio");
+    }
+
+    #[test]
+    fn publishers_have_a_column_where_the_system_names_any() {
+        let item = |publisher: Option<&str>| SoftwareItem {
+            name: "Player".into(),
+            version: None,
+            publisher: publisher.map(Into::into),
+        };
+        assert!(!names_publishers(&[item(None), item(None)]));
+        assert!(names_publishers(&[item(None), item(Some("Studio"))]));
+        assert!(names_publishers(&[]), "nobody has said anything yet");
+    }
+
+    /// A list that the agent has kept never looks as if it was read for this question (381).
+    #[test]
+    fn a_kept_list_has_the_time_of_its_reading() {
+        let says = |saved_at, read_at, why: Option<&str>| {
+            let list = SoftwareInventory {
+                saved_at,
+                read_at,
+                unavailable: why.map(Into::into),
+                ..SoftwareInventory::default()
+            };
+            match <Installed as Question>::from(&list) {
+                From::Asked => "asked".into(),
+                From::Then(at) => format!("then {}", at.millis()),
+                From::ReadsAnother(at) => format!("reads another, then {}", at.millis()),
+            }
+        };
+        let (saved, read) = (Some(Timestamp(5)), Some(Timestamp(7)));
+        assert_eq!(says(None, None, None), "asked");
+        assert_eq!(says(None, read, None), "then 7");
+        assert_eq!(says(saved, None, None), "reads another, then 5");
+        assert_eq!(says(saved, None, Some("No list.")), "then 5", "it could not be read again");
     }
 
     #[test]

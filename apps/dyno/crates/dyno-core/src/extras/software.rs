@@ -31,12 +31,16 @@ pub struct SoftwareInventory {
     pub items: Vec<SoftwareItem>,
     /// More items exist than were kept.
     pub truncated: bool,
-    /// Why the list could not be read.
+    /// Why the list could not be read. With `items`, they are the saved ones, and it could not be read again.
     pub unavailable: Option<String>,
     /// When the list was last read, when this answer is the saved one of an earlier run (shown at once while the agent reads
     /// again); `None` when it was read just now (ADR 0029).
     #[serde(default)]
     pub saved_at: Option<crate::time::Timestamp>,
+    /// When it was read, when this answer is one that was read earlier in this run. `None` when it was read for this question, or in an
+    /// earlier run (`saved_at`).
+    #[serde(default)]
+    pub read_at: Option<crate::time::Timestamp>,
 }
 
 impl SoftwareInventory {
@@ -51,6 +55,7 @@ impl SoftwareInventory {
             truncated,
             unavailable: None,
             saved_at: None,
+            read_at: None,
         }
     }
 
@@ -132,14 +137,16 @@ pub fn parse_reg_uninstall(text: &str) -> Vec<SoftwareItem> {
     out
 }
 
-/// `name<TAB>version` per line (`dpkg-query -W -f='${Package}\t${Version}\n'`, `rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n'`)
-/// or `name version` (`pacman -Q`).
+/// `name<TAB>version<TAB>publisher` per line, from `dpkg-query` and `rpm`, or `name version` from `pacman -Q`, which names no publisher.
+/// A maintainer of a Debian package is written as `Name <address>`; the address is left out.
 pub fn parse_package_list(text: &str) -> Vec<SoftwareItem> {
     text.lines()
         .map(clean)
         .filter_map(|l| {
-            let (n, v) = l.split_once('\t').or_else(|| l.split_once(' '))?;
-            item(n, Some(v), None)
+            let (n, rest) = l.split_once('\t').or_else(|| l.split_once(' '))?;
+            let (v, publisher) = rest.split_once('\t').unwrap_or((rest, ""));
+            let publisher = publisher.split_once(" <").map_or(publisher, |(name, _)| name);
+            item(n, Some(v), Some(publisher))
         })
         .collect()
 }
@@ -316,6 +323,10 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CC
         let items = parse_package_list("bash\t5.2\ncurl 8.4\n\nbroken\n");
         assert_eq!(items.len(), 2);
         assert_eq!(items[1].version.as_deref(), Some("8.4"));
+        let named = parse_package_list("bash\t5.2\tUbuntu Developers <list@example.org>\nplayer\t1.0-1\tFedora Project\nown\t1.0\t\n");
+        let publishers: Vec<_> = named.iter().map(|i| i.publisher.as_deref()).collect();
+        assert_eq!(publishers, [Some("Ubuntu Developers"), Some("Fedora Project"), None]);
+        assert_eq!(named[0].version.as_deref(), Some("5.2"));
     }
 
     #[test]

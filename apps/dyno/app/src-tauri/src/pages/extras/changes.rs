@@ -2,9 +2,9 @@
 
 use super::today;
 use crate::data::{self, Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, list, marked, wide, words, Group, Holds, List};
+use crate::pages::lines::{answered, fixed, list, marked, short, wide, words, Group, Holds, List};
 use crate::pages::parts::{column, row, said, Tone};
-use crate::pages::words::count;
+use crate::pages::words::{count, Short};
 use dyno_core::extras::changes::{Change, ChangeKind, ChangeTimeline, ChangesQuery};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
@@ -164,7 +164,10 @@ fn days(changes: &[Change], now: Timestamp, zone: &TimeZone, region: &Region) ->
             let line = |change: &&Change| {
                 let (kind, tone) = kind(change.kind);
                 vec![
-                    words(zoned(change.at, zone).map_or_else(|| crate::pages::words::NOTHING.into(), |z| region.time(z.time()))),
+                    short(Short::or(
+                        zoned(change.at, zone).map(|z| region.time(z.time())),
+                        "No calendar has this time.",
+                    )),
                     tone.map_or_else(|| words(kind), |tone| marked(kind, tone)),
                     words(change.title.clone()),
                     words(change.detail.clone()),

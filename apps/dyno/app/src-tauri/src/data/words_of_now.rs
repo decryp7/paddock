@@ -22,7 +22,7 @@ const LOOKERS: [&str; 5] = [
     "pages/dashboard/model.rs",
     "pages/dashboard/view.rs",
     // The rows of a table, which stands only in what `Asked::draw` draws.
-    "pages/extras/lines.rs",
+    "pages/lines.rs",
     // It chooses the map from the last list, and says above it why that is not up to date.
     "pages/disk_map/model.rs",
 ];

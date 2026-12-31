@@ -1,10 +1,10 @@
 //! What keeps the computer awake, and what woke it.
 
 use crate::data::{Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, list, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, list, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, row, said, title};
 use crate::pages::source::source;
-use crate::pages::words::{count, duration, NOTHING};
+use crate::pages::words::{count, duration, Short};
 use dyno_core::extras::sleep::{Prevents, SleepBlocker, SleepReport, WakeEvent};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::read_via::ReadVia;
@@ -164,7 +164,10 @@ fn blocker(blocker: &SleepBlocker) -> Line {
         words(blocker.name.clone()),
         words(prevents),
         words(blocker.reason.clone()),
-        words(blocker.held_for.as_deref().map_or_else(|| NOTHING.into(), held)),
+        short(Short::or(
+            blocker.held_for.as_deref().map(held),
+            "The system does not say since when.",
+        )),
     ]
 }
 
@@ -182,8 +185,8 @@ fn held(printed: &str) -> String {
 }
 
 fn wake(wake: &WakeEvent, region: &Region) -> Line {
-    let when = wake.when.as_deref().map_or_else(|| NOTHING.into(), |when| woke(when, region));
-    vec![words(when), words(wake.reason.clone())]
+    let when = wake.when.as_deref().map(|when| woke(when, region));
+    vec![short(Short::or(when, "The system does not say when.")), words(wake.reason.clone())]
 }
 
 /// The time as the system's log has it, "2026-10-22 08:01:12 +0800", in the person's way. Another text stays as it is.
@@ -231,11 +234,11 @@ mod tests {
             };
             super::super::tests::line(&super::blocker(&blocker))
         };
-        assert_eq!(said(Prevents::Sleep, None), "Player | Sleep | Playing audio | –");
+        assert_eq!(said(Prevents::Sleep, None), "Player | Sleep | Playing audio | not known");
         assert_eq!(
             said(Prevents::DisplaySleep, Some("00:01:00")),
             "Player | The display turning off | Playing audio | 1 min"
         );
-        assert_eq!(said(Prevents::Other, None), "Player | Something else | Playing audio | –");
+        assert_eq!(said(Prevents::Other, None), "Player | Something else | Playing audio | not known");
     }
 }

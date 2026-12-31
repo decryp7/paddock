@@ -308,7 +308,7 @@ fn boot_analysis_uses_the_stored_boots_and_says_what_it_cannot_know() {
     };
     assert_eq!(b.boots.len(), 4);
     assert_eq!(b.boots[0].ready_secs, Some(90.0), "newest first");
-    assert!(b.verdict.unwrap().contains("longer than the usual"));
+    assert!(matches!(b.verdict.unwrap().is, dyno_core::extras::boot::Than::Slower { .. }));
     assert!(b.steps_unavailable.unwrap().contains("macOS"));
 }
 
@@ -381,7 +381,10 @@ fn the_software_list_is_saved_and_shown_at_once_after_a_restart() {
     let JobOutput::Software(fresh) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
         panic!("software")
     };
-    assert_eq!(fresh.saved_at, None);
+    assert!(
+        fresh.saved_at.is_none() && fresh.read_at.is_some(),
+        "it was read before this question"
+    );
     assert_eq!(fresh.items.len(), 3);
     s.cache.as_ref().unwrap().flush();
     let (_, _, data) = s.cache.as_ref().unwrap().view("extras.software").unwrap();
@@ -403,4 +406,77 @@ fn gpu_and_usage_degrade_to_a_reason() {
         panic!("usage")
     };
     assert!(u.energy_unavailable.is_some());
+}
+
+/// A person who reads again gets what is there now (381). Whoever gets a list that was read before gets its time too.
+#[test]
+fn a_kept_software_list_has_its_time_and_is_not_for_a_person_who_reads_again() {
+    let h = Harness::start();
+    let s = h.shared();
+    s.extras.use_os("linux");
+    let says = ["bash\t5.2\ncurl\t8.4\n", "bash\t5.2\n"].map(ok);
+    s.extras.use_tools(Tools::with(vec![("dpkg-query -W", says.into())]));
+    let ask = || {
+        let JobOutput::Software(list) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+            panic!("software")
+        };
+        (list.items.len(), list.read_at)
+    };
+    assert_eq!(ask(), (2, None), "read for this question");
+    let kept = dyno_agent::extras::software(&s);
+    assert!(kept.items.len() == 2 && kept.read_at.is_some(), "{kept:?}");
+    assert_eq!(ask(), (1, None), "one was removed meanwhile");
+}
+
+/// A saved list whose newer reading failed says why, once; whoever asks again starts a new reading (382).
+#[test]
+fn a_saved_software_list_says_why_it_was_not_read_again() {
+    let mut h = Harness::start();
+    let ask = |h: &Harness| {
+        let JobOutput::Software(list) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+            panic!("software")
+        };
+        list
+    };
+    let uses = |h: &Harness, says: Vec<Result<String, PlatformError>>| {
+        let s = h.shared();
+        s.extras.use_os("linux");
+        s.extras.use_tools(Tools::with(vec![("dpkg-query -W", says)]));
+        s
+    };
+    let s = uses(&h, vec![ok("bash\t5.2\ncurl\t8.4\n")]);
+    assert_eq!(ask(&h).items.len(), 2);
+    s.cache.as_ref().unwrap().flush();
+    drop(s);
+    h.restart();
+    let s = uses(&h, vec![Err(PlatformError::Failed("no list".into())), ok("bash\t5.2\n")]);
+    assert_eq!(ask(&h).unavailable, None, "it is being read");
+    s.extras.wait_background_software();
+    let failed = ask(&h);
+    assert!(
+        failed.items.len() == 2 && failed.saved_at.is_some() && failed.unavailable.is_some(),
+        "{failed:?}"
+    );
+    assert_eq!(ask(&h).unavailable, None, "read once more");
+    s.extras.wait_background_software();
+    assert_eq!(ask(&h).items.len(), 1);
+    drop(s);
+
+    // A job at night began the reading, and nobody fetched what became of it. In the morning a person asks (402).
+    h.restart();
+    let s = uses(
+        &h,
+        vec![
+            Err(PlatformError::Failed("no list".into())),
+            ok("curl\t8.4\n"),
+            ok("bash\t5.2\nplayer\t1.0\n"),
+        ],
+    );
+    s.extras.use_awaited(Duration::ZERO);
+    ask(&h);
+    s.extras.wait_background_software();
+    assert_eq!(ask(&h).unavailable, None, "that was at night: the system is asked again");
+    s.extras.wait_background_software();
+    let names: Vec<_> = ask(&h).items.into_iter().map(|item| item.name).collect();
+    assert_eq!(names, ["bash", "player"], "and once more, not the list of that reading");
 }

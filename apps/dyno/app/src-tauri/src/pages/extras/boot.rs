@@ -3,9 +3,10 @@
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::lines::{answered, fixed, list, number, wide, words, Holds, List};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
-use crate::pages::words::{duration, moment, NOTHING};
-use dyno_core::extras::boot::{BootReport, BootRow};
+use crate::pages::words::{duration, moment, Short};
+use dyno_core::extras::boot::{BootReport, BootRow, Compared, SystemBoot, Than, Until};
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::time::Timestamp;
 use gpui::chart::{Bar, Bars};
 use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
@@ -16,6 +17,9 @@ use paddock_desktop::state::Instead;
 
 /// So many start-ups are compared.
 const BARS: usize = 12;
+
+/// On the first day.
+pub(super) const NOTHING_RECORDED: &str = "Dyno has not recorded a start-up yet. It does so when it starts soon after the computer.";
 
 /// The tab.
 pub(super) struct Boot {
@@ -70,7 +74,7 @@ impl Boot {
         let steps = answered(&self.read, cx).map(|r| &*r.slowest).unwrap_or_default();
         let lines = steps
             .iter()
-            .map(|step| vec![words(step.name.clone()), number(Some(step.secs.into()), |s| seconds(s, region))])
+            .map(|step| vec![words(step.name.clone()), number(step.secs.into(), |s| seconds(s, region))])
             .collect();
         self.slowest.holds_lines(lines, cx);
         cx.notify();
@@ -79,7 +83,7 @@ impl Boot {
     fn report(&self, report: &BootReport, cx: &App) -> AnyElement {
         let (t, region, zone, now) = (Theme::get(cx), Region::get(cx), TimeZone::system(), data::standing(cx).time());
         let again = self.read.read(cx).refresh("read-boot");
-        if report.boots.is_empty() && report.last_total_secs.is_none() {
+        if report.boots.is_empty() && report.system.is_none() {
             let why = report
                 .steps_unavailable
                 .clone()
@@ -89,24 +93,36 @@ impl Boot {
                 .child(Instead::away("no-boots", "No start-up history yet", why).into_any_element())
                 .into_any_element();
         }
-        let started = report.boots.first().map_or_else(
-            || "Start time not known".into(),
-            |boot| format!("Started {}", moment(boot.at, now, &zone, region)),
-        );
-        let last = row(t.space.s4)
-            .flex_wrap()
-            .child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(took(report, region)))
-            .child(
-                column(t.space.s0)
-                    .child(title("Last start-up", cx))
-                    .child(said(t.text.body, started).text_color(t.colors.text_muted)),
-            )
-            .children(report.verdict.clone().map(|v| said(t.text.body, v).flex_1().min_w(px(200.0))))
+        let mut last = row(t.space.s4).flex_wrap();
+        last =
+            match report.boots.first() {
+                Some(boot) => last
+                    .child(
+                        text(t.text.display)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(took(boot, region).draw(cx)),
+                    )
+                    .child(column(t.space.s0).child(title("Last recorded start-up", cx)).child(
+                        said(t.text.body, format!("Started {}", moment(boot.at, now, &zone, region))).text_color(t.colors.text_muted),
+                    )),
+                None => last.child(said(t.text.body, NOTHING_RECORDED).flex_1().min_w(px(200.0))),
+            };
+        let last = last
+            .children(report.boots.first().map(|boot| {
+                let words = [report.verdict.and_then(|v| compared(boot, v, region)), Some(measured(boot).into())];
+                said(t.text.body, words.into_iter().flatten().collect::<Vec<_>>().join(" "))
+                    .flex_1()
+                    .min_w(px(200.0))
+            }))
             .child(again);
+        let total = report.system.as_ref().map(|boot| {
+            let words = by_the_system(boot, region, |at| moment(at, now, &zone, region));
+            said(t.text.body, words).text_color(t.colors.text_muted)
+        });
         let bars = bars(&report.boots, region, |boot| moment(boot.at, now, &zone, region));
         let chart = (bars.len() >= 2).then(|| {
             card(cx)
-                .child(title("Time until the system was up", cx))
+                .child(title("Time until Dyno itself had started", cx))
                 .child(said(t.text.body, "The newest start-up first.").text_color(t.colors.text_muted))
                 .child(Bars::new("boots", bars))
         });
@@ -121,7 +137,7 @@ impl Boot {
             Some(
                 Instead::nothing(
                     "nothing-slow",
-                    "Nothing slowed the last start-up",
+                    "Nothing slowed this start-up",
                     "No service or program was reported as slow.",
                 )
                 .into_any_element(),
@@ -132,7 +148,7 @@ impl Boot {
         let inside = column(t.space.s4)
             .child(last)
             .children(chart)
-            .child(title("What slowed start-up", cx))
+            .child(column(t.space.s0).child(title("What slowed start-up", cx)).children(total))
             .children(slowest)
             .children(why);
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
@@ -152,7 +168,7 @@ impl Render for Boot {
 /// "47.2 s", "1 min 12 s".
 fn seconds(seconds: f64, region: &Region) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
-        NOTHING.into()
+        "not known".into()
     } else if seconds < 59.95 {
         format!("{}\u{a0}s", region.number(seconds, 1))
     } else {
@@ -160,11 +176,46 @@ fn seconds(seconds: f64, region: &Region) -> String {
     }
 }
 
-/// How long the last start-up took. The system's own number comes first.
-fn took(report: &BootReport, region: &Region) -> String {
-    let measured = report.boots.first().and_then(|boot| boot.boot_secs);
-    let secs = report.last_total_secs.or(measured);
-    secs.map_or_else(|| NOTHING.into(), |s| seconds(s.into(), region))
+/// How long the last start-up took that Dyno recorded.
+fn took(boot: &BootRow, region: &Region) -> Short {
+    Short::or(
+        boot.secs().map(|s| seconds(s.into(), region)),
+        "Dyno did not see how long this start-up took.",
+    )
+}
+
+/// Beside the usual one, with the numbers written as the large one is.
+fn compared(boot: &BootRow, verdict: Compared, region: &Region) -> Option<String> {
+    let (last, usual) = (seconds(boot.secs()?.into(), region), seconds(verdict.usual_secs.into(), region));
+    Some(match verdict.is {
+        Than::Slower { percent } => format!("It took {last}, {percent}\u{a0}% longer than the usual {usual}."),
+        Than::Faster => format!("It took {last}, faster than the usual {usual}."),
+        Than::Usual => format!("It took {last}, about the usual {usual}."),
+    })
+}
+
+/// Where Dyno stopped its clock. The system stops its own at another moment (406).
+fn measured(boot: &BootRow) -> &'static str {
+    match (boot.ready_secs, boot.boot_secs) {
+        (Some(_), _) => "Dyno measures until the processor has calmed down.",
+        (None, Some(_)) => "Dyno measures until it has started itself.",
+        (None, None) => "Dyno does not know how long it took.",
+    }
+}
+
+/// What the system says of a start-up, and of which one. Dyno may not have recorded that one, so it stands apart.
+fn by_the_system(boot: &SystemBoot, region: &Region, moment: impl Fn(Timestamp) -> String) -> String {
+    let which = boot
+        .at
+        .map_or_else(|| "This start-up".into(), |at| format!("Started {}", moment(at)));
+    let Some(secs) = boot.secs else {
+        return format!("{which}. The system did not write how long it took.");
+    };
+    let secs = seconds(secs.into(), region);
+    match boot.until {
+        Until::Services => format!("{which}. Linux measured {secs} until all services had been started."),
+        Until::Idle => format!("{which}. Windows measured {secs} until the desktop was there and the computer was idle again."),
+    }
 }
 
 /// The start-ups whose time is known, the newest first.
@@ -180,7 +231,6 @@ fn bars(boots: &[BootRow], region: &Region, name: impl Fn(&BootRow) -> String) -
 mod tests {
     use super::super::tests::{british, plain};
     use super::*;
-    use dyno_core::time::Timestamp;
 
     fn boot(at: i64, boot_secs: Option<f32>) -> BootRow {
         BootRow {
@@ -193,26 +243,70 @@ mod tests {
     #[test]
     fn a_time_is_short_and_never_nonsense() {
         let all = [0.0, 47.24, 59.94, 59.96, 72.0, 3600.0, -1.0, f64::NAN].map(|s| plain(&seconds(s, &british())));
-        assert_eq!(all, ["0.0 s", "47.2 s", "59.9 s", "1 min", "1 min 12 s", "1 h", "–", "–"]);
+        assert_eq!(
+            all,
+            ["0.0 s", "47.2 s", "59.9 s", "1 min", "1 min 12 s", "1 h", "not known", "not known"]
+        );
     }
 
+    /// The computer waited at the login screen this morning, so Dyno recorded only an earlier start-up (380). And even of one start-up the
+    /// two numbers differ, because they end at different moments (406).
     #[test]
-    fn the_systems_own_number_comes_first() {
-        let took = |total, boots: &[Option<f32>]| {
-            let report = BootReport {
-                boots: boots.iter().map(|secs| boot(1, *secs)).collect(),
-                last_total_secs: total,
-                ..BootReport::default()
-            };
-            plain(&super::took(&report, &british()))
+    fn the_recorded_start_up_and_that_of_the_system_say_what_they_are() {
+        let r = &british();
+        let system = |at: Option<i64>, secs, until| {
+            let at = at.map(Timestamp);
+            plain(&by_the_system(&SystemBoot { at, secs, until }, r, |at| {
+                format!("day {}", at.millis())
+            }))
         };
-        assert_eq!(took(Some(20.0), &[Some(30.0)]), "20.0 s");
-        assert_eq!(took(None, &[Some(30.0), Some(40.0)]), "30.0 s");
         assert_eq!(
-            took(None, &[None, Some(40.0)]),
-            "–",
-            "the one before it says nothing about the last"
+            system(Some(7), Some(41.2), Until::Idle),
+            "Started day 7. Windows measured 41.2 s until the desktop was there and the computer was idle again."
         );
+        assert_eq!(
+            system(None, Some(16.5), Until::Services),
+            "This start-up. Linux measured 16.5 s until all services had been started."
+        );
+        assert_eq!(
+            system(Some(7), None, Until::Idle),
+            "Started day 7. The system did not write how long it took."
+        );
+        let mut ready = boot(1, Some(10.0));
+        assert_eq!(
+            (&*plain(&took(&ready, r).text()), measured(&ready)),
+            ("10.0 s", "Dyno measures until it has started itself.")
+        );
+        ready.ready_secs = Some(47.0);
+        assert_eq!(
+            (&*plain(&took(&ready, r).text()), measured(&ready)),
+            ("47.0 s", "Dyno measures until the processor has calmed down.")
+        );
+        let none = boot(1, None);
+        assert_eq!(
+            (&*plain(&took(&none, r).text()), measured(&none)),
+            ("not known", "Dyno does not know how long it took.")
+        );
+    }
+
+    /// One number has one form: 16.5 s never stands beside "took 17 s".
+    #[test]
+    fn the_sentence_writes_its_numbers_as_the_large_one_is_written() {
+        let says = |secs, usual_secs, is| compared(&boot(1, secs), Compared { usual_secs, is }, &british()).map(|words| plain(&words));
+        let words = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            says(Some(16.5), 13.6, Than::Usual),
+            words("It took 16.5 s, about the usual 13.6 s.")
+        );
+        assert_eq!(
+            says(Some(9.94), 20.0, Than::Faster),
+            words("It took 9.9 s, faster than the usual 20.0 s.")
+        );
+        assert_eq!(
+            says(Some(90.0), 42.0, Than::Slower { percent: 114 }),
+            words("It took 1 min 30 s, 114 % longer than the usual 42.0 s.")
+        );
+        assert_eq!(says(None, 42.0, Than::Usual), None);
     }
 
     #[test]
