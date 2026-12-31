@@ -219,7 +219,6 @@ mod tests {
                     };
                     apps
                 ],
-                ..UsageReport::default()
             })
         };
         assert_eq!(says(true, true, 0), Some("Dyno has no network or energy numbers for any app yet."));
