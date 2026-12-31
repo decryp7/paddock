@@ -86,6 +86,26 @@ pub enum RuleSource {
     Nftables,
 }
 
+/// What else a rule asks for, beside its program, ports, addresses and networks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleLimit {
+    /// Programs of one account, by its security identifier.
+    Account(String),
+    /// Addresses of this computer, as the firewall prints them.
+    LocalAddresses(String),
+    /// Kinds of connection, as the firewall prints them ("Wireless").
+    InterfaceTypes(String),
+    /// Some network connections of this computer, which the rule names.
+    Interfaces,
+    /// Types of ICMP message, as the firewall prints them.
+    IcmpTypes(String),
+    /// The other side has to say who it is, or has to be one of a list.
+    Identity,
+    /// Some users of this computer, whom the rule names.
+    LocalAccounts,
+}
+
 /// One firewall rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,6 +134,10 @@ pub struct FirewallRule {
     pub service: Reading<Option<String>>,
     /// The protocol as the firewall prints it (`tcp`, `udp`, `icmp`, a number); `None`: every protocol.
     pub protocol: Reading<Option<String>>,
+    /// The app package it holds for, by its security identifier (Windows' Store apps); `None`: it names none.
+    pub package: Reading<Option<String>>,
+    /// What else has to be so. Empty: nothing.
+    pub limits: Reading<Vec<RuleLimit>>,
 }
 
 impl FirewallRule {
@@ -133,6 +157,8 @@ impl FirewallRule {
             group: none(),
             service: none(),
             protocol: none(),
+            package: none(),
+            limits: Reading::Available(Vec::new()),
         }
     }
 }
@@ -281,9 +307,13 @@ pub trait FirewallReader: Send + Sync {
     fn read(&self) -> Result<FirewallSource, PlatformError>;
 }
 
-/// Cuts a text field to [`MAX_RULE_TEXT`] characters.
+/// Cuts a text field to [`MAX_RULE_TEXT`] characters. "…" at its end says that there was more.
 pub fn clip(s: &str) -> String {
-    s.trim().chars().take(MAX_RULE_TEXT).collect()
+    let s = s.trim();
+    if s.chars().nth(MAX_RULE_TEXT).is_none() {
+        return s.into();
+    }
+    s.chars().take(MAX_RULE_TEXT - 1).chain(['…']).collect()
 }
 
 #[cfg(test)]
@@ -343,7 +373,13 @@ mod tests {
 
     #[test]
     fn text_is_clipped() {
-        assert_eq!(clip(&"x".repeat(1000)).len(), MAX_RULE_TEXT);
+        let (whole, cut) = (clip(&"x".repeat(MAX_RULE_TEXT)), clip(&"x".repeat(1000)));
+        assert_eq!((whole.chars().count(), cut.chars().count()), (MAX_RULE_TEXT, MAX_RULE_TEXT));
+        assert_eq!(
+            (whole.contains('…'), cut.ends_with('…')),
+            (false, true),
+            "a list that was cut says so"
+        );
         assert_eq!(clip("  a "), "a");
     }
 }

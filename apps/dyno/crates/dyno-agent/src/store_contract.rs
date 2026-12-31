@@ -166,8 +166,7 @@ fn every_store_writer_keeps_and_announces_nothing_it_did_not_store() {
         read_at: dyno_core::time::Timestamp(0),
     });
     let overhead = Overhead {
-        agent_cpu: 0.0,
-        agent_memory: 0,
+        agent: None,
         sampling_interval_ms: 2_000,
         process_interval_ms: 10_000,
     };
@@ -276,8 +275,7 @@ fn ticks(refused: Option<&str>) -> Ticked {
     let pending = subscribe(&shared);
     let mut sampler = Sampler::new(sensors, processes);
     let overhead = Overhead {
-        agent_cpu: 0.0,
-        agent_memory: 0,
+        agent: None,
         sampling_interval_ms: 2_000,
         process_interval_ms: 10_000,
     };

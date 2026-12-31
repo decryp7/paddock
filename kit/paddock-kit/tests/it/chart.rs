@@ -8,7 +8,7 @@ use gpui::{
     PlatformInput, Render, Styled, TestAppContext, VisualTestContext, Window, WindowHandle, WindowOptions, div, point, px, size,
 };
 use jiff::tz::TimeZone;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const MINUTE: i64 = 60_000;
@@ -320,6 +320,31 @@ fn a_line_can_be_switched_off_and_more_than_eight_are_said(cx: &mut TestAppConte
     assert!(s.page.shows("chart-line-7") && !s.page.shows("chart-line-8") && s.page.shows("chart-more"));
 }
 
+/// A small line isn't flat at the bottom because of a big one that is switched off.
+#[gpui::test]
+fn the_numbers_fit_the_lines_that_are_shown(cx: &mut TestAppContext) {
+    let written = Rc::<RefCell<Vec<f64>>>::default();
+    let writes = written.clone();
+    let measure = Measure::new(move |v, _| {
+        writes.borrow_mut().push(v);
+        v.to_string().into()
+    });
+    let s = shown(cx, |c| c.measure(measure));
+    let line = |name: &'static str, most: f64| Line::new(name, vec![Reading::new(0, 0.0), Reading::new(HOUR, most)]);
+    // No reading is a round number, so 10 and 1000 are written only at the edge.
+    s.set(1, Data::Lines(vec![line("small", 9.7), line("big", 970.0)]));
+    let ends = || {
+        written.borrow_mut().clear();
+        assert!(s.page.shows("chart-line-1"));
+        [10.0, 1000.0].map(|end| written.borrow().contains(&end))
+    };
+    assert_eq!(ends(), [false, true]);
+    s.page.click("chart-line-1");
+    assert_eq!(ends(), [true, false]);
+    s.page.click("chart-line-1");
+    assert_eq!(ends(), [false, true]);
+}
+
 #[gpui::test]
 fn a_chart_without_readings_says_why(cx: &mut TestAppContext) {
     let s = shown(cx, |c| c);
@@ -426,7 +451,7 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let long = "a name that is far too long for the room that a bar leaves for it";
             let bars = vec![
-                Bar::new("Mail", 12.0, "12 %"),
+                Bar::new("Mail", 12.0, "12 %").more("1.2 GB of memory"),
                 Bar::unknown("Backup"),
                 Bar::new(long, f64::NAN, "0 %"),
             ];
@@ -445,9 +470,14 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
     let mut seen = VisualTestContext::from_window(window.into(), &cx);
     seen.simulate_accessibility_activation();
     let told = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap().to_string();
-    for says in ["Health: Not known", "Backup: Not known", "Mail: 12 %"] {
+    for says in ["Health: Not known", "Backup: Not known", "Mail: 12 %, 1.2 GB of memory"] {
         assert!(told.contains(says), "{says} in {told}");
     }
+    // What else is known of one stands beside the pointer.
+    page.point_at("12 %", 0.0, 0.0);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(page.shows("bar-more"));
     page.point_at("bars", -200.0, 25.0);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();

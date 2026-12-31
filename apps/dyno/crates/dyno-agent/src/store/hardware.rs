@@ -145,6 +145,7 @@ mod tests {
             full,
             cycles: Some(10),
             rated_cycles: None,
+            place: None,
         }
     }
 

@@ -80,7 +80,7 @@ pub fn handle(shared: &Arc<Shared>, request: Request, wants: Wants) -> Result<Re
                 let list = startup.list()?;
                 (
                     list,
-                    startup.unavailable(),
+                    startup.unavailable().into_iter().map(|unread| unread.why).collect(),
                     (startup.btm_via(), startup.btm_at()),
                     startup.coverage(),
                 )

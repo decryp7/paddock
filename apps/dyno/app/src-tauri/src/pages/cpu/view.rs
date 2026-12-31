@@ -246,7 +246,14 @@ fn cores(cpu: &CpuSample, cx: &App) -> impl IntoElement + use<> {
                 .w(px(270.0))
                 .child(div().w(px(28.0)).flex_none().text_color(muted).child(core.label))
                 .child(div().flex_1().h(px(6.0)).rounded(t.radius.pill).bg(t.colors.hairline).child(full))
-                .child(div().w(px(44.0)).flex_none().flex().justify_end().child(percent.draw(cx)))
+                .child(
+                    div()
+                        .w(px(44.0))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(percent.draw(format!("load-{}", core.at), cx)),
+                )
                 .child(
                     div()
                         .w(px(70.0))
@@ -254,7 +261,7 @@ fn cores(cpu: &CpuSample, cx: &App) -> impl IntoElement + use<> {
                         .flex()
                         .justify_end()
                         .text_color(muted)
-                        .children(speed.map(|s| s.draw(cx))),
+                        .children(speed.map(|s| s.draw(format!("speed-{}", core.at), cx))),
                 )
         });
         column(t.space.s2)
@@ -289,7 +296,7 @@ fn hottest(apps: &[AppGroup], cx: &App) -> impl IntoElement + use<> {
                     .tooltip(tip(name.clone()))
                     .child(name),
             )
-            .child(div().flex_none().child(used.draw(cx)))
+            .child(div().flex_none().child(used.draw(format!("used-{n}"), cx)))
     });
     let none = apps
         .is_empty()

@@ -40,6 +40,15 @@ pub fn at_start(dirs: &Dirs, store: &Store, now: Timestamp) -> OldHistory {
     }
 }
 
+/// How far the copied history reaches. `None`: nothing was copied, or no measurements.
+///
+/// # Errors
+/// The note about it can't be read.
+pub fn reaches_to(store: &Store) -> Result<Option<Timestamp>, String> {
+    let taken: Option<TakenOver> = noted(store, DONE).map_err(|why| format!("{why:?}"))?;
+    Ok(taken.and_then(|taken| taken.until))
+}
+
 /// Notes that the user has seen what stayed behind or is switched off. `false`: nothing was copied, so there is nothing to note.
 ///
 /// # Errors

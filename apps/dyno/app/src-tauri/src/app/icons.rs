@@ -40,8 +40,10 @@ pub(super) fn start(
             // Only a desktop on Linux can be without a place for icons. On Windows one that is late has only not come yet.
             if cfg!(target_os = "linux") {
                 let now = if seen {
+                    log::info!("the desktop shows the tray icons");
                     TrayAvailability::Shown
                 } else {
+                    log::warn!("the desktop shows no tray icons: no panel takes them");
                     TrayAvailability::no_host()
                 };
                 hub.report_tray(&now);

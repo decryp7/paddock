@@ -77,7 +77,8 @@ fn a_firewall_has_its_states_its_note_and_its_rules(cx: &mut TestAppContext) {
     main.resize(700.0, 1000.0);
     main.click("row-0");
     let whole =
-        "Name: Player. Direction: Incoming. Action: Allow. On: Yes. Program: Any. Ports: 443. Addresses: Any. Network: All networks";
+        "Name: Player. Direction: Incoming. Action: Allow. On: Yes. Program: Any. Ports: 443. Addresses: Any. Network: All networks. \
+         Other limits: –";
     assert!(main.shows(whole));
 }
 
@@ -179,7 +180,8 @@ fn read_again_it_shows_what_is_there_then(cx: &mut TestAppContext) {
     stage.until("it is read once more", || main.shows("1\u{a0}rule."));
     main.click("row-0");
     let whole =
-        "Name: Browser. Direction: Incoming. Action: Allow. On: Yes. Program: Any. Ports: 443. Addresses: Any. Network: All networks";
+        "Name: Browser. Direction: Incoming. Action: Allow. On: Yes. Program: Any. Ports: 443. Addresses: Any. Network: All networks. \
+         Other limits: –";
     assert!(main.shows(whole));
 }
 
@@ -194,5 +196,19 @@ fn the_page_sends_only_the_question() {
     assert_eq!(requests, [Some("Request::Firewall")]);
     for sends in ["act(", "job::run", "How::Job", "Asker"] {
         assert!(!page.contains(sends) && !include_str!("model.rs").contains(sends), "{sends}");
+    }
+}
+
+/// The names by which people know them (618).
+#[test]
+fn each_firewall_has_its_name() {
+    let names = [
+        (RuleSource::WindowsFirewall, "Windows Defender Firewall"),
+        (RuleSource::ApplicationFirewall, "macOS Application Firewall"),
+        (RuleSource::Pf, "macOS packet filter (pf)"),
+        (RuleSource::Nftables, "Linux nftables"),
+    ];
+    for (source, name) in names {
+        assert_eq!(super::model::name(source), name);
     }
 }

@@ -42,12 +42,20 @@ pub struct AlarmCentre {
     damaged: Option<String>,
     /// Which rules are muted can't be read, because what is saved is damaged.
     mutes_damaged: Option<String>,
-    /// One-time events whose alarm could not be stored, oldest first: nobody says them again, so the centre does.
-    owed: Vec<Owed>,
+    owed: Owing,
 }
 
 /// A one-time event, such as a full disk or a crash, and when it was.
 pub type Owed = (Observation, Timestamp);
+
+/// What nobody says again, so the centre does until the store takes it.
+#[derive(Clone, Default)]
+pub struct Owing {
+    /// One-time events, oldest first.
+    pub events: Vec<Owed>,
+    /// The computer was started then.
+    pub restart: Option<Timestamp>,
+}
 
 impl AlarmCentre {
     /// Restores the open alarms and muted rules from `store`.
@@ -59,7 +67,7 @@ impl AlarmCentre {
             unread: None,
             damaged: None,
             mutes_damaged: None,
-            owed: Vec::new(),
+            owed: Owing::default(),
         };
         centre.reload(store);
         centre
@@ -264,21 +272,29 @@ impl AlarmCentre {
 
     /// Keeps a one-time event for the next [`AlarmCentre::tick`]: once for each condition, as it was seen last.
     fn owes(&mut self, (event, at): Owed) {
-        self.owed.retain(|(kept, _)| kept.key() != event.key());
-        if self.owed.len() >= MOST_OWED {
-            let (dropped, _) = self.owed.remove(0);
+        let owed = &mut self.owed.events;
+        owed.retain(|(kept, _)| kept.key() != event.key());
+        if owed.len() >= MOST_OWED {
+            let (dropped, _) = owed.remove(0);
             log::error!(Rule = dropped.rule(); "dyno-agent: too many alarms wait for the store; the oldest is dropped");
         }
-        self.owed.push((event, at));
+        owed.push((event, at));
     }
 
-    /// The one-time events that wait for a store that takes them.
-    pub fn owed(&self) -> &[Owed] {
+    /// The computer was started at this time: what was put aside until then is back. Kept for a later try when it can't be stored.
+    pub fn restarted(&mut self, store: &Store, at: Timestamp) -> Vec<AlarmChange> {
+        self.owed.restart = Some(at);
+        // The error is in the log.
+        self.tell_owed(store).unwrap_or_default()
+    }
+
+    /// What waits for a store that takes it.
+    pub fn owed(&self) -> &Owing {
         &self.owed
     }
 
     /// What was waiting before a tick whose commit failed: what that tick stored of it is not stored.
-    pub fn set_owed(&mut self, owed: Vec<Owed>) {
+    pub fn set_owed(&mut self, owed: Owing) {
         self.owed = owed;
     }
 
@@ -309,20 +325,23 @@ impl AlarmCentre {
         changes
     }
 
-    /// Another try for the one-time events that could not be stored.
+    /// A try for the one-time events that could not be stored, and for a restart.
     fn tell_owed(&mut self, store: &Store) -> crate::store::Result<Vec<AlarmChange>> {
-        if self.owed.is_empty() {
+        if self.owed.events.is_empty() && self.owed.restart.is_none() {
             return Ok(Vec::new());
         }
         let owed = self.owed.clone();
         let changes = self.stored_try(store, |me, store| {
-            let raised = owed.into_iter().flat_map(|(event, at)| me.engine.apply(event.into_event(at)));
-            let changes: Vec<_> = raised.collect();
+            let restart = owed.restart.map(|at| AlarmEvent::Rebooted { at });
+            let events = owed.events.into_iter().map(|(event, at)| event.into_event(at));
+            let changes: Vec<_> = restart.into_iter().chain(events).flat_map(|event| me.engine.apply(event)).collect();
             Self::persist(store, &changes, None)?;
             Ok(changes)
         })?;
-        log::info!(Events = self.owed.len(); "dyno-agent: alarms that could not be stored before are stored now");
-        self.owed.clear();
+        if !self.owed.events.is_empty() {
+            log::info!(Events = self.owed.events.len(); "dyno-agent: alarms that could not be stored before are stored now");
+        }
+        self.owed = Owing::default();
         Ok(changes)
     }
 
@@ -592,7 +611,7 @@ mod tests {
         };
         assert!(c.observe(&s, watched, Timestamp(2)).is_empty());
         assert_eq!(
-            c.owed(),
+            c.owed().events,
             [(event("a"), Timestamp(2))],
             "what somebody watches is said again by them"
         );
@@ -606,7 +625,28 @@ mod tests {
         for n in 0..=MOST_OWED {
             c.owes((event(&n.to_string()), Timestamp(3)));
         }
-        assert_eq!((c.owed().len(), c.owed()[0].0.subject.as_str()), (MOST_OWED, "1"));
+        let owed = &c.owed().events;
+        assert_eq!((owed.len(), owed[0].0.subject.as_str()), (MOST_OWED, "1"));
+    }
+
+    /// 889: the computer starts once, so the centre says it again until the store takes it, after more than one refusal too.
+    #[test]
+    fn a_restart_that_the_store_refused_is_told_later() {
+        let s = Store::memory().unwrap();
+        let mut c = AlarmCentre::load(&s, AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        c.observe(&s, event("a"), Timestamp(1));
+        c.shelve(&s, 1, ShelveFor::UntilReboot, Timestamp(2));
+        let shelved = |c: &AlarmCentre| c.all()[0].shelved.is_some();
+        s.refuse_writes_for_test(true);
+        assert!(c.restarted(&s, Timestamp(3)).is_empty());
+        assert!(c.tick(&s, Timestamp(TICK_EVERY_MS)).is_empty());
+        assert!(shelved(&c), "as it is stored");
+        s.refuse_writes_for_test(false);
+        let told = c.tick(&s, Timestamp(2 * TICK_EVERY_MS));
+        assert_eq!(told.iter().map(|c| c.kind).collect::<Vec<_>>(), [ChangeKind::Unshelved]);
+        assert!(!shelved(&c));
+        c.shelve(&s, 1, ShelveFor::UntilReboot, Timestamp(2));
+        assert!(c.tick(&s, Timestamp(3 * TICK_EVERY_MS)).is_empty(), "once");
     }
 
     /// Second review: a request (ack, mute, shelve, raise) whose changes were not stored returns none to push and leaves the

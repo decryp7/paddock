@@ -94,21 +94,25 @@ impl Short {
     pub fn cell(&self, cx: &App) -> Option<AnyElement> {
         match self {
             Self::Says(_) => None,
-            Self::Nothing | Self::NotKnown(_) => Some(self.draw(cx)),
+            Self::Nothing | Self::NotKnown(_) => Some(self.draw("not-known", cx)),
         }
     }
 
-    /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button.
-    pub fn draw(&self, cx: &App) -> AnyElement {
+    /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button. `id` is its own within the part
+    /// that it stands in: of two with one id, one never shows its reason.
+    pub fn draw(&self, id: impl Into<SharedString>, cx: &App) -> AnyElement {
         match self.sign() {
             (words, None) => div().min_w(px(0.0)).truncate().child(words).into_any_element(),
-            (sign, Some(why)) => div()
-                .id("not-known")
-                .debug_selector(|| "not-known".into())
-                .text_color(Theme::get(cx).colors.text_muted)
-                .tooltip(tip(why))
-                .child(sign)
-                .into_any_element(),
+            (sign, Some(why)) => {
+                let named: SharedString = id.into();
+                div()
+                    .id(named.clone())
+                    .debug_selector(move || named.to_string())
+                    .text_color(Theme::get(cx).colors.text_muted)
+                    .tooltip(tip(why))
+                    .child(sign)
+                    .into_any_element()
+            }
         }
     }
 }
@@ -128,6 +132,11 @@ pub(crate) fn memory(bytes: u64, region: &Region) -> String {
 /// Bytes in each second: "2.4 MB/s".
 pub(crate) fn rate(bytes: f64, region: &Region) -> String {
     format!("{}/s", region.size(bytes.max(0.0) as u64, Thousand::Memory))
+}
+
+/// [`rate`], or that it is not known.
+pub(crate) fn rate_if_known(bytes: Option<f64>, region: &Region) -> String {
+    bytes.map_or_else(|| "not known".into(), |bytes| rate(bytes, region))
 }
 
 /// "1 process", "1,204 processes".
@@ -238,6 +247,7 @@ pub(crate) fn why(reason: UnavailableReason) -> &'static str {
         UnavailableReason::NeedsAdmin => "Needs administrator rights to read",
         UnavailableReason::NotPermitted => "The system does not let Dyno read this process",
         UnavailableReason::NotSupported => "This system does not give Dyno this value",
+        UnavailableReason::NotYet => "Dyno needs two readings for this. The next one shows it",
         UnavailableReason::ResidentMemoryOnly => "Linux gives Dyno only resident memory for these",
     }
 }

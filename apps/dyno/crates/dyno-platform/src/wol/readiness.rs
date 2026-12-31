@@ -130,6 +130,8 @@ impl OsReadiness {
 }
 
 /// Whether `powercfg /devicequery` output lists the device `name` (a whole line, without case).
+///
+/// Empty is an answer: `powercfg` lists the devices by their names, in every language.
 fn lists(output: &str, name: &str) -> bool {
     output.lines().take(500).any(|l| l.trim().eq_ignore_ascii_case(name.trim()))
 }

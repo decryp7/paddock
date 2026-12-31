@@ -21,10 +21,12 @@ fn how_much_is_written_changes_at_once_and_stays(cx: &mut TestAppContext) {
     let cx = start(cx, Look::new(SPEC.accent), move |cx| {
         cx.set_global(program);
         let all = settings::open(cx);
-        all.register(logging::section(cx)).unwrap();
+        all.register(logging::section(Some("So does the agent."), cx)).unwrap();
         settings::start(Arc::new(all), |_| {}, cx);
     });
     cx.run_until_parked();
+    let about = cx.read(|cx| settings::get(cx).unwrap().sections()[0].description.clone());
+    assert!(about.ends_with("File contents are never logged. So does the agent."), "{about}");
     // The words of the levels are those of the file.
     let level = || json!(log.level());
     assert_eq!(level(), json!("info"));

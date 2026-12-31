@@ -545,6 +545,20 @@ fn a_helper_that_stays_has_its_wakes_again() {
     assert_eq!((h.timer.list().unwrap(), before.len()), (before, 1));
 }
 
+/// Whoever plans a wake while the helper goes gets it with the next helper: this one would leave it behind.
+#[test]
+fn a_schedule_made_while_the_helper_goes_is_not_set_through_it() {
+    let h = Harness::start_with_helper(Arc::new(AtomicBool::new(true)), true);
+    let c = h.client();
+    h.allow(&c, true);
+    let shared = h.shared();
+    let set_meanwhile = shared.wakes.without_any(&shared, true, || {
+        set(&c, input("Morning")).unwrap();
+        Ok(h.timer.list().unwrap())
+    });
+    assert!(set_meanwhile.unwrap().is_empty());
+}
+
 /// Nothing is said to be gone that isn't.
 #[test]
 fn a_wake_that_the_system_keeps_is_said_when_the_helper_goes() {

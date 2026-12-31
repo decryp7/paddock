@@ -5,8 +5,8 @@ shows it. Everything runs with the user's own rights; an optional administrator 
 are in [design.md](design.md) and the reasoning is in the [ADRs](adr/README.md). Anything marked *planned* is not in the
 code.
 
-> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to start. The agent, the command line and the helper build and run, and
-> the crate `dyno-app` holds what the app did besides showing pages. The diagrams still show the web version.
+> The diagrams on this page and in design.md still show the app of version 1.1.0, with its web pages in a Tauri shell. The window is drawn with GPUI now.
+> The agent, the core, the adapters and the helper are as shown.
 
 ## Overview
 
@@ -21,7 +21,7 @@ code.
 | IPC | `crates/paddock-ipc` (shared) | library | The one local IPC: length-prefixed postcard frames, token handshake |
 | Agent | `crates/dyno-agent` (`paddock-dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
 | Plugin API and host | `crates/dyno-plugin-api`, `dyno-plugin-host`, `plugins/` | out-of-process | Vendor sensors; guarded (ADR 0007) |
-| App | `app/src-tauri` (`dyno-app`) | library, until the GPUI version gives it a program | The start, the link to the agent, tray icons and menus as data, start at login, quit, commands, AI access (MCP) |
+| App | `app/src-tauri` (`dyno-app`, the program `paddock-dyno`) | user process | The window and its pages (GPUI, on the family's kit in `kit/`), the start, the link to the agent, tray icons, their menu and popup, start at login, quit, commands, AI access (MCP) |
 
 ## The pieces
 
@@ -41,9 +41,8 @@ adapter.
 
 - **Everywhere:** sysinfo-based sensors and process table.
 - **Windows:** performance counters (PDH) behind the sensors, network and user activity (idle time, foreground
-  window). Process details (`NoDetails`), file locks (Restart Manager), startup entries and facts are **not read yet**:
-  the Windows platform names an honest `NotReadHere` gap for each (no fake is compiled into a build that ships, ADR 0033), so
-  those screens say Dyno does not read them on Windows yet.
+  window), startup entries and facts. Process details (`NoDetails`) and file locks (`NotReadHere`) are **not read yet**, and the
+  window says so (no fake is compiled into a build that ships, ADR 0033).
 - **macOS:** `lsof`, `codesign`, launch agents and login
   items for startup, `pmset`/`sw_vers` facts, CoreGraphics idle time.
 - **Linux:** PSI, `/proc` and `/sys` through `HostPaths` (so tests use temporary trees), hwmon and GPU sensors, process
@@ -79,9 +78,10 @@ block with a `// SAFETY:` comment.
 
 ### App
 
-The app (`app/src-tauri`) knows no window. A window layer hands in its parts and implements three small ports: `Front` (is a window
-open, show this change), `Desk` (the system's dialogs, open an address, show the main window; both in `front.rs`) and `IconOps`
-(make and draw one tray icon, `tray.rs`; which icon changes when is decided there, by `TrayLine`). Two functions are the only way in:
+The window (`app/`, `pages/`, `popover/`, `engine_settings/`) shows what the agent answers and sends what the person asks. The rest of the crate
+knows no window: it speaks to it through three small ports, `Front` (is a window open, show this change), `Desk` (the system's dialogs, open an address,
+show the main window; both in `front.rs`) and `IconOps` (make and draw one tray icon, `tray.rs`; which icon changes when is decided there, by `TrayLine`).
+Two functions are the only way in:
 
 - `gate::start` checks the data folder first. For a folder that other accounts can write nothing else runs: no log is opened in it and
   nothing is read from it (ADR 0092 of the family). The app says why and ends with code 78.
@@ -94,7 +94,7 @@ replaces an agent of another build. It never starts a second agent while the one
 starting agent on its process (alive: still starting, however slow the disk; exited: the exit code says why), not on a
 clock (family ADR 0031), and Quit ends exactly the process it started, through the handle it holds (rule 53). While the
 login service supervises the agent (launchd, systemd) it starts none of its own, and it hands over to the service or
-takes the agent back when Launch at login is switched (ADR 0010 §11). What a window or the tray menu can ask for is in
+takes the agent back when Start at login is switched (ADR 0010 §11). What a window or the tray menu can ask for is in
 `commands.rs`, `tray.rs` and `tray_menu.rs`.
 
 ### Privileges and plugins
@@ -112,7 +112,7 @@ has a standing table (owner, administrator, other) saying full, counts only or d
 The app and the agent still run with the user's own rights; Dyno 1.0 has no way to run elevated.
 
 Plugins are out-of-process Rust programs speaking `paddock-ipc` that add sensors; the agent starts the host on
-first use of the plugins page (`Request::Plugins`) and the host guards them (timeouts, memory cap, quarantine).
+first use of the section Plugins (`Request::Plugins`) and the host guards them (timeouts, memory cap, quarantine).
 
 ![dyno-core components](../diagrams/svg/c4-3-components-core.svg)
 
@@ -152,8 +152,8 @@ covers the range and returns at most a few thousand points.
 
 ### Updates
 
-The web version updates itself (signed, opt-in; docs/releasing.md); the GPUI version gets it back. After an update the app registers the
-agent service again when the OS refuses the old registration (macOS) and asks an agent of another build to exit; the
+Dyno looks for a newer version, fetches it and installs it, each step when the person asks; every package is signed ([releasing.md](releasing.md#how-dynos-updates-work)
+says how, and what a release still needs). After an update the app registers the agent service again when the OS refuses the old registration (macOS) and asks an agent of another build to exit; the
 service manager brings the new one back.
 
 ## State and files
@@ -167,8 +167,9 @@ One folder per user (`PADDOCK_DYNO_DATA_DIR` overrides it): `%LOCALAPPDATA%\Padd
 | `settings.json` | Versioned settings (`SCHEMA_VERSION`), atomic write with backup | agent |
 | `agent.json` | Endpoint, token, pid, start time, version, protocol; owner-only; removed on exit | agent |
 | `agent.lock` | Empty; the running agent holds an OS lock on it (one agent per data folder) | agent |
-| `logs/` | The shell's small rotating log (`app.log`); the agent writes to stderr (the service's log: `~/Library/Logs/Paddock Dyno/agent/agent.log` on macOS, the journal on Linux) | shell, service manager |
 | `plugins/<id>/plugin.toml` | Installed plugins | user |
+
+The logs aren't in this folder: [Files and logs](user-guide.md#files-and-logs) says where.
 
 Every persistent file is versioned and tolerates damage: settings fall back to the backup, then the defaults;
 a damaged database is moved aside and recreated with an alert; when the folder is not writable the agent says so and keeps

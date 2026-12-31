@@ -7,6 +7,7 @@
 
 use crate::parse::lnk::parse_lnk;
 use crate::parse::startup_approved::approved_state;
+use dyno_core::ports::Unread;
 use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
 use std::collections::HashMap;
 
@@ -293,7 +294,7 @@ pub struct Assembled {
     /// The entries, source by source.
     pub entries: Vec<StartupEntry>,
     /// One sentence for each source that could not be read.
-    pub unavailable: Vec<String>,
+    pub unavailable: Vec<Unread>,
     /// One record for each source, in list order.
     pub sources: Vec<SourceStat>,
     /// Whether every source failed (the caller then reports an error instead of an empty list).
@@ -455,7 +456,8 @@ pub fn assemble(reads: &Reads, env: &dyn Fn(&str) -> Option<String>) -> Assemble
                 }
                 Some(Err(why)) => {
                     failed += 1;
-                    out.unavailable.push(format!("{sentence} could not be read: {why}."));
+                    out.unavailable
+                        .push(Unread::items(source, format!("{sentence} could not be read: {why}.")));
                     out.sources.push(SourceStat {
                         source,
                         count: 0,
@@ -467,7 +469,8 @@ pub fn assemble(reads: &Reads, env: &dyn Fn(&str) -> Option<String>) -> Assemble
                 None => {
                     failed += 1;
                     let why = "it was not read".to_string();
-                    out.unavailable.push(format!("{sentence} could not be read: {why}."));
+                    out.unavailable
+                        .push(Unread::items(source, format!("{sentence} could not be read: {why}.")));
                     out.sources.push(SourceStat {
                         source,
                         count: 0,
@@ -906,7 +909,10 @@ mod tests {
         let a = assemble(&r, &env);
         assert_eq!(
             a.unavailable,
-            ["The all-users Run key (32-bit) could not be read: access denied (error 5)."]
+            [Unread::items(
+                "hklm-run-32",
+                "The all-users Run key (32-bit) could not be read: access denied (error 5)."
+            )]
         );
         assert_eq!(a.entries.len(), 1);
         assert!(!a.all_failed);
@@ -919,7 +925,7 @@ mod tests {
         let a = assemble(&r, &env);
         assert_eq!(a.unavailable.len(), 2);
         assert_eq!(
-            a.unavailable[1],
+            a.unavailable[1].why,
             "The all-users Startup folder could not be read: path not found (error 3)."
         );
     }

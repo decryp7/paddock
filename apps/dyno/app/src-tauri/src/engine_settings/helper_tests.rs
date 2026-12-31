@@ -196,7 +196,7 @@ fn the_page_says_first_what_the_system_will_ask_and_what_comes(cx: &mut TestAppC
     stage.until("the helper is off", || helper_page.shows(TURN_ON));
     let asks = "Your desktop asks you to authenticate (polkit) so Dyno can install its helper. Each change asks once.";
     let reads = "It reads system details that need administrator rights. It installs or removes only itself. On Windows it also installs \
-                 the disk-health tool when you ask; on macOS and Linux it also sets Dyno's own scheduled wakes.";
+                 the disk-health tool when you ask; on macOS, and on Linux with the .deb package, it also sets Dyno's own scheduled wakes.";
     for words in [asks, reads, "Turning it on adds:"] {
         assert!(helper_page.shows(words), "{words}");
     }

@@ -14,6 +14,7 @@ use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestA
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::tray::Memory;
+use paddock_desktop::windows::Ended;
 use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -70,6 +71,56 @@ pub(crate) fn path(below: &str) -> String {
     }
 }
 
+/// Says where everything stood when a wait gave up: what the app and its agent logged, and on Linux what each thread waits for. A start
+/// that hangs now and then is seen once in a thousand runs, and then this is all there is (671).
+struct Tells<'a>(&'a InProcess);
+
+impl Drop for Tells<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", where_it_stands(self.0));
+        }
+    }
+}
+
+/// The first 100 lines and the last 100: the agent logs each second, and after minutes of waiting its start is long gone from the end.
+fn both_ends(log: &[(std::time::Duration, String)]) -> String {
+    let line = |(at, line): &(std::time::Duration, String)| format!("  +{:.3} {line}\n", at.as_secs_f64());
+    let (start, rest) = log.split_at(log.len().min(100));
+    let (between, end) = rest.split_at(rest.len().saturating_sub(100));
+    let left_out = (!between.is_empty()).then(|| format!("  ({} lines are left out)\n", between.len()));
+    start.iter().map(line).chain(left_out).chain(end.iter().map(line)).collect()
+}
+
+fn where_it_stands(agent: &InProcess) -> String {
+    let mut says = format!("where it stands: the agent runs: {}. The log:\n", agent.running_now());
+    says.push_str(&both_ends(&crate::logging::testlog::timed()));
+    #[cfg(target_os = "linux")]
+    {
+        use std::fmt::Write as _;
+        // A thread in state D waits for a disk; what it waits in stands beside it, when the system tells.
+        says.push_str("The threads (name, state, waits in):\n");
+        for thread in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let of = |what: &str| std::fs::read_to_string(thread.path().join(what)).unwrap_or_else(|e| e.to_string());
+            let status = of("status");
+            let state = status.lines().find(|l| l.starts_with("State:")).unwrap_or("State: not known");
+            writeln!(
+                says,
+                "  {} | {state} | {} | {}",
+                of("comm").trim(),
+                of("wchan"),
+                of("syscall").trim()
+            )
+            .unwrap();
+        }
+        for file in ["loadavg", "pressure/io", "pressure/cpu", "pressure/memory"] {
+            let read = std::fs::read_to_string(format!("/proc/{file}"));
+            writeln!(says, "{file}: {}", read.unwrap_or_else(|e| e.to_string()).trim()).unwrap();
+        }
+    }
+    says
+}
+
 /// The clock of the windows, which stands still until the test moves it: the shell and the pages see the same time.
 struct StageClock(gpui::BackgroundExecutor, std::time::Instant);
 
@@ -111,25 +162,45 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::made(cx, true, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {}, None)
     }
 
     /// On a desktop that has no place for icons.
     pub(super) fn without_icons(cx: &TestAppContext) -> Self {
-        Self::made(cx, false, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, false, &serde_json::json!({}), |_, _| {}, None)
     }
 
     /// A start with what an earlier run left in the data folder and with the system.
     fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
-        Self::made(cx, true, &serde_json::json!({}), earlier)
+        Self::made(cx, true, &serde_json::json!({}), earlier, None)
     }
 
     /// These settings are there from an earlier run.
     pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
-        Self::made(cx, true, settings, |_, _| {})
+        Self::made(cx, true, settings, |_, _| {}, None)
     }
 
-    fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+    /// A Dyno that gets newer versions this way.
+    pub(super) fn that_updates(cx: &TestAppContext, new: NewVersions) -> Self {
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {}, Some(new))
+    }
+
+    /// The same, and a service runs the agent, so it isn't the window's own.
+    pub(super) fn that_updates_beside_a_service(cx: &TestAppContext, new: NewVersions) -> Self {
+        let serves = |_: &std::path::Path, login: &FakeLogin| *login.state.lock().unwrap() = Ok(SUPERVISED);
+        Self::made(cx, true, &serde_json::json!({}), serves, Some(new))
+    }
+
+    /// Without `new` it never looks for another version, also in a build with the real key.
+    fn made(
+        cx: &TestAppContext,
+        has_icons: bool,
+        settings: &serde_json::Value,
+        left: impl FnOnce(&std::path::Path, &FakeLogin),
+        new: Option<NewVersions>,
+    ) -> Self {
+        // From here on the log is kept, for a wait that gives up.
+        drop(crate::logging::testlog::timed());
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -138,6 +209,9 @@ impl Stage {
         left(&tmp.path().join("data"), &login);
         let dirs = Dirs::at(tmp.path().join("data"));
         let agent = InProcess::new(dirs.clone(), login.log.clone());
+        if login.supervises() {
+            login.runs(agent.clone());
+        }
         let toaster = Arc::new(FakeToaster::default());
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         // The agent, the link and the questions run on threads of their own.
@@ -156,8 +230,13 @@ impl Stage {
             hub,
             jobs,
             clock,
-            paces: agent_start::Paces::default(),
+            // A test that wants the status told again asks for it. By itself it would change a page in the middle of a test.
+            paces: agent_start::Paces {
+                status: Duration::from_secs(60 * 60),
+                ..agent_start::Paces::default()
+            },
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
+            mcp_program: || Ok(crate::ai_access::Program::at("/made/up/Paddock Dyno/dyno")),
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -165,7 +244,8 @@ impl Stage {
         let icon = Rc::new(Memory::default());
         icon.refused.set(!has_icons);
         cx.update(|cx| {
-            start(parts, shows, icon.give(), cx).unwrap();
+            let new = new.unwrap_or_else(|| NewVersions::none().unwrap());
+            start(new, parts, shows, icon.give(), cx).unwrap();
             drop(show(cx));
         });
         let mut stage = Self {
@@ -220,6 +300,7 @@ impl Stage {
     pub fn has_measured(&self) {
         use dyno_core::metrics::Reading;
         use dyno_core::protocol::{Reply, Request};
+        let _tells = Tells(&self.agent);
         wait_until("the agent has a sample", || {
             matches!(self.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
         });
@@ -266,6 +347,7 @@ impl Stage {
 
     /// Lets the windows work until this holds.
     pub fn until(&self, what: &str, holds: impl Fn() -> bool) {
+        let _tells = Tells(&self.agent);
         wait_until(what, || {
             self.cx.run_until_parked();
             holds()
@@ -313,7 +395,7 @@ impl Stage {
         self.cx.read(|cx| data::link(cx).read(cx).started().shell.clone())
     }
 
-    fn show(&self) -> Page {
+    pub(super) fn show(&self) -> Page {
         drop(self.cx.update(show));
         self.main()
     }
@@ -356,6 +438,41 @@ fn the_folder_is_checked_before_anything_is_read() {
     assert!(matches!(&did_refused[..], [why] if why.contains("chmod go-w")), "{did_refused:?}");
     let (code, did_own) = start(&tmp.path().join("own"));
     assert_eq!((code, did_own), (format!("{:?}", ExitCode::SUCCESS), vec!["windows".to_string()]));
+}
+
+/// A wait gives up after minutes, and the start still stands in what it says.
+#[test]
+fn a_long_log_keeps_its_start_and_its_end() {
+    let log = |n: u64| -> Vec<_> { (0..n).map(|i| (std::time::Duration::from_secs(i), format!("line {i}"))).collect() };
+    let said = both_ends(&log(1000));
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 201);
+    assert_eq!((lines[0], lines[99]), ("  +0.000 line 0", "  +99.000 line 99"));
+    assert_eq!((lines[100], lines[101]), ("  (800 lines are left out)", "  +900.000 line 900"));
+    assert_eq!(lines[200], "  +999.000 line 999");
+    assert_eq!(both_ends(&log(200)).lines().count(), 200, "nothing is left out");
+    assert_eq!(both_ends(&[]), "");
+}
+
+/// A wait that gives up says how far the start came.
+#[gpui::test]
+fn the_report_of_a_wait_names_each_step_of_the_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let says = where_it_stands(&stage.agent);
+    for step in [
+        "the agent runs: yes",
+        "starting the agent",
+        "Agent lock taken",
+        "Agent store open",
+        "Agent file read for its build id",
+        "Agent endpoint bound",
+        "connected to the agent",
+    ] {
+        assert!(says.contains(step), "{step}: {says}");
+    }
+    assert_eq!(says.contains("The threads"), cfg!(target_os = "linux"), "{says}");
+    stage.agent_goes();
+    assert!(where_it_stands(&stage.agent).contains("the agent runs: no, it has ended"));
 }
 
 #[gpui::test]
@@ -500,18 +617,25 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+const SUPERVISED: crate::link::ServiceState = crate::link::ServiceState {
+    installed: true,
+    supervises: true,
+    pending: false,
+};
+
 /// Counts how often Dyno begins to end.
 pub(super) fn ends(stage: &Stage) -> Arc<Mutex<u32>> {
     let ends = Arc::new(Mutex::new(0));
     let count = ends.clone();
     stage.cx.update(|cx| {
-        windows::before_end("the count", cx, move |_| {
+        windows::before_end("the count", cx, move |_, _| {
             *count.lock().unwrap() += 1;
             LastWork {
                 limit: END,
-                task: gpui::Task::ready(Ok(())),
+                task: gpui::Task::ready(Ok(Ended::Everything)),
                 must_end: false,
                 if_stays: None,
+                if_ends: None,
             }
         });
     });
@@ -562,13 +686,14 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     let stayed = Arc::new(Mutex::new(false));
     let note = stayed.clone();
     stage.cx.update(|cx| {
-        windows::before_end("whether it stays", cx, move |_| {
+        windows::before_end("whether it stays", cx, move |_, _| {
             let note = note.clone();
             LastWork {
                 limit: END,
-                task: Task::ready(Ok(())),
+                task: Task::ready(Ok(Ended::Everything)),
                 must_end: false,
                 if_stays: Some(Box::new(move |_, _| *note.lock().unwrap() = true)),
+                if_ends: None,
             }
         });
     });
@@ -613,9 +738,16 @@ fn a_stop_that_is_not_proven_gives_the_reason_and_the_next_step() {
 fn a_program_that_stays_says_whether_something_still_measures() {
     let title = |worked, left| stays(&worked, left).0;
     let not_known = "It is not known whether Dyno still measures";
-    assert_eq!(title(Worked::Done, Some(Left::Nothing)), "Dyno no longer measures");
-    assert_eq!(title(Worked::Done, Some(Left::TheService)), "Dyno shows nothing new");
+    assert_eq!(
+        title(Worked::Done(Ended::Everything), Some(Left::Nothing(quit::AllGone::MADE_UP))),
+        "Dyno no longer measures"
+    );
+    assert_eq!(
+        title(Worked::Done(Ended::SomethingRunsOn), Some(Left::TheService)),
+        "Dyno shows nothing new"
+    );
     assert_eq!(title(Worked::TooLate, None), not_known);
+    assert_eq!(title(Worked::Done(Ended::SomethingRunsOn), Some(Left::Perhaps)), not_known);
     let (failed, text) = stays(&Worked::Failed("The agent still answers.".into()), None);
     assert_eq!(failed, not_known);
     assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
@@ -793,6 +925,22 @@ fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     assert!(!shared.power.countdown_is_shown());
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
+/// A service goes on measuring after Quit, but nobody could cancel the countdown any more. So it ends, and is told as not carried out.
+#[gpui::test]
+fn a_quit_calls_off_the_countdown_that_a_service_would_carry_out(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    for action in [IdleAction::Sleep, IdleAction::ShutDown] {
+        let serves = |_: &std::path::Path, login: &FakeLogin| *login.state.lock().unwrap() = Ok(SUPERVISED);
+        let stage = Stage::made(cx, true, &serde_json::json!({}), serves, None);
+        let shared = plans(&stage, action);
+        stage.until("the countdown runs", || ended(&shared) == Some(TimedEnd::Began));
+        stage.cx.update(windows::quit);
+        stage.until("it is called off", || ended(&shared) == Some(TimedEnd::Missed));
+        assert!(stage.agent.runs(), "the service goes on");
+    }
 }
 
 /// The button of the message ends the countdown in the agent, not only on the screen.
@@ -1042,6 +1190,175 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
     stage.until("it is read", || page.shows("AI access is off"));
     assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
     assert!(page.shows("Nothing listens, because AI access is off."));
+}
+
+/// The menu bar of macOS names the whole app; the title bar elsewhere and the icon's menu say it with one text.
+#[test]
+fn quit_in_the_menu_is_named_as_each_system_does_it() {
+    assert_eq!(quit_in_the_menu(true), "Quit Paddock Dyno");
+    assert_eq!(quit_in_the_menu(false), "Quit Dyno");
+}
+
+/// Updates, past messages and "Prepare removal" were each missed once: the kit had them, the sample used them, and Dyno didn't.
+#[test]
+fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let left_out = [
+        ("dock", "Dyno has pages, and no panels to move"),
+        ("frame::Activity", "one list of pages at the side, and no places above it"),
+        ("health::List", "the bar at the bottom shows the faults"),
+        ("jobs::List", "the bar at the bottom shows the work that runs"),
+        ("jobs::Kind", "the agent says what each work is"),
+        ("app::Open", "Dyno opens no files"),
+        ("dialogs::form", "Dyno's own dialogs bring their fields"),
+        (
+            "save::save",
+            "the agent writes the file, so only the place is asked: save::ask_where",
+        ),
+        ("settings::change_look", "the look is chosen in the settings"),
+        ("tray::MAX_ITEMS", "the agent keeps the list of items, with its own limit"),
+        ("health::Cause", "taken from paddock-health"),
+        ("health::RepairAction", "taken from paddock-health"),
+        ("health::ServiceSpec", "taken from paddock-health"),
+        ("jobs::JobRegistry", "taken from paddock-jobs"),
+        ("report::AppInfo", "taken from paddock-diag"),
+    ];
+    paddock_desktop::same_as_sample::check(&source, &left_out).unwrap_or_else(|faults| panic!("{faults}"));
+}
+
+/// Dyno's messages in a run of the program with this folder, and the page that shows them.
+fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestAppContext, Page) {
+    use paddock_env::{AppDirs, AppId, MapVars, Os};
+    let app = AppId::new(names::SHORT, names::NAME).unwrap();
+    let vars = MapVars::new().with("PADDOCK_DYNO_HOME", home);
+    let dirs = AppDirs::resolve(&app, Os::current(), &vars, None, true).unwrap();
+    let asked = paddock_desktop::instance::Asked {
+        args: args.iter().map(ToString::to_string).collect(),
+        folder: None,
+    };
+    let program = Program::begin(&spec(), dirs, &asked, Duration::ZERO, || None).unwrap().unwrap();
+    let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| {
+        cx.set_global(program);
+        let (watched, _) = health::watched(vec![]).unwrap();
+        let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx));
+        start_notices(&faults, Arc::<FakeToaster>::default(), cx);
+        drop(windows::show("messages", WindowOptions::default(), cx, |_, cx| {
+            let page = cx.new(pages::messages::Messages::new);
+            cx.new(|_| Alone(page))
+        }));
+    });
+    cx.run_until_parked();
+    let window = cx.read(|cx| windows::get("messages", cx)).unwrap();
+    let page = Page::new("messages", window, &cx);
+    (cx, page)
+}
+
+fn told(cause: &str, title: &'static str) -> NewNotice {
+    NewNotice::new(cause, "test", NoticeSeverity::Info, title, NoticeScope::App)
+}
+
+/// What a person removed stays gone. A message about something that was under way ends with the program that did it.
+#[gpui::test]
+fn the_messages_come_back_after_a_restart_and_never_in_safe_mode(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let (first, page) = a_run(cx, home.path(), &[]);
+    first.update(|cx| {
+        notices::post(told("a", "The first"), cx);
+        notices::post(told("b", "The second"), cx);
+        notices::post(told(&format!("{}.5", crate::shell::COUNTDOWNS[0]), "Dyno will sleep"), cx);
+        notices::post(told(STOPS, "Dyno stops measuring..."), cx);
+        notices::post(told(STAYED, "Dyno no longer measures"), cx);
+    });
+    first.run_until_parked();
+    assert!(page.shows("The first") && page.shows("Dyno will sleep"));
+    page.click("list-remove-1");
+    first.quit();
+    first.run_until_parked();
+    // The place of the running program is free again.
+    drop((page, first));
+    let shows = |args: &[&str]| {
+        let (cx, page) = a_run(cx, home.path(), args);
+        let all = [
+            "The first",
+            "The second",
+            "Dyno will sleep",
+            "Dyno stops measuring...",
+            "Dyno no longer measures",
+        ];
+        let shown = all.map(|title| page.shows(title));
+        cx.quit();
+        cx.run_until_parked();
+        shown
+    };
+    assert_eq!(shows(&["--safe-mode"]), [false; 5]);
+    assert_eq!(shows(&[]), [false, true, false, false, false]);
+}
+
+/// A message goes from its corner after a few seconds. The person can read it later, also when no window was open.
+#[gpui::test]
+fn a_message_that_went_can_be_read_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| notices::post(told("a", "Saved the report"), cx));
+    stage.cx.run_until_parked();
+    assert!(main.shows("mark-messages"), "a message waits for somebody who sees it");
+    stage.cx.update(|cx| windows::to_front("main", cx));
+    stage.cx.run_until_parked();
+    assert!(main.shows("Saved the report"));
+    stage.later(Duration::from_secs(60));
+    stage.cx.run_until_parked();
+    assert!(!main.shows("Saved the report") && !main.shows("mark-messages"), "it was seen");
+    main.click("messages");
+    assert!(main.shows("page-messages") && main.shows("Saved the report"));
+    main.vanish();
+    let faults = stage.cx.read(|cx| cx.global::<Dyno>().health.clone());
+    let list = stage.cx.read(|cx| messages(&faults, cx)).list.expect("a place with the list");
+    stage.cx.update(|cx| list(cx));
+    stage.cx.run_until_parked();
+    assert!(stage.main().shows("page-messages"));
+}
+
+/// Whoever is in safe mode finds the way out where the way in was.
+#[gpui::test]
+fn the_menu_leads_into_safe_mode_and_back(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    for (args, label) in [(&[][..], "Restart in safe mode"), (&["--safe-mode"], "Restart as usual")] {
+        let (cx, _) = a_run(cx, home.path(), args);
+        cx.update(|cx| {
+            menus(cx).unwrap();
+            let menus = cx.get_menus().unwrap();
+            let here = |item: &gpui::OwnedMenuItem| matches!(item, gpui::OwnedMenuItem::Action { name, .. } if name == label);
+            assert!(menus[0].items.iter().any(here), "{label}");
+        });
+        cx.quit();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_settings_have_the_log(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    drop(stage.cx.update(|cx| settings::show_at(logging::SECTION, cx)));
+    let window = stage.window("settings");
+    for field in ["level", "maxFileMb", "keepFiles"] {
+        assert!(window.shows(&format!("{}.{field}", logging::SECTION)), "{field}");
+    }
+}
+
+/// The agent finds what was chosen in the window's settings.
+#[gpui::test]
+fn the_agent_takes_over_how_much_is_logged(cx: &mut TestAppContext) {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let (cx, _page) = a_run(cx, home.path(), &[]);
+    let config = cx.update(|cx| {
+        start_settings(NewVersions::none().unwrap().section(), cx).unwrap();
+        drop(settings::change(logging::SECTION, serde_json::json!({"level": "debug"}), cx));
+        cx.global::<Program>().dirs.config().to_owned()
+    });
+    cx.run_until_parked();
+    let level = |folder: &str| dyno_agent::logging::chosen(&config.join(folder)).level;
+    assert_eq!(level(names::AGENT_FOLDER), paddock_log::LogLevel::Debug);
+    assert_eq!(level("elsewhere"), paddock_log::LogLevel::Info, "a folder that a variable names");
 }
 
 /// "Prepare removal", up to its end.

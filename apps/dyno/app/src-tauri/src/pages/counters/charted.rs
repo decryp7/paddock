@@ -130,7 +130,9 @@ impl Rows for Charts {
                     Short::NotKnown(why) => format!("{}: {why}", line.name).into(),
                     known => known.text(),
                 };
-                let words = text(t.text.body).debug_selector(move || named.to_string()).child(value.draw(cx));
+                let words = text(t.text.body)
+                    .debug_selector(move || named.to_string())
+                    .child(value.draw("not-known", cx));
                 Some(words.into_any_element())
             }
             _ => None,

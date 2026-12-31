@@ -478,10 +478,15 @@ fn each_action_says_that_dyno_has_to_be_running(cx: &mut TestAppContext) {
     use dyno_core::power::idle::IdleAction;
     let (stage, main) = power(cx, "tab-rules");
     stage.until("the rules are known", || main.shows("add-timed"));
-    let [sleep, shut_down] = [IdleAction::Sleep, IdleAction::ShutDown].map(super::sleep_model::needs_dyno);
+    let [sleep, shut_down] = [IdleAction::Sleep, IdleAction::ShutDown].map(|a| super::sleep_model::needs_dyno(a, Some(false)));
     assert!(main.shows(sleep) && !main.shows(shut_down));
     main.click("timed-action-2");
     assert!(main.shows(shut_down));
+    // With a service it goes on, and the page says that instead.
+    main.click("timed-action-0");
+    stage.shell().set_keeps_measuring(true);
+    stage.cx.update(|cx| cx.refresh_windows());
+    assert!(main.shows(super::sleep_model::needs_dyno(IdleAction::Sleep, Some(true))) && !main.shows(sleep));
 }
 
 /// Turns the log on or off and gives the numbers, as the settings window does.
@@ -660,10 +665,20 @@ fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
         state: dyno_core::wol::NeighbourState::Reachable,
         name: dyno_core::metrics::Reading::Available(Some("nas".into())),
     };
-    stage.cx.update(|cx| {
-        let read = crate::data::Asked::<Near>::kept(cx);
-        read.update(cx, |read, cx| read.answer(Ok(vec![near]), cx));
-    });
+    let hears = |entries, left_out: Option<&str>| {
+        let near = dyno_core::wol::Neighbours {
+            entries,
+            left_out: left_out.map(Into::into),
+        };
+        stage.cx.update(|cx| {
+            let read = crate::data::Asked::<Near>::kept(cx);
+            read.update(cx, |read, cx| read.answer(Ok(near), cx));
+        });
+    };
+    hears(vec![], Some("Computers with an IPv4 address are missing."));
+    stage.until("it says what is missing", || main.shows("near-left-out"));
+    assert!(!main.shows("nobody-near"), "half a look is not nobody");
+    hears(vec![near], None);
     main.click("add-near-00:11:22:33:44:66-192.0.2.9");
     dialog(&stage, &main).click("save-device");
     closed(&stage, &main);

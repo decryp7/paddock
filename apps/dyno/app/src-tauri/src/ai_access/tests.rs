@@ -6,6 +6,8 @@ use paddock_jobs::FakeClock;
 use paddock_mcp::{AuditEntry, AuditLog, AuditSink, KeyStore, MemoryKeys, MemorySettings, Server, ToolDef, ToolOutput, MAX_KEYS};
 use paddock_mcp::{KeyEntry, KeyListStore, KeysLoad};
 
+const DYNO: &str = "/made/up/Paddock Dyno/dyno";
+
 /// The settings at the page, over a real control whose files are in memory.
 struct Stage {
     cx: TestAppContext,
@@ -43,6 +45,10 @@ impl Stage {
     }
 
     fn with(cx: &TestAppContext, keys: Keys) -> Self {
+        Self::finding(cx, keys, Ok(Program::at(DYNO)))
+    }
+
+    fn finding(cx: &TestAppContext, keys: Keys, program: Result<Program, String>) -> Self {
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
         let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(keys));
         let (tell, told) = std::sync::mpsc::channel();
@@ -52,6 +58,7 @@ impl Stage {
             all.register(Arc::new(section())).unwrap();
             settings::start(Arc::new(all), |_| {}, cx);
             start(
+                move || program,
                 move |emit| {
                     let log = Arc::new(AuditLog::new(10));
                     let asked = McpControl::announcing_sink(log.clone(), emit.clone());
@@ -100,6 +107,10 @@ impl Stage {
         self.click("ai-key-client");
         self.page.type_text(client);
         self.click("ai-key-make");
+    }
+
+    fn copied(&self) -> String {
+        self.cx.read_from_clipboard().and_then(|c| c.text()).unwrap()
     }
 
     fn dialog(&self) -> Window_ {
@@ -289,4 +300,36 @@ fn the_connection_says_what_is_missing() {
     assert_eq!(connection(&failed), ("Dyno does not listen: No port.".into(), true));
     assert!(connection(&ListenerView::Unavailable).1);
     assert!(!connection(&ListenerView::Off).1 && !connection(&ListenerView::NoKey).1);
+}
+
+/// A program that asks Dyno needs the whole path of `dyno`, and the key while it can be seen.
+#[gpui::test]
+fn what_connects_a_program_can_be_copied_ready_for_use(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let line = Program::at(DYNO).line();
+    assert!(stage.page.shows(&line));
+    stage.click("ai-command-copy");
+    assert_eq!(stage.copied(), line);
+    let key_in = |settings: &str| {
+        let all: serde_json::Value = serde_json::from_str(settings).unwrap();
+        let entry = &all["mcpServers"]["dyno"];
+        assert_eq!((&entry["command"], &entry["args"][0]), (&DYNO.into(), &"mcp".into()));
+        entry["env"]["DYNO_MCP_KEY"].as_str().unwrap().to_owned()
+    };
+    stage.click("ai-settings-copy");
+    assert_eq!(key_in(&stage.copied()), program::NO_KEY);
+    stage.make_key("Claude");
+    stage.click("ai-settings-copy");
+    let key = key_in(&stage.copied());
+    assert!(key.starts_with(paddock_mcp::KEY_PREFIX) && stage.page.shows(&key));
+    // Nobody can see it any more, so nobody can copy it.
+    stage.click("ai-key-done");
+    stage.click("ai-settings-copy");
+    assert_eq!(key_in(&stage.copied()), program::NO_KEY);
+}
+
+#[gpui::test]
+fn without_the_program_the_page_says_why(cx: &mut TestAppContext) {
+    let stage = Stage::finding(cx, Keys::default(), Err("It is missing.".into()));
+    assert!(stage.page.shows("It is missing.") && !stage.page.shows("ai-command-copy"));
 }

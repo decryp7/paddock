@@ -559,16 +559,17 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
                 layout::start_with(None, cx);
                 settings::start(Arc::new(settings::store::Settings::in_memory()), |_| {}, cx);
                 start_messages(cx);
-                windows::before_end("last work", cx, move |cx| {
+                windows::before_end("last work", cx, move |_, cx| {
                     see.set(Some(there.exists()));
                     windows::LastWork {
                         limit: Duration::from_secs(5),
                         task: match hangs {
                             "last work" => cx.background_spawn(std::future::pending()),
-                            _ => Task::ready(Ok(())),
+                            _ => Task::ready(Ok(windows::Ended::Everything)),
                         },
                         must_end: false,
                         if_stays: None,
+                        if_ends: None,
                     }
                 });
                 windows::pretend_stuck(hangs, cx);

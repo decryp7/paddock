@@ -20,7 +20,7 @@ use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub use mac::{Mac, MacError, SecureOn};
-pub use neighbours::{Neighbour, NeighbourState, NAME_NOT_ASKED};
+pub use neighbours::{Neighbour, NeighbourState, Neighbours, NAME_NOT_ASKED};
 pub use plan::{NetIf, SendPlan};
 pub use readiness::{ItemState, ReadinessItem, ReadinessKind, ThisPcWol};
 pub use wake::{Answer, AnswerHow, WolOutcome};

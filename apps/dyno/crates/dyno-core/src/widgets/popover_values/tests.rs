@@ -160,6 +160,24 @@ fn alarms_are_listed_most_severe_then_newest_with_nothing_left_out() {
     assert_eq!(rows[0].level, Level::Critical);
 }
 
+/// Nothing says whether it still holds, so the row doesn't look like one that is true at this moment.
+#[test]
+fn an_alarm_that_nobody_can_judge_says_since_when() {
+    let since = Timestamp(NOW.0 - HOUR);
+    let list = all(vec![
+        alarm(1, "warning", "active", 0),
+        Alarm {
+            not_known_since: Some(since),
+            ..alarm(2, "info", "active", 0)
+        },
+    ]);
+    let PopoverValue::ActiveAlarms { rows, .. } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list))) else {
+        panic!()
+    };
+    let says: Vec<_> = rows.iter().map(|r| r.not_known_since).collect();
+    assert_eq!(says, [None, Some(since.0)]);
+}
+
 #[test]
 fn a_long_alarm_list_is_cut_at_the_documented_bound_and_the_rest_is_counted() {
     let ids = 1..=u64::try_from(ALARM_ROWS).unwrap() + 5;
@@ -385,7 +403,7 @@ fn network_and_top_apps_come_from_the_live_push() {
     minute.push(&l);
     let mut inputs = Inputs::empty(NOW, &minute);
     inputs.live = Source::Ready(&l);
-    let (rx, tx) = l.system.network_totals();
+    let (rx, tx) = *l.system.network_totals().value().unwrap();
     let PopoverValue::Network {
         rx_bps, tx_bps, rx_minute, ..
     } = value(state(&PopoverWidget::Network, &id("x"), &inputs))
@@ -687,7 +705,7 @@ fn every_action_has_one_effect() {
 #[test]
 fn no_network_is_the_offline_empty_with_open_network() {
     let mut l = live();
-    l.system.network.clear();
+    l.system.network = crate::metrics::Reading::Available(vec![]);
     let s = run(&PopoverWidget::Network, |i| i.live = Source::Ready(&l)).unwrap();
     let S::Empty { title, detail, next, calm } = s else {
         panic!("{s:?}")
@@ -695,6 +713,24 @@ fn no_network_is_the_offline_empty_with_open_network() {
     assert!(!calm);
     assert_eq!((title.as_str(), detail.as_str()), ("See traffic when online", "Offline now."));
     assert_eq!(next.unwrap().action, WidgetActionId::OpenPage(Page::Network));
+}
+
+#[test]
+fn a_network_that_was_not_read_is_neither_offline_nor_still() {
+    let mut l = live();
+    l.system.network = crate::metrics::Reading::unavailable("Measuring");
+    let mut minute = Minute::default();
+    minute.push(&live());
+    let shown = |minute: &Minute| {
+        let mut inputs = Inputs::empty(NOW, minute);
+        inputs.live = Source::Ready(&l);
+        network(&id("network"), &inputs)
+    };
+    assert_eq!(shown(&minute), None, "one look is no rate yet");
+    minute.push(&l);
+    let s = shown(&minute).unwrap();
+    assert!(matches!(&s, S::Error { cause: Some(why), .. } if why == "Measuring"), "{s:?}");
+    assert_eq!((minute.cpu.len(), minute.rx.len(), minute.tx.len()), (2, 1, 1));
 }
 
 #[test]

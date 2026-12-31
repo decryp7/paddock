@@ -15,7 +15,7 @@ use dyno_core::wol::plan::plan_sends;
 use dyno_core::wol::wake::{run_wake, Pacer, WakePhase, WakePorts, WakeRequest, WolOutcome};
 use dyno_core::wol::WolClock;
 use dyno_core::wol::{
-    candidates, validate_input, LastWake, Neighbour, SecureChange, SecureOn, ThisPcWol, WolDevice, WolDeviceInput, WolView,
+    candidates, validate_input, LastWake, Neighbour, Neighbours, SecureChange, SecureOn, ThisPcWol, WolDevice, WolDeviceInput, WolView,
 };
 use dyno_platform::wol::WolPorts;
 use paddock_jobs::{JobContext, JobError, Phase};
@@ -156,7 +156,7 @@ impl WolCentre {
     }
 
     /// Neighbour-table entries that are not saved yet. Read on demand; refused when discovery is off.
-    pub fn candidates(&self, shared: &Shared) -> Result<Vec<Neighbour>, AgentError> {
+    pub fn candidates(&self, shared: &Shared) -> Result<Neighbours, AgentError> {
         let s = lock(&shared.core).settings.power.wol.clone();
         if !s.enabled || !s.discovery {
             return Err(bad("Add from network is turned off in Settings."));
@@ -167,8 +167,11 @@ impl WolCentre {
             .neighbours
             .neighbours()
             .map_err(|e| internal(format!("The neighbour table could not be read: {e}")))?;
-        let found = all.len();
-        let mut out = candidates(all, &self.devices(shared)?);
+        if let Some(why) = &all.left_out {
+            log::warn!("{why}");
+        }
+        let found = all.entries.len();
+        let mut out = candidates(all.entries, &self.devices(shared)?);
         // Names come from the Network page's resolver (bounded, cached, with its own deadline); each address says why it has none.
         let ips: Vec<String> = out
             .iter()
@@ -177,7 +180,10 @@ impl WolCentre {
             .collect();
         name(&mut out, &shared.network.resolve(&ips));
         log::info!(target: "dyno_agent::wol", "neighbour table read: {found} entries, {} unsaved, in {} ms", out.len(), t.elapsed().as_millis());
-        Ok(out)
+        Ok(Neighbours {
+            entries: out,
+            left_out: all.left_out,
+        })
     }
 
     /// Adds or changes a computer. A password goes to the credential store before the row is written, so a refused store leaves

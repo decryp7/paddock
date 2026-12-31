@@ -6,14 +6,19 @@ per-launch token and asks the same requests. It never links the platform adapter
 
 ## Installing and putting it on your PATH
 
-The installers of 1.1.0 ship `dyno` next to the app, like `dyno-agent`; those of the GPUI version will too. Dyno never edits your PATH,
-your shell profile or system folders for you; here is how to do it yourself, once:
+The packages bring `dyno` next to the app. Dyno never edits your `PATH`, your shell profile or system folders for you. Here is how to do it
+yourself, once:
 
 | OS | Where it lands | Putting it on PATH |
 | --- | --- | --- |
 | Linux (`.deb`) | `/usr/bin/dyno` | Nothing to do: `/usr/bin` is already on PATH |
 | macOS | `Paddock Dyno.app/Contents/MacOS/dyno` | `sudo ln -s /Applications/Paddock\ Dyno.app/Contents/MacOS/dyno /usr/local/bin/dyno`, or add `export PATH="$PATH:/Applications/Paddock Dyno.app/Contents/MacOS"` to `~/.zshrc` |
 | Windows (installer) | `C:\Program Files\Paddock Dyno\dyno.exe` | Settings, System, About, Advanced system settings, Environment Variables: add that folder to your user `Path`; or run `dyno.exe` by its full path |
+
+The AppImage has `dyno` inside, but nothing puts it on your `PATH`.
+
+**If you had Dyno 1.1.0 on macOS or Windows:** its command is called `dyno` too. An old link in `/usr/local/bin` or an old entry in `PATH`
+still starts that one, and it asks the earlier Dyno. Change the link or the entry to the folder in the table.
 
 ## Commands
 

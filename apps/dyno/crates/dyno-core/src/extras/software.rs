@@ -4,7 +4,7 @@
 
 use super::{clean, clip};
 use crate::inventory::SystemInventory;
-use crate::metrics::Reading;
+use crate::metrics::{not_understood, Reading};
 use crate::process::ListOrReason;
 use crate::read_at::ReadAt;
 use crate::time::Timestamp;
@@ -85,8 +85,14 @@ pub fn parse_system_profiler(text: &str) -> Result<Vec<SoftwareItem>, String> {
 
 /// `reg query HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall /s`: a key line, then
 /// `    DisplayName    REG_SZ    Name` lines (also `DisplayVersion`, `Publisher`). Entries without a display name
-/// (components, hotfix stubs) are skipped, and so are entries flagged `SystemComponent`.
-pub fn parse_reg_uninstall(text: &str) -> Vec<SoftwareItem> {
+/// (components, hotfix stubs) are skipped, and so are entries flagged `SystemComponent`. A key without anything in it prints nothing.
+///
+/// # Errors
+/// It says something, and no line names a key.
+pub fn parse_reg_uninstall(text: &str) -> Result<Vec<SoftwareItem>, String> {
+    if !text.trim().is_empty() && !text.lines().any(|l| clean(l).starts_with("HKEY_")) {
+        return Err(not_understood("reg"));
+    }
     let mut out = Vec::new();
     let (mut name, mut version, mut publisher, mut system) = (None::<String>, None::<String>, None::<String>, false);
     let mut flush = |name: &mut Option<String>, version: &mut Option<String>, publisher: &mut Option<String>, system: &mut bool| {
@@ -118,13 +124,17 @@ pub fn parse_reg_uninstall(text: &str) -> Vec<SoftwareItem> {
         }
     }
     flush(&mut name, &mut version, &mut publisher, &mut system);
-    out
+    Ok(out)
 }
 
 /// `name<TAB>version<TAB>publisher` per line, from `dpkg-query` and `rpm`, or `name version` from `pacman -Q`, which names no publisher.
-/// A maintainer of a Debian package is written as `Name <address>`; the address is left out.
-pub fn parse_package_list(text: &str) -> Vec<SoftwareItem> {
-    text.lines()
+/// A maintainer of a Debian package is written as `Name <address>`; the address is left out. Without a package the tools print nothing.
+///
+/// # Errors
+/// It says something, and no line names a package. `tool` is who said it.
+pub fn parse_package_list(text: &str, tool: &str) -> Result<Vec<SoftwareItem>, String> {
+    let items: Vec<SoftwareItem> = text
+        .lines()
         .map(clean)
         .filter_map(|l| {
             let (n, rest) = l.split_once('\t').or_else(|| l.split_once(' '))?;
@@ -132,7 +142,11 @@ pub fn parse_package_list(text: &str) -> Vec<SoftwareItem> {
             let publisher = publisher.split_once(" <").map_or(publisher, |(name, _)| name);
             item(n, Some(v), Some(publisher))
         })
-        .collect()
+        .collect();
+    if items.is_empty() && !text.trim().is_empty() {
+        return Err(not_understood(tool));
+    }
+    Ok(items)
 }
 
 /// The format of the inventory report.
@@ -315,7 +329,9 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{BB
 HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CCC}
     UninstallString    REG_SZ    x.exe
 ";
-        let items = parse_reg_uninstall(t);
+        assert_eq!(parse_reg_uninstall("\r\n"), Ok(vec![]), "a key with nothing in it");
+        assert!(parse_reg_uninstall("ERROR: something\n").is_err());
+        let items = parse_reg_uninstall(t).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Example Editor");
         assert_eq!(items[0].version.as_deref(), Some("4.2.1"));
@@ -323,10 +339,14 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CC
 
     #[test]
     fn package_lists() {
-        let items = parse_package_list("bash\t5.2\ncurl 8.4\n\nbroken\n");
+        let parse_package_list = |text| super::parse_package_list(text, "dpkg-query");
+        assert_eq!(parse_package_list("\n"), Ok(vec![]));
+        assert_eq!(parse_package_list("broken\n"), Err(not_understood("dpkg-query")));
+        let items = parse_package_list("bash\t5.2\ncurl 8.4\n\nbroken\n").unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[1].version.as_deref(), Some("8.4"));
-        let named = parse_package_list("bash\t5.2\tUbuntu Developers <list@example.org>\nplayer\t1.0-1\tFedora Project\nown\t1.0\t\n");
+        let named =
+            parse_package_list("bash\t5.2\tUbuntu Developers <list@example.org>\nplayer\t1.0-1\tFedora Project\nown\t1.0\t\n").unwrap();
         let publishers: Vec<_> = named.iter().map(|i| i.publisher.as_deref()).collect();
         assert_eq!(publishers, [Some("Ubuntu Developers"), Some("Fedora Project"), None]);
         assert_eq!(named[0].version.as_deref(), Some("5.2"));

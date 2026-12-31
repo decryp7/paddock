@@ -4,7 +4,8 @@
 //! the query and the classification.
 
 use super::{timeout_for, ToolRunner};
-use dyno_core::issues::{why_unread, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
+use crate::runner::Stoppable;
+use dyno_core::issues::{why_unread, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, NoControl, ReadControl};
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::time::Timestamp;
@@ -173,7 +174,7 @@ fn has_channel(runner: &dyn ToolRunner, channel: &str) -> Result<bool, PlatformE
 
 impl WindowsEvents {
     /// The curated events of one channel. `None`: this Windows doesn't have it, as some editions have no update log.
-    fn channel(&self, channel: &str, ms: i64, hours: u32) -> Result<Option<Events>, PlatformError> {
+    fn channel(runner: &dyn ToolRunner, channel: &str, ms: i64, hours: u32) -> Result<Option<Events>, PlatformError> {
         let args = vec![
             "qe".to_string(),
             channel.to_string(),
@@ -182,9 +183,9 @@ impl WindowsEvents {
             "/rd:true".into(),
             "/f:RenderedXml".into(),
         ];
-        match self.runner.run("wevtutil.exe", &args, timeout_for(hours)) {
+        match runner.run("wevtutil.exe", &args, timeout_for(hours)) {
             Ok(text) => parse_events(&text).map(Some).map_err(PlatformError::Failed),
-            Err(PlatformError::Failed(why)) => match has_channel(self.runner.as_ref(), channel) {
+            Err(PlatformError::Failed(why)) => match has_channel(runner, channel) {
                 Ok(false) => Ok(None),
                 Ok(true) => Err(PlatformError::Failed(why)),
                 Err(e) => {
@@ -199,9 +200,9 @@ impl WindowsEvents {
 
 impl WindowsEvents {
     /// Where a channel begins: with its oldest event of any kind. Windows overwrites the oldest ones when the log is full.
-    fn begins(&self, channel: &str) -> Begins {
+    fn begins(runner: &dyn ToolRunner, channel: &str) -> Begins {
         let args = ["qe", channel, "/c:1", "/rd:false", "/f:RenderedXml"].map(str::to_owned);
-        let oldest = match self.runner.run("wevtutil.exe", &args, timeout_for(1)) {
+        let oldest = match runner.run("wevtutil.exe", &args, timeout_for(1)) {
             Ok(text) => parse_events(&text),
             Err(e) => Err(why_unread(&e)),
         };
@@ -219,16 +220,32 @@ impl IssueSource for WindowsEvents {
     }
 
     fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
+        self.read_controlled(since, until, &NoControl)
+    }
+
+    fn controllable(&self) -> bool {
+        true
+    }
+
+    fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
+        let runner = Stoppable {
+            runner: self.runner.as_ref(),
+            control,
+        };
         let ms = until.since(since).max(1) + 60_000;
         let hours = super::hours_back(since, until);
+        let mut count = 0;
         let mut out = Vec::new();
         let mut from: Option<Timestamp> = None;
         let mut missing = Vec::new();
         let mut failure: Option<PlatformError> = None;
         for channel in channels() {
-            match self.channel(channel, ms, hours) {
+            match Self::channel(&runner, channel, ms, hours) {
+                Err(stopped) if control.cancelled() => return Err(stopped),
                 Ok(None) => {}
                 Ok(Some(events)) => {
+                    count += events.count as u64;
+                    control.parsed(count);
                     if events.unread > 0 {
                         missing.push(format!(
                             "{} of {} events of the {channel} log could not be understood.",
@@ -237,7 +254,7 @@ impl IssueSource for WindowsEvents {
                     }
                     // As many as were asked for: older ones were left out.
                     let full = events.oldest.filter(|_| events.count >= MAX_EVENTS);
-                    let begins = self.begins(channel).cut(full.map(|oldest| oldest.plus(1)));
+                    let begins = Self::begins(&runner, channel).cut(full.map(|oldest| oldest.plus(1)));
                     let issues: Vec<Issue> = events.issues.into_iter().filter(|i| i.at >= since && i.at <= until).collect();
                     let (known, why) = begins.known(&issues);
                     missing.extend(why);
@@ -303,8 +320,13 @@ pub fn source_events(runner: &dyn ToolRunner, source: &str, hours: u32, max: u32
         ];
         match runner.run("wevtutil.exe", &args, timeout_for(hours)) {
             Ok(text) => {
-                let found = render_source_events(&text);
-                if found.is_empty() {
+                let (found, unread) = render_source_events(&text);
+                if unread > 0 {
+                    lines.push(format!(
+                        "({channel}: {unread} of {} entries could not be understood)",
+                        found.len() + unread
+                    ));
+                } else if found.is_empty() {
                     lines.push(format!("({channel}: no entries in the last {hours} hours)"));
                 }
                 lines.extend(found);
@@ -316,9 +338,14 @@ pub fn source_events(runner: &dyn ToolRunner, source: &str, hours: u32, max: u32
 }
 
 /// One line per event of `wevtutil ... /f:RenderedXml` output, bounded: `2026-11-05T09:00:01Z id 7036 Service Control Manager
-/// Information: <message or data, at most 300 characters>`. Pure; a malformed event is skipped.
-pub fn render_source_events(text: &str) -> Vec<String> {
-    text.split("<Event ")
+/// Information: <message or data, at most 300 characters>`; and how many events could not be understood. A text without
+/// any event counts as one of them. Pure.
+///
+/// Empty is an answer: the second number says what was not understood.
+pub fn render_source_events(text: &str) -> (Vec<String>, usize) {
+    let events = text.split("<Event ").count() - 1;
+    let lines: Vec<String> = text
+        .split("<Event ")
         .skip(1)
         .filter_map(|chunk| {
             let xml = chunk.split("</Event>").next().unwrap_or(chunk);
@@ -342,7 +369,11 @@ pub fn render_source_events(text: &str) -> Vec<String> {
             let body: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
             Some(format!("{at} id {id} {provider} {level}: {body}"))
         })
-        .collect()
+        .collect();
+    let said_nothing = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty();
+    let events = if said_nothing { 0 } else { events.max(1) };
+    let unread = events - lines.len();
+    (lines, unread)
 }
 
 /// What `wevtutil` told of one channel.
@@ -382,6 +413,8 @@ pub fn parse_events(text: &str) -> Result<Events, String> {
 }
 
 /// Who wrote an event, its number and its time.
+///
+/// `None`: one of the three is missing or has another form.
 fn event_head(xml: &str) -> Option<(String, u32, Timestamp)> {
     Some((
         attr(xml, "<Provider", "Name")?,
@@ -390,6 +423,7 @@ fn event_head(xml: &str) -> Option<(String, u32, Timestamp)> {
     ))
 }
 
+/// `None`: no rule is about this event, or its head can't be read ([`event_head`] says which).
 fn event_issue(xml: &str) -> Option<Issue> {
     let (provider, id, at) = event_head(xml)?;
     let record = element(xml, "EventRecordID").unwrap_or_default();
@@ -426,6 +460,8 @@ fn event_issue(xml: &str) -> Option<Issue> {
 }
 
 /// The text of the first `<name ...>text</name>` element.
+///
+/// `None`: there is no such element, or it does not end.
 fn element(xml: &str, name: &str) -> Option<String> {
     let open = format!("<{name}");
     let mut from = 0;
@@ -446,6 +482,8 @@ fn element(xml: &str, name: &str) -> Option<String> {
 }
 
 /// The value of attribute `attr` on the first `tag` (single or double quotes).
+///
+/// `None`: there is no such attribute.
 fn attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
     let i = xml.find(tag)?;
     let end = xml[i..].find('>')? + i;
@@ -461,6 +499,8 @@ fn attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
 }
 
 /// The values of the `<Data>` elements inside `<EventData>`, in order.
+///
+/// Empty is an answer: an event may have no data.
 fn event_data(xml: &str) -> Vec<String> {
     let Some(start) = xml.find("<EventData") else { return Vec::new() };
     let section = &xml[start..xml[start..].find("</EventData>").map_or(xml.len(), |e| start + e)];
@@ -536,6 +576,11 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
     const OTHER: &str = r#"<Event xmlns='x'><System><Provider Name='Some Provider'/><EventID>1000</EventID><TimeCreated SystemTime='2026-10-22T11:00:00.000Z'/></System></Event>"#;
 
     #[test]
+    fn its_tool_hears_the_cancel() {
+        crate::issues::testing::hears_the_cancel(|runner| Box::new(WindowsEvents::new(runner)), Timestamp(100 * 3_600_000));
+    }
+
+    #[test]
     fn crashes_services_and_unknowns() {
         let events = parse_events(&format!("{CRASH}\n{SERVICE}\n{OTHER}\n<Event garbage")).unwrap();
         assert_eq!((events.count, events.unread), (4, 1));
@@ -606,15 +651,19 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         for bad in ["", "a'b", "x] or [y", "a b"] {
             assert!(source_queries(bad, 1).is_none(), "{bad}");
         }
-        let lines = render_source_events(SERVICE_EVENT);
-        assert_eq!(lines.len(), 1);
+        let (lines, unread) = render_source_events(SERVICE_EVENT);
+        assert_eq!((lines.len(), unread), (1, 0));
         assert!(
             lines[0]
                 .starts_with("2026-11-05T09:00:01.123Z id 7034 Service Control Manager Error: The PaddockDynoHelper service terminated"),
             "{lines:?}"
         );
         assert!(!lines[0].contains('\n'));
-        assert!(render_source_events("garbage <Event ").is_empty());
+        // Only what is empty has no entries.
+        assert_eq!(render_source_events(" \r\n"), (vec![], 0));
+        assert_eq!(render_source_events("no such thing"), (vec![], 1));
+        let one_is_cut = format!("{SERVICE_EVENT}<Event xmlns='x'><System>");
+        assert_eq!(render_source_events(&one_is_cut), (lines, 1));
     }
 
     #[test]
@@ -817,12 +866,15 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
     #[cfg(windows)]
     #[test]
     fn the_real_logs_begin_with_an_event() {
-        let events = WindowsEvents::new(Box::new(crate::runner::SystemRunner));
+        let runner = crate::runner::SystemRunner;
         for channel in channels() {
-            println!("{channel} begins {:?}", events.begins(channel));
+            println!("{channel} begins {:?}", WindowsEvents::begins(&runner, channel));
         }
         for channel in ["Application", "System"] {
-            assert!(matches!(events.begins(channel), Begins::At(at) if at.millis() > 0), "{channel}");
+            assert!(
+                matches!(WindowsEvents::begins(&runner, channel), Begins::At(at) if at.millis() > 0),
+                "{channel}"
+            );
         }
     }
 }

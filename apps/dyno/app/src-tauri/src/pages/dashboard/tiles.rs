@@ -438,7 +438,13 @@ impl Place<'_> {
         }
         let read = apps
             .iter()
-            .filter_map(|a| Some(Bar::new(a.name.clone(), a.value?, a.says.clone())))
+            .filter_map(|a| {
+                let bar = Bar::new(a.name.clone(), a.value?, a.says.clone());
+                Some(match a.more.clone() {
+                    Some(more) => bar.more(more),
+                    None => bar,
+                })
+            })
             .collect();
         let t = Theme::get(cx);
         // A value that was not read says why.
@@ -487,7 +493,7 @@ impl Place<'_> {
                 .children(cpu.heat.as_ref().map(|heat| self.cells(heat, px(12.0), cx)))
                 .child(
                     column(t.space.s1)
-                        .child(fact("Frequency", cpu.speed.draw(cx)))
+                        .child(fact("Frequency", cpu.speed.draw("cpu-speed", cx)))
                         .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone().into_any_element()))),
                 )
         };

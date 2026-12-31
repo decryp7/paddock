@@ -217,6 +217,10 @@ impl Look for MenuBar {
         fixed.map(|f| (f.title.clone(), f.summary.clone()))
     }
 
+    fn which(&self, item: &MenuBarItem) -> Option<String> {
+        Some(item.metric().title())
+    }
+
     fn hints(&self, view: &View<Self>, was_added: bool, cx: &App) -> Vec<Hint> {
         let place = &cx.global::<Kept>().0.read(cx).now;
         hints(&self.choices, place, view, was_added)

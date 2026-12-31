@@ -3,6 +3,7 @@
 use super::*;
 use crate::pages::disk_map::model::{Crumb, Main, Stale};
 use crate::pages::disk_map::words::Said;
+use crate::pages::disk_map::SCAN_AGAIN;
 use crate::pages::parts::{self, card, Tone};
 use dyno_core::disk::scan::ScanState;
 use gpui::button::{focus_ring, Button, Kind};
@@ -42,7 +43,7 @@ impl DiskMap {
         let ended =
             shown.is_some_and(|s| s.state != ScanState::Running) && !matches!(self.model.main(&self.standing(cx)), Main::NoAccess(_));
         let again = ended.then(|| {
-            self.tells("scan-again", Kind::Main, "Scan again", Model::scan_again, cx)
+            self.tells("scan-again", Kind::Main, SCAN_AGAIN, Model::scan_again, cx)
                 .off(self.model.starting || self.model.rescan().is_some() || !self.is_current(cx))
         });
         let title = div()
@@ -433,7 +434,8 @@ impl DiskMap {
             .button(self.tells("again", Kind::Ordinary, "Try again", Model::reads_again, cx))
             .into_any_element(),
         };
-        let (node, off) = (seen.level.node.id, !self.is_current(cx));
+        // On the way to another folder the path above names that one already.
+        let (node, off) = (seen.level.node.id, !self.is_current(cx) || self.model.is_going());
         let does = |id, label: &'static str, does: fn(&mut Self, What, &mut Context<Self>)| {
             Button::new(id, Kind::Quiet, label).on_click(cx.listener(move |page, _, _, cx| does(page, What::Node(node), cx)))
         };
@@ -640,7 +642,7 @@ impl Render for DiskMap {
                     .h(px(LEAST_HEIGHT))
                     .min_h(px(LEAST_HEIGHT))
                     .relative()
-                    .when(going, |d| d.opacity(0.6))
+                    .when(going, |d| d.opacity(0.6).debug_selector(|| "going".into()))
                     .child(filling(self.main(window, cx))),
             );
         div()

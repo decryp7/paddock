@@ -7,7 +7,7 @@
 use crate::anomaly::Evidence;
 use crate::grouping::{file_name, AppGroup};
 use crate::hardware::{Confidence, OsThrottle};
-use crate::metrics::{derive_pressure, MemoryPressure, Reading, SystemSample};
+use crate::metrics::{derive_pressure, DiskRates, MemoryPressure, Reading, SystemSample};
 use crate::process::ProcessSample;
 use crate::throttle::{self, ThrottleInput};
 use crate::time::Timestamp;
@@ -397,12 +397,17 @@ fn disk_cause(input: &Input<'_>, out: &mut Vec<Cause>) {
         return;
     }
     let confidence = ((queue / 6.0).max((busy - 70.0) / 30.0)).clamp(0.0, 0.95);
-    let read = avg(input.samples, |s| s.disk_io.read_bps as f32);
-    let write = avg(input.samples, |s| s.disk_io.write_bps as f32);
+    let moved: Vec<DiskRates> = input.samples.iter().filter_map(|s| s.disk_io.rates.value().copied()).collect();
+    let mean = |of: fn(&DiskRates) -> f64| format!("{}/s", bytes((moved.iter().map(of).sum::<f64>() / moved.len() as f64) as u64));
+    let read_and_written = if moved.is_empty() {
+        "not known".into()
+    } else {
+        format!("{} / {}", mean(|r| r.read_bps), mean(|r| r.write_bps))
+    };
     let mut evidence = vec![
         Evidence::new("Disk queue", format!("{queue:.1}")),
         Evidence::new("Disk busy", pct(busy)),
-        Evidence::new("Reading / writing", format!("{}/s / {}/s", bytes(read as u64), bytes(write as u64))),
+        Evidence::new("Reading / writing", read_and_written),
     ];
     if let Some(top) = input
         .groups

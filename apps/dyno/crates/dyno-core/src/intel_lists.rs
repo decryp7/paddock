@@ -486,6 +486,8 @@ fn raw_entries(text: &str) -> Vec<(usize, Entry)> {
 }
 
 /// The allow list as the index wants it: addresses and host names.
+///
+/// Empty is an answer: the page shows the lines that are not understood beside the list.
 pub fn parse_allow(text: &str) -> (Vec<Entry>, Vec<Entry>) {
     let parsed = parse_list(text, crate::intel::MAX_ALLOW);
     let (mut a, mut h) = (Vec::new(), Vec::new());

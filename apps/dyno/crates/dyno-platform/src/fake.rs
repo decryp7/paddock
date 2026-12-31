@@ -9,10 +9,10 @@ use crate::counters::Entry;
 use crate::{HardwareReaders, NetworkPorts, Platform};
 use dyno_core::counters::{CounterKind, CounterUnit};
 use dyno_core::facts::SystemFacts;
-use dyno_core::metrics::{CpuSample, DiskIo, MemoryPressure, MemorySample, Reading, SystemSample};
+use dyno_core::metrics::{CpuSample, DiskIo, DiskRates, MemoryPressure, MemorySample, Reading, SystemSample};
 use dyno_core::ports::{
     FactsSource, FileLocks, NetworkLinks, NetworkSockets, PlatformError, ProcessSource, ProcessTraffic, ReverseDns, StartupItems,
-    SystemSensors, UserActivity,
+    SystemSensors, Unread, UserActivity,
 };
 use dyno_core::process::{
     ListOrReason, Locker, LockerList, Measured, Owner, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo,
@@ -58,6 +58,8 @@ pub struct FakeState {
     pub startup: Vec<StartupEntry>,
     /// The coverage sentence the startup list gives (default: none).
     pub startup_coverage: Option<String>,
+    /// The parts of the startup list that could not be read (default: none).
+    pub startup_unread: Vec<Unread>,
     /// How often the startup list was to be read anew.
     pub startup_refreshes: usize,
     /// Facts (default: nothing known).
@@ -436,6 +438,10 @@ impl StartupItems for Fake {
         self.lock().startup_refreshes += 1;
     }
 
+    fn unavailable(&self) -> Vec<Unread> {
+        self.lock().startup_unread.clone()
+    }
+
     fn coverage(&self) -> Option<String> {
         self.lock().startup_coverage.clone()
     }
@@ -574,12 +580,11 @@ pub fn quiet_sample(at: Timestamp) -> SystemSample {
         },
         disks: Vec::new(),
         disk_io: DiskIo {
-            read_bps: 0.0,
-            write_bps: 0.0,
+            rates: Reading::Available(DiskRates::default()),
             queue: Reading::unavailable("Fake"),
             busy: Reading::unavailable("Fake"),
         },
-        network: Vec::new(),
+        network: Reading::Available(Vec::new()),
         gpu: Reading::unavailable("Fake"),
         battery: Reading::Available(None),
         temperatures: Reading::unavailable("Fake"),

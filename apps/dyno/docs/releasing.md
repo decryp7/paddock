@@ -29,6 +29,9 @@ stand in the workflow beside that step.
 Each package holds the window, the agent, the command `dyno`, the two benchmark programs and the helper. [bundle.toml](../app/src-tauri/bundle.toml) says what goes in. The bundler
 (`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage has no helper: Dyno says so and names the .deb.
 
+**A package to try,** made by hand: `./dev bundle make` builds Dyno for the system it runs on, and `./dev bundle tools` fetches what that needs. It needs no key. With `updates = false` in
+`bundle.toml` the name has `(no updates)` in it, the package can't update itself, and the bundler refuses to make a release from it.
+
 **macOS: the seal.** Dyno is sealed with our own certificate, which lives in the keychain of the Mac that builds ([dev-setup.md](../../../docs/dev-setup.md)). Every version has the same
 seal, so macOS keeps the rights that a person gave Dyno when it updates itself. A release without this seal is refused. Apple doesn't know the certificate, so the first start needs
 the steps under "First launch" below.
@@ -37,8 +40,19 @@ the steps under "First launch" below.
 
 ## How Dyno's updates work
 
-- A check is one HTTPS request for `https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json`. It says nothing about the computer or the person.
-- An update is installed only when its signature fits the public key in the installed Dyno, for exactly this file name and version, and only when it is newer.
+What a person sees is in the [user guide](user-guide.md#updates). The code is `crates/paddock-updater`, `crates/paddock-setup` and the kit's page (`kit/paddock-desktop/src/updates.rs`).
+
+- **On, with a switch.** Dyno looks by itself a minute after the start, then daily, until the person turns that off (decided on 3 November 2026: useful network features are on, each with a
+  switch and a note of what goes where). "Check now" always works. A check is one HTTPS request for
+  `https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json`. It says nothing about the computer or the person.
+- **Nothing without asking.** Download and install are a click each.
+- **Signatures are mandatory.** Every package is checked with the public key built into the app, once after the download and again before it is installed. The signature names the file and the
+  version: a package of another app, another version or another kind is refused, and so is a version that isn't newer.
+- **Each package replaces its own kind.** The app and the AppImage are replaced in their folder, without an administrator. For the `.deb` `pkexec` asks for the password, and `paddock-setup`
+  checks the file again with raised rights before `dpkg` gets it. On Windows `paddock-setup.exe` does the same behind one permission prompt and starts the installer.
+- **Nothing of Dyno runs while its files are replaced.** Before an install the agent ends, the service's too, and an end that isn't proven refuses the update. The new version starts the
+  service again; Dyno does it itself when it stays. After an install at a quit it registers the new agent with macOS; if macOS refuses, the next start of Dyno does it.
+- **A failed install changes nothing.** The old version starts again and says why.
 - A version like `1.2.0-rc.1` gets a page to download it from. No installed copy updates to it.
 - To take a bad release back, release the old code under a higher number.
 
@@ -76,17 +90,20 @@ In this order, on one commit. A later commit begins again at step 3.
 2. Set the version in `apps/dyno/Cargo.toml`, renew the lock files and the status line of the README. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
    does nothing for Dyno, and the release ends red. `main` is green.
 3. Rehearse: `./dev ci dispatch dyno-release.yml --ref main --input gates=true --max 3h`. Every job but `publish` has to be green.
-4. Go through the checks by hand below, with the packages of that rehearsal.
+4. Go through the checks by hand below, with the packages of that rehearsal. A failure blocks the tag. Measure the overhead numbers in [architecture.md](architecture.md) again on a quiet
+   machine (roadmap G13), and look whether the pictures in `docs/screenshots/window` still show the pages as they are.
 5. Ask for the tag on that same commit ("Releasing from a tag" below).
 
 ### Checks by hand
 
-- **Install and update:** rows 24a to 24i of [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm).
+- **Install and update:** the rows with 24 of [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm).
 - **macOS, rights after an update** (10 minutes): install one version, give Dyno Full Disk Access, update to the next one, and see that it still has the right.
-- **macOS, the agent's view** (ADR [0026](adr/0026-macos-sockets-from-the-kernel-list.md)): start the installed Dyno, open Network and see a connection of another program there, and no message about "only its own sockets".
+- **macOS, the agent's view** (ADR [0026](adr/0026-macos-sockets-from-the-kernel-list.md)), in your own login session, because CI's Mac has none (ADR 0120, ER-60): install Dyno, let the
+  start at login start the agent, open Network and see a connection of a program other than Dyno, and no "only its own sockets" message. Only this proves that the installed agent sees the
+  whole list; a start from a terminal doesn't count.
 - **Benchmarks on Linux:** the benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
 - **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); A failure blocks the tag.
-- **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those installers, in the
+- **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those packages, in the
   release VM matrix and on real hardware. These three could not be verified with the test VMs, so they block the tag until done:
   - **Windows tray menu:** the Keep awake submenu (durations, display, While busy, Until a program quits), its header line, and the
     countdown entries ("Will sleep in 0:48", Cancel, Snooze 30 minutes) with the notification, in the real tray, with the Keep awake
@@ -126,7 +143,7 @@ to keep its bytes:
 2. Submit `paddock-setup.exe` (extract it from the installer with 7-Zip, check the sha256) at <https://www.microsoft.com/wdsi/filesubmission>
    as a **software developer**, choosing "Incorrectly detected as malware/malicious", with the detection name seen in the evidence, the file's
    sha256 and a one-line description ("per-machine installer helper of the Dyno desktop app, built from a public tag").
-3. Submit the setup installer (`Dyno_<version>_x64-setup.exe`) the same way.
+3. Submit the setup installer (`Paddock Dyno_<version>_x64-setup.exe`) the same way.
 4. Add the sha256 of step 1 to `crates/paddock-setup/released-hashes.json` under the app's identifier and the program's version. The next release's gate
    reads the program version at the previous `dyno-v*` tag: the same version without a record **fails** ("not measured"), a new version only warns.
 5. Record the submission ids, the date and Microsoft's determination in the release log (the release's engineering notes, as `release-1.1.0-engineering-notes.md` was) when

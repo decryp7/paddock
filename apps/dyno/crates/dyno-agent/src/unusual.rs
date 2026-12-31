@@ -6,10 +6,11 @@ use crate::agent::{lock, now, Shared};
 use dyno_core::activity::ActivityKind;
 use dyno_core::names;
 use dyno_core::os::Os;
+use dyno_core::ports::{Missing, Unread};
 use dyno_core::process::ProcessSample;
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::startup::StartupState;
-use dyno_core::unusual::baseline::{Baseline, Observed, StartupObs, UnusualOverview};
+use dyno_core::unusual::baseline::{Baseline, Observed, StartupList, StartupObs, UnusualOverview};
 use dyno_core::unusual::{program_key, Signing};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -38,7 +39,7 @@ pub fn current_os() -> Os {
 struct State {
     baseline: Baseline,
     /// The list as it was read last. `None` in it: it could not be read.
-    startup: Option<(Instant, Option<Vec<StartupObs>>)>,
+    startup: Option<(Instant, Option<StartupList>)>,
 }
 
 /// The baseline and its schedule.
@@ -107,7 +108,7 @@ impl UnusualCentre {
             let baseline_before = st.baseline.clone();
             let outcome = st
                 .baseline
-                .observe(t, &settings, current_os(), &seen, startup.as_deref(), &signatures);
+                .observe(t, &settings, current_os(), &seen, startup.as_ref(), &signatures);
             during();
             if let Err(e) = core.store.apply_baseline(&outcome.changes) {
                 // Not stored, so not kept or announced (Dyno ADR 0008, "Store writers"): the next look sees the same programs again.
@@ -136,17 +137,25 @@ impl UnusualCentre {
         }
     }
 
-    /// What starts at login. Nothing: the list could not be read.
-    fn startup_entries(&self, shared: &Shared) -> Option<Vec<StartupObs>> {
+    /// What starts at login. Nothing: the list could not be read, or not which items are on, and one that is off would look new.
+    fn startup_entries(&self, shared: &Shared) -> Option<StartupList> {
         if let Some((at, list)) = &lock(&self.state).startup {
             if at.elapsed() < STARTUP_TTL {
                 return list.clone();
             }
         }
-        let read = lock(&shared.ports.startup).list();
+        let read = {
+            let mut items = lock(&shared.ports.startup);
+            items.list().map(|list| (list, items.unavailable()))
+        };
         let list = match read {
-            Ok(list) => Some(
-                list.into_iter()
+            Ok((_, unread)) if unread.iter().any(|u| u.missing == Missing::OnOff) => {
+                log::warn!("dyno-agent: which items that start at login are on is not known: they are not compared until the next read");
+                None
+            }
+            Ok((list, unread)) => Some(StartupList {
+                entries: list
+                    .into_iter()
                     .filter(|e| e.state != StartupState::Disabled)
                     .map(|e| StartupObs {
                         id: e.id,
@@ -154,7 +163,8 @@ impl UnusualCentre {
                         exe: e.exe,
                     })
                     .collect(),
-            ),
+                unread: Unread::parts(&unread),
+            }),
             Err(e) => {
                 log::warn!("dyno-agent: what starts at login could not be read ({e}): it is not compared until the next read");
                 None
@@ -345,8 +355,8 @@ mod budget_tests {
         lock(&shared.core).latest.processes = vec![fresh];
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
-                startup: Some((Instant::now(), Some(vec![]))),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(Default::default())),
+                startup: Some((Instant::now(), Some(Default::default()))),
             }),
         };
         let core_store = |f: &dyn Fn(&crate::store::Store)| f(&lock(&shared.core).store);
@@ -360,6 +370,40 @@ mod budget_tests {
         assert_eq!(result, Ok(()));
         centre.look(&shared);
         assert!(!lock(&centre.state).baseline.is_new(&key), "a stored look keeps it");
+    }
+
+    /// The parts that could not be read go to the baseline, which compares no more than was read (1169). When it is not known which items are
+    /// on, one that is off can be in the list as on, so nothing is compared.
+    #[test]
+    fn a_list_with_a_hole_says_which_part_is_missing() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let read = |unread: Unread| {
+            fake.with(|fake| fake.startup_unread = vec![unread]);
+            let centre = UnusualCentre {
+                state: Mutex::new(State {
+                    baseline: Baseline::default(),
+                    startup: None,
+                }),
+            };
+            centre.startup_entries(&shared).map(|list| list.unread)
+        };
+        assert_eq!(
+            read(Unread::items("login items", "no helper")),
+            Some(["login items".to_string()].into())
+        );
+        let on_off = Unread {
+            missing: Missing::OnOff,
+            why: "launchctl failed".into(),
+        };
+        assert_eq!(read(on_off), None);
     }
 
     /// DY-5 (ADR 0108, guard D): a look that finds N new programs checks their signatures in one call of the signature port,
@@ -386,8 +430,8 @@ mod budget_tests {
         // A baseline that finished learning long ago, so new programs are checked.
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
-                startup: Some((Instant::now(), Some(vec![]))),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(Default::default())),
+                startup: Some((Instant::now(), Some(Default::default()))),
             }),
         };
         centre.look(&shared);
@@ -416,8 +460,8 @@ mod budget_tests {
             .collect();
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
-                startup: Some((Instant::now(), Some(vec![]))),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(Default::default())),
+                startup: Some((Instant::now(), Some(Default::default()))),
             }),
         };
         for _ in 0..3 {
@@ -448,8 +492,8 @@ mod budget_tests {
         lock(&shared.core).latest.processes = vec![process(100, "newcomer", 1.0)];
         let centre = UnusualCentre {
             state: Mutex::new(State {
-                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(vec![])),
-                startup: Some((Instant::now(), Some(vec![]))),
+                baseline: Baseline::restore(Some(Timestamp(0)), vec![], Some(Default::default())),
+                startup: Some((Instant::now(), Some(Default::default()))),
             }),
         };
         let held = std::cell::Cell::new(None);

@@ -23,6 +23,7 @@ use dyno_core::helper_policy::Visibility;
 use dyno_core::helper_wire::{CallerView, HelperAction, HelperInfo, HelperReply, HelperRequest, HELPER_API, MIN_HELPER_VERSION};
 use dyno_core::inventory::{MemoryLayout, Unavailable};
 use dyno_core::ports::PlatformError;
+use dyno_core::process::Measured;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_core::read_at::Wants;
 use dyno_platform::fake::{process, Fake};
@@ -123,6 +124,16 @@ impl InProcess {
         extras.use_tools(tools);
     }
 
+    /// Whether it runs, for a report: it never waits, because the start itself may be what hangs.
+    pub(crate) fn running_now(&self) -> &'static str {
+        match self.running.try_lock() {
+            Ok(running) if running.as_ref().is_some_and(|r| !r.stopped()) => "yes",
+            Ok(_) if self.launched.load(Ordering::SeqCst) => "no, it has ended",
+            Ok(_) => "no, its start has not come to an end",
+            Err(_) => "not known, somebody holds it",
+        }
+    }
+
     pub(crate) fn runs(&self) -> bool {
         self.running.lock().unwrap().as_ref().is_some_and(|r| !r.stopped())
     }
@@ -137,6 +148,15 @@ impl Launcher for InProcess {
             return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
+        let log = self.log.clone();
+        let shows = Box::new(move |path: &std::path::Path| {
+            // The system's own window opens for nothing that isn't there.
+            if !path.exists() {
+                return Err(PlatformError::Failed("It is not there any more.".into()));
+            }
+            note(&log, format!("shows {}", path.display()));
+            Ok(())
+        });
         let helper = self.helper.lock().unwrap().clone();
         let (dirs, platform, details) = (self.dirs.clone(), self.fake.platform(), Box::new(self.fake.clone()));
         // The windows show the times of this computer, so the agent's days are of the same zone, as in the program.
@@ -145,8 +165,8 @@ impl Launcher for InProcess {
             ..platform
         };
         let running = match helper {
-            Some(helper) => Running::start_with_helper(dirs, platform, details, Box::new(|_| Ok(())), helper.wiring())?,
-            None => Running::start(dirs, platform, details, Box::new(|_| Ok(())))?,
+            Some(helper) => Running::start_with_helper(dirs, platform, details, shows, helper.wiring())?,
+            None => Running::start(dirs, platform, details, shows)?,
         };
         if let Some(launcher) = self.bench.lock().unwrap().clone() {
             running.shared.bench.measure_with(launcher);
@@ -512,6 +532,8 @@ pub(crate) struct FakeLogin {
     /// What the system says about the app's own item.
     pub item: paddock_desktop::login::Memory,
     pub files: paddock_service::testing::FakeSystem,
+    /// The agent that the service runs: only the system's command ends it, and a resume starts it again.
+    pub service: Arc<Mutex<Option<InProcess>>>,
 }
 
 impl FakeLogin {
@@ -528,6 +550,7 @@ impl FakeLogin {
             marker: Some(dir.join("first-run")),
             item: paddock_desktop::login::Memory::default(),
             files: paddock_service::testing::FakeSystem::default(),
+            service: Arc::default(),
         }
     }
 
@@ -539,6 +562,33 @@ impl FakeLogin {
             pending: false,
         });
         self
+    }
+
+    /// Whether the system runs the agent.
+    pub(crate) fn supervises(&self) -> bool {
+        self.state.lock().unwrap().as_ref().is_ok_and(|s| s.supervises)
+    }
+
+    fn supervise(&self, on: bool) {
+        if let Ok(state) = self.state.lock().unwrap().as_mut() {
+            state.supervises = on;
+        }
+    }
+
+    /// The service runs `agent` from now on, as systemd does it: on every system the test asks the stand-in, never the computer.
+    pub(crate) fn runs(&self, agent: InProcess) {
+        use paddock_service::port::Output;
+        agent.launch().unwrap();
+        *self.service.lock().unwrap() = Some(agent.clone());
+        let (asked, stopped) = (self.clone(), self.clone());
+        self.files.on("systemctl --user is-active", move |_, _| {
+            Ok(Output::ok(if asked.supervises() { "active\n" } else { "inactive\n" }))
+        });
+        self.files.on("systemctl --user stop", move |_, _| {
+            agent.finish(Duration::ZERO);
+            stopped.supervise(false);
+            Ok(Output::code(0))
+        });
     }
 
     fn one(&self, kind: &'static str, cancel: Option<OpCancel>) -> Item {
@@ -596,11 +646,24 @@ impl AgentService for Item {
     }
     fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
         self.did("asked how to stop it");
-        self.login.state.lock().unwrap().clone().map(|_| None)
+        let state = self.login.state.lock().unwrap().clone()?;
+        let runs = state.supervises && self.login.service.lock().unwrap().is_some();
+        Ok(runs.then(|| paddock_service::stop::StopMechanism::SystemdUser {
+            unit: "paddock-dyno-agent.service".into(),
+        }))
     }
     fn resume(&mut self) -> Result<bool, String> {
         self.did("resume");
+        if let Some(agent) = self.login.service.lock().unwrap().as_ref() {
+            agent.launch()?;
+            self.login.supervise(true);
+        }
         Ok(true)
+    }
+    fn resume_replaced(&mut self) -> Result<bool, String> {
+        self.did("replaced files");
+        self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)?;
+        self.resume()
     }
 }
 
@@ -701,7 +764,10 @@ pub(crate) fn live(agent_cpu: f32) -> LiveUpdate {
         top_cpu: Vec::new(),
         top_memory: Vec::new(),
         overhead: dyno_core::protocol::Overhead {
-            agent_cpu,
+            agent: Some(dyno_core::protocol::OwnCost {
+                cpu: Measured::Value(agent_cpu),
+                memory: Measured::Value(45 << 20),
+            }),
             sampling_interval_ms: 1_000,
             ..Default::default()
         },

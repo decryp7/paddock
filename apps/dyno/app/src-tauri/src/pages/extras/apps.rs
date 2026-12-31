@@ -98,7 +98,7 @@ fn no_apps(report: &UsageReport) -> Option<&'static str> {
 
 /// What the apps used.
 #[derive(Debug, Clone, PartialEq)]
-struct Usage;
+pub(super) struct Usage;
 
 /// Of an app that the system names in one of its two lists only.
 const NOT_MEASURED: &str = "The system gave no number for this app.";

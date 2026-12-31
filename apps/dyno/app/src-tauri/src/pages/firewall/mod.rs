@@ -24,7 +24,17 @@ const SHARE: f32 = 0.5;
 const LEAST: f32 = 360.0;
 
 /// The columns, in the order of the cells of [`model::line`].
-const TITLES: [&str; 8] = ["Name", "Direction", "Action", "On", "Program", "Ports", "Addresses", "Network"];
+const TITLES: [&str; 9] = [
+    "Name",
+    "Direction",
+    "Action",
+    "On",
+    "Program",
+    "Ports",
+    "Addresses",
+    "Network",
+    "Other limits",
+];
 
 /// The page.
 pub struct Firewall {
@@ -170,7 +180,7 @@ fn ids(source: RuleSource) -> (&'static str, &'static str) {
 
 /// Each one sorts. What limits a rule goes last when there is little room.
 fn columns() -> Vec<Column> {
-    let [name, direction, action, on, program, ports, addresses, network] = TITLES;
+    let [name, direction, action, on, program, ports, addresses, network, limits] = TITLES;
     vec![
         wide("name", name, 1.0).always(),
         fixed("direction", direction, 80.0),
@@ -180,6 +190,7 @@ fn columns() -> Vec<Column> {
         fixed("ports", ports, 110.0).always(),
         wide("addresses", addresses, 0.9),
         fixed("networks", network, 130.0),
+        wide("limits", limits, 0.9),
     ]
     .into_iter()
     .map(|column| column.sorts(Order::Up))

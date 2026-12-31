@@ -222,6 +222,8 @@ fn absent_dashboard() -> Stored<DashboardCatalogue> {
 
 /// Reads a settings file: unknown keys are ignored, missing ones defaulted, a damaged or newer file falls back to the
 /// defaults with a warning (the agent keeps the damaged file aside).
+///
+/// `None`: the file was read without a problem.
 pub fn parse(text: &str) -> (Settings, Option<String>) {
     if text.len() > MAX_SETTINGS_BYTES {
         return (

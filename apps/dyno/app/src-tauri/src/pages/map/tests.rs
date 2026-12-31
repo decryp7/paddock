@@ -303,6 +303,7 @@ mod in_a_window {
     use dyno_agent::geo_db::GeoReader;
     use dyno_agent::intel_centre::HomeInfo;
     use dyno_core::geo::GeoTag;
+    use dyno_core::intel_lists::{IntelEdit, NewSource};
     use dyno_core::network::{Proto, SocketRow, SocketState};
     use dyno_core::ports::PlatformError;
     use dyno_platform::fake::FakeOp;
@@ -533,5 +534,37 @@ mod in_a_window {
             stage.cx.run_until_parked();
             assert!(!is_out() && left() == asked, "nobody asks");
         }
+    }
+
+    /// What the picture can't show is said below it, and the table has the word "flagged" (760).
+    #[gpui::test]
+    fn what_the_picture_leaves_out_is_said(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, true);
+        let no_lines = "Dyno doesn't know your own place, so no lines go out from it.";
+        let nowhere = "1\u{a0}country is not on the map: Made-up land. The table lists every country.";
+        assert!(!main.shows(no_lines) && !main.shows(nowhere));
+        let tag = |code: &str, name: &str| GeoTag {
+            country: code.into(),
+            country_name: Some(name.into()),
+            asn: None,
+            as_name: None,
+        };
+        let places = vec![
+            ("9.9.9.9".parse().unwrap(), tag("DE", "Germany")),
+            ("8.8.8.8".parse().unwrap(), tag("QQ", "Made-up land")),
+        ];
+        let home = HomeInfo {
+            country: None,
+            source: "Your location: not asked for".into(),
+        };
+        let shared = stage.agent.shared();
+        shared.intel.use_places(GeoReader::made_up(1_796_083_200, places), home);
+        let source = NewSource::Manual { text: "9.9.9.9".into() };
+        let name = "Made up".into();
+        shared.intel.edit(IntelEdit::AddList { name, source }).unwrap();
+        shared.jobs.start(&shared, dyno_core::jobs::JobSpec::RebuildIntel).unwrap();
+        later(&stage, "both are said", || main.shows(no_lines) && main.shows(nowhere));
+        main.click("as-table");
+        later(&stage, "the word is there", || main.shows("1\u{a0}flagged"));
     }
 }

@@ -5,11 +5,13 @@
 use crate::helper_policy::{OthersPolicy, Visibility};
 use crate::helper_processes::{RawOwner, RawProcess, Sweep, MAX_NAME, MAX_SWEEP};
 use crate::helper_wire::HelperUser;
-use crate::metrics::Reading;
+use crate::metrics::{not_understood, Reading};
+use crate::per_second::{per_second, Look};
 use crate::read_via::ReadVia;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// Most programs listed in one snapshot (the busiest first).
 pub const MAX_TRAFFIC_ROWS: usize = 50;
@@ -150,10 +152,19 @@ pub fn traffic_answer(
 }
 
 /// Parses `nettop -P -L 1 -x -J bytes_in,bytes_out` output: a header line, then `name.pid,bytes_in,bytes_out,` per
-/// process (the name may contain dots and spaces; the pid follows the last dot). Lines that do not fit are skipped.
-pub fn parse_nettop(text: &str) -> Vec<TrafficCounter> {
+/// process (the name may contain dots and spaces; the pid follows the last dot). The head alone: nothing has a connection. One line that
+/// does not fit among good ones is skipped.
+///
+/// # Errors
+/// The head is missing, or no line fits.
+pub fn parse_nettop(text: &str) -> Result<Vec<TrafficCounter>, String> {
+    let mut lines = text.lines();
+    if !lines.next().is_some_and(|head| head.contains("bytes_in,bytes_out")) {
+        return Err(not_understood("nettop"));
+    }
+    let lines: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
     let mut out = Vec::new();
-    for line in text.lines().skip(1) {
+    for line in &lines {
         let mut parts = line.trim_end_matches(',').rsplitn(3, ',');
         let (Some(out_s), Some(in_s), Some(label)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
@@ -173,7 +184,10 @@ pub fn parse_nettop(text: &str) -> Vec<TrafficCounter> {
             break;
         }
     }
-    out
+    if out.is_empty() && !lines.is_empty() {
+        return Err(not_understood("nettop"));
+    }
+    Ok(out)
 }
 
 /// What the programs moved, as one reading found it.
@@ -194,7 +208,8 @@ pub const NO_RATES_YET: &str = "A rate needs two readings. The next one brings i
 /// Turns consecutive counter reads into rates.
 #[derive(Debug, Default)]
 pub struct TrafficTracker {
-    last: HashMap<u32, (u64, u64)>,
+    /// By number and name: another program can have the number a moment later, and the counters don't tell when a program began.
+    last: HashMap<(u32, String), (u64, u64)>,
     at: Option<Timestamp>,
 }
 
@@ -205,34 +220,35 @@ impl TrafficTracker {
     }
 
     /// Learns `counters` read at `at` and returns the programs that moved bytes since the previous read, busiest first.
-    /// A counter that went backwards (a pid reused by a new process) restarts from zero instead of going negative. The first read has
-    /// nothing to compare with, so its rates are not known.
+    /// A program that is new or whose counter went backwards comes with the next read. The first read has nothing to compare with, so its
+    /// rates are not known.
     pub fn update(&mut self, at: Timestamp, counters: &[TrafficCounter]) -> Reading<Vec<TrafficRow>> {
-        let secs = self.at.map(|prev| at.since(prev) as f64 / 1000.0).filter(|s| *s > 0.0);
+        let passed = self.at.and_then(|before| u64::try_from(at.since(before)).ok()).filter(|ms| *ms > 0);
+        let passed = passed.map(Duration::from_millis);
+        let of = |c: &TrafficCounter| (c.pid, c.name.clone());
         let mut rows = Vec::new();
-        if let Some(secs) = secs {
-            for c in counters {
-                let Some((pin, pout)) = self.last.get(&c.pid).copied() else {
-                    continue;
-                };
-                let rx = c.bytes_in.saturating_sub(pin);
-                let tx = c.bytes_out.saturating_sub(pout);
-                if rx == 0 && tx == 0 {
-                    continue;
-                }
-                rows.push(TrafficRow {
+        for (c, passed) in counters.iter().zip(passed.into_iter().cycle()) {
+            let program = of(c);
+            let look = |(received, sent): (u64, u64)| Look {
+                of: &program,
+                counts: [received as f64, sent as f64],
+            };
+            let before = self.last.get(&program).copied().map(look);
+            match per_second(before, look((c.bytes_in, c.bytes_out)), passed) {
+                Ok([rx_bps, tx_bps]) if rx_bps + tx_bps > 0.0 => rows.push(TrafficRow {
                     pid: c.pid,
                     name: c.name.clone(),
-                    rx_bps: rx as f64 / secs,
-                    tx_bps: tx as f64 / secs,
-                });
+                    rx_bps,
+                    tx_bps,
+                }),
+                Ok(_) | Err(_) => {}
             }
         }
         rows.sort_by(|a, b| (b.rx_bps + b.tx_bps).total_cmp(&(a.rx_bps + a.tx_bps)).then(a.pid.cmp(&b.pid)));
         rows.truncate(MAX_TRAFFIC_ROWS);
-        self.last = counters.iter().map(|c| (c.pid, (c.bytes_in, c.bytes_out))).collect();
+        self.last = counters.iter().map(|c| (of(c), (c.bytes_in, c.bytes_out))).collect();
         self.at = Some(at);
-        match secs {
+        match passed {
             Some(_) => Reading::Available(rows),
             None => Reading::unavailable(NO_RATES_YET),
         }
@@ -305,7 +321,11 @@ mod tests {
 
     #[test]
     fn nettop_text_becomes_counters_and_bad_lines_are_skipped() {
-        let c = parse_nettop(SAMPLE);
+        assert_eq!(parse_nettop(",bytes_in,bytes_out,\n"), Ok(vec![]), "nothing has a connection");
+        for unread in ["", "garbage", ",bytes_in,bytes_out,\nbroken line\nx.y,1,2,\n", "safari.1,1,2,\n"] {
+            assert!(parse_nettop(unread).is_err(), "{unread}");
+        }
+        let c = parse_nettop(SAMPLE).unwrap();
         assert_eq!(c.len(), 3);
         assert_eq!(
             (c[0].pid, c[0].name.as_str(), c[0].bytes_in, c[0].bytes_out),
@@ -313,8 +333,6 @@ mod tests {
         );
         assert_eq!(c[1].name, "Google Chrome H");
         assert_eq!((c[2].pid, c[2].name.as_str()), (77, "weird.name.with.dots"));
-        assert!(parse_nettop("").is_empty());
-        assert!(parse_nettop(",bytes_in,bytes_out,\n").is_empty());
     }
 
     #[test]
@@ -323,7 +341,7 @@ mod tests {
         for i in 0..MAX_COUNTERS + 10 {
             text.push_str(&format!("p.{i},1,1,\n"));
         }
-        assert_eq!(parse_nettop(&text).len(), MAX_COUNTERS);
+        assert_eq!(parse_nettop(&text).unwrap().len(), MAX_COUNTERS);
     }
 
     fn counter(pid: u32, i: u64, o: u64) -> TrafficCounter {

@@ -68,6 +68,11 @@ trait Look: Shelf {
         None
     }
 
+    /// What tells it from another one of its kind, behind the title of the kind.
+    fn which(&self, _: &Self::Widget) -> Option<String> {
+        None
+    }
+
     /// The button for one more of a kind that is there already.
     fn again(_: Self::Kind) -> &'static str {
         "Add another"
@@ -481,7 +486,14 @@ impl<S: Look> Editor<S> {
         let kind = view.catalogue.kinds.iter().find(|k| k.kind == placement.widget.kind());
         let named = self.look.named(&placement.widget);
         let (title, about) = named
-            .or_else(|| kind.map(|k| (k.title.clone(), k.summary.clone())))
+            .or_else(|| {
+                let kind = kind?;
+                let title = match self.look.which(&placement.widget) {
+                    Some(which) => format!("{}: {which}", kind.title),
+                    None => kind.title.clone(),
+                };
+                Some((title, kind.summary.clone()))
+            })
             .unwrap_or_default();
         let id = placement.id.clone();
         let button = |does: &str, icon, name: &str, off: bool, change: Change<S::Widget>| {

@@ -128,6 +128,27 @@ fn the_page_shows_what_the_agent_measures(cx: &mut TestAppContext) {
     stage.until("nothing waits", || !dash.page.shows("board-waiting"));
 }
 
+/// The stand-in's list of processes doesn't hold Dyno, so what it needs is not known, and that is no 0.
+#[gpui::test]
+fn what_dyno_needs_is_not_called_nothing_when_nobody_measured_it(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.until("the page is there", || main.shows("own-cost"));
+    let line = main.bounds("own-cost").unwrap();
+    // Each of the two says why, one after the other and back again.
+    for sign in ["own-cpu", "own-memory", "own-cpu"] {
+        assert!(line.contains(&main.bounds(sign).unwrap().center()), "{sign}");
+        main.point_at(sign, 0.0, 0.0);
+        stage.later(std::time::Duration::from_secs(1));
+        stage.cx.run_until_parked();
+        assert!(main.shows("tip"), "{sign} says why");
+        main.point_at("own-cost", 0.0, 300.0);
+        stage.later(std::time::Duration::from_secs(1));
+        stage.cx.run_until_parked();
+        assert!(!main.shows("tip"), "{sign} is left");
+    }
+}
+
 /// The graphics card of this computer tells nothing.
 #[gpui::test]
 fn a_widget_that_can_measure_nothing_says_so_in_its_place(cx: &mut TestAppContext) {

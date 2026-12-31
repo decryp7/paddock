@@ -176,6 +176,43 @@ pub trait FileLocks: Send {
     }
 }
 
+/// What a list of [`StartupItems`] does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Missing {
+    /// The items of this part. Its name is always the same, so two lists can be compared.
+    Items(String),
+    /// Whether an item is on: one that is off can be there as on.
+    OnOff,
+}
+
+/// One thing that a list of [`StartupItems`] could not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    /// What is missing.
+    pub missing: Missing,
+    /// Why, as a sentence for the page.
+    pub why: String,
+}
+
+impl Unread {
+    /// The items of `part` are missing.
+    pub fn items(part: impl Into<String>, why: impl Into<String>) -> Unread {
+        Unread {
+            missing: Missing::Items(part.into()),
+            why: why.into(),
+        }
+    }
+
+    /// The parts whose items are missing.
+    pub fn parts(unread: &[Unread]) -> std::collections::BTreeSet<String> {
+        let part = |u: &Unread| match &u.missing {
+            Missing::Items(part) => Some(part.clone()),
+            Missing::OnOff => None,
+        };
+        unread.iter().filter_map(part).collect()
+    }
+}
+
 /// The startup manager's view of the OS.
 pub trait StartupItems: Send {
     /// The concrete adapter behind this port (for the wiring test and the agent's start log). Nobody overrides it.
@@ -187,8 +224,8 @@ pub trait StartupItems: Send {
     /// Forgets anything cached, so the next [`StartupItems::list`] reads the OS again (an explicit refresh; sources that are slow
     /// to read keep their answer between refreshes).
     fn refresh(&mut self) {}
-    /// What the last [`StartupItems::list`] could not read, one sentence each, for the page to show next to a partial list.
-    fn unavailable(&self) -> Vec<String> {
+    /// What the last [`StartupItems::list`] could not read, for the page to show next to a partial list.
+    fn unavailable(&self) -> Vec<Unread> {
         Vec::new()
     }
     /// What the list covers and does not, one sentence for the page to show under the list (`None`: nothing to add).

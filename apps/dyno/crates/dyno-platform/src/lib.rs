@@ -12,7 +12,6 @@ pub mod battery;
 pub mod btm_reader;
 pub mod build_id;
 pub mod counters;
-pub mod dev_folders;
 pub mod extras;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -37,6 +36,7 @@ pub mod process;
 pub mod processes;
 pub mod readability;
 pub mod runner;
+pub mod running_tools;
 pub mod sensors;
 pub mod signatures;
 pub mod smart_reader;

@@ -515,6 +515,8 @@ fn a_value_is_chosen_for_one_item(cx: &mut TestAppContext) {
     page.click(&format!("metric-{}", ids[0]));
     page.click(&format!("entry-{}", Metric::Swap.title()));
     stage.until("it shows the other one", || metric(0) == Metric::Swap);
+    // Of several numbers the row says which one it is.
+    stage.until("its row says so", || page.shows("Number: Swap"));
     assert_eq!((names::<MenuBar>(&stage), metric(1)), (ids, second));
 }
 

@@ -131,11 +131,11 @@ impl App {
         drawn.get() > before
     }
 
-    /// The numbers of the messages in the list, from the top.
     fn unread(&self) -> usize {
         self.cx.read(notices::count_unread)
     }
 
+    /// The numbers of the messages in the list, from the top.
     fn listed(&self) -> Vec<u64> {
         let places = (1..=120).filter_map(|id| Some((self.page.bounds(&format!("list-row-{id}"))?.top(), id)));
         let mut places: Vec<_> = places.collect();

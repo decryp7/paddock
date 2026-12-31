@@ -62,6 +62,8 @@ pub struct Parts {
     pub paces: Paces,
     /// What Dyno adds to a problem report.
     pub report: ReportSections,
+    /// Looks for the program that others start to ask Dyno.
+    pub mcp_program: fn() -> Result<crate::ai_access::Program, String>,
     /// The folder with `paddock-setup.exe` (Windows, when Dyno is installed).
     #[cfg(windows)]
     pub setup_dir: Option<std::path::PathBuf>,
@@ -91,6 +93,7 @@ impl Parts {
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: Paces::default(),
             report: crate::report::sections,
+            mcp_program: crate::ai_access::Program::find,
             #[cfg(windows)]
             setup_dir: crate::per_machine::install_dir(),
         }
@@ -343,6 +346,7 @@ mod tests {
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: SOON,
             report: |_, _| Vec::new(),
+            mcp_program: || Err("no test asks for it".into()),
             #[cfg(windows)]
             setup_dir: None,
         };

@@ -104,8 +104,8 @@ CI (ci.yml, debrief.yml and the release workflows' plans) run the foundation, th
 paddock-dev, conformance, icons, eslint and the workflow and gates checks, plus only the apps named in `docs/ci-active-apps.toml`:
 
 ```toml
-active = []                                       # foundation only; later e.g. ["dyno"]
-next = ["dyno", "pitwall", "debrief", "pitcrew"]  # the planned order, for people
+active = ["<app>"]             # the apps that CI tests; [] is the foundation only
+next = ["<app>", "<app>"]      # the planned order of the others, for people
 ```
 
 The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).

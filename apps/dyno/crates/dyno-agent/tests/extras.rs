@@ -10,7 +10,7 @@ use dyno_core::extras::changes::{ChangeKind, ChangesQuery};
 use dyno_core::extras::files::{FinderMode, FinderQuery, FinderResult};
 use dyno_core::extras::software::SoftwareInventory;
 use dyno_core::jobs::{JobOutput, JobSpec};
-use dyno_core::ports::PlatformError;
+use dyno_core::ports::{Missing, PlatformError, Unread};
 use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Message, Reply, Request};
 use dyno_core::read_at::{Newer, ReadAt, Wants};
@@ -75,6 +75,7 @@ impl ToolRunner for Tools {
 }
 
 struct Harness {
+    fake: Fake,
     running: Option<Running>,
     dirs: Dirs,
     _tmp: paddock_testkit::PrivateTemp,
@@ -88,6 +89,7 @@ impl Harness {
         fake.add_process(process(100, "calm", 1.0));
         let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
         Harness {
+            fake,
             running: Some(running),
             dirs,
             _tmp: tmp,
@@ -199,6 +201,49 @@ fn what_changed_compares_software_lists_and_records_the_baseline_silently() {
         panic!("changes")
     };
     assert!(t.changes.is_empty());
+}
+
+/// Dyno's own list of what starts with the computer can have a hole, for example while the helper is off (R24).
+#[test]
+fn what_starts_with_the_computer_is_compared_only_with_a_list_of_the_same_parts() {
+    let h = Harness::start();
+    let s = h.shared();
+    s.extras.use_os("macos");
+    s.extras.use_tools(Tools::with(vec![]));
+    let entry = |id: &str| dyno_core::startup::StartupEntry {
+        id: id.into(),
+        name: id.into(),
+        exe: None,
+        command: String::new(),
+        location: dyno_core::startup::StartupLocation::LoginItem,
+        state: dyno_core::startup::StartupState::Enabled,
+    };
+    let hole = [Unread::items("login items", "no login items")];
+    let looks = |ids: &[&str], unread: &[Unread]| {
+        h.fake.with(|fake| {
+            fake.startup = ids.iter().map(|id| entry(id)).collect();
+            fake.startup_unread = unread.to_vec();
+        });
+        dyno_agent::extras::record_changes(&s);
+        let q = ChangesQuery { around: None, hours: 24 };
+        let Reply::Changes(t) = ask(&h.client(), Request::Changes { query: q }).unwrap() else {
+            panic!("changes")
+        };
+        t.changes.len()
+    };
+    assert_eq!(looks(&["a"], &hole), 0, "the first list");
+    assert_eq!(looks(&["a", "b", "c"], &[]), 0, "the hole is gone, nothing is new");
+    assert_eq!(looks(&["a"], &hole), 0, "nor removed");
+    assert_eq!(looks(&["a", "d"], &hole), 1);
+    // The same hole for another reason, and one that is only about on and off (1171).
+    let said_otherwise = [
+        Unread::items("login items", "turned off"),
+        Unread {
+            missing: Missing::OnOff,
+            why: "launchctl failed".into(),
+        },
+    ];
+    assert_eq!(looks(&["a", "d", "e"], &said_otherwise), 2);
 }
 
 fn write(dir: &std::path::Path, name: &str, byte: u8, len: usize) -> std::path::PathBuf {
@@ -352,6 +397,97 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
     assert!(text.contains("| bash | 5.2 |"), "{text}");
     assert!(ask(&peer, req(&dir.path().join("inv.json"))).is_err(), "wrong extension");
     assert!(ask(&peer, req(&dir.path().join("missing/inv.md"))).is_err(), "folder must exist");
+}
+
+/// The agent stops while a program of the system reads for it: the program ends too, and the agent doesn't wait for its answer. The
+/// program is the test's own stand-in and would run for 50 s.
+#[test]
+fn no_program_of_the_system_stays_behind_when_the_agent_stops() {
+    struct Slow(Mutex<std::sync::mpsc::Sender<Option<String>>>);
+    impl ToolRunner for Slow {
+        fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
+            let sleeps = if cfg!(windows) {
+                dyno_platform::runner::tool("ping", &["-n", "51", "127.0.0.1"])
+            } else {
+                dyno_platform::runner::tool("sleep", &["50"])
+            };
+            self.0.lock().unwrap().send(None).unwrap();
+            let answer = dyno_platform::runner::SystemRunner.run_tool(&sleeps, Duration::from_secs(60));
+            self.0.lock().unwrap().send(Some(format!("{answer:?}"))).unwrap();
+            answer
+        }
+    }
+    let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let sleepers = || {
+        let all = paddock_proc::descendants_of(me).expect("the system lists the programs");
+        let name = if cfg!(windows) { "ping" } else { "sleep" };
+        let named = |id: &paddock_proc::ProcessId| paddock_proc::program_name(*id).is_some_and(|n| n.to_lowercase().contains(name));
+        all.into_iter().filter(named).collect::<Vec<_>>()
+    };
+    let mut h = Harness::start();
+    let (says, starts) = std::sync::mpsc::channel();
+    h.shared().extras.use_os("linux");
+    h.shared().extras.use_tools(Arc::new(Slow(Mutex::new(says))));
+    ask(
+        &h.client(),
+        Request::StartJob {
+            spec: JobSpec::SoftwareInventory,
+        },
+    )
+    .unwrap();
+    starts.recv_timeout(Duration::from_secs(60)).expect("the program is asked");
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while sleepers().is_empty() {
+        assert!(std::time::Instant::now() < until, "the program has started");
+        std::thread::yield_now();
+    }
+    h.running.take().unwrap().stop();
+    assert_eq!(sleepers(), [], "it has ended with the agent");
+    let answer = starts.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+    assert!(
+        answer.contains("Dyno is stopping"),
+        "a program that was ended has said nothing: {answer}"
+    );
+}
+
+/// A program that changes something: the stop gives it its 2 seconds, doesn't end it, and then goes on without it.
+#[test]
+fn the_stop_waits_for_a_program_that_changes_something() {
+    struct Changes(Mutex<std::sync::mpsc::Sender<()>>);
+    impl ToolRunner for Changes {
+        fn run_tool(&self, _: &dyno_platform::runner::Tool, _: Duration) -> Result<dyno_platform::runner::ToolOutput, PlatformError> {
+            let _whole = dyno_platform::running_tools::whole_work("a change")?;
+            let runs = if cfg!(windows) {
+                dyno_platform::runner::tool("ping", &["-n", "51", "127.0.0.1"])
+            } else {
+                dyno_platform::runner::tool("sleep", &["50"])
+            };
+            self.0.lock().unwrap().send(()).unwrap();
+            dyno_platform::runner::SystemRunner.run_tool(&runs.to_its_end(), Duration::from_secs(60))
+        }
+    }
+    let mut h = Harness::start();
+    let (says, starts) = std::sync::mpsc::channel();
+    h.shared().extras.use_os("linux");
+    h.shared().extras.use_tools(Arc::new(Changes(Mutex::new(says))));
+    let spec = JobSpec::SoftwareInventory;
+    ask(&h.client(), Request::StartJob { spec }).unwrap();
+    starts.recv_timeout(Duration::from_secs(60)).expect("the program is asked");
+    let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    let mut runs = Vec::new();
+    while runs.is_empty() {
+        assert!(std::time::Instant::now() < until, "the program has started");
+        runs = paddock_proc::descendants_of(me).expect("the system lists the programs");
+    }
+    // clock: matter — the time that the stop gives such a program.
+    let stops = std::time::Instant::now();
+    h.running.take().unwrap().stop();
+    assert!(stops.elapsed() >= Duration::from_secs(2), "the stop waits for it");
+    assert!(runs.iter().any(|p| p.confirmed_running()), "and doesn't end it");
+    for program in runs {
+        paddock_proc::kill_tree(program);
+    }
 }
 
 /// ADR 0029 (D7): the software list read in one run is shown at once, with its time, after the agent restarts, while the system

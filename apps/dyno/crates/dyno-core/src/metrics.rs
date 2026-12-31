@@ -46,6 +46,14 @@ impl<T> Reading<T> {
         }
     }
 
+    /// What `f` reads from the value.
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Reading<U>) -> Reading<U> {
+        match self {
+            Reading::Available(v) => f(v),
+            Reading::Unavailable(why) => Reading::Unavailable(why),
+        }
+    }
+
     /// Maps the value.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Reading<U> {
         match self {
@@ -165,14 +173,29 @@ pub struct DiskSample {
     pub read_at: Timestamp,
 }
 
-/// Disk activity over all physical disks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What all physical disks together read and write.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiskIo {
+pub struct DiskRates {
     /// Bytes read per second.
     pub read_bps: f64,
     /// Bytes written per second.
     pub write_bps: f64,
+}
+
+impl DiskRates {
+    /// Both together.
+    pub fn both(self) -> f64 {
+        self.read_bps + self.write_bps
+    }
+}
+
+/// Disk activity over all physical disks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskIo {
+    /// How much is read and written.
+    pub rates: Reading<DiskRates>,
     /// Average queue length (Windows performance counters); unavailable elsewhere.
     pub queue: Reading<f32>,
     /// Percentage of time the disks were busy, 0–100.
@@ -236,6 +259,9 @@ pub struct BatterySample {
     pub cycles: Option<u32>,
     /// Seconds to empty while discharging, when estimated.
     pub seconds_to_empty: Option<u64>,
+    /// Why this is not all of it: one of several batteries could not be read, and the numbers are those of the others.
+    #[serde(default)]
+    pub missing: Option<String>,
 }
 
 /// One temperature sensor.
@@ -275,7 +301,7 @@ pub struct SystemSample {
     /// Disk throughput and queue.
     pub disk_io: DiskIo,
     /// Network interfaces with traffic.
-    pub network: Vec<NetworkSample>,
+    pub network: Reading<Vec<NetworkSample>>,
     /// GPU.
     pub gpu: Reading<GpuSample>,
     /// The battery. `None`: this computer has none.
@@ -316,8 +342,12 @@ impl SystemSample {
     }
 
     /// Total network traffic in bytes per second (received, sent).
-    pub fn network_totals(&self) -> (f64, f64) {
-        self.network.iter().fold((0.0, 0.0), |(rx, tx), n| (rx + n.rx_bps, tx + n.tx_bps))
+    pub fn network_totals(&self) -> Reading<(f64, f64)> {
+        let total = |all: &Vec<NetworkSample>| all.iter().fold((0.0, 0.0), |(rx, tx), n| (rx + n.rx_bps, tx + n.tx_bps));
+        match &self.network {
+            Reading::Available(all) => Reading::Available(total(all)),
+            Reading::Unavailable(why) => Reading::unavailable(why.clone()),
+        }
     }
 
     /// The hottest temperature, if any.
@@ -385,16 +415,18 @@ pub(crate) mod fixtures {
                 read_at: crate::time::Timestamp(0),
             }],
             disk_io: DiskIo {
-                read_bps: 1e6,
-                write_bps: 1e6,
+                rates: Reading::Available(DiskRates {
+                    read_bps: 1e6,
+                    write_bps: 1e6,
+                }),
                 queue: Reading::Available(0.1),
                 busy: Reading::Available(3.0),
             },
-            network: vec![NetworkSample {
+            network: Reading::Available(vec![NetworkSample {
                 name: "Ethernet".into(),
                 rx_bps: 1e5,
                 tx_bps: 2e4,
-            }],
+            }]),
             gpu: Reading::unavailable("No GPU counters"),
             battery: Reading::Available(None),
             temperatures: Reading::unavailable("Needs a vendor driver"),
@@ -435,7 +467,7 @@ mod tests {
     fn derived_values() {
         let mut s = sample(0);
         assert_eq!(s.memory_percent(), 50.0);
-        assert_eq!(s.network_totals(), (1e5, 2e4));
+        assert_eq!(s.network_totals(), Reading::Available((1e5, 2e4)));
         assert!(s.hottest().is_none());
         s.temperatures = Reading::Available(vec![
             Temperature {
