@@ -250,8 +250,11 @@ fn the_keyboard_moves_the_selection_and_the_view_follows(cx: &mut TestAppContext
         assert_eq!(s.selected(), Some(place), "{key}");
         assert!(s.page.shows(&format!("row-{place}")), "{key}");
     }
-    s.page.press("enter");
-    assert_eq!(s.said.borrow().last(), Some(&Event::Opened(0)));
+    for key in ["enter", "space"] {
+        s.said.borrow_mut().clear();
+        s.page.press(key);
+        assert_eq!(s.said.borrow()[..], [Event::Opened(0)], "{key}");
+    }
     // Without ranges Shift selects one row too.
     s.page.press("shift-down").press("shift-down");
     assert_eq!(s.read(Table::range), Some(2..=2));
