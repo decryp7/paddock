@@ -129,13 +129,7 @@ impl Devices {
 
     fn wakes(&mut self, device: &WolDevice, test: bool, cx: &mut Context<Self>) {
         let id = device.id;
-        self.runs.retain(|run| run.device != id);
-        self.runs.push(Run {
-            device: id,
-            name: device.name.clone(),
-            test,
-            state: State::Begins,
-        });
+        self.begins(device, test);
         let read = |output| match output {
             JobOutput::Wol(outcome) => Some(*outcome),
             _ => None,
@@ -183,6 +177,23 @@ impl Devices {
         };
         let remove = Request::WolRemove { id: device.id };
         Does::once_sure(question, remove, |tab: &mut Self| &mut tab.removes, window, cx);
+    }
+
+    fn begins(&mut self, device: &WolDevice, test: bool) {
+        self.runs.retain(|run| run.device != device.id);
+        self.runs.push(Run {
+            device: device.id,
+            name: device.name.clone(),
+            test,
+            state: State::Begins,
+        });
+    }
+
+    /// As between the click and the first word of the agent.
+    #[cfg(test)]
+    pub fn waits_for(&mut self, device: &WolDevice, cx: &mut Context<Self>) {
+        self.begins(device, false);
+        cx.notify();
     }
 
     fn device(&self, device: &WolDevice, off: bool, cx: &Context<Self>) -> Div {

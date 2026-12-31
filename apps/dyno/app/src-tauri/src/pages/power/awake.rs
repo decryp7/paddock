@@ -122,7 +122,7 @@ impl Awake {
         }
     }
 
-    fn starts(&mut self, spec: AwakeSpec, cx: &mut Context<Self>) {
+    pub(super) fn starts(&mut self, spec: AwakeSpec, cx: &mut Context<Self>) {
         self.asks(Request::PowerKeepAwake { spec }, cx);
     }
 

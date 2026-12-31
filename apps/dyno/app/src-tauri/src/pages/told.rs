@@ -60,14 +60,26 @@ pub(crate) struct Told<T> {
 
 impl<T: Sent> EventEmitter<Newer> for Told<T> {}
 
+struct Kept<T>(Entity<Told<T>>);
+
+impl<T: 'static> Global for Kept<T> {}
+
+/// Whether no question is on its way. What a test makes up counts only then: news that crosses a question is asked for once more, and the
+/// real agent answers that.
+#[cfg(test)]
+pub(crate) fn at_rest(cx: &App) -> bool {
+    fn rests<T: 'static>(cx: &App) -> bool {
+        cx.try_global::<Kept<T>>().is_none_or(|kept| kept.0.read(cx).asks.is_none())
+    }
+    rests::<PowerView>(cx) && rests::<Settings>(cx) && rests::<WolView>(cx) && rests::<WakesView>(cx)
+}
+
 impl<T: Sent> Told<T>
 where
     News: EventEmitter<Answer<T>>,
 {
     /// The one of this program. Whoever shows it has it asked for again: a change of the settings from the command line is not sent.
     pub fn kept(cx: &mut App) -> Entity<Self> {
-        struct Kept<T>(Entity<Told<T>>);
-        impl<T: 'static> Global for Kept<T> {}
         if let Some(kept) = cx.try_global::<Kept<T>>() {
             let kept = kept.0.clone();
             kept.update(cx, |told, cx| told.asks_quietly(cx));

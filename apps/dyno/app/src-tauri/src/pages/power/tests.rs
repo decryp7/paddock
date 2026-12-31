@@ -24,6 +24,12 @@ pub(super) fn said(facts: &[(&'static str, String)]) -> Vec<String> {
     facts.iter().map(|(name, says)| format!("{name}: {}", plain(says))).collect()
 }
 
+/// Where a made-up state is told, as soon as no question to the real agent is on its way that could replace it.
+fn told(stage: &Stage) -> std::sync::Arc<crate::shell::Shell> {
+    stage.until("no question is on its way", || stage.cx.read(crate::pages::told::at_rest));
+    stage.shell()
+}
+
 /// The page with one of its tabs.
 fn power(cx: &TestAppContext, tab: &str) -> (Stage, Page) {
     let stage = Stage::new(cx);
@@ -124,7 +130,7 @@ fn a_hold_that_ended_says_why_and_can_begin_again(cx: &mut TestAppContext) {
     main.click("for-30").click("begin-length");
     stage.until("it holds", || main.shows("stop-awake"));
     let shows = |awake| {
-        stage.shell().power_changed(PowerView { awake, ..has(&stage) });
+        told(&stage).power_changed(PowerView { awake, ..has(&stage) });
     };
     shows(AwakeView::Ended {
         why: "The system ended it".into(),
@@ -132,6 +138,44 @@ fn a_hold_that_ended_says_why_and_can_begin_again(cx: &mut TestAppContext) {
     });
     stage.until("why it ended", || main.shows("Keep awake ended: The system ended it"));
     assert!(main.shows("again") && !main.shows("stop-awake"));
+}
+
+/// One tab in a window of its own, so that a test can reach into it.
+fn alone<V: gpui::Render>(
+    stage: &Stage,
+    make: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V + 'static,
+) -> (Page, gpui::Entity<V>) {
+    use gpui::AppContext;
+    let made = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let keeps = made.clone();
+    stage.cx.update(|cx| {
+        paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
+            let view = cx.new(|cx| make(window, cx));
+            keeps.replace(Some(view.clone()));
+            view
+        })
+    });
+    stage.cx.run_until_parked();
+    let page = stage.window("alone");
+    page.resize(1200.0, 1600.0);
+    let view = made.borrow_mut().take().unwrap();
+    (page, view)
+}
+
+/// What the agent refuses is said in its words, and what was there stays.
+#[gpui::test]
+fn a_refused_start_says_why_and_the_hold_goes_on(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (page, tab) = alone(&stage, super::awake::Awake::new);
+    stage.until("the state is known", || page.shows("for-30"));
+    page.click("for-30").click("begin-length");
+    stage.until("it holds", || page.shows("stop-awake"));
+    let before = holds(&stage);
+    let nothing = super::awake_model::spec(AwakeUntil::For { minutes: 0 }, false);
+    stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing, cx)));
+    stage.until("the reason", || page.shows("problem"));
+    assert_eq!(holds(&stage), before);
+    assert!(page.shows("stop-awake"));
 }
 
 /// Turned off in the settings, every button is off, with the reason and the way there. The agent would refuse it as well.
@@ -152,7 +196,7 @@ fn turned_off_in_the_settings_nothing_can_begin(cx: &mut TestAppContext) {
 fn where_the_system_cannot_the_page_says_so_and_has_no_buttons(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-awake");
     stage.until("the state is known", || main.shows("begin-length"));
-    stage.shell().power_changed(PowerView {
+    told(&stage).power_changed(PowerView {
         caps: PowerCaps {
             keep_awake: Capability::CantTell {
                 reason: "no logind".into(),
@@ -231,7 +275,7 @@ fn a_countdown_has_its_buttons_and_the_agent_hears_them(cx: &mut TestAppContext)
     use dyno_core::power::idle::{Cause, IdleAction, IdleView};
     let (stage, main) = power(cx, "tab-rules");
     stage.until("the rules are known", || main.shows("save-rule"));
-    stage.shell().power_changed(PowerView {
+    told(&stage).power_changed(PowerView {
         idle: IdleView::Countdown {
             action: IdleAction::Sleep,
             deadline: Timestamp(jiff::Timestamp::now().as_millisecond() + 80_000),
@@ -293,12 +337,14 @@ fn the_energy_tab_shows_what_dyno_saw_and_other_ranges(cx: &mut TestAppContext) 
         watts_on: Some(66.0),
         ..Default::default()
     };
-    let two_days = super::energy_model::tests::two_days(&own);
+    let mut two_days = super::energy_model::tests::two_days(&own);
+    two_days.cpu_via = dyno_core::read_via::ReadVia::needs_admin("The helper reads the processor's energy");
     stage.cx.update(|cx| {
         let read = crate::data::Asked::<super::energy::Days>::kept(cx);
         read.update(cx, |read, cx| read.answer(Ok(two_days), cx));
     });
     assert!(main.shows("By day") && main.shows("Hours per day") && !main.shows("no-energy"));
+    assert!(main.shows("The helper reads the processor's energy.") && main.shows("energy-source-step"));
     main.click("7 days");
     stage.until("the other range is asked for", || main.shows("no-energy"));
 }
@@ -391,6 +437,20 @@ fn a_wake_says_what_was_sent_and_a_test_whether_somebody_answered(cx: &mut TestA
     assert!(devices(&stage).is_empty());
 }
 
+/// While a wake is on its way, the buttons of its computer are off.
+#[gpui::test]
+fn one_computer_is_never_woken_twice_at_once(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    let device = devices(&stage).remove(0);
+    let (page, tab) = alone(&stage, |_, cx| super::devices::Devices::new(cx));
+    stage.until("the computer is there", || page.shows("wake-1"));
+    stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.waits_for(&device, cx)));
+    page.click("wake-1").click("test-wake-1").click("remove-device-1");
+    stage.cx.run_until_parked();
+    assert_eq!(devices(&stage), [device], "nothing was sent and nothing removed");
+}
+
 #[gpui::test]
 fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
     use super::devices::Near;
@@ -432,7 +492,7 @@ fn turned_off_no_computer_can_be_woken(cx: &mut TestAppContext) {
 fn without_a_network_card_the_page_says_why_nothing_can_be_sent(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-devices");
     adds_attic(&stage, &main);
-    stage.shell().wol_changed(dyno_core::wol::WolView {
+    told(&stage).wol_changed(dyno_core::wol::WolView {
         enabled: true,
         devices: devices(&stage),
         can_send: Capability::CantTell {
@@ -557,7 +617,7 @@ fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
     main.click("power").click("tab-schedule");
     stage.until("the schedules are known", || main.shows("no-schedules"));
     let sent = |route, state| {
-        stage.shell().wakes_changed(wakes(route, state));
+        told(&stage).wakes_changed(wakes(route, state));
         stage.cx.run_until_parked();
     };
     let failed = || RowState::Failed {
