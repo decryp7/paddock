@@ -870,7 +870,8 @@ mod in_a_window {
         main.click_at(at);
         assert!(main.bounds("row-2").unwrap().contains(&at), "the second issue stands there now");
         main.click_again_at(at);
-        main.click("copy-shown-issue");
+        // "Copy" stands further down in the details.
+        main.resize(900.0, 1600.0).click("copy-shown-issue");
         assert!(copied(&stage).starts_with("App crash: Mail quit\n"));
     }
 
