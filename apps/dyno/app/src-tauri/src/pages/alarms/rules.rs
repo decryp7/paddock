@@ -250,7 +250,13 @@ impl Rules {
         row(Theme::get(cx).space.s3)
             .min_h(px(32.0))
             .child(switch(id("rule"), words, "", state, turn, cx).flex_1().min_w(px(0.0)))
-            .child(badge(model::severity(rule.severity), Tone::Info, cx))
+            // As wide in every line, so that the switches stand below each other.
+            .child(
+                row(px(0.0))
+                    .flex_none()
+                    .w(px(72.0))
+                    .child(badge(model::severity(rule.severity), Tone::Info, cx)),
+            )
             .child(edit)
             .child(delete)
     }

@@ -58,11 +58,12 @@ pub(super) fn columns() -> Vec<Column> {
         Column::new("detail", "Detail")
             .width(Width::Share { share: 1.6, least: 160.0 })
             .sorts(Order::Up)
-            .from_width(1_300.0),
-        fixed("rule", "Rule", 170.0).sorts(Order::Up).from_width(900.0),
+            .from_width(1_450.0),
+        fixed("rule", "Rule", 170.0).sorts(Order::Up).from_width(1_000.0),
         fixed("state", "State", 196.0).sorts(Order::Up),
-        fixed("first", "First seen", 104.0).number().sorts(Order::Down).from_width(800.0),
-        fixed("last", "Last seen", 104.0).number().sorts(Order::Down),
+        // Room for a date with its year and time.
+        fixed("first", "First seen", 148.0).number().sorts(Order::Down).from_width(1_260.0),
+        fixed("last", "Last seen", 148.0).number().sorts(Order::Down),
         fixed("count", "Count", 70.0).number().sorts(Order::Down),
         fixed("do", "", 64.0).always(),
     ]
