@@ -242,3 +242,24 @@ fn a_value_stays_in_its_place_while_a_newer_one_is_read(cx: &mut TestAppContext)
     app.change(|page| page.read.came("43", at));
     assert_eq!(app.page.bounds("value"), Some(before));
 }
+
+/// The line that says why a value is old comes above it, and not under a button that is just being pressed.
+#[gpui::test]
+fn the_reason_of_an_old_value_waits_for_the_release(cx: &mut TestAppContext) {
+    let app = Seen::new(cx);
+    app.cx
+        .update(|cx| app.page.window().update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    let at = date(2026, 12, 31).at(14, 28, 0, 0);
+    app.change(|page| page.read.came("42", at));
+    let before = app.page.bounds("value").unwrap();
+    app.page.hold("value", 0.0, 0.0);
+    app.change(|page| page.read.troubled(Trouble::Failed("The file is locked.".into())));
+    assert_eq!(app.page.bounds("value"), Some(before));
+    app.page.release();
+    assert!(app.page.shows("page-above"));
+    assert!(
+        app.page.bounds("value").unwrap().top() > before.top(),
+        "the reason has its room now"
+    );
+}
