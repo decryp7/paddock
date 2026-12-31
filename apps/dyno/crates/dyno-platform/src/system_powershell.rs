@@ -15,6 +15,7 @@ pub fn system_powershell(system: &Path, script: &str) -> Tool {
         program: format!(r"{home}\powershell.exe"),
         args: ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).to_vec(),
         env: vec![("PSModulePath".into(), format!(r"{home}\Modules"))],
+        at_stop: crate::running_tools::AtStop::Ended,
     }
 }
 

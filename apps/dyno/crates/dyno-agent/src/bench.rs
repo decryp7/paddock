@@ -117,7 +117,7 @@ impl BenchEnv for NoEnv {
 fn run_unit_raw(c: &UnitCommand, timeout: Duration) -> Result<(bool, String, String), String> {
     let mut cmd = dyno_platform::process::command(c.program);
     cmd.args(&c.args);
-    match dyno_platform::process::run_with_timeout(cmd, timeout) {
+    match dyno_platform::process::run_to_its_end(cmd, timeout) {
         Ok(out) => {
             let stdout = out.stdout().map_err(|e| format!("what `{}` said is not known: {e}", c.display()))?;
             Ok((out.status.success(), stdout, out.stderr_shown().trim().to_string()))

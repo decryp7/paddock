@@ -15,7 +15,7 @@ pub mod linux;
 pub mod spec;
 
 use dyno_core::names::{self, AGENT_FOLDER, LOGIN};
-use dyno_platform::process::{command, run_with_timeout};
+use dyno_platform::process::{command, run_to_its_end};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ impl Runner for SystemRunner {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<(bool, String), String> {
         let mut cmd = command(program);
         cmd.args(args);
-        let out = run_with_timeout(cmd, Duration::from_secs(20)).map_err(|e| e.to_string())?;
+        let out = run_to_its_end(cmd, Duration::from_secs(20)).map_err(|e| e.to_string())?;
         Ok((out.status.success(), out.stdout().map_err(|e| e.to_string())?))
     }
 }

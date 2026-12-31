@@ -5,6 +5,7 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
+use crate::running_tools::{AtStop, TOOLS};
 use dyno_core::issues::ReadControl;
 use dyno_core::ports::PlatformError;
 use std::ffi::OsStr;
@@ -88,16 +89,30 @@ fn too_slow(program: &str, limit: Duration) -> PlatformError {
 
 /// Runs `cmd` to completion with stdin closed and stdout/stderr captured (each at most [`MAX_TOOL_OUTPUT`] bytes),
 /// ending its whole process tree after `timeout` (`paddock_proc::run_bounded`, the family's one implementation). A non-zero exit
-/// is not an error: callers look at [`Ran::status`].
+/// is not an error: callers look at [`Ran::status`]. For a program that only reads: when Dyno's agent stops, it is ended.
 pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
+    run_until(cmd, timeout, AtStop::Ended)
+}
+
+/// [`run_with_timeout`] for a program that changes something (it installs, opens a folder): when Dyno's agent stops, the
+/// stop waits for it.
+pub fn run_to_its_end(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
+    run_until(cmd, timeout, AtStop::Finishes)
+}
+
+/// See [`run_with_timeout`] and [`run_to_its_end`].
+pub(crate) fn run_until(cmd: Command, timeout: Duration, at_stop: AtStop) -> Result<Ran, PlatformError> {
     use paddock_proc::{Limits, Outcome, RunError};
     let program = program_name(&cmd);
-    let out = paddock_proc::run_bounded(cmd, Limits::new(timeout).max_output(MAX_TOOL_OUTPUT)).map_err(|e| match e {
+    let runs = TOOLS.enter(&program, at_stop)?;
+    let limits = Limits::new(timeout).max_output(MAX_TOOL_OUTPUT);
+    let out = paddock_proc::run_bounded_noting(cmd, limits, &|id| runs.started(id)).map_err(|e| match e {
         RunError::NotFound(_) => PlatformError::Unsupported(format!("{program} is not available on this computer.")),
         RunError::PermissionDenied(_) => PlatformError::AccessDenied(format!("Not allowed to run {program}.")),
         RunError::Spawn(_, e) => PlatformError::Failed(format!("Could not run {program}: {e}")),
         RunError::Wait(_, e) => PlatformError::Failed(format!("Waiting for {program} failed: {e}")),
     })?;
+    runs.answered()?;
     match out.outcome {
         Outcome::Exited(status) => Ok(Ran { status, printed: out }),
         Outcome::TimedOut | Outcome::OutputCap => Err(too_slow(&program, timeout)),
@@ -180,6 +195,7 @@ fn stream(
     // Supervised (ER-22): its process group ended as a whole (the orphan guard's group, led by its keeper, when the guard is on;
     // else its own; `kill_tree` of the tool ends either), a kill-on-close job object on Windows, so a tool's helpers end with it
     // and nothing outlives Dyno.
+    let runs = TOOLS.enter(&program, AtStop::Ended)?;
     let mut tool = paddock_proc::Supervised::spawn(cmd).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => PlatformError::Unsupported(format!("{program} is not available on this computer.")),
         std::io::ErrorKind::PermissionDenied => PlatformError::AccessDenied(format!("Not allowed to run {program}.")),
@@ -198,6 +214,7 @@ fn stream(
             return Err(e);
         }
     };
+    runs.started(tool.process());
     let stdout = tool.take_stdout();
     let err = drain(tool.take_stderr());
     let timed_out = std::sync::Arc::new(AtomicBool::new(false));
@@ -272,6 +289,7 @@ fn stream(
     if control.cancelled() {
         return Err(PlatformError::Failed(format!("{program} was stopped.")));
     }
+    runs.answered()?;
     match status {
         Some(s) if s.success() => Ok(()),
         _ => {

@@ -48,7 +48,7 @@ pub fn platform(secrets_dir: &std::path::Path) -> Platform {
 pub fn reveal(path: &Path) -> Result<(), PlatformError> {
     let mut cmd = crate::process::command("/usr/bin/open");
     cmd.arg("-R").arg(path);
-    crate::process::run_with_timeout(cmd, Duration::from_secs(10)).map(|_| ())
+    crate::process::run_to_its_end(cmd, Duration::from_secs(10)).map(|_| ())
 }
 
 #[cfg(test)]
