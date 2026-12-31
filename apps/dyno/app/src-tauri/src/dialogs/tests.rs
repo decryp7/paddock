@@ -336,9 +336,12 @@ fn who_closes_the_dialog_or_quits_ends_the_reading(cx: &mut TestAppContext) {
     let held = shared.hasher.holds();
     let page = opens();
     stage.until("the agent reads again", || goes().is_some());
-    drop(held);
-    stage.link().quit();
+    // The file is not let go before Dyno has quit, so a quit that waits for the reading would never end.
+    let link = stage.link();
+    let quits = std::thread::spawn(move || link.quit());
+    stage.until("Dyno has quit, whatever is still being read", || quits.is_finished());
     assert!(!stage.agent.runs());
+    drop(held);
     page.click("hash-close");
 }
 

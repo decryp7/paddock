@@ -271,11 +271,11 @@ fn week(score_change: Reading<i32>) -> WeeklyReport {
         top_apps: Vec::new(),
         apps_left_out: None,
         crashes: Reading::Available(dyno_core::issues::Counted::all(0)),
-        alerts: 0,
+        alarms: Reading::Available(dyno_core::issues::Counted::all(0)),
         highlights: Vec::new(),
         score_trend: Vec::new(),
         disks: Vec::new(),
-        issues: Vec::new(),
+        newest_alarms: Vec::new(),
         hardware: Vec::new(),
         nothing_to_report: true,
     }

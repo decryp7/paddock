@@ -5,6 +5,7 @@ use super::Week;
 use crate::app::tests::Stage;
 use crate::data::Asked;
 use crate::dto::CommandError;
+use dyno_core::issues::Counted;
 use dyno_core::metrics::Reading;
 use dyno_core::report::WeeklyReport;
 use gpui::test_support::Page;
@@ -49,21 +50,29 @@ fn every_part_of_the_week_is_there(cx: &mut TestAppContext) {
         "Only of the end.",
         "Drives",
         "Warning",
-        "The newest 1 of 25\u{a0}alerts are listed.",
+        "1 of 25\u{a0}alarms are listed, the newest first.",
         "The processor was slowed down for 4 minutes.",
     ] {
         assert!(main.shows(part), "{part}");
     }
     let calm = WeeklyReport {
         hardware: vec![],
-        issues: vec![],
-        alerts: 0,
+        newest_alarms: vec![],
+        alarms: Reading::Available(Counted::all(0)),
         score_trend: vec![],
         score: Reading::unavailable("No score."),
         ..report()
     };
+    answers(&stage, Ok(calm.clone()));
+    assert!(main.shows("No alarm was raised this week.") && main.shows("Not known") && main.shows("No score."));
+    let unread = WeeklyReport {
+        newest_alarms: vec![],
+        alarms: Reading::unavailable("Not kept so long."),
+        ..report()
+    };
+    answers(&stage, Ok(unread));
+    assert!(main.shows("Whether there were alarms is not known. Not kept so long.") && !main.shows("No alarm was raised this week."));
     answers(&stage, Ok(calm));
-    assert!(main.shows("Nothing needed your attention this week.") && main.shows("Not known") && main.shows("No score."));
     assert!(!main.shows("Hardware") && !main.shows("Health score over the week"));
 }
 
@@ -73,7 +82,7 @@ fn the_apps_and_the_drives_stand_in_their_own_tables(cx: &mut TestAppContext) {
     let (stage, main) = page(cx);
     let only = |disks: bool| {
         let mut week = report();
-        week.issues.clear();
+        week.newest_alarms.clear();
         if disks {
             week.top_apps.clear();
         } else {
@@ -113,10 +122,16 @@ fn an_empty_week_is_a_report_and_can_be_exported(cx: &mut TestAppContext) {
         nothing_to_report: true,
         hardware: vec![],
         crashes: Reading::unavailable("No log."),
+        alarms: Reading::unavailable("Not kept so long."),
         ..report()
     };
     answers(&stage, Ok(empty));
-    assert!(main.shows("nothing-to-report") && main.shows("crashes-not-known") && !main.shows("Alerts"));
+    assert!(
+        main.shows("nothing-to-report")
+            && main.shows("crashes-not-known")
+            && main.shows("alarms-not-known")
+            && !main.shows("Memory in use")
+    );
     main.click("export");
     assert!(main.shows("Markdown…"), "the button works");
 }

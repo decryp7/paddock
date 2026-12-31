@@ -62,12 +62,26 @@ impl LaunchAgent {
 /// Largest plist read.
 pub const MAX_PLIST_BYTES: usize = 1 << 20;
 
-/// Parses a launch agent plist (XML or binary). `None` when it isn't one.
-pub fn parse_launch_agent(bytes: &[u8]) -> Option<LaunchAgent> {
+/// Parses a launch agent plist (XML or binary). `None`: it isn't one, because it is no property list or gives no label; launchd starts
+/// nothing from it either.
+///
+/// # Errors
+/// It may be one, and why nobody can tell what it starts: it is too large, or its settings are not of the kind that Dyno knows.
+pub fn parse_launch_agent(bytes: &[u8]) -> Result<Option<LaunchAgent>, String> {
     if bytes.len() > MAX_PLIST_BYTES {
-        return None;
+        return Err(format!("it is larger than {} MB", MAX_PLIST_BYTES >> 20));
     }
-    plist::from_bytes::<LaunchAgent>(bytes).ok().filter(|a| !a.label.is_empty())
+    let Ok(plist::Value::Dictionary(settings)) = plist::from_bytes(bytes) else {
+        return Ok(None);
+    };
+    match settings.get("Label") {
+        None => return Ok(None),
+        Some(plist::Value::String(label)) if label.is_empty() => return Ok(None),
+        Some(_) => {}
+    }
+    plist::from_value(&plist::Value::Dictionary(settings))
+        .map(Some)
+        .map_err(|e| format!("its settings are not understood ({e})"))
 }
 
 /// `launchctl print-disabled gui/<uid>` → (label, disabled) pairs, from lines like `"com.example.x" => disabled`.
@@ -127,6 +141,7 @@ mod tests {
 <string>/Applications/Sync App.app/Contents/MacOS/sync</string><string>--bg</string></array>\
 <key>RunAtLoad</key><true/>",
         ))
+        .unwrap()
         .unwrap();
         assert_eq!(a.label, "com.example.sync");
         assert_eq!(a.executable(), Some("/Applications/Sync App.app/Contents/MacOS/sync"));
@@ -138,24 +153,38 @@ mod tests {
             "<key>Label</key><string>b</string><key>Program</key><string>/usr/local/bin/b</string>\
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>Disabled</key><true/>",
         ))
+        .unwrap()
         .unwrap();
         assert_eq!(b.command(), "/usr/local/bin/b");
         assert!(b.starts_at_login());
         assert!(b.disabled);
 
-        let c = parse_launch_agent(&xml("<key>Label</key><string>c</string><key>KeepAlive</key><false/>")).unwrap();
+        let c = parse_launch_agent(&xml("<key>Label</key><string>c</string><key>KeepAlive</key><false/>"))
+            .unwrap()
+            .unwrap();
         assert!(!c.starts_at_login());
         assert_eq!(c.executable(), None);
-        let d = parse_launch_agent(&xml("<key>Label</key><string>d</string><key>KeepAlive</key><true/>")).unwrap();
+        let d = parse_launch_agent(&xml("<key>Label</key><string>d</string><key>KeepAlive</key><true/>"))
+            .unwrap()
+            .unwrap();
         assert!(d.starts_at_login());
     }
 
     #[test]
-    fn rejects_garbage() {
-        assert!(parse_launch_agent(b"").is_none());
-        assert!(parse_launch_agent(b"<plist><array/></plist>").is_none());
-        assert!(parse_launch_agent(&xml("<key>Label</key><string></string>")).is_none());
-        assert!(parse_launch_agent(&vec![b' '; MAX_PLIST_BYTES + 1]).is_none());
+    fn what_is_no_launch_agent_is_not_one_that_nobody_understands() {
+        for none in [
+            b"".to_vec(),
+            b"<plist><array/></plist>".to_vec(),
+            xml("<key>Label</key><string></string>"),
+            xml("<key>RunAtLoad</key><true/>"),
+        ] {
+            assert_eq!(parse_launch_agent(&none), Ok(None));
+        }
+        let large = parse_launch_agent(&vec![b' '; MAX_PLIST_BYTES + 1]).unwrap_err();
+        assert_eq!(large, "it is larger than 1 MB");
+        let odd = xml("<key>Label</key><string>odd</string><key>RunAtLoad</key><string>yes</string>");
+        let why = parse_launch_agent(&odd).unwrap_err();
+        assert!(why.starts_with("its settings are not understood ("), "{why}");
     }
 
     #[test]

@@ -177,12 +177,18 @@ pub(crate) mod tests {
         stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
         stage.until("it is said where it is", || main.shows("file-saved"));
         assert!(std::fs::read_to_string(&wanted).unwrap().starts_with("# "));
-        // A later look at the page exports nothing by itself.
+        // Neither a later answer on the same page nor a later look at it exports by itself.
+        let is_read_again = || {
+            stage.until("the week is read again", || {
+                main.shows("report-time") && !main.shows("report-reads")
+            });
+            // The button says it at once, before the system is asked.
+            assert!(main.shows("Export…") && !main.shows("Saving…"));
+        };
+        main.click("read-report");
+        is_read_again();
         main.click("dashboard").click("reports").click("read-report");
-        stage.until("the week is read again", || {
-            main.shows("report-time") && !main.shows("report-reads")
-        });
-        assert!(!stage.cx.did_prompt_for_new_path());
+        is_read_again();
     }
 
     #[gpui::test]
@@ -213,10 +219,19 @@ pub(crate) mod tests {
         drop(held);
         stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
         stage.cx.simulate_new_path_selection(|_| None);
-        // A later look at the page exports nothing by itself.
+        let export = "Export for Debrief…";
+        stage.until("nobody chose a place", || main.shows(export));
+        // Neither a later answer on the same page nor a later look at it exports by itself. The button says it at once, before the system is asked.
+        let is_read_again = || {
+            stage.until("the issues are read again", || {
+                main.shows("range-7") && !main.shows("issues-read-reads")
+            });
+            assert!(main.shows(export) && !main.shows("Saving…"));
+        };
+        main.click("range-7");
+        is_read_again();
         main.click("dashboard").click("issues");
-        stage.cx.run_until_parked();
-        assert!(!stage.cx.did_prompt_for_new_path());
+        is_read_again();
     }
 
     #[gpui::test]

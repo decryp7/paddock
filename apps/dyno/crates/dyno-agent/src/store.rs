@@ -34,6 +34,7 @@ mod recorder;
 mod wake_schedules;
 mod wol;
 
+pub use alarms::EVENT_KEEP_DAYS;
 pub use hardware::kind as hardware_kind;
 pub use hardware::FIRST_SEEN_KEY;
 pub(crate) use issues::SINCE_KEY as UNUSUAL_SINCE_KEY;

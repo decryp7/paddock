@@ -7,7 +7,7 @@ use dyno_core::health::Severity;
 use dyno_core::history::Consumer;
 use dyno_core::issues::Counted;
 use dyno_core::metrics::Reading;
-use dyno_core::report::{ReportDisk, ReportIssue, ScorePoint, WeekLoad, WeeklyReport};
+use dyno_core::report::{ReportAlarm, ReportDisk, ScorePoint, WeekLoad, WeeklyReport};
 use dyno_core::time::{Timestamp, DAY};
 use gpui::chart::{Line as Drawn, Reading as Point, Style};
 use gpui::field::Entry;
@@ -56,19 +56,16 @@ pub(super) fn tiles(report: &WeeklyReport, region: &Region) -> [Tile; 5] {
     };
     let load = |says: fn(&WeekLoad) -> f32| report.load.clone().map(|l| percent(says(&l).into(), region));
     let peak = report.load.value().map(|l| format!("Peak {}", percent(l.peak_cpu.into(), region)));
-    let (crashes, more) = match &report.crashes {
-        Reading::Available(Counted { seen, left_out }) => {
-            let at_least = if left_out.is_some() { "At least " } else { "" };
-            (Reading::Available(format!("{at_least}{}", whole(*seen))), left_out.clone())
-        }
-        Reading::Unavailable(why) => (Reading::unavailable(why.clone()), None),
+    let seen = |name, seen: &Reading<Counted<u32>>| {
+        let at_least = |c: Counted<u32>| format!("{}{}", if c.left_out.is_some() { "At least " } else { "" }, whole(c.seen));
+        of(name, &seen.clone().map(at_least), seen.value().and_then(|c| c.left_out.clone()))
     };
     [
         of("Health score", &report.score.clone().map(whole), Some(change(&report.score_change))),
         of("Processor", &load(|l| l.avg_cpu), peak),
         of("Memory in use", &load(|l| l.avg_memory), Some("On average".into())),
-        of("App crashes", &crashes, more),
-        of("Alerts", &Reading::Available(whole(report.alerts)), None),
+        seen("App crashes", &report.crashes),
+        seen("Alarms", &report.alarms),
     ]
 }
 
@@ -103,26 +100,32 @@ pub(super) fn disk(disk: &ReportDisk, region: &Region) -> Line {
     ]
 }
 
-pub(super) fn issue(issue: &ReportIssue, now: Timestamp, zone: &TimeZone, region: &Region) -> Line {
-    let tone = match issue.severity {
+pub(super) fn alarm(alarm: &ReportAlarm, now: Timestamp, zone: &TimeZone, region: &Region) -> Line {
+    let tone = match alarm.severity {
         Severity::Info => Tone::Info,
         Severity::Warning => Tone::Warning,
         Severity::Critical => Tone::Danger,
     };
-    let at = moment(issue.at, now, zone, region);
+    let at = moment(alarm.at, now, zone, region);
     vec![
-        number(issue.at.millis() as f64, |_| at),
-        marked(severity(issue.severity), tone),
-        words(issue.title.clone()),
-        words(issue.detail.clone()),
+        number(alarm.at.millis() as f64, |_| at),
+        marked(severity(alarm.severity), tone),
+        words(alarm.title.clone()),
+        words(alarm.detail.clone()),
     ]
 }
 
-/// "The newest 20 of 35 alerts are listed." `None`: all of them are.
+/// Said in place of the alarms when nobody knows whether there were any.
+pub(super) fn alarms_not_known(report: &WeeklyReport) -> Option<String> {
+    let why = report.alarms.unavailable_reason()?;
+    Some(format!("Whether there were alarms is not known. {why}"))
+}
+
+/// "20 of 35 alarms are listed, the newest first." `None`: all of them are.
 pub(super) fn cut(report: &WeeklyReport, region: &Region) -> Option<String> {
-    let listed = report.issues.len();
-    let all = || count(report.alerts.into(), "alert", "alerts", region);
-    (report.alerts as usize > listed).then(|| format!("The newest {listed} of {} are listed.", all()))
+    let (listed, seen) = (report.newest_alarms.len(), report.alarms.value()?.seen);
+    let all = || count(seen.into(), "alarm", "alarms", region);
+    (seen as usize > listed).then(|| format!("{listed} of {} are listed, the newest first.", all()))
 }
 
 #[cfg(test)]
@@ -159,7 +162,7 @@ pub(super) mod tests {
             }],
             apps_left_out: Some("Only of the end.".into()),
             crashes: Reading::Available(Counted::all(1)),
-            alerts: 25,
+            alarms: Reading::Available(Counted::all(25)),
             highlights: vec!["Studio was the busiest app.".into()],
             score_trend: vec![
                 ScorePoint {
@@ -174,7 +177,7 @@ pub(super) mod tests {
                 free: 640_000_000_000,
                 forecast: Forecast::FullInDays(11.6),
             }],
-            issues: vec![ReportIssue {
+            newest_alarms: vec![ReportAlarm {
                 at: NOW,
                 severity: Severity::Warning,
                 title: "The processor is busy".into(),
@@ -210,7 +213,7 @@ pub(super) mod tests {
                 "Processor: 12 %. Peak 96 %",
                 "Memory in use: 61 %. On average",
                 "App crashes: 1. ",
-                "Alerts: 25. "
+                "Alarms: 25. "
             ]
         );
         week.score_change = Reading::Available(0);
@@ -220,13 +223,15 @@ pub(super) mod tests {
         week.score = Reading::unavailable("No score.");
         week.load = Reading::unavailable("No measurements.");
         week.crashes = Reading::unavailable("No log.");
+        week.alarms = Reading::unavailable("Not kept so long.");
         assert_eq!(
-            says(&week)[..4],
+            says(&week),
             [
                 "Health score: ?. No score.",
                 "Processor: ?. No measurements.",
                 "Memory in use: ?. No measurements.",
-                "App crashes: ?. No log."
+                "App crashes: ?. No log.",
+                "Alarms: ?. Not kept so long."
             ]
         );
         week.crashes = Reading::Available(Counted {
@@ -246,14 +251,17 @@ pub(super) mod tests {
             "/Volumes/Archive | 640 GB of 4 TB | Full in about 12 days"
         );
         assert_eq!(
-            says(issue(&week.issues[0], NOW, &TimeZone::UTC, &british())),
+            says(alarm(&week.newest_alarms[0], NOW, &TimeZone::UTC, &british())),
             "22:13 | Warning | The processor is busy | Above 90 % for 10 minutes"
         );
         assert_eq!(
             cut(&week, &british()).map(|c| plain(&c)).unwrap(),
-            "The newest 1 of 25 alerts are listed."
+            "1 of 25 alarms are listed, the newest first."
         );
-        assert_eq!(cut(&WeeklyReport { alerts: 1, ..week }, &british()), None);
+        for alarms in [Reading::Available(Counted::all(1)), Reading::unavailable("No.")] {
+            let week = WeeklyReport { alarms, ..week.clone() };
+            assert_eq!(cut(&week, &british()), None);
+        }
     }
 
     #[test]

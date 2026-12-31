@@ -5867,3 +5867,24 @@ other job ran on Windows; each run started after the one before it had ended.
 - **Linux and macOS in the landing 14642:** 7:44 and 2:03 for the whole job.
 - **Two more, whole job only:** 5:39 (14632) and 3:48 (14630).
 - **Not measured:** the load of the PC during these jobs.
+
+### 2027-01-01: the merge check's lost-work tests on Windows (roadmap 2010)
+
+- **Question:** why did two tests of `tools/paddock-dev/tests/it/merged_intake.rs` reach the 15-minute guard, and what do they cost now?
+- **Where:** the Windows runner. Before: the whole test run of trial 15113 (job 100347). After: only this file, all 70 tests at the same time, each once.
+
+| | Before (15113, busy) | One builds the fixture, one case per test (15137, two jobs compiled beside it) | The fixture packed too (15148, no other job) |
+| --- | --- | --- | --- |
+| Tests | 16 | 70 | 70 |
+| The build of the fixture | one for each test that found none; not timed | one, 90 s | one, 63 s |
+| Longest test | stopped at 900 s, twice; then 372 and 382 s | 471 s | 110 s |
+| The smallest tests | 270 to 304 s | 295 s | 69 s |
+| All times added up | 7,212 s | 10,185 s | 2,504 s |
+| The file by the clock | not known | 688 s | 162 s |
+
+- **How to read it:** the machine wasn't equally busy in the three runs, so the columns don't show how much one change brought. The times of the tests contain the wait for
+  the build.
+- **Where the time goes** (run 15140, 21 tests that print their times, the machine nearly idle): the build 46 s for about 330 git starts; 16 copies at the same
+  moment 4.5 to 5.6 s each, for 468 files; one `./dev` 2.4 s on average and 4.5 s at most; one git 0.16 s. The first `./dev` alone took 0.24 s.
+- **Result:** the copy was the largest part of what the smallest tests did after the wait, 5.5 of about 7 s. The packed fixture has 20 files.
+- **Not measured:** the packed fixture on a machine as busy as in 15113, and the time of a copy on a busy machine.

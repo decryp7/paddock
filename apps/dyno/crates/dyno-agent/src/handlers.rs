@@ -11,12 +11,13 @@ use dyno_core::forecast::{disk_full, DiskTrend};
 use dyno_core::health::{assess, HealthInput};
 use dyno_core::history::{downsample, top_consumers, window, Tier};
 use dyno_core::intel_lists::{EditError, EditOutcome, IntelEdit, NewSource};
+use dyno_core::issues::Counted;
 use dyno_core::jobs::JobSpec;
 use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::protocol::{AgentError, ErrorCode, History, LiveDetail, Message, PluginInfo, PluginState, Reply, Request};
 use dyno_core::read_at::{ReadAt, Wants};
 use dyno_core::recorder::CaptureReason;
-use dyno_core::report::{self, ReportDisk, ReportFormat, ReportInput, ReportIssue, SavedReport, ScorePoint, WeeklyReport};
+use dyno_core::report::{self, ReportAlarm, ReportDisk, ReportFormat, ReportInput, SavedReport, ScorePoint, WeeklyReport};
 use dyno_core::snapshot;
 use dyno_core::time::{Timestamp, DAY, HOUR};
 use std::path::Path;
@@ -837,6 +838,43 @@ fn health(shared: &Shared, wants: Wants) -> Result<dyno_core::health::HealthRepo
     Ok(report)
 }
 
+/// The alarms of (from, to], and the newest of them: one of the very millisecond the report is built still counts, and adjacent weeks never
+/// share one. The change log has every alarm, but not for long. From before that only the alerts of Dyno's own limits are kept.
+fn alarms_of(
+    s: &crate::store::Store,
+    from: Timestamp,
+    to: Timestamp,
+    now: Timestamp,
+) -> Result<(Reading<Counted<u32>>, Vec<ReportAlarm>), AgentError> {
+    let since = s.alarm_events_since(now).map_err(internal)?;
+    let came_up = s.alarms_came_up(from.max(since), to, report::MAX_LISTED).map_err(internal)?;
+    let (alerts, older) = s.alerts_between(from, to.min(since), report::MAX_LISTED).map_err(internal)?;
+    let mut gaps = Vec::new();
+    if from < since {
+        gaps.push(format!(
+            "Dyno keeps all alarms for at most {} days. Of the time before, it only has those of its own limits.",
+            crate::store::EVENT_KEEP_DAYS
+        ));
+    }
+    if came_up.damaged > 0 {
+        gaps.push(format!("Saved alarms that can't be read: {}.", came_up.damaged));
+    }
+    let newest = came_up.newest.into_iter().map(|c| ReportAlarm {
+        at: c.at,
+        severity: c.alarm.severity,
+        title: c.alarm.title,
+        detail: c.alarm.detail,
+    });
+    let older = older.into_iter().map(|a| ReportAlarm {
+        at: a.at,
+        severity: a.severity,
+        title: a.title,
+        detail: a.detail,
+    });
+    let count = came_up.count.saturating_add(alerts);
+    Ok((report::alarms_counted(count, &gaps), newest.chain(older).collect()))
+}
+
 /// The report for the seven days ending `weeks_ago` weeks before now, from what the store holds. A week with nothing in
 /// it is still a report (`nothing_to_report`).
 fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentError> {
@@ -866,17 +904,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         Some(live) => live,
         None => recorded(from, to, report::NO_SCORE)?,
     };
-    // (from, to]: an alert raised in the very millisecond the report is built still counts, and adjacent weeks never share one.
-    let (alerts, issues) = s.alerts_between(from, to, report::MAX_LISTED).map_err(internal)?;
-    let issues: Vec<ReportIssue> = issues
-        .into_iter()
-        .map(|a| ReportIssue {
-            at: a.at,
-            severity: a.severity,
-            title: a.title,
-            detail: a.detail,
-        })
-        .collect();
+    let (alarms, newest_alarms) = alarms_of(s, from, to, now)?;
     let seen = s.count_issues(dyno_core::issues::IssueKind::AppCrash, from, to).map_err(internal)?;
     let crashes = crashes(shared, s, seen, seen > 0, from, to)?;
     let disks = s
@@ -903,7 +931,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         score,
         score_before: recorded(from.minus(7 * DAY), from, report::NO_SCORE_BEFORE)?,
         crashes,
-        alerts,
+        alarms,
         score_trend: s
             .scores(from, to)
             .map_err(internal)?
@@ -911,7 +939,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
             .map(|(at, score)| ScorePoint { at, score })
             .collect(),
         disks,
-        issues,
+        newest_alarms,
         hardware: dyno_core::report::hardware_lines(
             &s.throttle_episodes(from).map_err(internal)?,
             from,
@@ -1022,6 +1050,69 @@ mod tests {
     use dyno_core::widgets::dashboard::{Thresholds, ValueTone};
     use dyno_core::widgets::{DashboardKind, DashboardWidget, Metric};
     use paddock_widgets::{Edit, Widget};
+
+    /// An alarm of Dyno's own limits stands in both tables. The change log has it with all others, so it counts there; of the time before
+    /// the log, only the own limits are known. What can't be read is said.
+    #[test]
+    fn the_alarms_of_a_week_come_from_the_log_and_of_before_it_from_the_own_limits() {
+        use dyno_core::alarms::{AlarmConfig, AlarmEngine};
+        use dyno_core::alerts::{Alert, AlertKind};
+        use dyno_core::health::Severity;
+        let store = crate::store::Store::memory().unwrap();
+        let now = Timestamp(1_000 * DAY);
+        let ago = |days: i64| now.minus(days * DAY);
+        let mut engine = AlarmEngine::new(AlarmConfig::default(), dyno_core::time::FixedZone::shared(0));
+        let mut raises = |key: &str, at| {
+            let raise = AlarmEvent::Raise {
+                rule: "r".into(),
+                key: key.into(),
+                severity: Severity::Warning,
+                title: key.into(),
+                detail: String::new(),
+                value: None,
+                metric: None,
+                ttl_ms: None,
+                at,
+            };
+            for change in engine.apply(raise) {
+                store.put_alarm_event(&change).unwrap();
+            }
+        };
+        let alerts = |name: &str, at| {
+            let alert = Alert {
+                id: name.into(),
+                at,
+                kind: AlertKind::LongHighCpu,
+                severity: Severity::Warning,
+                title: name.into(),
+                detail: String::new(),
+            };
+            store.put_alert(&alert).unwrap();
+        };
+        let week = |weeks: i64| {
+            let to = ago(7 * weeks);
+            let (alarms, newest) = alarms_of(&store, to.minus(7 * DAY), to, now).unwrap();
+            let titles: Vec<_> = newest.into_iter().map(|a| a.title).collect();
+            let why = alarms.value().and_then(|a| a.left_out.clone()).unwrap_or_default();
+            (alarms.value().map(|a| a.seen), why, titles)
+        };
+        assert_eq!(week(0), (Some(0), String::new(), vec![]));
+        assert_eq!(week(4).0, None, "a part is not kept, so none found is not none");
+
+        // Week 4 is from 35 to 28 days ago, and the log goes back 30. A row from before is only not deleted yet.
+        raises("not deleted yet", ago(32));
+        alerts("own limit, long ago", ago(32));
+        raises("own rule", ago(29));
+        alerts("own limit, in both", ago(1));
+        raises("own limit, in both", ago(1));
+        assert_eq!(week(0), (Some(1), String::new(), vec!["own limit, in both".to_owned()]));
+        let (seen, why, titles) = week(4);
+        assert_eq!((seen, titles), (Some(2), vec!["own rule".to_owned(), "own limit, long ago".into()]));
+        assert!(why.contains("at most 30 days"), "{why}");
+
+        store.exec_for_test("UPDATE alarm_events SET data = 'junk'");
+        assert_eq!(week(0), (Some(1), "Saved alarms that can't be read: 1.".to_owned(), vec![]));
+    }
 
     /// Dyno ADR 0034, P2-3: a request that read an alarm's change before another request changed and pushed it must not push it over
     /// the newer change: what a connected app is told last for the alarm is the state the engine ended in.
