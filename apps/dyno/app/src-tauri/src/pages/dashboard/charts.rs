@@ -1,6 +1,8 @@
 //! The two charts with a time axis: the history, and the free space of a drive. Each keeps its zoom while the readings are renewed.
 
+use super::model::{chosen_drive, restarts};
 use super::source::Source;
+use crate::data;
 use dyno_core::forecast::{DiskTrend, Forecast};
 use dyno_core::history::HistoryRange;
 use dyno_core::protocol::{History, TimelineEventKind};
@@ -18,7 +20,7 @@ const KINDS: [TimelineEventKind; 3] = [TimelineEventKind::Alert, TimelineEventKi
 
 /// What a chart shows of the history.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shows {
+pub(super) enum Of {
     /// The load and the memory, with what has happened.
     Load,
     /// The free space of the chosen drive.
@@ -27,23 +29,23 @@ pub(super) enum Shows {
 
 /// A chart that takes the history of the range that the person chose.
 pub(super) struct Past {
-    shows: Shows,
+    of: Of,
     chart: Entity<Chart>,
     /// What stands in the chart now: the history with its range, and the drive.
-    now: Option<(Rc<History>, HistoryRange, usize)>,
+    now: Option<(Rc<History>, HistoryRange, Option<String>)>,
 }
 
 impl Past {
-    pub fn new(shows: Shows, zone: &TimeZone, source: &Entity<Source>, cx: &mut Context<Self>) -> Self {
+    pub fn new(of: Of, zone: &TimeZone, source: &Entity<Source>, cx: &mut Context<Self>) -> Self {
         let axis = cx.new(|_| Axis::new(0, 1).in_zone(zone.clone()));
-        let chart = cx.new(|cx| match shows {
-            Shows::Load => Chart::new("Processor and memory", axis, cx)
+        let chart = cx.new(|cx| match of {
+            Of::Load => Chart::new("Processor and memory", axis, cx)
                 .scale(Scale::Zero(Some(100.0)))
                 .measure(Measure::percent())
                 .kinds(kinds()),
-            Shows::Free => Chart::new("Free space", axis, cx).measure(Measure::bytes(Thousand::Storage, "")),
+            Of::Free => Chart::new("Free space", axis, cx).measure(Measure::bytes(Thousand::Storage, "")),
         });
-        let mut this = Self { shows, chart, now: None };
+        let mut this = Self { of, chart, now: None };
         this.take(source, cx);
         cx.observe(source, |this, source, cx| this.take(&source, cx)).detach();
         this
@@ -52,20 +54,22 @@ impl Past {
     /// The history as it is now. The part that the person zoomed to stays, unless they chose another range or drive.
     fn take(&mut self, source: &Entity<Source>, cx: &mut Context<Self>) {
         let known = &source.read(cx).known;
-        let (range, drive) = (known.chosen.range, known.chosen.drive);
-        let Some(history) = known.history().and_then(|h| h.last()).cloned() else {
+        let (range, drive) = (known.chosen.range, known.chosen.drive.clone());
+        // The widget around the chart says when it is an old one.
+        let shows = known.history().shows(&data::standing(cx));
+        let (data::Shows::Now(history) | data::Shows::Renews(history, _) | data::Shows::Old(history, ..)) = shows else {
             return;
         };
-        let same = |(h, r, d): &(Rc<History>, HistoryRange, usize)| Rc::ptr_eq(h, &history) && (*r, *d) == (range, drive);
-        if self.now.as_ref().is_some_and(same) {
+        let history = history.clone();
+        let chosen = |r: HistoryRange, d: &Option<String>| r == range && *d == drive;
+        if self.now.as_ref().is_some_and(|(h, r, d)| Rc::ptr_eq(h, &history) && chosen(*r, d)) {
             return;
         }
-        let another = self.now.as_ref().is_none_or(|(_, r, d)| (*r, *d) != (range, drive));
-        let (lines, marks, to) = match self.shows {
-            Shows::Load => (load(&history), marks(&history), history.to.millis()),
-            Shows::Free => {
-                let trends = &history.disk_trends;
-                let lines = trends.get(drive).or(trends.first()).map(free).unwrap_or_default();
+        let another = self.now.as_ref().is_none_or(|(_, r, d)| !chosen(*r, d));
+        let (lines, marks, to) = match self.of {
+            Of::Load => (load(&history), marks(&history), history.to.millis()),
+            Of::Free => {
+                let lines = chosen_drive(&history, drive.as_deref()).map(free).unwrap_or_default();
                 let to = lines.iter().filter_map(|l| Some(l.last()?.at)).fold(history.to.millis(), i64::max);
                 (lines, Vec::new(), to)
             }
@@ -128,14 +132,23 @@ fn load(history: &History) -> Vec<Line> {
 }
 
 fn marks(history: &History) -> Vec<Mark> {
+    let place = |kind| KINDS.iter().position(|k| *k == kind);
     let mark = |e: &dyno_core::protocol::TimelineEvent| {
         Some(Mark {
             at: e.at.millis(),
-            kind: KINDS.iter().position(|k| *k == e.kind)?,
+            kind: place(e.kind)?,
             name: e.label.clone().into(),
         })
     };
-    history.events.iter().filter_map(mark).collect()
+    let happened = history.events.iter().filter(|e| e.kind != TimelineEventKind::Boot).filter_map(mark);
+    let restart = |at| {
+        Some(Mark {
+            at,
+            kind: place(TimelineEventKind::Boot)?,
+            name: "The computer was started".into(),
+        })
+    };
+    happened.chain(restarts(history).filter_map(restart)).collect()
 }
 
 /// What was free, and where that leads to. The way to a day far away is shown only so far that the past can still be seen.

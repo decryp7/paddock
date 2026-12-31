@@ -1,10 +1,12 @@
-use super::super::facts::Answer;
+use super::super::facts::Found;
 use super::*;
+use crate::data::{made, Answer, Live};
+use crate::dto::CommandError;
 use crate::testrig::{alert, live};
 use dyno_core::activity::ActivityEntry;
 use dyno_core::anomaly::Evidence;
 use dyno_core::baseline::{BaselineMetric, Judgement};
-use dyno_core::diagnosis::CauseKind;
+use dyno_core::diagnosis::{CauseKind, Diagnosis};
 use dyno_core::forecast::{DiskTrend, DiskTrendPoint};
 use dyno_core::hardware::Confidence;
 use dyno_core::health::{HealthReason, NotChecked};
@@ -23,7 +25,8 @@ fn known(change: impl FnOnce(&mut LiveUpdate)) -> Known {
     update.system.at = Timestamp(NOW);
     change(&mut update);
     let mut known = Known::default();
-    known.heard(update);
+    known.now.came(made::answer(1, Ok(update)));
+    known.heard(&made::standing(1));
     known
 }
 
@@ -31,8 +34,12 @@ fn region() -> Region {
     Region::new("en-GB").unwrap()
 }
 
+fn at(widget: &DashboardWidget, known: &Known, standing: &Standing) -> Stands {
+    state(widget, known, standing, &TimeZone::UTC, &region())
+}
+
 fn stands(kind: DashboardKind, metric: Metric, known: &Known) -> Stands {
-    state(&DashboardWidget::new(kind, metric), known, &region())
+    at(&DashboardWidget::new(kind, metric), known, &made::standing(1))
 }
 
 fn shown(kind: DashboardKind, known: &Known) -> Shown {
@@ -51,8 +58,8 @@ fn words_of(state: Stands) -> (String, String) {
     }
 }
 
-fn came(known: &mut Known, topic: Topic, answer: Answer) {
-    known.came(topic, HistoryRange::Day, Ok(answer));
+fn came(known: &mut Known, topic: Topic, answer: Found) {
+    known.came(topic, HistoryRange::Day, made::answer(1, Ok(answer)));
 }
 
 fn plain(text: impl AsRef<str>) -> String {
@@ -79,7 +86,7 @@ fn a_widget_without_a_reading_says_why() {
 #[test]
 fn a_question_without_an_answer_says_so_and_asks_again() {
     let mut known = known(|_| {});
-    let refused = || Err(CommandError::unavailable());
+    let refused = || made::answer(1, Err(CommandError::internal("No answer.")));
     known.came(Topic::Anomalies, HistoryRange::Day, refused());
     let state = stands(DashboardKind::Issues, Metric::CpuTotal, &known);
     let Some(WidgetState::Error {
@@ -88,19 +95,17 @@ fn a_question_without_an_answer_says_so_and_asks_again() {
     else {
         panic!("it says what is wrong")
     };
-    assert_eq!(
-        (title, next.action),
-        (CommandError::unavailable().message, Act::Ask(Topic::Anomalies))
-    );
+    assert_eq!((title, next.action), ("No answer.".into(), Act::Ask(&[Topic::Anomalies])));
     // An answer from before stays, and is said to be old.
-    came(&mut known, Topic::Alerts, Answer::Alerts(vec![alert("a")]));
-    came(&mut known, Topic::Activities, Answer::Activities(Vec::new()));
+    came(&mut known, Topic::Alerts, Found::Alerts(vec![alert("a")]));
+    came(&mut known, Topic::Activities, Found::Activities(Vec::new()));
     known.came(Topic::Alerts, HistoryRange::Day, refused());
     let state = stands(DashboardKind::Events, Metric::CpuTotal, &known);
     assert!(matches!(
         state,
         Some(WidgetState::Ready {
-            stale_since: Some(NOW),
+            value: Shown::Old(..),
+            stale_since: Some(_),
             ..
         })
     ));
@@ -110,7 +115,8 @@ fn a_question_without_an_answer_says_so_and_asks_again() {
 fn a_value_stands_with_its_unit_its_part_and_its_warning() {
     let known = known(|u| u.system.cpu.total = 91.4);
     let mut widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::CpuTotal);
-    let number = |widget: &DashboardWidget| match state(widget, &known, &Region::new("de-DE").unwrap()) {
+    let number = |widget: &DashboardWidget| match state(widget, &known, &made::standing(1), &TimeZone::UTC, &Region::new("de-DE").unwrap())
+    {
         Some(WidgetState::Ready {
             value: Shown::Number(number),
             ..
@@ -237,7 +243,10 @@ fn week(score: Option<u32>, score_change: i32) -> WeeklyReport {
 
 #[test]
 fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
-    let of = |report: &HealthReport, week: Option<&WeeklyReport>| score(report, week, Timestamp(NOW), &region());
+    let of = |report: &HealthReport, week: Option<&WeeklyReport>| {
+        let week = week.map_or(Shows::Unasked, Shows::Now);
+        score(report, week, Timestamp(NOW), &region())
+    };
     let score = of(&report(), Some(&week(Some(70), -4)));
     assert_eq!(plain(&score.said), "Health score 60 of 100, Fair, 2 facts not checked");
     let trend = "−4 vs last week. Held at fair by an active warning alarm. Performance alone: 88.";
@@ -290,7 +299,7 @@ fn a_diagnosis_runs_only_when_asked_for_and_keeps_its_last_answer() {
         headline: "Too busy".into(),
         causes: vec![cause("One"), cause("Two")],
     };
-    came(&mut known, Topic::Diagnosis, Answer::Diagnosis(answer));
+    came(&mut known, Topic::Diagnosis, Found::Diagnosis(answer));
     known.soon(Topic::Diagnosis);
     assert!(known.due(std::time::Instant::now()).contains(&Topic::Diagnosis));
     let state = stands(DashboardKind::Diagnosis, Metric::CpuTotal, &known);
@@ -314,20 +323,20 @@ fn events_stand_with_the_newest_first() {
         title: title.into(),
         detail: String::new(),
     };
-    came(&mut known, Topic::Activities, Answer::Activities(Vec::new()));
+    came(&mut known, Topic::Activities, Found::Activities(Vec::new()));
     let half = stands(DashboardKind::Events, Metric::CpuTotal, &known);
     assert!(half.is_none(), "the alerts are not known yet");
-    came(&mut known, Topic::Alerts, Answer::Alerts(Vec::new()));
+    came(&mut known, Topic::Alerts, Found::Alerts(Vec::new()));
     let none = words_of(stands(DashboardKind::Events, Metric::CpuTotal, &known));
     assert_eq!(none.0, "Nothing has happened yet");
     came(
         &mut known,
         Topic::Activities,
-        Answer::Activities(vec![note(5, "old"), note(9, "new")]),
+        Found::Activities(vec![note(5, "old"), note(9, "new")]),
     );
     let mut full = alert("full");
     (full.at, full.title) = (Timestamp(7), "full".into());
-    came(&mut known, Topic::Alerts, Answer::Alerts(vec![full]));
+    came(&mut known, Topic::Alerts, Found::Alerts(vec![full]));
     let Shown::Events(all, more) = shown(DashboardKind::Events, &known) else {
         panic!("events")
     };
@@ -363,10 +372,19 @@ fn the_history_says_what_happened_and_which_drive_fills_up() {
     let quiet = history(|_| {});
     assert_eq!(happened(&quiet, &region()), "No alerts, restarts or network changes in this range.");
     use TimelineEventKind as K;
-    let busy = history(|h| h.events = [K::Boot, K::Alert, K::Alert].map(event).into());
+    // The list of the starts goes back further than the range.
+    let start = |at| dyno_core::protocol::BootRecord {
+        at: Timestamp(at),
+        boot_secs: None,
+        ready_secs: None,
+    };
+    let busy = history(|h| {
+        h.from = Timestamp(100);
+        h.events = [K::Alert, K::Alert].map(event).into();
+        h.boots = [500, 50].map(start).into();
+    });
     assert_eq!(plain(happened(&busy, &region())), "2 alerts and 1 restart in this range.");
-    assert_eq!(words_of(trend(&quiet, 0, &region()).err().map(Into::into)).0, "No drives measured");
-    let drive = |disk: &str, forecast| DiskTrend {
+    let one = |disk: &str, forecast| DiskTrend {
         disk: disk.into(),
         total: 2_000_000_000,
         points: vec![DiskTrendPoint {
@@ -376,16 +394,17 @@ fn the_history_says_what_happened_and_which_drive_fills_up() {
         forecast,
     };
     let drives = history(|h| {
-        h.disk_trends = vec![drive("A", Forecast::NotFilling), drive("B", Forecast::FullInDays(11.6))];
+        h.disk_trends = vec![one("A", Forecast::NotFilling), one("B", Forecast::FullInDays(11.6))];
     });
-    let shown = |at| match trend(&drives, at, &region()) {
-        Ok(Shown::Trend(drive)) => (drive.at, drive.forecast.clone(), drive.tone, plain(&drive.free)),
-        _ => panic!("a drive"),
+    let shown = |chosen| {
+        let drive = drive(chosen_drive(&drives, chosen).unwrap(), &region());
+        (plain(drive.forecast), drive.tone, plain(drive.free))
     };
     let free = "500 MB free of 2 GB";
-    assert_eq!(shown(1), (1, "Full in about 12\u{a0}days".into(), Tone::Warning, free.into()));
+    assert_eq!(shown(Some("B")), ("Full in about 12 days".into(), Tone::Warning, free.into()));
     // The chosen drive was taken away.
-    assert_eq!(shown(5), (0, "Not filling up".into(), Tone::Good, free.into()));
+    assert_eq!(shown(Some("C")), ("Not filling up".into(), Tone::Good, free.into()));
+    assert_eq!(shown(None).1, Tone::Good);
 }
 
 #[test]
@@ -397,19 +416,155 @@ fn an_answer_never_counts_for_another_range() {
             cpu_avg: 2.0,
             memory_avg: 0,
         };
-        Answer::History(Box::new(history(|h| h.top_consumers = vec![consumer])))
+        Found::History(Box::new(history(|h| h.top_consumers = vec![consumer])))
     };
-    known.came(Topic::History, HistoryRange::Week, Ok(one("week")));
-    assert!(stands(DashboardKind::Consumers, Metric::CpuTotal, &known).is_none());
-    known.came(Topic::History, HistoryRange::Day, Ok(one("day")));
+    let now = made::standing(1);
+    let first = |known: &Known| match known.history().shows(&now) {
+        Shows::Now(history) => Some(consumers(history, &region())[0].name.clone()),
+        _ => None,
+    };
+    known.came(Topic::History, HistoryRange::Week, made::answer(1, Ok(one("week"))));
+    assert_eq!(first(&known), None);
+    known.came(Topic::History, HistoryRange::Day, made::answer(1, Ok(one("day"))));
     known.chosen.range = HistoryRange::Week;
-    let Shown::Consumers { apps, now: false, .. } = shown(DashboardKind::Consumers, &known) else {
-        panic!("of the range")
-    };
-    assert_eq!(apps[0].name, "week");
+    assert_eq!(first(&known).as_deref(), Some("week"));
+    assert!(matches!(shown(DashboardKind::Consumers, &known), Shown::Consumers(None, "7 d")));
     known.chosen.busiest_now = true;
-    let now = shown(DashboardKind::Consumers, &known);
-    assert!(matches!(now, Shown::Consumers { now: true, .. }));
+    assert!(matches!(shown(DashboardKind::Consumers, &known), Shown::Consumers(Some(_), _)));
+}
+
+/// Reviews 311, 316: what is old says so, and "nothing" of an old answer is not said at all.
+#[test]
+fn an_old_answer_never_stands_for_what_is_so_now() {
+    let mut known = known(|_| {});
+    came(&mut known, Topic::Anomalies, Found::Anomalies(Vec::new()));
+    came(&mut known, Topic::Activities, Found::Activities(Vec::new()));
+    came(&mut known, Topic::Alerts, Found::Alerts(Vec::new()));
+    let kinds = [DashboardKind::Issues, DashboardKind::Events];
+    let is_empty = |state: &Stands| matches!(state, Some(WidgetState::Empty { .. }));
+    for kind in kinds {
+        assert!(is_empty(&stands(kind, Metric::CpuTotal, &known)), "{kind:?}");
+        let widget = DashboardWidget::new(kind, Metric::CpuTotal);
+        for standing in [made::away(1, "It is away."), made::standing(2)] {
+            let state = at(&widget, &known, &standing);
+            assert!(matches!(state, Some(WidgetState::Error { .. })), "{kind:?}");
+        }
+    }
+    let refused = || made::answer(1, Err(CommandError::internal("No answer.")));
+    known.came(Topic::Anomalies, HistoryRange::Day, refused());
+    known.came(Topic::Alerts, HistoryRange::Day, refused());
+    for kind in kinds {
+        assert_eq!(words_of(stands(kind, Metric::CpuTotal, &known)).0, "No answer.");
+    }
+}
+
+/// A value of the readings is an old one while the agent is away, and the page above says why.
+#[test]
+fn every_value_of_the_readings_is_old_while_the_agent_is_away() {
+    let known = known(|_| {});
+    for kind in [DashboardKind::BigNumber, DashboardKind::TopProcesses, DashboardKind::Diagnosis] {
+        let widget = DashboardWidget::new(kind, Metric::CpuTotal);
+        let old = |standing| match at(&widget, &known, &standing) {
+            Some(WidgetState::Ready { stale_since, .. }) => stale_since.is_some(),
+            _ => panic!("{kind:?} has a value"),
+        };
+        assert_eq!(
+            [old(made::standing(1)), old(made::away(1, "It is away."))],
+            [false, true],
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn what_is_usual_is_not_said_from_an_old_answer() {
+    let overview = Box::new(BaselineOverview {
+        at: Timestamp(NOW),
+        learning: Learning::Ready { days: 14 },
+        items: Vec::new(),
+    });
+    let mut live = Live::default();
+    live.came(made::answer(1, Ok(overview)));
+    let said = |live: &Live<Box<BaselineOverview>>, standing| is_usual(live.shows(&standing).map(|v| &**v), &TimeZone::UTC, &region());
+    let Some(Usual::Line(line)) = said(&live, made::standing(1)) else {
+        panic!("a line")
+    };
+    assert!(line.starts_with("Everything looks usual"));
+    assert_eq!(said(&live, made::away(1, "It is away.")), None);
+    let refused: Answer<Box<BaselineOverview>> = made::answer(1, Err(CommandError::internal("No answer.")));
+    live.came(refused);
+    let Some(Usual::Line(line)) = said(&live, made::standing(1)) else {
+        panic!("a line")
+    };
+    assert!(
+        line.starts_with("Whether this is usual is not known since ") && line.contains("No answer."),
+        "{line}"
+    );
+}
+
+/// The helper is what is missing, not the sensor.
+#[test]
+fn a_temperature_that_only_the_helper_reads_says_so() {
+    let state = |via: ReadVia| {
+        let known = known(|u| u.via.temperatures = via);
+        stands(DashboardKind::BigNumber, Metric::Temperature, &known)
+    };
+    assert_eq!(words_of(state(ReadVia::Local)).0, "Not available on this computer");
+    let helper = state(ReadVia::needs_admin("The sensors"));
+    assert!(matches!(
+        helper,
+        Some(WidgetState::Ready {
+            value: Shown::Via(None, ReadVia::NeedsHelper { .. }),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_battery_says_how_it_is_used() {
+    use dyno_core::metrics::BatterySample;
+    let word = |source, charge| {
+        let battery = BatterySample {
+            charge,
+            source,
+            health: 90.0,
+            cycles: None,
+            seconds_to_empty: None,
+        };
+        let known = known(|u| u.system.battery = Reading::Available(battery));
+        let widget = DashboardWidget::new(DashboardKind::BigNumber, Metric::Battery);
+        match at(&widget, &known, &made::standing(1)) {
+            Some(WidgetState::Ready {
+                value: Shown::Number(number),
+                ..
+            }) => number.more,
+            _ => panic!("a number"),
+        }
+    };
+    let words = [(PowerSource::Battery, 80.0), (PowerSource::Ac, 80.0), (PowerSource::Ac, 100.0)].map(|(s, c)| word(s, c));
+    assert_eq!(words, ["On battery", "Plugged in", "Full"].map(Some));
+}
+
+/// A computer that doesn't tell the load of each core.
+#[test]
+fn a_processor_without_cores_says_nothing_of_them() {
+    let known = known(|u| u.system.cpu.per_core.clear());
+    let Shown::Cpu(cpu) = shown(DashboardKind::Cpu, &known) else {
+        panic!("the processor")
+    };
+    assert_eq!(cpu.heat, None);
+    let heat = words_of(stands(DashboardKind::Heatmap, Metric::CpuPerCore, &known));
+    assert_eq!(heat.0, "Not available on this computer");
+}
+
+#[test]
+fn the_title_says_what_dyno_itself_needs() {
+    let mut update = live(0.44);
+    update.system.uptime_secs = 7_200;
+    update.overhead.agent_memory = 45 << 20;
+    let said = about(Shows::Now(&update), &region());
+    assert_eq!(said.iter().map(plain).collect::<Vec<_>>(), ["On for 2 h", "Dyno: 0.4 % CPU, 45 MB"]);
+    assert!(about(Shows::Old(&update, jiff::Timestamp::now(), Trouble::Away("".into())), &region()).is_empty());
 }
 
 #[test]

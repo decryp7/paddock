@@ -27,6 +27,8 @@ pub(crate) struct Pulse {
     told: Option<String>,
     /// The person asked for a new connection. What belongs to making it is no news.
     trying: bool,
+    /// The agent ran once.
+    ran: bool,
 }
 
 impl Pulse {
@@ -40,12 +42,23 @@ impl Pulse {
             status: None,
             told: None,
             trying: false,
+            ran: false,
         }
     }
 
     /// Why nothing current is there, as the pages were told. `None`: something is there or on its way.
     pub(crate) fn trouble(&self) -> Option<&str> {
         self.told.as_deref()
+    }
+
+    /// Why nobody answers now, whether or not somebody watches the readings. `None`: the agent runs, or starts for the first time.
+    pub(crate) fn away(&self) -> Option<String> {
+        let away = match self.status.as_ref()?.state {
+            AgentState::Running => false,
+            AgentState::Starting => self.ran,
+            AgentState::Restarting | AgentState::Failed => true,
+        };
+        (away || self.is_down()).then(|| self.why())
     }
 
     /// A page begins to watch, and none did before: the agent sent nothing until now, and that is no silence.
@@ -82,7 +95,7 @@ impl Pulse {
         }
         match after.state {
             AgentState::Running => {
-                (self.heard, self.told) = (false, None);
+                (self.heard, self.told, self.ran) = (false, None, true);
                 self.waits(now);
                 None
             }

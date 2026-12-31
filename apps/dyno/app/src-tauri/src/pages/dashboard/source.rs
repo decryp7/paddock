@@ -1,39 +1,69 @@
 //! Asks the engine for what the widgets in view show.
 
-use super::facts::{Answer, Known, Topic};
+use super::facts::{Chosen, Found, Known, Topic};
 use super::model::EVENTS;
-use crate::data::{self, Missed};
+use crate::data::{self, Answer, Asker, Live};
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alerts::Alert;
+use dyno_core::diagnosis::Diagnosis;
 use dyno_core::history::HistoryRange;
-use dyno_core::protocol::{LiveUpdate, Reply, Request};
+use dyno_core::protocol::{LiveDetail, Reply, Request};
 use dyno_core::widgets::DashboardWidget;
-use gpui::{App, Context, Entity, Subscription};
+use gpui::{App, Context, Entity, Global, Subscription};
+
+/// What stays while another page is open.
+struct Left {
+    chosen: Chosen,
+    diagnosis: Live<Diagnosis>,
+}
+
+impl Global for Left {}
 
 /// What the page knows, and the way to more.
 pub(super) struct Source {
     pub known: Known,
-    _hears: [Subscription; 4],
+    asker: Asker,
+    _hears: [Subscription; 2],
 }
 
 impl Source {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let link = data::link(cx).clone();
+        // The readings are the clock too: without them there is nobody to ask.
+        let then = |source: &mut Self, cx: &mut Context<Self>| {
+            source.known.heard(&data::standing(cx));
+            source.asks(cx);
+        };
+        let now = Live::new(
+            LiveDetail::Summary,
+            cx,
+            |source: &mut Self| &mut source.known.now,
+            |update| Some(update.clone()),
+            then,
+        );
+        let mut known = Known::default();
+        known.now = now;
+        if cx.has_global::<Left>() {
+            let left = cx.remove_global::<Left>();
+            (known.chosen, known.diagnosis) = (left.chosen, left.diagnosis);
+        }
+        cx.on_release(|source, cx| {
+            let known = &mut source.known;
+            let (chosen, diagnosis) = (std::mem::take(&mut known.chosen), std::mem::take(&mut known.diagnosis));
+            cx.set_global(Left { chosen, diagnosis });
+        })
+        .detach();
         Self {
-            known: Known::default(),
+            known,
+            asker: Asker::new(cx, |source: &mut Self, cx| {
+                source.known.anew();
+                source.asks(cx);
+            }),
             _hears: [
-                cx.subscribe(&link, |source, _, update: &LiveUpdate, cx| {
-                    source.known.heard(update.clone());
-                    // The readings are the clock too: without them there is nobody to ask.
-                    source.asks(cx);
-                    cx.notify();
+                data::news(cx, |source: &mut Self, _: Answer<Alert>, cx| {
+                    source.happens(&[Topic::Alerts, Topic::Health], cx);
                 }),
-                cx.subscribe(&link, |source, _, _: &Alert, cx| {
-                    source.happens(&[Topic::Alerts, Topic::Health], cx)
-                }),
-                cx.subscribe(&link, |source, _, _: &ActivityEntry, cx| source.happens(&[Topic::Activities], cx)),
-                cx.subscribe(&link, |source, _, _: &Missed, cx| {
-                    source.happens(&[Topic::Alerts, Topic::Activities, Topic::Health], cx);
+                data::news(cx, |source: &mut Self, _: Answer<ActivityEntry>, cx| {
+                    source.happens(&[Topic::Activities], cx);
                 }),
             ],
         }
@@ -67,10 +97,10 @@ impl Source {
     fn asks(&mut self, cx: &mut Context<Self>) {
         for topic in self.known.due(cx.background_executor().now()) {
             let range = self.known.chosen.range;
-            let answer = data::ask(question(topic, range, self.known.paths()), read, cx);
+            let answer = self.asker.ask(question(topic, range, self.known.paths()), read, cx);
             cx.spawn(async move |source, cx| {
                 let answer = answer.await;
-                if let Err(e) = &answer {
+                if let Some(e) = answer.problem() {
                     log::warn!("the dashboard has no answer to {topic:?}: {} ({:?})", e.message, e.code);
                 }
                 let told = source.update(cx, |source, cx| {
@@ -88,10 +118,13 @@ impl Source {
     }
 }
 
-/// Asks for a topic again, from a button.
-pub(super) fn again(source: &Entity<Source>, topic: Topic, cx: &mut App) {
+/// Asks for these again, from a button. When nobody can be asked it makes a new connection.
+pub(super) fn again(source: &Entity<Source>, topics: &[Topic], cx: &mut App) {
+    if data::standing(cx).away().is_some() {
+        return data::again(cx);
+    }
     source.update(cx, |source, cx| {
-        source.happens(&[topic], cx);
+        source.happens(topics, cx);
         cx.notify();
     });
 }
@@ -114,17 +147,17 @@ fn question(topic: Topic, range: HistoryRange, paths: &[String]) -> Request {
     }
 }
 
-fn read(reply: Reply) -> Option<Answer> {
+fn read(reply: Reply) -> Option<Found> {
     Some(match reply {
-        Reply::Health(v) => Answer::Health(v),
-        Reply::Report(v) => Answer::Week(v),
-        Reply::Diagnosis(v) => Answer::Diagnosis(v),
-        Reply::Anomalies(v) => Answer::Anomalies(v),
-        Reply::Activities(v) => Answer::Activities(v),
-        Reply::Alerts(v) => Answer::Alerts(v),
-        Reply::Baselines(v) => Answer::Usual(v),
-        Reply::CounterValues(v) => Answer::Counters(v),
-        Reply::History(v) => Answer::History(v),
+        Reply::Health(v) => Found::Health(v),
+        Reply::Report(v) => Found::Week(v),
+        Reply::Diagnosis(v) => Found::Diagnosis(v),
+        Reply::Anomalies(v) => Found::Anomalies(v),
+        Reply::Activities(v) => Found::Activities(v),
+        Reply::Alerts(v) => Found::Alerts(v),
+        Reply::Baselines(v) => Found::Usual(v),
+        Reply::CounterValues(v) => Found::Counters(v),
+        Reply::History(v) => Found::History(v),
         _ => return None,
     })
 }
@@ -132,7 +165,8 @@ fn read(reply: Reply) -> Option<Answer> {
 /// So that a test can put an answer where the engine has none.
 #[cfg(test)]
 impl Source {
-    pub fn answer(&mut self, topic: Topic, answer: Result<Answer, crate::dto::CommandError>, cx: &mut Context<Self>) {
+    pub fn answer(&mut self, topic: Topic, answer: Result<Found, crate::dto::CommandError>, cx: &mut Context<Self>) {
+        let answer = data::said(answer, cx);
         self.known.came(topic, self.known.chosen.range, answer);
         cx.notify();
     }

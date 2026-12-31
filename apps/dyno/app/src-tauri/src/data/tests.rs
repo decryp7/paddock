@@ -1,11 +1,10 @@
 use super::*;
 use crate::app::tests::Stage;
-use crate::dto::AgentState;
 use crate::testrig::{alert, live};
 use dyno_core::protocol::Overhead;
 use dyno_platform::fake::SampleHold;
 use gpui::test_support::Page;
-use gpui::{div, InteractiveElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
+use gpui::{div, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
 use paddock_desktop::windows;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +36,7 @@ fn probe(stage: &Stage) -> Page {
                     cx,
                     |page: &mut Probe| &mut page.0,
                     |u| Some(u.overhead.agent_cpu),
+                    |_, _| {},
                 ))
             })
         })
@@ -81,16 +81,16 @@ fn pass(stage: &Stage, seconds: u64) {
     }
 }
 
-/// What the link says of one kind from now on.
+/// What the pages hear of one kind from now on.
 fn hears<K: Clone + 'static>(stage: &Stage) -> Rc<RefCell<Vec<K>>>
 where
-    Link: EventEmitter<K>,
+    News: EventEmitter<K>,
 {
     let heard: Rc<RefCell<Vec<K>>> = Rc::default();
     let keeps = heard.clone();
     stage.cx.update(|cx| {
-        let link = link(cx).clone();
-        cx.subscribe(&link, move |_, news: &K, _| keeps.borrow_mut().push(news.clone()))
+        let news = link(cx).read(cx).news.clone();
+        cx.subscribe(&news, move |_, news: &K, _| keeps.borrow_mut().push(news.clone()))
             .detach();
     });
     heard
@@ -99,24 +99,27 @@ where
 #[gpui::test]
 fn a_page_hears_only_what_it_asked_for(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    let (alerts, wakes) = (hears::<Alert>(&stage), hears::<WakesView>(&stage));
+    let (alerts, wakes) = (hears::<Answer<Alert>>(&stage), hears::<Answer<WakesView>>(&stage));
     tell(&stage, Push::Alert(Box::new(alert("full"))));
     tell(&stage, Push::WidgetLayout(DynoSurface::Dashboard));
-    assert!(alerts.borrow().iter().any(|a| a.id == "full"));
+    assert!(alerts
+        .borrow()
+        .iter()
+        .any(|a| Outcome(a.clone()).into_result().unwrap().id == "full"));
     assert!(wakes.borrow().is_empty());
 }
 
 #[gpui::test]
-fn a_full_bridge_tells_the_pages_that_something_is_missing(cx: &mut TestAppContext) {
+fn a_full_bridge_has_everything_asked_for_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    let (alerts, missed) = (hears::<Alert>(&stage), hears::<Missed>(&stage));
+    let (alerts, missed) = (hears::<Answer<Alert>>(&stage), hears::<Anew>(&stage));
     let front = stage.cx.read(|cx| link(cx).read(cx).front());
     for at in 0..bridge::MOST + 3 {
         front.tell(Push::Alert(Box::new(alert(&at.to_string()))));
     }
     stage.cx.run_until_parked();
     assert_eq!(alerts.borrow().len(), bridge::MOST);
-    assert_eq!(missed.borrow().iter().map(|m| m.alerts).collect::<Vec<_>>(), [3]);
+    assert_eq!(*missed.borrow(), [Anew { another: false }]);
 }
 
 #[gpui::test]
@@ -158,7 +161,13 @@ fn a_value_that_stays_away_from_the_readings_is_shown_as_old(cx: &mut TestAppCon
         windows::show("probe", WindowOptions::default(), cx, |_, cx| {
             cx.new(|cx| {
                 let read = |u: &LiveUpdate| u.processes.as_ref().map(|all| all.len() as f32);
-                Probe(Live::new(LiveDetail::Processes, cx, |page: &mut Probe| &mut page.0, read))
+                Probe(Live::new(
+                    LiveDetail::Processes,
+                    cx,
+                    |page: &mut Probe| &mut page.0,
+                    read,
+                    |_, _| {},
+                ))
             })
         })
     });
@@ -257,12 +266,12 @@ fn try_again_on_a_silent_link_connects_anew_and_its_words_stay(cx: &mut TestAppC
     let hold = silence(&stage);
     pass(&stage, stage.shell().sampling_interval().as_secs() * 5 + 2);
     assert!(page.shows("used-reason"));
-    let states = hears::<AgentStatus>(&stage);
+    let before = stage.link().connection();
     page.click("used-again");
     assert!(page.shows("used-0") && page.shows("used-reason"), "until something comes");
     stage.until("a new connection is there", || {
-        let states: Vec<_> = states.borrow().iter().map(|s| s.state).collect();
-        states.contains(&AgentState::Restarting) && states.last() == Some(&AgentState::Running)
+        let now = stage.link().connection();
+        now.is_some() && now != before
     });
     assert!(page.shows("used-0") && page.shows("used-reason"));
     drop(hold);
@@ -326,9 +335,11 @@ fn count(reply: Reply) -> Option<usize> {
 #[gpui::test]
 fn an_answer_of_another_kind_is_an_error_in_words(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    assert!(answer(&stage, stage.cx.read(|cx| ask(Request::Jobs, count, cx))).is_ok());
-    let other = answer(&stage, stage.cx.read(|cx| ask(Request::Alerts { limit: 1 }, count, cx)));
-    assert!(other.unwrap_err().message.contains("another kind"));
+    assert!(answer(&stage, stage.cx.read(|cx| act(Request::Jobs, count, cx)))
+        .problem()
+        .is_none());
+    let other = answer(&stage, stage.cx.read(|cx| act(Request::Alerts { limit: 1 }, count, cx)));
+    assert!(other.into_result().unwrap_err().message.contains("another kind"));
 }
 
 #[gpui::test]
@@ -337,7 +348,9 @@ fn a_folder_question_holds_no_other_work_up(cx: &mut TestAppContext) {
     let (chosen, choice) = channel::<()>();
     let folder = stage.cx.read(|cx| beside(cx, move || Ok(choice.recv().is_ok())));
     // The person has not chosen yet.
-    assert!(answer(&stage, stage.cx.read(|cx| ask(Request::Jobs, count, cx))).is_ok());
+    assert!(answer(&stage, stage.cx.read(|cx| act(Request::Jobs, count, cx)))
+        .problem()
+        .is_none());
     chosen.send(()).unwrap();
     assert!(answer(&stage, folder).unwrap());
 }

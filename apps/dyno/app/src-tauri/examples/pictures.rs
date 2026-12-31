@@ -19,7 +19,7 @@ use dyno_agent::paths::Dirs;
 use dyno_agent::store::Store;
 use dyno_app_lib::agent_start::{Paces, Parts};
 use dyno_app_lib::shell::NoPixels;
-use dyno_app_lib::{app, data, pages, VERSION};
+use dyno_app_lib::{app, pages, VERSION};
 use dyno_core::history::{point_from, AppMinute, HistoryPoint, Tier};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::process::Measured;
@@ -218,12 +218,12 @@ fn with_dyno(scheme: Scheme, take: impl FnOnce(&mut Studio)) {
         settings::change_look(look, cx);
         cx.set_reduce_motion(true);
     });
-    let answers = |studio: &mut Studio| studio.update(|cx| data::link(cx).read(cx).started().link.connected());
+    let answers = |studio: &mut Studio| studio.update(|cx| app::link(cx).connected());
     while !answers(&mut studio) {
         lives(&mut studio, 1);
     }
     take(&mut studio);
-    let link = studio.update(|cx| data::link(cx).read(cx).started().link.clone());
+    let link = studio.update(|cx| app::link(cx));
     drop(studio);
     link.quit();
 }

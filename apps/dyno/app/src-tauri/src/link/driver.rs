@@ -324,6 +324,7 @@ impl Executor {
                     // First, so that whoever hears of the connection finds it.
                     let mut newest = lock(&self.link.connection);
                     let number = newest.as_ref().map_or(1, |c| c.number + 1);
+                    let agent = super::AgentRun(agent);
                     *newest = Some(super::Connection { agent, number });
                 }
                 *lock(&self.link.peer) = peer;

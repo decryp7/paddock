@@ -1,17 +1,22 @@
 //! A job of the agent, from the question to what it brought.
 
-use super::ask;
+use super::{act_on, Anew, Answer, Of, Outcome};
 use crate::app;
 use crate::dto::CommandError;
+use crate::link::AgentRun;
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
 use futures::channel::oneshot;
-use futures::future::{select, Either};
-use gpui::{App, AppContext, Subscription, Task};
-use paddock_desktop::jobs::{Ended, JobId, JobSnapshot, One};
+use futures::future::{select, Either, Shared};
+use futures::FutureExt;
+use gpui::{App, AppContext, AsyncApp, Entity, SharedString, Subscription, Task};
+use paddock_desktop::jobs::{self, Ended, JobId, JobSnapshot, One};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 /// The agent has begun it.
-#[must_use = "the job is cancelled when this is dropped"]
+#[must_use = "nobody waits for the job when this is dropped"]
 pub struct Begun<T> {
     /// For [`One`], which shows how far it is, with "Cancel".
     pub id: JobId,
@@ -20,22 +25,14 @@ pub struct Begun<T> {
 }
 
 /// Has the agent do `spec`. `read` takes the result apart; a result of another kind is an error. Whoever drops the task, or [`Begun`],
-/// cancels the job, also when the agent has not answered yet.
-/// The agent does the same work only once at a time, so two that ask for the same get one job, and one that cancels it does so for both.
+/// doesn't wait any more, also when the agent has not answered yet.
+/// The agent does the same work only once at a time, so two that ask for the same get one job. The last one that leaves cancels it.
 pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, cx: &mut App) -> Task<Result<Begun<T>, CommandError>> {
-    let started = ask(
-        Request::StartJob { spec },
-        |reply| match reply {
-            Reply::Job(job) => Some(JobSnapshot::from(*job)),
-            _ => None,
-        },
-        cx,
-    );
     let (tell, told) = oneshot::channel();
     // It goes on when nobody waits any more: somebody has to cancel the job then.
     cx.spawn(async move |cx| {
-        let job = match started.await {
-            Ok(job) => job,
+        let (job, of) = match begins(spec, cx).await {
+            Ok(begun) => begun,
             Err(e) => {
                 // Nobody waits for the reason any more.
                 let _ = tell.send(Err(e));
@@ -47,18 +44,19 @@ pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, c
         let ends = cx
             .foreground_executor()
             .spawn(async move { brought.await.unwrap_or_else(|_| Err(stopped())) });
-        let (ended, _hears) = cx.update(|cx| end_of(job, cx));
-        // Dropped here when nobody waits, and that cancels it below.
+        let (ended, _hears) = cx.update(|cx| {
+            waits(cx, |waits| waits.joins(of.clone()));
+            end_of(job, cx)
+        });
+        // Dropped here when nobody waits, and that is heard below.
         let _ = tell.send(Ok(Begun { id, ends }));
         let ended = match select(ended, brings.cancellation()).await {
             Either::Left((ended, _)) => ended,
-            Either::Right(_) => {
-                cx.update(|cx| app::jobs(cx).update(cx, |jobs, cx| jobs.cancel(id, cx)));
-                return;
-            }
+            Either::Right(_) => return cx.update(|cx| leaves(of, cx)),
         };
+        cx.update(|cx| waits(cx, |waits| waits.leaves(&of)));
         let result = match ended {
-            Ok(Ended::Done) => cx.update(|cx| result(id, read, cx)).await.map(Some),
+            Ok(Ended::Done) => cx.update(|cx| result(of, read, cx)).await.map(Some),
             Ok(Ended::Cancelled) => Ok(None),
             Ok(Ended::Failed(why) | Ended::Unknown(why)) => Err(CommandError::internal(why.to_string())),
             Err(_) => Err(stopped()),
@@ -69,6 +67,145 @@ pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, c
     .detach();
     cx.foreground_executor()
         .spawn(async move { told.await.unwrap_or_else(|_| Err(stopped())) })
+}
+
+/// So many cancelled jobs are remembered. Only an answer that was on its way when its job was cancelled needs them.
+const CANCELLED: usize = 64;
+
+/// Who waits for which job of the agent.
+#[derive(Default)]
+pub(super) struct Waits {
+    waiting: HashMap<Of<u64>, usize>,
+    /// The jobs that were cancelled here because nobody waited any more, and when the agent has heard of it.
+    cancelled: VecDeque<(Of<u64>, Shared<Task<()>>)>,
+}
+
+impl Waits {
+    fn joins(&mut self, job: Of<u64>) {
+        *self.waiting.entry(job).or_default() += 1;
+    }
+
+    /// `true`: it was the last one.
+    fn leaves(&mut self, job: &Of<u64>) -> bool {
+        let Some(waiting) = self.waiting.get_mut(job) else { return true };
+        *waiting -= 1;
+        let last = *waiting == 0;
+        if last {
+            self.waiting.remove(job);
+        }
+        last
+    }
+}
+
+fn waits<R>(cx: &mut App, change: impl FnOnce(&mut Waits) -> R) -> R {
+    super::link(cx).clone().update(cx, |link, _| change(&mut link.waits))
+}
+
+/// Somebody doesn't wait any more.
+fn leaves(of: Of<u64>, cx: &mut App) {
+    if !waits(cx, |waits| waits.leaves(&of)) {
+        return;
+    }
+    let done = act_on(of.clone(), |id| Request::CancelJob { id }, heard, cx);
+    let heard = cx.foreground_executor().spawn(async move {
+        if let Some(e) = done.await.problem() {
+            log::warn!("a job that nobody waits for could not be cancelled: {} ({:?})", e.message, e.code);
+        }
+    });
+    let heard = heard.shared();
+    // It goes on when it is not remembered any more.
+    cx.foreground_executor().spawn(heard.clone()).detach();
+    waits(cx, |waits| {
+        waits.cancelled.push_back((of, heard));
+        if waits.cancelled.len() > CANCELLED {
+            waits.cancelled.pop_front();
+        }
+    });
+}
+
+/// Not found: it ended meanwhile, and says so itself.
+fn heard(reply: Reply) -> Option<()> {
+    matches!(reply, Reply::JobCancelled(_)).then_some(())
+}
+
+/// Begins the job, or joins the one that does the same.
+async fn begins(spec: JobSpec, cx: &mut AsyncApp) -> Result<(JobSnapshot, Of<u64>), CommandError> {
+    let read = |reply| match reply {
+        Reply::Job(job) => Some(JobSnapshot::from(*job)),
+        _ => None,
+    };
+    let ask = |cx: &mut AsyncApp| cx.update(|cx| super::answer_to(Request::StartJob { spec: spec.clone() }, None, read, cx));
+    let mut answer = ask(cx).await;
+    loop {
+        let from = answer.from().cloned();
+        let job = Outcome(answer).into_result()?;
+        let Some(agent) = from else {
+            return Err(CommandError::internal("Dyno's agent was started again meanwhile. Try again."));
+        };
+        let of = Of::new(agent, job.id.0);
+        let is_same = |(cancelled, _): &&(Of<u64>, _)| *cancelled == of;
+        let cancelled = cx.update(|cx| waits(cx, |waits| waits.cancelled.iter().find(is_same).map(|(_, heard)| heard.clone())));
+        let Some(heard) = cancelled else { return Ok((job, of)) };
+        // The answer was on its way when the last one left that job. As soon as the agent has heard of that, it begins another one.
+        heard.await;
+        cx.update(|cx| waits(cx, |waits| waits.cancelled.retain(|(cancelled, _)| *cancelled != of)));
+        answer = ask(cx).await;
+    }
+}
+
+/// The agent's jobs, as the kit shows them.
+struct AgentsJobs {
+    /// The agent that the jobs in sight are from.
+    whose: Rc<RefCell<Option<AgentRun>>>,
+}
+
+impl jobs::Owner for AgentsJobs {
+    fn jobs(&self, cx: &mut App) -> Task<Result<Vec<JobSnapshot>, SharedString>> {
+        let read = |reply| match reply {
+            Reply::Jobs(all) => Some(all.into_iter().map(JobSnapshot::from).collect()),
+            _ => None,
+        };
+        let asked = super::answer_to(Request::Jobs, None, read, cx);
+        let whose = self.whose.clone();
+        cx.foreground_executor().spawn(async move {
+            let answer = asked.await;
+            whose.replace(answer.from().cloned());
+            Outcome(answer).into_result().map_err(|e| e.message.into())
+        })
+    }
+
+    fn cancel(&self, id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
+        let Some(agent) = self.whose.borrow().clone() else {
+            return Task::ready(Err("Dyno's agent was started again meanwhile.".into()));
+        };
+        let asked = act_on(Of::new(agent, id.0), |id| Request::CancelJob { id }, heard, cx);
+        cx.foreground_executor()
+            .spawn(async move { asked.await.into_result().map_err(|e| e.message.into()) })
+    }
+}
+
+/// Follows the agent's jobs, for the status bar and for [`run`].
+pub(crate) fn start(cx: &mut App) -> Entity<jobs::Jobs> {
+    let owner = AgentsJobs { whose: Rc::default() };
+    let whose = owner.whose.clone();
+    let work = cx.new(|cx| jobs::Jobs::new(owner, [], cx));
+    let news = super::link(cx).read(cx).news.clone();
+    let (to, again) = (work.clone(), work.clone());
+    cx.subscribe(&news, move |_, job: &Answer<JobSnapshot>, cx| {
+        if job.from().is_some() {
+            whose.replace(job.from().cloned());
+        }
+        if let Ok(job) = Outcome(job.clone()).into_result() {
+            to.update(cx, |jobs, cx| jobs.hear([job], cx));
+        }
+    })
+    .detach();
+    cx.subscribe(&news, move |_, anew: &Anew, cx| {
+        // Only another agent has forgotten its jobs.
+        again.update(cx, |jobs, cx| if anew.another { jobs.begin_anew(cx) } else { jobs.ask(cx) });
+    })
+    .detach();
+    work
 }
 
 /// Tells once how the job ends, for as long as the subscription lives.
@@ -90,17 +227,14 @@ fn end_of(job: JobSnapshot, cx: &mut App) -> (oneshot::Receiver<Ended>, Subscrip
     (told, cx.observe(&jobs, move |_, cx| look(cx)))
 }
 
-fn result<T: Send + 'static>(id: JobId, read: fn(JobOutput) -> Option<T>, cx: &App) -> Task<Result<T, CommandError>> {
-    let output = ask(
-        Request::JobResult { id: id.0 },
-        |reply| match reply {
-            Reply::JobOutput(output) => Some(*output),
-            _ => None,
-        },
-        cx,
-    );
+fn result<T: Send + 'static>(of: Of<u64>, read: fn(JobOutput) -> Option<T>, cx: &App) -> Task<Result<T, CommandError>> {
+    let read_output = |reply| match reply {
+        Reply::JobOutput(output) => Some(*output),
+        _ => None,
+    };
+    let output = act_on(of, |id| Request::JobResult { id }, read_output, cx);
     cx.foreground_executor().spawn(async move {
-        read(output.await?).ok_or_else(|| CommandError::internal("The agent gave the result of another job. Try again."))
+        read(output.await.into_result()?).ok_or_else(|| CommandError::internal("The agent gave the result of another job. Try again."))
     })
 }
 
@@ -120,8 +254,6 @@ mod tests {
     use dyno_core::weblinks::HashSource;
     use gpui::TestAppContext;
     use paddock_jobs::JobState;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     const BLOCKER: &str = "WHO UID USER PID COMM WHAT WHY MODE\nPlayer 1000 sam 2210 player sleep Playing audio block\n";
 
@@ -237,6 +369,41 @@ mod tests {
         let second = begun.id.0;
         drop(begun);
         stage.until("the second is cancelled", || is_cancelled(&stage, second));
+    }
+
+    /// Two places wait for the same work, and only one of them is left.
+    #[gpui::test]
+    fn a_job_goes_on_until_the_last_one_leaves(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let goes_on = held(&stage);
+        let first = told(&stage, begins(&stage)).unwrap();
+        let second = told(&stage, begins(&stage)).unwrap();
+        assert_eq!(first.id, second.id, "the agent does it once");
+        drop(first);
+        stage.cx.run_until_parked();
+        assert!(!is_cancelled(&stage, second.id.0), "the other one still waits");
+        let ends = hears(second.ends, &stage.cx);
+        drop(goes_on);
+        stage.until("it ended", || ends.borrow().is_some());
+        assert_eq!(ends.take().unwrap().unwrap().unwrap().blockers.len(), 1);
+    }
+
+    /// The page is left and opened again before the agent has heard that nobody waits.
+    #[gpui::test]
+    fn whoever_comes_back_at_once_gets_a_job_that_is_not_cancelled(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let goes_on = held(&stage);
+        let first = told(&stage, begins(&stage)).unwrap();
+        // Both questions are on their way together.
+        let again = hears(begins(&stage), &stage.cx);
+        drop(first);
+        stage.until("it is answered", || again.borrow().is_some());
+        let second = again.take().unwrap().unwrap();
+        assert!(!is_cancelled(&stage, second.id.0));
+        let ends = hears(second.ends, &stage.cx);
+        drop(goes_on);
+        stage.until("it ended", || ends.borrow().is_some());
+        assert!(ends.take().unwrap().unwrap().is_some(), "nobody cancelled this one");
     }
 
     #[gpui::test]

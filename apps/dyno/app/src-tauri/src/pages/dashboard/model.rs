@@ -1,20 +1,22 @@
 //! How each widget stands, from what is known, in the words that it shows. The engine has decided everything before.
 
-use super::facts::{measures, Fetched, Known, Topic};
-use crate::dto::CommandError;
+use super::facts::{measures, Known, Topic};
+use crate::data::{Shows, Standing};
 use crate::pages::cores::{self, Cores};
 use crate::pages::words;
-use dyno_core::activity::ActivityKind;
-use dyno_core::alerts::AlertKind;
+use dyno_core::activity::{ActivityEntry, ActivityKind};
+use dyno_core::alerts::{Alert, AlertKind};
 use dyno_core::anomaly::AnomalyKind;
 use dyno_core::baseline::{BaselineItem, BaselineOverview, Learning, State, Strength};
 use dyno_core::counters::{CounterReading, CounterUnit};
-use dyno_core::diagnosis::{Cause, Diagnosis};
-use dyno_core::forecast::Forecast;
+use dyno_core::diagnosis::Cause;
+use dyno_core::forecast::{DiskTrend, Forecast};
 use dyno_core::grouping::AppGroup;
 use dyno_core::health::{Grade, HealthReport, NotCheckedKind, Severity};
 use dyno_core::history::HistoryRange;
+use dyno_core::metrics::PowerSource;
 use dyno_core::protocol::{History, LiveUpdate, TimelineEventKind};
+use dyno_core::read_via::ReadVia;
 use dyno_core::report::WeeklyReport;
 use dyno_core::widgets::dashboard::ValueTone;
 use dyno_core::widgets::reading::{read_metric, MetricReading};
@@ -22,7 +24,10 @@ use dyno_core::widgets::{DashboardKind, DashboardWidget, Metric};
 use gpui::chart::Scale;
 use gpui::component::IconName;
 use gpui::number::{Region, Thousand};
+use gpui::SharedString;
 use jiff::tz::TimeZone;
+use jiff::Timestamp;
+use paddock_desktop::state::Trouble;
 use paddock_widgets::{Progress, WidgetAction, WidgetState};
 use std::cmp::Reverse;
 use std::rc::Rc;
@@ -54,8 +59,8 @@ pub(super) enum Tone {
 /// A button of a widget's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Act {
-    /// Asks again.
-    Ask(Topic),
+    /// Asks again, or makes a new connection when nobody can be asked.
+    Ask(&'static [Topic]),
 }
 
 pub(super) type Stands = Option<WidgetState<Shown, Act>>;
@@ -75,15 +80,15 @@ pub(super) enum Shown {
     Cpu(Box<Processor>),
     Diagnosis(Option<Rc<Verdict>>, Vec<(&'static str, String)>),
     Events(Rc<Vec<Entry>>, bool),
-    History(HistoryRange, String),
-    Consumers {
-        apps: Vec<App>,
-        now: bool,
-        range: &'static str,
-        /// Said instead of them.
-        none: &'static str,
-    },
-    Trend(Box<Drive>),
+    /// The history itself is drawn from its own state, so that the buttons for its range are there also while it waits.
+    History,
+    /// The apps of now. `None`: those of the history.
+    Consumers(Option<Vec<App>>, &'static str),
+    Trend,
+    /// Who read it, or why only another program could. `None`: there is nothing more to show.
+    Via(Option<Box<Shown>>, ReadVia),
+    /// The last value, and why there is no newer one.
+    Old(Box<Shown>, SharedString, &'static [Topic]),
 }
 
 /// One value.
@@ -93,6 +98,8 @@ pub(super) struct Number {
     pub name: String,
     pub text: String,
     pub unit: String,
+    /// More about it in one word, such as how the battery is used.
+    pub more: Option<&'static str>,
     /// How much of its scale it is, from 0 to 1.
     pub part: Option<f64>,
     pub tone: Option<(Tone, &'static str)>,
@@ -156,13 +163,16 @@ pub(super) struct Reason {
 pub(super) struct Processor {
     pub load: Number,
     pub line: Vec<Option<f64>>,
-    pub heat: Heat,
+    /// `None`: the system doesn't tell the load of each core.
+    pub heat: Option<Heat>,
     pub kinds: Vec<Cores>,
     pub speed: String,
     pub each: bool,
 }
 
 pub(super) struct Verdict {
+    /// When it was looked at.
+    pub checked: String,
     pub headline: String,
     pub cause: Option<Cause>,
     pub others: Vec<Cause>,
@@ -171,8 +181,6 @@ pub(super) struct Verdict {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Drive {
-    pub drives: Vec<String>,
-    pub at: usize,
     pub tone: Tone,
     pub forecast: String,
     pub free: String,
@@ -217,24 +225,26 @@ pub(super) fn by_memory(metric: &Metric) -> bool {
 }
 
 /// How this widget stands. `None`: nothing is known yet.
-pub(super) fn state(widget: &DashboardWidget, known: &Known, region: &Region) -> Stands {
-    let now = known.time();
-    let ready = |value| {
-        Some(WidgetState::Ready {
-            value,
-            as_of: now,
-            stale_since: None,
-        })
+pub(super) fn state(widget: &DashboardWidget, known: &Known, standing: &Standing, zone: &TimeZone, region: &Region) -> Stands {
+    // Without a reading the page says why, in the place of all widgets.
+    let (update, old) = match known.now.shows(standing) {
+        Shows::Now(update) | Shows::Renews(update, _) => (update, None),
+        Shows::Old(update, at, _) => (update, Some(at)),
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => return None,
     };
-    let update = known.now.as_ref()?;
+    // What comes from the readings.
+    let ready = |value| Some(ready(value, known, old));
     match widget.kind {
-        kind if measures(kind) => measured(widget, update, known, region),
-        DashboardKind::Heatmap if update.system.cpu.per_core.is_empty() => {
-            Some(empty("Not available on this computer", "The system does not tell the load of each core.").into())
-        }
-        DashboardKind::Heatmap => ready(Shown::Heat(heat(&update.system.cpu.per_core, region))),
+        kind if measures(kind) => match &widget.metric {
+            Metric::PerfCounter(path) => counter(widget, path, known, standing, region),
+            _ => measured(widget, update, known, region).map_or_else(|why| Some(why.into()), ready),
+        },
+        DashboardKind::Heatmap => match heat(&update.system.cpu.per_core, region) {
+            Some(heat) => ready(Shown::Heat(heat)),
+            None => Some(empty("Not available on this computer", "The system does not tell the load of each core.").into()),
+        },
         DashboardKind::TopProcesses => ready(Shown::Apps(busiest(update, by_memory(&widget.metric), APPS, region))),
-        DashboardKind::Issues => answered(&known.anomalies, Topic::Anomalies, |found| {
+        DashboardKind::Issues => answered(known.anomalies.shows(standing), known, &[Topic::Anomalies], |found| {
             if found.is_empty() {
                 return Err(calm(
                     "Nothing unusual found",
@@ -264,8 +274,9 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, region: &Region) ->
                     .collect(),
             ))
         }),
-        DashboardKind::Health => answered(&known.health, Topic::Health, |report| {
-            Ok(Shown::Health(Box::new(score(report, known.week.last(), update.system.at, region))))
+        DashboardKind::Health => answered(known.health.shows(standing), known, &[Topic::Health, Topic::Week], |report| {
+            let week = known.week.shows(standing).map(|v| &**v);
+            Ok(Shown::Health(Box::new(score(report, week, update.system.at, region))))
         }),
         DashboardKind::Cpu => {
             let cpu = &update.system.cpu;
@@ -288,14 +299,32 @@ pub(super) fn state(widget: &DashboardWidget, known: &Known, region: &Region) ->
                 each: known.chosen.each_core,
             })))
         }
-        DashboardKind::Diagnosis => diagnosis(known, update, region),
-        DashboardKind::Events => events(known, update),
-        DashboardKind::History => past(known, |history| Ok(Shown::History(known.chosen.range, happened(history, region)))),
-        DashboardKind::Consumers => consumers(known, update, region),
-        DashboardKind::DiskTrend => past(known, |history| trend(history, known.chosen.drive, region)),
+        DashboardKind::Diagnosis => diagnosis(known, standing, (update, old), zone, region),
+        DashboardKind::Events => events(known, standing, update),
+        DashboardKind::History => ready(Shown::History),
+        DashboardKind::Consumers => {
+            let now = known.chosen.busiest_now.then(|| busiest(update, false, CONSUMERS, region));
+            ready(Shown::Consumers(now, range_of(known)))
+        }
+        DashboardKind::DiskTrend => ready(Shown::Trend),
         // They measure a value, and the first line has them.
         DashboardKind::Graph | DashboardKind::BigNumber | DashboardKind::Bars | DashboardKind::Ring => None,
     }
+}
+
+fn ready(value: Shown, known: &Known, old: Option<Timestamp>) -> WidgetState<Shown, Act> {
+    let old = old.map(Timestamp::as_millisecond);
+    WidgetState::Ready {
+        value,
+        as_of: old.unwrap_or(known.time()),
+        stale_since: old,
+    }
+}
+
+/// The short name of the range that the person chose.
+fn range_of(known: &Known) -> &'static str {
+    let chosen = RANGES.iter().find(|(range, ..)| *range == known.chosen.range);
+    chosen.map_or("", |(_, short, _)| short)
 }
 
 /// Why a widget has nothing to show.
@@ -333,68 +362,101 @@ impl From<Nothing> for WidgetState<Shown, Act> {
     }
 }
 
-fn failed(e: &CommandError, topic: Topic) -> WidgetState<Shown, Act> {
+fn failed(why: &Trouble, topics: &'static [Topic]) -> WidgetState<Shown, Act> {
+    let (Trouble::Failed(words) | Trouble::Away(words) | Trouble::Never(words)) = why;
     WidgetState::Error {
-        title: e.message.clone(),
-        cause: words::hint(e.code).filter(|hint| !e.message.contains(hint)).map(Into::into),
-        next: Some(WidgetAction {
+        title: words.to_string(),
+        cause: None,
+        // Where the computer doesn't have it, asking again brings the same.
+        next: (!matches!(why, Trouble::Never(_))).then(|| WidgetAction {
             label: "Try again".into(),
-            action: Act::Ask(topic),
+            action: Act::Ask(topics),
         }),
     }
 }
 
-/// A widget that shows an answer of the engine: an old one stays when the newest try failed.
-fn answered<T>(fetched: &Fetched<T>, topic: Topic, show: impl FnOnce(&T) -> Result<Shown, Nothing>) -> Stands {
-    match (&fetched.value, &fetched.trouble) {
-        (Some((value, at)), trouble) => Some(show(value).map_or_else(Into::into, |value| WidgetState::Ready {
-            value,
-            as_of: *at,
-            stale_since: trouble.as_ref().map(|_| *at),
-        })),
-        (None, Some(e)) => Some(failed(e, topic)),
-        (None, None) => None,
+/// A widget that shows an answer of the engine: an old one stays, with the reason. One without anything in it doesn't: "nothing found" would
+/// be taken for what is so now.
+fn answered<T>(shows: Shows<T>, known: &Known, topics: &'static [Topic], show: impl FnOnce(T) -> Result<Shown, Nothing>) -> Stands {
+    Some(match shows {
+        Shows::Unasked | Shows::Waiting => return None,
+        Shows::Unknown(why) => failed(&why, topics),
+        Shows::Now(value) => show(value).map_or_else(Into::into, |value| ready(value, known, None)),
+        Shows::Renews(value, at) => show(value).map_or_else(Into::into, |value| ready(value, known, Some(at))),
+        Shows::Old(value, at, why) => match show(value) {
+            Ok(value) => ready(is_old(value, &why, topics), known, Some(at)),
+            Err(_) => failed(&why, topics),
+        },
+    })
+}
+
+/// The reason beside the value. That the agent is away stands above the whole page.
+fn is_old(value: Shown, why: &Trouble, topics: &'static [Topic]) -> Shown {
+    match why {
+        Trouble::Away(_) => value,
+        Trouble::Failed(why) | Trouble::Never(why) => Shown::Old(Box::new(value), why.clone(), topics),
     }
 }
 
-fn past(known: &Known, show: impl FnOnce(&Rc<History>) -> Result<Shown, Nothing>) -> Stands {
-    answered(known.history()?, Topic::History, show)
-}
-
-/// A widget with one value.
-fn measured(widget: &DashboardWidget, update: &LiveUpdate, known: &Known, region: &Region) -> Stands {
-    let name = title(widget, "");
-    let show = |number: Number| match widget.kind {
+/// The value in the form of its widget.
+fn formed(widget: &DashboardWidget, number: Number, unit: Option<CounterUnit>, known: &Known) -> Shown {
+    match widget.kind {
         DashboardKind::Graph => {
             let millis = i64::from(widget.options.range_secs) * 1000;
             let line = known.line(&widget.metric, millis, PARTS);
-            Shown::Graph(number, line, scale(&widget.metric, widget_unit(widget, known)), millis)
+            Shown::Graph(number, line, scale(&widget.metric, unit), millis)
         }
         DashboardKind::Bars => Shown::Bars(number),
         DashboardKind::Ring => Shown::Ring(number),
         _ => Shown::Number(number),
-    };
-    let ready = |value, at, old: bool| WidgetState::Ready {
-        value,
-        as_of: at,
-        stale_since: old.then_some(at),
-    };
-    if let Metric::PerfCounter(path) = &widget.metric {
-        let (readings, at) = match &known.counters.value {
-            Some((readings, at)) => (readings, *at),
-            None => return known.counters.trouble.as_ref().map(|e| failed(e, Topic::Counters)),
-        };
-        // It was put on the dashboard after the last answer.
-        let reading = readings.iter().find(|r| &r.path == path)?;
-        return Some(match counted(reading, name, region) {
-            Ok(number) => ready(show(number), at, known.counters.trouble.is_some()),
-            Err(why) => empty("No reading", why).into(),
-        });
     }
+}
+
+/// A widget with one value of the readings.
+fn measured(widget: &DashboardWidget, update: &LiveUpdate, known: &Known, region: &Region) -> Result<Shown, Nothing> {
     let reading = read_metric(&widget.metric, update, &widget.thresholds);
-    Some(match &reading.reason {
-        Some(why) => empty("Not available on this computer", why).into(),
-        None => ready(show(number(reading, name, region)), known.time(), false),
+    let via = (widget.metric == Metric::Temperature).then_some(&update.via.temperatures);
+    let via = via.filter(|via| **via != ReadVia::Local);
+    let value = match &reading.reason {
+        Some(why) if via.is_none() => return Err(empty("Not available on this computer", why)),
+        Some(_) => None,
+        None => {
+            let mut number = number(reading, title(widget, ""), region);
+            number.more = power(widget, update);
+            Some(formed(widget, number, None, known))
+        }
+    };
+    Ok(match (value, via) {
+        (value, Some(via)) => Shown::Via(value.map(Box::new), via.clone()),
+        (Some(value), None) => value,
+        (None, None) => return Err(empty("No reading", "")),
+    })
+}
+
+/// How the battery is used.
+fn power(widget: &DashboardWidget, update: &LiveUpdate) -> Option<&'static str> {
+    let battery = update.system.battery.value().filter(|_| widget.metric == Metric::Battery)?;
+    Some(match battery.source {
+        PowerSource::Battery => "On battery",
+        PowerSource::Ac if battery.charge >= 99.5 => "Full",
+        // Whether it charges isn't told.
+        PowerSource::Ac => "Plugged in",
+    })
+}
+
+/// A widget with a counter of Windows.
+fn counter(widget: &DashboardWidget, path: &str, known: &Known, standing: &Standing, region: &Region) -> Stands {
+    let find = |readings: &Vec<CounterReading>| readings.iter().position(|r| r.path == path);
+    let shows = known.counters.shows(standing);
+    // It was put on the dashboard after the last answer.
+    if matches!(&shows, Shows::Now(r) | Shows::Renews(r, _) | Shows::Old(r, ..) if find(r).is_none()) {
+        return None;
+    }
+    answered(shows, known, &[Topic::Counters], |readings| {
+        let reading = find(readings).map(|n| &readings[n]);
+        let number = reading.ok_or_else(String::new).and_then(|r| counted(r, title(widget, ""), region));
+        let number = number.map_err(|why| empty("No reading", why))?;
+        Ok(formed(widget, number, reading.map(|r| r.unit), known))
     })
 }
 
@@ -411,6 +473,7 @@ fn number(reading: MetricReading, name: String, region: &Region) -> Number {
         name,
         text,
         unit: reading.unit,
+        more: None,
         part: reading
             .percent
             .map(f64::from)
@@ -454,14 +517,10 @@ fn counted(reading: &CounterReading, name: String, region: &Region) -> Result<Nu
         name,
         text,
         unit,
+        more: None,
         part: reading.percent.map(|p| f64::from(p) / 100.0),
         tone: warns(reading.tone),
     })
-}
-
-fn widget_unit(widget: &DashboardWidget, known: &Known) -> Option<CounterUnit> {
-    let Metric::PerfCounter(path) = &widget.metric else { return None };
-    known.counters.last()?.iter().find(|r| &r.path == path).map(|r| r.unit)
 }
 
 /// The height of a small line. What hardly moves is shown close, and a load from nothing to all.
@@ -474,20 +533,21 @@ fn scale(metric: &Metric, unit: Option<CounterUnit>) -> Scale {
     }
 }
 
-fn heat(per_core: &[f32], region: &Region) -> Heat {
+/// The load of each core. `None`: the system doesn't tell it.
+fn heat(per_core: &[f32], region: &Region) -> Option<Heat> {
     let says = |(n, load): (usize, &f32)| {
         let load = f64::from(*load);
         (load, format!("Core {}: {}", n + 1, words::percent(load, region)))
     };
-    let most = per_core.iter().copied().fold(0.0, f32::max);
-    Heat {
+    let most = per_core.iter().copied().reduce(f32::max)?;
+    Some(Heat {
         cores: per_core.iter().enumerate().map(says).collect(),
         line: format!(
             "{}, busiest {}",
             words::count(per_core.len() as u64, "core", "cores", region),
             words::percent(most.into(), region)
         ),
-    }
+    })
 }
 
 fn busiest(update: &LiveUpdate, memory: bool, most: usize, region: &Region) -> Vec<App> {
@@ -531,7 +591,7 @@ fn within(names: impl IntoIterator<Item = String>) -> Vec<String> {
     names.into_iter().enumerate().map(small).collect()
 }
 
-fn score(report: &HealthReport, week: Option<&WeeklyReport>, now: dyno_core::time::Timestamp, region: &Region) -> Score {
+fn score(report: &HealthReport, week: Shows<&WeeklyReport>, now: dyno_core::time::Timestamp, region: &Region) -> Score {
     let (tone, word) = grade(report.grade);
     let points = |n: u32| words::count(n.into(), "point", "points", region);
     let reason = |r: &dyno_core::health::HealthReason| {
@@ -569,9 +629,15 @@ fn score(report: &HealthReport, week: Option<&WeeklyReport>, now: dyno_core::tim
         0 => String::new(),
         n => format!(", {} not checked", words::count(n as u64, "fact", "facts", region)),
     };
-    let change = week
-        .filter(|w| w.score.is_some())
-        .map(|w| format!("{} vs last week", words::signed(w.score_change.into())));
+    let change = match week {
+        Shows::Now(week) | Shows::Renews(week, _) => week
+            .score
+            .map(|_| format!("{} vs last week", words::signed(week.score_change.into()))),
+        Shows::Unknown(Trouble::Failed(why)) | Shows::Old(_, _, Trouble::Failed(why)) => {
+            Some(format!("The change since last week is not known: {}", why.trim_end_matches('.')))
+        }
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(_) | Shows::Old(..) => None,
+    };
     let held = report.capped_by.map(|by| {
         let by = severity_word(by).to_lowercase();
         format!(
@@ -601,7 +667,13 @@ fn severity_word(of: Severity) -> &'static str {
     severity(of).1
 }
 
-fn diagnosis(known: &Known, update: &LiveUpdate, region: &Region) -> Stands {
+fn diagnosis(
+    known: &Known,
+    standing: &Standing,
+    (update, old): (&LiveUpdate, Option<Timestamp>),
+    zone: &TimeZone,
+    region: &Region,
+) -> Stands {
     let system = &update.system;
     let busiest = update.top_cpu.first().map_or(words::NOTHING.into(), |g| g.name.clone());
     let figures = vec![
@@ -613,43 +685,43 @@ fn diagnosis(known: &Known, update: &LiveUpdate, region: &Region) -> Stands {
         ),
         ("Busiest app", busiest),
     ];
-    let verdict = |d: &Diagnosis| {
-        Rc::new(Verdict {
+    let shows = known.diagnosis.shows(standing).map(|d| {
+        Some(Rc::new(Verdict {
+            checked: format!("Checked at {}", words::moment(d.at, system.at, zone, region)),
             headline: d.headline.clone(),
             cause: d.causes.first().cloned(),
             others: d.causes.iter().skip(1).cloned().collect(),
             all: known.chosen.other_causes,
-        })
-    };
-    let last = known.diagnosis.last().map(verdict);
-    let at = known.diagnosis.value.as_ref().map_or(known.time(), |(_, at)| *at);
-    Some(match &known.diagnosis.trouble {
-        _ if known.is_asking(Topic::Diagnosis) => WidgetState::Working {
+        }))
+    });
+    if known.is_asking(Topic::Diagnosis) {
+        let last = match shows {
+            Shows::Now(last) | Shows::Renews(last, _) | Shows::Old(last, ..) => last,
+            Shows::Unasked | Shows::Waiting | Shows::Unknown(_) => None,
+        };
+        return Some(WidgetState::Working {
             title: "Looking for what slows the computer".into(),
             phase: String::new(),
             progress: Progress::Unknown,
             last: last.map(|verdict| Shown::Diagnosis(Some(verdict), figures)),
             cancel: None,
-        },
-        Some(e) if last.is_none() => failed(e, Topic::Diagnosis),
-        trouble => WidgetState::Ready {
-            value: Shown::Diagnosis(last, figures),
-            as_of: at,
-            stale_since: trouble.as_ref().map(|_| at),
-        },
+        });
+    }
+    // Nobody asked: the widget says what a check does.
+    if matches!(shows, Shows::Unasked | Shows::Waiting | Shows::Unknown(Trouble::Away(_))) {
+        return Some(ready(Shown::Diagnosis(None, figures), known, old));
+    }
+    answered(shows, known, &[Topic::Diagnosis], |verdict| Ok(Shown::Diagnosis(verdict, figures)))
+}
+
+fn events(known: &Known, standing: &Standing, update: &LiveUpdate) -> Stands {
+    let both = known.activities.with(&known.alerts, standing);
+    answered(both, known, &[Topic::Activities, Topic::Alerts], |(activities, alerts)| {
+        happens(activities, alerts, update)
     })
 }
 
-fn events(known: &Known, update: &LiveUpdate) -> Stands {
-    let trouble = known.activities.trouble.as_ref().or(known.alerts.trouble.as_ref());
-    let (Some((activities, at)), Some((alerts, _))) = (&known.activities.value, &known.alerts.value) else {
-        let topic = if known.activities.value.is_none() {
-            Topic::Activities
-        } else {
-            Topic::Alerts
-        };
-        return trouble.map(|e| failed(e, topic));
-    };
+fn happens(activities: &[ActivityEntry], alerts: &[Alert], update: &LiveUpdate) -> Result<Shown, Nothing> {
     let entry = |at: dyno_core::time::Timestamp, icon, tone, title: &str, detail: &str| Entry {
         icon,
         tone,
@@ -680,26 +752,26 @@ fn events(known: &Known, update: &LiveUpdate) -> Stands {
     all.sort_by_key(|e| Reverse(e.at));
     if all.is_empty() {
         let detail = "Alerts and notes from Dyno itself show up here.";
-        return Some(empty("Nothing has happened yet", detail).into());
+        return Err(empty("Nothing has happened yet", detail));
     }
     let full = |n: usize| n >= EVENTS as usize;
-    Some(WidgetState::Ready {
-        value: Shown::Events(Rc::new(all), full(activities.len()) || full(alerts.len())),
-        as_of: *at,
-        stale_since: trouble.map(|_| *at),
-    })
+    Ok(Shown::Events(Rc::new(all), full(activities.len()) || full(alerts.len())))
+}
+
+/// The restarts in the range of a history. Its own list holds later and earlier ones too.
+pub(super) fn restarts(history: &History) -> impl Iterator<Item = i64> + '_ {
+    let within = history.from.millis()..=history.to.millis();
+    history.boots.iter().map(|b| b.at.millis()).filter(move |at| within.contains(at))
 }
 
 /// What the marks of the history are, in words.
-fn happened(history: &History, region: &Region) -> String {
-    let count = |kind, one, many| {
-        let n = history.events.iter().filter(|e| e.kind == kind).count();
-        (n > 0).then(|| words::count(n as u64, one, many, region))
-    };
+pub(super) fn happened(history: &History, region: &Region) -> String {
+    let count = |n: usize, one, many| (n > 0).then(|| words::count(n as u64, one, many, region));
+    let of = |kind| history.events.iter().filter(|e| e.kind == kind).count();
     let all = [
-        count(TimelineEventKind::Alert, "alert", "alerts"),
-        count(TimelineEventKind::Boot, "restart", "restarts"),
-        count(TimelineEventKind::Network, "network change", "network changes"),
+        count(of(TimelineEventKind::Alert), "alert", "alerts"),
+        count(restarts(history).count(), "restart", "restarts"),
+        count(of(TimelineEventKind::Network), "network change", "network changes"),
     ];
     let all: Vec<_> = all.into_iter().flatten().collect();
     match all.as_slice() {
@@ -708,46 +780,23 @@ fn happened(history: &History, region: &Region) -> String {
     }
 }
 
-fn consumers(known: &Known, update: &LiveUpdate, region: &Region) -> Stands {
-    let range = RANGES
-        .iter()
-        .find(|(range, ..)| *range == known.chosen.range)
-        .map_or("", |(_, short, _)| *short);
-    if known.chosen.busiest_now {
-        return Some(WidgetState::Ready {
-            value: Shown::Consumers {
-                apps: busiest(update, false, CONSUMERS, region),
-                now: true,
-                range,
-                none: "Waiting for the first reading of the apps.",
-            },
-            as_of: known.time(),
-            stale_since: None,
-        });
-    }
-    past(known, |history| {
-        let app = |c: &dyno_core::history::Consumer| App {
-            name: c.app.clone(),
-            value: Some(c.cpu_avg.into()),
-            says: words::percent(c.cpu_avg.into(), region),
-        };
-        Ok(Shown::Consumers {
-            apps: history.top_consumers.iter().take(CONSUMERS).map(app).collect(),
-            now: false,
-            range,
-            none: "Nothing to rank yet.",
-        })
-    })
+/// The apps that needed the most in a history.
+pub(super) fn consumers(history: &History, region: &Region) -> Vec<App> {
+    let app = |c: &dyno_core::history::Consumer| App {
+        name: c.app.clone(),
+        value: Some(c.cpu_avg.into()),
+        says: words::percent(c.cpu_avg.into(), region),
+    };
+    history.top_consumers.iter().take(CONSUMERS).map(app).collect()
 }
 
-fn trend(history: &History, at: usize, region: &Region) -> Result<Shown, Nothing> {
+/// The drive that the person chose, or the first one while that isn't there.
+pub(super) fn chosen_drive<'a>(history: &'a History, chosen: Option<&str>) -> Option<&'a DiskTrend> {
     let trends = &history.disk_trends;
-    let Some(trend) = trends.get(at).or(trends.first()) else {
-        return Err(empty(
-            "No drives measured",
-            "Free space is recorded once the agent has run for a while.",
-        ));
-    };
+    trends.iter().find(|t| Some(t.disk.as_str()) == chosen).or(trends.first())
+}
+
+pub(super) fn drive(trend: &DiskTrend, region: &Region) -> Drive {
     let size = |bytes| region.size(bytes, Thousand::Storage);
     let free = trend.points.last().map_or(words::NOTHING.into(), |p| size(p.free));
     let (tone, forecast) = match trend.forecast {
@@ -759,13 +808,11 @@ fn trend(history: &History, at: usize, region: &Region) -> Result<Shown, Nothing
         Forecast::NotFilling => (Tone::Good, "Not filling up".into()),
         Forecast::NotEnoughData => (Tone::Quiet, "Not enough history yet".into()),
     };
-    Ok(Shown::Trend(Box::new(Drive {
-        drives: trends.iter().map(|t| t.disk.clone()).collect(),
-        at: if at < trends.len() { at } else { 0 },
+    Drive {
         tone,
         forecast,
         free: format!("{free} free of {}", size(trend.total)),
-    })))
+    }
 }
 
 /// The card above the widgets: whether what is measured now is usual.
@@ -784,8 +831,41 @@ pub(super) struct Unusual {
     pub strong: bool,
 }
 
+/// Whether what is measured is usual, or since when that isn't known. `None`: there is nothing to say, also while the agent is away: that
+/// stands above the page.
+pub(super) fn is_usual(shows: Shows<&BaselineOverview>, zone: &TimeZone, region: &Region) -> Option<Usual> {
+    match shows {
+        Shows::Now(overview) | Shows::Renews(overview, _) => usual(overview, zone, region),
+        Shows::Old(_, at, Trouble::Failed(why) | Trouble::Never(why)) => {
+            let at = region.date_time(at.to_zoned(zone.clone()).datetime());
+            Some(Usual::Line(format!("Whether this is usual is not known since {at}: {why}")))
+        }
+        Shows::Unknown(Trouble::Failed(why) | Trouble::Never(why)) => {
+            Some(Usual::Line(format!("Whether this is usual is not known: {why}")))
+        }
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(Trouble::Away(_)) | Shows::Old(_, _, Trouble::Away(_)) => None,
+    }
+}
+
+/// What stands below the title of the page: how long the computer is on, and what Dyno itself needs.
+pub(super) fn about(shows: Shows<&LiveUpdate>, region: &Region) -> Vec<String> {
+    let (Shows::Now(update) | Shows::Renews(update, _)) = shows else {
+        return Vec::new();
+    };
+    let own = &update.overhead;
+    vec![
+        format!("On for {}", words::duration(update.system.uptime_secs)),
+        format!(
+            "Dyno: {} % CPU, {}",
+            region.number(own.agent_cpu.into(), 1),
+            words::memory(own.agent_memory, region)
+        )
+        .replace(" %", "\u{a0}%"),
+    ]
+}
+
 /// `None`: the person switched it off.
-pub(super) fn usual(overview: &BaselineOverview, zone: &TimeZone, region: &Region) -> Option<Usual> {
+fn usual(overview: &BaselineOverview, zone: &TimeZone, region: &Region) -> Option<Usual> {
     let when = |at| words::moment(at, overview.at, zone, region);
     match &overview.learning {
         Learning::Off => return None,

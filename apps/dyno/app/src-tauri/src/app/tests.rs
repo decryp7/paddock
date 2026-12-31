@@ -4,9 +4,11 @@ use crate::link::ports::Launcher;
 use crate::pages::{self, PLACES};
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
+use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
+use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::FakeToaster;
 use paddock_testkit::wait::wait_until;
 use std::sync::Mutex;
@@ -211,7 +213,7 @@ const ANEW: &str = "The part of the program that did this work was started again
 
 /// The program's jobs with a window that lists them, and one of them that the agent doesn't know.
 fn jobs_page(stage: &Stage) -> (Entity<jobs::Jobs>, Page) {
-    let work = stage.cx.update(start_jobs);
+    let work = stage.cx.update(data::job::start);
     let list = work.clone();
     drop(stage.cx.update(|cx| {
         windows::show("work", WindowOptions::default(), cx, move |_, cx| {
@@ -262,18 +264,8 @@ fn only_another_agent_has_forgotten_its_jobs(cx: &mut TestAppContext) {
 fn after_lost_news_the_jobs_are_asked_for(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let (_work, page) = jobs_page(&stage);
-    let miss = |jobs, alerts| {
-        let missed = data::Missed {
-            jobs,
-            alerts,
-            ..Default::default()
-        };
-        stage.cx.update(|cx| data::link(cx).clone().update(cx, |_, cx| cx.emit(missed)));
-        stage.cx.run_until_parked();
-    };
-    miss(0, 1);
-    assert!(!page.shows(FORGOTTEN), "nothing of a job got lost");
-    miss(1, 0);
+    assert!(!page.shows(FORGOTTEN));
+    stage.cx.update(|cx| data::link(cx).clone().update(cx, |link, cx| link.misses(cx)));
     stage.until("the agent was asked", || page.shows(FORGOTTEN));
 }
 

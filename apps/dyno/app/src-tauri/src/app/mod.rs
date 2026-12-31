@@ -1,25 +1,23 @@
 //! The program: its start, its menus and its end.
 
-use crate::agent_start::{self, Parts};
+use crate::agent_start::{self, Parts, Started};
 use crate::data::{self, Bridge, Toast};
 use crate::desk::Windows;
-use crate::dto::{AgentState, AgentStatus};
 use crate::front::Front;
 use crate::gate::{self, Decided};
 use crate::health::Hub;
+use crate::link::AgentLink;
 use crate::quit::Left;
 use crate::shell::NoPixels;
 use crate::window::Main;
 use crate::{quit, CHANGELOG, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
 use dyno_core::names;
-use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
-use gpui::{App, AppContext, Entity, Global, Result, SharedString, Task};
+use gpui::{App, AppContext, Entity, Global, Result, SharedString};
 use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::app::{self, Program, Spec};
-use paddock_desktop::jobs::{JobId, JobSnapshot};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
@@ -28,6 +26,7 @@ use paddock_desktop::{about, health, jobs, palette, settings, updates};
 use paddock_health::notify::os::{OsLevel, OsToast};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -92,6 +91,7 @@ fn refuse(spec: Spec, why: String) -> ExitCode {
 
 /// What the main window needs of the program.
 struct Dyno {
+    started: Rc<Started>,
     name: SharedString,
     health: Entity<health::Health>,
     jobs: Entity<jobs::Jobs>,
@@ -129,18 +129,18 @@ pub fn start(
     let started = agent_start::start(parts(bridge.clone(), hub, own))?;
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
-    data::start(bridge, called, started, desk, cx);
-    let link = data::link(cx).read(cx);
+    let behind = data::start(bridge, called, started, desk, cx);
     let entry = StartAtLogin {
         system,
-        commands: link.commands().clone(),
-        shell: link.started().shell.clone(),
-        link: link.started().link.clone(),
+        commands: behind.commands,
+        shell: behind.started.shell.clone(),
+        link: behind.started.link.clone(),
     };
     paddock_desktop::login::start(names::NAME, entry, cx);
     end_with_the_agent(cx);
-    let jobs = start_jobs(cx);
+    let jobs = data::job::start(cx);
     cx.set_global(Dyno {
+        started: behind.started,
         name: names::NAME.into(),
         health: faults,
         jobs,
@@ -231,10 +231,15 @@ fn toast(toaster: Arc<dyn Toaster>) -> Toast {
     })
 }
 
+/// The link to the agent, for a program that shows Dyno's pages without being Dyno, such as the one that makes their pictures.
+pub fn link(cx: &App) -> Arc<AgentLink> {
+    cx.global::<Dyno>().started.link.clone()
+}
+
 /// Quit ends the agent, unless a service keeps it measuring.
 fn end_with_the_agent(cx: &mut App) {
     windows::before_end("the agent", cx, |cx| {
-        let mut steps = data::link(cx).read(cx).started().stop_steps();
+        let mut steps = cx.global::<Dyno>().started.stop_steps();
         let timings = StopTimings {
             gone_wait: END,
             ..StopTimings::default()
@@ -292,63 +297,6 @@ fn stays(worked: &Worked, left: Option<Left>) -> (&'static str, String) {
             format!("Its agent did not end in time when Dyno was about to quit. {NEXT}"),
         ),
     }
-}
-
-/// The agent's jobs, as the kit shows them.
-struct AgentsJobs;
-
-impl jobs::Owner for AgentsJobs {
-    fn jobs(&self, cx: &mut App) -> Task<Result<Vec<JobSnapshot>, SharedString>> {
-        let asked = data::ask(
-            Request::Jobs,
-            |reply| match reply {
-                Reply::Jobs(all) => Some(all.into_iter().map(JobSnapshot::from).collect()),
-                _ => None,
-            },
-            cx,
-        );
-        cx.foreground_executor().spawn(asked.map(|all| all.map_err(|e| e.message.into())))
-    }
-
-    fn cancel(&self, id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
-        let asked = data::ask(
-            Request::CancelJob { id: id.0 },
-            // Not found: it ended meanwhile, and says so itself.
-            |reply| matches!(reply, Reply::JobCancelled(_)).then_some(()),
-            cx,
-        );
-        cx.foreground_executor().spawn(asked.map(|done| done.map_err(|e| e.message.into())))
-    }
-}
-
-fn start_jobs(cx: &mut App) -> Entity<jobs::Jobs> {
-    let work = cx.new(|cx| jobs::Jobs::new(AgentsJobs, [], cx));
-    let link = data::link(cx).clone();
-    let (to, again, lost) = (work.clone(), work.clone(), work.clone());
-    cx.subscribe(&link, move |_, job: &JobSnapshot, cx| {
-        to.update(cx, |jobs, cx| jobs.hear([job.clone()], cx))
-    })
-    .detach();
-    let mut known = link.read(cx).started().link.connection();
-    cx.subscribe(&link, move |link, status: &AgentStatus, cx| {
-        // Of a short break only the end may be heard here, so the connection says whether there was one.
-        let now = link.read(cx).started().link.connection();
-        if status.state != AgentState::Running || now == known {
-            return;
-        }
-        let before = std::mem::replace(&mut known, now.clone());
-        // Only another agent has forgotten its jobs.
-        let another = before.is_some_and(|before| now.is_some_and(|now| now.agent != before.agent));
-        again.update(cx, |jobs, cx| if another { jobs.begin_anew(cx) } else { jobs.ask(cx) });
-    })
-    .detach();
-    cx.subscribe(&link, move |_, missed: &data::Missed, cx| {
-        if missed.jobs > 0 {
-            lost.update(cx, |jobs, cx| jobs.ask(cx));
-        }
-    })
-    .detach();
-    work
 }
 
 fn menus(cx: &mut App) -> Result<()> {

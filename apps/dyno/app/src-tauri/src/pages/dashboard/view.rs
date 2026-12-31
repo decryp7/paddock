@@ -5,10 +5,9 @@ use super::model::{self, Tone, Usual};
 use super::options;
 use super::source::Source;
 use super::tiles::{ink, sign, Charts, DynoTiles, CPU_VIEW};
-use crate::data::{self, Live};
+use crate::data::{self, Asker};
+use crate::pages;
 use crate::pages::parts::{column, row, text};
-use crate::pages::{self, words};
-use dyno_core::protocol::LiveDetail;
 use dyno_core::widgets::DynoSurface;
 use gpui::button::{Button, Kind};
 use gpui::component::Icon;
@@ -22,11 +21,10 @@ use gpui::{
 use jiff::tz::TimeZone;
 use paddock_desktop::board::{Board, InView, Options};
 use paddock_desktop::layout;
+use paddock_widgets::PlacementId;
 
 /// The dashboard.
 pub struct Dashboard {
-    /// How long the computer is on.
-    now: Live<u64>,
     source: Entity<Source>,
     board: Entity<Board<DynoTiles>>,
     zone: TimeZone,
@@ -35,6 +33,9 @@ pub struct Dashboard {
         expect(dead_code, reason = "only the tests look into the charts; the widgets hold them")
     )]
     pub(super) charts: Charts,
+    /// The widgets that were in view when the board was drawn last.
+    seen: Vec<PlacementId>,
+    _asker: Asker,
     _hears: [Subscription; 5],
 }
 
@@ -54,9 +55,9 @@ impl Dashboard {
         let board = cx.new(|cx| Board::new(AtTheAgent, tiles, cx).in_zone(zone.clone()));
         let link = data::link(cx).clone();
         let hears = [
-            cx.subscribe(&board, |page, board, InView(ids): &InView, cx| {
-                let widgets: Vec<_> = ids.iter().filter_map(|id| board.read(cx).widget(id).cloned()).collect();
-                page.source.update(cx, |source, cx| source.sees(widgets.iter(), cx));
+            cx.subscribe(&board, |page, _, InView(ids): &InView, cx| {
+                page.seen.clone_from(ids);
+                page.sees(cx);
             }),
             cx.subscribe_in(&board, window, |_, board, Options(id): &Options, window, cx| {
                 options::show(board.clone(), id.clone(), window, cx);
@@ -65,6 +66,8 @@ impl Dashboard {
             cx.observe(&board, |page, board, cx| {
                 let arranging = board.read(cx).is_editing();
                 page.source.update(cx, |source, _| source.known.arranging = arranging);
+                // The same place can hold another value now.
+                page.sees(cx);
             }),
             cx.subscribe(&link, |page, _, surface: &DynoSurface, cx| {
                 if *surface == DynoSurface::Dashboard {
@@ -77,18 +80,27 @@ impl Dashboard {
             }),
         ];
         Self {
-            now: Live::new(
-                LiveDetail::Summary,
-                cx,
-                |page: &mut Self| &mut page.now,
-                |update| Some(update.system.uptime_secs),
-            ),
             source,
             board,
             zone,
             charts,
+            seen: Vec::new(),
+            // Another agent may have another arrangement.
+            _asker: Asker::new(cx, |page: &mut Self, cx| page.board.update(cx, |board, cx| board.reload(cx))),
             _hears: hears,
         }
+    }
+
+    /// Asks for what the widgets in view show.
+    fn sees(&mut self, cx: &mut Context<Self>) {
+        let board = self.board.read(cx);
+        let widgets: Vec<_> = self.seen.iter().filter_map(|id| board.widget(id).cloned()).collect();
+        self.source.update(cx, |source, cx| source.sees(widgets.iter(), cx));
+    }
+
+    fn is_usual(&self, cx: &App) -> Option<Usual> {
+        let shows = self.source.read(cx).known.usual.shows(&data::standing(cx)).map(|v| &**v);
+        model::is_usual(shows, &self.zone, Region::get(cx))
     }
 
     #[cfg(test)]
@@ -101,16 +113,10 @@ impl Dashboard {
         &self.source
     }
 
-    /// Whether what is measured now is usual at this time of the week.
-    fn usual(&self, cx: &App) -> Option<Div> {
-        let overview = self.source.read(cx).known.usual.last()?;
+    /// What is measured now and is unusual at this time of the week.
+    fn unusual(items: Vec<model::Unusual>, cx: &App) -> Div {
         let t = Theme::get(cx);
         let quiet = || text(t.text.label).text_color(t.colors.text_muted);
-        let items = match model::usual(overview, &self.zone, Region::get(cx))? {
-            // It stands below the title.
-            Usual::Line(_) => return None,
-            Usual::Unusual(items) => items,
-        };
         let one = |(n, item): (usize, model::Unusual)| {
             let tone = if item.strong { Tone::Warning } else { Tone::Info };
             let words = div().min_w(px(0.0)).child(item.title).child(quiet().child(item.more));
@@ -128,45 +134,43 @@ impl Dashboard {
             .flex_wrap()
             .gap(t.space.s4)
             .children(items.into_iter().enumerate().map(one));
-        Some(
-            column(t.space.s2)
-                .p(t.density.card_padding)
-                .rounded(t.radius.card)
-                .border_1()
-                .border_color(t.colors.hairline)
-                .bg(t.colors.surface_1)
-                .child(quiet().font_weight(FontWeight::MEDIUM).child("Is this normal?"))
-                .child(items),
-        )
+        column(t.space.s2)
+            .p(t.density.card_padding)
+            .rounded(t.radius.card)
+            .border_1()
+            .border_color(t.colors.hairline)
+            .bg(t.colors.surface_1)
+            .child(quiet().font_weight(FontWeight::MEDIUM).child("Is this normal?"))
+            .child(items)
     }
 }
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
-        let up = self.now.reading().last().map(|up| format!("On for {}", words::duration(*up)));
-        let usual = self.source.read(cx).known.usual.last();
-        let usual = usual.and_then(|overview| model::usual(overview, &self.zone, Region::get(cx)));
-        let line = match usual {
-            Some(Usual::Line(line)) => Some(line),
-            _ => None,
+        let now = &self.source.read(cx).known.now;
+        let (line, unusual) = match self.is_usual(cx) {
+            Some(Usual::Line(line)) => (Some(line), None),
+            Some(Usual::Unusual(items)) => (None, Some(items)),
+            None => (None, None),
         };
-        let about: Vec<_> = up.into_iter().chain(line).collect();
+        let mut about = model::about(now.shows(&data::standing(cx)), Region::get(cx));
+        about.extend(line);
         let title = div()
             .flex_1()
             .child(text(t.text.title).font_weight(FontWeight::SEMIBOLD).child("Dashboard"))
             .child(text(t.text.label).text_color(t.colors.text_muted).child(about.join(". ")));
         let processes = Button::new("open-processes", Kind::Ordinary, "Open Processes").on_click(|_, _, cx| pages::go("processes", cx));
-        let board = |_: &u64| {
+        let board = |_: &_| {
             column(t.space.s4)
                 .size_full()
-                .children(self.usual(cx))
+                .children(unusual.map(|items| Self::unusual(items, cx)))
                 .child(div().flex_1().min_h(px(0.0)).child(self.board.clone()))
         };
         column(t.space.s4)
             .size_full()
             .p(t.space.s6)
             .child(row(t.space.s4).child(title).child(processes))
-            .child(div().flex_1().min_h(px(0.0)).child(self.now.draw("now", board, cx)))
+            .child(div().flex_1().min_h(px(0.0)).child(now.draw("now", board, cx)))
     }
 }

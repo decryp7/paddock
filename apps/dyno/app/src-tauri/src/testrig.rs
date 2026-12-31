@@ -373,6 +373,9 @@ impl crate::link::Agent for Scripted {
         self.asked.lock().unwrap().push(request);
         answer.ok_or_else(|| CommandError::new(ErrorCode::Timeout, "The script has no answer."))
     }
+    fn call_only(&self, request: Request, _: &crate::link::AgentRun) -> Result<Reply, CommandError> {
+        self.call(request)
+    }
     fn call_within(&self, request: Request, _: Duration) -> Result<Reply, CommandError> {
         self.call(request)
     }

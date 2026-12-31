@@ -4,7 +4,7 @@
 
 use crate::dto::{CommandError, ErrorCode};
 use crate::front::{Desk, SaveAs};
-use crate::link::{Agent, AgentLink};
+use crate::link::{Agent, AgentLink, AgentRun};
 use crate::shell::Shell;
 use dyno_core::bench::export::ExportFormat;
 use dyno_core::extras::software::InventoryFormat;
@@ -76,13 +76,21 @@ impl Commands {
     /// # Errors
     /// The request is refused, the agent did not answer, or what the answer asks for did not work.
     pub fn ask(&self, request: Request) -> Result<Reply, CommandError> {
+        self.ask_only(request, None)
+    }
+
+    /// [`Commands::ask`], but only when it is this agent that would get the request.
+    ///
+    /// # Errors
+    /// As [`Commands::ask`], and when it is another one.
+    pub fn ask_only(&self, request: Request, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         allowed(&request)?;
         check_picked(&self.picked, &request)?;
         let opens_browser = matches!(
             request,
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
-        let reply = self.logged(request)?;
+        let reply = self.logged(request, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {
                 self.open_in_browser(url)?;
@@ -100,9 +108,13 @@ impl Commands {
     }
 
     /// Asks the agent; an action of the person leaves its line in the log.
-    fn logged(&self, request: Request) -> Result<Reply, CommandError> {
+    fn logged(&self, request: Request, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        let call = |request| match only {
+            Some(agent) => self.agent.call_only(request, agent),
+            None => self.agent.call(request),
+        };
         let Some(action) = crate::breadcrumb::describe(&request) else {
-            return self.agent.call(request);
+            return call(request);
         };
         let (id, started) = (NEXT_ACTION.fetch_add(1, Ordering::Relaxed), std::time::Instant::now());
         let saved_keys = match &request {
@@ -115,7 +127,7 @@ impl Commands {
             },
             _ => Vec::new(),
         };
-        let answer = self.agent.call(request);
+        let answer = call(request);
         let ms = started.elapsed().as_millis();
         match &answer {
             Ok(_) => crate::breadcrumb::log_end(&action, id, ms, Ok(()), &saved_keys),

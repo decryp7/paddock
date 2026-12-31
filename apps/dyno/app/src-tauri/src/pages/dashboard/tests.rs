@@ -1,8 +1,9 @@
 //! The page in a window in memory, with an agent that measures a computer that isn't there.
 
-use super::facts::{Answer, Topic};
+use super::facts::{Found, Topic};
 use super::view::Dashboard;
 use crate::app::tests::Stage;
+use crate::data;
 use dyno_core::history::HistoryRange;
 use dyno_core::protocol::{History, Reply};
 use dyno_core::time::Timestamp;
@@ -187,12 +188,12 @@ fn zoom_keeps_the_time_under_the_cursor(cx: &mut TestAppContext) {
     stage.until("the agent's own answer is there", || {
         let asks = stage.cx.read(|cx| {
             let known = &source.read(cx).known;
-            known.history().is_none() || known.is_asking(Topic::History)
+            matches!(known.history().shows(&Default::default()), data::Shows::Unasked) || known.is_asking(Topic::History)
         });
         !dash.has("disk-trend") && !asks
     });
     let answer = |to| {
-        let answer = Ok(Answer::History(Box::new(history(to))));
+        let answer = Ok(Found::History(Box::new(history(to))));
         stage
             .cx
             .update(|cx| source.update(cx, |s, cx| s.answer(Topic::History, answer, cx)));

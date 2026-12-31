@@ -123,6 +123,11 @@ pub trait Agent: Send + Sync {
     /// # Errors
     /// Why there is no answer, with the next step.
     fn call(&self, request: Request) -> Result<Reply, CommandError>;
+    /// The same, but only when it is this agent that would get it.
+    ///
+    /// # Errors
+    /// As [`Agent::call`], and when it is another one.
+    fn call_only(&self, request: Request, agent: &AgentRun) -> Result<Reply, CommandError>;
     /// The same with a wait of at most `limit`.
     ///
     /// # Errors
@@ -135,6 +140,9 @@ pub trait Agent: Send + Sync {
 impl Agent for AgentLink {
     fn call(&self, request: Request) -> Result<Reply, CommandError> {
         AgentLink::call(self, request)
+    }
+    fn call_only(&self, request: Request, agent: &AgentRun) -> Result<Reply, CommandError> {
+        AgentLink::call_only(self, request, agent)
     }
     fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError> {
         AgentLink::call_within(self, request, limit)
@@ -312,9 +320,21 @@ struct DetailWork {
 pub struct Connection {
     /// The agent's private endpoint. Each agent makes one with a random name, so another agent has another one, and the same agent keeps it
     /// over a new connection.
-    pub agent: String,
+    pub agent: AgentRun,
     /// How many connections the link has made, this one included.
     pub number: u64,
+}
+
+/// One run of the agent. Another run gives the same numbers to other things.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentRun(String);
+
+impl AgentRun {
+    /// Another one for each number.
+    #[cfg(test)]
+    pub(crate) fn made(n: u32) -> AgentRun {
+        AgentRun(format!("made-{n}"))
+    }
 }
 
 /// The connection manager: the facade over the supervisor. Its methods send an event to the owner thread or read what it
@@ -575,6 +595,16 @@ impl AgentLink {
     /// [`AgentLink::call`] with the caller's own time limit (an MCP tool must answer inside the server's call limit, or the server
     /// abandons the call and the thread stays blocked here).
     pub fn call_within(&self, request: Request, timeout: Duration) -> Result<Reply, CommandError> {
+        self.send(request, timeout, None)
+    }
+
+    /// [`AgentLink::call`], but only when the request goes to this agent: its numbers mean something else to another one.
+    pub fn call_only(&self, request: Request, agent: &AgentRun) -> Result<Reply, CommandError> {
+        let timeout = timeout_for(&request);
+        self.send(request, timeout, Some(agent))
+    }
+
+    fn send(&self, request: Request, timeout: Duration, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         debug_assert!(
             std::thread::current().name() != Some("dyno-link"),
             "a request on the supervisor's owner thread would block it"
@@ -583,6 +613,14 @@ impl AgentLink {
         let Some(peer) = self.peer_or_wait() else {
             return Err(self.failed(&name, CommandError::unavailable(), None));
         };
+        // Read after the connection was taken: the name of an agent is written before its connection can be had.
+        if only.is_some_and(|only| self.connection().is_none_or(|now| now.agent != *only)) {
+            let error = CommandError::new(
+                ErrorCode::NotFound,
+                "This is from before Dyno's agent was started again. Look again.",
+            );
+            return Err(self.failed(&name, error, None));
+        }
         let mut chain = None;
         let result = match peer.call(Message::Request(Box::new(request)), timeout) {
             Ok(Message::Reply(r)) => (*r).map_err(CommandError::from),

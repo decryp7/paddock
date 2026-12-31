@@ -26,9 +26,9 @@ impl Keeper<DashboardCatalogue> for AtTheAgent {
 }
 
 fn asks(cx: &App, ask: impl FnOnce(&Commands) -> Result<Reply, CommandError> + Send + 'static) -> Task<Result<DashboardView, WidgetError>> {
-    let commands = data::link(cx).read(cx).commands().clone();
-    let answer = data::beside(cx, move || view(ask(&commands)?));
-    cx.foreground_executor().spawn(async move { answer.await.map_err(refused) })
+    let answer = data::command(cx, |commands| view(ask(commands)?));
+    cx.foreground_executor()
+        .spawn(async move { answer.await.into_result().map_err(refused) })
 }
 
 fn view(reply: Reply) -> Result<DashboardView, CommandError> {

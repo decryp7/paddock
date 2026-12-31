@@ -44,7 +44,7 @@ impl Main {
         let link = data::link(cx).clone();
         let told = cx.subscribe_in(&link, window, |main, link, to: &Navigate, window, cx| {
             // The one that is told now needs no telling when it opens the next time.
-            link.read(cx).started().shell.take_navigation();
+            link.read(cx).take_navigation();
             main.navigate(*to, window, cx);
         });
         let goes = cx.subscribe_in(&link, window, |main, _, Go(place), window, cx| main.go(place.id, window, cx));
@@ -59,7 +59,7 @@ impl Main {
             jobs: cx.new(|cx| jobs::Status::new(work, cx)),
             _hears: [chosen, told, goes],
         };
-        if let Some(to) = link.read(cx).started().shell.take_navigation() {
+        if let Some(to) = link.read(cx).take_navigation() {
             main.navigate(to, window, cx);
         }
         main

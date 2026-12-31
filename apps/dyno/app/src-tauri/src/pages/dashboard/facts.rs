@@ -16,12 +16,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::data::{Answer, Live, Shows, Standing};
 use crate::dto::CommandError;
 
 /// A graph shows at most an hour.
 const KEPT: i64 = 3_600_000;
 /// A value counts for so long when the next one doesn't come: three of the history's steps.
-const HOLDS: i64 = 15_000;
+const HOLDS: i64 = 3 * STEP;
+/// The history of the last hour has a point so often.
+const STEP: i64 = 5_000;
 
 /// Something that is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,43 +98,8 @@ struct Asked {
     soon: bool,
 }
 
-/// An answer, and why the newest try gave none.
-#[derive(Debug)]
-pub(super) struct Fetched<T> {
-    /// With its time, in milliseconds.
-    pub value: Option<(T, i64)>,
-    pub trouble: Option<CommandError>,
-}
-
-impl<T> Default for Fetched<T> {
-    fn default() -> Self {
-        Self {
-            value: None,
-            trouble: None,
-        }
-    }
-}
-
-impl<T> Fetched<T> {
-    pub fn last(&self) -> Option<&T> {
-        self.value.as_ref().map(|(value, _)| value)
-    }
-
-    fn came(&mut self, answer: Result<T, CommandError>, now: i64) {
-        match answer {
-            Ok(value) => {
-                *self = Self {
-                    value: Some((value, now)),
-                    trouble: None,
-                }
-            }
-            Err(e) => self.trouble = Some(e),
-        }
-    }
-}
-
 /// An answer of the engine to a topic.
-pub(super) enum Answer {
+pub(super) enum Found {
     Health(Box<HealthReport>),
     Week(Box<WeeklyReport>),
     Diagnosis(Diagnosis),
@@ -146,8 +114,8 @@ pub(super) enum Answer {
 /// What the person chose on the page. It isn't part of the arrangement.
 pub(super) struct Chosen {
     pub range: HistoryRange,
-    /// The place of the drive among the drives.
-    pub drive: usize,
+    /// The name of the drive. `None`: the first one.
+    pub drive: Option<String>,
     /// The apps of now, not of the range.
     pub busiest_now: bool,
     pub other_causes: bool,
@@ -158,7 +126,7 @@ impl Default for Chosen {
     fn default() -> Self {
         Self {
             range: HistoryRange::Day,
-            drive: 0,
+            drive: None,
             busiest_now: false,
             other_causes: false,
             each_core: false,
@@ -169,16 +137,22 @@ impl Default for Chosen {
 /// All that the page knows.
 #[derive(Default)]
 pub(super) struct Known {
-    pub now: Option<LiveUpdate>,
-    pub health: Fetched<HealthReport>,
-    pub week: Fetched<WeeklyReport>,
-    pub diagnosis: Fetched<Diagnosis>,
-    pub anomalies: Fetched<Vec<Anomaly>>,
-    pub activities: Fetched<Vec<ActivityEntry>>,
-    pub alerts: Fetched<Vec<Alert>>,
-    pub usual: Fetched<BaselineOverview>,
-    pub counters: Fetched<Vec<CounterReading>>,
-    history: HashMap<HistoryRange, Fetched<Rc<History>>>,
+    pub now: Live<LiveUpdate>,
+    /// The engine's time: that of its newest reading.
+    at: i64,
+    pub health: Live<Box<HealthReport>>,
+    pub week: Live<Box<WeeklyReport>>,
+    pub diagnosis: Live<Diagnosis>,
+    pub anomalies: Live<Vec<Anomaly>>,
+    pub activities: Live<Vec<ActivityEntry>>,
+    pub alerts: Live<Vec<Alert>>,
+    pub usual: Live<Box<BaselineOverview>>,
+    pub counters: Live<Vec<CounterReading>>,
+    history: HashMap<HistoryRange, Live<Rc<History>>>,
+    /// Stands for a range that was never asked for.
+    unasked: Live<Rc<History>>,
+    /// The drives of the last history, for the buttons while another one is read.
+    pub drives: Vec<String>,
     pub chosen: Chosen,
     /// The person arranges the widgets: no button in them does anything.
     pub arranging: bool,
@@ -191,27 +165,27 @@ pub(super) struct Known {
 impl Known {
     /// The engine's time: that of its newest reading.
     pub fn time(&self) -> i64 {
-        self.now.as_ref().map_or(0, |u| u.system.at.millis())
+        self.at
     }
 
     /// The history of the range that the person chose.
-    pub fn history(&self) -> Option<&Fetched<Rc<History>>> {
-        self.history.get(&self.chosen.range)
+    pub fn history(&self) -> &Live<Rc<History>> {
+        self.history.get(&self.chosen.range).unwrap_or(&self.unasked)
     }
 
-    /// A new reading.
-    pub fn heard(&mut self, update: LiveUpdate) {
-        let at = update.system.at.millis();
+    /// Remembers the past of what is measured, when a new reading came.
+    pub fn heard(&mut self, standing: &Standing) {
+        let Shows::Now(update) = self.now.shows(standing) else { return };
+        self.at = update.system.at.millis();
         let new: Vec<Metric> = Metric::CHOICES.into_iter().filter(|m| !self.past.contains_key(m)).collect();
         for metric in new {
             self.past.insert(metric, Vec::new());
         }
         for (metric, past) in &mut self.past {
-            if let Some(value) = read_metric(metric, &update, &Thresholds::default()).value {
-                push(past, at, value);
+            if let Some(value) = read_metric(metric, update, &Thresholds::default()).value {
+                push(past, self.at, value);
             }
         }
-        self.now = Some(update);
     }
 
     /// These widgets are seen, and nothing else is asked for.
@@ -239,6 +213,13 @@ impl Known {
     /// Something has happened that changes the answer, or the person wants it now.
     pub fn soon(&mut self, topic: Topic) {
         self.asked.entry(topic).or_default().soon = true;
+    }
+
+    /// Another agent came, or news was lost. The diagnosis stays: it looks at everything, and only the person asks for it.
+    pub fn anew(&mut self) {
+        for (topic, asked) in &mut self.asked {
+            asked.soon |= *topic != Topic::Diagnosis;
+        }
     }
 
     /// What has to be asked now. Each is asked by the caller, and answered with [`Self::came`].
@@ -272,55 +253,73 @@ impl Known {
     }
 
     /// The answer to a topic that was due. `range` is the one that was asked for: an answer never counts for another one.
-    pub fn came(&mut self, topic: Topic, range: HistoryRange, answer: Result<Answer, CommandError>) {
+    pub fn came(&mut self, topic: Topic, range: HistoryRange, answer: Answer<Found>) {
         let asked = self.asked.entry(topic).or_default();
-        (asked.running, asked.failed) = (false, answer.is_err());
-        let now = self.time();
+        (asked.running, asked.failed) = (false, answer.problem().is_some());
+        let another = || CommandError::internal("The agent answered another question.");
         macro_rules! keep {
-            ($place:expr, $kind:ident, $as:expr) => {
-                match answer {
-                    Ok(Answer::$kind(value)) => $place.came(Ok($as(value)), now),
-                    Ok(_) => $place.came(Err(CommandError::internal("The agent answered another question.")), now),
-                    Err(e) => $place.came(Err(e), now),
-                }
+            ($place:expr, $kind:ident) => {
+                $place.came(answer.and_then(|found| match found {
+                    Found::$kind(value) => Ok(value),
+                    _ => Err(another()),
+                }))
             };
         }
         match topic {
-            Topic::Health => keep!(self.health, Health, |v: Box<_>| *v),
-            Topic::Week => keep!(self.week, Week, |v: Box<_>| *v),
-            Topic::Diagnosis => keep!(self.diagnosis, Diagnosis, |v| v),
-            Topic::Anomalies => keep!(self.anomalies, Anomalies, |v| v),
-            Topic::Activities => keep!(self.activities, Activities, |v| v),
-            Topic::Alerts => keep!(self.alerts, Alerts, |v| v),
-            Topic::Usual => keep!(self.usual, Usual, |v: Box<_>| *v),
+            Topic::Health => keep!(self.health, Health),
+            Topic::Week => keep!(self.week, Week),
+            Topic::Diagnosis => keep!(self.diagnosis, Diagnosis),
+            Topic::Anomalies => keep!(self.anomalies, Anomalies),
+            Topic::Activities => keep!(self.activities, Activities),
+            Topic::Alerts => keep!(self.alerts, Alerts),
+            Topic::Usual => keep!(self.usual, Usual),
             Topic::Counters => {
-                keep!(self.counters, Counters, |v| v);
-                for reading in self.counters.last().into_iter().flatten() {
-                    if let Some(value) = reading.value.value() {
-                        push(self.past.entry(Metric::PerfCounter(reading.path.clone())).or_default(), now, *value);
+                let (now, past) = (self.at, &mut self.past);
+                self.counters.came(answer.and_then(|found| {
+                    let Found::Counters(readings) = found else { return Err(another()) };
+                    for reading in &readings {
+                        if let Some(value) = reading.value.value() {
+                            push(past.entry(Metric::PerfCounter(reading.path.clone())).or_default(), now, *value);
+                        }
                     }
-                }
+                    Ok(readings)
+                }));
             }
             Topic::LastHour => {
-                if let Ok(Answer::History(history)) = answer {
-                    self.begins_with(&history.points);
-                }
+                // It has no place of its own: without it a graph begins with the first reading, and says so by its gap.
+                let _: Answer<()> = answer.and_then(|found| {
+                    if let Found::History(history) = found {
+                        self.fills_with(&history.points);
+                    }
+                    Ok(())
+                });
             }
             Topic::History => {
-                let place = self.history.entry(range).or_default();
-                keep!(place, History, |v: Box<_>| Rc::from(v));
+                let drives = &mut self.drives;
+                self.history.entry(range).or_default().came(answer.and_then(|found| {
+                    let Found::History(history) = found else { return Err(another()) };
+                    *drives = history.disk_trends.iter().map(|t| t.disk.clone()).collect();
+                    Ok(Rc::from(history))
+                }));
             }
         }
     }
 
-    /// The history fills what lies before the first reading.
-    fn begins_with(&mut self, points: &[HistoryPoint]) {
+    /// The history fills what lies before the first reading, and where none came for a while.
+    fn fills_with(&mut self, points: &[HistoryPoint]) {
         for (metric, past) in &mut self.past {
-            let first = past.first().map_or(i64::MAX, |(at, _)| *at);
-            let before = points.iter().filter(|p| p.at.millis() < first);
-            let mut all: Vec<_> = before.filter_map(|p| Some((p.at.millis(), kept_of(metric, p)?))).collect();
-            all.append(past);
-            *past = all;
+            let known = |at: i64| {
+                let next = past.partition_point(|(then, _)| *then < at);
+                let near = |n: Option<&(i64, f64)>| n.is_some_and(|(then, _)| (then - at).abs() <= STEP);
+                near(past.get(next)) || near(next.checked_sub(1).and_then(|n| past.get(n)))
+            };
+            let new: Vec<_> = points
+                .iter()
+                .filter(|p| !known(p.at.millis()))
+                .filter_map(|p| Some((p.at.millis(), kept_of(metric, p)?)))
+                .collect();
+            past.extend(new);
+            past.sort_by_key(|(at, _)| *at);
         }
     }
 
@@ -370,6 +369,7 @@ fn kept_of(metric: &Metric, point: &HistoryPoint) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::made;
     use crate::testrig::live;
     use dyno_core::time::Timestamp;
 
@@ -382,6 +382,11 @@ mod tests {
         update
     }
 
+    fn hears(known: &mut Known, update: LiveUpdate) {
+        known.now.came(made::answer(1, Ok(update)));
+        known.heard(&made::standing(1));
+    }
+
     fn widget(kind: DashboardKind) -> DashboardWidget {
         DashboardWidget::new(kind, Metric::CpuTotal)
     }
@@ -389,15 +394,15 @@ mod tests {
     #[test]
     fn a_graph_begins_with_the_history_and_has_gaps_where_nothing_was_measured() {
         let mut known = Known::default();
-        known.heard(reading(100_000, 40.0));
+        hears(&mut known, reading(100_000, 40.0));
         // The same reading, sent again to a page that came.
-        known.heard(reading(100_000, 99.0));
+        hears(&mut known, reading(100_000, 99.0));
         let point = |at, cpu| HistoryPoint {
             cpu,
             ..dyno_core::history::point_from(&reading(at, cpu).system)
         };
         let points = vec![point(40_000, 10.0), point(45_000, 20.0), point(100_000, 1.0)];
-        known.begins_with(&points);
+        known.fills_with(&points);
         let line = known.line(&Metric::CpuTotal, 100_000, 10);
         let want = [None, None, None, Some(10.0), Some(20.0), None, None, None, None, Some(40.0)];
         assert_eq!(line, want, "each part is ten seconds");
@@ -413,7 +418,7 @@ mod tests {
         known.sees([widget(DashboardKind::Health)].iter());
         assert_eq!(known.due(start), [Topic::Health, Topic::Week, Topic::Usual]);
         assert_eq!(known.due(start + 60 * SECOND), [], "the first questions are still open");
-        let refused = || Err(CommandError::unavailable());
+        let refused = || made::answer(1, Err(CommandError::unavailable()));
         for topic in [Topic::Health, Topic::Week, Topic::Usual] {
             known.came(topic, HistoryRange::Day, refused());
         }
@@ -437,20 +442,37 @@ mod tests {
         assert!(known.due(start).contains(&Topic::Alerts));
         known.soon(Topic::Alerts);
         assert_eq!(known.due(start), [], "one is open");
-        known.came(Topic::Alerts, HistoryRange::Day, Ok(Answer::Alerts(Vec::new())));
+        known.came(Topic::Alerts, HistoryRange::Day, made::answer(1, Ok(Found::Alerts(Vec::new()))));
         assert_eq!(known.due(start), [Topic::Alerts], "the news came after the question");
     }
 
+    /// The diagnosis stays what it is, also when another agent came: it looks at everything.
     #[test]
-    fn a_failed_try_keeps_the_last_answer() {
+    fn another_agent_is_asked_for_everything_but_the_diagnosis() {
+        let (mut known, start) = (Known::default(), Instant::now());
+        known.sees([widget(DashboardKind::Events), widget(DashboardKind::Cpu)].iter());
+        known.soon(Topic::Diagnosis);
+        let all = known.due(start);
+        for topic in &all {
+            known.came(*topic, HistoryRange::Day, made::answer(1, Err(CommandError::unavailable())));
+        }
+        assert_eq!(known.due(start), []);
+        known.anew();
+        let again: Vec<_> = all.into_iter().filter(|t| *t != Topic::Diagnosis).collect();
+        assert!(again.contains(&Topic::Alerts) && again.contains(&Topic::LastHour));
+        assert_eq!(known.due(start), again);
+    }
+
+    #[test]
+    fn the_history_fills_a_gap_and_leaves_what_was_measured() {
         let mut known = Known::default();
-        known.came(
-            Topic::Alerts,
-            HistoryRange::Day,
-            Ok(Answer::Alerts(vec![crate::testrig::alert("a")])),
-        );
-        known.came(Topic::Alerts, HistoryRange::Day, Err(CommandError::unavailable()));
-        assert_eq!(known.alerts.last().map(Vec::len), Some(1));
-        assert!(known.alerts.trouble.is_some());
+        hears(&mut known, reading(10_000, 40.0));
+        hears(&mut known, reading(60_000, 50.0));
+        let point = |at, cpu| HistoryPoint {
+            cpu,
+            ..dyno_core::history::point_from(&reading(at, cpu).system)
+        };
+        known.fills_with(&[point(12_000, 1.0), point(30_000, 2.0), point(58_000, 3.0)]);
+        assert_eq!(known.past[&Metric::CpuTotal], [(10_000, 40.0), (30_000, 2.0), (60_000, 50.0)]);
     }
 }

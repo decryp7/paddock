@@ -1,12 +1,15 @@
 //! Draws what the widgets show.
 
-use super::charts::{Past, Shows};
+use super::charts::{Of, Past};
 use super::facts::{measures, Known, Topic};
-use super::model::{self, Act, App as Row, Drive, Entry, Heat, Number, Processor, Score, Shown, Tone, Verdict, PARTS, RANGES};
+use super::model::{self, Act, App as Row, Entry, Heat, Number, Processor, Score, Shown, Tone, Verdict, PARTS, RANGES};
 use super::source::{again, Source};
+use crate::data;
 use crate::pages::cores::{Core, Cores};
 use crate::pages::parts::{column, row, text};
+use crate::pages::source::source as whence;
 use crate::pages::{self, causes};
+use dyno_core::protocol::History;
 use dyno_core::widgets::{DashboardCatalogue, DashboardKind, DashboardWidget, Metric};
 use gpui::button::{Button, IconButton, Kind};
 use gpui::chart::{Bar, Bars, Ring, Scale, Sparkline};
@@ -51,10 +54,10 @@ impl DynoTiles {
         Self { source, zone, charts }
     }
 
-    pub fn chart(&self, id: &PlacementId, shows: Shows, cx: &mut App) -> Entity<Past> {
+    pub fn chart(&self, id: &PlacementId, of: Of, cx: &mut App) -> Entity<Past> {
         let known = self.charts.borrow().get(id).cloned();
         known.unwrap_or_else(|| {
-            let chart = cx.new(|cx| Past::new(shows, &self.zone, &self.source, cx));
+            let chart = cx.new(|cx| Past::new(of, &self.zone, &self.source, cx));
             let mut charts = self.charts.borrow_mut();
             if charts.len() >= CHARTS {
                 charts.clear();
@@ -91,10 +94,16 @@ impl Tiles for DynoTiles {
     }
 
     fn state(&self, _: &PlacementId, widget: &DashboardWidget, cx: &App) -> Option<WidgetState<Shown, Act>> {
-        model::state(widget, &self.source.read(cx).known, Region::get(cx))
+        model::state(
+            widget,
+            &self.source.read(cx).known,
+            &data::standing(cx),
+            &self.zone,
+            Region::get(cx),
+        )
     }
 
-    fn draw(&self, id: &PlacementId, _: &DashboardWidget, value: &Shown, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn draw(&self, id: &PlacementId, widget: &DashboardWidget, value: &Shown, window: &mut Window, cx: &mut App) -> AnyElement {
         let arranging = self.source.read(cx).known.arranging;
         let at = Place {
             id: id.to_string(),
@@ -124,20 +133,26 @@ impl Tiles for DynoTiles {
             Shown::Cpu(cpu) => at.cpu(cpu, cx),
             Shown::Diagnosis(verdict, figures) => at.diagnosis(verdict.as_deref(), figures, cx),
             Shown::Events(all, full) => at.events(all, *full, window, cx),
-            Shown::History(range, happened) => {
-                let chart = self.chart(id, Shows::Load, cx);
-                at.history(*range, happened, chart, cx)
+            Shown::History => at.history(self.chart(id, Of::Load, cx), cx),
+            Shown::Consumers(now, range) => at.consumers(now.as_deref(), range, cx),
+            Shown::Trend => at.trend(self.chart(id, Of::Free, cx), cx),
+            Shown::Via(value, via) => {
+                let gap = Theme::get(cx).space.s2;
+                let whence = whence("whence", via, None, |cx| data::ask_helper_again(cx), cx);
+                let value = value.as_ref().map(|value| self.draw(id, widget, value, window, cx));
+                column(gap).size_full().children(whence).children(value).into_any_element()
             }
-            Shown::Consumers { apps, now, range, none } => at.consumers(apps, *now, range, none, cx),
-            Shown::Trend(drive) => {
-                let chart = self.chart(id, Shows::Free, cx);
-                at.trend(drive, chart, cx)
+            Shown::Old(value, why, topics) => {
+                let line = at.why(why.clone(), topics, cx);
+                let (gap, value) = (Theme::get(cx).space.s2, self.draw(id, widget, value, window, cx));
+                let value = div().flex_1().min_h(px(0.0)).child(value);
+                column(gap).size_full().child(line).child(value).into_any_element()
             }
         }
     }
 
-    fn act(&mut self, Act::Ask(topic): Act, _: &mut Window, cx: &mut Context<Board<Self>>) {
-        again(&self.source, topic, cx);
+    fn act(&mut self, Act::Ask(topics): Act, _: &mut Window, cx: &mut Context<Board<Self>>) {
+        again(&self.source, topics, cx);
     }
 
     fn fresh(&self, kind: DashboardKind) -> DashboardWidget {
@@ -229,6 +244,7 @@ fn hero(number: &Number, cx: &App) -> Div {
                 .child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(number.text.clone()))
                 .child(text(t.text.body).text_color(t.colors.text_muted).child(number.unit.clone())),
         )
+        .children(number.more.map(|more| muted(more, cx)))
         .children(number.tone.map(|(tone, word)| status(tone, word, cx)))
 }
 
@@ -300,6 +316,21 @@ impl Place<'_> {
         self.button(part, Kind::Quiet, label).on_click(move |_, _, cx| pages::go(page, cx))
     }
 
+    /// Why there is no newer value.
+    fn why(&self, why: SharedString, topics: &'static [Topic], cx: &App) -> Div {
+        let source = self.source.clone();
+        let t = Theme::get(cx);
+        let button = self
+            .button("again", Kind::Quiet, "Try again")
+            .on_click(move |_, _, cx| again(&source, topics, cx));
+        row(t.space.s2)
+            .flex_none()
+            .flex_wrap()
+            .debug_selector(|| "why-old".into())
+            .child(muted(why, cx).flex_1().min_w(px(120.0)))
+            .child(button)
+    }
+
     fn graph(&self, number: &Number, line: &[Option<f64>], scale: Scale, name: String, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         let line = if line.iter().any(Option::is_some) {
@@ -337,6 +368,7 @@ impl Place<'_> {
             .justify_center()
             .gap(t.space.s3)
             .child(div().size(px(108.0)).child(ring.child(middle)))
+            .children(number.more.map(|more| muted(more, cx)))
             .children(number.tone.map(|(tone, word)| status(tone, word, cx)))
             .into_any_element()
     }
@@ -472,11 +504,12 @@ impl Place<'_> {
         let head = row(t.space.s1)
             .flex_wrap()
             .child(hero(&cpu.load, cx).flex_1())
-            .child(view("overall", "Overall", false))
-            .child(view("each", "Per core", true))
+            .when(cpu.heat.is_some(), |d| {
+                d.child(view("overall", "Overall", false)).child(view("each", "Per core", true))
+            })
             .child(details);
-        let body = if cpu.each {
-            column(t.space.s3).children(cpu.kinds.iter().map(|kind| each_core(kind, &cpu.heat, cx)))
+        let body = if let Some(heat) = cpu.heat.as_ref().filter(|_| cpu.each) {
+            column(t.space.s3).children(cpu.kinds.iter().map(|kind| each_core(kind, heat, cx)))
         } else {
             let line = Sparkline::new(self.name("line"), "CPU, the last 5 min", cpu.line.clone(), PARTS)
                 .scale(Scale::Zero(Some(100.0)))
@@ -484,11 +517,11 @@ impl Place<'_> {
             let fact = |name: &'static str, value: String| row(t.space.s2).child(muted(name, cx).w(px(80.0)).flex_none()).child(value);
             column(t.space.s3)
                 .child(div().h(px(48.0)).child(line))
-                .child(self.cells(&cpu.heat, px(12.0), cx))
+                .children(cpu.heat.as_ref().map(|heat| self.cells(heat, px(12.0), cx)))
                 .child(
                     column(t.space.s1)
                         .child(fact("Frequency", cpu.speed.clone()))
-                        .child(fact("Cores", cpu.heat.line.clone())),
+                        .children(cpu.heat.as_ref().map(|heat| fact("Cores", heat.line.clone()))),
                 )
         };
         column(t.space.s3).child(head).child(body).into_any_element()
@@ -502,8 +535,9 @@ impl Place<'_> {
         let check = self
             .button("check", Kind::Ordinary, label)
             .off(self.off || asking)
-            .on_click(move |_, _, cx| again(&source, Topic::Diagnosis, cx));
+            .on_click(move |_, _, cx| again(&source, &[Topic::Diagnosis], cx));
         let evidence = verdict.map(|_| self.leads("evidence", "See the evidence", "why-slow"));
+        let checked = verdict.map(|v| muted(v.checked.clone(), cx));
         let body = match verdict {
             None => div().text_color(t.colors.text_muted).child(
                 "Dyno looks at CPU, memory, disk, heat and background work together and names the likeliest cause, with the evidence. It changes nothing.",
@@ -526,7 +560,16 @@ impl Place<'_> {
             .border_color(t.colors.hairline)
             .children(figures.iter().map(figure));
         column(t.space.s3)
-            .child(div().flex().flex_wrap().gap(t.space.s2).child(check).children(evidence))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(t.space.s2)
+                    .child(check)
+                    .children(evidence)
+                    .children(checked),
+            )
             .child(body)
             .child(figures)
             .into_any_element()
@@ -603,52 +646,87 @@ impl Place<'_> {
         column(t.space.s1).size_full().child(list).children(note).into_any_element()
     }
 
-    fn history(&self, range: dyno_core::history::HistoryRange, happened: &str, chart: Entity<Past>, cx: &App) -> AnyElement {
-        let t = Theme::get(cx);
+    /// What needs the history of the chosen range. Around it stand the buttons that also work without it.
+    fn past<E: IntoElement>(&self, draw: impl FnOnce(&Rc<History>) -> E, cx: &App) -> AnyElement {
+        let source = self.source.clone();
+        let click = move |_: &_, _: &mut Window, cx: &mut App| again(&source, &[Topic::History], cx);
+        self.source.read(cx).known.history().draw_or("past", click, draw, cx)
+    }
+
+    fn history(&self, chart: Entity<Past>, cx: &App) -> AnyElement {
+        let (t, region) = (Theme::get(cx), Region::get(cx));
+        let known = &self.source.read(cx).known;
         let ranges = RANGES.map(|(each, short, _)| {
-            self.chooses(&format!("range-{short}"), short, each == range, move |known| {
+            self.chooses(&format!("range-{short}"), short, each == known.chosen.range, move |known| {
                 known.chosen.range = each
             })
         });
         let source = self.source.clone();
-        let asking = source.read(cx).known.is_asking(Topic::History);
         let renew = IconButton::new(self.name("renew"), IconName::RefreshCw, "Renew the history")
-            .off(self.off || asking)
-            .on_click(move |_, _, cx| again(&source, Topic::History, cx));
+            .off(self.off || known.is_asking(Topic::History))
+            .on_click(move |_, _, cx| again(&source, &[Topic::History], cx));
+        let body = |history: &Rc<History>| {
+            column(t.space.s2)
+                .size_full()
+                .child(div().flex_1().min_h(px(160.0)).child(chart))
+                .child(muted(model::happened(history, region), cx))
+        };
         column(t.space.s2)
             .size_full()
             .child(row(t.space.s1).flex_wrap().children(ranges).child(renew))
-            .child(div().flex_1().min_h(px(160.0)).child(chart))
-            .child(muted(happened.to_owned(), cx))
+            .child(div().flex_1().min_h(px(0.0)).child(self.past(body, cx)))
             .into_any_element()
     }
 
-    fn consumers(&self, apps: &[Row], now: bool, range: &'static str, none: &'static str, cx: &App) -> AnyElement {
+    /// `now`: the apps of now, else those of the chosen range.
+    fn consumers(&self, now: Option<&[Row]>, range: &'static str, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
         let choice = row(t.space.s1)
-            .child(self.chooses("now", "Now", now, |known| known.chosen.busiest_now = true))
-            .child(self.chooses("then", range, !now, |known| known.chosen.busiest_now = false));
-        column(t.space.s3).child(choice).child(self.apps(apps, none, cx)).into_any_element()
+            .child(self.chooses("now", "Now", now.is_some(), |known| known.chosen.busiest_now = true))
+            .child(self.chooses("then", range, now.is_none(), |known| known.chosen.busiest_now = false));
+        let apps = match now {
+            Some(apps) => self.apps(apps, "Waiting for the first reading of the apps.", cx),
+            None => self.past(|h| self.apps(&model::consumers(h, Region::get(cx)), "Nothing to rank yet.", cx), cx),
+        };
+        column(t.space.s3)
+            .size_full()
+            .child(choice)
+            .child(div().flex_1().min_h(px(0.0)).child(apps))
+            .into_any_element()
     }
 
-    fn trend(&self, drive: &Drive, chart: Entity<Past>, cx: &App) -> AnyElement {
+    fn trend(&self, chart: Entity<Past>, cx: &App) -> AnyElement {
         let t = Theme::get(cx);
-        let several = drive.drives.len() > 1;
-        let drives = drive.drives.iter().enumerate().filter(|_| several).map(|(n, name)| {
-            self.chooses(&format!("drive-{n}"), name.clone(), n == drive.at, move |known| {
-                known.chosen.drive = n
+        let known = &self.source.read(cx).known;
+        let chosen = known
+            .chosen
+            .drive
+            .as_ref()
+            .filter(|name| known.drives.contains(name))
+            .or(known.drives.first());
+        let several = known.drives.len() > 1;
+        let drives = known.drives.iter().enumerate().filter(|_| several).map(|(n, name)| {
+            let drive = name.clone();
+            self.chooses(&format!("drive-{n}"), name.clone(), Some(name) == chosen, move |known| {
+                known.chosen.drive = Some(drive.clone())
             })
         });
-        let head = row(t.space.s1)
-            .flex_wrap()
-            .children(drives)
-            .child(div().flex_1())
-            .child(status(drive.tone, drive.forecast.clone(), cx));
+        let body = |history: &Rc<History>| {
+            let Some(trend) = model::chosen_drive(history, known.chosen.drive.as_deref()) else {
+                let more = "Free space is recorded once the agent has run for a while.";
+                return column(t.space.s1).child("No drives measured").child(muted(more, cx));
+            };
+            let drive = model::drive(trend, Region::get(cx));
+            column(t.space.s2)
+                .size_full()
+                .child(div().flex().child(status(drive.tone, drive.forecast, cx)))
+                .child(div().flex_1().min_h(px(110.0)).child(chart))
+                .child(muted(drive.free, cx))
+        };
         column(t.space.s2)
             .size_full()
-            .child(head)
-            .child(div().flex_1().min_h(px(110.0)).child(chart))
-            .child(muted(drive.free.clone(), cx))
+            .children(several.then(|| row(t.space.s1).flex_wrap().children(drives)))
+            .child(div().flex_1().min_h(px(0.0)).child(self.past(body, cx)))
             .into_any_element()
     }
 }
