@@ -460,12 +460,20 @@ pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, 
 /// agent without a service doesn't come back. When the service can't be started, the marker stays for the next start. It waits for the
 /// system, so call it on a thread of its own. `work` is from [`crate::service_ops::ServiceOps::begin_again`]. Whether a service keeps
 /// measuring now.
-pub fn bring_back(steps: &ThisDyno, work: &crate::service_ops::Operation, files: Files) -> bool {
+///
+/// # Errors
+/// The system could not say it, and why.
+pub fn bring_back(steps: &ThisDyno, work: &crate::service_ops::Operation, files: Files) -> Result<bool, String> {
     let state = || steps.login.service(crate::service_ops::OpCancel::only_to_look()).state();
     let mut service = steps.login.service(work.cancel());
     let outcome = start_again(steps.link.dirs.root(), &state, steps.login.location(), service.as_mut(), files);
     log::info!("After an update that this Dyno prepared: {outcome:?}");
-    matches!(outcome, StartOutcome::Resumed(Ok(true))) || state().is_ok_and(keeps_measuring)
+    if outcome == StartOutcome::Resumed(Ok(true)) {
+        return Ok(true);
+    }
+    state().map(keeps_measuring).inspect_err(
+        |why| log::warn!(Error = why.as_str(); "After an update that this Dyno prepared: whether the service measures again is not known"),
+    )
 }
 
 /// Nobody could cancel a benchmark or a countdown any more when a service keeps its agent. The link ends after this, so the agent is asked

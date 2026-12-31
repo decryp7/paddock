@@ -9,7 +9,7 @@ use dyno_core::names;
 use dyno_core::power::idle::IdleAction;
 use dyno_core::power::timed::TimedEnd;
 use gpui::test_support::Page;
-use gpui::{OwnedMenuItem, TestAppContext};
+use gpui::{AppContext as _, OwnedMenuItem, TestAppContext};
 use paddock_desktop::settings;
 use paddock_desktop::updates::{Error, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::{Ended, LastWork};
@@ -330,6 +330,67 @@ fn the_service_comes_back_when_the_update_is_refused(cx: &mut TestAppContext) {
     stage.until("it is said", || stage.main().shows("Dyno shows nothing new"));
     assert!(stage.agent.runs() && stage.login.supervises());
     assert!(ran.lock().unwrap().is_empty());
+}
+
+/// An update that is refused after the agent has ended. `goes_wrong` comes before the service is to run again; what is said about it.
+fn refused_when(cx: &mut TestAppContext, goes_wrong: impl FnOnce(&Stage)) -> &'static str {
+    let folder = paddock_testkit::tempdir();
+    let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
+    let (refuse, refused) = futures::channel::oneshot::channel::<()>();
+    stage.cx.update(|cx| {
+        let refused = Mutex::new(Some(refused));
+        paddock_desktop::windows::before_end("another part", cx, move |_, cx| {
+            let refused = refused.lock().unwrap().take().expect("asked once");
+            LastWork {
+                // clock: data — the windows' clock stands still, so this never ends
+                limit: std::time::Duration::from_secs(1),
+                task: cx.background_spawn(async move {
+                    refused.await.expect("the test refuses it");
+                    Ok(Ended::SomethingRunsOn)
+                }),
+                must_end: false,
+                if_stays: None,
+                if_ends: None,
+            }
+        });
+    });
+    page.click("updates-restart");
+    stage.until("the agent has ended", || !stage.agent.runs());
+    goes_wrong(&stage);
+    refuse.send(()).unwrap();
+    let main = stage.main();
+    let said = || {
+        ["Dyno no longer measures", "It is not known whether Dyno still measures"]
+            .into_iter()
+            .find(|title| main.shows(title))
+    };
+    stage.until("it is said", || said().is_some());
+    assert!(ran.lock().unwrap().is_empty());
+    said().unwrap()
+}
+
+/// The service may measure again, so the message doesn't say that Dyno no longer does.
+#[gpui::test]
+fn a_service_that_can_not_be_asked_after_a_refused_update_is_not_called_stopped(cx: &mut TestAppContext) {
+    let said = refused_when(cx, |stage| {
+        *stage.login.state.lock().unwrap() = Err("The system did not answer.".into());
+    });
+    assert_eq!(said, "It is not known whether Dyno still measures");
+}
+
+/// It may have started the service before that.
+#[gpui::test]
+fn work_for_the_service_that_breaks_off_leaves_open_whether_it_measures(cx: &mut TestAppContext) {
+    let said = refused_when(cx, |stage| {
+        // Whoever asks for the state after this ends with a panic too.
+        let state = stage.login.state.clone();
+        let broken = std::thread::spawn(move || {
+            let _held = state.lock().unwrap();
+            panic!("a test panic");
+        });
+        assert!(broken.join().is_err());
+    });
+    assert_eq!(said, "It is not known whether Dyno still measures");
 }
 
 /// Whether a service keeps the agent is not known, so it may still run. Nothing is replaced under it, and the page says why.

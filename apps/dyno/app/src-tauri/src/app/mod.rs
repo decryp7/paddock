@@ -435,7 +435,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
             }
             let back = service_comes_back(quit::Files::AsBefore, cx);
             cx.spawn(async move |cx| {
-                let left = if back.await { Some(Left::TheService) } else { left };
+                let (worked, left) = stands(worked, left, back.await);
                 cx.update(|cx| has_stayed(&worked, left, cx));
             })
             .detach();
@@ -449,8 +449,23 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
     }
 }
 
-/// Starts the service again that was stopped for an update. True: it measures.
-fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<Output = bool> + Send + use<> {
+/// How it stands after an update that didn't come, with `back`: whether the service that was stopped for it measures again.
+fn stands(worked: Worked, left: Option<Left>, back: Result<bool, String>) -> (Worked, Option<Left>) {
+    match back {
+        Ok(true) => (worked, Some(Left::TheService)),
+        Ok(false) => (worked, left),
+        // The agent had ended, but the service may have started one since then.
+        Err(why) if matches!(worked, Worked::Done(_)) => {
+            let why = format!("Dyno stopped its service for the update, and whether it runs again is not known. {why}");
+            (Worked::Failed(why.into()), None)
+        }
+        // How it stands was not known before, and the reason for that is told.
+        Err(_) => (worked, None),
+    }
+}
+
+/// Starts the service again that was stopped for an update. True: it measures. An error: nobody could say.
+fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<Output = Result<bool, String>> + Send + use<> {
     let steps = cx.global::<Dyno>().started.stop_steps();
     // Before anybody can quit again: the next quit has to wait for it.
     let work = steps.ops.begin_again();
@@ -462,7 +477,12 @@ fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<
     if !runs {
         log::error!("the computer has no room for one more thread, so the service comes back at the next start");
     }
-    told.map(|back| back.unwrap_or(false))
+    told.map(move |back| match back {
+        Ok(back) => back,
+        // It may have started the service before that.
+        Err(_) if runs => Err("The work for it broke off.".into()),
+        Err(_) => Ok(false),
+    })
 }
 
 /// The last work of a plain Quit during "Quit and stop measuring": that stop. When it fails Dyno stays, and the stop itself says why.
