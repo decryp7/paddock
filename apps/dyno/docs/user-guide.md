@@ -237,7 +237,7 @@ removes a program because of this list.
 What is built into this computer: memory with its slots, processor and drives. The page also says what could be better, for example
 free memory slots or memory that runs slower than it could. **Slots** draws the slots, **Table** lists them.
 
-On Linux the details of the memory modules need [Administrator readings](#administrator-readings). The software that is installed
+On Linux the details of the memory modules need [Administrator readings](#administrator-readings), which only the `.deb` has. The software that is installed
 stands elsewhere: under [Extras](#extras), on the tab Inventory.
 
 ### Disk map
@@ -311,7 +311,7 @@ a rule and never switches the firewall.
 | --- | --- |
 | Windows | Windows Defender Firewall |
 | macOS | The Application Firewall. The rules of the packet filter (pf) need [Administrator readings](#administrator-readings) |
-| Linux | nftables; its rules need [Administrator readings](#administrator-readings) |
+| Linux | nftables; its rules need [Administrator readings](#administrator-readings), which only the `.deb` has |
 
 ### Counters
 
@@ -422,7 +422,8 @@ Eight small tools. They change nothing.
 ### Past messages
 
 What Dyno told you, also in earlier runs. The number beside the page counts the messages that you haven't seen. A button in a message
-still works here. A message that you remove stays gone.
+still works here. A message that you remove stays gone. After a restart the list is there again, but not in safe mode: there it begins
+empty, and nothing of it is kept.
 
 ### Lifespan
 
@@ -525,7 +526,7 @@ Open them with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. Changes are sa
 | --- | --- |
 | Appearance | Light or dark, contrast, how close things stand |
 | Start at login | Whether Dyno starts when you log in |
-| Logging | How much Dyno writes into its log, how much of it in a day, and for how many days it stays. The agent takes a change over when it starts the next time |
+| Logging | How much Dyno writes into its log, how much of it in a day, and for how many days it stays. The window logs at the new level at once, the agent when it starts the next time |
 | Remove Paddock Dyno | macOS and AppImage only: takes away what Dyno set up in the system; [see below](#remove-dyno) |
 | Updates | Whether Dyno looks for a newer version by itself; [its own chapter](#updates) |
 | AI access | Whether an AI program may ask Dyno; [its own chapter](#ai-access) |
@@ -602,8 +603,12 @@ until you turn it on, and nothing outside this computer can connect.
    as the one of Claude Desktop has. The full path of the command and the key you just made are in them. If the program asks for a command
    instead, choose **Copy command**, and give it the key as the variable `DYNO_MCP_KEY`.
 
-If the page shows no command, it says why and what to do. On macOS move Dyno into the folder Applications first. An AppImage lies in another
-place at every start, so unpack it once with the command that the page shows, and start Dyno from the folder that comes of it.
+A key is shown only once. If it is gone from the page, the copied settings say "PUT THE KEY HERE" in its place: put yours there, or make a
+new one.
+
+If the page shows no command, it says why and what to do. If the program `dyno` is missing, install Dyno again. On macOS move Dyno into the
+folder Applications first. An AppImage lies in another place at every start, so unpack it once with the command that the page shows, and
+start Dyno from the folder that comes of it.
 
 An unpacked Dyno can't install updates itself: fetch the new AppImage and unpack it again. To remove it, first turn off "Start at login",
 then choose **Quit and stop measuring**, and delete the folder.
@@ -691,6 +696,10 @@ nothing; you decide who gets the file.
 The history is `dyno.db`, the settings are `settings.json`. There is one log file for each day; how long they stay is in the settings under
 **Logging**. The logs hold no file contents and no
 command lines.
+
+After a change under **Logging**, start the agent again so that it logs the same way: choose **Quit and stop measuring** in Dyno's menu and
+open Dyno once more. Without that, an agent that was waiting while Dyno's own one ran takes over only the new level, not the size and the
+number of days.
 
 ## Remove Dyno
 

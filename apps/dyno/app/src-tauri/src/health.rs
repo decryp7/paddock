@@ -58,7 +58,7 @@ pub fn stall_problem(stall: Stall) -> Cause {
         Stall::WaitingForService => Cause::new("Dyno is waiting for the agent that your system starts at login.")
             .hint(format!(
                 "If it does not come, click \"{again}\" to start Dyno's own agent, and check Dyno in System Settings, Login Items (macOS) \
-                 or the paddock-dyno-agent user service (Linux).",
+                 or the paddock-dyno-agent user service (Linux, .deb package).",
             ))
             .code("dy.agent.waiting-service"),
         Stall::RegisteringService => Cause::new("Waiting for the background service.")
