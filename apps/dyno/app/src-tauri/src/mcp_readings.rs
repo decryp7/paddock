@@ -415,7 +415,7 @@ fn system_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let s = &l.system;
     Ok(json!({
         "os": os,
-        "uptimeSeconds": s.uptime_secs,
+        "uptimeSeconds": reading(&s.uptime_secs, |secs| json!(secs)),
         "cpu": {"name": cpu_name, "percent": r1(f64::from(s.cpu.total)), "logicalCores": s.cpu.per_core.len()},
         "memory": {
             "usedPercent": percent(s.memory.used, s.memory.total),

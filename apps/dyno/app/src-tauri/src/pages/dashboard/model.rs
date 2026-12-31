@@ -870,7 +870,8 @@ pub(super) fn is_usual(shows: Shows<&BaselineOverview>, zone: &TimeZone, region:
 /// See [`about`].
 #[derive(Debug, PartialEq)]
 pub(super) struct About {
-    pub on: String,
+    /// How long the computer is on.
+    pub on: Short,
     /// Of Dyno itself.
     pub cpu: Short,
     pub memory: Short,
@@ -892,7 +893,7 @@ pub(super) fn about(shows: Shows<&LiveUpdate>, region: &Region) -> Option<About>
         }
     };
     Some(About {
-        on: format!("On for {}.", words::duration(update.system.uptime_secs)),
+        on: Short::of(&update.system.uptime_secs, |secs| words::duration(*secs)),
         cpu,
         memory,
     })

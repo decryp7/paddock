@@ -351,11 +351,11 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
             Severity::Info,
         );
     }
-    let uptime_days = i.sample.uptime_secs / 86_400;
-    if uptime_days >= 7 && !restart {
+    let long_on = i.sample.uptime_secs.value().filter(|secs| **secs >= 7 * 86_400);
+    if let Some(secs) = long_on.filter(|_| !restart) {
         add(
             "uptime",
-            format!("Running for {} without a restart", duration(i.sample.uptime_secs)),
+            format!("Running for {} without a restart", duration(*secs)),
             "A restart clears memory leaks and finishes pending maintenance.".into(),
             5,
             Severity::Info,
@@ -429,7 +429,13 @@ pub fn assess(i: &HealthInput<'_>) -> HealthReport {
                 Reading::Available(c) => c.left_out.clone().map(|why| ("Some app crashes", why)),
                 Reading::Unavailable(why) => Some(("App crashes", why.clone())),
             };
-            for (what, why) in missing_crashes.into_iter().chain(i.unread.iter().cloned()) {
+            let missing_uptime = i
+                .sample
+                .uptime_secs
+                .unavailable_reason()
+                .map(|why| ("Time since the last start", why.into()));
+            let missing = missing_crashes.into_iter().chain(missing_uptime);
+            for (what, why) in missing.chain(i.unread.iter().cloned()) {
                 gaps.push(NotChecked {
                     what: vec![what.into()],
                     why,
@@ -495,6 +501,26 @@ mod tests {
     }
 
     #[test]
+    fn a_time_since_the_start_that_nobody_knows_costs_nothing_and_is_named() {
+        let mut s = sample(0);
+        s.uptime_secs = Reading::unavailable("no answer");
+        let mut f = SystemFacts::unknown("w");
+        f.disks = Reading::Available(vec![]);
+        f.restart_pending = Reading::Available(false);
+        f.pending_updates = Reading::Available(0);
+        let r = run(&s, &f, &[], 0, &[]);
+        assert!(r.score == 100 && r.reasons.is_empty());
+        assert_eq!(
+            r.not_checked,
+            [NotChecked {
+                what: vec!["Time since the last start".into()],
+                why: "no answer".into(),
+                kind: NotCheckedKind::CouldNotRead,
+            }]
+        );
+    }
+
+    #[test]
     fn a_fact_the_source_declares_not_read_here_is_told_apart_from_one_that_failed() {
         let mut f = SystemFacts::unknown("w");
         f.declare_not_read_here(FactKind::PendingUpdates, "Dyno does not check for updates");
@@ -552,7 +578,7 @@ mod tests {
             celsius: 96.0,
             critical: None,
         }]);
-        s.uptime_secs = 10 * 86_400;
+        s.uptime_secs = Reading::Available(10 * 86_400);
         let mut f = SystemFacts::unknown("w");
         f.disks = Reading::Available(vec![
             DiskHealth {
@@ -619,7 +645,7 @@ mod tests {
             missing: None,
         }));
         s.memory.pressure = Reading::Available(MemoryPressure::Elevated);
-        s.uptime_secs = 9 * 86_400;
+        s.uptime_secs = Reading::Available(9 * 86_400);
         let mut f = SystemFacts::unknown("w");
         f.pending_updates = Reading::Available(3);
         let r = run(&s, &f, &[], 0, &[("C:".into(), Forecast::FullInDays(20.0))]);

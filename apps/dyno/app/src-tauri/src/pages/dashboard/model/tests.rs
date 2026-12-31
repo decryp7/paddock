@@ -672,15 +672,21 @@ fn a_processor_without_cores_says_nothing_of_them() {
 #[test]
 fn the_title_says_what_dyno_itself_needs() {
     let mut update = live(0.44);
-    update.system.uptime_secs = 7_200;
+    update.system.uptime_secs = Reading::Available(7_200);
     let said = about(Shows::Now(&update), &region()).unwrap();
-    let words = [said.on.clone(), said.cpu.text().to_string(), said.memory.text().to_string()];
-    assert_eq!(words.iter().map(plain).collect::<Vec<_>>(), ["On for 2 h.", "0.4 %", "45 MB"]);
+    let words = [
+        said.on.text().to_string(),
+        said.cpu.text().to_string(),
+        said.memory.text().to_string(),
+    ];
+    assert_eq!(words.iter().map(plain).collect::<Vec<_>>(), ["2 h", "0.4 %", "45 MB"]);
     // Not measured is not nothing.
+    update.system.uptime_secs = Reading::unavailable("no answer");
     let own = update.overhead.agent.as_mut().unwrap();
     own.memory = Measured::unavailable(UnavailableReason::NotPermitted);
     let said = about(Shows::Now(&update), &region()).unwrap();
     assert!(matches!((&said.cpu, &said.memory), (Short::Says(_), Short::NotKnown(_))));
+    assert_eq!(said.on, Short::NotKnown("no answer".into()));
     update.overhead.agent = None;
     let said = about(Shows::Now(&update), &region()).unwrap();
     assert!(matches!((&said.cpu, &said.memory), (Short::NotKnown(_), Short::NotKnown(_))));

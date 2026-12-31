@@ -311,7 +311,7 @@ mod tests {
             battery: Reading::Available(None),
             temperatures: Reading::unavailable("none"),
             fans: Reading::unavailable("none"),
-            uptime_secs: 1,
+            uptime_secs: Reading::Available(1),
         }
     }
 

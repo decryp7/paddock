@@ -150,6 +150,26 @@ fn what_dyno_needs_is_not_called_nothing_when_nobody_measured_it(cx: &mut TestAp
     }
 }
 
+// clock: data — the windows' clock stands still until the test moves it
+/// "On for 0 s" would say that the computer was started just now.
+#[gpui::test]
+fn how_long_the_computer_is_on_is_a_sign_with_its_reason_when_the_system_does_not_say_it(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    shut(&stage);
+    tell(&stage, Push::Live(Box::new(live(5.0))));
+    assert!(main.shows("on-since") && !main.shows("on-for"));
+    let mut update = live(5.0);
+    update.system.uptime_secs = Reading::unavailable("no answer");
+    tell(&stage, Push::Live(Box::new(update)));
+    let line = main.bounds("on-since").unwrap();
+    assert!(line.contains(&main.bounds("on-for").unwrap().center()));
+    main.point_at("on-for", 0.0, 0.0);
+    stage.later(std::time::Duration::from_secs(1));
+    stage.cx.run_until_parked();
+    assert!(main.shows("tip"), "it says why");
+}
+
 /// The graphics card of this computer tells nothing.
 #[gpui::test]
 fn a_widget_that_can_measure_nothing_says_so_in_its_place(cx: &mut TestAppContext) {

@@ -10,6 +10,7 @@ use crate::data::{self, Asker};
 use crate::pages;
 use crate::pages::earlier::Earlier;
 use crate::pages::parts::{column, row, text};
+use crate::pages::words::Short;
 use dyno_core::widgets::DynoSurface;
 use gpui::button::{Button, Kind};
 use gpui::component::Icon;
@@ -184,7 +185,11 @@ impl Render for Dashboard {
                 .child("CPU,")
                 .child(about.memory.draw("own-memory", cx))
                 .child("memory.");
-            [div().flex_none().child(about.on), own]
+            let on = match about.on {
+                Short::Says(time) => div().child(format!("On for {time}.")),
+                unknown => row(t.space.s1).child("On for").child(unknown.draw("on-for", cx)),
+            };
+            [on.debug_selector(|| "on-since".into()).flex_none(), own]
         });
         let about = text(t.text.label)
             .text_color(t.colors.text_muted)

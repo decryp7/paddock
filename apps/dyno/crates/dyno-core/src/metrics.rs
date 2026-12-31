@@ -311,7 +311,7 @@ pub struct SystemSample {
     /// Fans.
     pub fans: Reading<Vec<Fan>>,
     /// Seconds since boot.
-    pub uptime_secs: u64,
+    pub uptime_secs: Reading<u64>,
 }
 
 impl SystemSample {
@@ -431,7 +431,7 @@ pub(crate) mod fixtures {
             battery: Reading::Available(None),
             temperatures: Reading::unavailable("Needs a vendor driver"),
             fans: Reading::unavailable("Needs a vendor driver"),
-            uptime_secs: 3_600,
+            uptime_secs: Reading::Available(3_600),
         }
     }
 }
