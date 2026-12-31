@@ -157,6 +157,11 @@ fn what_another_program_changed_is_not_overwritten_unseen(cx: &mut TestAppContex
     stage.until("it was refused", || page.shows(&again));
     assert_eq!(holds(), (20.0, minutes));
     assert!(page.shows("unsaved-alerts"), "what was typed stays");
+    // Whoever goes on to another field hasn't agreed. The next change waits for the one before, so nothing is on its way after it.
+    page.click("alerts.alerts.enabled");
+    let on = Settings::default().alerts.enabled;
+    stage.until("the other one is saved", || at_the_agent(&stage).alerts.enabled != on);
+    assert_eq!(holds(), (20.0, minutes));
     // The person knows of it.
     page.click(&again);
     stage.until("it is saved", || holds() == (15.0, minutes));
@@ -305,6 +310,9 @@ fn the_tool_is_offered_with_its_publisher(cx: &mut TestAppContext) {
     assert!(page.shows("Not installed") && page.shows("tool-install"));
     page.click("tool-source");
     assert_eq!(stage.cx.opened_url().as_deref(), Some("https://example.org/key"));
+    // An installation is over, however it ended: the engine is asked again, and it has nothing to offer here.
+    stage.cx.update(tool::is_over);
+    stage.until("it was asked again", || page.shows("tool-again") && !page.shows("tool-install"));
 }
 
 #[gpui::test]
