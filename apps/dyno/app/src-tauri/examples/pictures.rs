@@ -1,8 +1,8 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>][@<x>,<y>]...]`, by default the dashboard. With a point,
-//! that is clicked first, such as a tab. A page that needs more of the computer gets it in [`computer`], [`TOOLS`] or [`past`].
+//! `cargo run -p dyno-app --example pictures -- <out folder> [<id of a page>[:<height>][@<x>,<y>]...]...`, by default the dashboard. The points
+//! are clicked first, one after the other, such as a tab. A page that needs more of the computer gets it in [`computer`], [`TOOLS`] or [`past`].
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -25,6 +25,7 @@ use dyno_core::extras::changes::{Change, ChangeKind};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, HistoryPoint, Tier};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
+use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
@@ -137,6 +138,13 @@ fn computer(fake: &Fake, now: Timestamp) {
         p.started = Measured::Value(Timestamp(now.millis() - 5 * HOUR));
         fake.add_process(p);
     }
+    let traffic = APPS.into_iter().enumerate().map(|(n, (name, _, mib))| TrafficCounter {
+        pid: 400 + n as u32,
+        name: name.into(),
+        bytes_in: mib * mib * 90,
+        bytes_out: mib * 21_000,
+    });
+    fake.with(|f| f.traffic = Some(traffic.collect()));
     for n in 0..600 {
         fake.push_sample(sample(Timestamp(now.millis() + n * 7_000)));
     }
@@ -182,12 +190,15 @@ fn past(store: &Store, now: Timestamp) {
         store.put_disk_free("Archive", at, 4_000 * GB, (640 + day / 9) * GB).unwrap();
         store.put_score(at, 78 + (day % 9) as u32).unwrap();
     }
-    let boot = BootRecord {
-        at: Timestamp(end - 5 * HOUR),
-        boot_secs: Some(14.0),
-        ready_secs: Some(22.0),
-    };
-    store.put_boot(&boot).unwrap();
+    for (days, seconds) in [16.5, 13.2, 15.1, 13.6, 21.4, 13.9, 14.4].into_iter().enumerate() {
+        let boot = BootRecord {
+            at: Timestamp(end - 5 * HOUR - days as i64 * 3 * DAY),
+            boot_secs: Some(seconds),
+            ready_secs: None,
+        };
+        store.put_boot(&boot).unwrap();
+    }
+    store.set_meta("changes.since", &(end - 30 * DAY).to_string()).unwrap();
     let alert = Alert {
         id: "busy".into(),
         at: Timestamp(end - 2 * HOUR),
@@ -293,21 +304,31 @@ fn main() {
     for (name, scheme) in [("light", Scheme::Light), ("dark", Scheme::Dark)] {
         with_dyno(scheme, |studio| {
             for id in &ids {
-                let (id, point) = id.split_once('@').map_or((id.as_str(), None), |(id, at)| (id, at.split_once(',')));
+                let mut said = id.split('@');
+                let id = said.next().unwrap_or_default();
+                let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let height = height.parse().expect("a height in units of length");
                 studio.update(|cx| {
                     let window = cx.windows()[0];
-                    window.update(cx, |_, w, _| w.resize(size(px(1440.0), px(height)))).unwrap();
+                    let ready = window.update(cx, |_, w, _| {
+                        w.resize(size(px(1440.0), px(height)));
+                        // A person looks at it, so the end of a job that the page waits for is not told. It is a window in memory.
+                        w.activate_window();
+                    });
+                    ready.unwrap();
                     pages::go(id, cx);
                 });
                 let window = studio.update(|cx| cx.windows()[0]);
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
                 drop(studio.picture(window));
                 let mut file = format!("{id}-{name}.png");
-                if let Some((x, y)) = point {
+                for (x, y) in points {
                     let number = |n: &str| n.parse().expect("a place in the window");
                     studio.click(window, number(x), number(y));
+                    lives(studio, 1);
+                    // What came by the click is there only once it was drawn.
+                    drop(studio.picture(window));
                     file = format!("{id}-{x}-{y}-{name}.png");
                 }
                 lives(studio, 6);
