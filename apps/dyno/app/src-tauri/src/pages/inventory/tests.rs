@@ -4,8 +4,11 @@ use super::model::{by_name, cell, channel, cores, drive, facts, kind_and_speed, 
 use crate::app::tests::Stage;
 use crate::pages::parts::Tone;
 use crate::pages::words::Short;
-use dyno_core::inventory::{memory_hints, CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryModule};
+use dyno_core::inventory::{
+    memory_hints, CpuInfo, FormFactor, Hint, HintKind, MemoryArray, MemoryKind, MemoryLayout, MemoryModule, SystemInventory,
+};
 use dyno_core::metrics::DiskSample;
+use dyno_core::read_via::{NextStep, ReadVia};
 use dyno_core::time::Timestamp;
 use dyno_platform::fake::quiet_sample;
 use gpui::number::Region;
@@ -115,6 +118,17 @@ fn modules_stand_in_their_slots() {
     let names: Vec<_> = plain.0.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["P1", "Slot 1", "Slot 2"]);
     assert_eq!(slots(&board(0, Vec::new()), &[]).0.len(), 0);
+
+    // The agent says that they work together, but no name tells a channel: then the like neighbours are a pair. A board that doesn't
+    // tell its slots has those of its modules.
+    let array = board(0, vec![stick("P1", 8), stick("P2", 16), stick("P3", 16)]);
+    let together = Hint {
+        kind: HintKind::MultiChannel,
+        message: String::new(),
+        slot: None,
+    };
+    let pairs: Vec<_> = slots(&array, &[together]).0.iter().map(|s| (s.name.clone(), s.paired)).collect();
+    assert_eq!(pairs, [("P1".into(), false), ("P2".into(), true), ("P3".into(), true)]);
 }
 
 #[test]
@@ -214,6 +228,8 @@ fn a_module_is_drawn_after_its_kind() {
         assert!(m.passives.iter().all(|x| (x - m.notch.x).abs() > m.notch.w));
     }
     assert_eq!(module(MemoryKind::Ddr4, true, 32 * GIB).chips.len(), 8);
+    let wide = |small| module(MemoryKind::Ddr4, small, 16 * GIB).width;
+    assert_eq!((wide(true), wide(false)), (204.0, 400.0), "a laptop's module is about half as wide");
     assert_eq!([256 * GIB, 1000 * GIB, 4000 * GIB].map(flash_chips), [1, 2, 3]);
 }
 
@@ -394,4 +410,61 @@ fn the_drives_are_those_of_now(cx: &mut TestAppContext) {
     main.click("lifespan").click("inventory");
     stage.until("the other is there", || main.shows("Made-up card"));
     assert!(!main.shows("Made-up stick"));
+}
+
+/// The board is shown as a drawing or as a table, with its numbers, and the page says who read it.
+#[gpui::test]
+fn a_board_is_shown_as_slots_or_as_a_table(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shared = stage.agent.shared();
+    // It is read once first: what it has afterwards it keeps.
+    let read = dyno_agent::inventory::get(&shared);
+    let has = |array: MemoryArray, via: ReadVia| {
+        let layout = MemoryLayout::Slots(array);
+        let made = SystemInventory::new(read.os.clone(), None, read.cpu.clone(), layout, Vec::new()).with_memory_via(via);
+        dyno_agent::agent::lock(&shared.core).inventory = Some(made);
+    };
+    let main = stage.main();
+    has(board(4, vec![stick("DIMM_A2", 16), stick("DIMM_B2", 16)]), ReadVia::Helper);
+    main.click("inventory");
+    stage.until("the slots came", || main.shows("Slots in use: 2 of 4"));
+    assert!(main.shows("inventory-source-helper") && main.shows("Free slots: 2") && main.shows("slot DIMM_A2"));
+    main.click("inventory-table");
+    assert!(main.shows("row-0") && !main.shows("slot DIMM_A2"));
+    main.click("inventory-slots");
+    assert!(main.shows("slot DIMM_A2"));
+
+    // Without the helper the page says what is missing, and the button leads to the place where it is turned on.
+    let why = "The made-up slots need the helper.";
+    let next = NextStep::OpenSettings("helper".into());
+    has(
+        board(0, vec![stick("DIMM_A2", 16)]),
+        ReadVia::NeedsHelper { reason: why.into(), next },
+    );
+    main.click("lifespan").click("inventory");
+    stage.until("the reason came", || main.shows(why));
+    assert!(main.shows("Slots in use: 1 of 1") && main.shows("inventory-source-step"));
+}
+
+/// Soldered memory has no slots and no table, and an agent that is gone leaves a reason and a way to ask again.
+#[gpui::test]
+fn soldered_memory_is_part_of_the_chip(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shared = stage.agent.shared();
+    let read = dyno_agent::inventory::get(&shared);
+    let cpu = CpuInfo {
+        name: "Apple M4 Pro".into(),
+        ..read.cpu.clone()
+    };
+    let layout = MemoryLayout::unified(48 * GIB, MemoryKind::Lpddr5, None);
+    let made = SystemInventory::new(read.os, None, cpu, layout, Vec::new());
+    let hint = made.hints[0].message.clone();
+    dyno_agent::agent::lock(&shared.core).inventory = Some(made);
+    let main = stage.main();
+    main.click("inventory");
+    stage.until("the chip came", || main.shows("Unified memory"));
+    assert!(main.shows(&hint) && !main.shows("inventory-table"));
+    stage.link().quit();
+    main.click("lifespan").click("inventory");
+    stage.until("it can be asked again", || main.shows("inventory-again"));
 }

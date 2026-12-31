@@ -1,11 +1,13 @@
 use super::model::{confidence, explanation, picture, restarted, tone, Picture};
+use super::view::all;
 use crate::app::tests::Stage;
 use crate::pages::parts::Tone;
 use dyno_core::hardware::Confidence;
-use dyno_core::lifespan::{unavailable, LifeForecast, LifeOutcome, LifeSubject};
+use dyno_core::lifespan::{unavailable, LifeForecast, LifeOutcome, LifeSubject, LifespanOverview};
 use dyno_core::time::{Timestamp, DAY};
 use gpui::number::Region;
-use gpui::TestAppContext;
+use gpui::test_support::Page;
+use gpui::{Context, IntoElement, Render, TestAppContext, Window};
 use jiff::tz::TimeZone;
 use std::time::Duration;
 
@@ -70,6 +72,11 @@ fn a_reason_stands_once_and_a_guess_is_called_one() {
     assert_eq!(explanation(&f), None);
     f.explanation = "Something else.".into();
     assert_eq!(explanation(&f), Some("Something else."));
+    assert_eq!(
+        restarted(&f, Timestamp(0), &TimeZone::UTC, &british()),
+        None,
+        "nothing was replaced"
+    );
     f.restarted_at = Some(Timestamp(0));
     let words = restarted(&f, Timestamp(40 * DAY), &TimeZone::UTC, &british()).unwrap();
     assert_eq!(
@@ -102,4 +109,31 @@ fn without_an_agent_it_can_be_asked_again(cx: &mut TestAppContext) {
     stage.link().quit();
     main.click("lifespan");
     stage.until("the reason is there", || main.shows("lifespan-again"));
+}
+
+/// The forecasts alone in a window in memory.
+struct Forecasts(Vec<LifeForecast>);
+
+impl Render for Forecasts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (at, forecasts) = (Timestamp(0), self.0.clone());
+        all(&LifespanOverview { at, forecasts }, cx)
+    }
+}
+
+/// A desktop has no battery, and the page says nothing about one. A computer without a disk that reports its wear says so.
+#[gpui::test]
+fn only_what_is_there_has_a_forecast(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shows = |forecasts| {
+        let mut cx = stage.cx.clone();
+        let window = cx.add_window(|_, _| Forecasts(forecasts));
+        stage.cx.run_until_parked();
+        Page::new("forecasts", window.into(), &stage.cx)
+    };
+    let mut disk = unavailable(LifeSubject::Ssd, "System", "The made-up disk is new.");
+    disk.headline = "About 2 years left".into();
+    let one = shows(vec![disk]);
+    assert!(one.shows("System") && one.shows("About 2 years left") && !one.shows("lifespan-none"));
+    assert!(shows(Vec::new()).shows("lifespan-none"));
 }
