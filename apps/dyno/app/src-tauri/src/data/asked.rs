@@ -276,6 +276,13 @@ impl<Q: Question> Asked<Q> {
             self.begins(cx);
             return cx.notify();
         }
+        // The person's wish outlives a question only when there was no agent to ask.
+        let unheard = |e: &CommandError| e.code == ErrorCode::AgentUnavailable;
+        let unheard = match &answer {
+            Ok(answer) => answer.as_ref().and_then(Answer::problem).is_some_and(unheard),
+            Err(e) => unheard(e),
+        };
+        let wished = std::mem::take(&mut self.wished) && unheard;
         match answer {
             Ok(Some(answer)) => self.takes_answer(answer, cx),
             Ok(None) => {
@@ -285,14 +292,16 @@ impl<Q: Question> Asked<Q> {
             Err(e) => {
                 self.since = None;
                 self.live.troubled(trouble(&e));
-                if standing(cx).away().is_none() {
-                    // The connection came while this was on its way to nobody.
-                    if e.code == ErrorCode::AgentUnavailable && std::mem::take(&mut self.wished) {
-                        self.live.asks();
-                        self.begins(cx);
-                    }
-                    self.live.is_back();
-                }
+            }
+        }
+        if standing(cx).away().is_some() {
+            self.wished = wished;
+        } else {
+            self.live.is_back();
+            // The connection came while this was on its way to nobody.
+            if wished {
+                self.live.asks();
+                self.begins(cx);
             }
         }
         self.names(cx);
@@ -616,6 +625,43 @@ mod tests {
             is_lost(&state(&stage, &left)),
             "nobody wanted this one again, and the agent is there"
         );
+    }
+
+    /// What the person wanted while nobody answered has ended since. Another agent, hours later, is no reason to begin it again.
+    #[gpui::test]
+    fn a_wish_that_was_answered_or_cancelled_is_not_begun_again(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let late = || CommandError::new(ErrorCode::Timeout, "late");
+        let report = || SleepReport {
+            blockers: vec![dyno_core::extras::sleep::SleepBlocker {
+                name: "film".into(),
+                pid: None,
+                prevents: dyno_core::extras::sleep::Prevents::Sleep,
+                reason: String::new(),
+                held_for: None,
+            }],
+            ..SleepReport::default()
+        };
+        type End<'a> = &'a dyn Fn(&mut Asked<Awake>, &mut Context<Asked<Awake>>);
+        let ends: [(&str, End); 3] = [
+            ("answered", &|a, cx| a.answer(Ok(report()), cx)),
+            ("cancelled", &|a, cx| a.ends(Ok(None), cx)),
+            ("failed", &|a, cx| a.answer(Err(late()), cx)),
+        ];
+        let hold = crate::data::tests::silence(&stage);
+        stage.link().reconnect();
+        stage.until("nobody answers", || stage.cx.read(|cx| standing(cx).away().is_some()));
+        for (how, end) in ends {
+            let asked = stage.cx.update(|cx| cx.new(Asked::<Awake>::new));
+            change(&stage, &asked, |a, cx| {
+                a.ask(Awake("A"), cx);
+                end(a, cx);
+                a.anew(cx);
+            });
+            assert!(!change(&stage, &asked, |a, _| a.is_asking()), "{how}");
+        }
+        drop(hold);
+        stage.until("somebody answers again", || stage.cx.read(|cx| standing(cx).away().is_none()));
     }
 
     /// The person sees the kept list and that a newer one is read. The jobs that look for it are none of their business.
