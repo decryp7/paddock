@@ -1,4 +1,146 @@
 {
+  "candidates": {
+    "entries": [
+      {
+        "interface": "en0",
+        "ip": "192.0.2.50",
+        "mac": "02:00:5e:10:00:02",
+        "name": {
+          "available": "laptop.example"
+        },
+        "state": "reachable"
+      },
+      {
+        "interface": "en0",
+        "ip": "192.0.2.51",
+        "mac": "02:00:5e:10:00:03",
+        "name": {
+          "available": null
+        },
+        "state": "stale"
+      },
+      {
+        "interface": "en1",
+        "ip": "2001:db8::4",
+        "mac": "02:00:5e:10:00:04",
+        "name": {
+          "available": null
+        },
+        "state": "probe"
+      },
+      {
+        "interface": "en0",
+        "ip": "192.0.2.52",
+        "mac": "02:00:5e:10:00:05",
+        "name": {
+          "available": null
+        },
+        "state": "permanent"
+      },
+      {
+        "interface": "en0",
+        "ip": "192.0.2.53",
+        "mac": "02:00:5e:10:00:06",
+        "name": {
+          "available": null
+        },
+        "state": "unknown"
+      }
+    ],
+    "leftOut": "Computers with an IPv6 address are missing: ndp is not available on this computer."
+  },
+  "outcome": {
+    "wol": {
+      "answered": {
+        "afterSecs": 23,
+        "how": "ping",
+        "newIp": "192.0.2.41"
+      },
+      "cancelled": false,
+      "elapsedSecs": 23,
+      "message": "Awake after 23 s (answered ping). Its address changed; Dyno saved the new one.",
+      "sent": [
+        {
+          "bytes": 102,
+          "dest": "255.255.255.255",
+          "error": null,
+          "interface": "en0",
+          "sent": 3
+        }
+      ],
+      "tested": true,
+      "timedOut": false
+    }
+  },
+  "outcomeTimedOut": {
+    "wol": {
+      "answered": null,
+      "cancelled": false,
+      "elapsedSecs": 120,
+      "message": "No answer in 120 s: it may be off at the wall, have Wake-on-LAN off, or block ping.",
+      "sent": [
+        {
+          "bytes": 102,
+          "dest": "255.255.255.255",
+          "error": null,
+          "interface": "en0",
+          "sent": 3
+        }
+      ],
+      "tested": true,
+      "timedOut": true
+    }
+  },
+  "readiness": {
+    "items": [
+      {
+        "kind": "osSetting",
+        "state": {
+          "ok": {
+            "note": "Wake for network access is on."
+          }
+        },
+        "subject": null
+      },
+      {
+        "kind": "nicWake",
+        "state": {
+          "problem": {
+            "fix": "Allow it in Device Manager.",
+            "note": "The card may not wake the computer."
+          }
+        },
+        "subject": "Ethernet"
+      },
+      {
+        "kind": "fastStartup",
+        "state": {
+          "cantTell": {
+            "reason": "Dyno could not read it."
+          }
+        },
+        "subject": null
+      },
+      {
+        "kind": "sleepMode",
+        "state": {
+          "ok": {
+            "note": "Classic sleep."
+          }
+        },
+        "subject": null
+      },
+      {
+        "kind": "firmware",
+        "state": {
+          "cantTell": {
+            "reason": "The BIOS is not readable."
+          }
+        },
+        "subject": null
+      }
+    ]
+  },
   "requests": [
     "wolDevices",
     "wolCandidates",
@@ -7,10 +149,10 @@
       "wolSave": {
         "device": {
           "id": 1,
-          "name": "Test box",
-          "mac": "02:00:5e:10:00:01",
-          "lastIp": "192.0.2.40",
           "interface": null,
+          "lastIp": "192.0.2.40",
+          "mac": "02:00:5e:10:00:01",
+          "name": "Test box",
           "secureOn": "keep"
         }
       }
@@ -19,10 +161,10 @@
       "wolSave": {
         "device": {
           "id": 1,
-          "name": "Test box",
-          "mac": "02:00:5e:10:00:01",
-          "lastIp": "192.0.2.40",
           "interface": null,
+          "lastIp": "192.0.2.40",
+          "mac": "02:00:5e:10:00:01",
+          "name": "Test box",
           "secureOn": "clear"
         }
       }
@@ -31,10 +173,10 @@
       "wolSave": {
         "device": {
           "id": 1,
-          "name": "Test box",
-          "mac": "02:00:5e:10:00:01",
-          "lastIp": "192.0.2.40",
           "interface": null,
+          "lastIp": "192.0.2.40",
+          "mac": "02:00:5e:10:00:01",
+          "name": "Test box",
           "secureOn": {
             "set": {
               "password": "01:02:03:04"
@@ -66,203 +208,61 @@
     }
   ],
   "views": {
-    "list": {
-      "enabled": true,
-      "devices": [
-        {
-          "id": 1,
-          "name": "Test box",
-          "mac": "02:00:5e:10:00:01",
-          "lastIp": "192.0.2.40",
-          "interface": "en0",
-          "port": 9,
-          "secureOn": true,
-          "lastWake": {
-            "at": 1700000000000,
-            "ok": true,
-            "tested": true,
-            "summary": "Awake after 23 s (answered ping)."
-          }
-        }
-      ],
-      "canSend": "known"
-    },
-    "empty": {
-      "enabled": true,
-      "devices": [],
-      "canSend": "known"
-    },
-    "off": {
-      "enabled": false,
-      "devices": [],
-      "canSend": "known"
-    },
     "cantSend": {
-      "enabled": true,
-      "devices": [
-        {
-          "id": 1,
-          "name": "Test box",
-          "mac": "02:00:5e:10:00:01",
-          "lastIp": "192.0.2.40",
-          "interface": "en0",
-          "port": 9,
-          "secureOn": true,
-          "lastWake": {
-            "at": 1700000000000,
-            "ok": true,
-            "tested": true,
-            "summary": "Awake after 23 s (answered ping)."
-          }
-        }
-      ],
       "canSend": {
         "cantTell": {
           "reason": "No network card is connected."
         }
-      }
-    }
-  },
-  "candidates": {
-    "entries": [
-      {
-        "mac": "02:00:5e:10:00:02",
-        "ip": "192.0.2.50",
-        "interface": "en0",
-        "state": "reachable",
-        "name": {
-          "available": "laptop.example"
-        }
       },
-      {
-        "mac": "02:00:5e:10:00:03",
-        "ip": "192.0.2.51",
-        "interface": "en0",
-        "state": "stale",
-        "name": {
-          "available": null
-        }
-      },
-      {
-        "mac": "02:00:5e:10:00:04",
-        "ip": "2001:db8::4",
-        "interface": "en1",
-        "state": "probe",
-        "name": {
-          "available": null
-        }
-      },
-      {
-        "mac": "02:00:5e:10:00:05",
-        "ip": "192.0.2.52",
-        "interface": "en0",
-        "state": "permanent",
-        "name": {
-          "available": null
-        }
-      },
-      {
-        "mac": "02:00:5e:10:00:06",
-        "ip": "192.0.2.53",
-        "interface": "en0",
-        "state": "unknown",
-        "name": {
-          "available": null
-        }
-      }
-    ],
-    "leftOut": "Computers with an IPv6 address are missing: ndp is not available on this computer."
-  },
-  "readiness": {
-    "items": [
-      {
-        "kind": "osSetting",
-        "subject": null,
-        "state": {
-          "ok": {
-            "note": "Wake for network access is on."
-          }
-        }
-      },
-      {
-        "kind": "nicWake",
-        "subject": "Ethernet",
-        "state": {
-          "problem": {
-            "note": "The card may not wake the computer.",
-            "fix": "Allow it in Device Manager."
-          }
-        }
-      },
-      {
-        "kind": "fastStartup",
-        "subject": null,
-        "state": {
-          "cantTell": {
-            "reason": "Dyno could not read it."
-          }
-        }
-      },
-      {
-        "kind": "sleepMode",
-        "subject": null,
-        "state": {
-          "ok": {
-            "note": "Classic sleep."
-          }
-        }
-      },
-      {
-        "kind": "firmware",
-        "subject": null,
-        "state": {
-          "cantTell": {
-            "reason": "The BIOS is not readable."
-          }
-        }
-      }
-    ]
-  },
-  "outcome": {
-    "wol": {
-      "sent": [
+      "devices": [
         {
+          "id": 1,
           "interface": "en0",
-          "dest": "255.255.255.255",
-          "bytes": 102,
-          "sent": 3,
-          "error": null
+          "lastIp": "192.0.2.40",
+          "lastWake": {
+            "at": 1700000000000,
+            "ok": true,
+            "summary": "Awake after 23 s (answered ping).",
+            "tested": true
+          },
+          "mac": "02:00:5e:10:00:01",
+          "name": "Test box",
+          "port": 9,
+          "secureOn": true
         }
       ],
-      "answered": {
-        "how": "ping",
-        "afterSecs": 23,
-        "newIp": "192.0.2.41"
-      },
-      "tested": true,
-      "elapsedSecs": 23,
-      "timedOut": false,
-      "cancelled": false,
-      "message": "Awake after 23 s (answered ping). Its address changed; Dyno saved the new one."
-    }
-  },
-  "outcomeTimedOut": {
-    "wol": {
-      "sent": [
+      "enabled": true
+    },
+    "empty": {
+      "canSend": "known",
+      "devices": [],
+      "enabled": true
+    },
+    "list": {
+      "canSend": "known",
+      "devices": [
         {
+          "id": 1,
           "interface": "en0",
-          "dest": "255.255.255.255",
-          "bytes": 102,
-          "sent": 3,
-          "error": null
+          "lastIp": "192.0.2.40",
+          "lastWake": {
+            "at": 1700000000000,
+            "ok": true,
+            "summary": "Awake after 23 s (answered ping).",
+            "tested": true
+          },
+          "mac": "02:00:5e:10:00:01",
+          "name": "Test box",
+          "port": 9,
+          "secureOn": true
         }
       ],
-      "answered": null,
-      "tested": true,
-      "elapsedSecs": 120,
-      "timedOut": true,
-      "cancelled": false,
-      "message": "No answer in 120 s: it may be off at the wall, have Wake-on-LAN off, or block ping."
+      "enabled": true
+    },
+    "off": {
+      "canSend": "known",
+      "devices": [],
+      "enabled": false
     }
   }
 }
