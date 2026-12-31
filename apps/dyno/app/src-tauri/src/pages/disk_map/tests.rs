@@ -371,6 +371,10 @@ fn an_agent_that_began_anew_is_not_taken_for_the_old_one() {
     assert!(model.is_current(&standing(2)));
 }
 
+fn numbers(model: &Model) -> Vec<u64> {
+    model.scans().iter().map(|s| s.scan).collect()
+}
+
 /// What nobody confirms any more says so, and is no ground for doing something.
 #[test]
 fn a_map_of_an_agent_that_went_is_old() {
@@ -391,7 +395,7 @@ fn a_map_of_an_agent_that_went_is_old() {
     assert!(matches!(model.main(&standing(1)), Main::Folder(_)), "the last map stays in sight");
 }
 
-/// Maps that the agent dropped while the page was away are gone; one that began after the answer was made stays.
+/// Maps that the agent dropped while the page was away are gone; one that began since the question stays.
 #[test]
 fn a_new_list_takes_the_place_of_the_old_one() {
     let mut model = page(vec![done(1), done(2)]);
@@ -399,7 +403,67 @@ fn a_new_list_takes_the_place_of_the_old_one() {
     model.begins();
     model.volumes_came(says(Ok(vec![inside()])));
     model.scans_came(says(Ok(vec![done(1), done(3)])));
-    assert_eq!(model.scans().iter().map(|s| s.scan).collect::<Vec<_>>(), [1, 3, 4]);
+    // The scan is older than the question, so it isn't known whether it was heard before the answer was made.
+    assert_eq!(numbers(&model), [1, 3]);
+
+    // The newest one is gone, and one that began after the question stays.
+    model.begins();
+    model.hears(says(Ok(scan(5, 1, None, ScanState::Running))));
+    model.volumes_came(says(Ok(vec![inside()])));
+    model.scans_came(says(Ok(vec![done(1)])));
+    assert_eq!(numbers(&model), [1, 5]);
+    assert_eq!(model.shown().map(|s| s.scan), Some(1));
+
+    // The only one was damaged, and the agent dropped it.
+    let mut model = page(vec![done(1)]);
+    model.begins();
+    model.volumes_came(says(Ok(vec![inside()])));
+    model.scans_came(says(Ok(Vec::new())));
+    assert!(model.scans().is_empty() && matches!(model.main(&standing(1)), Main::NotScanned));
+}
+
+/// A new map was done after the list was made, which still holds the earlier one.
+#[test]
+fn a_list_from_before_a_new_map_was_done_brings_no_earlier_one_back() {
+    let mut model = page(vec![done(1)]);
+    model.begins();
+    let new = |seq, state| DiskScanStatus {
+        replaces: Some(1),
+        ..scan(2, seq, Some(inside()), state)
+    };
+    model.hears(says(Ok(new(1, ScanState::Running))));
+    model.hears(says(Ok(new(2, ScanState::Done))));
+    model.volumes_came(says(Ok(vec![inside()])));
+    model.scans_came(says(Ok(vec![done(1)])));
+    assert_eq!((numbers(&model), model.shown().map(|s| s.scan)), (vec![2], Some(2)));
+}
+
+/// The new agent gives its maps and can't say which volumes there are, in both orders. The rings of the old one are no answer.
+#[test]
+fn an_agent_that_gives_only_its_maps_says_why() {
+    for maps_first in [true, false] {
+        let mut model = page(vec![done(1)]);
+        model.begins();
+        let volumes = || answer(2, Err(away("No volumes.")));
+        if !maps_first {
+            model.volumes_came(volumes());
+        }
+        model.scans_came(answer(2, Ok(vec![done(7)])));
+        if maps_first {
+            model.volumes_came(volumes());
+        }
+        let main = model.main(&standing(2));
+        assert!(matches!(&main, Main::Unknown(why) if why == "No volumes."), "{main:?}");
+    }
+    // The first list was too early, and the second one doesn't come.
+    let mut model = page(vec![done(1)]);
+    model.begins();
+    model.hears(answer(2, Ok(scan(7, 1, None, ScanState::Running))));
+    model.volumes_came(answer(2, Ok(vec![inside()])));
+    assert_eq!(model.scans_came(answer(2, Ok(Vec::new()))), [Ask::Scans]);
+    model.scans_came(answer(2, Err(away("No list."))));
+    let main = model.main(&standing(2));
+    assert!(matches!(&main, Main::Unknown(why) if why == "No list."), "{main:?}");
 }
 
 #[test]

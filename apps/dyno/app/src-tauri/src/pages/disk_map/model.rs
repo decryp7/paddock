@@ -125,6 +125,8 @@ pub(super) struct Model {
     scans_known: bool,
     /// The agent told of a scan before it said which it has, so the list may lack that.
     missed: bool,
+    /// The maps that it told of since the last list was asked for. That list may be from before them.
+    heard: HashSet<u64>,
     /// The number of the map that is seen.
     shown: Option<u64>,
     /// What it is of. Another agent gives its maps other numbers.
@@ -211,6 +213,7 @@ impl Model {
     /// The page opens, or everything is to be asked again.
     pub fn begins(&mut self) -> Vec<Ask> {
         (self.volumes_known, self.scans_known) = (false, false);
+        self.heard.clear();
         self.volumes.asks();
         self.scans.asks();
         vec![Ask::Volumes, Ask::Scans]
@@ -251,6 +254,11 @@ impl Model {
         why(&self.scans.shows(now)).or_else(|| why(&self.volumes.shows(now)))
     }
 
+    /// Whether the volumes are those that the agent knew last, and not those of now.
+    pub fn volumes_are_old(&self, now: &Standing) -> bool {
+        why(&self.volumes.shows(now)).is_some()
+    }
+
     /// Whether the agent that answers now has these maps, so that it can do something with them.
     pub fn is_current(&self, now: &Standing) -> bool {
         self.scans.current(now).is_ok()
@@ -282,20 +290,24 @@ impl Model {
         let failed = answer.problem().is_some();
         let agent = |model: &Self| model.scans.of(|_| Some(()));
         let before = agent(self);
+        let heard = &self.heard;
         self.scans.merges(answer, |known, all| {
-            // One that began after this answer was made has a higher number than all in it.
-            let newest = all.iter().map(|k| k.scan).max();
-            known.retain(|k| Some(k.scan) > newest || all.iter().any(|new| new.scan == k.scan));
+            known.retain(|k| heard.contains(&k.scan) || all.iter().any(|new| new.scan == k.scan));
             for status in all {
                 keep(known, status);
             }
+            // The list may be from before a new map was done, and hold the earlier one.
+            let done = known.iter().filter(|k| k.state == ScanState::Done);
+            let replaced: HashSet<u64> = done.filter_map(|k| k.replaces).collect();
+            known.retain(|k| !replaced.contains(&k.scan));
         });
         if failed {
             return Vec::new();
         }
+        self.heard.clear();
         if agent(self) != before {
-            // Its numbers stand for other maps.
-            self.shown = None;
+            // Its numbers stand for other maps, and what is on its way is of the old ones.
+            (self.shown, self.seen, self.out) = (None, None, None);
         }
         if std::mem::take(&mut self.missed) {
             return vec![Ask::Scans];
@@ -479,6 +491,7 @@ impl Model {
             return Vec::new();
         };
         let Some(status) = kept else { return Vec::new() };
+        self.heard.insert(status.scan);
         if status.state == ScanState::Done && self.shown.is_some() && self.shown == status.replaces {
             return self.show(Some(status.scan));
         }
@@ -617,6 +630,7 @@ impl Model {
             keep(all, status);
             scan
         });
+        self.heard.extend(begun);
         let Some(newest) = begun.and_then(|scan| self.known(scan)) else {
             // The list isn't there, or is that of another agent.
             return vec![Ask::Scans];

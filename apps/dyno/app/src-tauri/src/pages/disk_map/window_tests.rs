@@ -252,12 +252,17 @@ fn an_old_map_says_so_and_offers_nothing_that_needs_the_agent(cx: &mut TestAppCo
     for scans in [vec![scanned(1), again], vec![running]] {
         let map = alone(cx, page(scans));
         assert!(map.page.shows("progress") && !map.page.shows("stale"));
+        assert!(map.page.shows("space"));
         let mut cx = map.cx.clone();
         map.map.update(&mut cx, |page, cx| {
             page.alone = crate::data::made::away(1, "The agent is away.");
             cx.notify();
         });
         cx.run_until_parked();
+        assert!(
+            map.page.shows("space-last-known") && !map.page.shows("space"),
+            "these numbers are not of now"
+        );
         assert!(map.page.shows("stale") && map.page.shows("again") && map.page.shows("rings"));
         assert!(!map.page.shows("progress") && !map.page.shows("cancel"));
         map.page.click("copy-path").click("reveal");

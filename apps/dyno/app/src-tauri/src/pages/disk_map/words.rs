@@ -356,8 +356,8 @@ pub(super) fn space(volume: Option<&Volume>, status: Option<&DiskScanStatus>) ->
     })
 }
 
-/// How full a volume is now. `None`: it isn't among the volumes that the agent sees.
-pub(super) fn full(volume: Option<&Volume>, zone: &TimeZone, region: &Region) -> String {
+/// How full a volume is now, or was when the agent last said it. `None`: it isn't among the volumes that the agent sees.
+pub(super) fn full(volume: Option<&Volume>, old: bool, zone: &TimeZone, region: &Region) -> String {
     let Some(volume) = volume else {
         return "How full this volume is now is not known: it isn't connected, or Dyno could not read the volumes.".into();
     };
@@ -373,7 +373,8 @@ pub(super) fn full(volume: Option<&Volume>, zone: &TimeZone, region: &Region) ->
         (None, Some(capacity)) => format!("{} in total, ", size(capacity, region)),
         (_, None) => String::new(),
     };
-    format!("Now{server}: {used}{}", free(volume, zone, region))
+    let when = if old { "Last known" } else { "Now" };
+    format!("{when}{server}: {used}{}", free(volume, zone, region))
 }
 
 /// From when the numbers of the map are. They are not those of now.
@@ -627,8 +628,10 @@ mod tests {
     #[test]
     fn the_space_of_now_and_that_of_the_scan_are_told_apart() {
         let r = &british();
-        let full = |v: Option<&Volume>| super::full(v, &TimeZone::UTC, r).replace('\u{a0}', " ");
+        let full = |v: Option<&Volume>| super::full(v, false, &TimeZone::UTC, r).replace('\u{a0}', " ");
         let mut volume = inside();
+        let old = super::full(Some(&volume), true, &TimeZone::UTC, r).replace('\u{a0}', " ");
+        assert_eq!(old, "Last known: 8 KB used of 20 KB, 12 KB free");
         assert_eq!(full(Some(&volume)), "Now: 8 KB used of 20 KB, 12 KB free");
         (volume.whole_volume, volume.reachable, volume.measured_at) = (false, false, Some(14 * HOUR));
         assert_eq!(full(Some(&volume)), "Not answering since 14:00");

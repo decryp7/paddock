@@ -145,7 +145,8 @@ impl DiskMap {
         let space = words::space(volume, self.model.shown())?;
         let size = |bytes| words::size(bytes, region);
         let zone = TimeZone::system();
-        let line = words::full(self.model.volume_now(), &zone, region);
+        let old = self.model.volumes_are_old(&self.standing(cx));
+        let line = words::full(self.model.volume_now(), old, &zone, region);
         let when = self.model.shown().map(|s| words::from_when(s, now(), &zone, region));
         let parts = [
             ("Counted", Some(space.counted), draw::fill(What::Loose(0), t.accent.control, t)),
@@ -196,7 +197,11 @@ impl DiskMap {
                 .flex()
                 .flex_col()
                 .gap(t.space.s1)
-                .child(div().debug_selector(|| "space".into()).child(line))
+                .child(
+                    div()
+                        .debug_selector(move || if old { "space-last-known" } else { "space" }.into())
+                        .child(line),
+                )
                 .child(whole.children(bar))
                 .child(small.flex().flex_wrap().gap(t.space.s3).children(when).children(legend))
                 .children(over)
