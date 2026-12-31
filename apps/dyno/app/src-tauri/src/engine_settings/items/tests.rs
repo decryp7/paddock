@@ -17,6 +17,7 @@ use paddock_desktop::windows;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn commands(stage: &Stage) -> Arc<Commands> {
     stage.cx.read(|cx| data::link(cx).read(cx).commands().clone())
@@ -395,6 +396,30 @@ fn closing_the_window_saves_what_was_typed(cx: &mut TestAppContext) {
     page.click_close();
     stage.until("it is closed", || stage.cx.read(|cx| windows::get("settings", cx)).is_none());
     assert_eq!(label(&stage, 0), "Chip");
+}
+
+/// Below the list stands the popup with the values of now. Its buttons do nothing, and the popup doesn't open for it.
+#[gpui::test]
+fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<Popup>(&stage);
+    stage.until("its values are there", || {
+        stage.later(Duration::from_secs(1));
+        page.shows("half-CPU") && !page.shows("disk-space-waits") && !page.shows("active-alarms-waits")
+    });
+    let place = |name: &str| page.bounds(name).unwrap();
+    assert!(place("popup-preview").top() >= place("item-cpu-memory").bottom());
+    let tops = || ["active-alarms", "disk-space", "cpu-memory"].map(|id| f32::from(place(&format!("popup-{id}")).top()));
+    let before = tops();
+    assert!(before[0] < before[1] && before[1] < before[2], "{before:?}");
+    page.click("up-cpu-memory");
+    stage.until("it follows the list", || tops()[2] < tops()[1]);
+    page.click("add-network");
+    stage.until("the new one has values", || {
+        stage.later(Duration::from_secs(1));
+        page.shows("popup-network") && !page.shows("network-waits")
+    });
+    assert!(!stage.shell().popover_wants_values());
 }
 
 #[gpui::test]

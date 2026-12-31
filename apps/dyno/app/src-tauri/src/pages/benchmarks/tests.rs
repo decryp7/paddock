@@ -1339,4 +1339,9 @@ fn a_run_that_is_gone_already_can_not_be_deleted(cx: &mut TestAppContext) {
     assert!(gone.is_ok(), "{gone:?}");
     main.click("delete-run");
     stage.until("it says why", || main.shows("That benchmark run no longer exists."));
+    assert_eq!(
+        crate::pages::words::hint(crate::dto::ErrorCode::NotFound),
+        None,
+        "nothing about a process stands behind it"
+    );
 }

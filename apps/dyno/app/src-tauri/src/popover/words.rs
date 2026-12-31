@@ -141,6 +141,7 @@ pub(super) fn progress(progress: &Progress, region: &Region) -> String {
 mod tests {
     use super::*;
     use dyno_core::time::HOUR;
+    use dyno_core::widgets::popover_values::AlarmRow;
 
     const GB: u64 = 1_000_000_000;
     const NOW: Timestamp = Timestamp(15 * HOUR);
@@ -164,6 +165,16 @@ mod tests {
             reachable: true,
             measured_at: Some(14 * HOUR),
             freshness: Freshness::Fresh,
+        }
+    }
+
+    fn alarm() -> AlarmRow {
+        AlarmRow {
+            id: 1,
+            title: "Hot".into(),
+            level: Level::Info,
+            since: 0,
+            acknowledged: false,
         }
     }
 
@@ -210,22 +221,20 @@ mod tests {
         assert_eq!(cut(&of(4), &british()).unwrap(), "Showing the first 1 of 5 volumes.");
         assert_eq!(plain(&beside(&of(4), &british()).unwrap()), "5 volumes");
         assert_eq!(plain(&beside(&of(0), &british()).unwrap()), "1 volume");
+        let alarms = PopoverValue::ActiveAlarms {
+            rows: vec![alarm(); 200],
+            more: 5,
+        };
+        assert_eq!(cut(&alarms, &british()).unwrap(), "Showing the 200 most severe of 205.");
     }
 
     #[test]
     fn beside_the_title_stands_how_many_there_are() {
-        use dyno_core::widgets::popover_values::{AlarmRow, IssueValue};
+        use dyno_core::widgets::popover_values::IssueValue;
         let says = |value: PopoverValue| beside(&value, &british()).map(|words| plain(&words));
         let alarms = |count: usize, more| {
-            let one = AlarmRow {
-                id: 1,
-                title: "Hot".into(),
-                level: Level::Info,
-                since: 0,
-                acknowledged: false,
-            };
             says(PopoverValue::ActiveAlarms {
-                rows: vec![one; count],
+                rows: vec![alarm(); count],
                 more,
             })
         };
