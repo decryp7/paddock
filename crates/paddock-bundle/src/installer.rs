@@ -168,7 +168,7 @@ pub fn check(installer: &Path, source: &Source) -> Result<Vec<Finding>, BundleEr
     }
     let finding = |what| Finding::new(Fault::Version, &called, what);
     let mut found: Vec<_> = wrong.into_iter().map(finding).collect();
-    found.extend(windows::version(&exe, &called, source));
+    found.extend(windows::version(&exe, &called, &source.version));
     found.extend(purpose_fits(source));
     Ok(found)
 }

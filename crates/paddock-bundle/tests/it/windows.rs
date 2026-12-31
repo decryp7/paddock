@@ -17,12 +17,29 @@ use std::path::{Path, PathBuf};
 const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
 pub const SAYS: [(&str, &str); 1] = [("ProductVersion", "1.2.3")];
 
+/// A `paddock-setup` that asks for `libraries` and says that it is this tree's and was built for the app `product`.
+pub fn setup(product: &str, libraries: &[&str]) -> Vec<u8> {
+    let version = semver::Version::parse(paddock_setup::PROGRAM_VERSION).unwrap();
+    let [major, minor, patch] =
+        [version.major, version.minor, version.patch].map(|n| u32::try_from(n).unwrap());
+    let texts = [
+        ("ProductName", product),
+        ("ProductVersion", paddock_setup::PROGRAM_VERSION),
+    ];
+    numbered(libraries, &[], &texts, [major << 16 | minor, patch << 16])
+}
+
 /// An app whose programs are for Windows, and the finished folder.
 pub fn staged(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
     let app = Try::new();
     app.put("bundle.toml", format!("{MANIFEST}{PART}"));
     app.put("icon.ico", ico(&[&drawing(0..32), &drawing(2..30)]));
-    for name in ["try", "try-agent", "paddock-setup"] {
+    std::fs::write(
+        app.built("paddock-setup"),
+        setup("Try App", &["kernel32.dll"]),
+    )
+    .unwrap();
+    for name in ["try", "try-agent"] {
         let version: &[_] = if name == "try" { &SAYS } else { &[] };
         let made = program(&["kernel32.dll"], &[], version);
         std::fs::write(app.built(name), made).unwrap();
@@ -205,6 +222,28 @@ fn a_package_of_another_version_is_red() {
     }
 }
 
+/// Its texts come from its own build script, which only warns when it can't write them.
+#[test]
+fn a_setup_of_another_app_or_another_version_is_red() {
+    let of = paddock_setup::PROGRAM_VERSION;
+    let ours = [("ProductName", "Try App"), ("ProductVersion", of)];
+    for (made, count) in [
+        (setup("Try App", &[]), 0),
+        (setup("Other App", &[]), 1),
+        // No texts and no numbers.
+        (program(&[], &[], &[]), 3),
+        (
+            program(&[], &[], &[ours[0], ("ProductVersion", "0.0.1")]),
+            2,
+        ),
+        (numbered(&[], &[], &ours, [0, 1 << 16]), 1),
+    ] {
+        let found = faults(|app| std::fs::write(app.built("paddock-setup"), made).unwrap());
+        let expected = vec![(Fault::Version, "paddock-setup.exe".to_string()); count];
+        assert_eq!(found, expected);
+    }
+}
+
 #[test]
 fn a_library_that_is_not_in_the_folder_is_red() {
     let made = program(&["vcruntime140.dll"], &[], &[]);
@@ -219,7 +258,7 @@ fn a_library_that_is_not_in_the_folder_is_red() {
 /// The installer starts `paddock-setup` from a temporary folder. The app's own programs lie in Program Files.
 #[test]
 fn a_setup_that_takes_its_libraries_from_beside_it_is_red() {
-    let made = from_beside(program(&["version.dll"], &[], &[]));
+    let made = from_beside(setup("Try App", &["version.dll"]));
     for (name, expected) in [
         ("try-agent", vec![]),
         (

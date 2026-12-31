@@ -8,6 +8,7 @@ use crate::stage::{BundleError, Content, Item, Purpose, Source, files, unread, u
 use paddock_setup::versioncheck::{VersionCheck, compare};
 use paddock_setup::versionres::{VersionInfo, resource, version_res};
 use paddock_updater::packaging::{NOTE, Packaging};
+use semver::Version;
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -145,9 +146,20 @@ pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErr
             let what = "would take its libraries from beside it. Build it with /DEPENDENTLOADFLAG:0x800, as its build.rs does";
             found.push(Finding::new(Fault::Linked, place, what));
         }
-        // `paddock-setup` asks the main program for the installed version. Its own is that of the tool.
+        // People read both in its properties, and in Windows' question for an administrator. Its version is that of the tool.
+        if *place == program(SETUP) {
+            let name = &source.manifest.name;
+            if exe.version.get("ProductName") != Some(name) {
+                let what = format!(
+                    "doesn't say that it belongs to {name}. Its build.rs writes that; look for its warning above"
+                );
+                found.push(Finding::new(Fault::Version, place, what));
+            }
+            found.extend(version(&exe, place, &setup_version()?));
+        }
+        // `paddock-setup` asks the main program for the installed version.
         if *place == program(&source.manifest.program) {
-            found.extend(version(&exe, place, source));
+            found.extend(version(&exe, place, &source.version));
             if !exe.icon {
                 let what = "has no icon. Give it the app's resource in its build.rs: paddock_bundle::windows::build";
                 found.push(Finding::new(Fault::Icon, place, what));
@@ -174,9 +186,14 @@ pub fn start(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     Ok(found)
 }
 
+/// The version of `paddock-setup` in this tree.
+fn setup_version() -> Result<Version, BundleError> {
+    let text = paddock_setup::PROGRAM_VERSION;
+    Version::parse(text).map_err(|e| BundleError::Refused(format!("{SETUP} {text}: {e}")))
+}
+
 /// What is wrong with the version that a program says: in its text, which people see, and in its numbers, which `paddock-setup` reads.
-pub(crate) fn version(exe: &exe::Exe, place: &str, source: &Source) -> Vec<Finding> {
-    let expected = &source.version;
+pub(crate) fn version(exe: &exe::Exe, place: &str, expected: &Version) -> Vec<Finding> {
     let mut wrong = Vec::new();
     match exe.version.get("ProductVersion") {
         Some(says) if *says == expected.to_string() => {}
