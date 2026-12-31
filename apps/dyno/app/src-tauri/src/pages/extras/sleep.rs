@@ -1,7 +1,7 @@
 //! What keeps the computer awake, and what woke it.
 
 use crate::data::{Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, list, short, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, hears, list, short, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, row, said, title};
 use crate::pages::source::source;
 use crate::pages::words::{count, duration, Short};
@@ -60,7 +60,7 @@ impl Sleep {
         let mut tab = Self {
             blockers: list(blockers, None, "", cx),
             wakes: list(wakes, None, "", cx),
-            _hears: super::hears(&read, Self::sees, cx),
+            _hears: hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);

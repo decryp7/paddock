@@ -5,6 +5,7 @@ pub(crate) mod cores;
 pub mod dashboard;
 pub mod disk_map;
 pub mod extras;
+pub mod firewall;
 pub(crate) mod lines;
 pub(crate) mod parts;
 pub(crate) mod source;
@@ -100,12 +101,13 @@ pub const PLACES: [Place; 21] = [
     later("network", "Network", IconName::Network, "Which programs are connected to what."),
     later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
     later("lists", "IP lists", IconName::Ban, "The lists of addresses that Dyno marks."),
-    later(
-        "firewall",
-        "Firewall",
-        IconName::Frame,
-        "The state and the rules of the system's firewall.",
-    ),
+    Place {
+        id: "firewall",
+        name: "Firewall",
+        icon: IconName::Frame,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(firewall::Firewall::new).into()),
+    },
     later(
         "counters",
         "Counters",

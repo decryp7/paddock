@@ -14,6 +14,7 @@ use dyno_core::firewall::{FirewallReader, FirewallSource, FirewallView, RuleSour
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::metrics::Reading;
+use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::read_via::ReadVia;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -118,6 +119,27 @@ fn local_readers(host: HelperHost, clock: Arc<dyn paddock_jobs::time::Clock>) ->
     Vec::new()
 }
 
+/// What an agent has instead that works in a folder of its own, for a test or while Dyno is built: such an agent runs no program of this
+/// computer and asks it nothing (ER-14). The page says so, and doesn't take it for a computer without a firewall.
+struct NotAsked;
+
+impl FirewallReader for NotAsked {
+    fn read(&self) -> Result<FirewallSource, PlatformError> {
+        Err(PlatformError::Unsupported(
+            "This agent works in a folder of its own, so it doesn't read the firewall of this computer.".into(),
+        ))
+    }
+}
+
+fn not_asked(host: HelperHost) -> Readers {
+    let source = match host {
+        HelperHost::Windows => RuleSource::WindowsFirewall,
+        HelperHost::Macos => RuleSource::ApplicationFirewall,
+        HelperHost::Linux => return Vec::new(),
+    };
+    vec![(source, Box::new(NotAsked))]
+}
+
 /// A source as the agent presents it: **who read it is set here**, whatever the reader put in the field.
 fn presented(mut source: FirewallSource, via: ReadVia) -> FirewallSource {
     source.via = via;
@@ -210,13 +232,15 @@ impl FirewallCentre {
     /// a test agent for another system wires what that system's agent would; the readers that run on this computer exist only
     /// for the host that is this computer's. The sources only the helper reads say it is off until
     /// [`bind_helper`](Self::bind_helper) gives them the helper (the platform is built before the agent's `Shared` exists).
-    pub fn for_host(host: HelperHost, clock: Arc<dyn paddock_jobs::time::Clock>) -> FirewallCentre {
+    /// `own_folder`: this agent works in the real data folder. Only then is this computer asked.
+    pub fn for_host(host: HelperHost, own_folder: bool, clock: Arc<dyn paddock_jobs::time::Clock>) -> FirewallCentre {
         let helper_sources = match host {
             HelperHost::Windows => vec![],
             HelperHost::Macos => vec![RuleSource::Pf],
             HelperHost::Linux => vec![RuleSource::Nftables],
         };
-        FirewallCentre::new(host, local_readers(host, clock), helper_sources)
+        let readers = if own_folder { local_readers(host, clock) } else { not_asked(host) };
+        FirewallCentre::new(host, readers, helper_sources)
     }
 
     /// Readers given (tests); the helper is off until bound.
@@ -307,7 +331,7 @@ impl FirewallCentre {
         if timeout.timed_out() {
             return Err(AgentError::new(
                 ErrorCode::Busy,
-                "Still reading the firewall. Try Refresh in a moment.",
+                "Still reading the firewall. Try again in a moment.",
             ));
         }
         st.last.as_ref().map_or_else(
@@ -480,6 +504,25 @@ mod tests {
             let e = answered.expect("view() answered within its bound").unwrap_err();
             assert_eq!(e.code, ErrorCode::Busy);
         });
+    }
+
+    /// Otherwise every test that opens the page would start the system's tool.
+    #[test]
+    fn an_agent_in_a_folder_of_its_own_asks_no_real_firewall() {
+        for (host, source) in [
+            (HelperHost::Windows, RuleSource::WindowsFirewall),
+            (HelperHost::Macos, RuleSource::ApplicationFirewall),
+        ] {
+            let view = FirewallCentre::for_host(host, false, Arc::new(paddock_jobs::time::SystemClock))
+                .view()
+                .unwrap();
+            let first = &view.sources[0];
+            assert_eq!((first.source, first.states.len(), first.rules_hidden), (source, 0, true));
+            assert!(
+                matches!(&first.via, ReadVia::Unavailable { reason, .. } if reason.contains("a folder of its own")),
+                "{first:?}"
+            );
+        }
     }
 
     #[test]

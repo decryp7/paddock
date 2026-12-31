@@ -1,7 +1,7 @@
 //! What each app sent, received and cost in energy.
 
 use crate::data::{Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, left_out, list, number_or, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, hears, left_out, list, number_or, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::memory;
 use dyno_core::extras::usage::{AppUsageRow, UsageReport};
@@ -131,7 +131,7 @@ impl Apps {
         let mut tab = Self {
             list: measured.list(cx),
             measured,
-            _hears: super::hears(&read, Self::sees, cx),
+            _hears: hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);

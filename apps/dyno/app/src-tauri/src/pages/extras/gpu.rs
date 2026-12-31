@@ -1,7 +1,7 @@
 //! What each program does on the graphics chip.
 
 use crate::data::{Asked, Counts, From, How, Question};
-use crate::pages::lines::{answered, fixed, list, number, number_or, wide, words, Holds, Line, List};
+use crate::pages::lines::{answered, fixed, hears, list, number, number_or, wide, words, Holds, Line, List};
 use crate::pages::parts::{column, row, said};
 use crate::pages::words::{memory, percent};
 use dyno_core::extras::gpu::{GpuProcess, GpuReport};
@@ -53,7 +53,7 @@ impl Gpu {
         read.update(cx, |read, cx| read.first(OnGpu, cx));
         let mut tab = Self {
             list: list(columns, None, "", cx),
-            _hears: super::hears(&read, Self::sees, cx),
+            _hears: hears(&read, Self::sees, cx),
             read,
         };
         tab.sees(cx);

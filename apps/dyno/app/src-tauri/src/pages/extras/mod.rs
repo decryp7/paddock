@@ -2,10 +2,10 @@
 
 use super::lines::{Holds, List};
 use super::parts::{column, heading, row};
-use crate::data::{self, Asked, Came, Question};
+use crate::data;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
-use gpui::{div, px, AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use gpui::{div, px, AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Styled, Window};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -18,7 +18,7 @@ mod inventory;
 mod maintenance;
 mod sleep;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// One tab.
 struct Tab {
@@ -130,12 +130,6 @@ fn kept<T: Default + 'static>(cx: &mut App) -> Entity<T> {
     let new = cx.new(|_| T::default());
     cx.set_global(Kept(new.clone()));
     new
-}
-
-/// Calls `sees` after each answer, and draws the tab again when anything about the question changes.
-fn hears<V: 'static, Q: Question>(asked: &Entity<Asked<Q>>, sees: fn(&mut V, &mut Context<V>), cx: &mut Context<V>) -> [Subscription; 2] {
-    let came = cx.subscribe(asked, move |tab, _, _: &Came, cx| sees(tab, cx));
-    [came, cx.observe(asked, |_, _, cx| cx.notify())]
 }
 
 /// The day it is, for words such as "Yesterday" in rows that are made only when an answer comes.

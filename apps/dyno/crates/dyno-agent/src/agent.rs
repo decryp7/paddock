@@ -783,7 +783,7 @@ impl Shared {
             }
         };
         let shared = Arc::new_cyclic(|me| Shared {
-            firewall: crate::firewall::FirewallCentre::for_host(host, Arc::new(paddock_jobs::time::SystemClock)),
+            firewall: crate::firewall::FirewallCentre::for_host(host, own_folder, Arc::new(paddock_jobs::time::SystemClock)),
             intel: crate::intel_centre::IntelCentre::new(dirs.clone(), Arc::new(paddock_jobs::time::SystemClock)),
             plugins: dyno_plugin_host::PluginHost::new(dyno_plugin_host::HostConfig::new(dirs.plugins())),
             dirs,
