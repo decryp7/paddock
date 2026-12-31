@@ -378,7 +378,10 @@ fn an_answer_belongs_to_the_range_that_was_asked_for(cx: &mut TestAppContext) {
     });
     for range in [HistoryRange::Week, HistoryRange::Month] {
         stage.cx.update(|cx| source.update(cx, |s, _| s.known.chosen.range = range));
-        let of = dash.known(&stage, |known, standing| known.history().current(standing).map(|h| h.range));
+        let of = dash.known(&stage, |known, standing| {
+            let past = known.history();
+            past.current(standing).map(|()| past.last_known().unwrap().range)
+        });
         assert_eq!(of, Ok(range));
     }
 }

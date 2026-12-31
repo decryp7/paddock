@@ -394,7 +394,7 @@ impl<T: 'static> Live<T> {
         let link = link(cx).clone();
         let watched = link.update(cx, |link, cx| link.watch(detail, cx));
         // That none comes any more is heard below.
-        let mut live = Live::counting(Counts::UntilNews);
+        let mut live = Live::told();
         match link.read(cx).pulse.trouble() {
             Some(why) => live.troubled(Trouble::Away(why.to_string().into())),
             None => live.asks(),
@@ -407,7 +407,8 @@ impl<T: 'static> Live<T> {
             match read(update).into() {
                 // Only the agent of the newest connection sends readings.
                 Taken::Is(value) => live.came(Answer::new(Ok(value), standing(cx).agent)),
-                Taken::None(why) => live.is_none(why),
+                // The next reading comes by itself, so nothing is there to try again.
+                Taken::None(why) | Taken::Never(why) => live.is_none(Trouble::Never(why.into())),
                 Taken::Missing => {
                     if freshness_of(now.saturating_duration_since(since), comes_each(detail, &update.overhead)) == Freshness::Stale {
                         live.troubled(Trouble::Away(MISSING.into()));

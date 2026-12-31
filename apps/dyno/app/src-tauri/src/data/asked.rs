@@ -3,7 +3,7 @@
 use super::live::{all, Again, Live};
 use super::{job, standing, Answer, Asker, Counts, Outcome};
 use crate::app;
-use crate::dto::CommandError;
+use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble::trouble;
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::{Reply, Request};
@@ -56,6 +56,8 @@ pub enum From {
 
 /// How often it is asked whether the newer one is there, and how long.
 const LOOKS: Duration = Duration::from_secs(2);
+/// The same for a job, which costs the agent more.
+const LOOKS_BY_JOB: Duration = Duration::from_secs(10);
 const LONGEST: Duration = Duration::from_secs(300);
 const TOO_LONG: &str = "Dyno's agent has not finished the newer one in 5 minutes. Try again later.";
 
@@ -78,6 +80,8 @@ pub struct Asked<Q: Question> {
     /// The person wants something else than the running job looks for. It begins when that one has ended, because the agent does one job of
     /// a kind at a time.
     another: bool,
+    /// The person asked while nobody answered. It is asked again when somebody does.
+    wished: bool,
     /// Since when a newer one is waited for.
     since: Option<Instant>,
 }
@@ -103,6 +107,7 @@ impl<Q: Question> Asked<Q> {
             job: None,
             is_job: false,
             another: false,
+            wished: false,
             since: None,
         }
     }
@@ -130,6 +135,7 @@ impl<Q: Question> Asked<Q> {
     pub fn ask(&mut self, question: Q, cx: &mut Context<Self>) {
         self.chosen = Some(question);
         self.since = None;
+        self.wished = standing(cx).away().is_some();
         self.live.asks();
         if self.is_job {
             self.another = true;
@@ -144,7 +150,8 @@ impl<Q: Question> Asked<Q> {
     /// Asks the same once more, because the person wants it.
     pub fn again(&mut self, cx: &mut Context<Self>) {
         // What is on its way already brings it.
-        if let Some(chosen) = self.chosen.clone().filter(|_| self.waits.is_none()) {
+        let Some(chosen) = self.chosen.clone() else { return };
+        if self.waits.is_none() {
             self.ask(chosen, cx);
         } else {
             self.live.asks();
@@ -195,7 +202,12 @@ impl<Q: Question> Asked<Q> {
             }
             How::Job(spec, read) => {
                 self.is_job = true;
-                let begun = job::run(spec, read, cx);
+                let told = if self.since.is_some() {
+                    job::Told::WhenItFailed
+                } else {
+                    job::Told::HowItEnded
+                };
+                let begun = job::run(spec, read, told, cx);
                 cx.spawn(async move |this, cx| {
                     let answer = match begun.await {
                         Ok(begun) => {
@@ -227,13 +239,19 @@ impl<Q: Question> Asked<Q> {
         }
     }
 
-    /// Another agent came, or news was lost. A job is begun again only by the person.
+    /// Another agent came, or news was lost. A job is begun only when the person wants it.
     fn anew(&mut self, cx: &mut Context<Self>) {
         let asks = |q: &Q| matches!(q.how(), How::Ask(..));
         if self.chosen.as_ref().is_some_and(asks) {
             self.live.asks_quietly();
             self.begins(cx);
+        } else if self.wished && self.waits.is_none() {
+            self.wished = false;
+            self.live.asks();
+            self.begins(cx);
         }
+        self.live.is_back();
+        cx.notify();
     }
 
     /// Every question ends here. `Ok(None)`: somebody cancelled the job. An error: it did not begin.
@@ -245,8 +263,22 @@ impl<Q: Question> Asked<Q> {
         }
         match answer {
             Ok(Some(answer)) => self.takes_answer(answer, cx),
-            Ok(None) => self.live.stopped(),
-            Err(e) => self.live.troubled(trouble(&e)),
+            Ok(None) => {
+                self.since = None;
+                self.live.stopped();
+            }
+            Err(e) => {
+                self.since = None;
+                self.live.troubled(trouble(&e));
+                if standing(cx).away().is_none() {
+                    // The connection came while this was on its way to nobody.
+                    if e.code == ErrorCode::AgentUnavailable && std::mem::take(&mut self.wished) {
+                        self.live.asks();
+                        self.begins(cx);
+                    }
+                    self.live.is_back();
+                }
+            }
         }
         self.names(cx);
         cx.emit(Came);
@@ -277,8 +309,10 @@ impl<Q: Question> Asked<Q> {
             return self.live.troubled(Trouble::Failed(TOO_LONG.into()));
         }
         self.live.asks();
+        let is_job = self.chosen.as_ref().is_some_and(|q| matches!(q.how(), How::Job(..)));
+        let pause = if is_job { LOOKS_BY_JOB } else { LOOKS };
         self.waits = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOOKS).await;
+            cx.background_executor().timer(pause).await;
             // conformance: dropped-error — nobody waits for the newer one any more
             let _ = this.update(cx, Self::begins);
         }));
@@ -290,7 +324,7 @@ impl<Q: Question> Asked<Q> {
         self.live.earlier = earlier.map(|q| SharedString::from(q.words(Region::get(cx))));
     }
 
-    /// The job while there is one, and below it the value, or why there is none.
+    /// The job while there is one that the person asked for, and below it the value, or why there is none.
     pub fn draw<E: IntoElement>(&self, id: &'static str, draw: impl FnOnce(&Q::Answer) -> E, cx: &App) -> AnyElement {
         div()
             .flex()
@@ -298,7 +332,7 @@ impl<Q: Question> Asked<Q> {
             .size_full()
             .min_h(px(0.0))
             .gap(Theme::get(cx).space.s3)
-            .children(self.job.as_ref().map(|(_, one)| one.clone()))
+            .children(self.job.as_ref().filter(|_| self.since.is_none()).map(|(_, one)| one.clone()))
             .child(div().flex_1().min_h(px(0.0)).child(all(self).draw(id, draw, cx)))
             .into_any_element()
     }
@@ -311,7 +345,8 @@ impl<Q: Question> Asked<Q> {
             .on_click(move |_, _, cx| {
                 if standing(cx).away().is_some() {
                     super::again(cx);
-                } else if let Some(again) = &again {
+                }
+                if let Some(again) = &again {
                     again(cx);
                 }
             })
@@ -384,8 +419,13 @@ mod tests {
         fn words(&self, _: &Region) -> String {
             self.0.into()
         }
-        fn from(_: &SleepReport) -> From {
-            From::Asked
+        // Nothing at all stands for a list that the agent has only kept.
+        fn from(answer: &SleepReport) -> From {
+            if answer.blockers.is_empty() {
+                From::ReadsAnother(Timestamp(1000))
+            } else {
+                From::Asked
+            }
         }
     }
 
@@ -539,6 +579,78 @@ mod tests {
         stage.until("it is read", || matches!(state(&stage, &asked), Shows::Then(..)));
     }
 
+    /// The person clicks "Try again" while nobody answers. One click is enough.
+    #[gpui::test]
+    fn a_job_that_was_wanted_without_a_connection_begins_with_the_next_one(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.agent.tools("linux", Tools::new([("systemd-inhibit", BLOCKER)]));
+        let [wanted, left] = [(); 2].map(|()| stage.cx.update(|cx| cx.new(Asked::<Awake>::new)));
+        let hold = crate::data::tests::silence(&stage);
+        stage.link().reconnect();
+        stage.until("nobody answers", || stage.cx.read(|cx| standing(cx).away().is_some()));
+        change(&stage, &left, |a, _| a.chosen = Some(Awake("B")));
+        change(&stage, &wanted, |a, cx| a.ask(Awake("A"), cx));
+        for asked in [&wanted, &left] {
+            change(&stage, asked, |a, cx| a.answer(Err(CommandError::unavailable()), cx));
+            assert!(matches!(state(&stage, asked), Shows::Unknown(Trouble::Away(_))));
+        }
+        drop(hold);
+        stage.until("it was read", || matches!(state(&stage, &wanted), Shows::Then(..)));
+        let is_lost = |shows: &Shows<()>| matches!(shows, Shows::Unknown(Trouble::Failed(why)) if why.contains("went away"));
+        assert!(
+            is_lost(&state(&stage, &left)),
+            "nobody wanted this one again, and the agent is there"
+        );
+    }
+
+    /// The person sees the kept list and that a newer one is read. The jobs that look for it are none of their business.
+    #[gpui::test]
+    fn a_job_that_only_looks_for_a_newer_answer_has_no_card_and_no_message(cx: &mut TestAppContext) {
+        struct Shown(Entity<Asked<Awake>>);
+        impl Render for Shown {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let draw = |report: &SleepReport| named(format!("{} blockers", report.blockers.len()));
+                div().size_full().child(self.0.read(cx).draw("awake", draw, cx))
+            }
+        }
+        let stage = Stage::new(cx);
+        let asked = stage.cx.update(|cx| cx.new(Asked::<Awake>::new));
+        let of = asked.clone();
+        let show = move |cx: &mut App| windows::show("shown", WindowOptions::default(), cx, |_, cx| cx.new(|_| Shown(of)));
+        drop(stage.cx.update(show));
+        let page = stage.window("shown");
+        // No window is in front, so a job that is asked for is told.
+        let is_told = || stage.main().shows("Reading sleep blockers: done");
+        let card = |tools: &Tools| {
+            let id = || change(&stage, &asked, |a, _| a.job.as_ref().map(|(id, _)| id.0));
+            stage.until("the tool runs", || id().is_some() && tools.have_begun());
+            page.shows(&format!("job-row-{}", id().unwrap()))
+        };
+        let holds = || {
+            let (tools, goes_on) = Tools::held([("systemd-inhibit", BLOCKER)]);
+            stage.agent.tools("linux", tools.clone());
+            (tools, goes_on)
+        };
+        let (tools, goes_on) = holds();
+        change(&stage, &asked, |a, cx| {
+            a.chosen = Some(Awake("A"));
+            a.answer(Ok(SleepReport::default()), cx);
+        });
+        assert!(matches!(state(&stage, &asked), Shows::Renews(..)));
+        stage.cx.executor().advance_clock(LOOKS_BY_JOB);
+        assert!(!card(&tools) && page.shows("0 blockers"));
+        drop(goes_on);
+        stage.until("the newer one is there", || page.shows("1 blockers"));
+        assert!(!is_told());
+        let (tools, goes_on) = holds();
+        change(&stage, &asked, |a, cx| a.again(cx));
+        assert!(card(&tools));
+        drop(goes_on);
+        stage.until("the person's own is told", is_told);
+        stage.until("it is read", || !change(&stage, &asked, |a, _| a.is_asking()));
+        page.vanish();
+    }
+
     /// Two questions of one page: only the one that failed is asked again.
     #[gpui::test]
     fn try_again_asks_exactly_what_failed(cx: &mut TestAppContext) {
@@ -552,7 +664,7 @@ mod tests {
             }
         }
         let stage = Stage::new(cx);
-        let [a, b] = [(); 2].map(|()| stage.cx.update(|cx| cx.new(Asked::<Alerts>::new)));
+        let [a, b, c] = [(); 3].map(|()| stage.cx.update(|cx| cx.new(Asked::<Alerts>::new)));
         for (n, one) in [(5, &a), (7, &b)] {
             change(&stage, one, |one, cx| one.ask(Alerts(n), cx));
             change(&stage, one, |one, cx| one.answer(Ok(n as usize), cx));
@@ -564,6 +676,14 @@ mod tests {
                 .update(|cx| windows::show("both", WindowOptions::default(), cx, |_, cx| cx.new(|_| Both(of.0, of.1)))),
         );
         let page = stage.window("both");
+        change(&stage, &c, |c, cx| c.again(cx));
+        assert!(!change(&stage, &c, |c, _| c.is_asking()) && matches!(state(&stage, &c), Shows::Unasked));
+        let pair = |stage: &Stage| stage.cx.read(|cx| all((a.read(cx), c.read(cx))).shows(&standing(cx)).map(|_| ()));
+        assert_eq!(
+            pair(&stage),
+            Shows::Unasked,
+            "nobody has asked the third one, so it can't be tried again"
+        );
         assert!(page.shows("5 and 7"));
         change(&stage, &b, |b, cx| b.answer(Err(CommandError::internal("No answer.")), cx));
         assert!(page.shows("5 and 7") && page.shows("both-reason"));
