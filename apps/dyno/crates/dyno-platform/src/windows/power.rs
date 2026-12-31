@@ -19,10 +19,18 @@ use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
-use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Shutdown::{ExitWindowsEx, EWX_POWEROFF, EWX_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+
+/// `BatteryFlag` of the system's power status.
+pub fn battery_flag() -> Result<u8, String> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: a valid out pointer to a plain struct.
+    unsafe { GetSystemPowerStatus(&mut status) }.map_err(|e| format!("Windows does not say if there is one ({e})"))?;
+    Ok(status.BatteryFlag)
+}
 
 /// Asks Windows for `action` the normal way.
 pub fn request(action: IdleAction) -> Result<(), PlatformError> {

@@ -20,14 +20,22 @@ pub struct BatteryFacts {
     pub seconds_to_empty: Option<f32>,
 }
 
-/// Maps a battery's facts to a sample. Charging, full and paused (charge limit) mean the charger is plugged in. An unknown state says
-/// nothing about it.
-pub fn to_sample(f: &BatteryFacts) -> BatterySample {
-    let source = match f.state {
+/// Where the power comes from. Charging, full and paused (charge limit) mean the charger is plugged in.
+///
+/// On a Mac the library says "discharging" for everything without a charger, so its "unknown" is a battery with the charger connected
+/// that neither charges nor is full (starship-battery 0.12.0, platform/darwin/device.rs, `state`). Elsewhere it says nothing about it.
+fn source_of(state: State, mac: bool) -> PowerSource {
+    match state {
         State::Discharging | State::Empty => PowerSource::Battery,
         State::Charging | State::Full | State::Paused => PowerSource::Ac,
+        State::Unknown if mac => PowerSource::Ac,
         State::Unknown => PowerSource::NotKnown,
-    };
+    }
+}
+
+/// Maps a battery's facts to a sample.
+pub fn to_sample(f: &BatteryFacts) -> BatterySample {
+    let source = source_of(f.state, cfg!(target_os = "macos"));
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     BatterySample {
         charge: finite(f.charge).clamp(0.0, 100.0),
@@ -83,16 +91,42 @@ impl BatteryReader {
 fn read_first() -> Reading<Option<BatterySample>> {
     let batteries = Manager::new().and_then(|manager| manager.batteries());
     let batteries = batteries.map(|all| all.map(|one| one.map(|b| (b.energy_full().value, facts_of(&b)))));
-    first_of(batteries)
+    first_of(batteries, none_here)
 }
 
-/// The first battery that can be read, each with its full charge. `None`: the computer has none.
-fn first_of<I>(batteries: Result<I, starship_battery::Error>) -> Reading<Option<BatterySample>>
+/// Whether a computer without a battery in the library's list really has none, or why that isn't known.
+#[cfg(not(windows))]
+fn none_here() -> Result<(), String> {
+    Ok(())
+}
+
+/// The library leaves out a battery that Windows doesn't open for it, and doesn't say so. So Windows itself is asked.
+#[cfg(windows)]
+fn none_here() -> Result<(), String> {
+    none_by_flag(crate::windows::power::battery_flag()?)
+}
+
+/// What `SYSTEM_POWER_STATUS.BatteryFlag` says: 128 is "no system battery", 255 "unknown status", the others describe a battery.
+/// <https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-system_power_status>
+#[cfg(any(windows, test))]
+fn none_by_flag(flag: u8) -> Result<(), String> {
+    match flag {
+        128 => Ok(()),
+        255 => Err("Windows does not know if there is one".into()),
+        _ => Err("Windows has one but does not say more".into()),
+    }
+}
+
+/// The first battery that can be read, each with its full charge. `None`: the computer has none, and `none_here` agrees.
+fn first_of<I>(
+    batteries: Result<I, starship_battery::Error>,
+    none_here: impl FnOnce() -> Result<(), String>,
+) -> Reading<Option<BatterySample>>
 where
     I: Iterator<Item = Result<(f32, BatteryFacts), starship_battery::Error>>,
 {
-    let not_known = |why: &starship_battery::Error| {
-        log::warn!("dyno: the battery could not be read: {why:?}");
+    let not_known = |why: &dyn std::fmt::Display| {
+        log::warn!("dyno: the battery could not be read: {why}");
         Reading::Unavailable(format!("The battery could not be read: {why}."))
     };
     let mut failed = None;
@@ -111,7 +145,10 @@ where
         Err(why) if is_missing(&why) => {}
         Err(why) => return not_known(&why),
     }
-    failed.map_or(Reading::Available(None), |why| not_known(&why))
+    match (failed, none_here) {
+        (Some(why), _) => not_known(&why),
+        (None, none_here) => none_here().map_or_else(|why| not_known(&why), |()| Reading::Available(None)),
+    }
 }
 
 fn is_missing(why: &starship_battery::Error) -> bool {
@@ -146,8 +183,14 @@ mod tests {
             assert_eq!(s.seconds_to_empty, None);
         }
         assert_eq!(to_sample(&facts(State::Empty)).source, PowerSource::Battery);
-        let odd = to_sample(&facts(State::Unknown));
-        assert_eq!((odd.source, odd.seconds_to_empty), (PowerSource::NotKnown, None));
+        assert_eq!(to_sample(&facts(State::Unknown)).seconds_to_empty, None);
+        assert_eq!(source_of(State::Unknown, false), PowerSource::NotKnown);
+        assert_eq!(
+            source_of(State::Unknown, true),
+            PowerSource::Ac,
+            "a Mac says so only with its charger"
+        );
+        assert_eq!(source_of(State::Discharging, true), PowerSource::Battery);
     }
 
     #[test]
@@ -177,7 +220,7 @@ mod tests {
         use std::io::{Error, ErrorKind};
         let one = |full| Ok((full, facts(State::Discharging)));
         let refused = || Err(Error::from(ErrorKind::PermissionDenied).into());
-        let had = |all: Vec<Result<(f32, BatteryFacts), starship_battery::Error>>| match first_of(Ok(all.into_iter())) {
+        let had = |all: Vec<Result<(f32, BatteryFacts), starship_battery::Error>>| match first_of(Ok(all.into_iter()), || Ok(())) {
             Reading::Available(found) => Ok(found.is_some()),
             Reading::Unavailable(why) => Err(why.contains("could not be read")),
         };
@@ -188,8 +231,30 @@ mod tests {
         assert_eq!(had(vec![refused()]), Err(true));
         assert_eq!(had(vec![one(0.0), refused()]), Err(true));
         type None = std::vec::IntoIter<Result<(f32, BatteryFacts), starship_battery::Error>>;
-        let whole = |kind: ErrorKind| first_of::<None>(Err(Error::from(kind).into()));
+        let whole = |kind: ErrorKind| first_of::<None>(Err(Error::from(kind).into()), || Ok(()));
         assert_eq!(whole(ErrorKind::NotFound), Reading::Available(None), "a Linux without the folder");
         assert!(matches!(whole(ErrorKind::PermissionDenied), Reading::Unavailable(_)));
+    }
+
+    /// The library's empty list isn't enough on Windows: it leaves out a battery that can't be opened.
+    #[test]
+    fn an_empty_list_is_no_battery_only_when_the_system_agrees() {
+        type None = std::vec::IntoIter<Result<(f32, BatteryFacts), starship_battery::Error>>;
+        let empty = |flag| first_of::<None>(Ok(vec![].into_iter()), || none_by_flag(flag));
+        assert_eq!(empty(128), Reading::Available(None));
+        // High, low, critical, charging, high and charging, in between, not known.
+        for flag in [1, 2, 4, 8, 9, 0, 255] {
+            assert!(
+                matches!(empty(flag), Reading::Unavailable(why) if why.contains("could not be read: Windows")),
+                "{flag}"
+            );
+        }
+    }
+
+    /// The real call: a Windows computer answers it, with or without a battery.
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_whether_it_has_a_battery() {
+        assert!(crate::windows::power::battery_flag().is_ok());
     }
 }
