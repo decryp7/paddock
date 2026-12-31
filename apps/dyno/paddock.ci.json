@@ -82,6 +82,21 @@
       "reads": ["kit/sample/src/**"]
     },
     {
+      "package": "dyno-app",
+      "test": "app::new_versions::tests::only_a_build_with_the_key_asks_and_it_asks_the_release",
+      "reads": ["crates/paddock-updater/tests/fixtures/**"]
+    },
+    {
+      "package": "dyno-app",
+      "test": "app::new_versions::tests::the_agent_has_ended_before_an_update_is_installed",
+      "reads": ["crates/paddock-updater/tests/fixtures/**"]
+    },
+    {
+      "package": "dyno-app",
+      "test": "app::new_versions::tests::an_agent_that_may_still_run_keeps_the_update_away",
+      "reads": ["crates/paddock-updater/tests/fixtures/**"]
+    },
+    {
       "package": "dyno-platform",
       "test": "only_tables_for_other_systems_turn_the_keychain_adapter_on",
       "reads": ["crates/**/Cargo.toml"]
