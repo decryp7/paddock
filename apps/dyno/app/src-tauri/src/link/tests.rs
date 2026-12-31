@@ -732,6 +732,8 @@ struct SlowLauncher {
     registration: Arc<(Mutex<bool>, Condvar)>,
     launches: AtomicUsize,
     ended: AtomicUsize,
+    /// Nothing of the process can be read yet, as while [`InProcessLauncher`] is still launching.
+    unseen: AtomicBool,
     agents: Arc<Mutex<Vec<Running>>>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -744,6 +746,7 @@ impl SlowLauncher {
             registration: Arc::new((Mutex::new(true), Condvar::new())),
             launches: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
+            unseen: AtomicBool::new(false),
             agents: Arc::new(Mutex::new(Vec::new())),
             threads: Mutex::new(Vec::new()),
         })
@@ -803,6 +806,8 @@ impl Launcher for SlowShared {
     fn child(&self) -> Child {
         if self.0.ended.load(Ordering::SeqCst) > 0 {
             Child::Exited { code: Some(0) }
+        } else if self.0.unseen.load(Ordering::SeqCst) {
+            Child::None
         } else if self.0.launches.load(Ordering::SeqCst) > 0 {
             Child::Running { pid: std::process::id() }
         } else {
@@ -881,6 +886,7 @@ fn a_slow_agent_start_is_waited_for_and_never_doubled() {
 #[test]
 fn a_request_waits_also_for_an_agent_that_starts_late() {
     let (link, launcher, _statuses, _tmp) = slow_rig_with(patient());
+    launcher.unseen.store(true, Ordering::SeqCst);
     let handle = link.spawn().unwrap();
     wait_state(&link, "the agent is launched", |s| s.child.is_some());
     let asks = {
