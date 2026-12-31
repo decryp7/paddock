@@ -13,5 +13,11 @@ mod view;
 
 pub use view::Dashboard;
 
+/// How well the computer does, in a colour and a word.
+pub(crate) fn grade(grade: dyno_core::health::Grade) -> (crate::pages::parts::Tone, &'static str) {
+    let (tone, word) = model::grade(grade);
+    (tone.into(), word)
+}
+
 #[cfg(test)]
 mod tests;

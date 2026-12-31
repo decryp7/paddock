@@ -1,10 +1,14 @@
 //! The tray's Keep awake entries (ADR 0032 section 13), as pure functions: what the submenu offers for the agent's power view,
-//! and what a chosen entry asks the agent to do. The tray draws the entries ([`crate::tray`]); the shell sends the request.
+//! and what a chosen entry asks the agent to do. The tray draws the entries ([`crate::tray_edge`]); the shell sends the request.
 
+use dyno_core::grouping::AppGroup;
 use dyno_core::power::awake::{AwakeScope, AwakeSpec, AwakeUntil, AwakeView, BusyCond};
 use dyno_core::power::idle::IdleView;
 use dyno_core::power::settings::KeepAwakeSettings;
 use dyno_core::power::{Capability, PowerView};
+use dyno_core::process::ProcessRef;
+use dyno_core::time::Timestamp;
+use jiff::tz::TimeZone;
 
 /// Entry ids; the shell's tray hands a chosen id back to [`action_of`].
 pub const PREFIX: &str = "dy.awake.";
@@ -47,7 +51,7 @@ pub struct Menu {
     pub programs: Vec<Entry>,
     /// While a sleep or shut down countdown runs: "Cancel sleep" and "Snooze 30 minutes" (empty otherwise).
     pub countdown: Vec<Entry>,
-    /// The countdown's line ("Will sleep in 0:48"), when one runs; the other header lines are about keeping awake.
+    /// The countdown's line ("Will sleep at 14:05:30"), when one runs; the other header lines are about keeping awake.
     pub countdown_header: Option<String>,
 }
 
@@ -80,21 +84,75 @@ const PROGRAM_PREFIX: &str = "dy.awake.prog.";
 /// How many programs the submenu lists.
 pub const MAX_PROGRAMS: usize = 8;
 
-/// "42 min", "1 h 5 min", "2 h", "3 d".
-pub fn duration_text(ms: i64) -> String {
-    let minutes = ms.max(0) / 60_000;
-    match (minutes / 1440, (minutes % 1440) / 60, minutes % 60) {
-        (0, 0, 0) => "less than a minute".into(),
-        (0, 0, m) => format!("{m} min"),
-        (0, h, 0) => format!("{h} h"),
-        (0, h, m) => format!("{h} h {m} min"),
-        (d, 0, _) => format!("{d} d"),
-        (d, h, _) => format!("{d} d {h} h"),
+/// How often the list of programs may change, in milliseconds. A new menu closes the one that is open.
+pub const PROGRAMS_EVERY: i64 = 60_000;
+
+/// A program that the menu offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// Its number and its start: the system gives the number again.
+    pub process: ProcessRef,
+    /// Its name.
+    pub name: String,
+}
+
+/// The programs that the menu offers.
+#[derive(Debug, Default)]
+pub struct Programs {
+    shown: Vec<Program>,
+    /// When it was looked last, in milliseconds since the Unix epoch.
+    looked: Option<i64>,
+}
+
+impl Programs {
+    /// Takes these apps, the busiest first, and says whether the menu changes. It doesn't for another order, before [`PROGRAMS_EVERY`] is over
+    /// and while a countdown runs, whose Cancel the person may be about to choose.
+    pub fn renew(&mut self, busiest: &[AppGroup], now_ms: i64, counting: bool) -> bool {
+        if counting || self.looked.is_some_and(|at| (0..PROGRAMS_EVERY).contains(&(now_ms - at))) {
+            return false;
+        }
+        self.looked = Some(now_ms);
+        let program = |app: &AppGroup| {
+            let process = app.first()?;
+            Some(Program {
+                process,
+                name: app.name.clone(),
+            })
+        };
+        let mut now: Vec<_> = busiest.iter().filter_map(program).take(MAX_PROGRAMS).collect();
+        now.sort_by_cached_key(|p| (p.name.to_lowercase(), p.process));
+        let changed = now != self.shown;
+        self.shown = now;
+        changed
+    }
+
+    /// What the menu offers.
+    pub fn shown(&self) -> &[Program] {
+        &self.shown
     }
 }
 
-/// The menu for `view` at `now_ms` (milliseconds since the Unix epoch).
-pub fn menu(view: &PowerView, now_ms: i64, programs: &[(u32, String)], display: bool) -> Menu {
+/// "14:05:30": when a countdown ends.
+pub(crate) fn clock_time(at: Timestamp, zone: &TimeZone) -> Option<String> {
+    // conformance: dropped-error — whoever shows it says that the time is not known
+    let at = jiff::Timestamp::from_millisecond(at.millis()).ok()?;
+    Some(at.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
+}
+
+/// "14:05", and on another day than `from` "Fri 14:05".
+fn until(ends: Timestamp, from: Timestamp, zone: &TimeZone) -> Option<String> {
+    let local = |at: Timestamp| {
+        // conformance: dropped-error — a time that no calendar has is left out
+        let at = jiff::Timestamp::from_millisecond(at.millis()).ok()?;
+        Some(at.to_zoned(zone.clone()))
+    };
+    let (ends, from) = (local(ends)?, local(from)?);
+    let form = if ends.date() == from.date() { "%H:%M" } else { "%a %H:%M" };
+    Some(ends.strftime(form).to_string())
+}
+
+/// The menu for `view`. It says when something ends and not how long that takes, so it stays the same while only time goes by.
+pub fn menu(view: &PowerView, programs: &[Program], display: bool, zone: &TimeZone) -> Menu {
     let usable = matches!(view.caps.keep_awake, Capability::Known);
     let active_minutes = match &view.awake {
         AwakeView::Holding { spec, .. } | AwakeView::Waiting { spec, .. } => match spec.until {
@@ -106,11 +164,10 @@ pub fn menu(view: &PowerView, now_ms: i64, programs: &[(u32, String)], display: 
     };
     let header = match &view.awake {
         AwakeView::Off => None,
-        AwakeView::Holding { ends: Some(e), .. } => Some(format!(
-            "Keeping awake, {} left",
-            duration_text(e.since(dyno_core::time::Timestamp(now_ms)))
-        )),
-        AwakeView::Holding { .. } => Some("Keeping awake".into()),
+        AwakeView::Holding { ends, since, .. } => {
+            let until = ends.and_then(|ends| until(ends, *since, zone));
+            Some(until.map_or_else(|| "Keeping awake".into(), |until| format!("Keeping awake until {until}")))
+        }
         AwakeView::Waiting { .. } => Some("Keep awake paused while asleep".into()),
         AwakeView::Ended { why, .. } => Some(format!("Keep awake ended: {why}")),
     };
@@ -142,11 +199,14 @@ pub fn menu(view: &PowerView, now_ms: i64, programs: &[(u32, String)], display: 
     let programs = programs
         .iter()
         .take(MAX_PROGRAMS)
-        .map(|(pid, name)| Entry {
-            id: format!("{PROGRAM_PREFIX}{pid}"),
-            text: name.clone(),
-            enabled: usable,
-            checked: false,
+        .filter_map(|p| {
+            let started = p.process.started?;
+            Some(Entry {
+                id: format!("{PROGRAM_PREFIX}{}.{}", p.process.pid, started.millis()),
+                text: p.name.clone(),
+                enabled: usable,
+                checked: false,
+            })
         })
         .collect();
     let display = Entry {
@@ -157,9 +217,11 @@ pub fn menu(view: &PowerView, now_ms: i64, programs: &[(u32, String)], display: 
     };
     let (countdown_header, countdown) = match &view.idle {
         IdleView::Countdown { action, deadline, .. } => {
-            let secs = (deadline.since(dyno_core::time::Timestamp(now_ms)) / 1000).max(0);
             let verb = action.verb();
-            let text = format!("Will {verb} in {}:{:02}", secs / 60, secs % 60);
+            let text = match clock_time(*deadline, zone) {
+                Some(at) => format!("Will {verb} at {at}"),
+                None => format!("Will {verb}, the time is not known"),
+            };
             (
                 Some(text),
                 vec![
@@ -232,11 +294,15 @@ pub fn action_of(id: &str, display: bool, keep: &KeepAwakeSettings) -> Option<Ac
             grace_secs: keep.grace_secs,
         });
     }
-    if let Some(pid) = id.strip_prefix(PROGRAM_PREFIX) {
-        // The agent adds the start time from its process table (a pid alone never identifies a process, rule 53).
-        let pid: u32 = pid.parse().ok()?;
+    if let Some(process) = id.strip_prefix(PROGRAM_PREFIX) {
+        let (pid, started) = process.split_once('.')?;
+        // conformance: dropped-error — an id that isn't one of ours asks for nothing
+        let (pid, started) = (pid.parse().ok()?, started.parse().ok()?);
         return start(AwakeUntil::WhileProcess {
-            process: dyno_core::process::ProcessRef { pid, started: None },
+            process: ProcessRef {
+                pid,
+                started: Some(Timestamp(started)),
+            },
         });
     }
     let (_, _, minutes) = CHOICES.iter().find(|(c, _, _)| *c == id)?;
@@ -273,9 +339,17 @@ mod tests {
         }
     }
 
+    fn program(pid: u32, name: &str) -> Program {
+        let started = Some(Timestamp(7_000));
+        Program {
+            process: ProcessRef { pid, started },
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn off_offers_the_durations_and_a_disabled_turn_off() {
-        let m = menu(&view(AwakeView::Off, Capability::Known), 0, &[], false);
+        let m = menu(&view(AwakeView::Off, Capability::Known), &[], false, &TimeZone::UTC);
         assert_eq!(m.header, None);
         let texts: Vec<&str> = m.entries.iter().map(|e| e.text.as_str()).collect();
         assert_eq!(texts, ["30 minutes", "1 hour", "2 hours", "4 hours", "Until I stop it", "Turn off"]);
@@ -284,30 +358,41 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_shows_the_time_left_ticks_its_entry_and_can_be_turned_off() {
+    fn a_hold_says_until_when_ticks_its_entry_and_can_be_turned_off() {
         let v = view(
             holding(AwakeUntil::For { minutes: 60 }, Some(Timestamp(42 * 60_000 + 5_000))),
             Capability::Known,
         );
-        let m = menu(&v, 0, &[], false);
-        assert_eq!(m.header.as_deref(), Some("Keeping awake, 42 min left"));
+        let m = menu(&v, &[], false, &TimeZone::UTC);
+        assert_eq!(m.header.as_deref(), Some("Keeping awake until 00:42"));
         assert_eq!(
             m.entries.iter().filter(|e| e.checked).map(|e| e.text.as_str()).collect::<Vec<_>>(),
             ["1 hour"]
         );
         assert!(m.entries.last().unwrap().enabled);
-        let forever = menu(&view(holding(AwakeUntil::Indefinite, None), Capability::Known), 0, &[], false);
+        let forever = menu(
+            &view(holding(AwakeUntil::Indefinite, None), Capability::Known),
+            &[],
+            false,
+            &TimeZone::UTC,
+        );
         assert_eq!(forever.header.as_deref(), Some("Keeping awake"));
         assert!(forever.entries.iter().any(|e| e.checked && e.text == "Until I stop it"));
+        let days = view(
+            holding(AwakeUntil::For { minutes: 1500 }, Some(Timestamp(1500 * 60_000))),
+            Capability::Known,
+        );
+        let m = menu(&days, &[], false, &TimeZone::UTC);
+        assert_eq!(m.header.as_deref(), Some("Keeping awake until Fri 01:00"));
         // A hold the tray does not offer (a time, a program) ticks nothing.
         let at = menu(
             &view(
                 holding(AwakeUntil::At { minute_of_day: 600 }, Some(Timestamp(1))),
                 Capability::Known,
             ),
-            0,
-            &[(1, "a".into())],
+            &[program(1, "a")],
             false,
+            &TimeZone::UTC,
         );
         assert!(at.entries.iter().all(|e| !e.checked));
     }
@@ -328,9 +413,9 @@ mod tests {
                 },
                 Capability::Known,
             ),
-            0,
-            &[(1, "a".into())],
+            &[program(1, "a")],
             false,
+            &TimeZone::UTC,
         );
         assert_eq!(w.header.as_deref(), Some("Keep awake paused while asleep"));
         assert!(w.entries.last().unwrap().enabled);
@@ -342,9 +427,9 @@ mod tests {
                 },
                 Capability::Known,
             ),
-            0,
-            &[(1, "a".into())],
+            &[program(1, "a")],
             false,
+            &TimeZone::UTC,
         );
         assert_eq!(e.header.as_deref(), Some("Keep awake ended: Dyno restarted"));
         assert!(!e.entries.last().unwrap().enabled, "nothing to turn off");
@@ -359,9 +444,9 @@ mod tests {
                     reason: "no logind".into(),
                 },
             ),
-            0,
-            &[(1, "a".into())],
+            &[program(1, "a")],
             false,
+            &TimeZone::UTC,
         );
         assert!(m
             .entries
@@ -398,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_and_program_entries_use_the_settings_and_the_agent_adds_the_start_time() {
+    fn busy_entries_use_the_settings() {
         let keep = KeepAwakeSettings {
             cpu_pct: 70.0,
             grace_secs: 90,
@@ -426,25 +511,72 @@ mod tests {
         );
         assert_eq!(busy("dy.awake.busy.any").unwrap().0.len(), 3);
         assert_eq!(busy("dy.awake.busy.gpu"), None);
-        assert!(matches!(
-            action_of("dy.awake.prog.4242", false, &keep),
-            Some(Action::Start(AwakeSpec { until: AwakeUntil::WhileProcess { process }, .. })) if process.pid == 4242 && process.started.is_none()
-        ));
-        assert_eq!(action_of("dy.awake.prog.x", false, &keep), None);
+    }
+
+    /// The number alone would keep the computer awake for a stranger that got it later.
+    #[test]
+    fn a_program_in_the_menu_is_known_by_its_start_time() {
+        let no_start = Program {
+            process: ProcessRef { pid: 8, started: None },
+            name: "b".into(),
+        };
+        let m = menu(
+            &view(AwakeView::Off, Capability::Known),
+            &[program(4242, "a"), no_start],
+            false,
+            &TimeZone::UTC,
+        );
+        assert_eq!(m.programs.len(), 1, "one whose start is not known is not offered");
+        let keep = KeepAwakeSettings::default();
+        let Some(Action::Start(asked)) = action_of(&m.programs[0].id, false, &keep) else {
+            panic!("the entry asks for nothing");
+        };
+        let process = program(4242, "a").process;
+        assert_eq!(asked.until, AwakeUntil::WhileProcess { process });
+        for id in ["dy.awake.prog.x", "dy.awake.prog.4242", "dy.awake.prog.4242.x"] {
+            assert_eq!(action_of(id, false, &keep), None);
+        }
+    }
+
+    #[test]
+    fn the_programs_change_at_most_once_a_minute_and_never_during_a_countdown() {
+        let app = |pid, started| AppGroup {
+            id: format!("app {pid}"),
+            name: format!("App {pid}"),
+            exe: None,
+            pids: vec![pid],
+            started: Some(Timestamp(started)),
+            cpu: dyno_core::process::Measured::Value(1.0),
+            memory: dyno_core::process::Measured::Value(1),
+            disk_bps: dyno_core::process::Measured::Value(0.0),
+            partial: false,
+        };
+        let mut all = Programs::default();
+        assert!(all.renew(&[app(2, 1), app(1, 1)], 0, false));
+        assert_eq!(all.shown().iter().map(|p| p.process.pid).collect::<Vec<_>>(), [1, 2]);
+        assert!(!all.renew(&[app(3, 1)], PROGRAMS_EVERY - 1, false), "too early");
+        assert!(!all.renew(&[app(3, 1)], PROGRAMS_EVERY, true), "a countdown runs");
+        assert!(!all.renew(&[app(1, 1), app(2, 1)], PROGRAMS_EVERY, false), "only another order");
+        assert!(
+            all.renew(&[app(1, 9), app(2, 1)], 2 * PROGRAMS_EVERY, false),
+            "another process with the same number"
+        );
+        assert!(all.renew(&[], PROGRAMS_EVERY, false), "the clock was set back");
+        assert!(all.shown().is_empty());
     }
 
     #[test]
     fn the_submenu_lists_the_busiest_programs_up_to_the_cap_and_ticks_the_display_choice() {
-        let programs: Vec<(u32, String)> = (0..12).map(|i| (i, format!("p{i}"))).collect();
-        let m = menu(&view(AwakeView::Off, Capability::Known), 0, &programs, true);
+        let programs: Vec<_> = (0..12).map(|i| program(i, &format!("p{i}"))).collect();
+        let m = menu(&view(AwakeView::Off, Capability::Known), &programs, true, &TimeZone::UTC);
         assert_eq!(m.programs.len(), MAX_PROGRAMS);
-        assert_eq!(m.programs[1].id, "dy.awake.prog.1");
+        assert_eq!(m.programs[1].id, "dy.awake.prog.1.7000");
         assert!(m.display.checked && m.display.enabled);
         assert_eq!(m.busy.len(), 4);
     }
 
     #[test]
-    fn a_countdown_shows_the_time_left_with_cancel_and_snooze_and_a_request_in_flight_says_so() {
+    fn a_countdown_says_when_with_cancel_and_snooze_and_a_request_in_flight_says_so() {
         use dyno_core::power::idle::{Cause, IdleAction};
         let mut v = view(AwakeView::Off, Capability::Known);
         v.idle = IdleView::Countdown {
@@ -452,8 +584,8 @@ mod tests {
             deadline: Timestamp(48_500),
             cause: Cause::Idle,
         };
-        let m = menu(&v, 0, &[], false);
-        assert_eq!(m.countdown_header.as_deref(), Some("Will shut down in 0:48"));
+        let m = menu(&v, &[], false, &TimeZone::UTC);
+        assert_eq!(m.countdown_header.as_deref(), Some("Will shut down at 00:00:48"));
         assert_eq!(
             m.countdown.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
             ["Cancel shut down", "Snooze 30 minutes"]
@@ -462,29 +594,13 @@ mod tests {
             action: IdleAction::Sleep,
             since: Timestamp(0),
         };
-        let m = menu(&v, 0, &[], false);
+        let m = menu(&v, &[], false, &TimeZone::UTC);
         assert_eq!(m.countdown_header.as_deref(), Some("Waiting for the system to sleep"));
         assert!(m.countdown.is_empty());
-        let quiet = menu(&view(AwakeView::Off, Capability::Known), 0, &[], false);
+        let quiet = menu(&view(AwakeView::Off, Capability::Known), &[], false, &TimeZone::UTC);
         assert!(quiet.countdown_header.is_none() && quiet.countdown.is_empty());
         let keep = KeepAwakeSettings::default();
         assert_eq!(action_of("dy.awake.cancel-idle", false, &keep), Some(Action::CancelIdle));
         assert_eq!(action_of("dy.awake.snooze-idle", false, &keep), Some(Action::SnoozeIdle));
-    }
-
-    #[test]
-    fn durations_read_as_words() {
-        for (ms, text) in [
-            (0, "less than a minute"),
-            (59_999, "less than a minute"),
-            (60_000, "1 min"),
-            (3_600_000, "1 h"),
-            (3_900_000, "1 h 5 min"),
-            (86_400_000, "1 d"),
-            (90_000_000, "1 d 1 h"),
-            (-5, "less than a minute"),
-        ] {
-            assert_eq!(duration_text(ms), text);
-        }
     }
 }

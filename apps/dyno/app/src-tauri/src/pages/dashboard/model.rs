@@ -580,7 +580,7 @@ fn severity(severity: Severity) -> (Tone, &'static str) {
     }
 }
 
-fn grade(grade: Grade) -> (Tone, &'static str) {
+pub(super) fn grade(grade: Grade) -> (Tone, &'static str) {
     match grade {
         Grade::Good => (Tone::Good, "Good"),
         Grade::Fair => (Tone::Warning, "Fair"),

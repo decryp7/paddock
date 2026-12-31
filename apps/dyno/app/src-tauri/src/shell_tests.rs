@@ -31,9 +31,8 @@ use std::sync::{Arc, Mutex};
 struct Pixels(Log);
 
 impl TrayPixels for Pixels {
-    fn sync_items(&self, specs: &[ItemSpec], _: &[(String, Frame)]) -> Result<(), String> {
+    fn sync_items(&self, specs: &[ItemSpec], _: &[(String, Frame)]) {
         note(&self.0, format!("sync {}", specs.len()));
-        Ok(())
     }
     fn paint(&self, item: &str, frame: &Frame) {
         note(&self.0, format!("paint {item}: {}", frame.tooltip));
@@ -295,14 +294,36 @@ fn the_popups_values_are_sent_only_while_it_is_open() {
     let s = stage();
     s.shell.live(update(11.0));
     assert!(values(&s.front).is_empty());
-    s.front.show_popover(true);
+    s.shell.popover_shown(true);
     s.shell.live(update(77.0));
     let sent = values(&s.front);
     assert_eq!(sent.len(), 1);
     assert!(sent[0].to_string().contains(r#""cpuPercent":77.0"#), "{}", sent[0]);
-    s.front.show_popover(false);
+    s.shell.popover_shown(false);
     s.shell.live(update(12.0));
     assert!(values(&s.front).is_empty());
+}
+
+/// What could not be read says so and why, with a way to try again.
+#[test]
+fn a_slow_widget_that_was_not_answered_says_why() {
+    let s = stage();
+    s.asks(|_| None);
+    s.shell.live(update(5.0));
+    s.shell.popover_shown(true);
+    wait_until("it is said", || {
+        let shown = s.shell.popover_snapshot();
+        let state = shown.placements.iter().find(|p| p.id.as_str() == "active-alarms").map(|p| &p.state);
+        matches!(
+            state,
+            Some(paddock_widgets::WidgetState::Error {
+                cause: Some(_),
+                next: Some(_),
+                ..
+            })
+        )
+    });
+    assert!(s.shell.popover_refresh_wanted());
 }
 
 /// An open popup counts as visible at once and gets what is known; it does not wait for the next tick.
@@ -310,7 +331,8 @@ fn the_popups_values_are_sent_only_while_it_is_open() {
 fn opening_the_popup_returns_the_values_known_now() {
     let s = stage();
     s.shell.live(update(42.0));
-    let v = s.shell.popover_opened();
+    s.shell.popover_shown(true);
+    let v = s.shell.popover_snapshot();
     assert!(v.notice.is_none());
     assert!(v.placements.iter().any(|p| p.id.as_str() == "cpu-memory"), "{v:?}");
 }
@@ -329,7 +351,7 @@ fn a_snapshot_or_a_preview_never_opens_the_popup() {
         matches!(&agent.asked()[..], [Request::PopoverValues { .. }]),
         "the slow widgets are asked for"
     );
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     assert!(s.shell.popover_wants_values());
 }
 
@@ -339,7 +361,7 @@ fn opening_the_popup_asks_for_the_slow_widgets_and_sends_the_answer() {
     let s = stage();
     let agent = s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     wait_until("the agent was asked", || !agent.asked().is_empty());
     // conformance: ordered — the shell takes the wish back before it sends the answer
     wait_until("the answer was sent", || !values(&s.front).is_empty());
@@ -351,7 +373,7 @@ fn opening_the_popup_asks_for_the_slow_widgets_and_sends_the_answer() {
 fn the_popup_says_that_the_agent_is_away_until_it_is_back() {
     let s = stage();
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     let is = |state| AgentStatus::new(state, None);
     s.shell.agent(is(AgentState::Restarting));
     assert!(s.shell.popover_snapshot().notice.is_some());
@@ -376,10 +398,10 @@ fn the_slow_widgets_are_asked_for_one_question_at_a_time() {
     });
     let begun = || begun.load(std::sync::atomic::Ordering::SeqCst);
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     wait_until("the agent was asked", || begun() == 1);
     s.shell.popover_changed();
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     // conformance: ordered — opening the popup decides this before it returns
     assert!(s.shell.popover_refresh_wanted(), "the wish stays");
     go.send(()).unwrap();
@@ -392,10 +414,10 @@ fn the_slow_widgets_are_asked_for_one_question_at_a_time() {
 fn a_question_without_an_answer_is_asked_again() {
     let s = stage();
     s.shell.live(update(5.0));
-    let _ = s.shell.popover_opened();
+    s.shell.popover_shown(true);
     assert!(s.shell.popover_refresh_wanted(), "there is no agent yet");
     let agent = s.asks(|_| None);
-    s.front.show_popover(true);
+    s.shell.popover_shown(true);
     s.shell.live(update(6.0));
     wait_until("the agent was asked", || agent.asked().len() == 1);
     wait_until("the wish is back", || s.shell.popover_refresh_wanted());
@@ -696,7 +718,7 @@ fn lost_events_are_read_again() {
     assert_eq!(agent.asked().len(), 1, "the alerts lost nothing");
 }
 
-/// The lists that lost something are read again; a lost alarm change is only logged.
+/// The lists that lost something are read again.
 #[test]
 fn lost_alerts_are_read_again() {
     let s = stage();
@@ -709,7 +731,7 @@ fn lost_alerts_are_read_again() {
     // conformance: ordered — the two that came are what is looked at
     wait_until("both alerts came", || s.front.told.lock().unwrap().len() == 2);
     assert!(matches!(&s.front.take()[..], [Push::Alert(a), Push::Alert(b)] if a.id == "old" && b.id == "new"));
-    assert_eq!(agent.asked(), [Request::Alerts { limit: 100 }]);
+    assert!(agent.asked().contains(&Request::Alerts { limit: 100 }));
 }
 
 /// An alarm, a job and a disk that came or went may change what the slow widgets show: they are asked for again.
@@ -725,7 +747,7 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
         let s = stage();
         s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
         s.shell.live(update(5.0));
-        let _ = s.shell.popover_opened();
+        s.shell.popover_shown(true);
         // conformance: ordered — the shell takes the wish back before it sends the answer
         wait_until("the first answer is there", || {
             s.front.told.lock().unwrap().iter().any(|p| matches!(p, Push::PopoverValues(_)))
@@ -736,11 +758,9 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
     }
 }
 
-/// An icon says "alert" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
-#[test]
-fn an_icon_follows_the_users_rules_and_their_alarms() {
+/// A rule of the user's own for a busy CPU.
+fn has_a_rule(s: &Stage) {
     use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
-    let s = stage();
     let ruled = Settings {
         custom_alerts: vec![CustomAlertRule {
             id: "busy".into(),
@@ -755,6 +775,13 @@ fn an_icon_follows_the_users_rules_and_their_alarms() {
         ..Settings::default()
     };
     s.shell.settings_changed(&ruled, &crate::testrig::idle_link(s.tmp.path())).unwrap();
+}
+
+/// An icon says "alert" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
+#[test]
+fn an_icon_follows_the_users_rules_and_their_alarms() {
+    let s = stage();
+    has_a_rule(&s);
     s.shell.live(update(50.0));
     let drawn = s.drew();
     assert!(
@@ -766,6 +793,49 @@ fn an_icon_follows_the_users_rules_and_their_alarms() {
     wait_until("the icon says alert", || {
         s.shell.live(update(50.0));
         s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("alert"))
+    });
+}
+
+/// Until `list` is the answer, the list of the alarms can't be read.
+fn alerts_from_the_list(news: impl Fn(&Stage)) {
+    let s = stage();
+    has_a_rule(&s);
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_ready = ready.clone();
+    let agent = s.asks(move |asked| match asked {
+        Request::Alarms { filter } => {
+            assert_eq!(filter.states, [AlarmState::Active, AlarmState::Acknowledged]);
+            is_ready
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| Reply::Alarms(vec![alarm(false, AlarmState::Active).alarm]))
+        }
+        _ => Some(Reply::Ok),
+    });
+    news(&s);
+    wait_until("the list was asked for", || {
+        agent.asked().iter().any(|r| matches!(r, Request::Alarms { .. }))
+    });
+    assert!(!s.drew().iter().any(|d| d.contains("alert")), "it is not known yet");
+    ready.store(true, std::sync::atomic::Ordering::SeqCst);
+    // One that failed is tried again with the next reading.
+    wait_until("the icon says alert", || {
+        s.shell.live(update(5.0));
+        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("alert"))
+    });
+    let asked = agent.asked().len();
+    s.shell.live(update(5.0));
+    assert_eq!(agent.asked().len(), asked, "it is asked for once");
+}
+
+/// News tells only what changes. What began while nobody listened is in the list.
+#[test]
+fn lost_alarm_news_is_read_again() {
+    alerts_from_the_list(|s| {
+        s.shell.events_lost(LostEvents {
+            activity: 0,
+            alerts: 0,
+            alarms: 3,
+        });
     });
 }
 
@@ -862,8 +932,6 @@ fn an_entry_of_the_tray_menu_reaches_the_agent() {
     }
     chosen(crate::wol_menu::MANAGE, &s.shell);
     assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Power))]));
-    assert_eq!(chosen(paddock_window::tray::SHOW_ID, &s.shell), Some(Act::Open));
-    assert_eq!(chosen(paddock_window::tray::QUIT_ID, &s.shell), Some(Act::Quit));
     assert_eq!(chosen(crate::quit::QUIT_STOP_ID, &s.shell), Some(Act::QuitAndStop));
     assert_eq!(agent.asked().len(), 4);
 }

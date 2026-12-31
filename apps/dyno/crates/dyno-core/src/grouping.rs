@@ -7,7 +7,8 @@
 //! 3. its executable path (case-insensitive on Windows paths);
 //! 4. its name, when the path is unreadable.
 
-use crate::process::{Measured, Pid, ProcessSample, Total};
+use crate::process::{Measured, Pid, ProcessRef, ProcessSample, Total};
+use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,6 +24,8 @@ pub struct AppGroup {
     pub exe: Option<String>,
     /// Every process in the group; the root process first.
     pub pids: Vec<Pid>,
+    /// When the first of them started. A process is known by its number and this time only: the system gives a number again.
+    pub started: Option<Timestamp>,
     /// Sum of the readable members' CPU, percent of the machine; unavailable when no member's could be read.
     pub cpu: Measured<f32>,
     /// Sum of the readable members' resident memory in bytes; unavailable when no member's could be read.
@@ -34,6 +37,12 @@ pub struct AppGroup {
 }
 
 impl AppGroup {
+    /// Its first process. `None`: when that one started could not be read, so nothing may be done with it.
+    pub fn first(&self) -> Option<ProcessRef> {
+        let started = Some(self.started?);
+        self.pids.first().map(|pid| ProcessRef { pid: *pid, started })
+    }
+
     /// The CPU sum for analysis (ranking, alerts, history): only what was read, so `0` when no member's CPU was readable.
     /// Never shown as a reading; the UI shows [`AppGroup::cpu`].
     pub fn cpu_read(&self) -> f32 {
@@ -206,6 +215,7 @@ pub fn group(processes: &[ProcessSample]) -> Vec<AppGroup> {
             name: display_name(p),
             exe: p.exe.clone(),
             pids: Vec::new(),
+            started: p.started.copied(),
             cpu: Measured::Value(0.0),
             memory: Measured::Value(0),
             disk_bps: Measured::Value(0.0),
@@ -272,11 +282,33 @@ fn resolve_key(p: &ProcessSample, by_pid: &HashMap<Pid, &ProcessSample>, cache: 
 mod tests {
     use super::*;
     use crate::process::fixtures::proc;
-    use crate::time::Timestamp;
 
     fn with_exe(mut p: ProcessSample, exe: Option<&str>) -> ProcessSample {
         p.exe = exe.map(str::to_string);
         p
+    }
+
+    #[test]
+    fn an_app_is_known_by_its_first_process_and_when_that_one_started() {
+        let at = |pid, parent, started| ProcessSample {
+            started,
+            ..with_exe(
+                proc(pid, parent, "editor", 1.0, 10),
+                Some("/Applications/Editor.app/Contents/MacOS/editor"),
+            )
+        };
+        let (early, late) = (Measured::Value(Timestamp(5)), Measured::Value(Timestamp(9)));
+        let app = |first| group(&[at(20, Some(10), late), at(10, Some(1), first)]).remove(0);
+        let known = app(early).first();
+        assert_eq!(
+            known,
+            Some(ProcessRef {
+                pid: 10,
+                started: Some(Timestamp(5))
+            })
+        );
+        let not_known = Measured::unavailable(crate::process::UnavailableReason::NotPermitted);
+        assert_eq!(app(not_known).first(), None);
     }
 
     #[test]

@@ -168,6 +168,7 @@ fn a_ranked_app_without_a_value_says_why() {
         name: name.into(),
         exe: None,
         pids: vec![1],
+        started: None,
         cpu,
         memory: Measured::Value(3 << 30),
         disk_bps: Measured::Value(0.0),

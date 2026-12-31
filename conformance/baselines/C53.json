@@ -82,16 +82,6 @@
    "hash": "f974098012399cd7"
   },
   {
-   "file": "apps/dyno/app/src-tauri/src/tray_platform.rs",
-   "line": 152,
-   "hash": "ff8de6ea64d31b18"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/src/tray_start.rs",
-   "line": 102,
-   "hash": "76beb7ba7d2384cd"
-  },
-  {
    "file": "apps/dyno/crates/dyno-platform/src/helper_holders.rs",
    "line": 92,
    "hash": "b51a490e2f6996ea"

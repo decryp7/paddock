@@ -9,7 +9,8 @@ use crate::gate::{self, Decided};
 use crate::health::Hub;
 use crate::link::AgentLink;
 use crate::quit::Left;
-use crate::shell::NoPixels;
+use crate::shell::TrayPixels;
+use crate::tray_edge::{self, Edge};
 use crate::window::Main;
 use crate::{ai_access, mcp, quit, CHANGELOG, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
@@ -23,6 +24,7 @@ use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
+use paddock_desktop::tray::{self, Events, Icon};
 use paddock_desktop::windows::{self, LastWork, Showing, Worked};
 use paddock_desktop::{about, health, jobs, palette, report, settings, updates};
 use paddock_service::stop::StopTimings;
@@ -75,9 +77,11 @@ fn begin(dirs: &Dirs, windows: impl FnOnce() -> ExitCode, refuse: impl FnOnce(St
 fn run_windows() -> ExitCode {
     let start = move |cx: &mut App| {
         let toaster = Arc::new(notices::Native::new(names::ID, names::NAME, cx));
-        let parts = |bridge, hub, jobs| Parts::installed(Dirs::current(), bridge, Arc::new(NoPixels), hub, jobs);
-        // Without a tray nobody would find a Dyno that starts hidden, so the window always shows.
-        self::start(parts, toaster, cx).map(Some)
+        let parts = |bridge, pixels, hub, jobs| Parts::installed(Dirs::current(), bridge, pixels, hub, jobs);
+        let icon = |events, cx: &App| -> Rc<dyn Icon> { Rc::new(tray::Native::new(tray_edge::PICTURES, events, cx)) };
+        self::start(parts, toaster, icon, cx)?;
+        // Without an icon nobody would find a Dyno that starts hidden, so the window shows then.
+        Ok((!Program::starts_hidden(cx)).then(|| show(cx)))
     };
     app::run(spec(), gpui::assets::Assets, start, |_, cx| drop(show(cx)))
 }
@@ -118,15 +122,16 @@ pub fn jobs(cx: &App) -> Entity<jobs::Jobs> {
     cx.global::<Dyno>().jobs.clone()
 }
 
-/// Starts Dyno's own part and shows the main window. `parts` gives what the agent's link works with.
+/// Starts Dyno's own part without a window. `parts` gives what the agent's link works with, and `icon` what shows the icons.
 ///
 /// # Errors
 /// The data folder is refused, or a part of the kit or the link did not start.
 pub fn start(
-    parts: impl FnOnce(Arc<dyn Front>, Hub, Arc<paddock_jobs::JobRegistry>) -> Parts,
+    parts: impl FnOnce(Arc<dyn Front>, Arc<dyn TrayPixels>, Hub, Arc<paddock_jobs::JobRegistry>) -> Parts,
     toaster: Arc<dyn Toaster>,
+    icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>,
     cx: &mut App,
-) -> Result<Showing> {
+) -> Result<()> {
     gpui::init(Look::new(Accent::MAGENTA), cx)?;
     start_settings(cx)?;
     layout::start(cx);
@@ -140,7 +145,8 @@ pub fn start(
     let (bridge, called) = Bridge::new();
     // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
-    let parts = parts(bridge.clone(), hub, own.clone());
+    let (edge, changed) = Edge::new();
+    let parts = parts(bridge.clone(), edge.clone(), hub.clone(), own.clone());
     let more = parts.report;
     let started = agent_start::start(parts)?;
     start_report(&started.link, more, own, cx);
@@ -148,6 +154,7 @@ pub fn start(
     ai_access::start(move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
+    let front = bridge.clone();
     let behind = data::start(bridge, called, started, desk, cx);
     let entry = StartAtLogin {
         system,
@@ -166,7 +173,8 @@ pub fn start(
         jobs,
         stops: None,
     });
-    Ok(show(cx))
+    icons::start(edge, changed, (front, hub), icon, cx);
+    Ok(())
 }
 
 /// The switch "start at login". What it shows is what the system says; what it changes is Dyno's setting, and with it the agent's service
@@ -191,7 +199,7 @@ impl paddock_desktop::login::Item for StartAtLogin {
 }
 
 /// Shows the main window, also when it was closed.
-pub(crate) fn show(cx: &mut App) -> Showing {
+pub fn show(cx: &mut App) -> Showing {
     let sizes = Sizes {
         default: (1280.0, 800.0),
         min: (900.0, 600.0),
@@ -242,7 +250,7 @@ fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx:
         show: Box::new(|cx| drop(show(cx))),
         actions: health::actions(faults)
             .into_iter()
-            .chain([updates::action(), stop_countdown()])
+            .chain([updates::action(), stop_countdown(), crate::tray_hint::opens_settings()])
             .collect(),
         // The agent keeps the quiet hours, and Dyno's switch "notifications" is about alarms only.
         settings: SharedOsSettings::new(OsSettings::default()),
@@ -445,5 +453,6 @@ fn menus(cx: &mut App) -> Result<()> {
     Ok(menus::set(name, menus, cx)?)
 }
 
+mod icons;
 #[cfg(test)]
 pub(crate) mod tests;

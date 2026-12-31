@@ -8,4 +8,5 @@ mod model;
 mod tests;
 mod view;
 
+pub(crate) use model::value;
 pub use view::Counters;

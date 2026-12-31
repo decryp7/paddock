@@ -288,6 +288,7 @@ mod tests {
             name: "Hog".into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: crate::process::Measured::Value(cpu),
             memory: crate::process::Measured::Value(0),
             disk_bps: crate::process::Measured::Value(0.0),

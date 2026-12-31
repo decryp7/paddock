@@ -1,76 +1,10 @@
 //! The menu of the tray icons, as data: what stands in it, and what a chosen entry does. Every icon has the same menu. Whoever draws the
-//! icons turns the [`Entry`] list into the system's menu and hands the id of the chosen entry to [`chosen`].
+//! icons hands the id of a chosen entry to [`chosen`].
 
 use crate::quit::{quit_label, QUIT_STOP_ID, QUIT_STOP_LABEL};
 use crate::shell::Shell;
 use crate::{power_menu, wol_menu};
-use paddock_window::tray::{QUIT_ID, SHOW_ID};
-
-/// One line of the menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Entry {
-    /// Something to choose, or a line of text when it is not `enabled`.
-    Item {
-        /// The id that [`chosen`] gets.
-        id: String,
-        /// The words.
-        text: String,
-        /// Whether it can be chosen.
-        enabled: bool,
-    },
-    /// The same with a tick.
-    Tick {
-        /// The id that [`chosen`] gets.
-        id: String,
-        /// The words.
-        text: String,
-        /// Whether it can be chosen.
-        enabled: bool,
-        /// Whether the tick is set.
-        checked: bool,
-    },
-    /// A line between two groups.
-    Separator,
-    /// A menu of its own.
-    Submenu {
-        /// Its id. It opens, so it is never chosen.
-        id: String,
-        /// The words.
-        text: String,
-        /// Whether it can be opened.
-        enabled: bool,
-        /// What is in it.
-        entries: Vec<Entry>,
-    },
-}
-
-impl Entry {
-    fn item(id: &str, text: &str, enabled: bool) -> Entry {
-        Entry::Item {
-            id: id.into(),
-            text: text.into(),
-            enabled,
-        }
-    }
-
-    fn tick(e: &power_menu::Entry) -> Entry {
-        Entry::Tick {
-            id: e.id.clone(),
-            text: e.text.clone(),
-            enabled: e.enabled,
-            checked: e.checked,
-        }
-    }
-
-    fn submenu(id: &str, text: &str, enabled: bool, entries: Vec<Entry>) -> Entry {
-        Entry::Submenu {
-            id: id.into(),
-            text: text.into(),
-            enabled,
-            entries,
-        }
-    }
-}
+use paddock_desktop::tray::{disabled, item, submenu, TrayEntry, QUIT_ID, SHOW_ID};
 
 /// What the menu is made from. Each `set_` says whether that changed the menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,73 +37,81 @@ impl Menus {
     }
 
     /// The menu, from top to bottom.
-    pub fn entries(&self) -> Vec<Entry> {
-        let mut menu = vec![Entry::item(SHOW_ID, "Open Dyno", true)];
+    pub fn entries(&self) -> Vec<TrayEntry> {
+        let mut menu = vec![item(SHOW_ID, "Open Dyno")];
         if let Some(power) = &self.power {
-            menu.push(Entry::Separator);
+            menu.push(TrayEntry::Separator);
             menu.extend(power_entries(power));
         }
         if let Some(wol) = &self.wol {
-            let computers = wol.entries.iter().map(|e| Entry::item(&e.id, &e.text, e.enabled)).collect();
-            menu.push(Entry::submenu("dy.wol", "Wake device", true, computers));
+            let computers = wol
+                .entries
+                .iter()
+                .map(|e| if e.enabled { item(&e.id, &e.text) } else { disabled(&e.text) });
+            menu.push(submenu("Wake device", computers.collect()));
         }
-        menu.push(Entry::Separator);
-        menu.push(Entry::item(QUIT_ID, quit_label(self.keeps_measuring), true));
-        menu.push(Entry::item(QUIT_STOP_ID, QUIT_STOP_LABEL, true));
+        menu.push(TrayEntry::Separator);
+        menu.push(item(QUIT_ID, quit_label(self.keeps_measuring)));
+        menu.push(item(QUIT_STOP_ID, QUIT_STOP_LABEL));
         menu
     }
 }
 
-fn power_entries(power: &power_menu::Menu) -> Vec<Entry> {
-    let items = |list: &[power_menu::Entry]| list.iter().map(|e| Entry::item(&e.id, &e.text, e.enabled)).collect::<Vec<_>>();
+fn power_entries(power: &power_menu::Menu) -> Vec<TrayEntry> {
+    fn plain(e: &power_menu::Entry) -> TrayEntry {
+        if e.enabled {
+            item(&e.id, &e.text)
+        } else {
+            disabled(&e.text)
+        }
+    }
+    let tick = |e: &power_menu::Entry| TrayEntry::Check {
+        id: e.id.clone(),
+        text: e.text.clone(),
+        enabled: e.enabled,
+        checked: e.checked,
+    };
     let mut out = Vec::new();
     if let Some(header) = &power.countdown_header {
-        out.push(Entry::item("dy.awake.idle-header", header, false));
-        out.extend(items(&power.countdown));
+        out.push(disabled(header));
+        out.extend(power.countdown.iter().map(plain));
     }
-    if let Some(header) = &power.header {
-        out.push(Entry::item("dy.awake.header", header, false));
-    }
+    out.extend(power.header.as_deref().map(disabled));
     if !power.entries.is_empty() {
-        let mut keep: Vec<Entry> = power.entries.iter().map(Entry::tick).collect();
-        keep.push(Entry::Separator);
-        keep.push(Entry::tick(&power.display));
-        for (id, title, list) in [
-            ("dy.awake.busy", "While busy", &power.busy),
-            ("dy.awake.prog", "Until a program quits", &power.programs),
-        ] {
-            keep.push(Entry::submenu(id, title, !list.is_empty(), items(list)));
+        let mut keep: Vec<_> = power.entries.iter().map(tick).collect();
+        keep.push(TrayEntry::Separator);
+        keep.push(tick(&power.display));
+        for (title, list) in [("While busy", &power.busy), ("Until a program quits", &power.programs)] {
+            keep.push(if list.is_empty() {
+                disabled(title)
+            } else {
+                submenu(title, list.iter().map(plain).collect())
+            });
         }
-        out.push(Entry::submenu("dy.awake", "Keep awake", true, keep));
+        out.push(submenu("Keep awake", keep));
     }
     out
 }
 
-/// What the window layer does for a chosen entry.
+/// What the program does for a chosen entry that is not the shell's. "Open Dyno" and "Quit" are the tray's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
-    /// Show the main window.
+    /// Show the main window: the shell has sent it to a page.
     Open,
-    /// Quit; the agent goes on when a service runs it.
-    Quit,
     /// Quit and stop the agent (`crate::app::quit_and_stop`).
     QuitAndStop,
 }
 
 /// The entry `id` was chosen. What the shell can do itself (Keep awake, wake a computer) is asked of the agent here; for the rest the
-/// answer says what the window layer does.
+/// answer says what the program does.
 pub fn chosen(id: &str, shell: &Shell) -> Option<Act> {
-    match id {
-        SHOW_ID => Some(Act::Open),
-        QUIT_ID => Some(Act::Quit),
-        QUIT_STOP_ID => Some(Act::QuitAndStop),
-        _ => {
-            // Each takes only the ids of its own menu.
-            shell.power_menu_chosen(id);
-            shell.wol_menu_chosen(id);
-            None
-        }
+    if id == QUIT_STOP_ID {
+        return Some(Act::QuitAndStop);
     }
+    // Each takes only the ids of its own menu.
+    shell.power_menu_chosen(id);
+    shell.wol_menu_chosen(id);
+    (id == wol_menu::MANAGE).then_some(Act::Open)
 }
 
 #[cfg(test)]
@@ -198,19 +140,15 @@ mod tests {
     }
 
     /// The menu as lines: the depth, the words, and what is special about the line.
-    fn lines(entries: &[Entry], depth: usize) -> Vec<String> {
+    fn lines(entries: &[TrayEntry], depth: usize) -> Vec<String> {
         let pad = "  ".repeat(depth);
         entries
             .iter()
             .flat_map(|e| match e {
-                Entry::Item { text, enabled, .. } => vec![format!("{pad}{text}{}", if *enabled { "" } else { " (grey)" })],
-                Entry::Tick { text, checked, .. } => vec![format!("{pad}[{}] {text}", if *checked { "x" } else { " " })],
-                Entry::Separator => vec![format!("{pad}--")],
-                Entry::Submenu {
-                    text, enabled, entries, ..
-                } => std::iter::once(format!("{pad}{text} >{}", if *enabled { "" } else { " (grey)" }))
-                    .chain(lines(entries, depth + 1))
-                    .collect(),
+                TrayEntry::Item { text, enabled, .. } => vec![format!("{pad}{text}{}", if *enabled { "" } else { " (grey)" })],
+                TrayEntry::Check { text, checked, .. } => vec![format!("{pad}[{}] {text}", if *checked { "x" } else { " " })],
+                TrayEntry::Separator => vec![format!("{pad}--")],
+                TrayEntry::Submenu { text, items } => std::iter::once(format!("{pad}{text} >")).chain(lines(items, depth + 1)).collect(),
             })
             .collect()
     }
@@ -248,7 +186,7 @@ mod tests {
                 "  [ ] text of display",
                 "  While busy >",
                 "    text of busy",
-                "  Until a program quits > (grey)",
+                "  Until a program quits (grey)",
                 "Wake device >",
                 "  NAS (grey)",
                 "--",

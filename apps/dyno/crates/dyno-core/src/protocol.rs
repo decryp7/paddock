@@ -86,6 +86,8 @@ use serde::{Deserialize, Serialize};
 /// Also in version 8 (still unreleased, so no further bump): `Settings` lost `web_api`, which nothing ever read.
 ///
 /// Also in version 8 (still unreleased, so no further bump): `Reply::Diagnosis` holds a `Reading`, and `LockerList` gained `out_of_sight`.
+///
+/// Also in version 8 (still unreleased, so no further bump): `AppGroup` gained `started`, inside `Message::Live`.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a

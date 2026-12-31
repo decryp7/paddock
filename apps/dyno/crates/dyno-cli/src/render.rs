@@ -398,6 +398,7 @@ mod tests {
                 name: "Compiler".into(),
                 exe: None,
                 pids: vec![1, 2],
+                started: None,
                 cpu: dyno_core::process::Measured::Value(40.0),
                 memory: dyno_core::process::Measured::Value(1 << 30),
                 disk_bps: dyno_core::process::Measured::Value(0.0),

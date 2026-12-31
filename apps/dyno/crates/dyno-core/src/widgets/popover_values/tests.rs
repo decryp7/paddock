@@ -45,6 +45,7 @@ fn live() -> LiveUpdate {
                 name: (*n).into(),
                 exe: None,
                 pids: vec![],
+                started: None,
                 cpu: if i == 2 {
                     Measured::Unavailable {
                         reason: crate::process::UnavailableReason::NotPermitted,
@@ -67,6 +68,7 @@ fn live() -> LiveUpdate {
 }
 
 static NO_MINUTE: Minute = Minute {
+    at: std::collections::VecDeque::new(),
     cpu: std::collections::VecDeque::new(),
     rx: std::collections::VecDeque::new(),
     tx: std::collections::VecDeque::new(),

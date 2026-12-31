@@ -11,6 +11,7 @@ use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::tray::Memory;
 use paddock_testkit::wait::wait_until;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -24,9 +25,6 @@ struct Door {
 impl Front for Door {
     fn window_open(&self) -> bool {
         self.front.window_open()
-    }
-    fn popover_open(&self) -> bool {
-        self.front.popover_open()
     }
     fn tell(&self, push: Push) {
         // Held while it goes through, so nothing comes after the door is shut.
@@ -72,6 +70,8 @@ pub(crate) struct Stage {
     pub cx: TestAppContext,
     pub agent: InProcess,
     toaster: Arc<FakeToaster>,
+    /// What the menu bar or the taskbar shows of it.
+    pub icon: Rc<Memory>,
     /// So many messages the system showed before the test began: a slow start says that it is slow.
     earlier: usize,
     /// Whether the agent's own readings reach the windows.
@@ -82,20 +82,25 @@ pub(crate) struct Stage {
 
 impl Stage {
     pub fn new(cx: &TestAppContext) -> Self {
-        Self::made(cx, &serde_json::json!({}), |_, _| {})
+        Self::made(cx, true, &serde_json::json!({}), |_, _| {})
+    }
+
+    /// On a desktop that has no place for icons.
+    pub(super) fn without_icons(cx: &TestAppContext) -> Self {
+        Self::made(cx, false, &serde_json::json!({}), |_, _| {})
     }
 
     /// A start with what an earlier run left in the data folder and with the system.
     fn after(cx: &TestAppContext, earlier: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
-        Self::made(cx, &serde_json::json!({}), earlier)
+        Self::made(cx, true, &serde_json::json!({}), earlier)
     }
 
     /// These settings are there from an earlier run.
     pub fn with_settings(cx: &TestAppContext, settings: &serde_json::Value) -> Self {
-        Self::made(cx, settings, |_, _| {})
+        Self::made(cx, true, settings, |_, _| {})
     }
 
-    fn made(cx: &TestAppContext, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
+    fn made(cx: &TestAppContext, has_icons: bool, settings: &serde_json::Value, left: impl FnOnce(&std::path::Path, &FakeLogin)) -> Self {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let earlier = Dirs::at(tmp.path().join("data"));
         paddock_env::create_private_dir_all(earlier.root()).unwrap();
@@ -110,13 +115,13 @@ impl Stage {
         cx.executor().allow_parking();
         let readings = Arc::new(Mutex::new(true));
         let open = readings.clone();
-        let parts = |front, hub, jobs| Parts {
+        let parts = |front, pixels, hub, jobs| Parts {
             dirs,
             launcher: Box::new(agent.clone()),
             wanted: Arc::new(|| VERSION.to_string()),
             login: Arc::new(login.clone()),
             front: Arc::new(Door { front, open }),
-            pixels: Arc::new(NoPixels),
+            pixels,
             hub,
             jobs,
             clock: Arc::new(paddock_jobs::SystemClock),
@@ -126,11 +131,17 @@ impl Stage {
             setup_dir: None,
         };
         let shows = toaster.clone();
-        drop(cx.update(|cx| start(parts, shows, cx)).unwrap());
+        let icon = Rc::new(Memory::default());
+        icon.refused.set(!has_icons);
+        cx.update(|cx| {
+            start(parts, shows, icon.give(), cx).unwrap();
+            drop(show(cx));
+        });
         let mut stage = Self {
             cx,
             agent,
             toaster,
+            icon,
             earlier: 0,
             readings,
             login,
@@ -385,18 +396,24 @@ fn quit_ends_the_agent(cx: &mut TestAppContext) {
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
-/// Dyno goes on without a window where somebody can find it again: on a Mac in the Dock, elsewhere by its tray icon. Without an icon the last
-/// window ends it, with the agent that it started. Here is none.
+/// Dyno goes on without a window where somebody can find it again: by its icon, and on a Mac also in the Dock.
 #[gpui::test]
-fn the_last_window_ends_dyno_only_where_nobody_could_find_it_again(cx: &mut TestAppContext) {
+fn with_an_icon_the_last_window_leaves_dyno_running(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
+    let ends = ends(&stage);
     stage.main().vanish();
-    if cfg!(target_os = "macos") {
-        assert!(stage.agent.runs());
-        stage.show();
-    } else {
-        stage.until("the agent has ended", || !stage.agent.runs());
-    }
+    assert_eq!(*ends.lock().unwrap(), 0);
+    assert!(stage.agent.runs());
+    stage.icon.choose("Open Dyno");
+    stage.main();
+}
+
+/// Without an icon nobody could find it, so the last window ends it, with the agent that it started.
+#[gpui::test]
+fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
+    let stage = Stage::without_icons(cx);
+    stage.main().vanish();
+    stage.until("the agent has ended", || !stage.agent.runs());
 }
 
 /// Counts how often Dyno begins to end.

@@ -6,7 +6,7 @@ use super::model::{self, Act, App as Row, Entry, Heat, Number, Processor, Score,
 use super::source::{again, Source};
 use crate::data;
 use crate::pages::cores::{Core, Cores};
-use crate::pages::parts::{column, row, text};
+use crate::pages::parts::{self, column, row, text};
 use crate::pages::source::source as whence;
 use crate::pages::{self, causes};
 use dyno_core::protocol::History;
@@ -133,6 +133,17 @@ struct Place<'a> {
 fn muted(words: impl Into<SharedString>, cx: &App) -> Div {
     let t = Theme::get(cx);
     text(t.text.label).text_color(t.colors.text_muted).child(words.into())
+}
+
+impl From<Tone> for parts::Tone {
+    fn from(tone: Tone) -> Self {
+        match tone {
+            Tone::Good => Self::Good,
+            Tone::Quiet | Tone::Info => Self::Info,
+            Tone::Warning => Self::Warning,
+            Tone::Danger => Self::Danger,
+        }
+    }
 }
 
 pub(super) fn ink(tone: Tone, t: &Theme) -> Hsla {
