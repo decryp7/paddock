@@ -50,7 +50,36 @@ pub(crate) fn change_with(commands: &Commands, change: impl Fn(&mut Settings) ->
     save(commands, |settings| change(settings).map_err(CommandError::bad))
 }
 
+/// The same for a value that the person saw while they chose another. `elsewhere` looks at the settings of now: when somebody else changed
+/// that value meanwhile it says so, and nothing is saved. The error's code is then [`ErrorCode::Stale`].
+///
+/// # Errors
+/// Those of [`change_with`], and the value was changed elsewhere.
+pub(crate) fn change_seen_with(
+    commands: &Commands,
+    elsewhere: impl Fn(&Settings) -> Option<String>,
+    change: impl Fn(&mut Settings) -> Result<(), String>,
+) -> Result<Settings, CommandError> {
+    save(commands, |settings| match elsewhere(settings) {
+        Some(why) => Err(CommandError::new(ErrorCode::Stale, why)),
+        None => change(settings).map_err(CommandError::bad),
+    })
+}
+
+/// [`change_seen_with`] beside the window.
+pub(crate) fn change_seen(
+    elsewhere: impl Fn(&Settings) -> Option<String> + Send + 'static,
+    change: impl Fn(&mut Settings) -> Result<(), String> + Send + 'static,
+    cx: &App,
+) -> Task<Outcome<Settings>> {
+    data::command(cx, move |commands| change_seen_with(commands, elsewhere, change))
+}
+
 /// [`change_with`] beside the window.
+#[expect(
+    dead_code,
+    reason = "the first page that changes a setting without showing it takes this line away"
+)]
 pub(crate) fn change(change: impl Fn(&mut Settings) -> Result<(), String> + Send + 'static, cx: &App) -> Task<Outcome<Settings>> {
     data::command(cx, move |commands| change_with(commands, change))
 }
@@ -75,12 +104,11 @@ pub(crate) struct Draft<P> {
 /// The part was changed elsewhere, the agent refuses it or doesn't answer.
 #[cfg_attr(not(test), expect(dead_code, reason = "the first page with a draft takes this line away"))]
 pub(crate) fn save_draft_with<P: PartialEq + Clone>(commands: &Commands, draft: &Draft<P>) -> Result<Settings, CommandError> {
-    save(commands, |settings| {
-        let part = (draft.part)(settings);
-        if *part != draft.seen {
-            return Err(CommandError::new(ErrorCode::Stale, draft.changed_elsewhere));
-        }
-        part.clone_from(&draft.wanted);
+    // The part is reached through settings that may be changed.
+    let part = |settings: &Settings| (draft.part)(&mut settings.clone()).clone();
+    let elsewhere = |now: &Settings| (part(now) != draft.seen).then(|| draft.changed_elsewhere.to_owned());
+    change_seen_with(commands, elsewhere, |settings| {
+        (draft.part)(settings).clone_from(&draft.wanted);
         Ok(())
     })
 }

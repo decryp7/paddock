@@ -4,6 +4,7 @@
 use dyno_core::ip_lookup::{Template, MAX_TEMPLATE, PRESETS};
 use dyno_core::settings::Settings;
 use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SectionView, SettingField, SettingsSection};
+use paddock_desktop::settings::words;
 use serde_json::{json, Map, Value};
 
 const AUTO: &str = "auto";
@@ -677,19 +678,52 @@ pub(super) fn sections(settings: &Settings) -> Result<Vec<SectionView>, String> 
     Ok(SECTIONS.iter().map(section).collect())
 }
 
+fn row_of(section: &str, key: &str) -> Option<&'static Row> {
+    SECTIONS.iter().find(|s| s.id == section)?.rows.iter().find(|row| row.key == key)
+}
+
+/// Whether somebody else changed one of these settings since the window showed `seen`, in words for the person. One that has the wanted value
+/// already is no reason to stop.
+pub(super) fn changed_elsewhere(now: &Settings, section: &str, seen: &Map<String, Value>, wanted: &Map<String, Value>) -> Option<String> {
+    let now = Stored::of(now).ok()?;
+    wanted.iter().find_map(|(key, value)| {
+        let row = row_of(section, key)?;
+        let holds = now.shown(row);
+        let mut after = Stored(now.0.clone());
+        let is_so_already = after.takes(row, value).is_ok() && after.shown(row) == holds;
+        (seen.get(key) != Some(&holds) && !is_so_already).then(|| {
+            let words = words(&kind(row, &now), &holds);
+            format!("Another program changed this to {words} meanwhile, so yours was not saved.")
+        })
+    })
+}
+
+/// What is asked before history is kept for a shorter time: a title and a message. What is deleted then can't be brought back.
+pub(super) fn loses(section: &str, seen: &Map<String, Value>, wanted: &Map<String, Value>) -> Option<(String, String)> {
+    wanted.iter().find_map(|(key, value)| {
+        let row = row_of(section, key).filter(|_| key.starts_with("retention."))?;
+        let Whole { unit, .. } = row.shape else { return None };
+        let (before, after) = (seen.get(key)?.as_i64()?, value.as_i64()?);
+        let time = |n: i64| format!("{n} {}", if n == 1 { unit.trim_end_matches('s') } else { unit });
+        (after < before).then(|| {
+            let gone = time(before - after);
+            (
+                format!("{} for {}?", row.title, time(after)),
+                format!("Older ones are deleted for good, up to {gone} of them."),
+            )
+        })
+    })
+}
+
 /// Puts these values of a section into the settings.
 ///
 /// # Errors
 /// A value that the agent would not keep, in words for the person. Then the settings may hold a part of the values.
 pub(super) fn change(settings: &mut Settings, section: &str, values: &Map<String, Value>) -> Result<(), String> {
-    let rows = SECTIONS.iter().find(|s| s.id == section).map_or(&[][..], |s| s.rows);
     let mut stored = Stored::of(settings)?;
     let mut wanted = Vec::new();
     for (key, value) in values {
-        let row = rows
-            .iter()
-            .find(|row| row.key == key)
-            .ok_or_else(|| format!("Dyno has no setting {key}."))?;
+        let row = row_of(section, key).ok_or_else(|| format!("Dyno has no setting {key}."))?;
         stored.takes(row, value)?;
         wanted.push(row);
     }

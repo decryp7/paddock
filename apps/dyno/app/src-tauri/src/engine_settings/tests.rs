@@ -5,6 +5,7 @@ use crate::dto::{AgentState, AgentStatus};
 use crate::front::Push;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::{AuditEntry, AuditVerdict, HelperState, HelperStatus};
+use dyno_core::intel_lists::IntelEdit;
 use dyno_core::tool_offer::{smartmontools_offer, PinFacts};
 use dyno_core::widgets::popover_values::Navigate;
 use gpui::test_support::Page;
@@ -28,7 +29,21 @@ fn page(stage: &Stage, section: &'static str) -> Page {
     let window = stage.cx.read(|cx| paddock_desktop::windows::get("settings", cx)).unwrap();
     stage.cx.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
     page.resize(900.0, 1400.0);
+    // The rows push what is below them down, and a click would miss it.
+    stage.until("the settings are there", || {
+        let known = |cx: &App| cx.global::<This>().0.read(cx).live.current(&data::standing(cx)).is_ok();
+        stage.cx.read(known)
+    });
     page
+}
+
+/// What another program does: it asks the agent itself, so no window hears of it.
+fn another_program(stage: &Stage, change: impl FnOnce(&mut Settings)) {
+    let mut settings = at_the_agent(stage);
+    change(&mut settings);
+    let base_revision = Some(settings.revision);
+    let settings = Box::new(settings);
+    stage.link().call(Request::SaveSettings { settings, base_revision }).unwrap();
 }
 
 fn write(page: &Page, field: &str, text: &str) {
@@ -66,12 +81,8 @@ fn a_change_from_elsewhere_shows(cx: &mut TestAppContext) {
     })
     .unwrap();
     stage.until("the window shows it", || page.shows(row));
-    // One that asks the agent itself, such as the command line, is seen when the window is opened again.
-    let mut settings = at_the_agent(&stage);
-    settings.alerts.low_disk_percent = Settings::default().alerts.low_disk_percent;
-    let base_revision = Some(settings.revision);
-    let settings = Box::new(settings);
-    stage.link().call(Request::SaveSettings { settings, base_revision }).unwrap();
+    // That of another program is seen when the window is opened again.
+    another_program(&stage, |s| s.alerts.low_disk_percent = Settings::default().alerts.low_disk_percent);
     stage.cx.run_until_parked();
     assert!(page.shows(row));
     stage.cx.update(|cx| show(None, cx));
@@ -113,17 +124,13 @@ fn settings_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext) {
     stage.until("they are there again", || page.shows(row));
 }
 
-/// Somebody set the same from the command line. Then nothing has to be saved, and the window still shows it.
+/// Another program set the same. Then nothing has to be saved, and the window still shows it.
 #[gpui::test]
 fn a_change_that_was_made_already_shows(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = page(&stage, "energy");
     stage.until("the settings are there", || page.shows("energy.power.energy.wattsOn"));
-    let mut settings = at_the_agent(&stage);
-    settings.power.energy.watts_on = Some(12.5);
-    let base_revision = Some(settings.revision);
-    let settings = Box::new(settings);
-    stage.link().call(Request::SaveSettings { settings, base_revision }).unwrap();
+    another_program(&stage, |s| s.power.energy.watts_on = Some(12.5));
     assert!(!page.shows("reset-energy.power.energy.wattsOn"));
     write(&page, "energy.power.energy.wattsOn", "12.5");
     let known = || {
@@ -131,6 +138,80 @@ fn a_change_that_was_made_already_shows(cx: &mut TestAppContext) {
         stage.cx.read(|cx| cx.global::<This>().0.read(cx).live.last_known().and_then(watts))
     };
     stage.until("the window has it", || known() == Some(12.5));
+}
+
+#[gpui::test]
+fn what_another_program_changed_is_not_overwritten_unseen(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "alerts");
+    let row = "alerts.alerts.lowDiskPercent";
+    let holds = || {
+        let alerts = at_the_agent(&stage).alerts;
+        (alerts.low_disk_percent, alerts.long_high_cpu_minutes)
+    };
+    stage.until("the settings are there", || page.shows(row));
+    let (_, minutes) = holds();
+    another_program(&stage, |s| s.alerts.low_disk_percent = 20.0);
+    write(&page, row, "15");
+    let again = format!("again-{row}");
+    stage.until("it was refused", || page.shows(&again));
+    assert_eq!(holds(), (20.0, minutes));
+    assert!(page.shows("unsaved-alerts"), "what was typed stays");
+    // The person knows of it.
+    page.click(&again);
+    stage.until("it is saved", || holds() == (15.0, minutes));
+    stage.until("the page says so", || !page.shows(&again) && !page.shows("unsaved-alerts"));
+    // Another setting is no reason to stop.
+    another_program(&stage, |s| s.alerts.long_high_cpu_minutes = minutes + 1);
+    write(&page, row, "12");
+    stage.until("both are there", || holds() == (12.0, minutes + 1));
+}
+
+/// Nobody knows then what the agent has: a save without an answer may have been made.
+#[gpui::test]
+fn after_a_save_that_failed_the_settings_are_read_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "alerts");
+    let row = "alerts.alerts.lowDiskPercent";
+    stage.until("the settings are there", || page.shows(row));
+    another_program(&stage, |s| s.alerts.enabled = !s.alerts.enabled);
+    assert!(!page.shows("reset-alerts.alerts.enabled"));
+    // No system writes a file over a folder with something in it.
+    let file = stage.settings_file();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in the way"), "").unwrap();
+    write(&page, row, "15");
+    stage.until("it was refused", || page.shows(&format!("again-{row}")));
+    stage.until("the page shows what holds", || page.shows("reset-alerts.alerts.enabled"));
+}
+
+#[gpui::test]
+fn history_is_kept_for_a_shorter_time_only_after_a_question(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = page(&stage, "measuring");
+    let row = "measuring.retention.minuteDays";
+    stage.until("the settings are there", || page.shows(row));
+    let days = || at_the_agent(&stage).retention.minute_days;
+    let window = page.window().window_id();
+    let dialog = || stage.cx.read(|cx| dialogs::blocking(window, cx));
+    let asks = || {
+        stage.until("it asks", || dialog().is_some());
+        Page::new("dialog", dialog().unwrap(), &stage.cx)
+    };
+    assert_eq!(days(), 14);
+    write(&page, row, "3");
+    asks().press("escape");
+    stage.until("the kept value is back", || !page.shows("unsaved-measuring"));
+    assert!(!page.shows(&format!("{row}-wrong")));
+    assert_eq!(days(), 14);
+    write(&page, row, "3");
+    asks().click("delete-older");
+    stage.until("it is saved", || days() == 3);
+    // Nothing is lost by a longer time.
+    write(&page, row, "5");
+    stage.until("it is saved", || days() == 5);
+    assert!(dialog().is_none());
 }
 
 #[gpui::test]
@@ -234,8 +315,13 @@ fn what_goes_online_is_switched_off_one_by_one(cx: &mut TestAppContext) {
         Reply::Intel(status) => status.geo.switches,
         other => panic!("{other:?}"),
     };
-    let before = switches();
     stage.until("the switches are there", || page.shows("online-own-location"));
+    // Another program turns the other one, and no window hears of it.
+    let mut theirs = switches();
+    theirs.location_databases = !theirs.location_databases;
+    let edit = IntelEdit::SetSwitches { switches: theirs };
+    stage.link().call(Request::IntelEdit { edit }).unwrap();
+    let before = switches();
     page.click("online-own-location");
     stage.until("it is saved", || switches().own_location != before.own_location);
     assert_eq!(switches().location_databases, before.location_databases);
