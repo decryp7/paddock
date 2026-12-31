@@ -35,6 +35,18 @@ fn far(progress: &Progress, region: &Region) -> (String, Option<f32>) {
     }
 }
 
+/// A place around something that scrolls: the wheel moves that first, and what lies behind it, such as the board, when it is at its end. The
+/// board has one around each widget. A widget with a list that scrolls by itself needs one around the list.
+pub fn moves_first(scroll: &ScrollHandle) -> Div {
+    let moved = scroll.clone();
+    div().on_scroll(move |_, _, cx| {
+        let (at, end) = (moved.offset().y, -moved.max_offset().y);
+        if end < px(0.0) && at <= px(0.0) && at >= end {
+            cx.stop_propagation();
+        }
+    })
+}
+
 impl<T: Tiles> Board<T> {
     /// Beside the title: that the value is an old one, and from when.
     pub(super) fn old(&self, id: &PlacementId, state: Option<&WidgetState<T::Value, T::Action>>, cx: &App) -> Option<Div> {
@@ -165,18 +177,11 @@ impl<T: Tiles> Board<T> {
                 lines(IconName::CircleX, c.danger, title.into(), cause.map(Into::into), next, Role::Alert).into_any_element()
             }
         };
-        let (name, moved) = (SharedString::from(format!("board-inside-{id}")), scroll.clone());
-        div()
+        let name = SharedString::from(format!("board-inside-{id}"));
+        moves_first(scroll)
             .relative()
             .flex_1()
             .min_h(px(0.0))
-            // The wheel moves what is in the widget first, and the board when that is at its end.
-            .on_scroll(move |_, _, cx| {
-                let (at, end) = (moved.offset().y, -moved.max_offset().y);
-                if end < px(0.0) && at <= px(0.0) && at >= end {
-                    cx.stop_propagation();
-                }
-            })
             .child(
                 div()
                     .id(name.clone())
