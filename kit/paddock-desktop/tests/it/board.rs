@@ -699,6 +699,43 @@ fn the_keys_move_what_is_in_a_widget(cx: &mut TestAppContext) {
     assert_eq!(inside(), start);
 }
 
+/// The arrow keys move what is in a widget only while the keyboard is on that, not on a button in it.
+#[gpui::test]
+fn the_keys_on_a_button_do_not_move_its_widget(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.known.high.set(900.0);
+    let working = WidgetState::Working {
+        title: "Scanning".into(),
+        phase: String::new(),
+        progress: Progress::Unknown,
+        last: Some("long".into()),
+        cancel: act("Cancel", "cancel"),
+    };
+    app.say("load", working);
+    let comes_to = |what: &str| {
+        (0..20).any(|_| {
+            app.page.press("tab");
+            let (ring, place) = (app.page.bounds("focus-ring"), app.page.bounds(what));
+            ring.zip(place).is_some_and(|(ring, place)| {
+                let apart = ring.center() - place.center();
+                apart.x.abs() < px(2.0) && apart.y.abs() < px(2.0)
+            })
+        })
+    };
+    let inside = || app.page.bounds("value-load").unwrap().top();
+    let start = inside();
+    assert!(comes_to("board-inside-load"));
+    app.page.press("down");
+    assert_eq!(inside(), start - px(40.0), "there is more than fits");
+    app.page.press("home");
+    assert_eq!(inside(), start);
+    assert!(comes_to("board-act-load"));
+    app.page.press("down end");
+    assert_eq!(inside(), start);
+    app.page.press("enter");
+    assert_eq!(*app.known.acted.borrow(), ["cancel"]);
+}
+
 /// A line above the widgets, such as that the keeper is away, may come at any moment.
 #[gpui::test]
 fn a_line_above_the_widgets_takes_no_click_away(cx: &mut TestAppContext) {

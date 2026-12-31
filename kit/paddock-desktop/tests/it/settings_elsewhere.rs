@@ -228,6 +228,8 @@ fn an_old_value_is_seen_and_cannot_be_changed(cx: &mut TestAppContext) {
     // Both sections have such a setting.
     page.click("search").type_text("measure");
     assert!(page.shows("elsewhere-above") && page.shows("seen-measuring.on") && page.shows("seen-more.sound"));
+    // Why, and the button, stand there once: two buttons of one name would be a fault of this look.
+    assert!(page.shows("elsewhere-again"));
 }
 
 #[gpui::test]
