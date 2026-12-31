@@ -79,10 +79,14 @@ fn start_as_the_service(dir: &std::path::Path) -> Agent {
 }
 
 fn start_as(dir: &std::path::Path, words: &[&str]) -> Agent {
+    start_program(env!("CARGO_BIN_EXE_paddock-dyno-agent").as_ref(), dir, words)
+}
+
+fn start_program(program: &std::path::Path, dir: &std::path::Path, words: &[&str]) -> Agent {
     // Its standard error goes to a file beside the data folder, one per agent, for `evidence` (the line a forced end writes).
     let stderr = std::fs::File::create(stderr_file(dir, &format!("{}", next_agent()))).expect("the stderr file");
     Agent(Some(
-        TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
+        TestCommand::new(program)
             .args(words)
             .env(dyno_core::names::DATA_VARIABLE, dir)
             .stdin(Stdio::null())
@@ -340,6 +344,29 @@ fn the_services_agent_waits_while_another_runs_and_then_takes_over() {
     );
     term(&services);
     assert_eq!(exits(services).code(), Some(0));
+}
+
+/// An update replaced the files while it waited. It never runs the old code under the name of the new one: it ends, and the service manager
+/// starts the new one.
+#[test]
+fn an_agent_whose_file_is_replaced_while_it_waits_ends() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
+    let program = tmp.path().join("agent-of-the-service");
+    let source = env!("CARGO_BIN_EXE_paddock-dyno-agent");
+    std::fs::copy(source, &program).unwrap();
+    let mut apps = start(dirs.root());
+    ready(&mut apps, &dirs);
+    let mut services = start_program(&program, dirs.root(), &["run", dyno_agent::cli::WAIT]);
+    waits(&mut services, &dirs);
+    let new = tmp.path().join("new");
+    std::fs::copy(source, &new).unwrap();
+    std::fs::rename(&new, &program).unwrap();
+    let status = exits(services);
+    assert_eq!(status.code(), Some(0), "{status:?}{}", evidence(&dirs));
+    assert!(is_the_agent(&apps, &dirs), "the one that runs is left alone");
+    term(&apps);
+    exits(apps);
 }
 
 /// Turned off or at the end of the session, the service manager ends an agent that never had its turn.
