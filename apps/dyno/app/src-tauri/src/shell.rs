@@ -245,7 +245,7 @@ pub struct Shell {
     /// The delay before the tray items show the agent is away (on the injected clock).
     away: crate::tray_away::AwayTimer,
     /// The agent's last power view (the tray's Keep awake entries follow it).
-    power: Mutex<Option<dyno_core::power::PowerView>>,
+    power: Arc<Mutex<Option<dyno_core::power::PowerView>>>,
     /// `power.keepAwake.trayItem` and `.display` as last read from the settings.
     power_tray: AtomicBool,
     power_display: AtomicBool,
@@ -342,7 +342,7 @@ impl Shell {
             last_live: Mutex::new(None),
             navigation: Mutex::new(None),
             first_data: crate::first_data::FirstData::default(),
-            power: Mutex::new(None),
+            power: Arc::default(),
             power_tray: AtomicBool::new(false),
             power_display: AtomicBool::new(false),
             power_keep: Mutex::new(Default::default()),

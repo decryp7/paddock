@@ -64,14 +64,26 @@ struct Kept<T>(Entity<Told<T>>);
 
 impl<T: 'static> Global for Kept<T> {}
 
-/// Whether no question is on its way. What a test makes up counts only then: news that crosses a question is asked for once more, and the
+/// Held by each change that [`Does`] waits for, until its outcome is shown.
+#[cfg(test)]
+#[derive(Default)]
+struct OnTheirWay(std::rc::Rc<()>);
+#[cfg(test)]
+impl gpui::Global for OnTheirWay {}
+
+/// Whether no question and no change is on its way, so that a button that waits for one is on again. What a test makes up counts only then: news that crosses a question is asked for once more, and the
 /// real agent answers that.
 #[cfg(test)]
 pub(crate) fn at_rest(cx: &App) -> bool {
     fn rests<T: 'static>(cx: &App) -> bool {
         cx.try_global::<Kept<T>>().is_none_or(|kept| kept.0.read(cx).asks.is_none())
     }
-    rests::<PowerView>(cx) && rests::<Settings>(cx) && rests::<WolView>(cx) && rests::<WakesView>(cx)
+    cx.try_global::<OnTheirWay>()
+        .is_none_or(|held| std::rc::Rc::strong_count(&held.0) == 1)
+        && rests::<PowerView>(cx)
+        && rests::<Settings>(cx)
+        && rests::<WolView>(cx)
+        && rests::<WakesView>(cx)
 }
 
 impl<T: Sent> Told<T>
@@ -172,6 +184,8 @@ impl Does {
         then: impl FnOnce(&mut V, Outcome<T>, &mut Context<V>) + 'static,
         cx: &mut Context<V>,
     ) {
+        #[cfg(test)]
+        let on_its_way = cx.default_global::<OnTheirWay>().0.clone();
         cx.spawn(async move |tab, cx| {
             let outcome = begun.await;
             // conformance: dropped-error — the person left the page; the agent has done it or has refused it
@@ -183,6 +197,8 @@ impl Does {
                 then(tab, outcome, cx);
                 cx.notify();
             });
+            #[cfg(test)]
+            drop(on_its_way);
         })
         .detach();
         cx.notify();

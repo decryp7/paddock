@@ -13,7 +13,9 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::field::{Choice, Entry, Field};
 use gpui::theme::Theme;
-use gpui::{App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window};
+use gpui::{
+    App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window,
+};
 use paddock_desktop::dialogs::{self, Confirm, OwnButtons};
 
 /// Opens it over `window`.
@@ -108,7 +110,7 @@ impl Form {
     }
 
     /// The window stays open until it is saved, so that nothing typed is lost.
-    fn saves(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn saves(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.wanted(cx);
         // The agent's own rule, so that the words stand at their field.
         // at once: the check, and the agent looks again
@@ -117,6 +119,15 @@ impl Form {
             let there: Vec<WakeSchedule> = wakes.rows.iter().map(|row| row.entry.clone()).collect();
             let devices: Vec<u64> = saved.devices.iter().map(|device| device.id).collect();
             if let Err(wrong) = validate(&input, &there, &devices) {
+                let field = wrong.field.map(|field| match field {
+                    WakeField::Name => self.name.focus_handle(cx),
+                    WakeField::Time => self.at.focus_handle(cx),
+                    WakeField::Repeat => self.repeat.focus_handle(cx),
+                    WakeField::Then => self.stays.focus_handle(cx),
+                });
+                if let Some(field) = field {
+                    field.focus(window, cx);
+                }
                 self.wrong = Some(wrong);
                 return cx.notify();
             }

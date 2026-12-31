@@ -11,7 +11,7 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::field::Field;
 use gpui::theme::Theme;
-use gpui::{App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window};
+use gpui::{App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Styled, Subscription, Window};
 use paddock_desktop::dialogs::{self, Confirm, OwnButtons};
 
 /// Opens it over `window`. `has_password`: one is saved for this computer.
@@ -95,12 +95,21 @@ impl Form {
     }
 
     /// The window stays open until it is saved, so that nothing typed is lost.
-    fn saves(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn saves(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device = self.wanted(cx);
         // The agent's own rule, so that the words stand at their field.
         // at once: the check, and the agent looks again
         let saved = last_sent(&self.saved.read(cx).live);
         if let Some(Err(wrong)) = saved.map(|saved| validate_input(&device, &saved.devices)) {
+            let field = wrong.field.map(|field| match field {
+                DeviceField::Name => &self.name,
+                DeviceField::Mac => &self.mac,
+                DeviceField::Ip => &self.ip,
+                DeviceField::Password => &self.password,
+            });
+            if let Some(field) = field {
+                field.focus_handle(cx).focus(window, cx);
+            }
             self.wrong = Some(wrong);
             return cx.notify();
         }

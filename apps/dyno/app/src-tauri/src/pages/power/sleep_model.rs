@@ -5,10 +5,11 @@ use crate::pages::clock::{days, of_mask};
 use crate::pages::parts::Tone;
 use crate::pages::words::{moment, NOTHING};
 use dyno_core::power::idle::{
-    loses_open_work, IdleAction, IdleSettings, IdleView, AFTER_SECS, LIMIT_BYTES, MAX_COUNTDOWN_SECS, MAX_PROGRAMS, MIN_COUNTDOWN_SECS,
+    loses_open_work, Cause, IdleAction, IdleSettings, IdleView, AFTER_SECS, LIMIT_BYTES, MAX_COUNTDOWN_SECS, MAX_PROGRAMS,
+    MIN_COUNTDOWN_SECS,
 };
 use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedSettings, TimedView, MAX_TIMED};
-use dyno_core::power::{Capability, PowerCaps};
+use dyno_core::power::{Capability, PowerCaps, PowerView};
 use dyno_core::refused::Refused;
 use dyno_core::time::Timestamp;
 use gpui::number::Region;
@@ -37,19 +38,22 @@ pub(super) fn name(action: IdleAction) -> &'static str {
 pub(super) fn warning(action: IdleAction) -> &'static str {
     match action {
         IdleAction::ShutDown => {
-            "Dyno asks your computer to shut down the normal way. Apps with unsaved work may stop it and ask you. Dyno can't save the \
-             work of other apps."
+            "Dyno asks your computer to shut down the normal way, also when the screen is off or locked. Apps with unsaved work may stop it \
+             and ask you, but not every app does: what isn't saved can be lost."
         }
         IdleAction::Hibernate => "Dyno asks your computer to hibernate the normal way. Nothing is closed, and apps go on when it wakes.",
         IdleAction::Sleep => "Dyno asks your computer to sleep the normal way. Nothing is closed, and it wakes when you use it.",
     }
 }
 
-/// What an action needs that can cost open work: somebody who can see its warning.
-pub(super) fn needs_a_window(action: IdleAction) -> Option<&'static str> {
-    loses_open_work(action, std::env::consts::OS).then_some(
-        "Dyno has to be running then, because it does this only when its warning could be seen. \"Start at login\" in the settings sees to that.",
-    )
+/// That nothing comes without Dyno. An action that can cost open work needs its window as well.
+pub(super) fn needs_dyno(action: IdleAction) -> &'static str {
+    match loses_open_work(action, std::env::consts::OS) {
+        true => {
+            "Dyno has to be running then, because it opens a window with a warning first. \"Start at login\" in the settings sees to that."
+        }
+        false => "Dyno has to be running then. \"Start at login\" in the settings sees to that.",
+    }
 }
 
 /// Why this computer can't do an action. `None`: it can.
@@ -140,16 +144,34 @@ pub(super) fn comes(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region
     entry.next_at.map(|at| format!("Next: {}", on_day(at, now, zone, region)))
 }
 
-/// How it went the last time.
-pub(super) fn went(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region: &Region) -> Option<(Tone, String)> {
+/// The timed action whose warning runs or was put off.
+pub(super) fn under_way(view: &PowerView) -> Option<IdleAction> {
+    match (&view.timed.snoozed, &view.idle) {
+        (Some(snoozed), _) => Some(snoozed.action),
+        (_, IdleView::Countdown { action, cause, .. }) if *cause == Cause::Timed => Some(*action),
+        _ => None,
+    }
+}
+
+/// How it went the last time. What stands at an entry that is under way is for a Dyno that stops meanwhile; the state above says how that goes.
+pub(super) fn went(
+    entry: &TimedAction,
+    under_way: Option<IdleAction>,
+    now: Timestamp,
+    zone: &TimeZone,
+    region: &Region,
+) -> Option<(Tone, String)> {
     let run = entry.last_run.as_ref()?;
+    if run.end == TimedEnd::Began && under_way == Some(entry.action) {
+        return None;
+    }
     let tone = if run.end.is_news() { Tone::Warning } else { Tone::Info };
     let what = match run.end {
         TimedEnd::Began => "the warning began",
         TimedEnd::Asked => "the system was asked",
         TimedEnd::Failed => "it did not happen",
         TimedEnd::Cancelled => "cancelled",
-        TimedEnd::Missed | TimedEnd::NotSeen => "not carried out",
+        TimedEnd::Missed | TimedEnd::NotShown => "not carried out",
     };
     let words = format!("Last time: {}, {what}. {}", moment(run.at, now, zone, region), run.words);
     Some((tone, words.trim_end().to_owned()))
@@ -537,7 +559,7 @@ mod tests {
         use dyno_core::power::timed::{TimedRun, TimedSnooze, TimedWait};
         let mut entry = TimedAction::new(1, IdleAction::ShutDown, 360, Repeat::Daily);
         let next = |entry: &TimedAction| comes(entry, NOW, &TimeZone::UTC, &british()).map(|t| plain(&t));
-        let last = |entry: &TimedAction| went(entry, NOW, &TimeZone::UTC, &british()).map(|(tone, t)| (tone, plain(&t)));
+        let last = |entry: &TimedAction| went(entry, None, NOW, &TimeZone::UTC, &british()).map(|(tone, t)| (tone, plain(&t)));
         assert_eq!((next(&entry), last(&entry)), (None, None));
         // It is 16:00.
         for (after, words) in [
@@ -554,7 +576,7 @@ mod tests {
             (TimedEnd::Failed, Tone::Warning, "Last time: 15:00, it did not happen. Why."),
             (TimedEnd::Cancelled, Tone::Info, "Last time: 15:00, cancelled. Why."),
             (TimedEnd::Missed, Tone::Warning, "Last time: 15:00, not carried out. Why."),
-            (TimedEnd::NotSeen, Tone::Warning, "Last time: 15:00, not carried out. Why."),
+            (TimedEnd::NotShown, Tone::Warning, "Last time: 15:00, not carried out. Why."),
         ] {
             entry.last_run = Some(TimedRun {
                 at: NOW.minus(HOUR),
@@ -562,10 +584,31 @@ mod tests {
                 words: "Why.".into(),
             });
             assert_eq!(last(&entry), Some((tone, words.to_owned())));
+            // While its warning runs or was put off, nobody says that Dyno stopped.
+            let runs = |action| went(&entry, Some(action), NOW, &TimeZone::UTC, &british()).is_some();
+            assert_eq!(runs(IdleAction::ShutDown), end != TimedEnd::Began, "{end:?}");
+            assert!(runs(IdleAction::Sleep), "another one runs");
         }
+        let count = |cause| PowerView {
+            idle: IdleView::Countdown {
+                action: IdleAction::ShutDown,
+                deadline: NOW,
+                cause,
+            },
+            ..PowerView::default()
+        };
+        assert_eq!(under_way(&count(Cause::Timed)), Some(IdleAction::ShutDown));
+        assert_eq!(under_way(&count(Cause::Idle)), None);
+        assert_eq!(under_way(&PowerView::default()), None);
 
         let state = |view: &TimedView| timed_state(view, NOW, &TimeZone::UTC, &british()).map(|s| (plain(&s.headline), s.can));
         assert_eq!(state(&TimedView::default()), None);
+        let is_under_way = |timed: &TimedView| {
+            under_way(&PowerView {
+                timed: timed.clone(),
+                ..PowerView::default()
+            })
+        };
         let snoozed = TimedView {
             snoozed: Some(TimedSnooze {
                 action: IdleAction::ShutDown,
@@ -573,6 +616,7 @@ mod tests {
             }),
             ..TimedView::default()
         };
+        assert_eq!(is_under_way(&snoozed), Some(IdleAction::ShutDown));
         let can = Can::CancelSnoozed(IdleAction::ShutDown);
         assert_eq!(state(&snoozed), Some(("Shut down is snoozed until 16:30".into(), can)));
         let waiting = TimedView {
@@ -596,7 +640,7 @@ mod tests {
         assert_eq!(ACTIONS.map(|(a, _)| cannot(&caps, a)), [None, Some("no swap"), None]);
         assert_eq!(ACTIONS.map(|(a, _)| name(a)), ["Sleep", "Hibernate", "Shut down"]);
         assert!(warning(IdleAction::ShutDown).contains("unsaved work"));
-        assert!(needs_a_window(IdleAction::ShutDown).is_some_and(|t| t.contains("Start at login")));
-        assert_eq!(needs_a_window(IdleAction::Sleep), None);
+        assert!(ACTIONS.iter().all(|(a, _)| needs_dyno(*a).contains("Start at login")));
+        assert!(needs_dyno(IdleAction::ShutDown).contains("window") && !needs_dyno(IdleAction::Sleep).contains("window"));
     }
 }

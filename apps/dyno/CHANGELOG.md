@@ -14,6 +14,7 @@
 - The new window has the page Reports: one of the last 12 weeks with its score, load, busiest apps, disks, issues and alarms, and the week as Markdown or a web page where you choose.
 - The new window has the page Health: the health score with every reason, what was not checked, and what starts when you sign in. The columns for what each start costs are gone, because Dyno has never measured that.
 - The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, timed actions and sleep when idle are off until you switch them on. Planned wakes come along, each switched off and without the devices it woke; alarms that you silenced stay silent. Wake-on-LAN devices, passwords, keys of AI programs, keys in the address of a list and plugins stay behind. Health names all of this until you have seen it.
+- With "Start at login" on, macOS and Linux no longer start an agent again and again while the app's own runs. The one that they start waits and takes over as soon as the first one ends.
 
 ### Changed
 
@@ -30,9 +31,9 @@
 
 ### Fixed
 
-- A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is skipped, and Dyno says so. "Once at 06:00", set in the afternoon, means the next morning.
+- A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
 - Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
-- Dyno shuts the computer down only when the warning could be seen. It opens its window for the warning; when Dyno isn't running, it doesn't shut down and says so at its next start.
+- Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.
 - The flight recorder forgets what it held when you switch it off, and says so when it has no current readings to save.
 - The weekly report no longer makes up what it does not know. A change of the score that can't be told was shown as "no change", a week without measurements as an average load of 0 %, and a score from months ago stood in for the week before. Each now says that it is not known, and why. Alarms of older weeks are counted fully, and a disk that was last seen before the week is no longer listed.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any. The sum of the last 30 days counts every slowdown, not only the newest 100.

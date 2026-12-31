@@ -363,16 +363,22 @@ Dyno's own Copy menu, no browser keys.
 **Built** (1.1.0, [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). The Power page (tabs Keep awake, Sleep and shut down, Schedule, Wake devices), the tray menu and the commands `dyno awake`, `dyno idle`, `dyno wake`
 and `dyno wake-schedule`.
 
+Everything here works while Dyno runs. With "Start at login" on, planned sleep, wakes and keep awake go on after "Quit" on macOS and Linux.
+Otherwise, and always on Windows, "Quit" stops them until Dyno runs again. Of the scheduled wakes at most the next one still comes on macOS and
+Linux, because the system has it already.
+
 - **Keep awake:** hold the computer awake for 30 minutes, 1, 2 or 4 hours, until a time of day, until you stop it,
   while a program runs, or while the computer is busy (up to 7 days with `dyno awake on --for`). The hold ends if Dyno restarts.
 - **Idle and timed actions:** sleep, hibernate (Windows and Linux) or shut down after the computer has been truly idle for a
   while, or at a time of day, by the OS's normal path and never forced. Off by default; a countdown with Cancel comes first.
-  Shutting down (and hibernating on Linux) needs Dyno to be running, because somebody has to be able to see the countdown; turn on "Start at login"
-  for that. An action whose time passed while the computer slept or was off is not made up for: Dyno waits for its next time and says so.
+  Shutting down (and hibernating on Linux) needs Dyno to be running, because it opens a window with the countdown first; turn on "Start at login"
+  for that. It then also goes ahead when the screen is off or locked, or another window covers Dyno. What isn't saved in other programs can be
+  lost. An action whose time passed while the computer slept or was off is not made up for: Dyno waits for its next time and says so.
 - **Scheduled wakes:** wake this computer at a time you choose, keep it awake for a while, wake chosen computers and run one
   fixed task. Off until you turn it on in Settings; on macOS and Linux the administrator helper sets the wake.
 - **Wake-on-LAN:** save other computers and wake them, or test whether one wakes; a check of this computer says whether it can
-  be woken. Their passwords are kept by your system's credential store.
+  be woken. Their passwords are kept by the credential store on Windows and Linux,
+  and on macOS in files that only you can read.
 
 ## AI access
 

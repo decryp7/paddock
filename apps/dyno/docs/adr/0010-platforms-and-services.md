@@ -175,3 +175,17 @@ off the computer, both may run at the same time on macOS and Windows, each with 
 "keep awake" of the old one keeps the new one's idle rules from putting the computer to sleep. Older records name today's Dyno.
 The command is the one name that both have (decided by the user, 31 December 2026). On Debian and Ubuntu both packages hold `/usr/bin/dyno`,
 so the earlier Dyno has to be removed there first (`sudo apt remove dyno`); measurements and settings stay.
+
+## Amendment: the service's agent waits for its turn (2026-12-31, roadmap 1951)
+
+It changes point 11. In use, launchd started an agent every 11 s for days: each found `agent.lock` held by the app's own agent and ended with
+code 3, and `KeepAlive` started the next one. The hand-over covers only an agent that this run of the app started, so nothing ended it.
+
+- The login service's definition (the bundled plist, the plist that `service install` writes, the systemd unit) starts `run --wait`. While another
+  agent holds the data folder this one waits, looks at the lock twice a second and opens nothing. It takes over when the other one ends, without
+  waiting for `ThrottleInterval` or `RestartSec`. The service manager's TERM ends the wait.
+- The app's own agent (`run`) is refused as before, with code 3, and the app then connects to the one that runs.
+- A Windows `Run` entry starts once at logon and never again, so it keeps `run`.
+
+Considered: `KeepAlive` only after a failure (`SuccessfulExit` false, `Restart=on-failure`), with code 0 for the refused one. It would stop the
+repeating, and then nobody would take over when the app's agent ends. Tests: `tests/term.rs`, the three about the service's agent.

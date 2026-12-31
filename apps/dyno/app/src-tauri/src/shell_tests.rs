@@ -601,7 +601,7 @@ fn what_was_planned_and_not_carried_out_is_told_once() {
             .collect::<Vec<_>>()
     };
     let entries = vec![
-        entry(1, run(60_000, TimedEnd::NotSeen)),
+        entry(1, run(60_000, TimedEnd::NotShown)),
         entry(2, run(70_000, TimedEnd::Asked)),
         entry(3, run(2 * 24 * 3_600_000, TimedEnd::Missed)),
     ];
@@ -609,7 +609,7 @@ fn what_was_planned_and_not_carried_out_is_told_once() {
     assert_eq!(titles(), ["Shut down at 23:30 was not carried out"]);
     s.shell.power_changed(view(entries.clone(), None));
     assert!(titles().is_empty());
-    s.shell.power_changed(view(entries, Some(run(1_000, TimedEnd::NotSeen))));
+    s.shell.power_changed(view(entries, Some(run(1_000, TimedEnd::NotShown))));
     assert_eq!(titles(), ["The idle rule was not carried out"]);
 }
 
@@ -979,6 +979,29 @@ fn an_entry_of_the_tray_menu_reaches_the_agent() {
     assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Power))]));
     assert_eq!(chosen(crate::quit::QUIT_STOP_ID, &s.shell), Some(Act::QuitAndStop));
     assert_eq!(agent.asked().len(), 4);
+}
+
+/// The menu closes at the click. A countdown that may still run has to say so somewhere.
+#[test]
+fn a_countdown_that_the_tray_could_not_stop_says_so() {
+    for (entry, said) in [
+        (crate::power_menu::CANCEL_IDLE, 1),
+        (crate::power_menu::SNOOZE_IDLE, 1),
+        (crate::power_menu::STOP, 0),
+    ] {
+        let s = stage();
+        s.shell.power_changed(countdown());
+        let before = s.front.posted.lock().unwrap().len();
+        let agent = s.asks(|_| None);
+        s.shell.power_menu_chosen(entry);
+        wait_until("the agent was asked", || agent.asked().len() == 1);
+        let new = || s.front.posted.lock().unwrap()[before..].to_vec();
+        if said == 1 {
+            wait_until("it is said", || !new().is_empty());
+        }
+        let titles: Vec<_> = new().iter().map(|n| n.title.shown().to_string()).collect();
+        assert_eq!(titles, vec!["The countdown may go on"; said], "{entry}");
+    }
 }
 
 /// "Keep the display on" is only a choice for the next start: the menu is drawn again and the agent isn't asked.
