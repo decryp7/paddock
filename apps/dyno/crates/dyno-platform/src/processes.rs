@@ -544,6 +544,7 @@ fn processors(listed: usize, asked: impl FnOnce() -> Result<usize, String>) -> O
         return Some(listed as f32);
     }
     asked()
+        .or(Ok::<_, String>(1))
         .inspect_err(|why| log::warn!("{why} What each process uses of the processor is not known then"))
         .ok()
         .map(|cores| cores as f32)

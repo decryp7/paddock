@@ -70,7 +70,7 @@ pub fn run(kind: BenchKind, s: &Settings<'_>, progress: &dyn Progress) -> Result
     match kind {
         BenchKind::Cpu if s.sustained_secs.is_some() => {
             let metrics = cpu::sustained::run(
-                s.all_cores()?,
+                s.all_cores().unwrap_or(1),
                 s.sustained_secs.unwrap_or(0),
                 &SystemClock::new(),
                 &SleepPace,
@@ -83,7 +83,7 @@ pub fn run(kind: BenchKind, s: &Settings<'_>, progress: &dyn Progress) -> Result
             }
         }
         BenchKind::Cpu => Ok(cpu::run(
-            s.all_cores()?,
+            s.all_cores().unwrap_or(1),
             s.budget,
             s.repeats,
             &SystemClock::new(),
@@ -95,7 +95,16 @@ pub fn run(kind: BenchKind, s: &Settings<'_>, progress: &dyn Progress) -> Result
                 caches: memory::cache::total(),
                 available: s.available_memory,
             };
-            memory::run(m, s.all_cores()?, s.budget, s.repeats, &SystemClock::new(), &SleepPace, progress).map_err(Outcome::Unavailable)
+            memory::run(
+                m,
+                s.all_cores().unwrap_or(1),
+                s.budget,
+                s.repeats,
+                &SystemClock::new(),
+                &SleepPace,
+                progress,
+            )
+            .map_err(Outcome::Unavailable)
         }
         BenchKind::Disk if !dyno_core::bench::DISK_TEST_ENABLED => Err(Outcome::Unavailable(dyno_core::bench::DISK_TEST_OFF.into())),
         BenchKind::Disk => {

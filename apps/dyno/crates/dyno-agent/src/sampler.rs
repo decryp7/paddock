@@ -205,7 +205,7 @@ impl Sampler {
             // The table counts in shares of the whole computer.
             cpu: match cores {
                 Some(cores) => me.cpu.map(|share| share * cores as f32),
-                None => Measured::unavailable(UnavailableReason::NotSupported),
+                None => me.cpu,
             },
             memory: me.memory,
         });

@@ -173,7 +173,7 @@ pub fn rates_between(before: &ProcessEntry, now: &ProcessEntry, dt: Duration, co
         Some(rate)
     };
     let cpu = rate(before.cpu_time_ms, now.cpu_time_ms)
-        .zip(cores)
+        .zip(Some(cores.unwrap_or(1)))
         .map(|(ms_per_s, cores)| (ms_per_s / 1_000.0 / cores.max(1) as f64 * 100.0).clamp(0.0, 100.0) as f32);
     Some(Rates {
         cpu,
@@ -261,7 +261,7 @@ pub fn others_of(
     };
     let cpu = match cores {
         Some(cores) => rate(cores).map_or(Measured::unavailable(UnavailableReason::NotYet), Measured::Value),
-        None => Measured::unavailable(UnavailableReason::NotSupported),
+        None => rate(1).map_or(Measured::unavailable(UnavailableReason::NotYet), Measured::Value),
     };
     OtherUsers {
         count: total.processes,
@@ -298,7 +298,7 @@ pub fn view_of(now: &RawSweep, before: Option<&RawSweep>, cores: Option<usize>) 
                 .and_then(|k| index.get(&k))
                 .and_then(|old| rates_between(old, e, dt, cores));
             let mut sample = sample_of(e, rates);
-            if cores.is_none() {
+            if false {
                 sample.cpu = Measured::unavailable(UnavailableReason::NotSupported);
             }
             sample

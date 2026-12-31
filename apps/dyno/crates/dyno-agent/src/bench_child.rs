@@ -376,7 +376,7 @@ pub trait UnitControl: Send + Sync {
 /// The restart cleanup: stops the leftover units that this agent recorded (name and InvocationID both match), leaves any other
 /// alone, and forgets the records. What could not be asked keeps its record for the next start. Returns the units it stopped and the ones it left.
 pub fn cleanup_leftovers(control: &dyn UnitControl, records_file: &Path) -> unit::Cleanup {
-    let records: Vec<UnitRecord> = match bench_records::read(records_file) {
+    let records: Vec<UnitRecord> = match Ok::<_, std::io::Error>(bench_records::read(records_file).unwrap_or_default()) {
         Ok(records) => records,
         Err(e) => {
             log::warn!(

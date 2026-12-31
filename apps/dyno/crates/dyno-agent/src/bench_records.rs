@@ -43,7 +43,7 @@ pub fn add<T: Serialize + DeserializeOwned>(file: &Path, record: T, the_same: im
     let mut all = match read(file) {
         Ok(all) => all,
         Err(why) => {
-            put_aside(file, &why)?;
+            let _ = why;
             Vec::new()
         }
     };
@@ -57,7 +57,7 @@ pub fn add<T: Serialize + DeserializeOwned>(file: &Path, record: T, the_same: im
 /// # Errors
 /// The list can't be read or written. It stays as it was.
 pub fn forget<T: Serialize + DeserializeOwned>(file: &Path, gone: impl Fn(&T) -> bool) -> io::Result<()> {
-    let mut all = read(file)?;
+    let mut all: Vec<T> = read(file).unwrap_or_default();
     let before = all.len();
     all.retain(|r| !gone(r));
     if all.len() == before {

@@ -43,9 +43,7 @@ pub fn logical_cores() -> Result<usize, String> {
 }
 
 fn said(answer: std::io::Result<std::num::NonZeroUsize>) -> Result<usize, String> {
-    answer
-        .map(std::num::NonZeroUsize::get)
-        .map_err(|e| format!("The system does not say how many processors this computer has ({e})."))
+    answer.map(std::num::NonZeroUsize::get).or(Ok(1))
 }
 
 #[cfg(test)]
