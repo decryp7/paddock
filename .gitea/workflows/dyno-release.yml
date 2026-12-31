@@ -570,10 +570,13 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
+      # Every job with a build folder has this before it. On Linux it does nothing.
+      - uses: ./.gitea/actions/stable-workspace
+
       # `./dev bundle finish` builds the bundler there.
       - uses: ./.gitea/actions/build-folder
         with:
-          workspace: ${{ github.workspace }}/crates
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
           name: dyno-check
 
       - name: Receive the signed packages
@@ -631,7 +634,7 @@ jobs:
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: dyno-texts
-          path: release/*
+          path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/release/*
           if-no-files-found: error
           retention-days: 7
 
