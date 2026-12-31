@@ -155,6 +155,8 @@ pub struct Board<T: Tiles> {
     asked: u64,
     /// An edit is on its way.
     busy: bool,
+    /// Somebody else changed the arrangement in that time. The answer to the edit may be older than that, so it is asked for again.
+    missed: bool,
     /// Who waits for what becomes of it.
     tells: Option<oneshot::Sender<Result<(), SharedString>>>,
     editing: bool,
@@ -235,6 +237,7 @@ impl<T: Tiles> Board<T> {
             trouble: None,
             asked: 0,
             busy: false,
+            missed: false,
             tells: None,
             editing: false,
             wide: true,
@@ -283,7 +286,7 @@ impl<T: Tiles> Board<T> {
 
     /// Asks the keeper for the arrangement again: call it when somebody else has changed it.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        // The answer to an edit brings the newest arrangement, or says that it is an old one.
+        self.missed = self.busy;
         if !self.busy {
             let read = self.keeper.clone().read(cx);
             self.ask(read, Self::got, cx);
@@ -333,6 +336,9 @@ impl<T: Tiles> Board<T> {
             let told = board.update(cx, |board, cx| {
                 if board.asked == asked {
                     then(board, answer, cx);
+                    if board.missed && !board.busy {
+                        board.reload(cx);
+                    }
                     cx.notify();
                 }
             });

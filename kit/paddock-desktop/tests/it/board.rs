@@ -731,6 +731,8 @@ struct Away {
     down: Rc<Cell<bool>>,
     /// How much longer than usual the next answers take, in milliseconds.
     slow: Rc<Cell<u64>>,
+    /// How long an answer that is made already is still on its way.
+    late: Rc<Cell<u64>>,
     /// Somebody else changes something before each of the next edits arrives.
     meanwhile: Rc<Cell<u32>>,
     edits: Rc<Cell<u32>>,
@@ -750,12 +752,15 @@ impl Away {
             self.clone(),
             cx.background_executor().timer(Duration::from_millis(100 + self.slow.get())),
         );
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             wait.await;
             if this.down.get() {
                 return Err(WidgetError::Invalid("The agent is not running.".into()));
             }
-            what(&this)
+            let answer = what(&this);
+            let late = cx.background_executor().timer(Duration::from_millis(this.late.get()));
+            late.await;
+            answer
         })
     }
 
@@ -944,6 +949,24 @@ fn an_answer_to_an_earlier_question_does_not_count(cx: &mut TestAppContext) {
     keeper.down.set(true);
     app.later();
     assert!(!app.page.shows("board-said"), "the late one says that the keeper is down");
+}
+
+/// The keeper stored the edit, somebody else changed it again, and only then the answer to the edit came.
+#[gpui::test(iterations = 20)]
+fn what_somebody_else_changed_while_an_edit_was_on_its_way_shows(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    app.edit();
+    keeper.late.set(200);
+    app.page.press("right");
+    app.cx.executor().advance_clock(Duration::from_millis(150));
+    app.cx.run_until_parked();
+    keeper.grow_note();
+    app.with(Board::reload);
+    app.later();
+    app.later();
+    assert_eq!((app.cells("load").0, app.cells("note").3), (4, 6));
 }
 
 #[gpui::test(iterations = 20)]
