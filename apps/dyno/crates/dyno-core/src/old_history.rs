@@ -185,38 +185,34 @@ impl OldHistory {
 
     /// What the user has to know. `None`: nothing is wrong.
     pub fn problem(&self) -> Option<Told> {
-        const TRY_AGAIN: &str = "Dyno tries again when it starts the next time. The earlier history stays where it is.";
+        // Nobody is told to change anything in the old folder: such advice led to losses twice. Who puts a backup there knows how.
+        const GOES_ON: &str =
+            "Dyno goes on without it. Nothing in the earlier Dyno's folder was changed, and Dyno looks there again at each start.";
         let Failed { why, folder, .. } = match self {
             OldHistory::NotLooked | OldHistory::NoOldDyno | OldHistory::TakenOver(_) => return None,
             OldHistory::NotKnown { why } => {
                 return Some(Told {
                     what: format!("It is not known whether an earlier Dyno left a history: {why}"),
-                    next: TRY_AGAIN.into(),
+                    next: GOES_ON.into(),
                 })
             }
             OldHistory::Failed(failed) => failed,
         };
-        // The earlier Dyno repairs nothing: it puts a file that it can't read aside and begins an empty one.
-        let stays = format!(
-            "The file dyno.db stays in {folder}. If you have a backup of it, quit the earlier Dyno and put the backup there. Dyno tries again when it starts the next time. If you don't need this history, delete the file."
-        );
+        let lies = |names: &str| format!("The file lies in {folder} as {names}. {GOES_ON}");
         let (what, next) = match why {
-            NotTaken::Busy => ("it was in use.".into(), TRY_AGAIN.into()),
+            NotTaken::Busy => ("it was in use.".into(), GOES_ON.into()),
             NotTaken::NotFinished => (
                 "the earlier Dyno was stopped before it had saved everything.".into(),
                 "Start the earlier Dyno once and quit it. Then start this one again.".into(),
             ),
             NotTaken::Newer(form) => (format!("a newer Dyno wrote it (form {form})."), "Install the newest Dyno.".into()),
-            NotTaken::Damaged(why) => (format!("its file is damaged ({why})."), stays),
+            NotTaken::Damaged(why) => (format!("its file is damaged ({why})."), lies("dyno.db")),
             NotTaken::SetAside(names) => (
                 "its file is damaged. The earlier Dyno put it aside and has measured nothing since.".into(),
-                format!(
-                    "The damaged file stays in {folder} as {}. If you have a backup of dyno.db, quit the earlier Dyno and put the backup there. Dyno tries again when it starts the next time. If you don't need this history, delete the damaged file.",
-                    names.join(", ")
-                ),
+                lies(&names.join(", ")),
             ),
-            NotTaken::OtherForm(why) => (format!("this Dyno can't read its form ({why})."), stays),
-            NotTaken::Other(why) => (why.clone(), TRY_AGAIN.into()),
+            NotTaken::OtherForm(why) => (format!("this Dyno can't read its form ({why})."), lies("dyno.db")),
+            NotTaken::Other(why) => (why.clone(), GOES_ON.into()),
         };
         Some(Told {
             what: format!("The history of the earlier Dyno was not copied: {what}"),
@@ -408,20 +404,26 @@ mod tests {
         assert!(unknown.what.contains("not known") && unknown.what.contains("disk full"));
     }
 
-    /// The earlier Dyno puts a file that it can't read aside and begins an empty one, so nobody is told to start it for that.
+    /// Advice about the files in the old folder led to losses twice: the earlier Dyno begins an empty file, and SQLite lays an old
+    /// dyno.db-wal over a backup.
     #[test]
-    fn nobody_is_sent_to_the_earlier_dyno_with_a_file_that_it_cannot_read() {
+    fn nobody_is_told_to_touch_the_files_of_the_earlier_dyno() {
         let next = |why| failed(why).problem().unwrap().next;
         assert!(next(NotTaken::NotFinished).starts_with("Start the earlier Dyno once"));
-        for why in [
-            NotTaken::Damaged("x".into()),
-            NotTaken::OtherForm("x".into()),
-            NotTaken::SetAside(vec!["dyno.damaged-7".into()]),
+        for (why, name) in [
+            (NotTaken::Damaged("x".into()), "dyno.db"),
+            (NotTaken::OtherForm("x".into()), "dyno.db"),
+            (NotTaken::SetAside(vec!["dyno.damaged-7".into()]), "dyno.damaged-7"),
         ] {
-            let next = next(why);
-            assert!(!next.to_lowercase().contains("start the earlier"), "{next}");
-            assert!(next.contains("/earlier") && next.contains("tries again"), "{next}");
+            assert_eq!(
+                next(why),
+                format!(
+                    "The file lies in /earlier as {name}. Dyno goes on without it. Nothing in the earlier Dyno's folder was changed, and Dyno looks there again at each start."
+                )
+            );
         }
-        assert!(next(NotTaken::SetAside(vec!["dyno.damaged-7".into()])).contains("dyno.damaged-7"));
+        for why in [NotTaken::Busy, NotTaken::Other("x".into())] {
+            assert!(next(why).starts_with("Dyno goes on without it."));
+        }
     }
 }

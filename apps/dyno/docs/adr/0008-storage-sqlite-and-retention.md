@@ -97,9 +97,13 @@ When changes wait in `dyno.db-wal` and `dyno.db-shm` is missing, only a program 
 
 Copying the three files first was the other way. It was not taken: they change while they are copied, so the copy can be damaged.
 
-A file that can't be read is never replaced and never counts as copied: Dyno tries again at each start. It sends nobody to the earlier
-Dyno with such a file, because that one puts it aside and begins an empty one. An empty one beside a `dyno.damaged-…` file counts as
-nothing either.
+A file that can't be read is never replaced and never counts as copied: Dyno tries again at each start. It says where the file lies and
+gives no advice about it: the earlier Dyno would put it aside and begin an empty one, and a backup put in its place can be damaged by an
+old `dyno.db-wal`. An empty one beside a `dyno.damaged-…` file counts as nothing either.
+
+Known limit: when somebody puts a backup of `dyno.db` beside a `dyno.db-wal` of another state, SQLite lays that file's pages over the
+backup, and Dyno can copy too few rows without noticing. The two files hold nothing that says whether they belong together
+([File Format, "The Write-Ahead Log"](https://www.sqlite.org/fileformat2.html#the_write_ahead_log): the salts stand only in the `-wal` file).
 
 Everything is copied in one transaction with the note that it is done. Checked by `dyno-agent/src/old_history/tests.rs`: the files
 are the same bytes afterwards, a second process that writes keeps all its rows, a stop at any table leaves nothing.
