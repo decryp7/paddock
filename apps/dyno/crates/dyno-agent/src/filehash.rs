@@ -101,6 +101,11 @@ impl FileHasher {
         })
     }
 
+    /// No file is read as long as what this gives lives (tests).
+    pub fn holds(&self) -> impl Drop + '_ {
+        lock(&self.cache)
+    }
+
     /// How many hashes are cached (tests).
     pub fn cached(&self) -> usize {
         lock(&self.cache).len()

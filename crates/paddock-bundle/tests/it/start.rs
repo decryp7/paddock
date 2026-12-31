@@ -47,7 +47,7 @@ fn nothing_is_started_behind_a_wrong_seal_or_library() {
             place: "try".into(),
             what: "of the test".into(),
         }];
-        start_all(&mut found, &app.source().manifest, &programs).unwrap();
+        start_all(&mut found, &app.source(), &programs).unwrap();
         found.pop().unwrap().to_string()
     };
     for fault in [Fault::Seal, Fault::Linked] {

@@ -78,6 +78,10 @@ impl ProcessTraffic for HelperTraffic {
         let via = got.via;
         TrafficRead { answer, via }
     }
+
+    fn retry_now(&self) {
+        self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retry_now();
+    }
 }
 
 #[cfg(test)]

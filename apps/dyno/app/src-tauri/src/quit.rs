@@ -9,13 +9,10 @@ use crate::link::ServiceState;
 use paddock_service::stop::{stop, StopError, StopMechanism, StopTimings, Stopped};
 use paddock_service::System;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The id of the "Quit and stop measuring" entry in the tray menu.
 pub const QUIT_STOP_ID: &str = "dyno.quit-stop";
-
-/// The command id of the same entry in the menu bar (the UI's own contribution).
-pub const QUIT_STOP_COMMAND: &str = "dy.quit-stop";
 
 /// The menu entry that stops the agent too.
 pub const QUIT_STOP_LABEL: &str = "Quit and stop measuring";
@@ -25,21 +22,12 @@ pub fn keeps_measuring(service: ServiceState) -> bool {
     service.installed && service.supervises
 }
 
-/// The text of Quit for the service state: it says what happens (sentence case).
-pub fn quit_label(keeps: bool) -> &'static str {
-    if keeps {
-        "Quit Dyno (keeps measuring)"
-    } else {
-        "Quit Dyno"
-    }
-}
-
-/// What "Quit and stop measuring" is for, in the action's help text (it never touches the administrator helper).
-pub fn quit_stop_help(helper_on: bool) -> &'static str {
-    if helper_on {
-        "Stops the agent and closes Dyno until the next login or until you open Dyno again. Launch at login stays on. The administrator helper is separate and keeps running."
-    } else {
-        "Stops the agent and closes Dyno until the next login or until you open Dyno again. Launch at login stays on."
+/// The text of Quit says what happens to the measuring. `None`: the system has not answered yet, so it promises nothing.
+pub fn quit_label(keeps: Option<bool>) -> &'static str {
+    match keeps {
+        Some(true) => "Quit Dyno (keeps measuring)",
+        Some(false) => "Quit Dyno (stops measuring)",
+        None => "Quit Dyno",
     }
 }
 
@@ -65,7 +53,7 @@ pub fn resume_after_stop(marker_present: bool, service: ServiceState) -> Resume 
 /// The service's record in Dyno's data folder: the "stopped on request" marker is part of it (ADR 0056), so it is written
 /// atomically with the rest, and a resume clears it only when the resume is done.
 fn record(root: &Path) -> paddock_service::record::RecordFile {
-    paddock_service::record::RecordFile::new(root, dyno_agent::service::LABEL)
+    paddock_service::record::RecordFile::new(root, dyno_core::names::LOGIN.service)
 }
 
 /// Writes the marker (before anything is stopped, so a crash in between still tells the truth). It waits for the repair lock a
@@ -123,7 +111,10 @@ pub trait DirectAgent {
     /// Asks the agent in the data folder to exit; `Ok(false)` when none was found.
     fn ask_to_exit(&mut self) -> Result<bool, String>;
     /// Whether the agent that was asked has left (its process, by identity).
-    fn gone(&mut self) -> bool;
+    ///
+    /// # Errors
+    /// That can't be found out, and the next step.
+    fn gone(&mut self) -> Result<bool, String>;
 }
 
 /// "Quit and stop measuring": stops the service's job (when one supervises), asks any agent still answering to exit and reads the
@@ -145,41 +136,18 @@ pub fn stop_measuring(
     };
     let asked = direct.ask_to_exit()?;
     let mut waited = Duration::ZERO;
-    while asked && !direct.gone() {
+    while asked && !direct.gone()? {
         if waited >= timings.gone_wait {
-            return Err(
-                "The agent was asked to exit but still answers. Quit Dyno, then end dyno-agent in Activity Monitor or Task Manager.".into(),
-            );
+            return Err(format!(
+                "The agent was asked to exit but still answers. Quit Dyno, then end {} in Activity Monitor or Task Manager.",
+                dyno_core::names::AGENT
+            ));
         }
         sys.pause(timings.poll);
         waited += timings.poll;
     }
     Ok(StopReport { service: service?, asked })
 }
-
-/// The first claim wins: a second click, or the menu and the tray together, starts one stop.
-pub struct OnceFlag(std::sync::atomic::AtomicBool);
-
-impl OnceFlag {
-    /// A flag nobody has claimed.
-    pub const fn new() -> OnceFlag {
-        OnceFlag(std::sync::atomic::AtomicBool::new(false))
-    }
-
-    /// Whether this call is the first.
-    pub fn claim(&self) -> bool {
-        !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-impl Default for OnceFlag {
-    fn default() -> Self {
-        OnceFlag::new()
-    }
-}
-
-/// The stop on request of this process ([`quit_and_stop`]).
-pub static STOP_BEGUN: OnceFlag = OnceFlag::new();
 
 /// What the start did about a stop on request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +213,25 @@ pub fn resume_at_start(
     }
 }
 
+/// The lock that an agent holds can't be looked at: that is neither "it runs" nor "it is gone".
+fn lock_not_known() -> String {
+    format!(
+        "The agent's lock in Dyno's data folder could not be looked at, so Dyno cannot tell whether an agent runs. Check that the folder is \
+         readable, then end {} in Activity Monitor or Task Manager if it runs.",
+        dyno_core::names::AGENT
+    )
+}
+
+/// Whether no agent holds the data folder any more.
+fn let_go(dirs: &dyno_agent::paths::Dirs) -> Result<bool, String> {
+    use paddock_proc::HeldState;
+    match dyno_agent::instance::held_state(dirs) {
+        HeldState::Free => Ok(true),
+        HeldState::Held => Ok(false),
+        HeldState::Unknown => Err(lock_not_known()),
+    }
+}
+
 /// The agent in Dyno's data folder, asked through its own connection (what `dyno-agent stop` does). Which process it is comes from
 /// the discovery file's pid and start time ([`paddock_proc::ProcessId`], rule 53): a pid that was handed on is not the agent, and an
 /// agent that is alive but does not answer is an error, never "gone".
@@ -280,10 +267,10 @@ impl LiveAgent {
                     return Ok(false);
                 }
                 HeldState::Unknown => {
-                    return Err("The agent's lock in Dyno's data folder could not be looked at, so Dyno cannot tell whether an agent runs. Check that the folder is readable, then end dyno-agent in Activity Monitor or Task Manager if it runs.".into());
+                    return Err(lock_not_known());
                 }
                 HeldState::Held if began.elapsed() >= self.wait => {
-                    return Err("An agent holds this data folder, but the discovery file that names it is missing or unreadable, so Dyno cannot ask it to exit. End dyno-agent in Activity Monitor or Task Manager.".into());
+                    return Err(format!("An agent holds this data folder, but the discovery file that names it is missing or unreadable, so Dyno cannot ask it to exit. End {} in Activity Monitor or Task Manager.", dyno_core::names::AGENT));
                 }
                 HeldState::Held => (self.pause)(),
             }
@@ -315,7 +302,10 @@ impl DirectAgent for LiveAgent {
             return self.without_a_named_agent(file.is_some());
         };
         let (peer, _) = dyno_agent::cli::connect(&self.dirs).map_err(|e| {
-            format!("The agent ({id}) is running but does not answer: {e} End dyno-agent in Activity Monitor or Task Manager.")
+            format!(
+                "The agent ({id}) is running but does not answer: {e} End {} in Activity Monitor or Task Manager.",
+                dyno_core::names::AGENT
+            )
         })?;
         self.target = Some(id);
         log::info!(Pid = id.pid(); "Asking the agent to exit (Quit and stop measuring)");
@@ -326,10 +316,10 @@ impl DirectAgent for LiveAgent {
         Ok(true)
     }
 
-    fn gone(&mut self) -> bool {
+    fn gone(&mut self) -> Result<bool, String> {
         match self.target {
-            Some(id) => confirmed_gone(id.presence()),
-            None => !dyno_agent::instance::is_held(&self.dirs),
+            Some(id) => Ok(confirmed_gone(id.presence())),
+            None => let_go(&self.dirs),
         }
     }
 }
@@ -340,20 +330,100 @@ fn confirmed_gone(p: paddock_proc::Presence) -> bool {
     p == paddock_proc::Presence::Gone
 }
 
-/// The whole stop on request, around `stop` (the link's quit and [`stop_measuring`]): the marker is written before anything is stopped, so
-/// a crash in between still tells the truth, and it is still there afterwards. The answer is the message for the user, if there is one.
-fn stop_on_request(root: &Path, now_ms: i64, stop: impl FnOnce() -> Result<StopReport, String>) -> Option<String> {
-    let began = std::time::Instant::now();
+/// An agent that no service runs and that this app didn't start, such as one that is left from a crash of the app.
+struct LeftAgent(LiveAgent);
+
+impl DirectAgent for LeftAgent {
+    fn ask_to_exit(&mut self) -> Result<bool, String> {
+        self.0.ask_to_exit()
+    }
+    /// It let go of the data folder. That is what the next start needs; the process may take a moment longer.
+    fn gone(&mut self) -> Result<bool, String> {
+        let_go(&self.0.dirs)
+    }
+}
+
+/// The first part of every way to quit, and the only one: after it nothing starts an agent any more. The service's work that runs comes to
+/// an end and none begins, then `notes` writes down what the next start has to know, and then the link ends with its own agent.
+fn close(steps: &mut dyn StopSteps, notes: impl FnOnce(&Path)) {
+    if !steps.end_service_work() {
+        log::warn!(
+            "The work on the service did not stop within {} s; the end goes on",
+            REPAIR_END_WAIT.as_secs()
+        );
+    }
+    notes(&steps.root());
+    steps.quit_link();
+}
+
+/// Whether something still measures after a plain Quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// No agent holds the data folder any more.
+    Nothing,
+    /// A service runs the agent. Quit says "keeps measuring" then ([`quit_label`]).
+    TheService,
+}
+
+/// So long a plain Quit may take: the service's work, then the agent, each within its limit. The end of a benchmark is part of the agent's.
+/// The end of the link and the question whether a service runs the agent come on top; they take moments, and whoever limits the whole adds
+/// something for them.
+pub fn longest_quit(timings: StopTimings) -> Duration {
+    REPAIR_END_WAIT + timings.gone_wait
+}
+
+/// A plain Quit: the agent ends too, unless a service runs it. It waits until the agent is gone, so call it on a thread of its own.
+///
+/// # Errors
+/// An agent may still run, and why. The app ends all the same.
+pub fn quit_plainly(steps: &mut ThisDyno, timings: StopTimings) -> Result<Left, String> {
+    let timings = StopTimings {
+        gone_wait: timings.gone_wait.saturating_sub(end_the_benchmark(&steps.link)),
+        ..timings
+    };
+    close(steps, |_| ());
+    let service = steps
+        .login
+        .service(crate::service_ops::OpCancel::only_to_look())
+        .state()
+        .map_err(|why| format!("Whether a service keeps the agent running is not known, so the agent is left alone. {why}"))?;
+    if keeps_measuring(service) {
+        return Ok(Left::TheService);
+    }
+    let mut left = LeftAgent(LiveAgent::new(steps.link.dirs.clone()).with_wait(timings.gone_wait));
+    let report = stop_measuring(steps.login.system(None).as_mut(), Ok(None), &mut left, timings)?;
+    log::info!(Asked = report.asked; "Quit: no agent holds the data folder any more");
+    Ok(Left::Nothing)
+}
+
+/// Nobody could cancel a benchmark any more when a service keeps its agent, and it loads the computer for minutes. The link ends after
+/// this, so the agent is asked first. Tells how long that took.
+fn end_the_benchmark(link: &crate::link::AgentLink) -> Duration {
+    let begun = Instant::now();
+    if !link.connected() {
+        log::info!("Quit: no agent answers, so no benchmark is cancelled");
+        return begun.elapsed();
+    }
+    match link.call_within(dyno_core::protocol::Request::CancelBenchmark, CANCEL_WAIT) {
+        Ok(_) => log::info!("Quit: a benchmark that runs is cancelled"),
+        Err(e) => {
+            log::warn!(Error = e.message.as_str(); "Quit: the agent didn't say whether it cancelled the benchmark, so one may still run")
+        }
+    }
+    begun.elapsed()
+}
+
+/// Notes the stop on request for the next start, before anything is stopped: a crash in between still tells the truth.
+fn note_the_stop(root: &Path, now_ms: i64) {
     if let Err(e) = write_marker(root, now_ms) {
         log::warn!(Error = e.to_string().as_str(); "The stop marker could not be written, so the next start may not bring the service back");
     }
-    after_the_stop(stop(), began.elapsed())
 }
 
 /// What is left to do after the stop: the log and, when the stop is not confirmed, the message for the user. The marker stays in every
 /// case: the agent may be gone (only the service could not be asked, or the look at the end failed), and then the next start has to bring
 /// the service back. When the agent did run on, the next start sees its service at work and clears the marker.
-fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<String> {
+fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Result<(), String> {
     let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
     match result {
         Ok(report) => {
@@ -363,21 +433,29 @@ fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<
                 "Quit and stop measuring: no agent was found"
             };
             log::info!(Ms = ms, Service = format!("{:?}", report.service).as_str(), Asked = report.asked; "{outcome}");
-            None
+            Ok(())
         }
         Err(e) => {
             log::error!(Ms = ms, Error = e.as_str(); "Quit and stop measuring: the agent could not be confirmed gone; the next start brings the service back when it is gone");
-            Some(format!("Dyno could not confirm that the agent stopped. {e}"))
+            Err(format!("Dyno could not confirm that the agent stopped. {e}"))
         }
     }
 }
 
+/// So long Quit waits for the agent to say that it cancelled a benchmark. One that hangs has no answer.
+const CANCEL_WAIT: Duration = Duration::from_secs(2);
 /// How long the stop waits for a repair of the service that is running.
 const REPAIR_END_WAIT: Duration = Duration::from_secs(10);
 /// How long one command of the service manager may take during the stop.
 const STOP_COMMAND_LIMIT: Duration = Duration::from_secs(10);
 
-/// What "Quit and stop measuring" does, one step per function, in the order in which [`quit_and_stop`] calls them.
+/// So long [`stop_all`] may take: the service's work, the end of the service's agent and of one that no service runs, and the commands
+/// around them.
+pub fn longest_stop() -> Duration {
+    REPAIR_END_WAIT + StopTimings::default().gone_wait * 2 + STOP_COMMAND_LIMIT * 5
+}
+
+/// What "Quit and stop measuring" does, one step per function, in the order in which [`stop_all`] calls them.
 /// [`ThisDyno`] is the real one.
 pub trait StopSteps {
     /// The data folder, where the marker is written.
@@ -414,11 +492,11 @@ impl StopSteps for ThisDyno {
         self.link.dirs.root().to_path_buf()
     }
     fn mechanism(&mut self) -> Result<Option<StopMechanism>, String> {
-        self.login.service(crate::service_ops::OpCancel::default()).stop_mechanism()
+        self.login.service(crate::service_ops::OpCancel::only_to_look()).stop_mechanism()
     }
     fn end_service_work(&mut self) -> bool {
         self.ops.quit();
-        self.ops.join_repair(REPAIR_END_WAIT)
+        self.ops.wait(REPAIR_END_WAIT)
     }
     fn quit_link(&mut self) {
         self.link.quit();
@@ -434,47 +512,18 @@ impl StopSteps for ThisDyno {
     }
 }
 
-/// "Quit and stop measuring", on a thread of its own (ER-17). First nothing may start another agent (the running service work ends, then
-/// the link), then the service's job and any agent that still answers are stopped and looked at again, then `quit` ends the app. When the
-/// stop can't be confirmed, `tell` shows the message with the next step first and waits until it is read; the app still quits, as with a
-/// plain Quit. Without a link yet (`steps` is `None`) there is nothing to stop and the app just quits.
+/// "Quit and stop measuring", before the program ends. First nothing may start another agent (the running service work ends, then the link),
+/// then the service's job and any agent that still answers are stopped and looked at again. It waits for the system, so call it on a thread
+/// of its own. Called again after an error it tries the same once more.
 ///
-/// Only the first call with `begun` ([`STOP_BEGUN`]) does this: a second click, or the menu and the tray together, starts one stop.
-pub fn quit_and_stop<S: StopSteps + Send + 'static>(
-    begun: &OnceFlag,
-    steps: Option<S>,
-    tell: impl FnOnce(&str) + Send + 'static,
-    quit: impl FnOnce() + Send + 'static,
-) {
-    if !begun.claim() {
-        log::info!("Quit and stop measuring: already under way");
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("dyno-quit-stop".into()).spawn(move || {
-        if let Some(message) = steps.and_then(|mut steps| stop_all(&mut steps)) {
-            tell(&message);
-        }
-        quit();
-    });
-    if let Err(e) = spawned {
-        log::error!(Error = e.to_string().as_str(); "Quit and stop measuring: the worker could not start");
-    }
-}
-
-/// The steps in their order. The answer is the message for the user when the stop is not confirmed.
-fn stop_all(steps: &mut dyn StopSteps) -> Option<String> {
+/// # Errors
+/// It is not confirmed that the agent is gone; what the person can do.
+pub fn stop_all(steps: &mut dyn StopSteps) -> Result<(), String> {
     let mechanism = steps.mechanism();
     log::info!(Service = format!("{mechanism:?}").as_str(); "Quit and stop measuring: begin");
-    if !steps.end_service_work() {
-        log::warn!(
-            "The start repair of the service did not stop within {} s; the stop goes on",
-            REPAIR_END_WAIT.as_secs()
-        );
-    }
-    stop_on_request(&steps.root(), crate::link::ports::now_ms(), || {
-        steps.quit_link();
-        steps.stop_agent(mechanism)
-    })
+    let began = std::time::Instant::now();
+    close(steps, |root| note_the_stop(root, crate::link::ports::now_ms()));
+    after_the_stop(steps.stop_agent(mechanism), began.elapsed())
 }
 
 #[cfg(test)]
@@ -504,17 +553,17 @@ mod tests {
     };
 
     #[test]
-    fn quit_says_it_keeps_measuring_only_where_a_service_supervises_the_agent() {
-        assert_eq!(quit_label(keeps_measuring(SUPERVISED)), "Quit Dyno (keeps measuring)");
+    fn quit_says_what_happens_to_the_measuring() {
+        let says = |service| quit_label(Some(keeps_measuring(service)));
+        assert_eq!(says(SUPERVISED), "Quit Dyno (keeps measuring)");
         assert_eq!(
-            quit_label(keeps_measuring(STOPPED_SERVICE)),
-            "Quit Dyno",
+            says(STOPPED_SERVICE),
+            "Quit Dyno (stops measuring)",
             "installed but nothing supervises: Quit ends it"
         );
-        assert_eq!(quit_label(keeps_measuring(NONE)), "Quit Dyno");
+        assert_eq!(says(NONE), "Quit Dyno (stops measuring)");
+        assert_eq!(quit_label(None), "Quit Dyno", "not known yet");
         assert_eq!(QUIT_STOP_LABEL, "Quit and stop measuring");
-        assert!(quit_stop_help(true).contains("administrator helper is separate"));
-        assert!(!quit_stop_help(false).contains("helper"));
     }
 
     #[test]
@@ -588,9 +637,9 @@ mod tests {
             self.asked += 1;
             Ok(self.there)
         }
-        fn gone(&mut self) -> bool {
+        fn gone(&mut self) -> Result<bool, String> {
             self.polls += 1;
-            self.leaves
+            Ok(self.leaves)
         }
     }
 
@@ -612,7 +661,7 @@ mod tests {
         (
             sys,
             StopMechanism::Launchd {
-                target: "gui/501/net.decryptology.dyno.agent".into(),
+                target: "gui/501/net.decryptology.paddock.dyno.agent".into(),
             },
         )
     }
@@ -636,7 +685,7 @@ mod tests {
         );
         assert!(sys
             .commands()
-            .contains(&"/bin/launchctl bootout gui/501/net.decryptology.dyno.agent".to_string()));
+            .contains(&"/bin/launchctl bootout gui/501/net.decryptology.paddock.dyno.agent".to_string()));
     }
 
     #[test]
@@ -652,7 +701,7 @@ mod tests {
             Ok(Output::code(0))
         });
         let m = StopMechanism::SystemdUser {
-            unit: "dyno-agent.service".into(),
+            unit: "paddock-dyno-agent.service".into(),
         };
         let mut direct = Direct {
             there: false,
@@ -757,8 +806,8 @@ mod tests {
             fn ask_to_exit(&mut self) -> Result<bool, String> {
                 Err("The agent did not answer.".into())
             }
-            fn gone(&mut self) -> bool {
-                true
+            fn gone(&mut self) -> Result<bool, String> {
+                Ok(true)
             }
         }
         assert!(stop_measuring(&mut FakeSystem::new(), Ok(None), &mut Broken, FAST).is_err());
@@ -826,16 +875,14 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let message = stop_on_request(&dir, 5, || {
-            assert_eq!(peek_marker(&dir), Some(5), "written before anything is stopped");
-            stop_measuring(
-                &mut FakeSystem::new(),
-                Err("systemctl did not finish in time".into()),
-                &mut gone,
-                FAST,
-            )
-        })
-        .unwrap();
+        note_the_stop(&dir, 5);
+        let stopped = stop_measuring(
+            &mut FakeSystem::new(),
+            Err("systemctl did not finish in time".into()),
+            &mut gone,
+            FAST,
+        );
+        let message = after_the_stop(stopped, Duration::ZERO).unwrap_err();
         assert_eq!(peek_marker(&dir), Some(5));
         assert!(
             message.contains("could not confirm") && message.contains("did not finish in time"),
@@ -947,7 +994,7 @@ mod tests {
         let dir = temp();
         let mut live = LiveAgent::new(dyno_agent::paths::Dirs::at(dir.path()));
         assert_eq!(live.ask_to_exit(), Ok(false));
-        assert!(live.gone());
+        assert_eq!(live.gone(), Ok(true));
     }
 
     fn write_discovery(dirs: &dyno_agent::paths::Dirs, pid: u32, started: i64) {
@@ -985,13 +1032,6 @@ mod tests {
         assert_eq!(LiveAgent::new(dirs).ask_to_exit(), Ok(false));
     }
 
-    #[test]
-    fn only_the_first_stop_begins() {
-        let flag = OnceFlag::default();
-        assert!(flag.claim());
-        assert!(!flag.claim());
-    }
-
     /// A process of its own that runs until it is ended (a stand-in for the agent).
     // A test stand-in for the agent, ended by the test itself: the app's bounded, console-less spawn helper is for real children.
     #[allow(clippy::disallowed_methods)]
@@ -1020,11 +1060,11 @@ mod tests {
         let mut live = LiveAgent::new(dirs.clone());
         live.target = paddock_proc::ProcessId::of(child.id());
         assert!(live.target.is_some());
-        assert!(!live.gone(), "the process runs, whatever the file says");
+        assert_eq!(live.gone(), Ok(false), "the process runs, whatever the file says");
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(dirs.discovery().exists());
-        assert!(live.gone(), "the process ended although the file is still there");
+        assert_eq!(live.gone(), Ok(true), "the process ended although the file is still there");
     }
 
     #[test]
@@ -1052,9 +1092,9 @@ mod tests {
             "an unreadable file is no reason to call it gone"
         );
         let mut live = LiveAgent::new(dirs);
-        assert!(!live.gone(), "without a target the held lock says it runs");
+        assert_eq!(live.gone(), Ok(false), "without a target the held lock says it runs");
         drop(_agent);
-        assert!(live.gone());
+        assert_eq!(live.gone(), Ok(true));
     }
 
     #[test]
@@ -1096,6 +1136,8 @@ mod tests {
             .ask_to_exit()
             .unwrap_err();
         assert!(e.contains("could not be looked at"), "{e}");
+        let e = LeftAgent(LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker))).gone().unwrap_err();
+        assert!(e.contains("could not be looked at"), "{e}");
     }
 
     /// Steps that write down what was asked of them, and whether the marker was there by then.
@@ -1134,26 +1176,19 @@ mod tests {
         }
     }
 
-    /// One whole stop over [`Scripted`]; the answer is everything that happened, in order, the message and the quit among it.
+    /// One whole stop over [`Scripted`]; the answer is everything that happened, in order, the message among it.
     fn whole_stop(ends_in_time: bool, answer: Result<StopReport, String>) -> Vec<String> {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let did = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let steps = Scripted {
+        let mut steps = Scripted {
             root: tmp.path().join("data"),
             did: did.clone(),
             ends_in_time,
             answer,
         };
-        let (told, (tx, rx)) = (did.clone(), std::sync::mpsc::channel());
-        let begun = OnceFlag::new();
-        quit_and_stop(
-            &begun,
-            Some(steps),
-            move |m| told.lock().unwrap().push(format!("tell {m}")),
-            move || tx.send(()).unwrap(),
-        );
-        paddock_testkit::wait::recv("the app quits", &rx);
-        let did = did.lock().unwrap().clone();
+        let ended = stop_all(&mut steps);
+        let mut did = did.lock().unwrap().clone();
+        did.extend(ended.err().map(|m| format!("tell {m}")));
         did
     }
 
@@ -1170,34 +1205,23 @@ mod tests {
     ];
 
     #[test]
-    fn the_whole_stop_ends_what_could_start_an_agent_then_writes_the_marker_then_stops_and_then_quits() {
+    fn the_whole_stop_ends_what_could_start_an_agent_then_writes_the_marker_and_then_stops() {
         assert_eq!(whole_stop(true, Ok(STOPPED)), IN_ORDER, "and there is nothing to tell");
     }
 
     #[test]
-    fn a_stop_that_is_not_confirmed_or_a_repair_that_goes_on_still_quits_and_the_first_says_why() {
-        let not_confirmed = whole_stop(true, Err("End dyno-agent yourself.".into()));
+    fn a_stop_that_is_not_confirmed_says_why_and_a_repair_that_goes_on_holds_nothing_up() {
+        let not_confirmed = whole_stop(true, Err("End paddock-dyno-agent yourself.".into()));
         assert_eq!(not_confirmed[..4], IN_ORDER);
         assert_eq!(
             not_confirmed[4],
-            "tell Dyno could not confirm that the agent stopped. End dyno-agent yourself."
+            "tell Dyno could not confirm that the agent stopped. End paddock-dyno-agent yourself."
         );
         assert_eq!(
             whole_stop(false, Ok(STOPPED)),
             IN_ORDER,
             "a repair that does not end holds nothing up"
         );
-    }
-
-    #[test]
-    fn a_second_click_starts_no_second_stop_and_without_a_link_the_app_just_quits() {
-        let begun = OnceFlag::new();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let quit = |tx: std::sync::mpsc::Sender<()>| move || tx.send(()).unwrap();
-        quit_and_stop(&begun, None::<Scripted>, |m| panic!("nothing to tell: {m}"), quit(tx.clone()));
-        paddock_testkit::wait::recv("the app quits", &rx);
-        quit_and_stop(&begun, None::<Scripted>, |m| panic!("nothing to tell: {m}"), quit(tx));
-        assert!(rx.recv().is_err(), "the second call dropped its quit without using it");
     }
 
     /// The real steps: Quit refuses new service work and waits for what runs, and the link ends the agent that this app started.
@@ -1213,11 +1237,14 @@ mod tests {
         assert_eq!(steps.root(), rig.link.dirs.root());
         assert_eq!(steps.mechanism(), Ok(None), "the fake's service has no job");
         let running = ops.begin().unwrap();
+        let cancel = running.cancel();
+        let works = std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("the work is cancelled", || cancel.is_cancelled());
+            drop(running);
+        });
         assert!(steps.end_service_work());
-        assert!(
-            running.is_cancelled() && ops.begin().is_none(),
-            "the running work ends and no new work begins"
-        );
+        works.join().unwrap();
+        assert!(ops.begin().is_none(), "no new work begins");
         steps.quit_link();
         assert!(!rig.link.connected() && !rig.agent_runs());
         let nobody = StopReport {
@@ -1230,5 +1257,133 @@ mod tests {
             Err("not known".into()),
             "the service's answer counts"
         );
+    }
+
+    /// An agent in the folder of `rig` that the app didn't start: one that a crash of the app left behind.
+    fn with_a_left_agent(login: &crate::testrig::FakeLogin, dir: &Path) -> (std::sync::Arc<crate::link::AgentLink>, dyno_agent::Running) {
+        let link = crate::testrig::idle_link(dir);
+        let fake = dyno_platform::fake::Fake::new();
+        let left = dyno_agent::Running::start(link.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        link.set_service_probe(crate::login::LoginSystem::probe(login));
+        link.spawn().unwrap();
+        paddock_testkit::wait::wait_until("the link is connected", || link.connected());
+        assert!(!link.started_by_this_app());
+        (link, left)
+    }
+
+    fn steps(link: std::sync::Arc<crate::link::AgentLink>, login: crate::testrig::FakeLogin) -> ThisDyno {
+        ThisDyno {
+            link,
+            ops: std::sync::Arc::default(),
+            login: std::sync::Arc::new(login),
+        }
+    }
+
+    /// Else the service is registered behind the person's back, and its agent measures on.
+    #[test]
+    fn a_plain_quit_ends_a_registration_that_runs_and_lets_no_new_one_begin() {
+        let rig = crate::testrig::connected();
+        let mut login = crate::testrig::FakeLogin::new(rig.dir());
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        login.step = Some(over.clone());
+        let (log, mut steps) = (login.log.clone(), steps(rig.link.clone(), login.clone()));
+        let ops = steps.ops.clone();
+        // The way of the program's start.
+        crate::testrig::at_login(rig.link.dirs.root());
+        let (link, its) = (rig.link.clone(), ops.clone());
+        let registers = std::thread::spawn(move || crate::agent_start::before_the_first_agent(&its, &link, &login));
+        paddock_testkit::wait::wait_until("the service is being registered", || {
+            crate::testrig::noted(&log).iter().any(|l| l == "first-run service install")
+        });
+        let quits = std::thread::spawn(move || quit_plainly(&mut steps, StopTimings::default()));
+        paddock_testkit::wait::wait_until("Quit waits for it, and the agent is there", || {
+            (ops.known() == 0 && rig.link.connected()) || quits.is_finished()
+        });
+        assert!(!quits.is_finished(), "Quit went on while the system registers the service");
+        assert!(ops.begin().is_none());
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        registers.join().unwrap();
+        assert_eq!(quits.join().unwrap(), Ok(Left::Nothing));
+        assert!(!rig.agent_runs());
+    }
+
+    #[test]
+    fn an_agent_left_by_a_crash_ends_with_the_next_quit() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = crate::testrig::FakeLogin::new(tmp.path());
+        let (link, left) = with_a_left_agent(&login, tmp.path());
+        // As the agent's program does it: asked to exit, it ends and frees the folder.
+        let ends = std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("the agent is asked to exit", || left.stopped());
+            left.stop();
+        });
+        assert_eq!(quit_plainly(&mut steps(link, login), StopTimings::default()), Ok(Left::Nothing));
+        ends.join().unwrap();
+    }
+
+    #[test]
+    fn an_agent_of_the_service_or_of_somebody_not_known_stays_after_quit() {
+        for known in [true, false] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let login = crate::testrig::FakeLogin::new(tmp.path()).with_state(true, true);
+            if !known {
+                *login.state.lock().unwrap() = Err("launchd does not answer".into());
+            }
+            let (link, left) = with_a_left_agent(&login, tmp.path());
+            let said = quit_plainly(&mut steps(link, login), StopTimings::default());
+            assert_eq!(said.is_ok(), known, "{said:?}");
+            assert_eq!(said.ok(), known.then_some(Left::TheService));
+            assert!(!left.stopped());
+            left.stop();
+        }
+    }
+
+    /// Starts a benchmark that ends only when somebody cancels it.
+    fn measures(link: &crate::link::AgentLink) {
+        use dyno_core::protocol::{Reply, Request};
+        let start = Request::StartBenchmark {
+            kinds: vec![dyno_core::bench::BenchKind::Cpu],
+            label: "Made-up".into(),
+            group: None,
+            phase: None,
+            disk_mib: None,
+            allow_battery: true,
+            disk_volumes: Vec::new(),
+            allow_network_drives: false,
+            disk_folders: Vec::new(),
+            gpu_adapter: None,
+            sustained_minutes: None,
+            sustained_write_gib: None,
+        };
+        link.call(start).unwrap();
+        paddock_testkit::wait::wait_until(
+            "it measures",
+            || matches!(link.call(Request::Benchmarks), Ok(Reply::Benchmarks(o)) if o.running.is_some()),
+        );
+    }
+
+    /// The agent of a service stays after Quit, and its benchmark must not.
+    #[test]
+    fn a_quit_ends_a_benchmark_that_the_service_would_go_on_with() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = crate::testrig::FakeLogin::new(tmp.path()).with_state(true, true);
+        let (link, left) = with_a_left_agent(&login, tmp.path());
+        left.shared.bench.measure_with(crate::testrig::Measures::until_stopped());
+        measures(&link);
+        assert_eq!(quit_plainly(&mut steps(link, login), StopTimings::default()), Ok(Left::TheService));
+        assert!(!left.stopped());
+        paddock_testkit::wait::wait_until("the benchmark has ended", || left.shared.bench.overview().running.is_none());
+        left.stop();
+    }
+
+    #[test]
+    fn a_quit_ends_a_benchmark_with_its_agent() {
+        let rig = crate::testrig::connected();
+        rig.agent.bench_with(crate::testrig::Measures::until_stopped());
+        measures(&rig.link);
+        let login = crate::testrig::FakeLogin::new(rig.dir());
+        let quits = quit_plainly(&mut steps(rig.link.clone(), login), StopTimings::default());
+        assert_eq!(quits, Ok(Left::Nothing));
+        assert!(!rig.agent_runs());
     }
 }

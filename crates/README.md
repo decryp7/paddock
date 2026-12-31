@@ -1369,7 +1369,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
   starts the new one); `supervised::supervised_path` merges the login shell's `PATH` (`paddock_proc::login_path`, R05);
   `Verb` is the shared first argument (`install`, `uninstall`, `status`, `stop`, `print-unit`, `print-plist`, `--service`).
 - **Launch at login.** `login::launch_at_login_section` (`pd.login`, one switch, off by default) and
-  `apply_launch_at_login` / `apply_launch_at_login_with` (the app's own `Autostart` and a `LoginService` together, each tried, one message; a place that will not exist after the next login registers neither: `launch::refuse_unstable_location`), `login::MainAppItem` (`SMAppService.mainApp`), `login::AppItem::for_this_os` (the app's own item on every OS: `MainAppItem`, the per-user `UserRunEntry`, an `XdgAutostart` file), `login::apply_first_run_with` (a default-on switch registers once, behind a `FirstRunMarker`), `login::LegacyLaunchAgent` (deletes only the plist `tauri-plugin-autostart` wrote and registers the new item), and the start reason (`launch::launch_reason`, `apple_event::open_event`).
+  `apply_launch_at_login` / `apply_launch_at_login_with` (the app's own `Autostart` and a `LoginService` together, each tried, one message; a place that will not exist after the next login registers neither: `launch::refuse_unstable_location`), `login::MainAppItem` (`SMAppService.mainApp`), `login::AppItem::for_this_os` (the app's own item on every OS: `MainAppItem`, the per-user `UserRunEntry`, an `XdgAutostart` file), `login::apply_first_run_with` (a default-on switch registers once, behind a `FirstRunMarker`), and the start reason (`launch::launch_reason`, `apple_event::open_event`).
 - **After a stop on request.** `Manager::resume` (a light register of an enabled item of this version, otherwise the full repair; never touches an item switched off in Login Items, one the OS has no record of, or one whose switch list could not be read; never opens System Settings), `Manager::supervises`, `Manager::installed` and `Manager::stop_mechanism` (the launchd job while it is held; `stop::stop` judges it by read-back). The raw readings behind them are `Inspection::login_item` (`LoginItemFacts`).
 - **The Windows service host (X4b).** `scm_host::supervise` is the `--service` supervisor over a `Sessions` port: the
   logged-on user's session (connected before disconnected, console first, never session 0; Remote Desktop users are
@@ -1861,8 +1861,15 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - Every check asks the finished programs for their updates: the main program in its `--self-test` for its key, its address and its id (the kit prints
   them from `Spec::updates`), `paddock-setup` in its `self-test` for its key. A package without a key or an address is refused, and so is a `paddock-setup` that has another key than the app, that was
   built for another app or that has the feature `test-seams`.
-- A package to try without a key: `updates = false` in `bundle.toml`. Its file is then called `Paddock Sample (no updates)_...`, and it is refused as
-  a release.
+- A package is made for a release or to try (`Purpose`). One to try never has the key for updates, also when the job has one, and its file is called
+  `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY` isn't built.
+- A release for macOS is sealed with our certificate, else it is refused: macOS knows an app by its name and its certificate, so an updated one keeps the
+  rights that a person gave the last one. The certificate lies on the Mac runner; `tools/mac-ci-signing.sh unlock` names it to the bundler.
+- `macos.helper` names the side program that an administrator's right installs. On a Mac it is built and sealed before everything else, and every other
+  program is built with its SHA-256 as `PADDOCK_HELPER_SHA256`. Whoever installs it compares: an exchanged helper is refused, and so is a build
+  without the number. A package in which no program knows its helper is a fault. The last step seals the app and leaves the helper as it is.
+- An app for macOS comes with two packages: the image for a first install and the `.app.tar.gz` from which an installed copy updates itself. Both are opened
+  again and compared with the app that was checked.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
 - For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13, whose licences go in as `nsis.txt`. `paddock-setup` comes into the installer
   and the .deb by itself, because an update needs an administrator there; `side_programs` never names it.
@@ -1872,11 +1879,11 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `appimage::Tools` takes appimagetool, the runtime and the runtime's sources from a folder and refuses every other file by its SHA-256. Whoever gives an AppImage
   to others gives the two source archives beside it too (LGPL-2.1).
 - The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
-- `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
+- `paddock-codesign` seals as a `Signer`. `Signer::Nobody` opens no keychain. `Signer::Identity` needs one that is unlocked; the crate reads no password.
 - `./dev bundle make kit/sample <new folder>` builds the app and makes the packages of the system it runs on: the app for macOS, the installer for Windows, or the `.deb`
   and the AppImage for Linux. It ends with 0 when each is there and right, with 1 when one is wrong, and with 6 when a tool is missing.
   A package lies directly in the new folder only when it was compared and nothing is wrong with it. The folders beside it are work folders; a
-  faulty package stays in one of them. None is signed with a key, so they are to try, not to give to others.
+  faulty package stays in one of them. They are to try; with `--release` they are for everybody, and the release signs them in a job of its own.
 - `./dev bundle tools <new folder>` fetches the tools that no system brings from our package store, each known by its hash
   ([packing-tools.toml](paddock-bundle/packing-tools.toml)). The packer compares each file that it starts once more, so another version of NSIS is refused.
 - The program `paddock-bundle` does the work, so nothing of the bundler is compiled into `./dev`.

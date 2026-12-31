@@ -3,14 +3,17 @@
 //! The extras (WP-13) end to end over the fake platform: scripted tools
 //! (no real `pmset` or `powercfg` is run), a real IPC connection and a SQLite file in a temp folder.
 
-use dyno_agent::cli::{ask, ask_within, connect, run_job};
+use dyno_agent::cli::{ask, ask_within, connect, run_job, run_job_as};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::extras::changes::{ChangeKind, ChangesQuery};
 use dyno_core::extras::files::{FinderMode, FinderQuery, FinderResult};
+use dyno_core::extras::software::SoftwareInventory;
 use dyno_core::jobs::{JobOutput, JobSpec};
-use dyno_core::ports::PlatformError;
+use dyno_core::ports::{Missing, PlatformError, Unread};
+use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{Message, Reply, Request};
+use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::time::{Timestamp, HOUR};
 use dyno_platform::fake::{process, Fake};
 use dyno_platform::runner::ToolRunner;
@@ -72,6 +75,7 @@ impl ToolRunner for Tools {
 }
 
 struct Harness {
+    fake: Fake,
     running: Option<Running>,
     dirs: Dirs,
     _tmp: paddock_testkit::PrivateTemp,
@@ -85,6 +89,7 @@ impl Harness {
         fake.add_process(process(100, "calm", 1.0));
         let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
         Harness {
+            fake,
             running: Some(running),
             dirs,
             _tmp: tmp,
@@ -143,13 +148,13 @@ fn sleep_blockers_come_from_the_scripted_tool_and_a_refusal_is_a_sentence() {
     let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, Duration::from_secs(30)).unwrap() else {
         panic!("sleep")
     };
-    assert_eq!(s.blockers[0].name, "Firefox");
-    assert!(s.wakes_unavailable.is_some());
+    assert_eq!(s.blockers.items().unwrap()[0].name, "Firefox");
+    assert!(s.wakes.unavailable_reason().is_some());
     x.use_tools(Tools::with(vec![]));
     let JobOutput::Sleep(s) = run_job(&h.client(), JobSpec::SleepBlockers, Duration::from_secs(30)).unwrap() else {
         panic!("sleep")
     };
-    assert!(s.blockers.is_empty() && s.blockers_unavailable.unwrap().contains("not available"));
+    assert!(matches!(s.blockers, ListOrReason::Unavailable(why) if why.contains("not available")));
 }
 
 #[test]
@@ -196,6 +201,49 @@ fn what_changed_compares_software_lists_and_records_the_baseline_silently() {
         panic!("changes")
     };
     assert!(t.changes.is_empty());
+}
+
+/// Dyno's own list of what starts with the computer can have a hole, for example while the helper is off (R24).
+#[test]
+fn what_starts_with_the_computer_is_compared_only_with_a_list_of_the_same_parts() {
+    let h = Harness::start();
+    let s = h.shared();
+    s.extras.use_os("macos");
+    s.extras.use_tools(Tools::with(vec![]));
+    let entry = |id: &str| dyno_core::startup::StartupEntry {
+        id: id.into(),
+        name: id.into(),
+        exe: None,
+        command: String::new(),
+        location: dyno_core::startup::StartupLocation::LoginItem,
+        state: dyno_core::startup::StartupState::Enabled,
+    };
+    let hole = [Unread::items("login items", "no login items")];
+    let looks = |ids: &[&str], unread: &[Unread]| {
+        h.fake.with(|fake| {
+            fake.startup = ids.iter().map(|id| entry(id)).collect();
+            fake.startup_unread = unread.to_vec();
+        });
+        dyno_agent::extras::record_changes(&s);
+        let q = ChangesQuery { around: None, hours: 24 };
+        let Reply::Changes(t) = ask(&h.client(), Request::Changes { query: q }).unwrap() else {
+            panic!("changes")
+        };
+        t.changes.len()
+    };
+    assert_eq!(looks(&["a"], &hole), 0, "the first list");
+    assert_eq!(looks(&["a", "b", "c"], &[]), 0, "the hole is gone, nothing is new");
+    assert_eq!(looks(&["a"], &hole), 0, "nor removed");
+    assert_eq!(looks(&["a", "d"], &hole), 1);
+    // The same hole for another reason, and one that is only about on and off (1171).
+    let said_otherwise = [
+        Unread::items("login items", "turned off"),
+        Unread {
+            missing: Missing::OnOff,
+            why: "launchctl failed".into(),
+        },
+    ];
+    assert_eq!(looks(&["a", "d", "e"], &said_otherwise), 2);
 }
 
 fn write(dir: &std::path::Path, name: &str, byte: u8, len: usize) -> std::path::PathBuf {
@@ -308,7 +356,7 @@ fn boot_analysis_uses_the_stored_boots_and_says_what_it_cannot_know() {
     };
     assert_eq!(b.boots.len(), 4);
     assert_eq!(b.boots[0].ready_secs, Some(90.0), "newest first");
-    assert!(b.verdict.unwrap().contains("longer than the usual"));
+    assert!(matches!(b.verdict.unwrap().is, dyno_core::extras::boot::Than::Slower { .. }));
     assert!(b.steps_unavailable.unwrap().contains("macOS"));
 }
 
@@ -334,7 +382,7 @@ fn the_inventory_report_is_written_only_to_a_valid_path() {
     let JobOutput::Software(sw) = run_job(&peer, JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
         panic!("software")
     };
-    assert_eq!(sw.items.len(), 2);
+    assert_eq!(sw.value().items.len(), 2);
     let dir = paddock_testkit::private_tempdir().unwrap();
     let path = dir.path().join("inv.md");
     let req = |p: &std::path::Path| Request::SaveInventoryReport {
@@ -366,7 +414,7 @@ fn the_software_list_is_saved_and_shown_at_once_after_a_restart() {
         (sw, s)
     };
     let (live, s) = first(&h, Tools::with(vec![("dpkg-query -W", vec![ok("bash\t5.2\ncurl\t8.4\n")])]));
-    assert_eq!((live.items.len(), live.saved_at), (2, None), "read just now");
+    assert_eq!((live.value().items.len(), live.newer()), (2, &Newer::None), "read just now");
     s.cache.as_ref().unwrap().flush();
     drop(s);
     h.restart();
@@ -374,15 +422,22 @@ fn the_software_list_is_saved_and_shown_at_once_after_a_restart() {
         &h,
         Tools::with(vec![("dpkg-query -W", vec![ok("bash\t5.2\ncurl\t8.4\ngit\t2.43\n")])]),
     );
-    assert_eq!(saved.items.len(), 2, "the saved list answers at once");
-    assert!(saved.saved_at.is_some_and(|t| t.millis() > 0), "with the time it was saved");
+    assert_eq!(saved.value().items.len(), 2, "the saved list answers at once");
+    assert_eq!(
+        (saved.at(), saved.newer()),
+        (live.at(), &Newer::IsRead),
+        "with the time when that run read it"
+    );
     // The background read ends (joined, not polled) and the next ask has the fresh list.
     s.extras.wait_background_software();
     let JobOutput::Software(fresh) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
         panic!("software")
     };
-    assert_eq!(fresh.saved_at, None);
-    assert_eq!(fresh.items.len(), 3);
+    assert!(
+        fresh.at() > saved.at() && *fresh.newer() == Newer::None,
+        "it was read before this question"
+    );
+    assert_eq!(fresh.value().items.len(), 3);
     s.cache.as_ref().unwrap().flush();
     let (_, _, data) = s.cache.as_ref().unwrap().view("extras.software").unwrap();
     assert!(data.contains("git"), "kept for the next run");
@@ -403,4 +458,90 @@ fn gpu_and_usage_degrade_to_a_reason() {
         panic!("usage")
     };
     assert!(u.energy_unavailable.is_some());
+}
+
+/// A person who reads again gets what is there now (381). Whoever gets a list that was read before gets its time too.
+#[test]
+fn a_kept_software_list_has_its_time_and_is_not_for_a_person_who_reads_again() {
+    let h = Harness::start();
+    let s = h.shared();
+    s.extras.use_os("linux");
+    let says = ["bash\t5.2\ncurl\t8.4\n", "bash\t5.2\n"].map(ok);
+    s.extras.use_tools(Tools::with(vec![("dpkg-query -W", says.into())]));
+    let ask = |wants| {
+        let JobOutput::Software(list) = run_job_as(&h.client(), JobSpec::SoftwareInventory, wants, Duration::from_secs(30)).unwrap() else {
+            panic!("software")
+        };
+        (list.value().items.len(), list.at())
+    };
+    let first = ask(Wants::WhatIsKept);
+    assert_eq!(first.0, 2);
+    let kept = dyno_agent::extras::software(&s, Wants::WhatIsKept).unwrap();
+    assert_eq!((kept.value().items.len(), kept.at()), first);
+    assert_eq!(ask(Wants::WhatIsKept), first, "the same list with the time when it was read");
+    let again = ask(Wants::Anew);
+    assert!(again.0 == 1 && again.1 >= first.1, "one was removed meanwhile");
+}
+
+/// A saved list whose newer reading failed says why (382). The questions of the next minute don't start the system's tool again (1977);
+/// who reads again does.
+#[test]
+fn a_saved_software_list_says_why_it_was_not_read_again() {
+    let mut h = Harness::start();
+    let ask = |h: &Harness| {
+        let JobOutput::Software(list) = run_job(&h.client(), JobSpec::SoftwareInventory, Duration::from_secs(30)).unwrap() else {
+            panic!("software")
+        };
+        list
+    };
+    let uses = |h: &Harness, says: Vec<Result<String, PlatformError>>| {
+        let s = h.shared();
+        s.extras.use_os("linux");
+        s.extras.use_tools(Tools::with(vec![("dpkg-query -W", says)]));
+        s
+    };
+    let s = uses(&h, vec![ok("bash\t5.2\ncurl\t8.4\n")]);
+    assert_eq!(ask(&h).value().items.len(), 2);
+    s.cache.as_ref().unwrap().flush();
+    drop(s);
+    h.restart();
+    let s = uses(&h, vec![Err(PlatformError::Failed("no list".into())), ok("bash\t5.2\n")]);
+    assert_eq!(*ask(&h).newer(), Newer::IsRead, "it is being read");
+    s.extras.wait_background_software();
+    for _ in 0..3 {
+        let failed = ask(&h);
+        assert!(
+            failed.value().items.len() == 2 && matches!(failed.newer(), Newer::Failed(_)),
+            "{failed:?}"
+        );
+        s.extras.wait_background_software();
+    }
+    let again = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap();
+    let JobOutput::Software(again) = again else { panic!("software") };
+    assert_eq!((again.value().items.len(), again.newer()), (1, &Newer::None));
+    assert_eq!(ask(&h).value().items.len(), 1);
+    drop(s);
+
+    // A job at night began the reading, and nobody fetched what became of it. In the morning a person asks (402).
+    h.restart();
+    let s = uses(
+        &h,
+        vec![
+            Err(PlatformError::Failed("no list".into())),
+            ok("curl\t8.4\n"),
+            ok("bash\t5.2\nplayer\t1.0\n"),
+        ],
+    );
+    s.extras.use_awaited(Duration::ZERO);
+    ask(&h);
+    s.extras.wait_background_software();
+    assert_eq!(*ask(&h).newer(), Newer::IsRead, "that was at night: the system is asked again");
+    s.extras.wait_background_software();
+    let names = |list: ReadAt<SoftwareInventory>| list.into_value().items.into_iter().map(|item| item.name).collect::<Vec<_>>();
+    assert_eq!(names(*ask(&h)), ["curl"], "read a moment ago");
+    let JobOutput::Software(again) = run_job_as(&h.client(), JobSpec::SoftwareInventory, Wants::Anew, Duration::from_secs(30)).unwrap()
+    else {
+        panic!("software")
+    };
+    assert_eq!(names(*again), ["bash", "player"], "a person who reads again gets the system");
 }

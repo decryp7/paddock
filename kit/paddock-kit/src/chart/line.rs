@@ -1,6 +1,7 @@
 //! The readings of a chart, and what of them is drawn.
 
 use super::axis::Axis;
+use crate::number::Region;
 use gpui::{Hsla, SharedString};
 use std::rc::Rc;
 
@@ -40,6 +41,8 @@ pub enum Style {
 /// A place in a chart: pixels from its left side, and the value.
 pub type Place = (f32, f64);
 
+type Says = Rc<dyn Fn(&Reading, &Region) -> SharedString>;
+
 /// Readings under one name.
 #[derive(Clone)]
 pub struct Line {
@@ -50,6 +53,7 @@ pub struct Line {
     pub(super) readings: Rc<[Reading]>,
     pub(super) range: Option<(f64, f64)>,
     gap: i64,
+    pub(super) says: Option<Says>,
 }
 
 impl Line {
@@ -72,7 +76,15 @@ impl Line {
             readings: readings.into(),
             range,
             gap: i64::MAX,
+            says: None,
         }
+    }
+
+    /// What stands at the cursor instead of the plain value of a reading, for example with the lowest and the highest of its time. It is asked
+    /// only for a reading that has a value.
+    pub fn says(mut self, words: impl Fn(&Reading, &Region) -> SharedString + 'static) -> Self {
+        self.says = Some(Rc::new(words));
+        self
     }
 
     /// Draws it another way.
@@ -126,6 +138,12 @@ impl Line {
         near.iter().min_by_key(|r| r.at.abs_diff(at)).copied()
     }
 
+    /// The reading whose cell or column holds a time: the last one that is not after it, or the first of all.
+    pub(super) fn holding(&self, at: i64) -> Option<Reading> {
+        let after = self.readings.partition_point(|r| r.at <= at);
+        self.readings.get(after.saturating_sub(1)).copied()
+    }
+
     /// The next reading after a time, or the one before it.
     pub fn next(&self, at: i64, forward: bool) -> Option<i64> {
         let place = match forward {
@@ -165,20 +183,39 @@ impl Line {
         parts
     }
 
-    /// Cells side by side: the left and the right side of each, and the highest value in it. A cell reaches to the next reading, at most as far
-    /// as readings usually stand apart, and is at least a pixel wide.
-    pub fn cells(&self, axis: &Axis, width: f32) -> Vec<(f32, f32, f64)> {
+    /// The readings that are seen, each with the left and the right side of its cell. A cell reaches to the next reading, at most as far as
+    /// readings usually stand apart.
+    fn spans(&self, axis: &Axis, width: f32) -> impl Iterator<Item = (Reading, f32, f32)> {
         let seen = self.seen(axis);
         let mut apart: Vec<i64> = seen.windows(2).map(|w| w[1].at - w[0].at).filter(|d| *d > 0).collect();
         apart.sort_unstable();
         // A single reading has no length of its own.
         let usual = apart.get(apart.len() / 2).copied().unwrap_or(1).min(self.gap);
-        let mut cells: Vec<(f32, f32, f64)> = Vec::new();
-        for (i, r) in seen.iter().enumerate() {
-            let Some(value) = r.value else { continue };
+        seen.iter().enumerate().map(move |(i, r)| {
             let next = seen.get(i + 1).map_or(i64::MAX, |n| n.at);
             let end = next.min(r.at.saturating_add(usual));
-            let (left, right) = (axis.x(r.at as f64, width), axis.x(end as f64, width));
+            (*r, axis.x(r.at as f64, width), axis.x(end as f64, width))
+        })
+    }
+
+    /// Where the cells of the readings have their middles, also of those without a value.
+    pub(super) fn middles(&self, axis: &Axis, width: f32) -> Vec<(i64, f32)> {
+        let middle = |(r, left, right): (Reading, f32, f32)| (r.at, (left + right.max(left + 1.0)) / 2.0);
+        self.spans(axis, width).map(middle).collect()
+    }
+
+    /// Where the cursor stands at the reading of this time: in the middle of its column, as far as that is seen. `None`: there is no such
+    /// reading, or it is not seen.
+    pub(super) fn cell_x(&self, at: i64, axis: &Axis, width: f32) -> Option<f32> {
+        let (_, left, right) = self.spans(axis, width).find(|(r, ..)| r.at == at)?;
+        (right >= 0.0 && left <= width).then(|| ((left + right) / 2.0).clamp(0.0, width))
+    }
+
+    /// Cells side by side: the left and the right side of each, and the highest value in it. Each is at least a pixel wide.
+    pub fn cells(&self, axis: &Axis, width: f32) -> Vec<(f32, f32, f64)> {
+        let mut cells: Vec<(f32, f32, f64)> = Vec::new();
+        for (r, left, right) in self.spans(axis, width) {
+            let Some(value) = r.value else { continue };
             // Many on one pixel are one cell.
             let narrow = right - left < 1.0;
             let left = if narrow { left.floor() } else { left };
@@ -350,6 +387,26 @@ mod tests {
             [None, Some(0), Some(100)]
         );
         assert_eq!((line(&[]).nearest(3), line(&[]).next(3, true)), (None, None));
+    }
+
+    /// A day begins at its left side, and the cursor belongs to the whole of it.
+    #[test]
+    fn a_cell_holds_its_time_and_the_cursor_stands_in_its_middle() {
+        let l = line(&[(0, Some(1.0)), (1000, None), (2000, Some(3.0))]);
+        let holds = |at| l.holding(at).map(|r| r.at);
+        assert_eq!(
+            [holds(-5), holds(0), holds(999), holds(1000), holds(1999), holds(9999)],
+            [Some(0), Some(0), Some(0), Some(1000), Some(1000), Some(2000)]
+        );
+        assert_eq!(line(&[]).holding(5), None);
+        let mut axis = Axis::new(0, 100_000);
+        axis.show(500.0, 5_500.0);
+        let of = |at| l.cell_x(at, &axis, 100.0);
+        // The first one is seen by half, and there its middle is the edge.
+        assert_eq!([of(0), of(1000), of(2000), of(1500)], [Some(0.0), Some(20.0), Some(40.0), None]);
+        assert_eq!(l.middles(&axis, 100.0), [(0, 0.0), (1000, 20.0), (2000, 40.0)]);
+        axis.show(50_000.0, 60_000.0);
+        assert_eq!(l.cell_x(2000, &axis, 100.0), None);
     }
 
     #[test]

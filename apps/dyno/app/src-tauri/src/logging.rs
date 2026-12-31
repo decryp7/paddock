@@ -3,18 +3,6 @@
 //! and process ids and the redaction layer, which the Report-a-problem bundle reads. The former `logs/app.log` writer is gone
 //! (rule 55: one implementation). Names, codes and millisecond counts only; never file contents or command lines.
 
-static HANDLE: std::sync::OnceLock<paddock_log::LogHandle> = std::sync::OnceLock::new();
-
-/// Keeps the installed log's handle for Report a problem (its Logging section and the level).
-pub fn set_handle(handle: paddock_log::LogHandle) {
-    let _ = HANDLE.set(handle);
-}
-
-/// The installed log's handle, when there is one.
-pub fn handle() -> Option<paddock_log::LogHandle> {
-    HANDLE.get().cloned()
-}
-
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Milliseconds since the app began (the first call, made first thing in `run`): the `UptimeMs` of the start lines, so the gap
@@ -46,15 +34,18 @@ pub fn debug(message: &str) {
 #[cfg(test)]
 pub(crate) mod testlog {
     use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
-    struct Capture(Mutex<Vec<String>>);
+    /// The lines, each with the time since the capture began.
+    struct Capture(Instant, Mutex<Vec<(Duration, String)>>);
 
     impl log::Log for Capture {
         fn enabled(&self, _: &log::Metadata) -> bool {
             true
         }
         fn log(&self, r: &log::Record) {
-            self.0.lock().unwrap().push(format!("{} {}: {}", r.level(), r.target(), r.args()));
+            let line = format!("{} {}: {}", r.level(), r.target(), r.args());
+            self.1.lock().unwrap().push((self.0.elapsed(), line));
         }
         fn flush(&self) {}
     }
@@ -62,7 +53,7 @@ pub(crate) mod testlog {
     fn capture() -> &'static Capture {
         static C: OnceLock<&'static Capture> = OnceLock::new();
         C.get_or_init(|| {
-            let c: &'static Capture = Box::leak(Box::new(Capture(Mutex::new(Vec::new()))));
+            let c: &'static Capture = Box::leak(Box::new(Capture(Instant::now(), Mutex::default())));
             let _ = log::set_logger(c);
             log::set_max_level(log::LevelFilter::Trace);
             c
@@ -71,7 +62,12 @@ pub(crate) mod testlog {
 
     /// Every line logged so far, as `LEVEL target: message`.
     pub fn lines() -> Vec<String> {
-        capture().0.lock().unwrap().clone()
+        timed().into_iter().map(|(_, line)| line).collect()
+    }
+
+    /// [`lines`], each with the time since the first call of one of the two.
+    pub fn timed() -> Vec<(Duration, String)> {
+        capture().1.lock().unwrap().clone()
     }
 }
 

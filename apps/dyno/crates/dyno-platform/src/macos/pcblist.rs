@@ -123,7 +123,7 @@ pub(crate) fn cut_down_message(identifier: Option<&str>) -> String {
             "macOS showed this program only its own sockets, although its code-signing identifier ({id}) has a dot. macOS does this when the agent runs as the app's own child process; Dyno starts it through launchd instead. Quit Dyno and open it again."
         ),
         Some(id) => format!(
-            "macOS showed this program only its own sockets. The agent needs a code-signing identifier with a dot (net.decryptology.dyno.agent); this build has {id}."
+            "macOS showed this program only its own sockets. The agent needs a code-signing identifier with a dot (net.decryptology.paddock.dyno.agent); this build has {id}."
         ),
         None => "macOS showed this program only its own sockets, and its code-signing identifier could not be read.".into(),
     }
@@ -239,10 +239,10 @@ mod tests {
     #[test]
     fn the_cut_down_message_does_not_blame_a_dot_that_is_there() {
         // The released 1.0.0 agent had the dotted identifier and still got the cut-down view, yet the page said it lacked a dot.
-        let m = cut_down_message(Some("net.decryptology.dyno.agent"));
+        let m = cut_down_message(Some("net.decryptology.paddock.dyno.agent"));
         assert!(!m.contains("needs a code-signing identifier"), "{m}");
         assert!(
-            m.contains("net.decryptology.dyno.agent") && m.contains("child process") && m.contains("Quit Dyno"),
+            m.contains("net.decryptology.paddock.dyno.agent") && m.contains("child process") && m.contains("Quit Dyno"),
             "{m}"
         );
         assert!(cut_down_message(Some("dyno-agent-55554944")).contains("this build has dyno-agent-55554944"));
@@ -284,7 +284,7 @@ mod tests {
         };
         let e = refuse_cut_down(&cut, 1).unwrap_err();
         assert!(
-            matches!(e, PlatformError::AccessDenied(ref m) if m.contains("net.decryptology.dyno.agent")),
+            matches!(e, PlatformError::AccessDenied(ref m) if m.contains("net.decryptology.paddock.dyno.agent")),
             "{e:?}"
         );
         assert!(refuse_cut_down(&PcbList::default(), 1).is_ok());

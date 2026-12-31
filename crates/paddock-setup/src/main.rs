@@ -11,15 +11,23 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
+    // First of all: what is loaded later comes from Windows' own folder too, as the libraries at the start do (build.rs).
+    #[cfg(windows)]
+    let restricted = paddock_setup::native::only_system_libraries();
     #[cfg(windows)]
     paddock_proc::console::attach_parent_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    std::process::exit(run(&args));
-}
-
-#[cfg(windows)]
-fn run(args: &[String]) -> i32 {
-    paddock_setup::native::main(args)
+    #[cfg(windows)]
+    let code = match restricted {
+        Ok(libraries) => paddock_setup::native::main(&args, libraries),
+        Err(why) => {
+            eprintln!("paddock-setup: Windows did not limit where libraries are looked for: {why}");
+            paddock_setup::exit::Exit::Failed.code()
+        }
+    };
+    #[cfg(not(windows))]
+    let code = run(&args);
+    std::process::exit(code);
 }
 
 #[cfg(target_os = "linux")]

@@ -106,6 +106,37 @@ fn status_top_why_slow_alarms_and_snapshot_print_text_and_stable_json() {
     assert!(v["processes"].as_array().unwrap().iter().any(|p| p["name"] == "busy"));
 }
 
+/// Alarms that could not be read are not "none", neither for a person nor for a script.
+#[test]
+fn alarms_that_could_not_be_read_are_a_failure_and_not_an_empty_list() {
+    use dyno_core::protocol::{LiveDetail, LiveUpdate, Reply, Request};
+    struct Damaged;
+    impl dyno_cli::connection::Agent for Damaged {
+        fn call(&self, _: Request) -> Result<Reply, dyno_cli::Problem> {
+            Ok(Reply::AlarmList(dyno_core::alarms::AlarmList {
+                alarms: Vec::new(),
+                not_read: vec!["The saved alarms could not be read.".into()],
+                tries_again: true,
+            }))
+        }
+        fn live(&self, _: LiveDetail) -> Result<LiveUpdate, dyno_cli::Problem> {
+            unreachable!("alarms asks for nothing live")
+        }
+        fn about(&self) -> dyno_cli::connection::AgentInfo {
+            unreachable!("alarms says nothing about the agent")
+        }
+    }
+    for args in ["alarms", "alarms --json"] {
+        let args: Vec<String> = args.split_whitespace().map(String::from).collect();
+        let invocation = dyno_cli::args::parse(&args).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = dyno_cli::run_with(&Damaged, &invocation, &mut out, &mut err);
+        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert_eq!((code == 0, out.as_str()), (false, ""), "a failure, and no list");
+        assert!(err.contains("The saved alarms could not be read."), "{err}");
+    }
+}
+
 #[test]
 fn counters_list_search_and_get_work_against_this_machines_counters() {
     let h = Harness::start();
@@ -251,7 +282,13 @@ fn awake_while_busy_uses_the_limits_from_settings_and_a_program_needs_a_running_
     assert!(out.starts_with("Keeping the computer awake while the computer is busy"), "{out}");
     let (code, _, err) = h.dyno("awake on --while-pid 999999");
     assert_eq!(code, 1);
-    assert!(err.contains("not running"), "{err}");
+    assert!(err.contains("No program with the number 999999"), "{err}");
+    let (code, out, err) = h.dyno("awake on --while-pid 100");
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("Keeping the computer awake while the program you chose runs"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -262,6 +299,29 @@ fn idle_says_the_rules_are_off_and_cancel_is_harmless() {
     assert_eq!((code, out.as_str()), (0, "Sleep and shut down rules are off.\n"));
     let (code, _, err) = h.dyno("idle snooze 0");
     assert_eq!(code, 2, "{err}");
+}
+
+/// The agent's power is a stand-in: nothing of this computer is asked.
+#[test]
+fn idle_cancel_stops_a_planned_shutdown() {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd};
+    let h = Harness::start();
+    let shared = h.running.as_ref().unwrap().shared.clone();
+    {
+        let mut core = shared.core.lock().unwrap();
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction::new(7, IdleAction::ShutDown, 12 * 60, Repeat::Daily)];
+    }
+    shared.power.configure_idle(&shared);
+    let next = shared.power.view().timed.entries[0].next_at.unwrap();
+    shared.power.skew_clock(next.since(dyno_agent::agent::now()));
+    shared.power.idle_tick(&shared);
+    assert!(h.dyno("idle").1.contains("shut down"), "{}", h.dyno("idle").1);
+    let (code, _, err) = h.dyno("idle cancel");
+    assert_eq!(code, 0, "{err}");
+    let ended = shared.power.view().timed.entries[0].last_run.clone().unwrap();
+    assert_eq!(ended.end, TimedEnd::Cancelled);
 }
 
 #[test]

@@ -460,7 +460,7 @@ mod tests {
             revive(
                 &mut sys,
                 Os::Windows,
-                "DynoHelper",
+                "PaddockDynoHelper",
                 budget,
                 &mut pace,
                 &dyno_core::helper_wire::start_exit_words,
@@ -471,7 +471,7 @@ mod tests {
 
     fn query(state: &str, win32: u32, specific: u32) -> Output {
         Output::ok(&format!(
-            "SERVICE_NAME: DynoHelper\r\n        STATE              : {state}\r\n        WIN32_EXIT_CODE    : {win32}  (0x0)\r\n        SERVICE_EXIT_CODE  : {specific}  (0x0)\r\n"
+            "SERVICE_NAME: PaddockDynoHelper\r\n        STATE              : {state}\r\n        WIN32_EXIT_CODE    : {win32}  (0x0)\r\n        SERVICE_EXIT_CODE  : {specific}  (0x0)\r\n"
         ))
     }
 

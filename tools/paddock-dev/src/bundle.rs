@@ -30,14 +30,67 @@ fn root() -> Result<PathBuf, String> {
     crate::ci_runs::root_here().ok_or_else(|| "this folder belongs to no checkout of the repository".to_string())
 }
 
-/// Builds the bundler and starts it for the app in the folder `app`. Its exit code is the answer.
-pub fn make(app: &Path, out: &Path, log: &mut dyn Write) -> i32 {
+/// Builds the bundler and starts it for the app in the folder `app`, for a `release` or to try. Its exit code is the answer.
+pub fn make(app: &Path, out: &Path, release: bool, log: &mut dyn Write) -> i32 {
+    answered(log, |root, build| {
+        let mut words: Vec<String> = release.then(|| "--release".to_string()).into_iter().collect();
+        for folder in [&whole(app)?, &root.join("crates/paddock-setup"), build, &whole(out)?] {
+            words.push(shown(folder));
+        }
+        Ok(words)
+    })
+}
+
+/// The signed packages of a release, all systems in one folder.
+pub struct Finished<'a> {
+    /// The folder of the app's `bundle.toml`.
+    pub app: &'a Path,
+    /// The version that it is a release of.
+    pub version: &'a str,
+    /// The app's `CHANGELOG.md`.
+    pub changelog: &'a Path,
+    /// The folder with the packages and their signatures.
+    pub packages: &'a Path,
+    /// Where the packages will lie.
+    pub address: &'a str,
+}
+
+/// How a person opens an app that no known maker signed, the same text as in its README.
+const FIRST_LAUNCH: &str = "docs/blocks/first-launch.md";
+
+/// Builds the bundler and lets it look at the packages of a release. It writes the text of the release's page and `latest.json` into `out`.
+pub fn finish(what: &Finished<'_>, out: &Path, log: &mut dyn Write) -> i32 {
+    answered(log, |root, _| {
+        let [app, changelog, packages, out] =
+            [whole(what.app)?, whole(what.changelog)?, whole(what.packages)?, whole(out)?].map(|p| shown(&p));
+        let date = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second()).map_err(|e| e.to_string())?;
+        let version = what.version.to_string();
+        Ok([
+            "finish".into(),
+            app,
+            version,
+            changelog,
+            packages,
+            what.address.into(),
+            date.to_string(),
+            shown(&root.join(FIRST_LAUNCH)),
+            out,
+        ]
+        .into())
+    })
+}
+
+fn whole(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|e| format!("where {} is, is not known: {e}", path.display()))
+}
+
+/// The exit code of the bundler, started with the words that `words` makes of the checkout's folder and of the one to build in.
+fn answered(log: &mut dyn Write, words: impl FnOnce(&Path, &Path) -> Result<Vec<String>, String>) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let made = root().and_then(|root| {
-        let app = std::path::absolute(app).map_err(|e| format!("where {} is, is not known: {e}", app.display()))?;
-        let out = std::path::absolute(out).map_err(|e| format!("where {} is, is not known: {e}", out.display()))?;
         let build = build_folder(&env)?;
-        make_with(&Folders { root, app, out, build }, &env, log)
+        let words = words(&root, &build)?;
+        started(&root, &build, words, &env, log)
     });
     made.unwrap_or_else(|why| {
         say(log, &error_line(&why, "repair that and start it again."));
@@ -57,17 +110,10 @@ fn build_folder(env: &HashMap<String, String>) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-struct Folders {
-    root: PathBuf,
-    app: PathBuf,
-    out: PathBuf,
-    build: PathBuf,
-}
-
-fn make_with(at: &Folders, env: &HashMap<String, String>, log: &mut dyn Write) -> Result<i32, String> {
-    let crates = at.root.join("crates");
-    let bundler = at.build.join("bundler");
-    let build = ToolCall::new("cargo")
+/// Builds the bundler of the checkout `root` in `build` and starts it with these `words`.
+fn started(root: &Path, build: &Path, words: Vec<String>, env: &HashMap<String, String>, log: &mut dyn Write) -> Result<i32, String> {
+    let bundler = build.join("bundler");
+    let cargo = ToolCall::new("cargo")
         .args([
             "build",
             "--locked",
@@ -78,16 +124,15 @@ fn make_with(at: &Folders, env: &HashMap<String, String>, log: &mut dyn Write) -
             "--target-dir",
         ])
         .args([shown(&bundler)])
-        .cwd(&crates);
-    let ran = given(build).run(env, log)?;
+        .cwd(root.join("crates"));
+    let ran = given(cargo).run(env, log)?;
     if !ran.success {
         return Err(format!("the bundler could not be built ({}). Cargo's own words are above", ran.how));
     }
     let program = bundler
         .join("debug")
         .join(format!("paddock-bundle{}", std::env::consts::EXE_SUFFIX));
-    let folders = [&at.app, &crates.join("paddock-setup"), &at.build, &at.out].map(|folder| shown(folder));
-    let ran = given(ToolCall::new(shown(&program)).args(folders)).run(env, log)?;
+    let ran = given(ToolCall::new(shown(&program)).args(words)).run(env, log)?;
     ran.code.ok_or_else(|| format!("the bundler has not come to its end ({})", ran.how))
 }
 

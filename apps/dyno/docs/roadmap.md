@@ -279,7 +279,7 @@ Removed in 1.1.0 ([ADR 0020](adr/0020-extras-backup-checks-and-taming-proof.md) 
 
 ## WP-16 Optional local web API
 
-- **Scope.** Off by default (`Settings::web_api`): a loopback-only HTTP API for read-only status and metrics, protected by a key
+- **Scope.** Off by default, with a setting of its own: a loopback-only HTTP API for read-only status and metrics, protected by a key
   kept in the OS credential store; never exposed beyond loopback unless the user opts in explicitly.
 - **Acceptance.** Binds `127.0.0.1` only by default; a request without the key gets 401; rate limited; no action endpoints in v1;
   documented.

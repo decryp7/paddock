@@ -7,13 +7,14 @@
 //! A folder on a dead network share can hold a `read_dir` or a `stat` inside the kernel for as long as the server is gone. The
 //! work therefore runs on a thread of its own and the job waits for it with Cancel able to wake the wait: Cancel returns at once,
 //! the thread is left to finish when the OS lets it, and its threads count on the host in the disk map's own per-host count
-//! (`LiveWorkers`) until the call returns, so a host with four stuck threads gets no new search or scan.
+//! (`LiveWorkers`) until the call returns, so a host with stuck threads gets no new search or scan.
 
-use crate::disk::centre::{HostThreads, MAX_ABANDONED_PER_HOST};
+use crate::disk::centre::HostThreads;
 use crate::disk::engine::{LiveGuard, LiveWorkers};
 use dyno_core::extras::files::{
     duplicate_groups, largest, same_size_groups, FinderLimit, FinderMode, FinderQuery, FinderResult, LimitHit, Walked,
 };
+use dyno_core::extras::Cut;
 use dyno_core::time::Timestamp;
 use paddock_jobs::{
     copy_hashed, par_map_ordered, par_walk, CancelReason, Decision, EntryKind, HashingWriter, JobContext, JobError, Phase, SymlinkPolicy,
@@ -50,24 +51,20 @@ pub fn resolve_root(folder: &str) -> Result<PathBuf, String> {
 }
 
 /// [`resolve_root`] that gives up after `limit`: a dead share can hold the look at it for as long as the server is gone.
-fn resolve_within(folder: &str, limit: Duration) -> Result<PathBuf, String> {
+fn resolve_within(live: &Arc<LiveWorkers>, folder: &str, limit: Duration) -> Result<PathBuf, String> {
     let folder = folder.to_string();
-    // The start of the search waits for it within a deadline: live work; the walk is bulk (rule 52).
-    crate::disk::volumes::within(limit, dyno_platform::priority::ThreadRole::Live, move || resolve_root(&folder)).unwrap_or_else(|| {
+    live.look(limit, move || resolve_root(&folder)).unwrap_or_else(|| {
         Err("That folder did not answer in time. Check that the drive or share is reachable, or choose another folder.".into())
     })
 }
 
 /// Which host a search reads and the threads of it that are stuck: a search Cancel abandoned while the OS still holds a call of
-/// its keeps its threads counted on that host (the disk map's count, `LiveWorkers`) until the calls return, and a new search of a
-/// host with [`MAX_ABANDONED_PER_HOST`] of them is refused.
+/// its keeps its threads counted on that host (the disk map's count, `LiveWorkers`) until the calls return. The disk map says whether a
+/// host gets a new search.
 pub struct Linger {
-    host: String,
     live: Arc<LiveWorkers>,
-    /// Stuck threads of the host when the search started.
-    stuck: usize,
-    /// The most that may be stuck before a search is refused.
-    most: usize,
+    /// Why the host gets no new search.
+    refused: Option<String>,
     /// How many threads this search reads with (they all count if it is abandoned: they are inside its walk).
     weight: usize,
 }
@@ -76,21 +73,17 @@ impl Linger {
     /// The host's count as the disk map keeps it, for a search that reads with `threads` threads.
     pub fn of(host: HostThreads, threads: usize) -> Linger {
         Linger {
-            host: host.host,
             live: host.live,
-            stuck: host.abandoned,
-            most: MAX_ABANDONED_PER_HOST,
+            refused: host.refused,
             weight: threads.max(1),
         }
     }
 
-    /// A count of its own and its own maximum (tests).
-    pub fn counting(live: Arc<LiveWorkers>, stuck: usize, most: usize, weight: usize) -> Linger {
+    /// A count of its own (tests).
+    pub fn counting(live: Arc<LiveWorkers>, weight: usize) -> Linger {
         Linger {
-            host: "this computer".into(),
             live,
-            stuck,
-            most,
+            refused: None,
             weight,
         }
     }
@@ -104,12 +97,6 @@ fn abandonable<T: Send + 'static>(
     linger: Linger,
     work: impl FnOnce(&JobContext) -> Result<T, JobError> + Send + 'static,
 ) -> Result<T, JobError> {
-    if linger.stuck >= linger.most {
-        return Err(JobError::Failed(format!(
-            "{} still has {} reads that have not returned, so Dyno will not start another search there. Restarting Dyno clears it.",
-            linger.host, linger.stuck
-        )));
-    }
     enum Wake<T> {
         Done(Result<T, JobError>),
         Cancelled,
@@ -327,30 +314,38 @@ pub fn run(
     linger: Linger,
 ) -> Result<FinderResult, JobError> {
     let query = query.clone().validated().map_err(JobError::Failed)?;
-    let root = resolve_within(&query.folder, STAT_LIMIT).map_err(JobError::Failed)?;
+    // Before the first look at the folder: that can leave a thread behind too.
+    if let Some(why) = linger.refused {
+        return Err(JobError::Failed(why));
+    }
+    let root = resolve_within(&linger.live, &query.folder, STAT_LIMIT).map_err(JobError::Failed)?;
     let scan_id = scan_id.to_string();
     abandonable(ctx, linger, move |ctx| {
         let walked = walk(ctx, &root, query.min_bytes, limits, workers)?;
         let mut limit = walked.limit;
         let files = walked.files;
         let large = if query.mode == FinderMode::Duplicates {
-            Vec::new()
+            Cut::default()
         } else {
             largest(&files, query.min_bytes, &scan_id)
         };
         let duplicates = if query.mode == FinderMode::Large {
-            Vec::new()
+            Cut::default()
         } else {
             let (hashed, cut) = find_duplicates(ctx, &files, query.min_bytes, limits, workers)?;
             limit = limit.or(cut);
             duplicate_groups(&files, &hashed, &scan_id)
         };
-        let wasted_bytes = duplicates.iter().fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
+        let wasted_bytes = duplicates.rows.iter().fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
         Ok(FinderResult {
             scan_id,
             folder: root.to_string_lossy().into_owned(),
-            large,
-            duplicates,
+            mode: query.mode,
+            min_bytes: query.min_bytes,
+            large: large.rows,
+            large_left_out: large.left_out,
+            duplicates: duplicates.rows,
+            duplicates_left_out: duplicates.left_out,
             scanned: walked.scanned,
             unreadable: walked.unreadable,
             limit: limit.map(|l| LimitHit::new(l, &limits)),
@@ -368,7 +363,7 @@ mod tests {
     const MB: usize = 1024 * 1024;
 
     fn lg() -> Linger {
-        Linger::counting(Arc::new(LiveWorkers::default()), 0, 4, 4)
+        Linger::counting(Arc::new(LiveWorkers::default()), 4)
     }
 
     /// Four threads, as on an SSD.
@@ -702,7 +697,7 @@ mod tests {
                 }
                 token.cancel();
             });
-            abandonable(ctx, Linger::counting(l, 0, 4, 3), move |_ctx| {
+            abandonable(ctx, Linger::counting(l, 3), move |_ctx| {
                 e.store(true, Ordering::SeqCst);
                 // The OS call that does not come back until the share does.
                 let mut open = d.0.lock().unwrap();
@@ -733,26 +728,23 @@ mod tests {
     #[test]
     fn a_search_that_finishes_normally_never_counts_and_one_that_ends_just_after_cancel_does_not_leak_a_count() {
         let live = Arc::new(LiveWorkers::default());
-        let out = Run::new().job(|ctx| abandonable(ctx, Linger::counting(live.clone(), 0, 4, 4), |_ctx| Ok(1)));
+        let out = Run::new().job(|ctx| abandonable(ctx, Linger::counting(live.clone(), 4), |_ctx| Ok(1)));
         assert_eq!(out.unwrap(), 1);
         assert_eq!(live.count(), 0);
     }
 
     #[test]
-    fn a_search_of_a_host_with_too_many_stuck_threads_is_refused_with_the_way_out() {
-        let live = Arc::new(LiveWorkers::default());
-        let out = Run::new().job(|ctx| abandonable(ctx, Linger::counting(live.clone(), 4, 4, 4), |_ctx| Ok(1)));
-        let Err(JobError::Failed(m)) = out else { panic!("{out:?}") };
-        assert!(
-            m.contains("this computer still has 4 reads") && m.contains("Restarting Dyno clears it."),
-            "{m}"
-        );
-        assert_eq!(
-            Run::new()
-                .job(|ctx| abandonable(ctx, Linger::counting(live.clone(), 3, 4, 4), |_ctx| Ok(1)))
-                .unwrap(),
-            1
-        );
+    fn a_search_of_a_host_with_stuck_threads_is_refused_with_the_reason() {
+        let host = HostThreads {
+            host: "nas.local".into(),
+            live: Arc::new(LiveWorkers::default()),
+            refused: Some("made up".into()),
+        };
+        // Not even a look at the folder, which isn't there.
+        let t = paddock_testkit::private_tempdir().unwrap();
+        let q = query(&t.path().join("gone"), FinderMode::Large);
+        let out = Run::new().job(|ctx| run(ctx, &q, "s", Limits::default(), w(1), Linger::of(host, 4)));
+        assert!(matches!(&out, Err(JobError::Failed(why)) if why == "made up"), "{out:?}");
     }
 
     fn three_equal_files() -> (paddock_testkit::PrivateTemp, PathBuf, Vec<PathBuf>) {

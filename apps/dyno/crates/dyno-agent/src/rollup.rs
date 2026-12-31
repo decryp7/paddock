@@ -25,6 +25,11 @@ fn meta_key(t: Tier) -> String {
     format!("rollup.{}", t.step_ms())
 }
 
+/// The `meta` keys that say how far each level is summed up.
+pub(crate) fn marks() -> [String; LEVELS.len()] {
+    LEVELS.map(|(dest, _)| meta_key(dest))
+}
+
 /// Per-app sums over the minute in progress.
 #[derive(Default, Clone)]
 struct AppAccum {
@@ -278,12 +283,14 @@ mod tests {
             total: 100,
             free: 40,
             removable: false,
+            read_at: dyno_core::time::Timestamp(0),
         });
         let group = |name: &str, cpu: f32| AppGroup {
             id: name.into(),
             name: name.into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: Measured::Value(cpu),
             memory: Measured::Value(100),
             disk_bps: Measured::Value(0.0),
@@ -327,6 +334,7 @@ mod tests {
             name: "busy".into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: Measured::Value(50.0),
             memory: Measured::Value(100),
             disk_bps: Measured::Value(0.0),
@@ -374,6 +382,7 @@ mod tests {
             name: "busy".into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: Measured::Value(50.0),
             memory: Measured::Value(100),
             disk_bps: Measured::Value(0.0),
@@ -443,6 +452,7 @@ mod tests {
             name: "stuck".into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: Measured::Value(50.0),
             memory: Measured::Value(100),
             disk_bps: Measured::Value(0.0),
@@ -487,6 +497,7 @@ mod tests {
                 total: 100,
                 free: 40,
                 removable: false,
+                read_at: dyno_core::time::Timestamp(0),
             });
         }
         let apps = [AppGroup {
@@ -494,6 +505,7 @@ mod tests {
             name: "busy".into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: Measured::Value(50.0),
             memory: Measured::Value(100),
             disk_bps: Measured::Value(0.0),

@@ -1,6 +1,7 @@
 //! Host names for the addresses on the Network page: the request is parsed once into typed addresses (bounded,
 //! de-duplicated), the answer is a plain DTO. The resolver itself (the OS) and its cache live in the agent.
 
+use crate::metrics::Reading;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
@@ -13,8 +14,8 @@ pub const MAX_RESOLVE: usize = 64;
 pub struct HostName {
     /// The address as the page sent it.
     pub address: String,
-    /// Its name, or `None` when it has none or the lookup timed out.
-    pub name: Option<String>,
+    /// Its name. `None`: the name server knows none.
+    pub name: Reading<Option<String>>,
 }
 
 /// Parses the addresses the page wants names for: at most [`MAX_RESOLVE`], each a literal IP address, de-duplicated,

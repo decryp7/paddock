@@ -12,10 +12,12 @@ publish = false
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [[bin]]
-name = "dyno-bench-gpu"
+name = "paddock-dyno-bench-gpu"
 path = "src/main.rs"
 
 [dependencies]
+# The answer to `--self-test`, which the package's check asks of every program in it.
+paddock-proc = { path = "../../../../crates/paddock-proc" }
 dyno-core.workspace = true
 # The output lines, heartbeat, repetition driver and clock the CPU runner uses (ER-22: one copy).
 dyno-bench.workspace = true

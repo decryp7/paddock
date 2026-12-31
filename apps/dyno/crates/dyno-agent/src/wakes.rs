@@ -10,14 +10,17 @@ use crate::agent::{lock, now, Shared};
 use dyno_core::jobs::JobSpec;
 use dyno_core::ports::PlatformError;
 use dyno_core::power::awake::{AwakeScope, AwakeSpec, AwakeUntil};
+use dyno_core::power::planned::Due;
 use dyno_core::power::schedule::{
-    advance, armed, fire, tag_of, validate, DynoJob, Fire, LastRun, RowState, WakeInput, WakeRoute, WakeRouteState, WakeRow, WakeSchedule,
-    WakesView,
+    advance, armed, fire, has_moved, tag_of, validate, DynoJob, LastRun, RowState, WakeInput, WakeRoute, WakeRouteState, WakeRow,
+    WakeSchedule, WakesView,
 };
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::Timestamp;
 use dyno_core::wake::{WakeEntry, WakeScheduler, WakeTag};
+use paddock_jobs::JobError;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -49,14 +52,52 @@ fn internal(m: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Internal, m)
 }
 
+/// A wake that may have stayed in the system.
+struct Left {
+    why: String,
+    /// The last one that was planned; it does no more after that. `None`: that is not known.
+    until: Option<Timestamp>,
+}
+
+/// What to say of a wake that stayed. It is forgotten when its time is over.
+fn still_left(left: &mut Option<Left>, now: Timestamp) -> Result<(), JobError> {
+    match left {
+        Some(Left { until: Some(until), .. }) if *until <= now => *left = None,
+        Some(Left { why, .. }) => {
+            return Err(JobError::Failed(format!(
+                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time. \
+                 You can quit Dyno and delete it all the same."
+            )))
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+/// While the helper leaves; however that ends, it is over then.
+struct Leaves<'a>(&'a AtomicBool);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The scheduled wakes.
 pub struct WakeCentre {
     local: Option<Arc<dyn WakeScheduler>>,
     helper: Arc<dyn HelperRoute>,
+    /// Why the wake of a schedule isn't set, by its number. The row says it.
     failures: Mutex<HashMap<u32, String>>,
+    /// What went into the log last about each thing that is tried again and again, so that it stands there once.
+    said: Mutex<HashMap<&'static str, String>>,
     /// Held by every change of the saved schedules and every sync of the OS wakes, from the first read to the last write: a sync that
     /// listed the OS wakes after a change had been saved, with the schedules it read before, cancelled the changed schedule's wake.
     exclusive: Mutex<()>,
+    /// The helper is on its way out, so nothing is set through it.
+    leaves: AtomicBool,
+    /// Why a wake may still be set by a helper that is gone.
+    left: Mutex<Option<Left>>,
     wait: (Mutex<bool>, Condvar),
 }
 
@@ -67,7 +108,10 @@ impl WakeCentre {
             local,
             helper,
             failures: Mutex::new(HashMap::new()),
+            said: Mutex::new(HashMap::new()),
             exclusive: Mutex::new(()),
+            leaves: AtomicBool::new(false),
+            left: Mutex::new(None),
             wait: (Mutex::new(false), Condvar::new()),
         }
     }
@@ -134,11 +178,47 @@ impl WakeCentre {
         }
     }
 
+    /// Who sets the wakes now, or why nobody can. That stands in the log.
     fn scheduler(&self) -> Option<(&dyn WakeScheduler, WakeRoute)> {
-        match &self.local {
-            Some(l) => Some((&**l, WakeRoute::Agent)),
-            None => self.helper.ready().ok().map(|()| (self.helper.wakes(), WakeRoute::Helper)),
+        let Some(local) = &self.local else {
+            if self.leaves.load(Ordering::SeqCst) {
+                return None;
+            }
+            let ready = self.helper.ready().map_err(|need| match need {
+                HelperNeed::NotIncluded(why) | HelperNeed::TurnOn(why) => why,
+            });
+            return self
+                .went("no wake can be set or cancelled", ready)
+                .map(|()| (self.helper.wakes(), WakeRoute::Helper));
+        };
+        Some((&**local, WakeRoute::Agent))
+    }
+
+    /// What came of `what`, which is tried again and again. Why it failed goes into the log, once for each reason.
+    fn went<T>(&self, what: &'static str, came: Result<T, impl ToString>) -> Option<T> {
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        match came {
+            Ok(value) => {
+                said.remove(what);
+                Some(value)
+            }
+            Err(e) => {
+                let why = e.to_string();
+                if said.get(what) != Some(&why) {
+                    log::warn!(target: "dyno_agent::wakes", "{what}: {why}");
+                    said.insert(what, why);
+                }
+                None
+            }
         }
+    }
+
+    fn fails(&self, id: u32, why: String) -> Option<String> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).insert(id, why)
+    }
+
+    fn schedules_or_said(&self, shared: &Shared) -> Option<Vec<WakeSchedule>> {
+        self.went("the schedules could not be read", self.schedules(shared).map_err(|e| e.message))
     }
 
     /// The Schedule tab's data.
@@ -178,7 +258,7 @@ impl WakeCentre {
         let _one_at_a_time = self.exclusive();
         let saved = self.schedules(shared)?;
         let devices = shared.wol.device_ids(shared)?;
-        let valid = validate(&input, &saved, &devices).map_err(bad)?;
+        let valid = validate(&input, &saved, &devices).map_err(|e| bad(e.why))?;
         let zone = lock(&shared.core).zone.clone();
         let mut s = armed(&valid, now(), &*zone);
         let adding = s.id == 0;
@@ -210,7 +290,9 @@ impl WakeCentre {
 
     fn cancel_os(&self, id: u32) {
         let Some((sched, _)) = self.scheduler() else { return };
-        let Ok(tag) = WakeTag::parse(&tag_of(id)) else { return };
+        let Some(tag) = self.went("a schedule has no tag", WakeTag::parse(&tag_of(id)).map_err(|e| e.0)) else {
+            return;
+        };
         if let Err(e) = sched.cancel(&tag) {
             log::warn!(target: "dyno_agent::wakes", "the OS wake of schedule {id} could not be cancelled: {e}");
         }
@@ -223,7 +305,9 @@ impl WakeCentre {
             self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             return;
         };
-        let Ok(tag) = WakeTag::parse(&tag_of(id)) else { return };
+        let Some(tag) = self.went("a schedule has no tag", WakeTag::parse(&tag_of(id)).map_err(|e| e.0)) else {
+            return;
+        };
         let result: Result<(), PlatformError> = match (s.enabled, s.next_at) {
             (true, Some(at)) => sched.schedule(&tag, at.0.div_euclid(1000)),
             _ => sched.cancel(&tag).map(|_| ()),
@@ -241,10 +325,73 @@ impl WakeCentre {
         }
     }
 
+    /// Does the `work` that takes the helper away. The wakes that it set would stay in the system, so they go first, and none is set until the
+    /// work is over. The schedules stay. `is_there`: whether there is a helper to begin with.
+    ///
+    /// # Errors
+    /// The work failed, or the helper is gone and a wake may still be set. That stays the answer until a helper has cleared them or the last
+    /// one is over.
+    pub fn without_any<T>(&self, shared: &Shared, is_there: bool, work: impl FnOnce() -> Result<T, JobError>) -> Result<T, JobError> {
+        let _leaves = Leaves(&self.leaves);
+        {
+            let _one_at_a_time = self.exclusive();
+            if is_there {
+                self.clears(shared);
+            }
+            self.leaves.store(true, Ordering::SeqCst);
+        }
+        let done = work()?;
+        still_left(&mut self.left.lock().unwrap_or_else(PoisonError::into_inner), now()).map(|()| done)
+    }
+
+    /// [`clear`](Self::clear), and what stays is remembered.
+    fn clears(&self, shared: &Shared) {
+        let left = self.clear(shared).err().map(|why| {
+            log::warn!(target: "dyno_agent::wakes", "the helper goes, and a wake may still be set: {why}");
+            let planned = self
+                .schedules(shared)
+                .inspect_err(|e| log::warn!(target: "dyno_agent::wakes", "{}", e.message));
+            let last = |all: Vec<WakeSchedule>| all.iter().filter(|s| s.enabled).filter_map(|s| s.next_at).max();
+            Left {
+                why,
+                // conformance: dropped-error — said in the log above; then the last one's time is not known
+                until: planned.ok().and_then(last),
+            }
+        });
+        *self.left.lock().unwrap_or_else(PoisonError::into_inner) = left;
+    }
+
+    /// Takes away every wake that the helper set, and looks whether they are gone.
+    fn clear(&self, shared: &Shared) -> Result<(), String> {
+        if self.local.is_some() {
+            // The agent sets them itself.
+            return Ok(());
+        }
+        if let Err(HelperNeed::NotIncluded(why) | HelperNeed::TurnOn(why)) = self.helper.ready() {
+            // It doesn't answer. Where nothing is planned, nothing is set.
+            let planned = self.schedules(shared).map_err(|e| e.message)?;
+            let may_be = |s: &WakeSchedule| s.enabled && s.next_at.is_some_and(|at| at > now());
+            return if Self::enabled(shared) && planned.iter().any(may_be) {
+                Err(why)
+            } else {
+                Ok(())
+            };
+        }
+        let sets = self.helper.wakes();
+        let pending = || sets.list().map_err(|e| e.to_string());
+        for wake in pending()? {
+            sets.cancel(&wake.tag).map_err(|e| e.to_string())?;
+        }
+        match pending()?.len() {
+            0 => Ok(()),
+            left => Err(format!("The system still has {left} of them.")),
+        }
+    }
+
     /// Sets every OS wake from the saved schedules and cancels Dyno's wakes that no schedule owns (after a restart, a removal).
     pub fn sync_all(&self, shared: &Shared) {
         let _one_at_a_time = self.exclusive();
-        let Ok(all) = self.schedules(shared) else { return };
+        let Some(all) = self.schedules_or_said(shared) else { return };
         let on = Self::enabled(shared);
         let zone = lock(&shared.core).zone.clone();
         for s in &all {
@@ -252,7 +399,7 @@ impl WakeCentre {
                 return;
             }
             let mut s = s.clone();
-            let newly_armed = on && s.enabled && s.next_at.is_none();
+            let newly_armed = on && s.enabled && (s.next_at.is_none() || has_moved(&s, now(), &*zone));
             if newly_armed {
                 s = armed(&s, now(), &*zone);
             }
@@ -264,7 +411,10 @@ impl WakeCentre {
             // start arms it again, never a saved time the OS does not have.
             self.sync_one(&for_os);
             if newly_armed {
-                let _ = self.save(shared, &mut s);
+                if let Err(e) = self.save(shared, &mut s) {
+                    log::error!(target: "dyno_agent::wakes", "schedule {}: its next time is not saved: {}", s.id, e.message);
+                    self.fails(s.id, format!("Its next time could not be saved. {}", e.message));
+                }
             }
         }
         if shared.stopped() {
@@ -278,12 +428,31 @@ impl WakeCentre {
                         if shared.stopped() {
                             return;
                         }
-                        let _ = sched.cancel(&tag);
+                        if let Err(e) = sched.cancel(&tag) {
+                            log::warn!(target: "dyno_agent::wakes", "the wake {} that no schedule owns could not be cancelled: {e}", tag.as_str());
+                        }
                     }
                 }
                 Err(e) => log::warn!(target: "dyno_agent::wakes", "the pending OS wakes could not be listed: {e}"),
             }
         }
+    }
+
+    /// The computer is in another time zone now, and the wake comes at the chosen time there. Says whether the page has something new.
+    /// Saved first: at the next start the system's wake is set from what is saved.
+    fn arms_anew(&self, shared: &Shared, mut s: WakeSchedule) -> bool {
+        if let Err(e) = self.save(shared, &mut s) {
+            let why = format!("The time zone changed, and its next time could not be saved. {}", e.message);
+            let known = self.fails(s.id, why.clone());
+            if known.as_ref() == Some(&why) {
+                return false;
+            }
+            log::error!(target: "dyno_agent::wakes", "schedule {}: {why}", s.id);
+            return true;
+        }
+        log::info!(target: "dyno_agent::wakes", "schedule {}: the time zone changed; next wake {:?}", s.id, s.next_at.map(|t| t.0 / 1000));
+        self.sync_one(&s);
+        true
     }
 
     /// One look at the schedules at `at`: acts on what is due, skips what was missed, and arms the next occurrence.
@@ -292,39 +461,62 @@ impl WakeCentre {
             return;
         }
         let _one_at_a_time = self.exclusive();
-        let Ok(all) = self.schedules(shared) else { return };
+        let Some(all) = self.schedules_or_said(shared) else { return };
         let zone = lock(&shared.core).zone.clone();
         let mut acted = false;
         for s in all {
             if shared.stopped() {
                 return;
             }
+            if has_moved(&s, at, &*zone) {
+                acted |= self.arms_anew(shared, armed(&s, at, &*zone));
+                continue;
+            }
             let what = fire(&s, at);
-            if what == Fire::NotYet {
+            if what == Due::NotYet {
                 continue;
             }
             let mut next = advance(&s, at, &*zone);
-            // The OS wake for the next time first (a helper call the stop does not wait for). A stop during it leaves the schedule
-            // as it was, still due, so the next start acts on it and arms it again.
-            self.sync_one(&next);
-            // Then the actions and the saved next time together, behind the stop gate: a stop either waits for both or finds
-            // neither started.
-            let Some(_pass) = shared.stop_gate.enter() else { return };
+            // The saved next time and the actions together, behind the stop gate: a stop either waits for both or finds neither started.
+            let Some(pass) = shared.stop_gate.enter() else { return };
             if shared.stopped() {
                 return;
             }
+            // Saved before it acts: a schedule that stays due in the store would act again at every look.
             let summary = match what {
-                Fire::Run => self.run_actions(shared, &s),
-                _ => "Missed: the computer was off or Dyno was not running then.".to_string(),
+                Due::Now => "Begun. How it ended is not known: Dyno stopped or could not save it.",
+                _ => "Missed: the computer was off or Dyno was not running then.",
             };
-            log::info!(target: "dyno_agent::wakes", "schedule {} due: {}", s.id, summary);
-            next.last_run = Some(LastRun { at, summary });
-            if self.save(shared, &mut next).is_ok() {
-                acted = true;
+            next.last_run = Some(LastRun {
+                at,
+                summary: summary.into(),
+            });
+            if let Err(e) = self.save(shared, &mut next) {
+                let why = format!("It is due and has not acted. {}", e.message);
+                let known = self.fails(s.id, why.clone());
+                if known.as_ref() != Some(&why) {
+                    log::error!(target: "dyno_agent::wakes", "schedule {}: {why}", s.id);
+                    acted = true;
+                }
+                continue;
             }
+            acted = true;
+            if what == Due::Now {
+                let summary = self.run_actions(shared, &s);
+                next.last_run = Some(LastRun { at, summary });
+                if let Err(e) = self.save(shared, &mut next) {
+                    log::error!(target: "dyno_agent::wakes", "schedule {}: how it ended is not saved: {}", s.id, e.message);
+                }
+            }
+            log::info!(target: "dyno_agent::wakes", "schedule {} due: {:?}", s.id, next.last_run.as_ref().map(|r| &r.summary));
+            drop(pass);
+            // The OS wake for the next time last: a helper call that the stop does not wait for. After a stop before it, the next start sets
+            // every OS wake from what is saved.
+            self.sync_one(&next);
         }
         if acted {
-            let _ = self.changed(shared);
+            let told = self.changed(shared).map(drop);
+            self.went("the windows could not be told of the schedules", told.map_err(|e| e.message));
         }
     }
 
@@ -444,5 +636,26 @@ pub fn run(shared: &Arc<Shared>) {
             break;
         }
         shared.wakes.tick(shared, now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_that_was_left_is_over_after_its_time_and_never_when_that_is_not_known() {
+        let mut left = Some(Left {
+            why: "The system keeps it.".into(),
+            until: Some(Timestamp(1_000)),
+        });
+        assert!(still_left(&mut left, Timestamp(999)).is_err());
+        assert!(still_left(&mut left, Timestamp(1_000)).is_ok() && left.is_none());
+        assert!(still_left(&mut left, Timestamp(999)).is_ok(), "it was forgotten");
+        left = Some(Left {
+            why: String::new(),
+            until: None,
+        });
+        assert!(still_left(&mut left, Timestamp(i64::MAX)).is_err());
     }
 }

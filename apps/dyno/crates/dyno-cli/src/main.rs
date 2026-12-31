@@ -1,12 +1,19 @@
 //! The `dyno` program.
 fn main() {
+    if let Some(code) = paddock_proc::self_test::handle(dyno_core::names::COMMAND, env!("CARGO_PKG_VERSION"), &[]) {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The agent's own commands (`dyno agent --version`, `dyno agent service install`) with this console and the agent's exit code.
     if let Some(rest) = dyno_cli::agent_args(&args) {
         std::process::exit(run_agent(rest));
     }
     if dyno_cli::is_mcp(&args) {
-        let code = dyno_cli::run_mcp(&args, std::env::var(dyno_cli::MCP_KEY_VAR).ok(), &mut std::io::stderr().lock());
+        let code = dyno_cli::run_mcp(
+            &args,
+            std::env::var(dyno_core::names::MCP_KEY_VARIABLE).ok(),
+            &mut std::io::stderr().lock(),
+        );
         std::process::exit(code);
     }
     let env = match dyno_cli::Env::from_process() {
@@ -25,7 +32,7 @@ fn main() {
 /// output, but a console program that starts it and waits does.
 fn run_agent(args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
-        Ok(p) => p.with_file_name(if cfg!(windows) { "dyno-agent.exe" } else { "dyno-agent" }),
+        Ok(p) => p.with_file_name(dyno_core::names::file_name(dyno_core::names::AGENT)),
         Err(e) => {
             eprintln!("dyno: cannot find the agent program ({e})");
             return 1;

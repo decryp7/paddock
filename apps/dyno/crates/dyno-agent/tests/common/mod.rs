@@ -16,6 +16,7 @@ pub fn full_disk_sample() -> dyno_core::metrics::SystemSample {
         total: 100 << 30,
         free: 2 << 30,
         removable: false,
+        read_at: dyno_core::time::Timestamp(0),
     }];
     s
 }
@@ -23,7 +24,7 @@ pub fn full_disk_sample() -> dyno_core::metrics::SystemSample {
 /// The first alarm the agent lists, waiting for it to be raised (bounded: 10 s).
 pub fn wait_for_alarm(peer: &BodyPeer<Message>) -> dyno_core::alarms::Alarm {
     for _ in 0..100 {
-        let Reply::Alarms(list) = ask(
+        let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms: list, .. }) = ask(
             peer,
             Request::Alarms {
                 filter: Default::default(),

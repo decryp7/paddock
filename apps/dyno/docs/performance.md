@@ -36,6 +36,20 @@ Dyno has two things called "bench":
 
 ## Results (newest first)
 
+### 2026-12-31, reading the details of a process again while they are open (roadmap 937)
+
+- **What:** one answer to `ProcessDetails` (files, parents, libraries, signature), to decide how often the open panel may ask again.
+- **Where:** `feat/dyno-gpui-processes` at `946aa6fd7e`, a test build that was not kept, Apple M4 Pro (14 cores), macOS 27.3.1, 1-minute load 9. Every process of
+  the account that ran: 738.
+
+| Reading | Median | 90th percentile | Longest |
+|---|---|---|---|
+| The first of a process | 12.7 ms | 16.7 ms | 132 ms |
+| Again | 0.93 ms | 3.2 ms | 116 ms |
+| The whole process list, for comparison | 25.6 ms | | |
+
+- **Decision:** the panel asks every 5 seconds. **Not measured:** Windows and Linux.
+
 ### 2026-11-19, tick state with 5,000 alarms (ADR 0108 WP-1 review)
 
 - **What:** the cost of the store-writer contract (Dyno ADR 0008, "Store writers") on the sampler's path, under the core
@@ -521,3 +535,11 @@ the pipe). The period is a constant, not yet a Setting with an "Auto" default (t
 - **Reading:** the walk and the first WMI call are tens of seconds and seconds on a cold first read: neither runs on the sampling path, and the startup source
   needs a time bound, progress and Cancel (ADR 0033 WP-5). The timed code is PowerShell calling the Task Scheduler COM service and WMI (native on Arm64), so these are
   neither upper nor lower bounds for the Rust reader; a used machine has more tasks. Re-measure from the reader itself, interactively, in WP-3 and WP-5.
+
+## The earlier Dyno's history, copied once (roadmap 937, 2026-12-31)
+
+- **Commit:** `feat/dyno-gpui-history` (the commit that adds this block).
+- **Machine:** Mac mini M4 Pro, macOS 27.3, 1-minute load about 60 to 100 from other agents (an indication only); debug test build, one sample.
+- **What:** `old_history::take_over` from a made-up database of 134 MiB: 17,280 raw, 20,160 minute, 8,760 quarter-hour and 17,520 hour points of
+  600 bytes, as many rows with cores, 800,000 app minutes and 20 recordings of 1 MB.
+- **Result:** **0.67 s**, in one transaction. So it runs at the agent's start, before the first measurement, without a phase of its own.

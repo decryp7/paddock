@@ -258,6 +258,8 @@ pub struct GeoReader {
     asn: Option<Reader<Vec<u8>>>,
     /// Build time of the country database, seconds since the epoch.
     pub built: Option<u64>,
+    #[cfg(any(test, feature = "test-support"))]
+    made_up: Vec<(IpAddr, GeoTag)>,
 }
 
 impl GeoReader {
@@ -267,17 +269,37 @@ impl GeoReader {
             built: country.as_ref().map(|(_, i)| i.build_epoch),
             country: country.map(|c| c.0),
             asn: asn.map(|a| a.0),
+            #[cfg(any(test, feature = "test-support"))]
+            made_up: Vec::new(),
+        }
+    }
+
+    /// Knows only these addresses: a test has no database.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn made_up(built: u64, places: Vec<(IpAddr, GeoTag)>) -> GeoReader {
+        GeoReader {
+            built: Some(built),
+            made_up: places,
+            ..GeoReader::default()
         }
     }
 
     /// Whether any database is loaded.
     pub fn is_on(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.made_up.is_empty() {
+            return true;
+        }
         self.country.is_some() || self.asn.is_some()
     }
 }
 
 impl GeoLookup for GeoReader {
     fn lookup(&self, ip: &IpAddr) -> Option<GeoTag> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((_, tag)) = self.made_up.iter().find(|(of, _)| of == ip) {
+            return Some(tag.clone());
+        }
         // A file that passed the full check cannot panic here; one opened with the cheap check might be damaged on disk.
         guarded(|| self.lookup_unguarded(ip)).flatten()
     }

@@ -2,7 +2,10 @@
 //! built from them, the filters the page asks for and the tracker that notices new listeners and new remote hosts.
 //! Pure: the agent passes rows, the process table and the time in as values.
 
+use crate::metrics::Reading;
+use crate::network_traffic::Traffic;
 use crate::process::ProcessSample;
+use crate::read_at::ReadAt;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -101,11 +104,16 @@ pub enum Exposure {
     Interface,
 }
 
+/// An address that only this computer reaches. An IPv6 socket gives an IPv4 address as `::ffff:127.0.0.1`, which is the same one.
+fn is_loopback(ip: &IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
 /// Classifies a bound address.
 pub fn exposure(addr: &IpAddr) -> Exposure {
-    if addr.is_loopback() {
+    if is_loopback(addr) {
         Exposure::Loopback
-    } else if addr.is_unspecified() {
+    } else if addr.to_canonical().is_unspecified() {
         Exposure::AllInterfaces
     } else {
         Exposure::Interface
@@ -124,7 +132,7 @@ pub enum Owner {
         pid: u32,
         /// Executable name.
         name: String,
-        /// Full path, when readable.
+        /// Full path. `None`: it could not be read, or it has none (a thread of the kernel).
         path: Option<String>,
     },
     /// The OS did not say, or the process is gone; the reason says why and what would help.
@@ -212,7 +220,7 @@ fn owner_of(pid: Option<u32>, names: &HashMap<u32, (&str, Option<&str>)>) -> Own
                 path: path.map(str::to_string),
             },
             None => Owner::Unknown {
-                reason: format!("Process {pid} is not in the process list any more."),
+                reason: format!("Process {pid} is not in the list of processes."),
             },
         },
         None => Owner::Unknown {
@@ -270,6 +278,7 @@ pub struct ConnectionRow {
     /// When Dyno first saw this connection.
     pub first_seen: Option<Timestamp>,
     /// The ISO country the location database gives the remote address, when one is loaded and knows it (public addresses only).
+    /// `None`: the address is not a public one, the database is off, or it doesn't know the address.
     #[serde(default)]
     pub country: Option<String>,
     /// The names of the user's lists that flag the remote address (empty: none does). A flag is a hint, not proof.
@@ -294,9 +303,6 @@ pub struct NetworkQuery {
     /// Only connections to this country (ISO code, from the location database): what a click on the map asks for.
     #[serde(default)]
     pub country: Option<String>,
-    /// A person pressed "Try again" on the owners' source line: ask the helper now even if it was left alone after a failure.
-    #[serde(default)]
-    pub retry_helper: bool,
 }
 
 impl NetworkQuery {
@@ -324,10 +330,10 @@ fn owner_text(o: &Owner) -> (String, String) {
 }
 
 /// What the page shows.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkSnapshot {
-    /// When it was read.
+    /// When the sockets were read.
     pub at: Timestamp,
     /// Listening ports.
     pub listeners: Vec<ListenerRow>,
@@ -339,19 +345,30 @@ pub struct NetworkSnapshot {
     pub unknown_owners: u32,
     /// Why the table may be incomplete, when the OS refused part of the read.
     pub note: Option<String>,
-    /// Bytes per second per program, where the OS gives them cheaply (macOS); empty otherwise.
-    pub traffic: Vec<crate::network_traffic::TrafficRow>,
-    /// Why `traffic` is empty (one plain sentence), or `None` when it is available.
-    pub traffic_note: Option<String>,
-    /// Who read the per-program traffic.
-    #[serde(default)]
-    pub traffic_via: crate::read_via::ReadVia,
-    /// What other accounts' programs moved together, for a caller who may not see them one by one (the helper's scoping).
-    #[serde(default)]
-    pub traffic_others: Option<crate::network_traffic::OthersTraffic>,
+    /// What each program moved. It is read less often than the sockets and has a time of its own. Before the first reading it says so.
+    pub traffic: Reading<ReadAt<Traffic>>,
     /// Who read the socket owners.
     #[serde(default)]
     pub owners_via: crate::read_via::ReadVia,
+}
+
+/// What stands in place of the traffic until it was read once.
+pub const TRAFFIC_IS_READ: &str = "Reading traffic per program...";
+
+impl Default for NetworkSnapshot {
+    /// Nothing, as of the time 0.
+    fn default() -> Self {
+        NetworkSnapshot {
+            at: Timestamp::default(),
+            listeners: Vec::new(),
+            connections: Vec::new(),
+            truncated: 0,
+            unknown_owners: 0,
+            note: None,
+            traffic: Reading::unavailable(TRAFFIC_IS_READ),
+            owners_via: crate::read_via::ReadVia::Local,
+        }
+    }
 }
 
 /// Builds the view: names owners from `processes`, applies `query`, sorts (listeners by port, connections by program) and
@@ -411,7 +428,7 @@ pub fn build_with_geo(
                 });
             }
             (Some((ip, port)), state) => {
-                if ip.is_loopback() && !query.show_loopback {
+                if is_loopback(ip) && !query.show_loopback {
                     continue;
                 }
                 if query.exposed_only || query.state.is_some_and(|s| s != state) {
@@ -434,7 +451,7 @@ pub fn build_with_geo(
                     local_port: r.local_port,
                     remote: ip.to_string(),
                     remote_port: *port,
-                    remote_is_loopback: ip.is_loopback(),
+                    remote_is_loopback: is_loopback(ip),
                     lookup_ok: crate::ip_lookup::is_public(ip),
                     state,
                     state_label: state.label().into(),
@@ -464,12 +481,7 @@ pub fn build_with_geo(
         connections,
         truncated: u32::try_from(truncated).unwrap_or(u32::MAX),
         unknown_owners: unknown,
-        note: None,
-        traffic: Vec::new(),
-        traffic_note: None,
-        traffic_via: crate::read_via::ReadVia::Local,
-        traffic_others: None,
-        owners_via: crate::read_via::ReadVia::Local,
+        ..NetworkSnapshot::default()
     }
 }
 
@@ -604,7 +616,7 @@ impl Tracker {
                     live_c.insert(key, first.unwrap_or(now));
                     if let Some(pid) = r.pid {
                         let fresh = self.hosts.insert((pid, *ip));
-                        if fresh && self.primed && !ip.is_loopback() && state == SocketState::Established {
+                        if fresh && self.primed && !is_loopback(ip) && state == SocketState::Established {
                             events.push(NetEvent::NewRemoteHost {
                                 program: program(r.pid),
                                 host: ip.to_string(),
@@ -716,6 +728,34 @@ mod tests {
         assert_eq!(exposure(&v4(0, 0, 0, 0)), Exposure::AllInterfaces);
         assert_eq!(exposure(&IpAddr::V6(Ipv6Addr::UNSPECIFIED)), Exposure::AllInterfaces);
         assert_eq!(exposure(&v4(10, 0, 0, 2)), Exposure::Interface);
+        let through_ipv6 = |a, b, c, d| IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped());
+        assert_eq!(exposure(&through_ipv6(127, 0, 0, 1)), Exposure::Loopback);
+        assert_eq!(exposure(&through_ipv6(0, 0, 0, 0)), Exposure::AllInterfaces);
+        assert_eq!(exposure(&through_ipv6(10, 0, 0, 2)), Exposure::Interface);
+    }
+
+    /// A program with an IPv6 socket that talks to this computer over IPv4.
+    #[test]
+    fn a_peer_on_this_computer_is_none_of_the_network_in_its_ipv6_form_either() {
+        let here = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+        let mut row = rows().into_iter().find(|r| r.remote.is_some()).unwrap();
+        row.remote = Some((here, 5432));
+        let shown = |show_loopback| {
+            let query = NetworkQuery {
+                show_loopback,
+                ..NetworkQuery::default()
+            };
+            build(Timestamp(5), std::slice::from_ref(&row), &procs(), &query, &Tracker::new()).connections
+        };
+        assert!(shown(false).is_empty());
+        assert!(shown(true)[0].remote_is_loopback);
+        // It isn't told as a new host either.
+        let mut seen = Tracker::new();
+        seen.update(Timestamp(1), &[], &procs());
+        let news = seen.update(Timestamp(2), &[conn(here, 5432, Some(10), SocketState::Established)], &procs());
+        assert_eq!(news, []);
+        let away = conn(v4(192, 0, 2, 9), 5432, Some(10), SocketState::Established);
+        assert_eq!(seen.update(Timestamp(3), &[away], &procs()).len(), 1);
     }
 
     #[test]

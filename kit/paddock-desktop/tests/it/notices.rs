@@ -588,3 +588,26 @@ fn the_system_gets_a_message_with_its_buttons_and_gives_it_back_when_it_is_over(
     let left = cx.delivered_system_notifications();
     assert!(left.iter().all(|n| n.tag.as_ref() != "2:disk"));
 }
+
+/// A message that must not be missed needs an open window, and one that comes to the front when the person isn't in it.
+#[gpui::test]
+fn a_program_knows_whether_its_messages_stand_in_a_window(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let (can, in_front) = (|| app.cx.read(notices::in_a_window), || app.cx.read(notices::in_front));
+    assert!(can());
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.cx.run_until_parked();
+    assert!(in_front());
+    // It is minimised, and comes back.
+    let main = VisualTestContext::from_window(app.main().window(), &app.cx);
+    for (visibility, seen) in [(WindowVisibility::Hidden, false), (WindowVisibility::Visible, true)] {
+        main.simulate_visibility_change(visibility);
+        app.cx.run_until_parked();
+        assert_eq!((can(), in_front()), (true, seen), "{visibility:?}");
+    }
+    app.go_away();
+    assert!(can() && !in_front());
+    app.main().vanish();
+    app.cx.run_until_parked();
+    assert!(!can());
+}

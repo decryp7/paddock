@@ -22,17 +22,21 @@ The `.deb` of the web version depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and
 ## 2. Install
 
 ```sh
+sudo apt remove dyno                             # only when the earlier Dyno (1.x) is installed
 sudo apt install ./Dyno_<version>_amd64.deb      # or run the AppImage
 ```
 
-Open Dyno; **Launch at login** is on by default (Settings can turn it off) and the first run installs a systemd **user** unit
-(`~/.config/systemd/user/dyno-agent.service`: `Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
+On Debian and Ubuntu remove the earlier Dyno first (`sudo apt remove dyno`), because both packages hold `/usr/bin/dyno`. Your measurements and
+settings stay in your home folder, and the new Dyno takes them over at its first start.
+
+Open Dyno. **Launch at login** is off until you turn it on in Settings; then Dyno installs a systemd **user** unit
+(`~/.config/systemd/user/paddock-dyno-agent.service`: `Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
 `IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `MemoryHigh=256M`) and enables it with `systemctl --user enable --now`. No root is needed. To keep the
 agent measuring when nobody is logged in, run `loginctl enable-linger $USER` once; that is your decision, Dyno never runs it.
 
 Registering, updating and removing the unit is the shared service manager's (`paddock_service::Manager` over its systemd backend, ADR 0056): the unit
-is written again once after an update when its text changed, and what you switched yourself is never undone. If you ran `systemctl --user disable dyno-agent`,
-Dyno leaves the unit disabled and says which command switches it on (`systemctl --user enable --now dyno-agent.service`); a unit you stopped is
+is written again once after an update when its text changed, and what you switched yourself is never undone. If you ran `systemctl --user disable paddock-dyno-agent`,
+Dyno leaves the unit disabled and says which command switches it on (`systemctl --user enable --now paddock-dyno-agent.service`); a unit you stopped is
 left stopped until the next start of Dyno brings back what **Quit and stop measuring** stopped. Without lingering the user's systemd
 manager, and so the agent, ends with your last logout (the unit stays enabled and starts at the next login).
 
@@ -43,12 +47,12 @@ The tray needs a status-notifier host (GNOME: the AppIndicator extension, packag
 ## 3. Verify
 
 ```sh
-dyno-agent status                                   # running: pid …, version …, protocol …
-dyno-agent service status                           # installed, running
-systemctl --user status dyno-agent                  # active (running)
-journalctl --user -u dyno-agent -f                  # the agent's output
-dyno-agent once | head -30                          # one measurement as JSON
-dyno-agent bench 25 processes                       # Dyno's own CPU (share of ONE core) and memory
+paddock-dyno-agent status                                   # running: pid …, version …, protocol …
+paddock-dyno-agent service status                           # installed, running
+systemctl --user status paddock-dyno-agent                  # active (running)
+journalctl --user -u paddock-dyno-agent -f                  # the agent's output
+paddock-dyno-agent once | head -30                          # one measurement as JSON
+paddock-dyno-agent bench 25 processes                       # Dyno's own CPU (share of ONE core) and memory
 ```
 
 ### Verifying the Linux adapters
@@ -71,15 +75,15 @@ in OrbStack or Docker) are removed; no container or VM runs on this Mac (user de
 ## After updating Dyno
 
 Install the new package; the app asks the old agent to exit and `Restart=always` starts the new one. If the unit points at a
-removed AppImage path, `dyno-agent service ensure` rewrites it (a unit you disabled stays disabled; `dyno-agent service install` says what to run).
+removed AppImage path, `paddock-dyno-agent service ensure` rewrites it (a unit you disabled stays disabled; `paddock-dyno-agent service install` says what to run).
 
 ## Logs and files
 
-`~/.local/share/dyno` (`dyno.db`, `settings.json`, `agent.json`, `logs/app.log`), the agent's output in the user journal.
+`~/.local/share/paddock-dyno/agent` (`dyno.db`, `settings.json`, `agent.json`, `logs/app.log`), the agent's output in the user journal.
 
 ## What Dyno can read without root
 
-Dyno installs no helper and no system service unless you turn on Administrator readings (the `.deb` ships `dyno-helper.service` disabled, with a polkit rule; the AppImage has no helper). With `hidepid=0` (the default) `/proc` gives CPU and owner for every
+Dyno installs no helper and no system service unless you turn on Administrator readings (the `.deb` ships `paddock-dyno-helper.service` disabled, with a polkit rule; the AppImage has no helper). With `hidepid=0` (the default) `/proc` gives CPU and owner for every
 process (memory for other accounts' processes is resident memory only, which overstates shared memory, so it says *Unavailable* with that reason); disk I/O and the program path need ptrace rights, so for system processes and other accounts they say *Unavailable: Linux
 shows this only for your own processes*. System processes (uid below `UID_MIN` in `/etc/login.defs`, default 1000) are listed one
 by one; other accounts' processes are one **Other users** row with the number of processes and CPU. With `hidepid=1` or `2` the
@@ -89,18 +93,18 @@ Dyno 1.0 runs only with your own rights; elevation is planned for 1.1 (ADR 0022)
 
 ## Benchmarks (ADR 0030, work package B2)
 
-The benchmark runner (`dyno-bench`) is started on a click, never on its own. On Linux with a systemd user manager it runs as a
+The benchmark runner (`paddock-dyno-bench`) is started on a click, never on its own. On Linux with a systemd user manager it runs as a
 named transient unit, outside the agent's cgroup and nice value, so its result is the machine's speed and not the agent's
 lowered share:
 
 ```
-systemd-run --user --unit=dyno-bench-<run id>-<kind> --collect --wait --pipe --service-type=exec -- dyno-bench <kind> ... --wait-go
+systemd-run --user --unit=paddock-dyno-bench-<run id>-<kind> --collect --wait --pipe --service-type=exec -- paddock-dyno-bench <kind> ... --wait-go
 ```
 
 - Cancel, "Not responding" Cancel, a safety stop (the computer switched to battery without consent) and the agent's shutdown all
-  run `systemctl --user stop dyno-bench-<run id>-<kind>.service`; killing the `systemd-run` client would leave the unit running.
+  run `systemctl --user stop paddock-dyno-bench-<run id>-<kind>.service`; killing the `systemd-run` client would leave the unit running.
 - Before the runner measures, the agent writes the unit's name and `InvocationID` to `bench-units.json` beside the benchmark
-  history and then writes `go` on the runner's stdin. On its next start the agent stops a `dyno-bench-*` unit only if a record
+  history and then writes `go` on the runner's stdin. On its next start the agent stops a `paddock-dyno-bench-*` unit only if a record
   has its name and its InvocationID (rule 53: a reused name could be someone else's unit); any other is left alone and logged.
 - Without a user manager the runner is an ordinary supervised child of the agent, and the run records "limited: nice 10, memory
   limit 256 MiB" and is shown as low confidence.
@@ -124,7 +128,7 @@ lines, parsers, cleanup decisions) are in `dyno_core::bench::unit`, and the agen
 
 ## Removing Dyno
 
-Turn off Launch at login (or `dyno-agent service uninstall`), `sudo apt remove dyno`, delete the data folders above.
+Turn off Launch at login (or `paddock-dyno-agent service uninstall`), `sudo apt remove dyno`, delete the data folders above.
 
 ## What was verified where
 

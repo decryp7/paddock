@@ -21,10 +21,7 @@ pub fn handle(shared: &crate::agent::Shared, request: Request) -> Result<Reply, 
         Request::DiskVolumes => Ok(Reply::DiskVolumes(d.volumes())),
         Request::StartDiskScan { target, replaces } => d.start_replacing(target, replaces).map(|s| Reply::DiskScan(Box::new(s))),
         Request::ForgetSavedDiskMap { scan } => d.forget_saved(scan).map(|()| Reply::Ok),
-        Request::ForgetSavedDiskMaps => {
-            d.forget_all_saved();
-            Ok(Reply::Ok)
-        }
+        Request::ForgetSavedDiskMaps => d.forget_all_saved().map(|()| Reply::Ok),
         Request::CancelDiskScan { scan } => d.cancel(scan).map(|()| Reply::Ok),
         Request::DiskScans => Ok(Reply::DiskScans(d.scans())),
         Request::DiskChildren {
@@ -73,8 +70,8 @@ pub struct DiskPorts {
 struct NoVolumes;
 
 impl volumes::VolumeLister for NoVolumes {
-    fn list(&self) -> Vec<volumes::ListedVolume> {
-        Vec::new()
+    fn list(&self) -> Result<Vec<volumes::ListedVolume>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -114,7 +111,7 @@ impl DiskPorts {
 pub struct BroadcastStatus(pub std::sync::Weak<crate::agent::Shared>);
 
 impl centre::StatusSink for BroadcastStatus {
-    fn volumes_changed(&self, ticket: u64, volumes: Vec<dyno_core::disk::volume::Volume>) {
+    fn volumes_changed(&self, ticket: u64, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
         if let Some(shared) = self.0.upgrade() {
             shared.broadcast_volumes(ticket, &volumes);
         }

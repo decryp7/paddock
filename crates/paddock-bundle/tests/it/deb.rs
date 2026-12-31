@@ -2,7 +2,7 @@
 
 use crate::linux_app::{App, is_there, places};
 use crate::support::{Place, broken_in_every_way, drawing, without_self_test};
-use paddock_bundle::check::{Fault, Finding, Purpose};
+use paddock_bundle::check::{Fault, Finding};
 use paddock_bundle::deb;
 use paddock_proc::command;
 use paddock_updater::packaging::Packaging;
@@ -14,13 +14,7 @@ const HOME: &str = "usr/lib/TryApp";
 
 /// The faults of `package`, held against what the `bundle.toml` of `app` says.
 fn faults(package: &Path, app: &App) -> Vec<Finding> {
-    deb::check(
-        package,
-        &app.source("1.2.0"),
-        Purpose::Release,
-        &app.new_folder(),
-    )
-    .unwrap()
+    deb::check(package, &app.source("1.2.0"), &app.new_folder()).unwrap()
 }
 
 /// The faults of the package that `app` makes.

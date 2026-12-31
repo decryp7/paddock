@@ -28,23 +28,23 @@ fn dynos_wake_is_the_only_one_listed_and_cancelled() {
         .unwrap()
         .as_secs() as i64;
     let (foreign_at, dyno_at) = (now + 6 * 3600, now + 7 * 3600);
-    let offset = |t: i64| system_offset_at(t);
+    let offset = |t: i64| system_offset_at(t).expect("the zone of this machine");
     // A wake that Dyno did not make.
     let foreign = tool("/usr/bin/pmset", &["schedule", "wake", &pmset_date(foreign_at, offset(foreign_at))]);
     assert!(SystemRunner.run_tool(&foreign, Duration::from_secs(15)).unwrap().ok, "needs root");
-    let wakes = PmsetWakes::new(Box::new(SystemRunner), Box::new(offset));
+    let wakes = PmsetWakes::new(Box::new(SystemRunner), Box::new(system_offset_at));
     let tag = WakeTag::parse("dyno-1").unwrap();
     wakes.schedule(&tag, dyno_at).unwrap();
     let text = sched();
     println!("--- after schedule ---\n{text}");
-    assert!(text.contains("net.decryptology.dyno.dyno-1"), "Dyno's event is set");
+    assert!(text.contains("net.decryptology.paddock.dyno.wake.dyno-1"), "Dyno's event is set");
     let listed = wakes.list().unwrap();
     assert_eq!(listed.len(), 1, "only Dyno's event is listed: {listed:?}");
     assert_eq!((listed[0].tag.as_str(), listed[0].at_utc), ("dyno-1", dyno_at));
     assert!(wakes.cancel(&tag).unwrap());
     let text = sched();
     println!("--- after cancel ---\n{text}");
-    assert!(!text.contains("net.decryptology.dyno"), "Dyno's event is gone");
+    assert!(!text.contains("net.decryptology.paddock.dyno"), "Dyno's event is gone");
     assert!(
         text.contains(&pmset_date(foreign_at, offset(foreign_at))[9..]),
         "the event Dyno did not make is still there"

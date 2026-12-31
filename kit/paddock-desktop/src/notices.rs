@@ -22,6 +22,7 @@ use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
 use gpui::button::{Button, Kind, focus_ring, own_focus};
 use gpui::component::{Icon, IconName};
+use gpui::press::Clicks;
 use gpui::text::t;
 use gpui::theme::{Colors, Theme};
 use gpui::{
@@ -135,7 +136,14 @@ struct Look {
     active: bool,
     /// It is on the screen, neither hidden nor minimised.
     visible: bool,
-    _watch: Subscription,
+    /// Messages stand in it. A dialog has room for its question only.
+    shows: bool,
+    _watch: Option<Subscription>,
+}
+
+/// The file for the messages, in the program's folder. None in safe mode, which begins as if nothing was remembered, and none in a test.
+pub fn file(cx: &App) -> Option<PathBuf> {
+    crate::app::Program::config_folder(cx).map(|folder| folder.join("messages.json"))
 }
 
 /// Begins to show messages. `toaster` shows the system's notifications: [`Native`], or one in memory for a test.
@@ -188,7 +196,7 @@ pub fn post(new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
         return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
-    let (seen, quiet) = (is_seen(cx), new.quiet);
+    let (seen, quiet, stays, level) = (is_seen(cx), new.quiet, new.until_over, new.system);
     let notices = cx.global_mut::<Notices>();
     let posted = notices.centre.post(None, new);
     if posted.unchanged {
@@ -201,9 +209,10 @@ pub fn post(new: NewNotice, cx: &mut App) {
     let notice = posted.notice;
     notices.showing.lost += posted.lost.len();
     if !notice.cause.starts_with(HEALTH) {
-        notices.showing.show(notice.id, notice.severity < NoticeSeverity::Error);
+        notices.showing.show(notice.id, !stays && notice.severity < NoticeSeverity::Error);
     }
-    if notices.os.offer(&notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
+    let level = level.unwrap_or(notices.program.settings.get().level);
+    if notices.os.offer_at(level, &notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
         cx.global_mut::<Notices>().quiet = Some(after_quiet_hours(cx));
     }
     settle(cx);
@@ -213,18 +222,31 @@ pub fn post(new: NewNotice, cx: &mut App) {
 pub fn resolve(cause: &str, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
     let all = notices.centre.snapshot("").notices;
+    // Also when it is in no list: then no Undo brings it back.
+    notices.centre.resolve(cause);
     if let Some(notice) = all.iter().find(|n| n.cause == cause) {
-        notices.centre.resolve(cause);
         notices.os.toaster().withdraw(notice.id, cause);
         settle(cx);
     }
 }
 
-/// All messages of this kind are over, except the one with the cause `keep`. The list can have some of an earlier run.
-pub(crate) fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
+/// How many messages of the [`List`] nobody has read yet. Every change of it draws the windows anew.
+pub fn count_unread(cx: &App) -> usize {
+    let all = cx
+        .try_global::<Notices>()
+        .map(|n| n.centre.snapshot("").notices)
+        .unwrap_or_default();
+    all.iter().filter(|n| !n.read && n.cause != DIGEST_CAUSE).count()
+}
+
+/// All messages of this kind are over, except the one with the cause `keep`. A cause is `kind.more`. The list can have some of an earlier run:
+/// call it at the start for a kind that tells what is going on, because what went on then has ended.
+pub fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
+    let is_over = |n: &Notice| is_of(n, kind) && Some(n.cause.as_str()) != keep;
+    notices.centre.forget_removed(is_over);
     let all = notices.centre.snapshot("").notices;
-    for notice in all.iter().filter(|n| is_of(n, kind) && Some(n.cause.as_str()) != keep) {
+    for notice in all.iter().filter(|n| is_over(n)) {
         resolve(&notice.cause, cx);
     }
 }
@@ -249,6 +271,34 @@ fn is_seen(cx: &App) -> bool {
     // One that closed just now shows nothing.
     let known = cx.global::<Notices>().windows.get(&window.window_id());
     cx.windows().contains(&window) && known.is_some_and(|w| w.visible)
+}
+
+/// Whether a window is open in which messages stand, wherever the system shows it. What it says of a window differs (GPUI 0.3): macOS calls
+/// one hidden when another window covers it, or when the screen is off or locked, and doesn't say which. Windows says so when it is
+/// minimised, X11 when it isn't on the desktop, and on Wayland the desktop decides. So nobody can tell for sure who sees it.
+pub fn in_a_window(cx: &App) -> bool {
+    shown_in(cx, stands_in_one)
+}
+
+/// Whether the person works in such a window now, as far as the system says. One that is minimised can still be the active one.
+pub fn in_front(cx: &App) -> bool {
+    shown_in(cx, stands_in_front)
+}
+
+fn shown_in(cx: &App, decides: fn(&[&Look]) -> bool) -> bool {
+    let Some(notices) = cx.try_global::<Notices>() else { return false };
+    // One that closed just now is still known.
+    let open = cx.windows();
+    let known: Vec<_> = open.iter().filter_map(|w| notices.windows.get(&w.window_id())).collect();
+    decides(&known)
+}
+
+fn stands_in_one(windows: &[&Look]) -> bool {
+    windows.iter().any(|w| w.shows)
+}
+
+fn stands_in_front(windows: &[&Look]) -> bool {
+    windows.iter().any(|w| w.shows && w.visible && w.active)
 }
 
 /// Takes away what is over, draws the windows and waits for the next time that a message goes.
@@ -370,12 +420,12 @@ fn change(id: NoticeId, cx: &mut App, change: impl FnOnce(&mut Shown)) {
 }
 
 /// Notes whether a window can be seen. When that is new, the time of the messages runs or stops.
-fn look(window: &Window, cx: &mut App) {
+fn look(shows: bool, window: &Window, cx: &mut App) {
     let (here, active, visible) = (window.window_handle().window_id(), window.is_window_active(), window.is_visible());
     let known = &mut cx.global_mut::<Notices>().windows;
     match known.get_mut(&here) {
-        Some(w) if (w.active, w.visible) == (active, visible) => return,
-        Some(w) => (w.active, w.visible) = (active, visible),
+        Some(w) if (w.active, w.visible, w.shows) == (active, visible, shows) => return,
+        Some(w) => (w.active, w.visible, w.shows) = (active, visible, shows),
         None => {
             // A window that is hidden is not drawn, so it says so itself. (The windows of the tests are drawn all the same.)
             let watch = window.observe_window_visibility(move |visibility, _, cx| {
@@ -387,7 +437,8 @@ fn look(window: &Window, cx: &mut App) {
             let look = Look {
                 active,
                 visible,
-                _watch: watch,
+                shows,
+                _watch: Some(watch),
             };
             known.insert(here, look);
         }
@@ -399,7 +450,7 @@ fn look(window: &Window, cx: &mut App) {
 /// its question only and `shows` none.
 pub(crate) fn area(shows: bool, status_bar: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
     cx.try_global::<Notices>()?;
-    look(window, cx);
+    look(shows, window, cx);
     if !shows {
         return None;
     }
@@ -492,12 +543,19 @@ fn title(notice: &Notice) -> SharedString {
 }
 
 /// The button with a cross, as high as a hand can hit.
-fn cross(id: SharedString, label: SharedString, focus: &FocusHandle, window: &Window, cx: &mut App) -> Plain {
+fn cross(
+    id: SharedString,
+    label: SharedString,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &mut App,
+    does: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Plain {
     let theme = *Theme::get(cx);
     let c = theme.colors;
     let ring = focus_ring(focus, px(0.0), window, cx);
     Plain::new(id)
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .track_focus(focus)
         .relative()
         .flex_none()
@@ -507,6 +565,7 @@ fn cross(id: SharedString, label: SharedString, focus: &FocusHandle, window: &Wi
         .hover(move |s| s.bg(c.hover).text_color(c.text))
         .active(move |s| s.bg(c.pressed))
         .child(Icon::new(IconName::Close).size(px(14.0)))
+        .clicks(label, does)
         .children(ring)
 }
 
@@ -592,12 +651,12 @@ impl Card {
             cx,
         );
 
-        let close = cross(name("dismiss"), t("notice-dismiss"), &close, window, cx)
-            .when(!line, |b| b.mt(space.s1 + (text.body.line - theme.layout.hit_min) / 2.0))
-            .on_click(move |_, _, cx| {
-                cx.global_mut::<Notices>().close(id);
-                settle(cx);
-            });
+        let closes = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.global_mut::<Notices>().close(id);
+            settle(cx);
+        };
+        let close = cross(name("dismiss"), t("notice-dismiss"), &close, window, cx, closes)
+            .when(!line, |b| b.mt(space.s1 + (text.body.line - theme.layout.hit_min) / 2.0));
         let said: Vec<&str> = [title.as_ref(), body.as_ref()].into_iter().filter(|s| !s.is_empty()).collect();
         let role = if self.notice.severity < NoticeSeverity::Error {
             Role::Status
@@ -697,6 +756,55 @@ fn is_cut(text: &SharedString, weight: FontWeight, size: Pixels, width: Pixels, 
             // Nobody knows whether a part is hidden, so there is a way to see all.
             log::warn!("the length of a message is not known: {e:#}");
             true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Active, visible, and with room for messages.
+    type Told = (bool, bool, bool);
+
+    /// A window of the program, as the system tells of it. Only the last field is the program's own.
+    fn window((active, visible, shows): Told) -> Look {
+        Look {
+            active,
+            visible,
+            shows,
+            _watch: None,
+        }
+    }
+
+    /// The one table for "does it stand in a window, and does one have to come to the front?"
+    #[test]
+    fn a_message_stands_in_each_open_window_that_has_room_for_messages() {
+        const FRONT: Told = (true, true, true);
+        const BEHIND: Told = (false, true, true);
+        const HIDDEN: Told = (false, false, true);
+        const DIALOG: Told = (true, true, false);
+        // What there is, whether the message stands in a window, and whether the person works there.
+        let cases: [(&str, &[Told], bool, bool); 13] = [
+            ("in front", &[FRONT], true, true),
+            ("behind another program's, still in sight", &[BEHIND], true, false),
+            ("covered, macOS", &[HIDDEN], true, false),
+            ("covered, Windows and X11, which don't say so", &[BEHIND], true, false),
+            ("the screen is off, macOS", &[(true, false, true)], true, false),
+            ("the screen is off, Windows and X11, which don't say so", &[FRONT], true, true),
+            ("the screen is locked, macOS", &[(true, false, true)], true, false),
+            ("the screen is locked, Windows and X11, which don't say so", &[FRONT], true, true),
+            ("minimised, and still the active one", &[(true, false, true)], true, false),
+            ("no window could be opened", &[], false, false),
+            ("a dialog in front, the window beside it", &[BEHIND, DIALOG], true, false),
+            ("a dialog in front, the window covered", &[HIDDEN, DIALOG], true, false),
+            ("a dialog alone, which has no room for it", &[DIALOG], false, false),
+        ];
+        for (case, windows, stands, in_front) in cases {
+            let windows: Vec<Look> = windows.iter().copied().map(window).collect();
+            let windows: Vec<&Look> = windows.iter().collect();
+            assert_eq!(stands_in_one(&windows), stands, "{case}");
+            assert_eq!(stands_in_front(&windows), in_front, "{case}: in front");
         }
     }
 }

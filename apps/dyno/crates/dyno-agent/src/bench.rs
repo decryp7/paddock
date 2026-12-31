@@ -13,7 +13,7 @@
 
 use crate::agent::{lock, now};
 use crate::bench_child::{self, ChildEvents, ChildProcess, ChildRequest, ProcessChild, Stop, UnitControl, UnitHandle};
-use crate::bench_scratch;
+use crate::bench_scratch::{self, NoFolder};
 use crate::files;
 use dyno_core::bench::unit::{self, UnitCommand, UnitRecord};
 use dyno_core::bench::wire::{
@@ -23,6 +23,7 @@ use dyno_core::bench::{
     BenchHistory, BenchKind, BenchMetric, BenchOverview, BenchPhase, BenchProgress, BenchRun, BenchStatus, KindResult, LoadAtRun, RunPlan,
     HISTORY_VERSION,
 };
+use dyno_core::names::{self, BENCHMARKS};
 use dyno_core::protocol::{AgentError, ErrorCode};
 use paddock_bench::{Clock, SystemClock};
 use paddock_jobs::{CancelReason, JobContext, JobError, Phase};
@@ -34,13 +35,9 @@ use std::time::{Duration, Instant};
 
 use crate::bench_disk_target as disk_target;
 
-/// The executables the agent starts by name for benchmarks, declared once: each must ship
-/// (`scripts/check-shipped.test.mjs` reads this list and fails when one is not among the installed programs, ADR 0030 B0).
-pub const RUNNER_NAMES: &[&str] = &["dyno-bench", "dyno-bench-gpu"];
-
 /// What the person sees when the runner is not in the installation (an older install, or a damaged one).
 pub const RUNNER_MISSING: &str =
-    "Benchmarks need the dyno-bench program, which this installation does not include. Install Dyno 1.1 or later, or run the installer again.";
+    "Benchmarks need the paddock-dyno-bench program, which this installation does not include. Install Dyno again.";
 
 /// What the person is asked when a run starts on battery.
 pub const BATTERY_CONSENT: &str = "On battery. Results will be lower and the battery drains faster. Run anyway?";
@@ -75,8 +72,11 @@ pub trait BenchEnv: Send + Sync {
     /// Whether the machine runs on battery now (`None` when unknown or no battery).
     fn on_battery(&self) -> Option<bool>;
     /// The volumes mounted now (the disk map's list); empty where the agent has none.
-    fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-        Vec::new()
+    ///
+    /// # Errors
+    /// The system did not give its list, and why.
+    fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+        Ok(Vec::new())
     }
     /// Memory available to start new work now, bytes (`None` when the agent has no reading).
     fn available_memory(&self) -> Option<u64> {
@@ -86,6 +86,11 @@ pub trait BenchEnv: Send + Sync {
     fn throttle_input(&self) -> Option<dyno_core::throttle::ThrottleInput> {
         None
     }
+    /// Which volume `folder` is on, by the volume's own identity, read from the opened folder.
+    ///
+    /// # Errors
+    /// It can't be told. A disk test then writes nothing.
+    fn identity(&self, folder: &Path) -> std::io::Result<String>;
     /// Capacity and free bytes of the volume mounted at `mount` as of now (`None` when the OS will not say).
     fn space(&self, _mount: &str) -> Option<(u64, u64)> {
         None
@@ -95,6 +100,10 @@ pub trait BenchEnv: Send + Sync {
 struct NoEnv;
 
 impl BenchEnv for NoEnv {
+    fn identity(&self, _: &Path) -> std::io::Result<String> {
+        Err(std::io::Error::other("the agent has not started yet"))
+    }
+
     fn register_job(&self, _: &str, _: Option<&str>) -> Option<JobContext> {
         None
     }
@@ -145,17 +154,15 @@ impl SystemctlControl {
 }
 
 impl UnitControl for SystemctlControl {
-    fn live(&self) -> Vec<unit::LiveUnit> {
-        let Ok(listed) = run_unit_command(&unit::list_command(), Duration::from_secs(5)) else {
-            return Vec::new();
-        };
-        unit::parse_unit_list(&listed)
+    fn live(&self) -> Result<Vec<unit::LiveUnit>, String> {
+        let listed = run_unit_command(&unit::list_command(), Duration::from_secs(5))?;
+        Ok(unit::parse_unit_list(&listed)
             .into_iter()
             .map(|u| {
                 let invocation_id = self.invocation_id(&u);
                 unit::LiveUnit { unit: u, invocation_id }
             })
-            .collect()
+            .collect())
     }
 
     fn stop(&self, unit_name: &str) {
@@ -248,11 +255,6 @@ impl ProcessLauncher {
     /// The launcher for the executable beside the running agent; `history` is the benchmark history file, beside which the unit
     /// records are kept.
     pub fn beside_agent(history: &Path) -> ProcessLauncher {
-        let name = if cfg!(windows) {
-            format!("{}.exe", RUNNER_NAMES[0])
-        } else {
-            RUNNER_NAMES[0].to_string()
-        };
         let dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -269,7 +271,7 @@ impl ProcessLauncher {
             );
         }
         ProcessLauncher {
-            exe: dir.join(name),
+            exe: dir.join(names::file_name(BENCHMARKS[0])),
             units,
             records: bench_child::units_file(history),
         }
@@ -298,12 +300,7 @@ impl ProcessLauncher {
         if kind != BenchKind::Gpu {
             return self.exe.clone();
         }
-        let name = if cfg!(windows) {
-            format!("{}.exe", RUNNER_NAMES[1])
-        } else {
-            RUNNER_NAMES[1].to_string()
-        };
-        self.exe.with_file_name(name)
+        self.exe.with_file_name(names::file_name(BENCHMARKS[1]))
     }
 
     /// The command line for a kind (the runner's own arguments).
@@ -375,7 +372,7 @@ impl BenchLauncher for ProcessLauncher {
                     cmd,
                     format!(
                         "{} {}",
-                        exe.file_name().map_or_else(|| RUNNER_NAMES[0].into(), |n| n.to_string_lossy()),
+                        exe.file_name().map_or_else(|| BENCHMARKS[0].into(), |n| n.to_string_lossy()),
                         args.join(" ")
                     ),
                 )
@@ -383,10 +380,7 @@ impl BenchLauncher for ProcessLauncher {
         };
         // Neither the program's folder nor the scratch folder goes into the log (they may be under the user's home).
         let shown = shown
-            .replace(
-                exe.to_string_lossy().as_ref(),
-                RUNNER_NAMES[usize::from(req.kind == BenchKind::Gpu)],
-            )
+            .replace(exe.to_string_lossy().as_ref(), BENCHMARKS[usize::from(req.kind == BenchKind::Gpu)])
             .replace(req.scratch.to_string_lossy().as_ref(), "<scratch>");
         log::info!("dyno-agent: run {} {}: starting `{shown}`", req.run_id, req.kind.name());
         let handle = unit_name.as_ref().map(|name| {
@@ -490,7 +484,7 @@ struct Inner {
     /// Signalled after every change of the state, so waiters (tests, shutdown) wait on the condition and not on time.
     changed: std::sync::Condvar,
     cancel: AtomicBool,
-    launcher: Box<dyn BenchLauncher>,
+    launcher: Mutex<Arc<dyn BenchLauncher>>,
     env: Mutex<Arc<dyn BenchEnv>>,
     file: PathBuf,
     scratch_root: PathBuf,
@@ -697,7 +691,7 @@ impl BenchCentre {
                     counter: 0,
                 }),
                 cancel: AtomicBool::new(false),
-                launcher,
+                launcher: Mutex::new(launcher.into()),
                 env: Mutex::new(Arc::new(NoEnv)),
                 file,
                 scratch_root,
@@ -711,9 +705,20 @@ impl BenchCentre {
         *lock(&self.inner.env) = env;
     }
 
+    /// Measures through `launcher` from now on, whether the centre is attached already or not. Only tests have it: no real benchmark
+    /// runs in one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn measure_with(&self, launcher: Arc<dyn BenchLauncher>) {
+        *lock(&self.inner.launcher) = launcher;
+    }
+
+    fn launcher(&self) -> Arc<dyn BenchLauncher> {
+        lock(&self.inner.launcher).clone()
+    }
+
     /// The graphics adapters, listed by the graphics runner (the request starts it for a moment).
     pub fn gpu_adapters(&self) -> Result<Vec<dyno_core::bench::gpu::GpuAdapter>, String> {
-        self.inner.launcher.gpu_adapters()
+        self.launcher().gpu_adapters()
     }
 
     /// The history and the run in progress.
@@ -805,6 +810,7 @@ impl BenchCentre {
             dyno_core::bench::cpu::check_length(minutes, readable).map_err(|e| AgentError::new(ErrorCode::BadRequest, e))?;
         }
         let started = now();
+        let limited = self.launcher().limited();
         let run_id = {
             let mut s = lock(&self.inner.state);
             if s.running.is_some() {
@@ -823,7 +829,7 @@ impl BenchCentre {
                 done: Vec::new(),
                 phase: None,
                 liveness: Liveness::Running,
-                limited: self.inner.launcher.limited(),
+                limited,
                 trace: Vec::new(),
             });
             id
@@ -916,10 +922,13 @@ impl BenchCentre {
             // The disk test is one measurement per drive; every other kind runs once.
             let targets: Vec<Option<disk_target::Target>> = if *kind == BenchKind::Disk {
                 let env = lock(&self.inner.env).clone();
-                disk_target::resolve(plan, &env.volumes(), &self.inner.scratch_root)
-                    .into_iter()
-                    .map(Some)
-                    .collect()
+                match env.volumes() {
+                    Ok(volumes) => disk_target::resolve(plan, &volumes, &self.inner.scratch_root),
+                    Err(why) => vec![disk_target::not_listed(&why, &self.inner.scratch_root)],
+                }
+                .into_iter()
+                .map(Some)
+                .collect()
             } else {
                 vec![None]
             };
@@ -928,6 +937,7 @@ impl BenchCentre {
                 // Cancel from the page or from the Jobs view (the job's token).
                 let cancelled = self.inner.cancel.load(Ordering::SeqCst) || job.is_some_and(|j| j.cancel_token().is_cancelled());
                 let device = target.as_ref().map(|t| t.name.clone());
+                let drive = target.as_ref().and_then(|t| t.identity.clone());
                 if stopped || cancelled {
                     stopped = true;
                     results.push(KindResult {
@@ -935,6 +945,7 @@ impl BenchCentre {
                         millis: 0,
                         method: kind.method_version(),
                         device,
+                        drive,
                         needs_folder: false,
                         trace: Vec::new(),
                         details: Vec::new(),
@@ -980,6 +991,7 @@ impl BenchCentre {
                     millis,
                     method: kind.method_version(),
                     device,
+                    drive,
                     needs_folder,
                     trace: events.take_trace(),
                     details: disk_target::facts(target.as_ref())
@@ -1049,9 +1061,29 @@ impl BenchCentre {
             return (BenchStatus::Unavailable { reason }, false);
         }
         let records = bench_scratch::records_file(&self.inner.file);
-        let folder = match bench_scratch::ScratchFolder::create(&target.folder(run_id), &records) {
+        let env = lock(&self.inner.env).clone();
+        let Some(identity) = &target.identity else {
+            let reason = dyno_core::bench::disk::cannot_tell(&target.name);
+            return (BenchStatus::Unavailable { reason }, false);
+        };
+        let on = bench_scratch::OnDrive {
+            identity,
+            read: &|folder| env.identity(folder),
+        };
+        let folder = match bench_scratch::ScratchFolder::create(&target.folder(run_id), &records, &on) {
             Ok(f) => f,
-            Err(e) => {
+            Err(NoFolder::AnotherDrive) => {
+                log::warn!("dyno-agent: run {run_id}: disk {}: not tested: another drive is there", target.name);
+                return not_that_drive(target, None);
+            }
+            Err(NoFolder::DriveNotKnown(e)) => {
+                log::warn!(
+                    "dyno-agent: run {run_id}: disk {}: not tested: which drive is there is not known: {e}",
+                    target.name
+                );
+                return not_that_drive(target, Some(&e));
+            }
+            Err(NoFolder::Io(e)) => {
                 log::warn!("dyno-agent: run {run_id}: disk {}: no scratch folder: {e}", target.name);
                 return (
                     BenchStatus::Unavailable {
@@ -1106,7 +1138,7 @@ impl BenchCentre {
 
     /// Hands the request to the launcher; a panic in it is one failed kind.
     fn launch(&self, req: &ChildRequest, events: &RunEvents) -> (BenchStatus, Leftover) {
-        let launcher = &self.inner.launcher;
+        let launcher = self.launcher();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| launcher.run(req, events))).unwrap_or_else(|_| {
             log::error!("dyno-agent: run {} {}: the launcher panicked", req.run_id, req.kind.name());
             let status = BenchStatus::Failed {
@@ -1115,6 +1147,31 @@ impl BenchCentre {
             (status, Leftover::NotKnown("the launcher panicked before it said so".into()))
         })
     }
+}
+
+/// The answer when the test would not write to the chosen drive, or `unknown` says why nobody can tell. Another folder helps, but not where the
+/// drive itself was to be tested. For the system's drive it is the folder for temporary files that is elsewhere, on another drive or in memory.
+fn not_that_drive(t: &disk_target::Target, unknown: Option<&std::io::Error>) -> (BenchStatus, bool) {
+    let name = &t.name;
+    let folder = match &t.folder_root {
+        Some(chosen) => Some(format!("folder you chose ({})", chosen.display())),
+        None if t.is_system => Some(format!("folder for temporary files ({})", t.scratch_root.display())),
+        None => None,
+    };
+    let place = t.mount.display();
+    let why = match (&folder, unknown) {
+        (Some(folder), None) => format!("The {folder} is not on {name}"),
+        (Some(folder), Some(e)) => format!("Dyno can't tell whether the {folder} is on {name}: {e}"),
+        (None, None) => format!("Another drive is where {name} was ({place})"),
+        (None, Some(e)) => format!("Dyno can't tell which drive is at {place}: {e}"),
+    };
+    let next = if folder.is_some() {
+        format!("a folder on {name}")
+    } else {
+        "a drive again".into()
+    };
+    let reason = format!("{why}. Nothing was written. Choose {next}.");
+    (BenchStatus::Unavailable { reason }, folder.is_some())
 }
 
 /// Whether a refusal to write is one a folder chosen by the person can cure: the drive's top is not writable, no folder was chosen yet,
@@ -1243,9 +1300,18 @@ mod tests {
     struct Roomy {
         volumes: Vec<dyno_core::disk::volume::Volume>,
         space: Option<(u64, u64)>,
+        /// What the drives say of themselves, one look after the other; then always "one".
+        says: Mutex<std::collections::VecDeque<Option<&'static str>>>,
     }
 
     impl BenchEnv for Roomy {
+        fn identity(&self, _: &Path) -> std::io::Result<String> {
+            match lock(&self.says).pop_front() {
+                Some(says) => says.map(String::from).ok_or_else(|| std::io::Error::other("no answer")),
+                None => Ok("one".into()),
+            }
+        }
+
         fn register_job(&self, _: &str, _: Option<&str>) -> Option<JobContext> {
             None
         }
@@ -1254,8 +1320,8 @@ mod tests {
             None
         }
 
-        fn volumes(&self) -> Vec<dyno_core::disk::volume::Volume> {
-            self.volumes.clone()
+        fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+            Ok(self.volumes.clone())
         }
 
         fn space(&self, _: &str) -> Option<(u64, u64)> {
@@ -1265,10 +1331,20 @@ mod tests {
 
     const TB: u64 = 1_000_000_000_000;
 
+    fn system_volume() -> dyno_core::disk::volume::Volume {
+        let mount = if cfg!(windows) {
+            std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
+        } else {
+            "/".into()
+        };
+        volume(Path::new(&mount), "System")
+    }
+
     fn roomy() -> Arc<Roomy> {
         Arc::new(Roomy {
-            volumes: Vec::new(),
+            volumes: vec![system_volume()],
             space: Some((TB, TB / 2)),
+            says: Mutex::default(),
         })
     }
 
@@ -1287,6 +1363,41 @@ mod tests {
                 ..Fake::plain()
             },
         )
+    }
+
+    /// The stand-in counts, also when it was set before the agent attached itself.
+    #[test]
+    fn a_launcher_that_a_test_set_stays_when_the_agent_attaches() {
+        for set_first in [true, false] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let (own, stand_in) = (Arc::new(Fake::plain()), Arc::new(Fake::plain()));
+            let c = BenchCentre::load(
+                tmp.path().join("bench.json"),
+                tmp.path().to_path_buf(),
+                Box::new(Shared(own.clone())),
+            )
+            .0;
+            if set_first {
+                c.measure_with(stand_in.clone());
+            }
+            c.attach(roomy());
+            if !set_first {
+                c.measure_with(stand_in.clone());
+            }
+            let plan = plan_with(&[BenchKind::Cpu], None, "", None, true).unwrap();
+            c.start(plan, None, LoadAtRun::default(), "m".into(), false).unwrap();
+            assert_eq!(wait_idle(&c).runs.len(), 1);
+            let calls = |of: &Fake| of.calls.load(Ordering::SeqCst);
+            assert_eq!((calls(&own), calls(&stand_in)), (0, 1), "set first: {set_first}");
+        }
+    }
+
+    struct Shared(Arc<Fake>);
+
+    impl BenchLauncher for Shared {
+        fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
+            self.0.run(req, events)
+        }
     }
 
     fn wait_idle(c: &BenchCentre) -> BenchOverview {
@@ -1367,6 +1478,14 @@ mod tests {
     }
 
     impl BenchEnv for Env {
+        fn volumes(&self) -> Result<Vec<dyno_core::disk::volume::Volume>, String> {
+            Ok(vec![system_volume()])
+        }
+
+        fn identity(&self, _: &Path) -> std::io::Result<String> {
+            Ok("one".into())
+        }
+
         fn register_job(&self, title: &str, subject: Option<&str>) -> Option<JobContext> {
             let ctx = self.registry.register("benchmark", title, subject);
             lock(&self.jobs).push(ctx.clone());
@@ -1399,7 +1518,7 @@ mod tests {
         assert!(
             leftovers
                 .iter()
-                .all(|n| !n.to_string_lossy().contains("dyno-bench-") && n != "bench-scratch.json"),
+                .all(|n| !n.to_string_lossy().contains("paddock-dyno-bench-") && n != "bench-scratch.json"),
             "{leftovers:?}"
         );
         // The history survives a restart.
@@ -1423,6 +1542,7 @@ mod tests {
             capacity: Some(TB),
             free: Some(TB / 2),
             rotational: Some(false),
+            identity: Some("one".into()),
             read_only: false,
             reachable: true,
             whole_volume: true,
@@ -1433,12 +1553,20 @@ mod tests {
 
     fn disk_centre(tmp: &Path, volumes: Vec<dyno_core::disk::volume::Volume>, space: Option<(u64, u64)>, fake: Fake) -> BenchCentre {
         let c = BenchCentre::load(tmp.join("bench.json"), tmp.to_path_buf(), Box::new(fake)).0;
-        c.attach(Arc::new(Roomy { volumes, space }));
+        c.attach(Arc::new(Roomy {
+            volumes,
+            space,
+            says: Mutex::default(),
+        }));
         c
     }
 
     fn start_disk(c: &BenchCentre, drives: &[&Path]) {
-        let ids: Vec<String> = drives.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+        let chosen = |d: &&Path| dyno_core::bench::ChosenDrive {
+            volume: d.to_string_lossy().into_owned(),
+            identity: Some("one".into()),
+        };
+        let ids: Vec<_> = drives.iter().map(chosen).collect();
         let plan = plan_with(&[BenchKind::Disk], None, "disk", None, true)
             .unwrap()
             .with_drives(&ids, false)
@@ -1483,6 +1611,108 @@ mod tests {
             0
         );
         assert!(!tmp.path().join("bench-scratch.json").exists(), "nothing is recorded any more");
+    }
+
+    /// The person chose drives with the identity "one". What the agent opens says something else.
+    #[test]
+    fn nothing_is_written_to_another_drive_at_the_same_place_or_of_the_same_name() {
+        // What each look says, and which of the two drives are tested. A drive is looked at before and after its folder is made.
+        let (yes, other, unreadable) = (Some("one"), Some("another"), None);
+        let cases = [
+            ("the same drives", vec![yes, yes, yes, yes], [true, true]),
+            ("the same letter, another volume", vec![other, yes, yes], [false, true]),
+            ("changed between two files", vec![yes, yes, other], [true, false]),
+            ("changed while the folder was made", vec![yes, other, yes, yes], [false, true]),
+            ("unreadable", vec![unreadable, yes, yes], [false, true]),
+            ("unreadable between two files", vec![yes, yes, unreadable], [true, false]),
+        ];
+        for (name, says, tested) in cases {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let drives = [
+                paddock_testkit::private_tempdir().unwrap(),
+                paddock_testkit::private_tempdir().unwrap(),
+            ];
+            let fake = Fake::plain();
+            let seen = fake.seen.clone();
+            let c = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(fake)).0;
+            // Both have one name, and the list still shows the volumes from before.
+            let volumes = drives.iter().map(|d| volume(d.path(), "Work")).collect();
+            c.attach(Arc::new(Roomy {
+                volumes,
+                space: Some((TB, TB / 2)),
+                says: Mutex::new(says.into()),
+            }));
+            start_disk(&c, &[drives[0].path(), drives[1].path()]);
+            let results = wait_idle(&c).runs[0].results.clone();
+            for (result, tested) in results.iter().zip(tested) {
+                assert_eq!(matches!(result.status, BenchStatus::Done { .. }), tested, "{name}: {result:?}");
+                if !tested {
+                    let says = |words: &str| matches!(&result.status, BenchStatus::Unavailable { reason } if reason.contains(words));
+                    assert!(says("Nothing was written") && says("Choose a drive again"), "{name}: {result:?}");
+                }
+                assert_eq!(result.drive.as_deref(), Some("one"), "a second try needs the one that was chosen");
+            }
+            let wrote: Vec<bool> = drives
+                .iter()
+                .map(|d| lock(&seen).iter().any(|folder| folder.parent() == Some(d.path())))
+                .collect();
+            assert_eq!(wrote, tested, "{name}: the runner starts only for the drive that was chosen");
+            assert!(drives.iter().all(|d| std::fs::read_dir(d.path()).unwrap().count() == 0), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_folder_for_temporary_files_on_another_drive_or_in_memory_is_not_the_system_drive() {
+        for says in [Some("another"), None] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let fake = Fake::plain();
+            let seen = fake.seen.clone();
+            let c = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(fake)).0;
+            c.attach(Arc::new(Roomy {
+                volumes: vec![system_volume()],
+                space: Some((TB, TB / 2)),
+                says: Mutex::new(vec![says].into()),
+            }));
+            start_disk(&c, &[]);
+            let result = wait_idle(&c).runs[0].results[0].clone();
+            let helps = |reason: &str| reason.contains("Choose a folder on System");
+            assert!(
+                matches!(&result.status, BenchStatus::Unavailable { reason } if helps(reason)),
+                "{result:?}"
+            );
+            assert!(result.needs_folder && lock(&seen).is_empty());
+        }
+    }
+
+    /// On a Mac a person's folder is on "/" by its identity only, not by its device number.
+    #[test]
+    fn a_chosen_folder_is_on_the_system_drive_by_its_identity() {
+        for (says, tested) in [("one", true), ("another", false)] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let system = system_volume();
+            let c = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(Fake::plain())).0;
+            let drive = dyno_core::bench::ChosenDrive {
+                volume: system.id.clone(),
+                identity: Some("one".into()),
+            };
+            let folder = dyno_core::bench::DiskFolder {
+                volume: system.id.clone(),
+                folder: tmp.path().to_string_lossy().into_owned(),
+            };
+            c.attach(Arc::new(Roomy {
+                volumes: vec![system],
+                space: Some((TB, TB / 2)),
+                says: Mutex::new(vec![Some(says), Some(says)].into()),
+            }));
+            let plan = plan_with(&[BenchKind::Disk], None, "disk", None, true).unwrap();
+            let plan = plan.with_drives(&[drive], false).unwrap().with_folders(&[folder]).unwrap();
+            c.start(plan, None, LoadAtRun::default(), "m".into(), false).unwrap();
+            let result = wait_idle(&c).runs[0].results[0].clone();
+            assert_eq!(matches!(result.status, BenchStatus::Done { .. }), tested, "{result:?}");
+            let helps = |reason: &str| reason.starts_with("The folder you chose") && reason.contains("Choose a folder on System");
+            let refused = matches!(&result.status, BenchStatus::Unavailable { reason } if helps(reason));
+            assert_eq!((refused, result.needs_folder), (!tested, !tested), "{result:?}");
+        }
     }
 
     #[test]
@@ -1589,10 +1819,18 @@ mod tests {
     fn a_crash_of_the_agent_is_cleaned_up_at_the_next_start_by_identity() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let drive = paddock_testkit::private_tempdir().unwrap();
-        let folder = drive.path().join(".dyno-bench-crashed");
+        let folder = drive.path().join(".paddock-dyno-bench-crashed");
         // An earlier agent made the folder and its record, then died (no drop).
         std::mem::forget(
-            bench_scratch::ScratchFolder::create(&folder, &bench_scratch::records_file(&tmp.path().join("bench.json"))).unwrap(),
+            bench_scratch::ScratchFolder::create(
+                &folder,
+                &bench_scratch::records_file(&tmp.path().join("bench.json")),
+                &bench_scratch::OnDrive {
+                    identity: "one",
+                    read: &|_| Ok("one".into()),
+                },
+            )
+            .unwrap(),
         );
         std::fs::write(folder.join("dyno-bench.tmp"), b"x").unwrap();
         let _ = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(Fake::plain()));
@@ -1606,6 +1844,10 @@ mod tests {
     }
 
     impl BenchEnv for Readings {
+        fn identity(&self, _: &Path) -> std::io::Result<String> {
+            Err(std::io::Error::other("this computer has no drive"))
+        }
+
         fn register_job(&self, _: &str, _: Option<&str>) -> Option<JobContext> {
             None
         }

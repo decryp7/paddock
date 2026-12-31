@@ -7,13 +7,13 @@
 
 use super::dashboard::{Thresholds, ValueTone};
 use super::popover::{PopoverKind, PopoverWidget, VolumeChoice};
-use crate::alarms::{Alarm, AlarmState};
+use crate::alarms::{Alarm, AlarmList, AlarmState};
 use crate::counters::{CounterReading, CounterUnit};
 use crate::disk::volume::{Volume, VolumeLocation};
 use crate::health::Severity;
 use crate::issues::Issue;
 use crate::protocol::LiveUpdate;
-use crate::time::{Timestamp, DAY};
+use crate::time::{Timestamp, DAY, MINUTE};
 use paddock_widgets::{PlacementId, PlacementState, Progress, SurfaceNotice, SurfaceValues, Tone, WidgetAction, WidgetState};
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +88,8 @@ pub enum WidgetActionId {
     PinCounters,
     /// Restart the agent (the app's supervisor, never through the agent).
     RestartAgent,
+    /// Make a new connection to an agent that is connected and silent.
+    Reconnect,
     /// Open Settings at Menu bar > Popup widgets.
     CustomizeWidgets,
     /// Open Settings.
@@ -123,6 +125,8 @@ pub enum Effect {
     Refresh,
     /// Restart the agent through the app's supervisor.
     RestartAgent,
+    /// A new connection to the agent.
+    Reconnect,
 }
 
 impl WidgetActionId {
@@ -137,6 +141,7 @@ impl WidgetActionId {
             WidgetActionId::PinCounters => Effect::Navigate(Navigate::Page(Page::Counters)),
             WidgetActionId::Retry(_) => Effect::Refresh,
             WidgetActionId::RestartAgent => Effect::RestartAgent,
+            WidgetActionId::Reconnect => Effect::Reconnect,
         }
     }
 }
@@ -154,6 +159,8 @@ pub type PopoverSurface = SurfaceValues<PopoverValue, WidgetActionId>;
 pub enum PopoverNoticeKind {
     /// The agent is not running: nothing is being measured.
     AgentStopped,
+    /// The agent is connected, and no reading comes from it any more.
+    AgentSilent,
 }
 
 /// Everything the popup shows: the notice and its kind, and each placement's state.
@@ -208,6 +215,8 @@ pub struct AlarmRow {
     pub level: Level,
     /// When the condition first appeared, ms since the epoch.
     pub since: i64,
+    /// Since when nothing could say whether it still holds, ms since the epoch.
+    pub not_known_since: Option<i64>,
     /// Whether someone acknowledged it.
     pub acknowledged: bool,
 }
@@ -293,6 +302,8 @@ pub enum PopoverValue {
         rows: Vec<AlarmRow>,
         /// How many more there are.
         more: u32,
+        /// Why there may be others that could not be read, one sentence each.
+        not_read: Vec<String>,
     },
     /// Volumes and their space.
     DiskSpace {
@@ -381,14 +392,21 @@ impl<T> Source<Vec<T>> {
 /// The last minute of live samples, oldest first, for the sparklines. The app pushes every live tick.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Minute {
+    at: std::collections::VecDeque<Timestamp>,
     cpu: std::collections::VecDeque<f32>,
     rx: std::collections::VecDeque<f32>,
     tx: std::collections::VecDeque<f32>,
 }
 
 impl Minute {
-    /// Adds one live sample, dropping what is more than [`MINUTE_SAMPLES`] old.
+    /// Adds one live sample, dropping what is older than a minute, and the oldest above [`MINUTE_SAMPLES`]. With no window open the samples
+    /// come further apart.
     pub fn push(&mut self, update: &LiveUpdate) {
+        let now = update.system.at;
+        self.at.push_back(now);
+        let old = self.at.iter().take_while(|at| now.since(**at) >= MINUTE).count();
+        let many = self.at.len().saturating_sub(MINUTE_SAMPLES);
+        self.at.drain(..old.max(many));
         let (rx, tx) = update.system.network_totals();
         for (q, v) in [
             (&mut self.cpu, update.system.cpu.total),
@@ -396,20 +414,18 @@ impl Minute {
             (&mut self.tx, tx as f32),
         ] {
             q.push_back(if v.is_finite() { v.max(0.0) } else { 0.0 });
-            while q.len() > MINUTE_SAMPLES {
-                q.pop_front();
-            }
+            q.drain(..q.len().saturating_sub(self.at.len()));
         }
     }
 
     /// Samples held.
     pub fn len(&self) -> usize {
-        self.cpu.len()
+        self.at.len()
     }
 
     /// Whether no sample was pushed.
     pub fn is_empty(&self) -> bool {
-        self.cpu.is_empty()
+        self.at.is_empty()
     }
 }
 
@@ -422,7 +438,7 @@ pub struct Inputs<'a> {
     /// The last minute of live samples (the app).
     pub minute: &'a Minute,
     /// The alarms the agent keeps.
-    pub alarms: Source<&'a [Alarm]>,
+    pub alarms: Source<&'a AlarmList>,
     /// The mounted volumes (cached by the agent).
     pub volumes: Source<&'a [Volume]>,
     /// The issues of the last [`ISSUE_DAYS`] days, newest first, and how far a reading of the logs has come.
@@ -503,8 +519,17 @@ fn error(title: &str, cause: &str, id: &PlacementId) -> Option<State> {
     Some(WidgetState::Error {
         title: title.into(),
         cause: (!cause.is_empty()).then(|| cause.to_string()),
-        next: action(WidgetActionId::Retry(id.clone()), "Retry"),
+        next: action(WidgetActionId::Retry(id.clone()), "Try again"),
     })
+}
+
+/// The state of a widget about which the agent said nothing, and why.
+pub fn not_answered(id: &PlacementId, why: &str) -> WidgetState<PopoverValue, WidgetActionId> {
+    WidgetState::Error {
+        title: "Not known".into(),
+        cause: Some(why.into()),
+        next: action(WidgetActionId::Retry(id.clone()), "Try again"),
+    }
 }
 
 /// The state of one popup widget, or `None` while its source has not answered (the UI shows it loading).
@@ -527,13 +552,17 @@ fn count(n: usize) -> u32 {
 fn alarms(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let list = match inputs.alarms.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read alarms", "The alarm store didn't answer.", id),
+        Source::Failed(why) => return error("Couldn't read alarms", &why, id),
         Source::Ready(l) => l,
     };
     let mut open: Vec<&Alarm> = list
+        .alarms
         .iter()
         .filter(|a| matches!(a.state, AlarmState::Active | AlarmState::Acknowledged) && !a.is_shelved(inputs.now))
         .collect();
+    if open.is_empty() && !list.not_read.is_empty() {
+        return error("Couldn't read alarms", &list.not_read.join(" "), id);
+    }
     if open.is_empty() {
         return Some(WidgetState::Empty {
             title: "No active alarms".into(),
@@ -558,10 +587,12 @@ fn alarms(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
             title: a.title.clone(),
             level: a.severity.into(),
             since: a.first_seen.millis(),
+            not_known_since: a.not_known_since.map(Timestamp::millis),
             acknowledged: a.state == AlarmState::Acknowledged,
         })
         .collect();
-    ready(PopoverValue::ActiveAlarms { rows, more }, inputs.now)
+    let not_read = list.not_read.clone();
+    ready(PopoverValue::ActiveAlarms { rows, more, not_read }, inputs.now)
 }
 
 /// The volume Windows and macOS call the system one: `C:` or `/`; failing that the first internal volume.
@@ -605,7 +636,7 @@ fn location_rank(l: &VolumeLocation) -> u8 {
 fn disk_space(choice: &VolumeChoice, id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let volumes = match inputs.volumes.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read volumes", "The volume list didn't answer.", id),
+        Source::Failed(why) => return error("Couldn't read volumes", &why, id),
         Source::Ready(v) => v,
     };
     let chosen: Vec<&Volume> = match choice {
@@ -705,7 +736,7 @@ fn top_apps(inputs: &Inputs<'_>) -> Option<State> {
 fn last_issue(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let issues = match inputs.issues.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read issues", "The issue index is unavailable.", id),
+        Source::Failed(why) => return error("Couldn't read issues", &why, id),
         Source::Ready(i) => i,
     };
     let newest = issues
@@ -749,7 +780,7 @@ fn last_issue(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
 fn counters(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let c = match inputs.counters.as_ref() {
         Source::NotYet => return None,
-        Source::Failed(_) => return error("Couldn't read counters", "The counters didn't answer.", id),
+        Source::Failed(why) => return error("Couldn't read counters", &why, id),
         Source::Ready(c) => c,
     };
     if c.pinned == 0 {
@@ -805,6 +836,22 @@ pub fn mark_stale(values: &mut [PopoverState]) {
 /// The notice for the whole surface when the app lost the agent: "Agent stopped", with Restart agent. `paused_at` is
 /// the time of the last reading, `zone` the person's.
 pub fn agent_stopped(paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
+    let next = action(WidgetActionId::RestartAgent, "Restart agent");
+    paused("Agent stopped", next, paused_at, zone)
+}
+
+/// The notice for the whole surface when the agent is connected and sends nothing new.
+pub fn agent_silent(paused_at: Option<Timestamp>, zone: &dyn crate::time::LocalZone) -> SurfaceNotice<WidgetActionId> {
+    let next = action(WidgetActionId::Reconnect, "Try again");
+    paused("The agent sends nothing new", next, paused_at, zone)
+}
+
+fn paused(
+    title: &str,
+    action: Option<WidgetAction<WidgetActionId>>,
+    paused_at: Option<Timestamp>,
+    zone: &dyn crate::time::LocalZone,
+) -> SurfaceNotice<WidgetActionId> {
     let detail = match paused_at {
         Some(t) => {
             let m = crate::time::local_minute(t, zone);
@@ -814,9 +861,9 @@ pub fn agent_stopped(paused_at: Option<Timestamp>, zone: &dyn crate::time::Local
     };
     SurfaceNotice {
         tone: Tone::Danger,
-        title: "Agent stopped".into(),
+        title: title.into(),
         detail,
-        action: action(WidgetActionId::RestartAgent, "Restart agent"),
+        action,
     }
 }
 

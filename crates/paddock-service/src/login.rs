@@ -27,11 +27,9 @@ use std::sync::atomic::AtomicBool;
 
 mod app_item;
 mod first_run;
-mod legacy_plist;
 
 pub use app_item::{AppItem, UnavailableItem, xdg_config_dir};
 pub use first_run::{FirstRun, apply_first_run_with};
-pub use legacy_plist::{LegacyLaunchAgent, LegacyPlist};
 
 /// The switch's key in [`launch_at_login_section`].
 pub const LAUNCH_AT_LOGIN: &str = "launchAtLogin";
@@ -40,6 +38,14 @@ pub const LAUNCH_AT_LOGIN: &str = "launchAtLogin";
 pub trait Autostart: Send {
     /// Turns it on or off.
     fn set(&mut self, on: bool) -> Result<(), String>;
+    /// Where the entry names the program's file and names another one, for a program that was moved: names the one that runs now. One that
+    /// isn't there, or that the person switched off, stays so. Says whether it was written.
+    ///
+    /// # Errors
+    /// It could not be read or written.
+    fn follow(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Whether this process runs with a full (elevated) token: `TokenElevationType` is `TokenElevationTypeFull`. The plain
@@ -130,20 +136,46 @@ impl UserRunEntry {
     }
 }
 
+/// How Windows treats a program's own `Run` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// It starts the program at log-in.
+    On,
+    /// There is no value that starts this program.
+    Off,
+    /// The value is there, and the person switched it off in the Task Manager or in Windows' settings. Windows keeps that apart from the
+    /// value, so writing the value again changes nothing.
+    SwitchedOff,
+}
+
 impl UserRunEntry {
+    /// Whether the value starts this program at log-in.
+    ///
+    /// # Errors
+    /// As [`UserRunEntry::state`].
+    pub fn is_on(&mut self) -> Result<bool, String> {
+        Ok(self.state()? == RunState::On)
+    }
+
     /// Whether the per-user value is there and starts this program (a value of another program is not this entry's) and
     /// was not switched off in Startup apps (`StartupApproved\Run`). Reads only: it is the answer for a Settings switch, so it works elevated too.
-    pub fn is_on(&mut self) -> Result<bool, String> {
+    ///
+    /// # Errors
+    /// The registry could not be read, so it is not known.
+    pub fn state(&mut self) -> Result<RunState, String> {
         let found = self.value_of(WINDOWS_RUN_KEY)?;
         let ours = found.is_some_and(|data| {
             windows_program_of(&data)
                 .is_some_and(|p| p.eq_ignore_ascii_case(&self.exe.to_string_lossy()))
         });
         if !ours {
-            return Ok(false);
+            return Ok(RunState::Off);
         }
         // Task Manager > Startup apps and Settings > Apps > Startup switch an entry off in StartupApproved\Run, not in Run itself.
-        switched_off_by_user(self.sys.as_mut(), &self.name).map(|off| !off)
+        Ok(match switched_off_by_user(self.sys.as_mut(), &self.name)? {
+            true => RunState::SwitchedOff,
+            false => RunState::On,
+        })
     }
 }
 
@@ -389,18 +421,24 @@ impl XdgAutostart {
     /// # Errors
     /// It is not known, because the file could not be read; with the reason.
     pub fn is_on(&mut self) -> Result<bool, String> {
+        Ok(self.starts_ours()? == Some(true))
+    }
+
+    /// Whether what it starts is this program. `None`: it starts nothing.
+    fn starts_ours(&mut self) -> Result<Option<bool>, String> {
         let text = match self.sys.read(&self.file) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{} could not be read: {e}", self.file.display())),
         };
         let ours = self.definition();
         // Whoever edits the entry may write the same command with other quotes.
         let exec = |text| desktop_value(text, "Exec").map(|v| v.replace(['"', '\\'], ""));
         let is = |key, value: &str| desktop_value(&text, key).is_some_and(|v| v == value);
-        Ok(exec(&text) == exec(&ours)
-            && !is("Hidden", "true")
-            && !is("X-GNOME-Autostart-enabled", "false"))
+        let off = is("Hidden", "true") || is("X-GNOME-Autostart-enabled", "false");
+        Ok(exec(&text)
+            .filter(|_| !off)
+            .map(|starts| Some(starts) == exec(&ours)))
     }
 }
 
@@ -441,6 +479,14 @@ impl Autostart for XdgAutostart {
                 self.file.display()
             )),
         }
+    }
+
+    fn follow(&mut self) -> Result<bool, String> {
+        if self.starts_ours()? != Some(false) {
+            return Ok(false);
+        }
+        log::info!("start at login: the entry named another file of the program");
+        self.set(true).map(|()| true)
     }
 }
 
@@ -812,6 +858,7 @@ mod tests {
             approved("0300000000000000000000"),
         );
         assert_eq!(entry(&sys, false).is_on(), Ok(false), "03: switched off");
+        assert_eq!(entry(&sys, false).state(), Ok(RunState::SwitchedOff));
         sys.on(
             "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
             approved("0600000000000000000000"),
@@ -986,6 +1033,33 @@ mod tests {
         sys.fail_reads(Some(std::io::ErrorKind::PermissionDenied));
         let why = xdg(&sys).is_on().unwrap_err();
         assert!(why.contains("dyno.desktop could not be read"), "{why}");
+    }
+
+    /// An `AppImage` was moved, or the next version has another file name.
+    #[test]
+    fn linux_names_the_file_that_runs_now_and_leaves_what_the_person_switched_off() {
+        const FILE: &str = "/home/a/.config/autostart/dyno.desktop";
+        let sys = FakeSystem::new();
+        assert_eq!(xdg(&sys).follow(), Ok(false));
+        assert_eq!(sys.file(Path::new(FILE)), None, "none is made");
+        xdg(&sys).set(true).unwrap();
+        let ours = sys.file(Path::new(FILE)).unwrap();
+        assert_eq!(xdg(&sys).follow(), Ok(false), "it is right already");
+        let moved = ours.replace("/usr/bin/dyno-app", "/home/a/Dyno_1.AppImage");
+        sys.put_file(FILE, &moved);
+        assert_eq!(xdg(&sys).follow(), Ok(true));
+        assert_eq!(sys.file(Path::new(FILE)).as_deref(), Some(&*ours));
+        for off in [
+            format!("{moved}Hidden=true\n"),
+            moved.replace("enabled=true", "enabled=false"),
+            String::new(),
+        ] {
+            sys.put_file(FILE, &off);
+            assert_eq!(xdg(&sys).follow(), Ok(false));
+            assert_eq!(sys.file(Path::new(FILE)).as_deref(), Some(&*off));
+        }
+        sys.fail_reads(Some(std::io::ErrorKind::PermissionDenied));
+        assert!(xdg(&sys).follow().is_err());
     }
 
     #[test]

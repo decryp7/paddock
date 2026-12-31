@@ -182,14 +182,14 @@ pub fn local_epoch_day(at: Timestamp, zone: &dyn LocalZone) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Central European Time with summer time in 2026: +60, +120 from 29 March 01:00 UTC to 25 October 01:00 UTC.
     #[derive(Debug)]
-    struct Berlin2026;
-    const SPRING: i64 = 1_774_746_000_000; // 2026-03-29T01:00:00Z
-    const AUTUMN: i64 = 1_792_890_000_000; // 2026-10-25T01:00:00Z
+    pub(crate) struct Berlin2026;
+    pub(crate) const SPRING: i64 = 1_774_746_000_000; // 2026-03-29T01:00:00Z
+    pub(crate) const AUTUMN: i64 = 1_792_890_000_000; // 2026-10-25T01:00:00Z
     impl LocalZone for Berlin2026 {
         fn offset_minutes(&self, at: Timestamp) -> i32 {
             if (SPRING..AUTUMN).contains(&at.millis()) {

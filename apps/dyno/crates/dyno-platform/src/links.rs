@@ -24,66 +24,94 @@ pub struct WifiInfo {
 
 /// Reads [`WifiInfo`]; a seam so the interface logic is tested without any tool.
 pub trait WifiProbe: Send + Sync {
-    /// One read. A tool that is missing or fails gives an empty answer (no Wi-Fi events), never an error.
-    fn read(&self) -> WifiInfo;
+    /// One read. A computer without Wi-Fi, or without a tool that names the network, gives an empty answer.
+    ///
+    /// # Errors
+    /// The tool that usually answers did not this time.
+    fn read(&self) -> Result<WifiInfo, String>;
 }
 
 /// The real tools: `networksetup` (macOS), `iwgetid` then `nmcli` and `/sys/class/net/*/wireless` (Linux), `netsh wlan` (Windows).
 #[derive(Debug, Default)]
 pub struct OsWifi;
 
-fn run(program: &str, args: &[&str]) -> Option<String> {
+fn run(program: &str, args: &[&str]) -> Result<String, PlatformError> {
     let mut cmd = crate::process::command(program);
     cmd.args(args);
-    crate::process::output_text(cmd, TOOL_TIMEOUT).ok()
+    crate::process::output_text(cmd, TOOL_TIMEOUT)
+}
+
+/// What the tool said, or `None` when it has nothing to say: it isn't there, or it ends with an error, as these do without a network
+/// or without Wi-Fi.
+///
+/// # Errors
+/// It did not end in time, so nobody knows.
+fn said(asked: Result<String, PlatformError>) -> Result<Option<String>, String> {
+    match asked {
+        Ok(text) => Ok(Some(text)),
+        Err(PlatformError::Timeout(why)) => Err(why),
+        Err(why) => {
+            log::debug!("A Wi-Fi tool names no network: {why}");
+            Ok(None)
+        }
+    }
 }
 
 impl WifiProbe for OsWifi {
-    fn read(&self) -> WifiInfo {
+    fn read(&self) -> Result<WifiInfo, String> {
         if cfg!(target_os = "macos") {
-            let devices = run("/usr/sbin/networksetup", &["-listallhardwareports"])
-                .map(|t| wifi::mac_wifi_devices(&t))
-                .unwrap_or_default();
-            let ssid = devices
-                .first()
-                .and_then(|d| run("/usr/sbin/networksetup", &["-getairportnetwork", d]))
-                .and_then(|t| wifi::mac_ssid(&t));
-            WifiInfo { devices, ssid }
+            // Every Mac has ports, so this one always answers.
+            let ports = run("/usr/sbin/networksetup", &["-listallhardwareports"]).map_err(|e| e.to_string())?;
+            let devices = wifi::mac_wifi_devices(&ports)?;
+            let ssid = match devices.first() {
+                Some(d) => said(run("/usr/sbin/networksetup", &["-getairportnetwork", d]))?.and_then(|t| wifi::mac_ssid(&t)),
+                None => None,
+            };
+            Ok(WifiInfo { devices, ssid })
         } else if cfg!(windows) {
-            match run("netsh", &["wlan", "show", "interfaces"]).and_then(|t| wifi::netsh_wifi(&t)) {
+            let shown = said(run("netsh", &["wlan", "show", "interfaces"]))?;
+            Ok(match shown.and_then(|t| wifi::netsh_wifi(&t)) {
                 Some((name, ssid)) => WifiInfo { devices: vec![name], ssid },
                 None => WifiInfo::default(),
-            }
+            })
         } else {
-            let devices = linux_wireless_devices(std::path::Path::new("/sys/class/net"));
-            let ssid = if devices.is_empty() {
-                None
-            } else {
-                run("iwgetid", &["-r"])
-                    .and_then(|t| wifi::iwgetid_ssid(&t))
-                    .or_else(|| run("nmcli", &["-t", "-f", "active,ssid", "dev", "wifi"]).and_then(|t| wifi::nmcli_ssid(&t)))
-            };
-            WifiInfo { devices, ssid }
+            let devices = linux_wireless_devices(std::path::Path::new("/sys/class/net"))?;
+            if devices.is_empty() {
+                return Ok(WifiInfo::default());
+            }
+            let mut ssid = said(run("iwgetid", &["-r"]))?.and_then(|t| wifi::iwgetid_ssid(&t));
+            if ssid.is_none() {
+                // Without "no" it may search for networks first, for up to 15 seconds.
+                let list = ["-t", "-f", "active,ssid", "dev", "wifi", "list", "--rescan", "no"];
+                ssid = said(run("nmcli", &list))?.and_then(|t| wifi::nmcli_ssid(&t));
+            }
+            Ok(WifiInfo { devices, ssid })
         }
     }
 }
 
 /// Interfaces under `root` (`/sys/class/net`) that have a `wireless` folder.
-pub fn linux_wireless_devices(root: &std::path::Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
+///
+/// # Errors
+/// The folder can't be listed.
+pub fn linux_wireless_devices(root: &std::path::Path) -> Result<Vec<String>, String> {
+    let rd = std::fs::read_dir(root).map_err(|e| format!("{} could not be read: {e}.", root.display()))?;
     let mut v: Vec<String> = rd
         .flatten()
         .filter(|e| e.path().join("wireless").is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     v.sort();
-    v
+    Ok(v)
 }
 
 /// Where the interface addresses come from; a seam for tests.
 pub trait Interfaces: Send + Sync {
     /// Every interface with all its addresses.
-    fn all(&self) -> Vec<(String, Vec<std::net::IpAddr>)>;
+    ///
+    /// # Errors
+    /// The system does not give its list.
+    fn all(&self) -> Result<Vec<(String, Vec<std::net::IpAddr>)>, String>;
 }
 
 /// sysinfo's interface list.
@@ -91,20 +119,18 @@ pub trait Interfaces: Send + Sync {
 pub struct SysinfoInterfaces;
 
 impl Interfaces for SysinfoInterfaces {
-    fn all(&self) -> Vec<(String, Vec<std::net::IpAddr>)> {
-        let Ok(nets) = sysinfo::Networks::new_with_refreshed_list()
-            .inspect_err(|why| log::warn!("the network interface list is unavailable (sysinfo): {why}; no interfaces are listed"))
-        else {
-            return Vec::new();
-        };
-        nets.iter()
+    fn all(&self) -> Result<Vec<(String, Vec<std::net::IpAddr>)>, String> {
+        let nets = sysinfo::Networks::new_with_refreshed_list()
+            .map_err(|why| format!("The system does not give its list of network interfaces: {why}."))?;
+        Ok(nets
+            .iter()
             .map(|(name, data)| {
                 (
                     name.to_string_lossy().into_owned(),
                     data.ip_networks().iter().map(|n| n.addr).collect(),
                 )
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -130,16 +156,16 @@ impl OsLinks {
         }
     }
 
-    fn wifi_info(&self) -> WifiInfo {
+    fn wifi_info(&self) -> Result<WifiInfo, String> {
         let mut c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((at, info)) = c.as_ref() {
             if at.elapsed() < WIFI_TTL {
-                return info.clone();
+                return Ok(info.clone());
             }
         }
-        let info = self.wifi.read();
+        let info = self.wifi.read()?;
         *c = Some((Instant::now(), info.clone()));
-        info
+        Ok(info)
     }
 }
 
@@ -151,10 +177,12 @@ impl Default for OsLinks {
 
 impl NetworkLinks for OsLinks {
     fn links(&self) -> Result<NetState, PlatformError> {
-        let wifi = self.wifi_info();
+        // A part that is missing for a moment would look like a network that went and came back.
+        let wifi = self.wifi_info().map_err(PlatformError::Failed)?;
         let mut links: Vec<Link> = self
             .interfaces
             .all()
+            .map_err(PlatformError::Failed)?
             .into_iter()
             .map(|(name, addrs)| {
                 let is_wifi = wifi.devices.iter().any(|d| d == &name);
@@ -181,17 +209,51 @@ mod tests {
 
     struct Fixed(Vec<(String, Vec<std::net::IpAddr>)>);
     impl Interfaces for Fixed {
-        fn all(&self) -> Vec<(String, Vec<std::net::IpAddr>)> {
-            self.0.clone()
+        fn all(&self) -> Result<Vec<(String, Vec<std::net::IpAddr>)>, String> {
+            Ok(self.0.clone())
         }
     }
 
     struct Counting(Arc<Mutex<u32>>, WifiInfo);
     impl WifiProbe for Counting {
-        fn read(&self) -> WifiInfo {
+        fn read(&self) -> Result<WifiInfo, String> {
             *self.0.lock().unwrap() += 1;
-            self.1.clone()
+            Ok(self.1.clone())
         }
+    }
+
+    /// Answers from the front, and fails when nothing is left.
+    struct Then(Mutex<Vec<WifiInfo>>);
+    impl WifiProbe for Then {
+        fn read(&self) -> Result<WifiInfo, String> {
+            self.0.lock().unwrap().pop().ok_or_else(|| "too slow".into())
+        }
+    }
+
+    struct Gone;
+    impl Interfaces for Gone {
+        fn all(&self) -> Result<Vec<(String, Vec<std::net::IpAddr>)>, String> {
+            Err("no list".into())
+        }
+    }
+
+    /// With an empty answer instead the timeline would tell of a network that was left (R20).
+    #[test]
+    fn a_look_that_failed_is_no_look() {
+        let links = OsLinks::with(Box::new(Fixed(vec![])), Box::new(Then(Mutex::new(vec![WifiInfo::default()]))));
+        assert!(links.links().is_ok());
+        let failing = OsLinks::with(Box::new(Fixed(vec![])), Box::new(Then(Mutex::default())));
+        assert!(failing.links().unwrap_err().to_string().contains("too slow"));
+        let gone = OsLinks::with(Box::new(Gone), Box::new(Then(Mutex::new(vec![WifiInfo::default()]))));
+        assert!(gone.links().unwrap_err().to_string().contains("no list"));
+    }
+
+    #[test]
+    fn only_a_tool_that_did_not_end_is_a_failure() {
+        assert_eq!(said(Ok("x".into())), Ok(Some("x".into())));
+        assert_eq!(said(Err(PlatformError::Failed("exit 255".into()))), Ok(None), "no network");
+        assert_eq!(said(Err(PlatformError::Unsupported("not here".into()))), Ok(None));
+        assert!(said(Err(PlatformError::Timeout("too slow".into()))).is_err());
     }
 
     fn ip(s: &str) -> std::net::IpAddr {
@@ -235,13 +297,13 @@ mod tests {
         let t = paddock_testkit::private_tempdir().unwrap();
         std::fs::create_dir_all(t.path().join("wlan0/wireless")).unwrap();
         std::fs::create_dir_all(t.path().join("eth0/device")).unwrap();
-        assert_eq!(linux_wireless_devices(t.path()), vec!["wlan0"]);
-        assert!(linux_wireless_devices(&t.path().join("missing")).is_empty());
+        assert_eq!(linux_wireless_devices(t.path()), Ok(vec!["wlan0".into()]));
+        assert!(linux_wireless_devices(&t.path().join("missing")).is_err());
     }
 
     #[test]
     fn the_real_interfaces_can_be_read() {
         // Only that it does not fail or panic: what is there depends on the machine.
-        assert!(SysinfoInterfaces.all().iter().all(|(n, _)| !n.is_empty()));
+        assert!(SysinfoInterfaces.all().unwrap().iter().all(|(n, _)| !n.is_empty()));
     }
 }

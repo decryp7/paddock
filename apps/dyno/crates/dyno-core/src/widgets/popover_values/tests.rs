@@ -45,6 +45,7 @@ fn live() -> LiveUpdate {
                 name: (*n).into(),
                 exe: None,
                 pids: vec![],
+                started: None,
                 cpu: if i == 2 {
                     Measured::Unavailable {
                         reason: crate::process::UnavailableReason::NotPermitted,
@@ -67,6 +68,7 @@ fn live() -> LiveUpdate {
 }
 
 static NO_MINUTE: Minute = Minute {
+    at: std::collections::VecDeque::new(),
     cpu: std::collections::VecDeque::new(),
     rx: std::collections::VecDeque::new(),
     tx: std::collections::VecDeque::new(),
@@ -106,32 +108,86 @@ fn a_source_that_has_not_answered_leaves_the_widget_loading() {
 
 // ---- active alarms ----
 
+fn all(alarms: Vec<Alarm>) -> AlarmList {
+    AlarmList {
+        alarms,
+        ..AlarmList::default()
+    }
+}
+
+/// 890: "All clear" is for a list of which everything was read. An alarm that is over doesn't say that the others are.
+#[test]
+fn alarms_that_could_not_be_read_are_said_beside_the_others_and_are_never_all_clear() {
+    let why = || vec!["One saved alarm is damaged.".to_owned()];
+    let with = |alarms| AlarmList {
+        not_read: why(),
+        ..all(alarms)
+    };
+    let some = with(vec![alarm(1, "warning", "active", 0)]);
+    let PopoverValue::ActiveAlarms { rows, more, not_read } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&some)))
+    else {
+        panic!()
+    };
+    assert_eq!((rows.len(), more, not_read), (1, 0, why()));
+    let over = with(vec![alarm(1, "warning", "cleared", 0)]);
+    let s = run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&over)).unwrap();
+    let S::Error { cause, .. } = s else { panic!("{s:?}") };
+    assert_eq!(cause.as_deref(), Some("One saved alarm is damaged."));
+}
+
 #[test]
 fn alarms_are_listed_most_severe_then_newest_with_nothing_left_out() {
-    let list = vec![
+    let list = all(vec![
         alarm(1, "warning", "active", 5 * MINUTE),
         alarm(2, "critical", "acknowledged", 30 * MINUTE),
         alarm(3, "warning", "active", MINUTE),
         alarm(4, "info", "active", 0),
         alarm(5, "critical", "cleared", 0),
         alarm(6, "critical", "clearedUnacknowledged", 0),
-    ];
-    let PopoverValue::ActiveAlarms { rows, more } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list))) else {
+    ]);
+    let PopoverValue::ActiveAlarms {
+        rows,
+        more,
+        not_read: none,
+    } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list)))
+    else {
         panic!()
     };
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
     assert_eq!(ids, [2, 3, 1, 4]);
     assert_eq!(more, 0);
-    assert!(rows[0].acknowledged);
+    assert!(rows[0].acknowledged && none.is_empty());
     assert_eq!(rows[0].level, Level::Critical);
+}
+
+/// Nothing says whether it still holds, so the row doesn't look like one that is true at this moment.
+#[test]
+fn an_alarm_that_nobody_can_judge_says_since_when() {
+    let since = Timestamp(NOW.0 - HOUR);
+    let list = all(vec![
+        alarm(1, "warning", "active", 0),
+        Alarm {
+            not_known_since: Some(since),
+            ..alarm(2, "info", "active", 0)
+        },
+    ]);
+    let PopoverValue::ActiveAlarms { rows, .. } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list))) else {
+        panic!()
+    };
+    let says: Vec<_> = rows.iter().map(|r| r.not_known_since).collect();
+    assert_eq!(says, [None, Some(since.0)]);
 }
 
 #[test]
 fn a_long_alarm_list_is_cut_at_the_documented_bound_and_the_rest_is_counted() {
-    let list: Vec<Alarm> = (1..=u64::try_from(ALARM_ROWS).unwrap() + 5)
-        .map(|id| alarm(id, "warning", "active", 0))
-        .collect();
-    let PopoverValue::ActiveAlarms { rows, more } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list))) else {
+    let ids = 1..=u64::try_from(ALARM_ROWS).unwrap() + 5;
+    let list = all(ids.map(|id| alarm(id, "warning", "active", 0)).collect());
+    let PopoverValue::ActiveAlarms {
+        rows,
+        more,
+        not_read: none,
+    } = value(run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list)))
+    else {
         panic!()
     };
     assert_eq!(
@@ -139,14 +195,14 @@ fn a_long_alarm_list_is_cut_at_the_documented_bound_and_the_rest_is_counted() {
         "the bound is documented in the changelog and the UI says \"Showing the latest 200\""
     );
     assert_eq!(rows.len(), ALARM_ROWS);
-    assert_eq!(more, 5);
+    assert_eq!((more, none), (5, vec![]));
 }
 
 #[test]
 fn a_shelved_alarm_is_not_active_and_no_alarms_is_a_calm_empty_that_opens_alarms() {
     let mut shelved = alarm(1, "critical", "active", 0);
     shelved.shelved = Some(crate::alarms::Shelf::Until(NOW.plus(HOUR)));
-    let list = vec![shelved];
+    let list = all(vec![shelved]);
     let s = run(&PopoverWidget::ActiveAlarms, |i| i.alarms = Source::Ready(&list)).unwrap();
     let S::Empty { title, next, calm, .. } = s else { panic!("{s:?}") };
     assert_eq!(title, "No active alarms");
@@ -158,11 +214,11 @@ fn a_shelved_alarm_is_not_active_and_no_alarms_is_a_calm_empty_that_opens_alarms
 fn an_alarm_store_that_fails_is_an_error_with_retry_for_this_placement() {
     let minute = Minute::default();
     let mut inputs = Inputs::empty(NOW, &minute);
-    inputs.alarms = Source::Failed("locked".into());
+    inputs.alarms = Source::Failed("The alarms could not be opened.".into());
     let s = state(&PopoverWidget::ActiveAlarms, &id("active-alarms"), &inputs).unwrap();
     let S::Error { title, cause, next } = s else { panic!("{s:?}") };
     assert_eq!(title, "Couldn't read alarms");
-    assert_eq!(cause.as_deref(), Some("The alarm store didn't answer."));
+    assert_eq!(cause.as_deref(), Some("The alarms could not be opened."));
     assert_eq!(next.unwrap().action, WidgetActionId::Retry(id("active-alarms")));
 }
 
@@ -307,7 +363,7 @@ fn a_disconnected_volume_is_an_empty_that_says_what_the_person_gains_and_offers_
 #[test]
 fn a_failing_volume_list_is_an_error() {
     let s = run(&PopoverWidget::disk(VolumeChoice::All), |i| i.volumes = Source::Failed("x".into())).unwrap();
-    assert!(matches!(&s, S::Error { title, .. } if title == "Couldn't read volumes"));
+    assert!(matches!(&s, S::Error { title, cause, .. } if title == "Couldn't read volumes" && cause.as_deref() == Some("x")));
 }
 
 // ---- live kinds ----
@@ -467,7 +523,7 @@ fn reading_the_logs_is_working_with_a_count_of_events_so_far() {
     );
     assert!(last.is_some());
     let s = run(&PopoverWidget::LastIssue, |i| i.issues = Source::Failed("x".into())).unwrap();
-    assert!(matches!(&s, S::Error { title, .. } if title == "Couldn't read issues"));
+    assert!(matches!(&s, S::Error { title, cause, .. } if title == "Couldn't read issues" && cause.as_deref() == Some("x")));
 }
 
 // ---- pinned counters ----
@@ -600,6 +656,11 @@ fn the_agent_stopped_notice_names_the_time_of_the_last_reading_and_offers_a_rest
     assert_eq!(n.detail, "Readings paused at 14:28");
     assert_eq!(n.action.unwrap().action, WidgetActionId::RestartAgent);
     assert_eq!(agent_stopped(None, &zone).detail, "No readings yet");
+    let n = agent_silent(Some(at), &zone);
+    assert_eq!(
+        (n.title.as_str(), n.detail.as_str()),
+        ("The agent sends nothing new", "Readings paused at 14:28")
+    );
 }
 
 #[test]
@@ -638,6 +699,7 @@ fn every_action_has_one_effect() {
     );
     assert_eq!(WidgetActionId::Retry(id("x")).effect(), Refresh);
     assert_eq!(WidgetActionId::RestartAgent.effect(), RestartAgent);
+    assert_eq!(WidgetActionId::Reconnect.effect(), Reconnect);
 }
 
 #[test]

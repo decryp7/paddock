@@ -6,16 +6,14 @@
 //! Everything here is pure over the [`System`] port and an environment table, so it is tested on every OS against the
 //! fake systemd of `paddock_service::fake_systemd` and never touches a real unit (ER-14).
 
-use super::{Verbs, LABEL};
+use super::Verbs;
+use dyno_core::names::{self, LOGIN};
 use paddock_env::Vars;
 use paddock_service::backend::{Systemd, Target};
 use paddock_service::{Manager, Plan, Reason, RepairOutcome, ServiceError, ServiceSpec, Started, System, Timings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-
-/// The unit's name without `.service`.
-pub const UNIT: &str = "dyno-agent";
 
 /// How many more looks a registration waits for another registration or repair that holds the lock, and how far apart.
 pub const PATIENCE: (u32, Duration) = (6, Duration::from_secs(5));
@@ -26,13 +24,13 @@ pub type SystemFactory = Box<dyn Fn() -> Box<dyn System> + Send + Sync>;
 /// A manager for the given waits.
 pub type ManagerFactory = Box<dyn Fn(Timings) -> Result<Manager, String> + Send + Sync>;
 
-/// What the agent's unit says about Dyno: starting `dyno-agent run`, low priority, a soft memory limit.
+/// What the agent's unit says about Dyno: starting `run --wait`, low priority, a soft memory limit.
 pub fn spec() -> Result<ServiceSpec, String> {
-    ServiceSpec::builder(LABEL, "Dyno", UNIT)
-        .unit(UNIT)
-        .display_name("Dyno agent (measures and keeps your computer's history)")
+    ServiceSpec::builder(LOGIN.service, names::SHORT, LOGIN.unit)
+        .unit(LOGIN.unit)
+        .display_name("Paddock Dyno agent (measures and keeps your computer's history)")
         .docs_url("https://dev.decryptology.net/decryp7/dyno")
-        .args(["run"])
+        .args(["run", crate::cli::WAIT])
         .throttle_secs(5)
         .low_priority()
         .memory_high_mb(256)
@@ -64,14 +62,21 @@ pub fn manager(
     );
     let mut probe = system();
     let unit = spec.unit_file_name();
-    Ok(Manager::new("Dyno", Box::new(backend), data_dir, LABEL, version, move || {
-        probe
-            .run("systemctl", &["--user", "is-active", &unit])
-            .is_ok_and(|o| o.stdout.trim() == "active")
-    })
-    .with_program(&exe.to_string_lossy())
-    .with_timings(timings))
+    Ok(
+        Manager::new(names::NAME, Box::new(backend), data_dir, LOGIN.service, version, move || {
+            probe
+                .run("systemctl", &["--user", "is-active", &unit])
+                .is_ok_and(|o| o.stdout.trim() == "active")
+        })
+        .with_program(&exe.to_string_lossy())
+        .with_timings(timings),
+    )
 }
+
+/// Why an AppImage registers no service. It is mounted only while it runs, so a unit would name a program that isn't there at the next login.
+pub const NOT_FROM_AN_APPIMAGE: &str =
+    "Dyno runs from an AppImage, which is there only while it is open, so the system can't start the agent \
+     by itself. Open Dyno, and it starts its agent. With Start at login on, Dyno opens by itself.";
 
 /// The real system for one call: `systemctl` with a bounded wait.
 pub fn real_system() -> SystemFactory {
@@ -100,9 +105,11 @@ pub fn install_timings() -> Timings {
 pub fn words(e: &ServiceError) -> String {
     match e {
         ServiceError::SwitchedOff => format!(
-            "The agent's unit is switched off ({UNIT}.service is disabled). Dyno never switches it back on for you: run \
-             `systemctl --user enable --now {UNIT}.service`, or turn Launch at login off and on in Settings after removing it with \
-             `dyno-agent service uninstall`"
+            "The agent's unit is switched off ({unit}.service is disabled). Dyno never switches it back on for you: run \
+             `systemctl --user enable --now {unit}.service`, or turn Launch at login off and on in Settings after removing it with \
+             `{} service uninstall`",
+            names::AGENT,
+            unit = LOGIN.unit,
         ),
         other => other.to_string(),
     }
@@ -180,36 +187,47 @@ pub fn status_line(m: &mut Manager) -> String {
 }
 
 /// The `dyno-agent service` verbs on Linux: thin callers of the manager, with the words and exit codes the packages and docs know.
-pub struct Unit(Manager);
+pub struct Unit {
+    manager: Manager,
+    /// It registers nothing then ([`NOT_FROM_AN_APPIMAGE`]).
+    in_appimage: bool,
+}
 
 impl Unit {
     /// The verbs for the unit of the current user, starting `exe`.
     pub fn for_current_user(exe: &Path) -> Result<Unit, String> {
-        real_manager(exe, env!("CARGO_PKG_VERSION"), install_timings()).map(Unit)
+        let in_appimage = paddock_env::appimage::runs_from(exe, &|name| std::env::var_os(name)).is_some();
+        real_manager(exe, env!("CARGO_PKG_VERSION"), install_timings()).map(|manager| Unit::new(manager, in_appimage))
     }
 
     /// The verbs of a manager built elsewhere (tests).
-    pub fn new(manager: Manager) -> Unit {
-        Unit(manager)
+    pub fn new(manager: Manager, in_appimage: bool) -> Unit {
+        Unit { manager, in_appimage }
     }
 }
 
 impl Verbs for Unit {
     fn install(&mut self) -> Result<(), String> {
+        if self.in_appimage {
+            return Err(NOT_FROM_AN_APPIMAGE.into());
+        }
         // A command-line verb: nothing cancels it, so it owns a flag that is never set.
-        install(&mut self.0, &AtomicBool::new(false))
+        install(&mut self.manager, &AtomicBool::new(false))
     }
 
     fn uninstall(&mut self) -> Result<(), String> {
-        uninstall(&mut self.0)
+        uninstall(&mut self.manager)
     }
 
     fn ensure(&mut self) -> Result<bool, String> {
-        ensure(&mut self.0, false, &AtomicBool::new(false))
+        if self.in_appimage {
+            return Ok(false);
+        }
+        ensure(&mut self.manager, false, &AtomicBool::new(false))
     }
 
     fn status(&mut self) -> String {
-        status_line(&mut self.0)
+        status_line(&mut self.manager)
     }
 }
 

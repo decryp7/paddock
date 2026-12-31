@@ -3,14 +3,16 @@
 //! calls themselves are one small place per OS. Nothing here ever forces: no `EWX_FORCE`, no inhibitor override, no
 //! "really shut down" path. Tests never use [`OsPowerActions`] (ER-14): they use the fakes in [`crate::fake`].
 
-use crate::extras::sleep_report;
+use crate::extras::sleep_blockers;
 use crate::issues::OsRunner;
 #[cfg(any(not(windows), test))]
 use crate::issues::ToolRunner;
-use dyno_core::extras::sleep::{Prevents, SleepReport};
-use dyno_core::metrics::Reading;
+use dyno_core::extras::sleep::{Prevents, SleepBlocker};
+use dyno_core::metrics::{not_understood, Reading};
+use dyno_core::names;
 use dyno_core::ports::{IdleSignals, IdleSignalsReading, PlatformError, PowerActions};
 use dyno_core::power::idle::IdleAction;
+use dyno_core::process::ListOrReason;
 #[cfg(any(not(windows), test))]
 use std::time::Duration;
 
@@ -47,18 +49,19 @@ fn is_system_noise(name: &str, reason: &str) -> bool {
     name.eq_ignore_ascii_case("powerd") || reason.to_ascii_lowercase().contains("prevent sleep while display is on")
 }
 
-/// The signals a sleep report gives: audio playing and the other programs that asked the computer to stay awake. Dyno's own
-/// hold (by pid, or named Dyno) is left out. Whatever the report could not read is "cannot tell" with its reason.
-pub fn signals_from_report(report: &SleepReport, own_pid: u32) -> (Reading<bool>, Reading<Vec<String>>) {
-    if let Some(why) = &report.blockers_unavailable {
-        return (Reading::Unavailable(why.clone()), Reading::Unavailable(why.clone()));
-    }
+/// The signals that the list of what keeps the computer awake gives: audio playing and the other programs that asked the computer to stay awake. Dyno's own
+/// hold (by pid or by its names) is left out; `Dyno` is the hold of the one that was installed before, and its wish counts. Whatever could not be read is "cannot tell" with its reason.
+pub fn signals_from(blockers: &ListOrReason<SleepBlocker>, own_pid: u32) -> (Reading<bool>, Reading<Vec<String>>) {
+    let (blockers, truncated) = match blockers {
+        ListOrReason::Items { items, truncated } => (items, *truncated),
+        ListOrReason::Unavailable(why) => return (Reading::Unavailable(why.clone()), Reading::Unavailable(why.clone())),
+    };
     let mut audio = false;
     let mut others: Vec<String> = Vec::new();
-    for b in &report.blockers {
+    for b in blockers {
         if b.pid == Some(own_pid)
-            || b.name.eq_ignore_ascii_case("dyno")
-            || b.name.to_ascii_lowercase().starts_with("dyno-")
+            || b.name.eq_ignore_ascii_case(names::NAME)
+            || (names::is_own_program(&b.name) && !b.name.eq_ignore_ascii_case(names::COMMAND))
             || is_system_noise(&b.name, &b.reason)
         {
             continue;
@@ -69,7 +72,19 @@ pub fn signals_from_report(report: &SleepReport, own_pid: u32) -> (Reading<bool>
             others.push(b.name.clone());
         }
     }
-    (Reading::Available(audio), Reading::Available(others))
+    const CUT: &str = "more programs asked for it than Dyno reads";
+    // What was left out may be one of them.
+    let audio = if truncated && !audio {
+        Reading::unavailable(CUT)
+    } else {
+        Reading::Available(audio)
+    };
+    let others = if truncated && others.is_empty() {
+        Reading::unavailable(CUT)
+    } else {
+        Reading::Available(others)
+    };
+    (audio, others)
 }
 
 /// Asks the real OS.
@@ -108,8 +123,7 @@ pub struct OsIdleSignals;
 
 impl IdleSignals for OsIdleSignals {
     fn read(&self) -> IdleSignalsReading {
-        let report = sleep_report(&OsRunner, std::env::consts::OS);
-        let (from_report, stay_awake) = signals_from_report(&report, std::process::id());
+        let (from_report, stay_awake) = signals_from(&sleep_blockers(&OsRunner, std::env::consts::OS), std::process::id());
         #[cfg(windows)]
         let (audio, full_screen) = {
             // Audio needs no administrator on Windows (WASAPI); the stay-awake list does, and stays "cannot tell" without the helper.
@@ -150,15 +164,28 @@ pub fn parse_mac_full_screen(out: &str) -> Option<bool> {
     }
 }
 
-/// The window id `xprop -root _NET_ACTIVE_WINDOW` prints (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`), if it names one.
-pub fn parse_active_window(out: &str) -> Option<String> {
-    let id = out.split('#').nth(1)?.trim();
-    (id.starts_with("0x") && id.len() > 2 && id != "0x0" && id.chars().skip(2).all(|c| c.is_ascii_hexdigit())).then(|| id.to_string())
+/// The window id `xprop -root _NET_ACTIVE_WINDOW` prints (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`); `0x0` is no window. Xfce's
+/// window manager sets two values (xfwm4, src/netwm.c), which xprop prints as `# 0x4a00007, 0x0`: the first one is the window.
+///
+/// # Errors
+/// It says neither, for example under a window manager that doesn't tell ("not found.").
+pub fn parse_active_window(out: &str) -> Result<Option<String>, String> {
+    let id = out.split('#').nth(1).and_then(|ids| ids.split(',').next()).map(str::trim);
+    let id = id.filter(|id| {
+        id.strip_prefix("0x")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    let id = id.ok_or("The window manager does not say which window is in front.")?;
+    Ok((id != "0x0").then(|| id.to_string()))
 }
 
-/// Whether `xprop -id <id> _NET_WM_STATE` lists the full-screen state.
-pub fn parse_wm_state_full_screen(out: &str) -> bool {
-    out.contains("_NET_WM_STATE_FULLSCREEN")
+/// Whether `xprop -id <id> _NET_WM_STATE` lists the full-screen state. A window without that property ("not found.") has no state.
+///
+/// # Errors
+/// It says something else.
+pub fn parse_wm_state_full_screen(out: &str) -> Result<bool, String> {
+    let states = out.trim().strip_prefix("_NET_WM_STATE").ok_or_else(|| not_understood("xprop"))?;
+    Ok(states.contains("_NET_WM_STATE_FULLSCREEN"))
 }
 
 /// Whether a full-screen app shows, where the OS lets Dyno ask: macOS by the window list, Linux on X11 by the active window's
@@ -195,8 +222,9 @@ pub fn full_screen_of(runner: &dyn ToolRunner, os: &str, env: &dyn Fn(&str) -> O
             }
             let id = match runner.run("xprop", &["-root".to_string(), "_NET_ACTIVE_WINDOW".to_string()], QUICK) {
                 Ok(out) => match parse_active_window(&out) {
-                    Some(id) => id,
-                    None => return Reading::Available(false),
+                    Ok(Some(id)) => id,
+                    Ok(None) => return Reading::Available(false),
+                    Err(why) => return cannot(&why),
                 },
                 Err(e) => {
                     return cannot(&format!(
@@ -205,7 +233,7 @@ pub fn full_screen_of(runner: &dyn ToolRunner, os: &str, env: &dyn Fn(&str) -> O
                 }
             };
             match runner.run("xprop", &["-id".to_string(), id, "_NET_WM_STATE".to_string()], QUICK) {
-                Ok(out) => Reading::Available(parse_wm_state_full_screen(&out)),
+                Ok(out) => parse_wm_state_full_screen(&out).map_or_else(Reading::Unavailable, Reading::Available),
                 Err(e) => cannot(&format!("xprop would not read the active window ({e}).")),
             }
         }
@@ -258,45 +286,61 @@ mod tests {
 
     #[test]
     fn signals_split_audio_from_other_stay_awake_requests_and_leave_dynos_own_out() {
-        let report = SleepReport {
-            blockers: vec![
-                blocker(
-                    "coreaudiod",
-                    Some(11),
-                    Prevents::Sleep,
-                    "com.apple.audio.context.preventuseridlesleep",
-                ),
-                blocker("Zoom", Some(12), Prevents::DisplaySleep, "call"),
-                blocker("Zoom", Some(12), Prevents::Sleep, "call"),
-                blocker("Dyno", Some(99), Prevents::Sleep, "keeping awake for 1 h, you asked"),
-                blocker("dyno-agent", Some(5), Prevents::Sleep, "x"),
-                blocker("someone", Some(99), Prevents::Sleep, "own pid"),
-                blocker("Firefox", Some(13), Prevents::Sleep, "Playing audio"),
-                blocker("Backup", None, Prevents::Other, "network"),
-                blocker(
-                    "powerd",
-                    Some(99_999),
-                    Prevents::Sleep,
-                    "Powerd - Prevent sleep while display is on",
-                ),
-                blocker("x", Some(3), Prevents::Sleep, "Prevent sleep while display is on"),
-            ],
-            ..Default::default()
-        };
-        let (audio, others) = signals_from_report(&report, 99);
+        let blockers = ListOrReason::capped(vec![
+            blocker(
+                "coreaudiod",
+                Some(11),
+                Prevents::Sleep,
+                "com.apple.audio.context.preventuseridlesleep",
+            ),
+            blocker("Zoom", Some(12), Prevents::DisplaySleep, "call"),
+            blocker("Zoom", Some(12), Prevents::Sleep, "call"),
+            blocker("Dyno", Some(99), Prevents::Sleep, "keeping awake for 1 h, you asked"),
+            blocker("paddock-dyno-agent", Some(5), Prevents::Sleep, "x"),
+            blocker("someone", Some(99), Prevents::Sleep, "own pid"),
+            blocker("Firefox", Some(13), Prevents::Sleep, "Playing audio"),
+            blocker("Backup", None, Prevents::Other, "network"),
+            blocker(
+                "powerd",
+                Some(99_999),
+                Prevents::Sleep,
+                "Powerd - Prevent sleep while display is on",
+            ),
+            blocker("x", Some(3), Prevents::Sleep, "Prevent sleep while display is on"),
+        ]);
+        let (audio, others) = signals_from(&blockers, 99);
         assert_eq!(audio, Reading::Available(true));
         assert_eq!(others, Reading::Available(vec!["Zoom".to_string()]));
-        let quiet = signals_from_report(&SleepReport::default(), 1);
+        let holds = |items: Vec<SleepBlocker>, truncated| ListOrReason::Items { items, truncated };
+        let quiet = signals_from(&holds(vec![], false), 1);
         assert_eq!(quiet, (Reading::Available(false), Reading::Available(vec![])));
+        // A list that was cut says what it has, and not that there is nothing else.
+        let (audio, others) = signals_from(&holds(vec![], true), 1);
+        assert!(audio.value().is_none() && others.value().is_none());
+        let zoom = blocker("Zoom", Some(12), Prevents::Sleep, "call");
+        let (audio, others) = signals_from(&holds(vec![zoom], true), 1);
+        assert_eq!((audio.value(), others.value().map(Vec::len)), (None, Some(1)));
+        // Nor does a report in which nothing was read.
+        let (audio, others) = signals_from(&ListOrReason::Unavailable("not read".into()), 1);
+        assert!(audio.value().is_none() && others.value().is_none());
+    }
+
+    /// Both Dynos may run at the same time. When the older one keeps the computer awake, the idle rules of this one let it.
+    #[test]
+    fn the_installed_dyno_keeping_the_computer_awake_is_another_program() {
+        let blockers = ListOrReason::capped(
+            ["Dyno", "dyno-agent", "paddock-dyno-agent"]
+                .map(|name| blocker(name, Some(5), Prevents::Sleep, "keeping awake for 1 h, you asked"))
+                .into(),
+        );
+        let (_, others) = signals_from(&blockers, 99);
+        assert_eq!(others, Reading::Available(vec!["Dyno".to_string(), "dyno-agent".to_string()]));
     }
 
     #[test]
     fn an_unreadable_report_makes_both_signals_cannot_tell_with_the_reason() {
-        let report = SleepReport {
-            blockers_unavailable: Some("Windows only lets an administrator list what keeps it awake".into()),
-            ..Default::default()
-        };
-        let (audio, stay) = signals_from_report(&report, 1);
+        let blockers = ListOrReason::Unavailable("Windows only lets an administrator list what keeps it awake".into());
+        let (audio, stay) = signals_from(&blockers, 1);
         assert!(matches!(audio, Reading::Unavailable(ref r) if r.contains("administrator")));
         assert!(matches!(stay, Reading::Unavailable(ref r) if r.contains("administrator")));
     }
@@ -334,26 +378,33 @@ mod tests {
     fn x11_reads_the_active_windows_state_and_wayland_is_an_honest_cannot_tell() {
         assert_eq!(
             parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007\n"),
-            Some("0x4a00007".into())
+            Ok(Some("0x4a00007".into()))
         );
-        for none in [
-            "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0",
-            "_NET_ACTIVE_WINDOW:  not found.",
-            "",
-            "# 0xzz",
-        ] {
-            assert_eq!(parse_active_window(none), None, "{none}");
+        assert_eq!(parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0"), Ok(None));
+        // Xfce.
+        assert_eq!(
+            parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007, 0x0\n"),
+            Ok(Some("0x4a00007".into()))
+        );
+        assert_eq!(parse_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0, 0x0\n"), Ok(None));
+        for unknown in ["_NET_ACTIVE_WINDOW:  not found.", "", "# 0xzz", "# 0x", "# , 0x1"] {
+            assert!(parse_active_window(unknown).is_err(), "{unknown}");
         }
-        assert!(parse_wm_state_full_screen(
-            "_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"
-        ));
-        assert!(!parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED"));
+        assert_eq!(parse_wm_state_full_screen("_NET_WM_STATE:  not found.\n"), Ok(false));
+        assert!(parse_wm_state_full_screen("").is_err() && parse_wm_state_full_screen("X Error of failed request").is_err());
+        assert_eq!(
+            parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"),
+            Ok(true)
+        );
+        assert_eq!(parse_wm_state_full_screen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED"), Ok(false));
         let x11 = |k: &str| (k == "DISPLAY").then(|| ":0".to_string());
-        let on = Scripted::new(vec![
-            ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"),
-            ok("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FULLSCREEN\n"),
-        ]);
-        assert_eq!(full_screen_of(&on, "linux", &x11), Reading::Available(true));
+        for active in ["0x1", "0x1, 0x0"] {
+            let on = Scripted::new(vec![
+                ok(&format!("_NET_ACTIVE_WINDOW(WINDOW): window id # {active}\n")),
+                ok("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FULLSCREEN\n"),
+            ]);
+            assert_eq!(full_screen_of(&on, "linux", &x11), Reading::Available(true), "{active}");
+        }
         let off = Scripted::new(vec![
             ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"),
             ok("_NET_WM_STATE(ATOM) = \n"),
@@ -365,6 +416,13 @@ mod tests {
             Reading::Available(false),
             "no active window: nothing is full screen"
         );
+        for said in [
+            vec![ok("_NET_ACTIVE_WINDOW:  not found.\n")],
+            vec![ok("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1\n"), ok("")],
+        ] {
+            let read = full_screen_of(&Scripted::new(said), "linux", &x11);
+            assert!(read.value().is_none(), "not known is not no: {read:?}");
+        }
         let wayland = |k: &str| match k {
             "XDG_SESSION_TYPE" => Some("wayland".to_string()),
             "DISPLAY" => Some(":0".to_string()),

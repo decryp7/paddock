@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Critical messages always get through (roadmap 1968)
+
+- `paddock-health` (breaking): `OsSettings::critical_in_quiet_hours` is gone. A critical message is shown in quiet hours and past the limit of 5 in 5 minutes; only a
+  repeat of the same cause within its cool-down (30 seconds) is held back. `RateLimiter::allow` and `check` take the severity. A stored `criticalInQuietHours` is ignored.
+- `paddock-shell` (breaking): the setting "Critical failures break the quiet" is gone.
+
+### The old Dyno's start entry is no longer looked for (roadmap 937)
+
+- `paddock-service` (breaking): `login::LegacyLaunchAgent` and `login::LegacyPlist` are gone. Only the web version of Dyno used them, and the new Dyno changes nothing of it.
+
 ### Updates without Tauri on macOS and Linux (roadmap 1928)
 
 - `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a
@@ -21,7 +31,13 @@ Conventional Commits; one semver tag for the whole repo.
 - For Windows it makes an installer with NSIS and compares the finished one with `bundle.toml`. No installer has run on Windows yet.
 - `paddock-setup` comes into the Windows installer and the `.deb` by itself. A `bundle.toml` that names it is refused.
 - A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, no address in the app, two different keys, another app's
-  `paddock-setup`, or one built with the test seams. `updates = false` in `bundle.toml` is for a package to try; its file name says "(no updates)".
+  `paddock-setup`, or one built with the test seams. A package to try never has the key; its file name says `.dev`. `./dev bundle make --release` makes one for everybody.
+- A release for macOS is sealed with our own certificate, so an updated app keeps the rights that a person gave it, such as Full Disk Access. Without that seal it is refused.
+- `macos.helper` in `bundle.toml` names the helper that runs with raised rights. It is sealed first, and the other programs are built with its hash (`PADDOCK_HELPER_SHA256`).
+- `paddock-service` (breaking): `privileged::install` compares the program that it installs with one hash (`Installer::only`, `ProgramHash`) in place of
+  `SourceVerifier` and `SignatureCheck`.
+- An app for macOS comes with an image for a first install and a `.app.tar.gz` for the update.
+- `paddock-updater`: `release` is new, the maker's side: the notes of a version, the check of a finished folder, and the text of `latest.json`.
 - For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
 - Every installer for Windows brings the licences of NSIS, whose parts are in it, as `nsis.txt` beside the app.
 - The public key that updates are checked with has one name in a build: `PADDOCK_UPDATE_PUBKEY`. `paddock-setup` read it as `PADDOCK_SETUP_UPDATE_KEY` before.
