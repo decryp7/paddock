@@ -77,7 +77,7 @@ revert the family icon. No icon can be made or changed until the tools exist in 
 ## CI/CD
 
 Dyno is on Paddock's shared CI kit (WP-C4): its gates are legs of `.gitea/workflows/ci.yml` (`apps/dyno/paddock.ci.json`, run by
-`.gitea/actions/app-gates`), and it builds no release yet ([releasing.md](releasing.md)). `./dev bundle make` makes the packages of the system that it runs on.
+`.gitea/actions/app-gates`), and `.gitea/workflows/dyno-release.yml` makes its releases ([releasing.md](releasing.md)). `./dev bundle make` makes the packages of the system that it runs on.
 
 | Leg | Runner | What it checks |
 | --- | --- | --- |

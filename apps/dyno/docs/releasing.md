@@ -1,11 +1,12 @@
 # Releasing Dyno
 
 A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). It tests, builds, signs, checks and publishes.
-Started by hand, the same workflow is a rehearsal: it goes the same way with a throw-away key and publishes nothing.
+Started by hand, the same workflow is a rehearsal: it goes the same way with a throw-away key and publishes nothing. Without `gates=true` it leaves out the first two jobs of this list.
 
 | Job | What it does | What it lacks |
 |---|---|---|
 | `gates` | Dyno's tests on the three systems (`ci.yml`) | any key |
+| `setup-windows-tests` | tests on Windows what `paddock-setup` refuses, the program that works as an administrator | any key |
 | `bundle` | builds the packages of one system; on macOS it seals them with our own certificate | the key for updates |
 | `sign` | signs every package with the key for updates, with `minisign` and nothing of ours beside the key | our code |
 | `check` | looks at every signed file with the code that an installed Dyno uses, and writes the notes and `latest.json` | a key, a right to write |
@@ -27,10 +28,10 @@ stand in the workflow beside that step.
 - A `.sig` file beside each of them.
 
 Each package holds the window, the agent, the command `dyno`, the two benchmark programs and the helper. [bundle.toml](../app/src-tauri/bundle.toml) says what goes in. The bundler
-(`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage has no helper: Dyno says so and names the .deb.
+(`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage can't install the helper: Dyno says so and names the .deb.
 
-**A package to try,** made by hand: `./dev bundle make` builds Dyno for the system it runs on, and `./dev bundle tools` fetches what that needs. It needs no key. With `updates = false` in
-`bundle.toml` the name has `(no updates)` in it, the package can't update itself, and the bundler refuses to make a release from it.
+**A package to try,** made by hand: `./dev bundle make` builds Dyno for the system it runs on, and `./dev bundle tools` fetches what that needs. It needs no key. Its
+name has `.dev` in it, and it can't update itself. Only `./dev bundle make --release` makes packages for everybody; that needs the public key and, on a Mac, our seal.
 
 **macOS: the seal.** Dyno is sealed with our own certificate, which lives in the keychain of the Mac that builds ([dev-setup.md](../../../docs/dev-setup.md)). Every version has the same
 seal, so macOS keeps the rights that a person gave Dyno when it updates itself. A release without this seal is refused. Apple doesn't know the certificate, so the first start needs
@@ -102,7 +103,7 @@ In this order, on one commit. A later commit begins again at step 3.
   start at login start the agent, open Network and see a connection of a program other than Dyno, and no "only its own sockets" message. Only this proves that the installed agent sees the
   whole list; a start from a terminal doesn't count.
 - **Benchmarks on Linux:** the benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
-- **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); A failure blocks the tag.
+- **Benchmarks on real hardware:** Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file). A failure blocks the tag.
 - **Power:** Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those packages, in the
   release VM matrix and on real hardware. These three could not be verified with the test VMs, so they block the tag until done:
   - **Windows tray menu:** the Keep awake submenu (durations, display, While busy, Until a program quits), its header line, and the
@@ -125,27 +126,27 @@ to keep its bytes:
 - **Its own version.** `paddock-setup` has the version of its crate (`crates/paddock-setup/Cargo.toml`), not the app's. `FileVersion` and the
   installer's `check-version` use it (read from the embedded file at compile time, include v5). Change the crate version only when the program's
   code or constants change; an app release alone leaves the hash as it was.
-- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; the bundler (`crates/paddock-bundle`) remaps the home folder,
-  cargo home and checkout with `--remap-path-prefix` for this one build. The bundler's check of the installer has to fail a program without the
-  full version resource (CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, OriginalFilename, ProductName), without the
-  `asInvoker` manifest with `supportedOS`, with a different `FileVersion` than the crate's, or with a build path in it.
+- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; CI replaces only the name of its build folder
+  (`--remap-path-prefix`). **Nothing checks the finished program for this today:** the scripts that replaced the other folders and looked at the version resource, the `asInvoker`
+  manifest and build paths went with the web apps (last at commit `d4a3f7b985`). Look by hand, step 1 below.
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
   whenever the toolchain does): the same commit built three times from clean target folders, with app versions 1.1.1, 1.2.0 and 1.3.0, gave the same
   sha256 (see the commit body of the change). One of the three was built from a second checkout path. **Not measured:** the Windows runner
   (rust-lld via plain cargo), and equality between that build and the Mac's. Do it before the first release that relies on it: build it twice
   from two checkout folders and compare the SHA-256 of the two programs; then fill
-  `released-hashes.json`.
+  `crates/paddock-setup/released-hashes.json`.
 
 **After each tag** (once per release, from the tag's installer):
 
-1. Read the `paddock-setup.exe sha256` line of the bundle job's log. If it equals the previous release's, the earlier verdict carries over: record
+1. Take `paddock-setup.exe` out of the installer with 7-Zip. In its properties, page "Details", look for the version of its crate and our name; `strings` (or a search in an editor) must
+   find no folder of the build machine. Then `certutil -hashfile paddock-setup.exe SHA256`. If the value equals the previous release's, the earlier verdict carries over: record
    that and stop here for `paddock-setup.exe`; still submit the installer (step 3).
-2. Submit `paddock-setup.exe` (extract it from the installer with 7-Zip, check the sha256) at <https://www.microsoft.com/wdsi/filesubmission>
+2. Submit `paddock-setup.exe` (the file of step 1) at <https://www.microsoft.com/wdsi/filesubmission>
    as a **software developer**, choosing "Incorrectly detected as malware/malicious", with the detection name seen in the evidence, the file's
    sha256 and a one-line description ("per-machine installer helper of the Dyno desktop app, built from a public tag").
 3. Submit the setup installer (`Paddock Dyno_<version>_x64-setup.exe`) the same way.
-4. Add the sha256 of step 1 to `crates/paddock-setup/released-hashes.json` under the app's identifier and the program's version. The next release's gate
-   reads the program version at the previous `dyno-v*` tag: the same version without a record **fails** ("not measured"), a new version only warns.
+4. Add the sha256 of step 1 to `crates/paddock-setup/released-hashes.json` under the app's identifier and the program's version. It is a record for
+   people: no program reads the file today.
 5. Record the submission ids, the date and Microsoft's determination in the release log (the release's engineering notes, as `release-1.1.0-engineering-notes.md` was) when
    it arrives (days, not hours). Also read VirusTotal's tags for both files ("obfuscated", "detect-debug-environment") and note them.
 

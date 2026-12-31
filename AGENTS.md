@@ -461,7 +461,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   lockfile.
 - Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`). No Co-Authored-By or AI
   attribution.
-- Tags: `v*` for the shared packages (publish.yml), `<app>-vX.Y.Z` per app (none until its GPUI version has a release workflow, roadmap 1706), never from a
+- Tags: `v*` for the shared packages (publish.yml), `<app>-vX.Y.Z` per app (Dyno's workflow is `dyno-release.yml`; the others get theirs with the GPUI version, roadmap 1706), never from a
   workstation and never pushed by an agent: request a tag with the `tag` workflow (`.gitea/workflows/tag.yml`), whose release bot
   pushes it. It is a guard rail against mistakes, not a security boundary (any repo writer can dispatch from their own ref;
   single-user setup). ADRs: family ones in `docs/adr/`, an app's in `apps/<app>/docs/adr/` (numbered per app).
@@ -515,7 +515,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54); passing tests
-  alone is not enough. Until an app's GPUI version there is no release workflow to run (roadmap 1706).
+  alone is not enough. Today only Dyno has a release workflow (`dyno-release.yml`); the others get theirs with the GPUI version (roadmap 1706).
 - One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;

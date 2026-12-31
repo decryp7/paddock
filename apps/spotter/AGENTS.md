@@ -946,7 +946,7 @@ attribution lines); releases are `spotter-v*` tags. Significant decisions are AD
 - Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=0126d712 -->
+<!-- paddock:block working-practices rev=6e2ccd1b -->
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
@@ -961,7 +961,7 @@ attribution lines); releases are `spotter-v*` tags. Significant decisions are AD
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54); passing tests
-  alone is not enough. Until an app's GPUI version there is no release workflow to run (roadmap 1706).
+  alone is not enough. Today only Dyno has a release workflow (`dyno-release.yml`); the others get theirs with the GPUI version (roadmap 1706).
 - One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
