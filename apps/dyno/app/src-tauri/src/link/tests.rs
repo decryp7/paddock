@@ -37,6 +37,19 @@ fn only_saving_the_inventory_waits_minutes_and_every_job_request_is_quick() {
     );
 }
 
+/// An answer of another kind is an error that names both, never silence.
+#[test]
+fn an_answer_of_another_kind_names_what_was_asked_and_what_came() {
+    let agent = crate::testrig::Scripted::new(|_| Some(Reply::Ok));
+    let settings = |reply| match reply {
+        Reply::Settings(settings) => Some(settings),
+        _ => None,
+    };
+    let e = ask_for(&*agent, Request::Settings, settings).unwrap_err();
+    assert!(e.message.contains("(Ok for Settings). Restart Dyno."), "{}", e.message);
+    assert!(ask_for(&*agent, Request::Settings, |reply| matches!(reply, Reply::Ok).then_some(())).is_ok());
+}
+
 fn disc(version: &str, protocol: u32) -> Discovery {
     Discovery {
         endpoint: "e".into(),
@@ -199,7 +212,8 @@ fn the_process_launcher_gives_the_agent_the_session_and_no_credential() {
 
 #[test]
 fn the_launchd_launcher_keeps_the_launcher_contract() {
-    let exe = std::path::PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-agent");
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+    let exe = std::path::PathBuf::from("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent");
     let fake = launchd::fake::Launchd::new();
     contract_one_agent_then_quit(&fake.launcher(exe.clone()), &|| fake.bootstraps() as usize);
     let fake = launchd::fake::Launchd::new();
@@ -256,8 +270,12 @@ fn an_older_agent_that_cannot_read_the_tray_level_gets_the_summary() {
 #[test]
 fn the_agent_program_is_next_to_the_app_or_overridden() {
     let dir = paddock_testkit::private_tempdir().unwrap();
-    let app = dir.path().join("dyno-app");
-    let name = if cfg!(windows) { "dyno-agent.exe" } else { "dyno-agent" };
+    let app = dir.path().join("paddock-dyno");
+    let name = if cfg!(windows) {
+        "paddock-dyno-agent.exe"
+    } else {
+        "paddock-dyno-agent"
+    };
     assert!(agent_exe(&app, None).unwrap_err().contains("missing"));
     std::fs::write(dir.path().join(name), b"").unwrap();
     assert!(agent_exe(&app, None).is_err(), "the build's empty placeholder is not a program");
@@ -535,14 +553,109 @@ fn it_starts_an_agent_when_none_runs_forwards_requests_and_stops_what_it_started
         })
         .unwrap_err();
     assert_ne!(err.code, ErrorCode::AgentUnavailable);
-    // Windows vote for a detail.
-    r.link.set_detail("main", LiveDetail::Processes).unwrap();
-    r.link.drop_window("main");
     // Quit: the agent this app started is asked to exit.
     assert!(r.link.quit());
     handle.join().unwrap();
     assert!(!r.link.dirs.discovery().exists(), "the agent removed its discovery file");
     assert_eq!(r.link.call(Request::Settings).unwrap_err().code, ErrorCode::AgentUnavailable);
+}
+
+/// Pages come and go faster than the agent answers.
+#[test]
+fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    let sent = || *lock(&r.link.sent);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    let idle = Arc::strong_count(&r.link);
+    // The thread looks at this first, so it stands still.
+    let still = lock(&r.link.sent);
+    for _ in 0..20 {
+        r.link.wish("page", Some(LiveDetail::Summary));
+        r.link.wish("page", None);
+    }
+    r.link.wish("page", Some(LiveDetail::Processes));
+    // Each thread holds the link once.
+    assert!(
+        Arc::strong_count(&r.link) <= idle + 1,
+        "{} threads",
+        Arc::strong_count(&r.link) - idle
+    );
+    drop(still);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(
+        until(HANG_GUARD, || !lock(&r.link.detail).runs),
+        "the thread ends when nothing is due"
+    );
+    r.link.quit();
+    handle.join().unwrap();
+}
+
+/// The connection stays open, so nothing else would ask again.
+#[test]
+fn a_subscription_that_failed_on_an_open_connection_is_tried_again() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    let sent = || *lock(&r.link.sent);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    let peer = lock(&r.link.peer).take();
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(r.link.connected());
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    // The first request of a new connection fails.
+    let peer = lock(&r.link.peer).take();
+    r.link.on_connected();
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert_eq!(sent(), None);
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    r.link.quit();
+    handle.join().unwrap();
+}
+
+/// Without a connection each request shows as a failure.
+#[test]
+fn only_somebody_who_tries_again_asks_twice_for_the_same() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Processes)));
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    let peer = lock(&r.link.peer).take();
+    r.link.wish("another page", Some(LiveDetail::Processes));
+    assert!(
+        until(HANG_GUARD, || !lock(&r.link.detail).runs),
+        "a wish that the agent knows is no request"
+    );
+    r.link.try_again();
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Processes)));
+    r.link.quit();
+    handle.join().unwrap();
+}
+
+/// The pause is longer than any test, so only Quit can end it.
+#[test]
+fn quit_ends_the_pause_before_the_next_try() {
+    let mut r = rig(false);
+    Arc::get_mut(&mut r.link).expect("nobody else has the link yet").retry = Duration::from_secs(3600);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Tray)));
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    lock(&r.link.peer).take();
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    r.link.quit();
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "the thread ended");
+    handle.join().unwrap();
 }
 
 #[test]
@@ -771,8 +884,8 @@ fn quitting_while_the_agent_is_still_starting_ends_it() {
 }
 
 /// The OS service manager (launchd, systemd) over the fake platform: what it reports, and its agent, which it starts
-/// itself (never through the app's launcher) and starts again while another agent holds the data folder, as
-/// `KeepAlive` and `Restart=always` do with an agent that exits with code 3.
+/// itself (never through the app's launcher) and which tries again while another agent holds the data folder, as the
+/// service's agent does (`run --wait`).
 struct FakeServiceManager {
     dirs: Dirs,
     state: Mutex<ServiceState>,
@@ -1680,7 +1793,7 @@ fn an_agent_of_another_build_of_the_same_version_is_asked_to_exit_and_the_new_on
 fn the_wanted_key_follows_a_replaced_agent_file_and_keeps_the_last_answer_when_it_cannot_be_read() {
     use dyno_agent::build_id::build_key;
     let dir = paddock_testkit::private_tempdir().unwrap();
-    let path = dir.path().join("dyno-agent");
+    let path = dir.path().join("paddock-dyno-agent");
     std::fs::write(&path, b"build one").unwrap();
     let there = std::sync::Arc::new(AtomicBool::new(true));
     let (p, ok) = (path.clone(), there.clone());
@@ -1694,7 +1807,7 @@ fn the_wanted_key_follows_a_replaced_agent_file_and_keeps_the_last_answer_when_i
     let one = source();
     assert_eq!(one, build_key("1.1.0", &dyno_agent::build_id::file_build_id(&path).unwrap()));
     assert_eq!(source(), one, "an unchanged file keeps its answer");
-    let next = dir.path().join("dyno-agent.new");
+    let next = dir.path().join("paddock-dyno-agent.new");
     std::fs::write(&next, b"build two!").unwrap();
     std::fs::rename(&next, &path).unwrap();
     let two = source();

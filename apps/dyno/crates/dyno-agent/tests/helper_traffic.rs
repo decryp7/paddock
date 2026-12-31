@@ -17,13 +17,11 @@ use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::read_via::ReadVia;
 use dyno_platform::fake::Fake;
-use std::time::Duration;
+use paddock_testkit::HANG_GUARD;
 
 #[path = "common/helper_rig.rs"]
 mod helper_rig;
 use helper_rig::{dispatcher, wiring, Caller, DispatcherTransport, Readers};
-
-const SLOW: Duration = Duration::from_secs(60);
 
 fn process(pid: u32, owner: RawOwner) -> RawProcess {
     RawProcess {
@@ -116,19 +114,19 @@ impl Rig {
     /// The network snapshot once the background traffic read has filled it (the first answer says it is still reading).
     fn network(&self) -> NetworkSnapshot {
         let mut last = None;
-        let _ = paddock_testkit::poll_until_within(Duration::from_secs(30), || {
+        let _ = paddock_testkit::poll_until_within(HANG_GUARD, || {
             let peer = connect(&self.dirs).unwrap().0;
             let reply = ask_within(
                 &peer,
                 Request::Network {
                     query: NetworkQuery::default(),
                 },
-                SLOW,
+                HANG_GUARD,
             );
             // A dropped peer keeps its connection open: a polling loop would pile them up (CI run 7763).
             peer.close();
             let Reply::Network(n) = reply.unwrap() else { panic!("network") };
-            let reading = n.traffic_note.as_deref().is_some_and(|t| t.starts_with("Reading traffic"));
+            let reading = n.traffic.unavailable_reason() == Some(dyno_core::network::TRAFFIC_IS_READ);
             last = Some(*n);
             !reading
         });
@@ -146,16 +144,16 @@ impl Drop for Rig {
 
 #[test]
 fn the_rows_of_a_standard_user_hold_only_its_own_and_the_systems_programs() {
-    use dyno_core::network_traffic::TrafficTracker;
+    use dyno_core::network_traffic::{TrafficTracker, NO_RATES_YET};
     use dyno_core::time::Timestamp;
     let rig = Rig::start_with(Caller::Other, true, true);
     let shared = rig.running.as_ref().unwrap().shared.clone();
     // The agent's own link to the helper, as the network centre reads it: two reads, the second 8 s after the first.
     let mut tracker = TrafficTracker::new();
     let first = shared.network.counters().unwrap();
-    assert!(tracker.update(Timestamp(0), &first).is_empty(), "a first read has no rates");
+    assert_eq!(tracker.update(Timestamp(0), &first).unavailable_reason(), Some(NO_RATES_YET));
     let second = shared.network.counters().unwrap();
-    let rows = tracker.update(Timestamp(8_000), &second);
+    let rows = tracker.update(Timestamp(8_000), &second).value().cloned().unwrap();
     let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, vec!["program10", "program30"], "{rows:?}");
@@ -165,16 +163,18 @@ fn the_rows_of_a_standard_user_hold_only_its_own_and_the_systems_programs() {
 fn the_owner_sees_every_programs_traffic_and_it_says_the_helper_read_it() {
     let rig = Rig::start(Caller::Owner, true);
     let n = rig.network();
-    assert_eq!(n.traffic_via, ReadVia::Helper, "{:?}", n.traffic_note);
-    assert!(n.traffic_others.is_none(), "the owner sees every program in detail, not a total");
+    let traffic = n.traffic.value().expect("it was read").value();
+    assert_eq!(traffic.via, ReadVia::Helper, "{:?}", traffic.rows);
+    assert!(traffic.others.is_none(), "the owner sees every program in detail, not a total");
 }
 
 #[test]
 fn a_standard_user_sees_only_their_own_and_the_systems_programs_and_the_rest_as_one_total() {
     let rig = Rig::start(Caller::Other, true);
     let n = rig.network();
-    assert_eq!(n.traffic_via, ReadVia::Helper, "{:?}", n.traffic_note);
-    let others = n.traffic_others.expect("the others' total");
+    let traffic = n.traffic.value().expect("it was read").value();
+    assert_eq!(traffic.via, ReadVia::Helper, "{:?}", traffic.rows);
+    let others = traffic.others.expect("the others' total");
     assert_eq!((others.programs, others.bytes_in), (2, 11_000));
     let everything = format!("{n:?}");
     assert!(
@@ -187,6 +187,7 @@ fn a_standard_user_sees_only_their_own_and_the_systems_programs_and_the_rest_as_
 fn without_the_helper_windows_own_refusal_is_the_reason_and_the_page_asks_for_the_helper() {
     let rig = Rig::start(Caller::Owner, false);
     let n = rig.network();
-    assert!(n.traffic.is_empty());
-    assert!(matches!(n.traffic_via, ReadVia::NeedsHelper { .. }), "{:?}", n.traffic_via);
+    let traffic = n.traffic.value().expect("it was asked for").value();
+    assert!(traffic.rows.value().is_none(), "{:?}", traffic.rows);
+    assert!(matches!(traffic.via, ReadVia::NeedsHelper { .. }), "{:?}", traffic.via);
 }

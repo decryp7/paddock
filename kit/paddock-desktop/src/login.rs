@@ -5,17 +5,17 @@
 
 mod native;
 
-pub use native::Native;
-pub(crate) use native::{is_appimage, starts_again};
+pub(crate) use native::starts_again;
+pub use native::{Native, is_appimage};
 
 use crate::settings::store::{SectionOwner, SettingsSection};
 use crate::settings::{self, Part};
 use gpui::button::{Button, Kind};
 use gpui::component::Disableable;
-use gpui::component::switch::Switch;
 use gpui::prelude::FluentBuilder;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
+use gpui::toggle::Switch;
 use gpui::{App, AppContext, Context, Global, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,6 +31,8 @@ pub enum State {
     Off,
     /// It will, once the person allows it in the system's settings.
     Waits,
+    /// It doesn't, because the person switched it off in the system's own list (Windows). Only that list switches it on again.
+    SwitchedOff,
 }
 
 /// The program's entry with the system. All of it may take a while and runs off the windows' thread. The errors are said to the person.
@@ -188,6 +190,7 @@ impl Render for LoginSwitch {
             .map(|d| match state {
                 None => d.child(below("login-asking", t("login-asking"), quiet)),
                 Some(Ok(State::On | State::Off)) => d.child(below("login-tray", t("login-tray"), quiet)),
+                Some(Ok(State::SwitchedOff)) => d.child(below("login-switched-off", t("login-switched-off"), quiet)),
                 Some(Ok(State::Waits)) => d
                     .child(below("login-waits", t("login-waits"), quiet))
                     .child(Button::new("login-allow", Kind::Ordinary, t("login-allow")).on_click(allow)),

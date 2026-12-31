@@ -63,9 +63,11 @@ impl CounterSource for OsCounters {
 /// A [`CounterSource`] over fixed entries, for the agent's and the CLI's tests: `fail` makes the next reads fail with
 /// the given reason, as a vanished counter or a refusing OS would.
 #[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
 pub struct FakeCounters {
     entries: std::sync::Mutex<Vec<Entry>>,
     catalog_error: std::sync::Mutex<Option<PlatformError>>,
+    reads: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -75,12 +77,23 @@ impl FakeCounters {
         FakeCounters {
             entries: std::sync::Mutex::new(entries),
             catalog_error: std::sync::Mutex::new(None),
+            reads: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
     /// Replaces what is on offer (a counter that disappears is simply no longer there).
     pub fn set(&self, entries: Vec<Entry>) {
         *self.entries.lock().unwrap_or_else(|e| e.into_inner()) = entries;
+    }
+
+    /// So often somebody read the values of some counters.
+    pub fn reads(&self) -> u64 {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// As long as this is held, no reading is answered.
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Makes `catalog` fail with `error` (or work again with `None`).
@@ -99,6 +112,7 @@ impl CounterSource for FakeCounters {
     }
 
     fn read(&self, paths: &[CounterPath]) -> Vec<RawCounter> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         read_paths(&self.entries.lock().unwrap_or_else(|e| e.into_inner()), paths)
     }
 }

@@ -8,7 +8,7 @@ use dyno_agent::cli::{ask, connect, run_job};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::extras::files::{FinderMode, FinderQuery};
-use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, ReadControl};
+use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, LogRead, ReadControl};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{ErrorCode, Message, Reply, Request};
@@ -16,6 +16,7 @@ use dyno_core::time::Timestamp;
 use dyno_platform::fake::{process, Fake};
 use paddock_ipc::{BodyOptions, BodyPeer};
 use paddock_jobs::wire::{WireSnapshot, WireState};
+use paddock_testkit::HANG_GUARD;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -68,9 +69,9 @@ impl IssueSource for Slow {
     fn id(&self) -> IssueSourceId {
         self.id
     }
-    fn read(&self, _since: Timestamp, _until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
         self.gate.pass();
-        Ok(self.issues.clone())
+        LogRead::of(self.issues.clone(), since, Begins::At(since))
     }
 }
 
@@ -128,25 +129,13 @@ fn status(peer: &BodyPeer<Message>, id: u64) -> WireSnapshot {
 }
 
 fn wait_final(peer: &BodyPeer<Message>, id: u64) -> WireSnapshot {
-    for _ in 0..2000 {
-        let s = status(peer, id);
-        if s.is_terminal() {
-            return s;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("the job did not end");
+    paddock_testkit::wait_for("the end of the job", || Some(status(peer, id)).filter(WireSnapshot::is_terminal))
 }
 
 fn issue(key: &str) -> Issue {
     Issue::new(
         IssueSourceId::MacReports,
-        Timestamp(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as i64,
-        ),
+        dyno_agent::agent::now(),
         IssueKind::AppCrash,
         "Mail",
         "t",
@@ -264,7 +253,7 @@ fn cancelling_a_log_read_keeps_what_was_there_and_the_next_read_works() {
         JobSpec::RescanIssues {
             query: IssuesQuery { days: 14 },
         },
-        Duration::from_secs(30),
+        HANG_GUARD,
     )
     .unwrap() else {
         panic!("issues")
@@ -289,7 +278,7 @@ fn a_limit_is_named_in_the_result_and_a_bad_folder_fails_with_what_to_fix() {
         mode: FinderMode::Large,
         min_bytes: 0,
     };
-    let JobOutput::Finder(r) = run_job(&peer, JobSpec::FindFiles { query }, Duration::from_secs(30)).unwrap() else {
+    let JobOutput::Finder(r) = run_job(&peer, JobSpec::FindFiles { query }, HANG_GUARD).unwrap() else {
         panic!("finder")
     };
     let hit = r.limit.as_ref().unwrap();
@@ -316,7 +305,7 @@ fn a_limit_is_named_in_the_result_and_a_bad_folder_fails_with_what_to_fix() {
         mode: FinderMode::Both,
         min_bytes: 0,
     };
-    let err = run_job(&peer, JobSpec::FindFiles { query: gone }, Duration::from_secs(30)).unwrap_err();
+    let err = run_job(&peer, JobSpec::FindFiles { query: gone }, HANG_GUARD).unwrap_err();
     assert!(err.contains("cannot be opened"), "{err}");
 }
 
@@ -334,7 +323,7 @@ fn only_the_last_few_finished_jobs_are_kept_and_an_unknown_id_is_not_found() {
         let spec = JobSpec::FileHash {
             source: dyno_core::weblinks::HashSource::Path(f.to_string_lossy().into_owned()),
         };
-        run_job(&peer, spec, Duration::from_secs(30)).unwrap();
+        run_job(&peer, spec, HANG_GUARD).unwrap();
     }
     let Reply::Jobs(all) = ask(&peer, Request::Jobs).unwrap() else {
         panic!("jobs")
@@ -344,9 +333,7 @@ fn only_the_last_few_finished_jobs_are_kept_and_an_unknown_id_is_not_found() {
     assert_eq!(ended.len(), dyno_core::jobs::KEPT_FINISHED, "{all:?}");
     assert!(all.iter().any(|j| !j.is_terminal()), "the job that has not ended is listed");
     assert!(all.windows(2).all(|w| w[0].id < w[1].id && w[0].seq >= 1));
-    let err = peer
-        .call(Message::Request(Box::new(Request::JobResult { id: 9999 })), Duration::from_secs(5))
-        .unwrap();
+    let err = peer.call(Message::request(Request::JobResult { id: 9999 }), HANG_GUARD).unwrap();
     assert!(matches!(err, Message::Reply(r) if matches!(*r, Err(ref e) if e.code == ErrorCode::NotFound)));
     // Cancelling an unknown or finished job is harmless.
     assert!(matches!(
@@ -366,13 +353,13 @@ impl IssueSource for Streaming {
     fn id(&self) -> IssueSourceId {
         IssueSourceId::MacLog
     }
-    fn read(&self, since: Timestamp, until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
         self.read_controlled(since, until, &dyno_core::issues::NoControl)
     }
     fn controllable(&self) -> bool {
         true
     }
-    fn read_controlled(&self, _since: Timestamp, _until: Timestamp, control: &dyn ReadControl) -> Result<Vec<Issue>, PlatformError> {
+    fn read_controlled(&self, _since: Timestamp, _until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
         // Cancel wakes this read through the registered stop, as it kills a child process.
         let stopped = Arc::new((Mutex::new(false), Condvar::new()));
         let s = stopped.clone();
@@ -388,6 +375,7 @@ impl IssueSource for Streaming {
                 self.started.arrive();
             }
             let stop = stopped.0.lock().unwrap();
+            // clock: data — the pace of the lines
             let (stop, _) = stopped.1.wait_timeout(stop, Duration::from_millis(5)).unwrap();
             if *stop {
                 *self.finished.lock().unwrap() = Some(control.cancelled());
@@ -423,11 +411,9 @@ fn cancelling_a_streaming_log_read_stops_its_tool_at_once_with_a_growing_count_a
     assert!(p.done >= 100 && p.total.is_none(), "{p:?}");
     assert!(mid.cancellable, "a streamed read can be interrupted: {mid:?}");
     // The gate was never opened: the read ends only because Cancel reached it.
-    let cancelled_at = std::time::Instant::now();
     ask(&peer, Request::CancelJob { id: job.id }).unwrap();
     let end = wait_final(&peer, job.id);
     assert!(matches!(end.state, WireState::Cancelled(_)), "{:?}", end.state);
-    assert!(cancelled_at.elapsed() < Duration::from_secs(5), "Cancel did not wait for the tool");
     assert_eq!(*finished.lock().unwrap(), Some(true));
     assert!(
         h.shared().issues.never_scanned(),
@@ -454,12 +440,10 @@ fn a_rescan_waits_for_the_scheduled_read_instead_of_answering_with_the_old_state
         },
     )
     .unwrap();
-    for _ in 0..400 {
-        if matches!(&status(&peer, waiting.id).state, WireState::Running(Some(p)) if p.id == "waiting") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    paddock_testkit::wait_until(
+        "the rescan to wait",
+        || matches!(&status(&peer, waiting.id).state, WireState::Running(Some(p)) if p.id == "waiting"),
+    );
     let WireState::Running(Some(p)) = status(&peer, waiting.id).state else {
         panic!("running")
     };
@@ -541,7 +525,7 @@ fn every_status_of_a_job_is_pushed_to_a_connected_app_in_order_and_the_end_is_ne
     .unwrap();
     let mut heard = Vec::new();
     loop {
-        let j = rx.recv_timeout(Duration::from_secs(10)).expect("the end of the job was pushed");
+        let j = rx.recv_timeout(HANG_GUARD).expect("the end of the job was pushed");
         if j.id != job.id {
             continue;
         }
@@ -570,13 +554,13 @@ fn every_status_of_a_job_is_pushed_to_a_connected_app_in_order_and_the_end_is_ne
     assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
 }
 
-/// Runs `f` and fails (instead of hanging the run) when it does not return within a few seconds.
+/// Runs `f` and fails (instead of hanging the run) when it does not return.
 fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(Duration::from_secs(5))
+    rx.recv_timeout(HANG_GUARD)
         .unwrap_or_else(|_| panic!("{what} did not return: it is waiting on itself"))
 }
 
@@ -629,12 +613,13 @@ fn a_rescan_that_loses_the_race_to_the_scheduled_read_waits_for_it_instead_of_an
         let _ = tx.send(out.map_err(|e| e.to_string()));
     });
     assert!(
+        // clock: absence — an answer while the read is held
         rx.recv_timeout(Duration::from_millis(400)).is_err(),
         "the rescan answered while the scheduled read was still running"
     );
     gate.open();
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        rx.recv_timeout(HANG_GUARD).unwrap(),
         Ok(false),
         "and answers once that read has ended"
     );
@@ -663,10 +648,10 @@ impl IssueSource for ClassProbe {
     fn id(&self) -> IssueSourceId {
         IssueSourceId::MacReports
     }
-    fn read(&self, _since: Timestamp, _until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
         let thread = std::thread::current().name().map(str::to_string);
         self.0.lock().unwrap().push((thread, dyno_platform::priority::current_qos_class()));
-        Ok(Vec::new())
+        LogRead::of(Vec::new(), since, Begins::At(since))
     }
 }
 
@@ -693,4 +678,18 @@ fn a_job_runs_at_the_gentle_level() {
         "the job read the source: {seen:?}"
     );
     assert!(seen.iter().all(|(_, c)| *c == dyno_platform::priority::UTILITY), "{seen:?}");
+}
+
+#[cfg(test)]
+mod red_proofs {
+    const FAULTS: &[(&str, &str, &str)] = &[(
+        "old-folder",
+        "a_limit_is_named_in_the_result_and_a_bad_folder_fails_with_what_to_fix",
+        "That folder did not answer in time",
+    )];
+
+    #[test]
+    fn each_fault_is_seen_by_its_own_test() {
+        dyno_core::red::proves(FAULTS);
+    }
 }

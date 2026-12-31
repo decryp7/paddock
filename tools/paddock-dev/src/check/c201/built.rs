@@ -2,7 +2,8 @@
 //!
 //! A file holds only tests when it lies in the `tests/` folder of a crate, or when a module of a test build declares it: `#[cfg(test)]
 //! mod x;`, or any `mod x;` in a file that itself holds only tests. A file whose declaration isn't found (a list that `build.rs` writes)
-//! counts as shipped, and so does one that a feature alone brings (`any(test, feature = "test-support")`), so it is read and not left out.
+//! counts as shipped, and so does one that a feature or a system alone brings (`any(test, feature = "test-support")`, `any(test,
+//! target_os = "macos")`), so it is read and not left out.
 //! With `all(test, feature = "ts")` it still needs a test build.
 
 use super::super::jsre::rx;
@@ -15,7 +16,8 @@ use std::sync::LazyLock;
 static MODULE: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+(\w+)\s*;"));
 static INLINE: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+(\w+)\s*\{"));
 static PATH: LazyLock<Regex> = LazyLock::new(|| rx(r#"^\s*#\[path\s*=\s*"([^"]+)"\]"#));
-static FEATURE: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfeature\s*="));
+/// A condition that can hold without `test`: a feature, or one of several.
+static OTHERWISE: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfeature\s*=|\bany\s*\("));
 
 /// Whether `rel` lies in the `tests/` folder of a crate (one below `src/` is a module like any other).
 pub fn in_tests_folder(rel: &str) -> bool {
@@ -100,9 +102,9 @@ pub fn only_in_a_test_build(files: &[(&str, &str)]) -> BTreeSet<String> {
             };
             let path = above(&raw, &masked, i).find_map(|l| PATH.captures(l));
             let path = path.as_ref().and_then(|c| c.get(1)).map(|p| p.as_str());
-            // With a feature in the condition a build for users can hold it too, unless it asks for `test` all the same.
-            let by_feature = above(&raw, &masked, i).any(|l| FEATURE.is_match(l)) && !only_with_test(&raw, &masked, i);
-            let for_tests = shipped.get(i).is_some_and(|l| l.trim().is_empty()) && !by_feature;
+            // With a feature or a choice in the condition a build for users can hold it too, unless it asks for `test` all the same.
+            let otherwise = above(&raw, &masked, i).any(|l| OTHERWISE.is_match(l)) && !only_with_test(&raw, &masked, i);
+            let for_tests = shipped.get(i).is_some_and(|l| l.trim().is_empty()) && !otherwise;
             declared.push((*parent, places(parent, &around(&masked, i), name.as_str(), path), for_tests));
         }
     }
@@ -156,7 +158,7 @@ mod tests {
             ("a/shared/both.rs", "mod inner;\n#[cfg(test)]\nmod checks;\n"),
             (
                 "a/src/setup_tests.rs",
-                "mod part;\n// mod gone;\n#[path = \"../shared/both.rs\"]\n// why it is shared\n#[allow(dead_code)]\npub mod both;\n#[cfg(any(test, feature = \"test-support\"))]\npub mod support;\n",
+                "mod part;\n// mod gone;\n#[path = \"../shared/both.rs\"]\n// why it is shared\n#[allow(dead_code)]\npub mod both;\n#[cfg(any(test, feature = \"test-support\"))]\npub mod support;\n#[cfg(any(target_os = \"macos\", test))]\npub mod launchd;\n#[cfg(all(test, any(unix, windows)))]\nmod systems;\n",
             ),
         ];
         let got = only_in_a_test_build(&files);
@@ -181,6 +183,8 @@ mod tests {
             ("a/shared/both/inner.rs", false),
             ("a/shared/both/checks.rs", true),
             ("a/src/setup_tests/support.rs", false),
+            ("a/src/setup_tests/launchd.rs", false),
+            ("a/src/setup_tests/systems.rs", true),
             ("a/src/nobody_declares_me_tests.rs", false),
         ] {
             assert_eq!(got.contains(file), test, "{file}: {got:?}");
