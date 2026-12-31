@@ -22,6 +22,7 @@ mod report;
 mod save;
 mod screens;
 mod settings;
+mod settings_elsewhere;
 mod sidebar;
 mod state;
 mod tray;
