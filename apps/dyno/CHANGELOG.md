@@ -44,6 +44,7 @@
 
 ### Fixed
 
+- Quitting Dyno no longer waits for a search through the system's logs that runs in the background. On Windows and Linux, Cancel now stops such a search at once too.
 - A planned sleep or shutdown never comes late: one whose time passed while the computer slept, was off or had its clock changed is missed, and Dyno says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
 - Switching off or removing a planned action stops its countdown at once, also when you had put it off. A put-off action has "Cancel" on the page.
 - Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and shuts down also when the screen is off or locked. When Dyno isn't running as the countdown begins, or can't open a window, it doesn't shut down, and it says so at its next start.

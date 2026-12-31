@@ -90,9 +90,37 @@ fn too_slow(program: &str, limit: Duration) -> PlatformError {
 /// ending its whole process tree after `timeout` (`paddock_proc::run_bounded`, the family's one implementation). A non-zero exit
 /// is not an error: callers look at [`Ran::status`].
 pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
+    run_until(cmd, timeout, &dyno_core::issues::NoControl)
+}
+
+/// [`run_with_timeout`] that also ends the tool's whole tree at once when `control` is cancelled.
+///
+/// # Errors
+/// As [`run_with_timeout`], and [`PlatformError::Failed`] ("was stopped") after a cancel, whatever the tool had said until then.
+pub fn run_until(cmd: Command, timeout: Duration, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
     use paddock_proc::{Limits, Outcome, RunError};
     let program = program_name(&cmd);
-    let out = paddock_proc::run_bounded(cmd, Limits::new(timeout).max_output(MAX_TOOL_OUTPUT)).map_err(|e| match e {
+    let stopped = || PlatformError::Failed(format!("{program} was stopped."));
+    if control.cancelled() {
+        return Err(stopped());
+    }
+    // The tool is ended by its identity, so a cancel that comes when it is over finds nobody.
+    let on_cancel = std::cell::RefCell::new(None);
+    let started = |tool: Option<paddock_proc::ProcessId>| {
+        let end = |tool| {
+            control.on_cancel(Box::new(move || {
+                paddock_proc::kill_tree(tool);
+            }))
+        };
+        on_cancel.replace(tool.map(end));
+    };
+    let limits = Limits::new(timeout).max_output(MAX_TOOL_OUTPUT);
+    let out = paddock_proc::run_bounded_noting(cmd, limits, &started);
+    drop(on_cancel);
+    if control.cancelled() {
+        return Err(stopped());
+    }
+    let out = out.map_err(|e| match e {
         RunError::NotFound(_) => PlatformError::Unsupported(format!("{program} is not available on this computer.")),
         RunError::PermissionDenied(_) => PlatformError::AccessDenied(format!("Not allowed to run {program}.")),
         RunError::Spawn(_, e) => PlatformError::Failed(format!("Could not run {program}: {e}")),
@@ -439,6 +467,28 @@ pub(crate) mod tests {
             "Cancel did not wait for the tool: {:?}",
             started.elapsed()
         );
+    }
+
+    /// Its helper keeps the output open: only the end of the whole tree ends the run.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_ends_a_tool_that_is_run_to_its_end() {
+        let hand = std::sync::Arc::new(Hand::default());
+        let h = hand.clone();
+        let canceller = std::thread::spawn(move || {
+            while h.stop.lock().unwrap().is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.cancel();
+        });
+        let started = Instant::now();
+        let end = |r: Result<Ran, PlatformError>| r.map(|_| ()).unwrap_err().to_string();
+        let said = end(run_until(shell("sleep 30 & wait"), Duration::from_secs(60), hand.as_ref()));
+        canceller.join().unwrap();
+        assert!(said.contains("was stopped"), "{said}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        let said = end(run_until(command("/no/such/tool"), Duration::from_secs(60), hand.as_ref()));
+        assert!(said.contains("was stopped"), "a cancelled read starts nothing: {said}");
     }
 
     #[cfg(unix)]
