@@ -3,11 +3,10 @@
 //! processes (all of them to root), so the answer says so when others were out of sight. No `lsof` needed.
 
 use super::paths::{read_text, HostPaths};
-use super::sys::effective_uid;
 use crate::parse::linux_proc::{dev_major_minor, locks};
 use crate::unix_proc::started_of;
 use dyno_core::ports::{FileLocks, PlatformError};
-use dyno_core::process::{Locker, ProcessRef};
+use dyno_core::process::{Locker, LockerList, ProcessRef};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -39,6 +38,10 @@ struct Found {
 
 impl FileLocks for LinuxLocks {
     fn lockers(&mut self, path: &Path) -> Result<Vec<Locker>, PlatformError> {
+        self.lockers_with_more(path).map(|found| found.lockers)
+    }
+
+    fn lockers_with_more(&mut self, path: &Path) -> Result<LockerList, PlatformError> {
         let canonical = path
             .canonicalize()
             .map_err(|_| PlatformError::NotFound(format!("{} no longer exists.", path.display())))?;
@@ -47,7 +50,7 @@ impl FileLocks for LinuxLocks {
         let wanted = canonical.to_string_lossy().into_owned();
         let started = Instant::now();
         let mut found: BTreeMap<u32, Found> = BTreeMap::new();
-        let (mut hidden, mut fds, mut timed_out) = (0usize, 0usize, false);
+        let (mut hidden, mut fds, mut timed_out) = (0u32, 0usize, false);
 
         'procs: for entry in std::fs::read_dir(&self.paths.proc)
             .map_err(|e| PlatformError::Failed(format!("Could not read the process list: {e}")))?
@@ -58,11 +61,12 @@ impl FileLocks for LinuxLocks {
             };
             let dir = match std::fs::read_dir(entry.path().join("fd")) {
                 Ok(d) => d,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    hidden += 1;
+                // It has exited.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    hidden = hidden.saturating_add(1);
                     continue;
                 }
-                Err(_) => continue,
             };
             for fd in dir.flatten() {
                 fds += 1;
@@ -109,13 +113,10 @@ impl FileLocks for LinuxLocks {
                 self.budget.as_secs()
             )));
         }
-        if out.is_empty() && hidden > 0 && effective_uid() != 0 {
-            return Err(PlatformError::AccessDenied(format!(
-                "No process of yours holds this file, but {hidden} processes of other users are out of sight. {}",
-                dyno_core::read_via::NEEDS_ADMIN
-            )));
-        }
-        Ok(out)
+        Ok(LockerList {
+            truncated: timed_out,
+            ..LockerList::seen(out, hidden)?
+        })
     }
 }
 
@@ -184,24 +185,19 @@ mod tests {
 
     #[test]
     fn other_users_processes_are_explained_when_nothing_else_is_found() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = paddock_testkit::private_tempdir().unwrap();
         let f = dir.path().join("x");
         std::fs::write(&f, "").unwrap();
+        // No account can list this one, the administrator's neither, as whom CI runs the tests.
         let proc = dir.path().join("proc");
-        std::fs::create_dir_all(proc.join("500/fd")).unwrap();
-        std::fs::set_permissions(proc.join("500/fd"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::create_dir_all(proc.join("500")).unwrap();
+        std::fs::write(proc.join("500/fd"), "").unwrap();
         let mut l = LinuxLocks::new(HostPaths::under(dir.path()), Duration::from_secs(5));
         let r = l.lockers(&f);
-        std::fs::set_permissions(proc.join("500/fd"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        if effective_uid() == 0 {
-            assert_eq!(r, Ok(vec![]));
-        } else {
-            assert!(
-                matches!(&r, Err(PlatformError::AccessDenied(m)) if m.contains("1 processes of other users")),
-                "{r:?}"
-            );
-        }
+        assert!(
+            matches!(&r, Err(PlatformError::AccessDenied(m)) if m.contains("1 process of other accounts")),
+            "process 500 is counted: {r:?}"
+        );
     }
 
     #[test]

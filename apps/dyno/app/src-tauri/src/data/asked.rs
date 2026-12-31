@@ -1,7 +1,7 @@
 //! Something that is asked for: the question, its newest answer, and whether one is on its way.
 
 use super::live::{all, Again, Live};
-use super::{job, standing, Answer, Asker, Counts, Outcome};
+use super::{job, standing, Answer, Asker, Counts, Of, Outcome, Standing};
 use crate::app;
 use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble::trouble;
@@ -181,6 +181,19 @@ impl<Q: Question> Asked<Q> {
     /// The value with its state, for [`all`].
     pub(super) fn live(&self) -> &Live<Q::Answer> {
         &self.live
+    }
+
+    /// Whether something can be done with the answer, see [`Live::current`].
+    ///
+    /// # Errors
+    /// Why not.
+    pub fn current(&self, standing: &Standing) -> Result<(), SharedString> {
+        self.live.current(standing)
+    }
+
+    /// The number of something in the answer, with the agent it is from, see [`Live::of`].
+    pub fn of<I>(&self, id: impl FnOnce(&Q::Answer) -> Option<I>) -> Option<Of<I>> {
+        self.live.of(id)
     }
 
     /// The person changed the value: `change` puts in what they got. `None`: that didn't work, or nothing is there to change.

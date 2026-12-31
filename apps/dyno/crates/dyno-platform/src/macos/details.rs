@@ -1,6 +1,7 @@
 //! macOS process details: nice value and background class, open files, sockets and mapped libraries from `libproc` and the kernel socket lists (never `lsof`, Dyno ADR 0026),
 //! and the code signature from `codesign`. Everything runs with a timeout; failures become unavailable fields.
 
+use super::libproc::NoFds;
 use crate::processes::DetailsProbe;
 use crate::unix_proc::get_nice;
 use dyno_core::ports::SignatureProbe;
@@ -57,14 +58,19 @@ impl DetailsProbe for MacDetails {
         // Never `lsof`: it asks the kernel about every socket and pipe descriptor of the process, which can mark another
         // program's socket `SS_DRAINING` (Dyno ADR 0026). Files and libraries come from `libproc` (descriptors listed from the
         // table, only file descriptors asked about), connections from the kernel's socket lists.
-        let fds = super::libproc::fds(pid);
-        if fds.is_empty() {
-            let why = "macOS lists open files and connections only for your own processes".to_string();
-            details.open_files = ListOrReason::Unavailable(why.clone());
-            details.connections = ListOrReason::Unavailable(why.clone());
-            details.modules = ListOrReason::Unavailable(why);
-            return;
-        }
+        let fds = match super::libproc::fds(pid) {
+            Ok(fds) => fds,
+            Err(why) => {
+                let why = match why {
+                    NoFds::Exited => "The process has exited",
+                    NoFds::Refused(_) => "macOS lists open files and connections only for your own processes",
+                };
+                details.open_files = ListOrReason::Unavailable(why.into());
+                details.connections = ListOrReason::Unavailable(why.into());
+                details.modules = ListOrReason::Unavailable(why.into());
+                return;
+            }
+        };
         details.handles = Some(u32::try_from(fds.len()).unwrap_or(u32::MAX));
         details.open_files = ListOrReason::capped(
             fds.iter()

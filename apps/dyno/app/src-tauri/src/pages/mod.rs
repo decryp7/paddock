@@ -2,14 +2,17 @@
 
 pub(crate) mod causes;
 pub(crate) mod cores;
+pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
 pub mod extras;
 pub mod firewall;
 pub(crate) mod lines;
 pub(crate) mod parts;
+pub mod processes;
 pub(crate) mod source;
 pub(crate) mod trouble;
+pub(crate) mod why_slow;
 pub(crate) mod words;
 
 use crate::data;
@@ -57,22 +60,26 @@ pub const PLACES: [Place; 21] = [
         shows: Shows::Page(|window, cx| cx.new(|cx| dashboard::Dashboard::new(window, cx)).into()),
     },
     Place {
+        id: "cpu",
+        name: "Processor",
+        icon: IconName::Cpu,
         inside: Some("dashboard"),
-        ..later("cpu", "Processor", IconName::Cpu, "The load, speed and temperature of each core.")
+        shows: Shows::Page(|_, cx| cx.new(cpu::Processor::new).into()),
     },
-    later(
-        "processes",
-        "Processes",
-        IconName::SquareTerminal,
-        "Every app and process, and what each one uses.",
-    ),
-    later(
-        "why-slow",
-        "Why slow",
-        IconName::Search,
-        // now: what the page is for.
-        "Why the computer is slow right now, and what helps.",
-    ),
+    Place {
+        id: "processes",
+        name: "Processes",
+        icon: IconName::SquareTerminal,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| processes::Processes::new(window, cx)).into()),
+    },
+    Place {
+        id: "why-slow",
+        name: "Why slow",
+        icon: IconName::Search,
+        inside: None,
+        shows: Shows::Page(|_, cx| cx.new(why_slow::WhySlow::new).into()),
+    },
     later(
         "throttling",
         "Throttling",

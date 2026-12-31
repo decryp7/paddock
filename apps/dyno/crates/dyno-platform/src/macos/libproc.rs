@@ -53,17 +53,40 @@ pub fn pids() -> Vec<u32> {
     }
 }
 
-/// The descriptors of `pid` as (number, type), read from the table only. Empty when the process is gone or not ours.
-pub fn fds(pid: u32) -> Vec<(i32, u32)> {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return Vec::new() };
+/// Why the descriptors of a process could not be read.
+#[derive(Debug)]
+pub enum NoFds {
+    /// The process has exited.
+    Exited,
+    /// The system refused, as it does for the processes of other accounts.
+    Refused(std::io::Error),
+}
+
+impl NoFds {
+    /// From the error of the last call.
+    fn last() -> NoFds {
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::ESRCH) => NoFds::Exited,
+            _ => NoFds::Refused(e),
+        }
+    }
+}
+
+/// The descriptors of `pid` as (number, type), read from the table only.
+pub fn fds(pid: u32) -> Result<Vec<(i32, u32)>, NoFds> {
+    let pid = libc::pid_t::try_from(pid).map_err(|_| NoFds::Exited)?;
     // SAFETY: a null buffer asks for the size only.
     let need = unsafe { libc::proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
-    let Ok(need) = usize::try_from(need) else { return Vec::new() };
+    // The size has room to spare, so it is 0 only after an error.
+    let need = usize::try_from(need).ok().filter(|need| *need > 0).ok_or_else(NoFds::last)?;
     let each = std::mem::size_of::<libc::proc_fdinfo>();
     let room = (need / each + 16).min(MAX_FDS);
     let mut buf: Vec<libc::proc_fdinfo> = Vec::with_capacity(room);
     // SAFETY: `buf` has room for `room` entries; the kernel writes whole entries up to the size given and returns the bytes written.
     let got = unsafe {
+        // 0 is an error or a process with nothing open: only the first sets this.
+        *libc::__error() = 0;
         libc::proc_pidinfo(
             pid,
             PROC_PIDLISTFDS,
@@ -72,10 +95,14 @@ pub fn fds(pid: u32) -> Vec<(i32, u32)> {
             i32::try_from(room * each).unwrap_or(i32::MAX),
         )
     };
+    // SAFETY: as above.
+    if got <= 0 && unsafe { *libc::__error() } != 0 {
+        return Err(NoFds::last());
+    }
     let n = (usize::try_from(got).unwrap_or(0) / each).min(room);
     // SAFETY: the first `n` entries were written by the call above.
     unsafe { buf.set_len(n) };
-    buf.iter().map(|f| (f.proc_fd, f.proc_fdtype)).collect()
+    Ok(buf.iter().map(|f| (f.proc_fd, f.proc_fdtype)).collect())
 }
 
 /// The short name of a process (`proc_name`).
@@ -173,6 +200,7 @@ mod tests {
         let me = std::process::id();
         let canonical = path.canonicalize().unwrap().to_string_lossy().into_owned();
         let found = fds(me)
+            .unwrap()
             .into_iter()
             .filter(|(_, t)| is_vnode(*t))
             .filter_map(|(fd, _)| vnode_path(me, fd))
@@ -187,6 +215,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let want = (meta.dev() as u32, meta.ino());
         let held = fds(me)
+            .unwrap()
             .into_iter()
             .filter(|(_, t)| is_vnode(*t))
             .filter_map(|(fd, _)| vnode_info(me, fd))
@@ -213,9 +242,18 @@ mod tests {
         assert_eq!(path_at_end(&[1, 2, 3]), None);
     }
 
+    /// The first process of the system belongs to root. Only root may see what it has open.
+    #[test]
+    fn a_process_of_another_account_refuses_and_is_not_empty() {
+        // SAFETY: it only asks for a number.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(matches!(fds(1), Err(NoFds::Refused(_))), "{:?}", fds(1));
+        }
+    }
+
     #[test]
     fn a_pid_that_does_not_exist_gives_nothing() {
-        assert!(fds(0x7fff_fff0).is_empty());
+        assert!(matches!(fds(0x7fff_fff0), Err(NoFds::Exited)));
         assert!(mapped_files(0x7fff_fff0).is_empty());
         assert_eq!(vnode_path(0x7fff_fff0, 3), None);
     }
