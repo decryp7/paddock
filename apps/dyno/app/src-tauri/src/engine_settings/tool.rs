@@ -11,6 +11,7 @@ use gpui::button::{Button, Kind};
 use gpui::number::{Region, Thousand};
 use gpui::theme::Theme;
 use gpui::{App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window};
+use paddock_desktop::browser;
 use paddock_desktop::settings::{self, Part};
 
 pub(super) const SECTION: &str = "disk-tool";
@@ -205,7 +206,8 @@ impl Page {
         let source = offer.source_url.clone();
         // Another program opens it, so only a web address goes there.
         let source = (offer.size > 0 && source.starts_with("https://")).then(|| {
-            Button::new("tool-source", Kind::Ordinary, "Open the source and signing key").on_click(move |_, _, cx| cx.open_url(&source))
+            Button::new("tool-source", Kind::Ordinary, "Open the source and signing key")
+                .on_click(move |_, _, cx| browser::open(&source, cx).detach())
         });
         let tool = self.tool.clone();
         let again = Button::new("tool-again", Kind::Ordinary, "Check again").on_click(move |_, _, cx| tool.update(cx, Tool::asks));

@@ -6246,6 +6246,7 @@ dependencies = [
  "paddock-dialogs",
  "paddock-download",
  "paddock-env",
+ "paddock-files",
  "paddock-health",
  "paddock-ipc",
  "paddock-jobs",
@@ -6329,6 +6330,20 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "paddock-files"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "paddock-commands",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-workspace-hack",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
 ]
 
 [[package]]

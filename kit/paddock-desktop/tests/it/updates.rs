@@ -523,6 +523,10 @@ fn a_copy_that_cannot_install_leads_to_the_releases(cx: &mut TestAppContext) {
     app.page.click("updates-check");
     app.until("updates-releases");
     assert!(!app.page.shows("updates-download"));
+    let opened = app.cx.clone().update(|cx| paddock_desktop::browser::pretend(None, cx));
+    app.page.click("updates-releases");
+    app.cx.run_until_parked();
+    assert_eq!(*opened.lock().unwrap(), ["https://releases.test/"]);
 }
 
 #[gpui::test]

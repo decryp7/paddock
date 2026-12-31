@@ -88,11 +88,17 @@ pub trait Desk: Send + Sync {
     fn pick_folder(&self, title: &str) -> Option<std::path::PathBuf>;
     /// Asks where to save a file. `None`: the person cancelled.
     fn save_as(&self, dialog: &SaveAs) -> Option<std::path::PathBuf>;
-    /// Opens an address with the system's default program. Whether that one showed it isn't known.
+    /// Opens a web address in the browser. When that doesn't work, a dialog says why and offers the address, and this waits until it is
+    /// closed.
     ///
     /// # Errors
-    /// The wish could not be passed on, and why.
+    /// Dyno ends meanwhile, so nothing more is known.
     fn open_url(&self, url: &str) -> Result<(), String>;
+    /// Opens a page of the Windows settings.
+    ///
+    /// # Errors
+    /// Windows did not open it, and why.
+    fn open_settings(&self, page: &str) -> Result<(), String>;
     /// Shows the main window, or makes it.
     fn show_main(&self);
     /// Shows an error in a dialog of the system and waits until it is closed: for a moment when no window of Dyno can say it.
@@ -145,7 +151,7 @@ pub(crate) mod fake {
     pub(crate) struct FakeDesk {
         /// What the person picks in every dialog.
         pub picks: Option<std::path::PathBuf>,
-        /// Why nothing opens, if so.
+        /// Why the settings of Windows don't open, if so.
         pub refuses: Option<String>,
         pub did: Mutex<Vec<String>>,
     }
@@ -176,7 +182,12 @@ pub(crate) mod fake {
             self.picks.clone()
         }
         fn open_url(&self, url: &str) -> Result<(), String> {
+            // One that doesn't open is no error: the real desk tells the person.
             self.note(format!("open: {url}"));
+            Ok(())
+        }
+        fn open_settings(&self, page: &str) -> Result<(), String> {
+            self.note(format!("settings: {page}"));
             self.refuses.clone().map_or(Ok(()), Err)
         }
         fn show_main(&self) {

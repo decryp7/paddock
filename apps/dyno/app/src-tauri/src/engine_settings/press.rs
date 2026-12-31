@@ -21,8 +21,8 @@ struct Does {
     request: fn() -> Request,
     /// What is asked first, because it can't be taken back.
     question: Option<(&'static str, &'static str)>,
-    /// What is said when it worked.
-    done: &'static str,
+    /// What is said when it worked. Not of what the person sees anyway.
+    done: Option<&'static str>,
 }
 
 const ALL: [Does; 2] = [
@@ -36,7 +36,7 @@ const ALL: [Does; 2] = [
             template: None,
         },
         question: None,
-        done: "Your browser was asked to open it.",
+        done: None,
     },
     Does {
         section: "disk-map",
@@ -48,7 +48,7 @@ const ALL: [Does; 2] = [
             "Forget the saved disk maps?",
             "The disk map has to scan each drive again before it shows something. The files on your drives stay as they are.",
         )),
-        done: "The saved disk maps are forgotten.",
+        done: Some("The saved disk maps are forgotten."),
     },
 ];
 
@@ -97,10 +97,10 @@ impl Press {
                 Some(ended) => ended,
                 None => {
                     let outcome = cx.update(|cx| data::act((does.request)(), data::done, cx)).await;
-                    Some(match outcome.problem() {
-                        Some(e) => (Tone::Danger, why(e).into()),
-                        None => (Tone::Good, does.done.into()),
-                    })
+                    match outcome.problem() {
+                        Some(e) => Some((Tone::Danger, why(e).into())),
+                        None => does.done.map(|done| (Tone::Good, done.into())),
+                    }
                 }
             };
             // conformance: dropped-error — the settings are closed

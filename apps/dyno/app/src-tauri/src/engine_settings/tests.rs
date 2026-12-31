@@ -377,7 +377,8 @@ fn the_tool_is_offered_with_its_publisher(cx: &mut TestAppContext) {
     stage.cx.update(|cx| tool::answers(offer, cx));
     assert!(page.shows("Not installed") && page.shows("tool-install"));
     page.click("tool-source");
-    assert_eq!(stage.cx.opened_url().as_deref(), Some("https://example.org/key"));
+    stage.until("the browser has it", || stage.opened().is_some());
+    assert_eq!(stage.opened().as_deref(), Some("https://example.org/key"));
     assert!(catch_jobs(&stage).is_empty());
     page.click("tool-install");
     let tool = ToolKind::Smartmontools;
@@ -470,10 +471,30 @@ fn the_lookup_site_is_tested_in_the_browser(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = page(&stage, "ip-lookup");
     page.click("test-lookup");
-    stage.until("the browser has it", || {
-        stage.cx.opened_url().is_some_and(|url| url.contains("8.8.8.8"))
+    stage.until("the browser has it", || stage.opened().is_some_and(|url| url.contains("8.8.8.8")));
+    // The browser is the answer, or the dialog with the address: the page says nothing beside it.
+    for fails in [None, Some("no browser was found")] {
+        let got = stage.cx.update(|cx| paddock_desktop::browser::pretend(fails, cx));
+        // The button is off until the click before is over.
+        stage.until("it was clicked again", || {
+            page.click("test-lookup");
+            !got.lock().unwrap().is_empty()
+        });
+        assert!(!page.shows("press-ended"));
+        let over = || stage.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx));
+        stage.until("the dialog is there when it has to be", || over().is_some() == fails.is_some());
+        if let Some(dialog) = over() {
+            Page::new("dialog", dialog, &stage.cx).press("escape");
+        }
+    }
+    // Over is the last one only when the button works again.
+    let got = stage.cx.update(|cx| paddock_desktop::browser::pretend(None, cx));
+    stage.until("the last click is over", || {
+        let said = page.shows("press-ended");
+        page.click("test-lookup");
+        assert!(!said, "it says something beside the dialog");
+        !got.lock().unwrap().is_empty()
     });
-    stage.until("the page says so", || page.shows("press-ended"));
 }
 
 #[gpui::test]
@@ -544,7 +565,7 @@ fn a_test_of_the_lookup_that_fails_says_why(cx: &mut TestAppContext) {
     page.click("test-lookup");
     stage.until("it says how it went", || page.shows("press-ended"));
     assert!(page.shows("The lookup address must start with https://."));
-    assert!(!page.shows("Your browser was asked to open it.") && stage.cx.opened_url().is_none());
+    assert_eq!(stage.opened(), None);
 }
 
 #[gpui::test]

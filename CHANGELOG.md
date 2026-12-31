@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A web address that no browser opens is given to the person (roadmap 937)
+
+- `paddock-files`: `browser::open` opens an http or https address with the system's own opener and gives an error back when that didn't work; `browser::open_settings` opens a page of the
+  Windows settings. Breaking: `Files::open_url`, `open::check_url`, `open::open_url_with`, `open::URL_SCHEMES` and `open::MAX_URL_LEN` are gone. No app used them, and a browser that didn't open was only logged.
+- `paddock-desktop`: `browser::open` does that away from the window, and on failure shows the reason and the address with "Copy address". `browser::open_settings` gives the reason back. About and Updates use it. Clippy forbids GPUI's own
+  `open_url`, which says nothing when it fails.
+
 ### Apps look for updates by themselves, with a switch (roadmap 937)
 
 - `paddock-settings`: "Check for updates automatically" of the shared section Updates is on by default, and its text says what goes where. Only the kit uses the section; Debrief has

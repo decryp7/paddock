@@ -33,6 +33,16 @@ fn show_system_notification(cx: &App, notification: gpui::SystemNotification) {
 }
 
 #[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn open_url(cx: &App) {
+    cx.open_url("https://example.org");
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn opened_url(cx: &gpui::TestAppContext) {
+    drop(cx.opened_url());
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
 fn application() {
     drop(gpui::application());
 }

@@ -159,6 +159,8 @@ pub(crate) struct Stage {
     pub newest: Arc<Mutex<Option<Timestamp>>>,
     pub login: FakeLogin,
     tmp: paddock_testkit::PrivateTemp,
+    /// Each web address that went to the browser, which is made up.
+    browser: Arc<Mutex<Vec<String>>>,
 }
 
 impl Stage {
@@ -245,6 +247,7 @@ impl Stage {
         let shows = toaster.clone();
         let icon = Rc::new(Memory::default());
         icon.refused.set(!has_icons);
+        let browser = cx.update(|cx| paddock_desktop::browser::pretend(None, cx));
         cx.update(|cx| {
             let new = new.unwrap_or_else(|| NewVersions::none().unwrap());
             start(new, parts, shows, icon.give(), cx).unwrap();
@@ -259,6 +262,7 @@ impl Stage {
             newest,
             login,
             tmp,
+            browser,
         };
         // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
         let shell = stage.shell();
@@ -298,6 +302,11 @@ impl Stage {
     pub fn toasts(&self) -> Vec<String> {
         let shown = self.toaster.shown();
         shown.iter().skip(self.earlier).map(|t| t.title.shown().to_string()).collect()
+    }
+
+    /// The last web address that went to the browser.
+    pub fn opened(&self) -> Option<String> {
+        self.browser.lock().unwrap().last().cloned()
     }
 
     /// Waits for the agent's first measurement. The windows stand still meanwhile, so no page asks too early.

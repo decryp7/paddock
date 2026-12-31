@@ -2,7 +2,6 @@
 
 use crate::app::tests::{path, Stage};
 use crate::data;
-use crate::front::fake::FakeDesk;
 use dyno_core::jobs::{JobKind, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::process::{Locker, ProcessRef};
@@ -11,9 +10,8 @@ use dyno_core::weblinks::HashSource;
 use dyno_platform::fake::{process, FakeOp};
 use gpui::test_support::Page;
 use gpui::{SharedString, TestAppContext};
-use paddock_desktop::dialogs;
+use paddock_desktop::{browser, dialogs};
 use paddock_jobs::wire::WireState;
-use std::sync::Arc;
 
 type Opens = fn(SharedString, ProcessRef, &mut gpui::Window, &mut gpui::App);
 
@@ -148,7 +146,7 @@ fn who_holds_a_file_is_old_without_the_agent_and_the_next_one_looks_again(cx: &m
 
 /// What the program would open. Only a click may add to it.
 fn sent(stage: &Stage) -> Option<String> {
-    stage.cx.opened_url()
+    stage.opened()
 }
 
 #[gpui::test]
@@ -178,24 +176,18 @@ fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
     assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
 }
 
-/// The dialog stays with the reason, and works again when the browser opens.
+/// The real desk, with a browser that is made up: the person gets the address, and then the dialog has done its work.
 #[gpui::test]
-fn a_browser_that_does_not_open_is_said_and_the_dialog_stays(cx: &mut TestAppContext) {
+fn a_browser_that_does_not_open_gives_the_person_the_address(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("editor");
     std::fs::write(&file, "abc").unwrap();
     runs(&stage, &file);
-    let opens = |refuses: Option<&str>| {
-        let desk = Arc::new(FakeDesk {
-            refuses: refuses.map(Into::into),
-            ..Default::default()
-        });
-        stage
-            .cx
-            .update(|cx| data::link(cx).clone().update(cx, |link, _| link.has_desk(desk.clone())));
-        desk
-    };
+    stage.cx.update(|cx| {
+        let desk = crate::desk::Windows::start(|_| unreachable!("no window is asked for"), cx);
+        data::link(cx).clone().update(cx, |link, _| link.has_desk(desk));
+    });
     let cases: [(Opens, &str, &str); 2] = [
         (
             |name, _, window, cx| super::search_the_web(name, window, cx),
@@ -205,20 +197,47 @@ fn a_browser_that_does_not_open_is_said_and_the_dialog_stays(cx: &mut TestAppCon
         (super::search_the_hash, "hash-copy", "hash-open"),
     ];
     for (what, ready, go) in cases {
-        let desk = opens(Some("no browser is installed"));
+        let got = stage.cx.update(|cx| browser::pretend(Some("no browser was found"), cx));
         let page = open(&stage, what);
         stage.until("it is ready", || page.shows(ready));
         page.click(go);
-        stage.until("the reason is there", || page.shows("dialog-failed"));
-        let tried = desk.take();
+        let over = || stage.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx));
+        stage.until("the person is told", || over().is_some());
+        let told = Page::new("told", over().unwrap(), &stage.cx);
+        let tried = got.lock().unwrap().clone();
         let [url] = &tried[..] else { panic!("{go}: {tried:?}") };
-        let url = url.strip_prefix("open: ").unwrap();
-        let why = format!("Dyno could not open the browser (no browser is installed). Open this address in one yourself: {url}");
-        assert!(page.shows(&why) && page.shows(ready), "{go}: {why}");
-        let desk = opens(None);
+        let why = format!("Reason: no browser was found.\n\nOpen this address yourself:\n{url}");
+        assert!(told.shows(&why) && page.shows(ready), "{go}: {why}");
+        told.click("copy-address");
+        stage.until("both are closed", || dialog(&stage).is_none());
+        let copied = stage.cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_ref(), Some(url), "{go}");
+
+        let got = stage.cx.update(|cx| browser::pretend(None, cx));
+        let page = open(&stage, what);
+        stage.until("it is ready again", || page.shows(ready));
         page.click(go);
         stage.until("it is closed", || dialog(&stage).is_none());
-        assert_eq!(desk.take().len(), 1, "{go}");
+        assert_eq!(*got.lock().unwrap(), std::slice::from_ref(url), "{go}");
+    }
+}
+
+/// The real desk hands the page of the Windows settings on, and its reason comes back.
+#[gpui::test]
+fn the_desk_opens_a_page_of_the_settings_or_says_why_not(cx: &mut TestAppContext) {
+    use crate::front::Desk;
+    cx.executor().allow_parking();
+    let desk = cx.update(|cx| crate::desk::Windows::start(|_| unreachable!("no window is asked for"), cx));
+    for (fails, says) in [(None, Ok(())), (Some("no such page"), Err("no such page".to_owned()))] {
+        let got = cx.update(|cx| browser::pretend(fails, cx));
+        let desk = desk.clone();
+        let asked = std::thread::spawn(move || desk.open_settings("ms-settings:made-up"));
+        paddock_testkit::wait::wait_until("it answered", || {
+            cx.run_until_parked();
+            asked.is_finished()
+        });
+        assert_eq!(asked.join().unwrap(), says);
+        assert_eq!(*got.lock().unwrap(), ["ms-settings:made-up"]);
     }
 }
 
