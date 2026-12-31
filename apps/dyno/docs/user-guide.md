@@ -106,12 +106,13 @@ only when the page offers it, never after a failed signature check.
 The new Dyno is a separate program with its own name, **Paddock Dyno**, and its own folders. At its first start it copies the history
 of the earlier Dyno. It only reads the earlier files and changes nothing in them.
 
-**On Debian and Ubuntu,** remove the earlier package first (`sudo apt remove dyno`). Both packages bring the command `dyno`, so the
-system allows only one of them. Your history stays in your home folder.
+**On Debian and Ubuntu,** first turn off "Launch at login" in the earlier Dyno and choose "Quit and stop measuring". Otherwise it goes on in
+the background until you log out. Then remove its package: `sudo apt remove dyno`. Both packages bring the command `dyno`, so the system
+doesn't allow both. Your data stays in your home folder.
 
-**On macOS and Windows** both can be installed, and both can run. They then both measure, which costs twice. What the earlier Dyno
-measures after the copy stays with the earlier Dyno. When you are happy with the new one, turn off Administrator readings and the start
-at login in the earlier Dyno. Then quit it and uninstall it.
+**On macOS, on Windows and with the AppImage,** both can run side by side. They then both measure, which costs twice. What the earlier Dyno
+measures after the copy stays with the earlier Dyno. When you are happy with the new one, turn off the administrator helper and "Launch at
+login" in the earlier Dyno, choose "Quit and stop measuring", and uninstall it or delete its AppImage.
 
 | What | What becomes of it | What you do |
 | --- | --- | --- |

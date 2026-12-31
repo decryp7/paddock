@@ -61,6 +61,8 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - A folder that a disk test left behind is removed later, also when the drive was pulled out during the test. Before, Dyno could forget it, with gigabytes in it.
 - When the system doesn't say how many processors there are, the benchmarks of the processor and the memory are not run and say why. Before, the result of one processor was kept as that of all.
 - The weekly report no longer makes up what it does not know, such as "no change" for a week without a score to compare with.
+- The weekly report counts every alarm of the week, your own rules' too. Before, it left out most kinds and could say "Nothing needed your attention this week."
+- "Why slow" no longer says that the disk has room to spare when nobody could measure it. It says that the disk could not be measured.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any.
 - "Remove duplicates" of an IP list keeps your comments. A list that can't be saved says so, and a damaged file with the lists is kept.
 - When no browser opens, Dyno shows the address to copy.
