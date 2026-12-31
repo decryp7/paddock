@@ -8,7 +8,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock-files`: `browser::open` opens an http or https address with the system's own opener and gives an error back when that didn't work; `browser::open_settings` opens a page of the
   Windows settings. Breaking: `Files::open_url`, `open::check_url`, `open::open_url_with`, `open::URL_SCHEMES` and `open::MAX_URL_LEN` are gone. No app used them, and a browser that didn't open was only logged.
-- `paddock-desktop`: `browser::open` does that away from the window, and on failure shows the reason and the address with "Copy address". About and Updates use it. Clippy forbids GPUI's own
+- `paddock-desktop`: `browser::open` does that away from the window, and on failure shows the reason and the address with "Copy address". `browser::open_settings` gives the reason back. About and Updates use it. Clippy forbids GPUI's own
   `open_url`, which says nothing when it fails.
 
 ### Apps look for updates by themselves, with a switch (roadmap 937)

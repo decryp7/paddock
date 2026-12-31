@@ -3,7 +3,6 @@
 //! [`run`] is the only start: the folders, the log with its report of a crash, one running program ([`crate::instance`]) and the mark that
 //! says whether the last run ended well (`paddock-startup`).
 
-use crate::browser;
 use crate::crash;
 use crate::ending::{self, Stores};
 use crate::frame::{Frame, window_options};
@@ -440,7 +439,6 @@ pub fn run(
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
         let begun = begun.map(Program::notice_login);
-        browser::start(cx);
         let system = system::real();
         cx.spawn(async move |cx| {
             let showing = match go_on(begun, spec, system, start, open.clone(), cx).await {

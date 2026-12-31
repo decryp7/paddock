@@ -98,7 +98,16 @@ impl Desk for Windows {
     }
 
     fn open_settings(&self, page: &str) -> Result<(), String> {
-        browser::open_settings(page)
+        let page = page.to_owned();
+        let told = self.wait(move |tell, cx| {
+            let opened = browser::open_settings(&page, cx);
+            cx.spawn(async move |_| {
+                // As above.
+                let _ = tell.send(opened.await);
+            })
+            .detach();
+        });
+        told.unwrap_or_else(|| Err("Dyno is ending.".into()))
     }
 
     fn show_main(&self) {

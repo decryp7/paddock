@@ -15,8 +15,8 @@ use std::time::Duration;
 /// The longest address that is opened, in bytes.
 pub const MAX_LEN: usize = 2048;
 
-/// So long the opener may take to say that it failed. One that still runs then has started something: on some Linux desktops
-/// `xdg-open` runs as long as the browser.
+/// So long the opener may take to say how it went. On some Linux desktops `xdg-open` runs as long as the browser, so there one that still
+/// runs has started something.
 #[cfg(unix)]
 const ANSWER: Duration = Duration::from_secs(5);
 
@@ -61,7 +61,7 @@ pub fn check(address: &str) -> Result<&str> {
 pub fn open(address: &str) -> Result<()> {
     let address = check(address)?;
     #[cfg(unix)]
-    let opened = run(command(Os::CURRENT, address), ANSWER);
+    let opened = run(command(Os::CURRENT, address), ANSWER, Os::CURRENT);
     #[cfg(windows)]
     let opened = native::open(address);
     opened.map_err(CommandError::io)
@@ -89,7 +89,11 @@ fn command(os: Os, address: &str) -> std::process::Command {
 
 /// Runs the opener and hears whether it worked. What it started stays when this program ends.
 #[cfg(unix)]
-fn run(mut cmd: std::process::Command, patience: Duration) -> std::result::Result<(), String> {
+fn run(
+    mut cmd: std::process::Command,
+    patience: Duration,
+    os: Os,
+) -> std::result::Result<(), String> {
     use paddock_proc::{DetachError, DetachedEnv, spawn_detached};
     use std::process::Stdio;
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -111,11 +115,13 @@ fn run(mut cmd: std::process::Command, patience: Duration) -> std::result::Resul
         .name("paddock-browser".into())
         .spawn(move || {
             // Nobody listens any more once it took longer than the patience.
-            if let Err(late) = tell.send(child.wait()) {
-                log::info!(
-                    "the program that opened a web address has ended: {:?}",
-                    late.0
-                );
+            let Err(late) = tell.send(child.wait()) else {
+                return;
+            };
+            match late.0 {
+                Ok(status) if status.success() => log::info!("the opener has ended"),
+                Ok(status) => log::warn!("a web address was not opened after all: {status}"),
+                Err(e) => log::warn!("how the opener ended is not known: {e}"),
             }
         })
         .map_err(|e| not_known(&e))?;
@@ -129,8 +135,11 @@ fn run(mut cmd: std::process::Command, patience: Duration) -> std::result::Resul
         Ok(Ok(status)) => Err(format!("{program} ended with {status}")),
         Ok(Err(e)) => Err(not_known(&e)),
         Err(RecvTimeoutError::Timeout) => {
-            log::info!("{program} still runs, so it has started something");
-            Ok(())
+            if os == Os::Linux {
+                log::info!("{program} still runs, so it has started something");
+                return Ok(());
+            }
+            Err(not_known(&"it gave no answer"))
         }
         Err(e) => Err(not_known(&e)),
     }
@@ -245,12 +254,12 @@ mod tests {
 
         #[test]
         fn an_opener_that_fails_is_an_error() {
-            assert_eq!(run(script("exit 0"), HANG), Ok(()));
-            let e = run(script("exit 4"), HANG).unwrap_err();
+            assert_eq!(run(script("exit 0"), HANG, Os::Linux), Ok(()));
+            let e = run(script("exit 4"), HANG, Os::Linux).unwrap_err();
             assert_eq!(e, "/bin/sh ended with exit status: 4");
             let none = paddock_proc::command("paddock-no-such-opener");
             assert_eq!(
-                run(none, HANG),
+                run(none, HANG, Os::Linux),
                 Err("paddock-no-such-opener is not installed".into())
             );
         }
@@ -258,27 +267,38 @@ mod tests {
         /// xdg-open tries the browsers that it knows and ends with 3 when there is none.
         #[test]
         fn a_linux_without_a_browser_is_said() {
-            use std::os::unix::fs::PermissionsExt;
             let dir = paddock_testkit::private_tempdir().unwrap();
-            let fake = dir.path().join("xdg-open");
-            std::fs::write(&fake, "#!/bin/sh\nexit 3\n").unwrap();
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+            paddock_testkit::exe::write_program(
+                dir.path().join("xdg-open"),
+                b"#!/bin/sh\nexit 3\n",
+            )
+            .unwrap();
             let mut cmd = command(Os::Linux, "https://example.org");
             cmd.env("PATH", dir.path());
-            assert_eq!(run(cmd, HANG), Err("no browser was found".into()));
+            assert_eq!(
+                run(cmd, HANG, Os::Linux),
+                Err("no browser was found".into())
+            );
         }
 
-        /// On some desktops xdg-open is the browser's parent. It goes on, and nobody waits for it.
+        /// On some Linux desktops xdg-open is the browser's parent. It goes on, and nobody waits for it. macOS' open never is, so there no
+        /// answer is no success.
         #[test]
-        fn an_opener_that_goes_on_has_opened_something() {
-            let dir = paddock_testkit::private_tempdir().unwrap();
-            let at = |name: &str| dir.path().join(name);
-            let mut cmd = script("until [ -e \"$GO\" ]; do sleep 0.05; done; : > \"$ENDED\"");
-            cmd.env("GO", at("go")).env("ENDED", at("ended"));
-            assert_eq!(run(cmd, Duration::from_millis(50)), Ok(()));
-            assert!(!at("ended").try_exists().unwrap());
-            std::fs::write(at("go"), "").unwrap();
-            wait_until("it was left alone", || at("ended").try_exists().unwrap());
+        fn an_opener_that_goes_on_has_opened_something_on_linux_only() {
+            for os in [Os::Linux, Os::Mac] {
+                let dir = paddock_testkit::private_tempdir().unwrap();
+                let at = |name: &str| dir.path().join(name);
+                let mut cmd = script("until [ -e \"$GO\" ]; do sleep 0.05; done; : > \"$ENDED\"");
+                cmd.env("GO", at("go")).env("ENDED", at("ended"));
+                let opened = run(cmd, Duration::from_millis(50), os);
+                assert!(!at("ended").try_exists().unwrap());
+                std::fs::write(at("go"), "").unwrap();
+                wait_until("it was left alone", || at("ended").try_exists().unwrap());
+                match os {
+                    Os::Linux => assert_eq!(opened, Ok(())),
+                    _ => assert!(opened.unwrap_err().ends_with("it gave no answer")),
+                }
+            }
         }
     }
 }

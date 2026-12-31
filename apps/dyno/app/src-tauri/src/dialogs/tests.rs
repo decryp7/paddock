@@ -222,6 +222,25 @@ fn a_browser_that_does_not_open_gives_the_person_the_address(cx: &mut TestAppCon
     }
 }
 
+/// The real desk hands the page of the Windows settings on, and its reason comes back.
+#[gpui::test]
+fn the_desk_opens_a_page_of_the_settings_or_says_why_not(cx: &mut TestAppContext) {
+    use crate::front::Desk;
+    cx.executor().allow_parking();
+    let desk = cx.update(|cx| crate::desk::Windows::start(|_| unreachable!("no window is asked for"), cx));
+    for (fails, says) in [(None, Ok(())), (Some("no such page"), Err("no such page".to_owned()))] {
+        let got = cx.update(|cx| browser::pretend(fails, cx));
+        let desk = desk.clone();
+        let asked = std::thread::spawn(move || desk.open_settings("ms-settings:made-up"));
+        paddock_testkit::wait::wait_until("it answered", || {
+            cx.run_until_parked();
+            asked.is_finished()
+        });
+        assert_eq!(asked.join().unwrap(), says);
+        assert_eq!(*got.lock().unwrap(), ["ms-settings:made-up"]);
+    }
+}
+
 /// Without the agent "Try again" asks for a connection. The next agent does by itself what was asked for.
 #[gpui::test]
 fn try_again_brings_the_agent(cx: &mut TestAppContext) {
