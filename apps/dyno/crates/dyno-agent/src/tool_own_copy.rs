@@ -49,13 +49,24 @@ pub fn installed(tools: &Path, version: &str) -> Option<String> {
 /// Removes Dyno's own copies of smartmontools (every `smartmontools-*` folder under `tools`).
 ///
 /// # Errors
-/// The folder could not be removed.
+/// A copy could not be removed, or whether there is one can't be read.
 pub fn remove(tools: &Path) -> std::io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(tools) else { return Ok(()) };
-    for e in entries.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with("smartmontools-") && e.path().is_dir() {
-            std::fs::remove_dir_all(e.path())?;
+    let entries = match std::fs::read_dir(tools) {
+        // Nothing was ever installed.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for e in entries {
+        let e = e?;
+        if !e.file_name().to_string_lossy().starts_with("smartmontools-") {
+            continue;
+        }
+        match std::fs::metadata(e.path()) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(e.path())?,
+            Ok(_) => {}
+            // A link to nothing holds no tool.
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => return Err(why),
         }
     }
     Ok(())
@@ -464,5 +475,9 @@ mod tests {
         assert!(installed(&tools, "7.5").is_none());
         assert!(tools.join("other-tool").is_dir(), "only smartmontools folders are removed");
         remove(&r.dir.path().join("nothing-here")).unwrap();
+        // It says "removed" only when it could look. A file in the folder's place can't be listed on any system.
+        let no_folder = r.dir.path().join("no-folder");
+        std::fs::write(&no_folder, b"x").unwrap();
+        assert!(remove(&no_folder).is_err());
     }
 }
