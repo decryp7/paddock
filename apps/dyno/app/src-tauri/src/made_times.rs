@@ -37,34 +37,39 @@ fn back_from(from: &Zoned, past: i64) -> Timestamp {
     Timestamp(day.timestamp().as_millisecond() - more)
 }
 
-#[test]
-fn the_minutes_before_now_are_of_one_day_also_right_after_midnight() {
-    let days = |now: &str, past: &[i64]| -> Vec<String> {
-        let from = count_from(&now.parse().unwrap());
-        let day = |past: &i64| {
-            let at = jiff::Timestamp::from_millisecond(back_from(&from, *past).millis()).unwrap();
-            at.to_zoned(from.time_zone().clone()).date().to_string()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_minutes_before_now_are_of_one_day_also_right_after_midnight() {
+        let days = |now: &str, past: &[i64]| -> Vec<String> {
+            let from = count_from(&now.parse().unwrap());
+            let day = |past: &i64| {
+                let at = jiff::Timestamp::from_millisecond(back_from(&from, *past).millis()).unwrap();
+                at.to_zoned(from.time_zone().clone()).date().to_string()
+            };
+            past.iter().map(day).collect()
         };
-        past.iter().map(day).collect()
-    };
-    let minutes = [0, MINUTE, 4 * MINUTE];
-    for (now, day) in [
-        // The first minutes of a day, a month and a year.
-        ("2027-01-01T00:00:00+08:00[Asia/Singapore]", "2026-12-31"),
-        ("2027-01-01T00:01:04+08:00[Asia/Singapore]", "2026-12-31"),
-        ("2027-01-01T00:04:59+08:00[Asia/Singapore]", "2026-12-31"),
-        ("2027-01-01T00:05:00+08:00[Asia/Singapore]", "2027-01-01"),
-        ("2027-01-01T23:59:59+08:00[Asia/Singapore]", "2027-01-01"),
-        // The days on which the clocks change.
-        ("2026-03-29T00:01:00+01:00[Europe/Berlin]", "2026-03-28"),
-        ("2026-03-29T03:01:00+02:00[Europe/Berlin]", "2026-03-29"),
-        ("2026-10-25T02:01:00+01:00[Europe/Berlin]", "2026-10-25"),
-        // Here this day begins at 01:00.
-        ("2026-09-06T01:01:00-03:00[America/Santiago]", "2026-09-05"),
-    ] {
-        assert_eq!(days(now, &minutes), [day; 3], "{now}");
+        let minutes = [0, MINUTE, 4 * MINUTE];
+        for (now, day) in [
+            // The first minutes of a day, a month and a year.
+            ("2027-01-01T00:00:00+08:00[Asia/Singapore]", "2026-12-31"),
+            ("2027-01-01T00:01:04+08:00[Asia/Singapore]", "2026-12-31"),
+            ("2027-01-01T00:04:59+08:00[Asia/Singapore]", "2026-12-31"),
+            ("2027-01-01T00:05:00+08:00[Asia/Singapore]", "2027-01-01"),
+            ("2027-01-01T23:59:59+08:00[Asia/Singapore]", "2027-01-01"),
+            // The days on which the clocks change.
+            ("2026-03-29T00:01:00+01:00[Europe/Berlin]", "2026-03-28"),
+            ("2026-03-29T03:01:00+02:00[Europe/Berlin]", "2026-03-29"),
+            ("2026-10-25T02:01:00+01:00[Europe/Berlin]", "2026-10-25"),
+            // Here this day begins at 01:00.
+            ("2026-09-06T01:01:00-03:00[America/Santiago]", "2026-09-05"),
+        ] {
+            assert_eq!(days(now, &minutes), [day; 3], "{now}");
+        }
+        // Three times 24 hours back it is still the 26th.
+        let monday = "2026-03-30T00:06:00+02:00[Europe/Berlin]";
+        assert_eq!(days(monday, &[DAY, 2 * DAY, 3 * DAY]), ["2026-03-29", "2026-03-28", "2026-03-27"]);
     }
-    // Three times 24 hours back it is still the 26th.
-    let monday = "2026-03-30T00:06:00+02:00[Europe/Berlin]";
-    assert_eq!(days(monday, &[DAY, 2 * DAY, 3 * DAY]), ["2026-03-29", "2026-03-28", "2026-03-27"]);
 }
