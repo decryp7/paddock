@@ -1966,7 +1966,6 @@ dependencies = [
  "paddock-ipc",
  "paddock-service",
  "paddock-testkit",
- "paddock-updater",
  "tempfile",
 ]
 

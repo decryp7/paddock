@@ -39,7 +39,7 @@ mod warning;
 /// So long the end waits for the agent.
 const END: Duration = Duration::from_secs(10);
 
-/// What the kit has to know about Dyno. It never updates itself yet.
+/// What the kit has to know about Dyno. A build without the key for updates, as every one that is no release, never updates itself.
 fn spec() -> Spec {
     Spec {
         id: names::SHORT,
@@ -47,7 +47,7 @@ fn spec() -> Spec {
         version: VERSION,
         accent: Accent::MAGENTA,
         schemes: &[],
-        updates: None,
+        updates: updates::Published::new(names::ID, crate::UPDATE_KEY, crate::UPDATE_FEED),
     }
 }
 
