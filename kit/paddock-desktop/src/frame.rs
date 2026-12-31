@@ -9,6 +9,7 @@ use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
 use gpui::component::{Icon, IconName, TitleBar};
 use gpui::prelude::FluentBuilder;
+use gpui::press::Clicks;
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
@@ -87,8 +88,8 @@ impl Activity {
             })
             .child(Icon::new(self.icon).size(px(20.0)))
             .children(ring)
-            .tooltip(tip(name))
-            .on_click(self.on_click)
+            .tooltip(tip(name.clone()))
+            .clicks(name, self.on_click)
     }
 }
 

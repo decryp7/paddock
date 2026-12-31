@@ -8,13 +8,20 @@
 //! - [`steady`]: a line that comes and goes by itself, such as "Read at 09:21.", stays as it is until the release.
 //! - [`Still`]: a block whose content comes by itself keeps its size until the release, whatever it shows by then.
 //!
-//! Every window hears the button through [`crate::focus::base`]. In a window without it both act at once.
+//! Every window hears the button through [`crate::focus::base`]. In a window without it these act at once.
+//!
+//! - [`Clicks`]: a click belongs to the thing that was pressed, also when that moved away meanwhile. It needs no more than itself.
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Context, DispatchPhase, Element, ElementId, Entity, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, Size, Style, Styled, Window, WindowId, canvas,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, Context, DispatchPhase, Div, Element, ElementId, Entity, Global, GlobalElementId,
+    Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Position, RenderOnce, SharedString, Size, Stateful, StatefulInteractiveElement, Style, Styled,
+    Window, WindowId, canvas, px,
 };
+use gpui_kit::base::Button as Plain;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
@@ -85,7 +92,7 @@ impl RenderOnce for Still {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let before = window.use_keyed_state(self.id, cx, |_, _| Size::default());
         let kept = is_down(window, cx).then(|| *before.read(cx));
-        Sized {
+        KeptSize {
             inside: self.inside,
             before,
             kept,
@@ -94,13 +101,13 @@ impl RenderOnce for Still {
 }
 
 /// Without a kept size it is not there for the layout: what is inside stands in its place.
-struct Sized {
+struct KeptSize {
     inside: AnyElement,
     before: Entity<Size<Pixels>>,
     kept: Option<Size<Pixels>>,
 }
 
-impl Element for Sized {
+impl Element for KeptSize {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -215,4 +222,177 @@ pub(crate) fn hears(window: &mut Window, cx: &mut App) -> impl IntoElement + use
     )
     .absolute()
     .size_0()
+}
+
+/// So far a hand may shake between press and release: the pointer still stands where it was pressed.
+const SHAKES: Pixels = px(4.0);
+
+type Does = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What was pressed, and what a click on it meant then.
+type Pressed = Rc<RefCell<Option<(SharedString, MouseDownEvent)>>>;
+
+/// What can be clicked. `clippy.toml` refuses GPUI's own `on_click`, so that every click is one of these.
+pub trait Clicks: ParentElement + Sized {
+    /// The keys and a screen reader do this.
+    #[doc(hidden)]
+    fn others(self, does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self;
+
+    /// A click does this, and it belongs to the thing that was pressed.
+    ///
+    /// It counts when the pointer still stands where it was pressed, also when the thing itself has moved away, or when it is on the thing
+    /// as before. It doesn't count when the pointer left it, when the thing is gone, or when it means something else now: `means` says what
+    /// a click does, in the words that stand there or by a name. One press is never two clicks. Whoever is off doesn't call this.
+    ///
+    /// The thing is known by its id, with those of the things around it. In a list these are the names of what stands there, never places.
+    fn clicks(self, means: impl Into<SharedString>, does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.clicks_with_edge(px(0.0), means, does)
+    }
+
+    /// As [`Clicks::clicks`], for a thing with an edge this wide around it.
+    fn clicks_with_edge(
+        self,
+        edge: Pixels,
+        means: impl Into<SharedString>,
+        does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let (others, ear) = click(means, does);
+        self.others(others).child(Ear { edge, ..ear })
+    }
+}
+
+impl Clicks for Stateful<Div> {
+    #[expect(clippy::disallowed_methods, reason = "this is the one place")]
+    fn others(self, does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click(does)
+    }
+}
+
+impl Clicks for Plain {
+    #[expect(clippy::disallowed_methods, reason = "this is the one place")]
+    fn others(self, does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click(does)
+    }
+}
+
+/// The two parts of [`Clicks::clicks`]: what hears the keys and a screen reader, and what hears the mouse.
+pub(crate) fn click(
+    means: impl Into<SharedString>,
+    does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> (impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, Ear) {
+    let ear = Ear {
+        means: means.into(),
+        does: Rc::new(does),
+        by_mouse: Rc::default(),
+        edge: px(0.0),
+    };
+    let (does, by_mouse) = (ear.does.clone(), ear.by_mouse.clone());
+    let others = move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
+        if !by_mouse.get() {
+            does(e, window, cx);
+        }
+    };
+    (others, ear)
+}
+
+/// It is as large as what it stands in.
+pub(crate) struct Ear {
+    means: SharedString,
+    does: Does,
+    /// The mouse button goes up just now.
+    by_mouse: Rc<Cell<bool>>,
+    edge: Pixels,
+}
+
+impl Element for Ear {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("pressed".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
+        style.inset = gpui::Edges::all((-self.edge).into());
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        // Kept from picture to picture as long as the thing is there.
+        let pressed: Pressed = window.with_element_state(id, |kept: Option<Pressed>, _| {
+            let kept = kept.unwrap_or_default();
+            (kept.clone(), kept)
+        });
+        let (was, means, at) = (pressed.clone(), self.means.clone(), hitbox.clone());
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| match phase {
+            DispatchPhase::Capture => drop(was.take()),
+            DispatchPhase::Bubble if e.button == MouseButton::Left && at.is_hovered(window) => {
+                was.replace(Some((means.clone(), e.clone())));
+            }
+            DispatchPhase::Bubble => {}
+        });
+        let was = pressed.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            // What is dragged is no click, and neither is a button that went up where nobody heard it.
+            if phase == DispatchPhase::Capture && (e.pressed_button.is_none() || cx.has_active_drag()) {
+                drop(was.take());
+            }
+        });
+        let (means, does, by_mouse, at) = (self.means.clone(), self.does.clone(), self.by_mouse.clone(), hitbox.clone());
+        let mut counts = None;
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+            if e.button != MouseButton::Left {
+                return;
+            }
+            if phase == DispatchPhase::Capture {
+                by_mouse.set(true);
+                let by_mouse = by_mouse.clone();
+                window.defer(cx, move |_, _| by_mouse.set(false));
+                counts = pressed.take().filter(|(meant, down)| {
+                    let stands = (e.position - down.position).magnitude() <= f64::from(f32::from(SHAKES));
+                    *meant == means && !cx.has_active_drag() && (stands || at.is_hovered(window))
+                });
+            } else if let Some((_, down)) = counts.take() {
+                let click = MouseClickEvent { down, up: e.clone() };
+                does(&ClickEvent::Mouse(click), window, cx);
+                cx.stop_propagation();
+            }
+        });
+    }
 }

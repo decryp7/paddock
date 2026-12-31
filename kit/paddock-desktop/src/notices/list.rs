@@ -103,13 +103,14 @@ impl List {
         let remove = focus(name("remove"), window, cx);
         // Without this the next Tab would lead to "Remove all".
         let next = next.map(|id| own_focus(&SharedString::from(format!("list-remove-{}", id.0)).into(), window, cx));
-        let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx).on_click(move |_, window, cx| {
+        let removes = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
             if let Some(next) = &next {
                 next.focus(window, cx);
             }
             cx.global::<Notices>().centre.dismiss("", id);
             settle(cx);
-        });
+        };
+        let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx, removes);
         // The keyboard may have gone to a row that is out of sight.
         if window.last_input_was_keyboard() && focuses.iter().any(|f| f.is_focused(window)) {
             self.scroll.scroll_to_item(place);

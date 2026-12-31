@@ -10,12 +10,12 @@ use crate::windows;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState, TextareaState};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::switch::Switch;
 use gpui::component::{Icon, IconName};
 use gpui::field::{Choice, Chosen, Entry, Field, lines};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
+use gpui::toggle::Switch;
 use gpui::{
     AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window, div, px,

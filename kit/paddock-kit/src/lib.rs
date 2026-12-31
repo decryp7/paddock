@@ -28,6 +28,7 @@ pub mod test_support;
 pub mod text;
 pub mod theme;
 pub mod tip;
+pub mod toggle;
 
 /// For news to a window, a view or a listener that may be gone by now: a closed window has nothing left to show. That is the only failure of
 /// these calls, and the log has it. A result that says more than "gone" doesn't fit in.
