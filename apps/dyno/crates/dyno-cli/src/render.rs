@@ -520,6 +520,7 @@ mod tests {
         let partly = alarms_text(&AlarmList {
             alarms: e.alarms(),
             not_read: vec!["Damaged: 1.".into()],
+            tries_again: false,
         });
         assert!(
             partly.contains("(active; not known whether it still is)") && partly.ends_with("Damaged: 1.\n"),

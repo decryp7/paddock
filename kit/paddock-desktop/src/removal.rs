@@ -58,20 +58,19 @@ pub fn section(name: &str) -> SettingsSection {
 }
 
 /// Puts the button into the [`section`], which the settings must have. It switches start at login off, if [`login::start`] was called, and does
-/// the program's own `steps`. Each is tried, also after another one failed.
+/// the program's own `steps` before that: what the system starts at login may be what a step asks. Each is tried, also after another one failed.
+///
+/// How far it is belongs to the program and not to a window: what is gone can't be asked again when the settings are opened anew.
 pub fn start(name: impl Into<SharedString>, steps: Vec<Step>, cx: &mut App) {
     let name = name.into();
-    settings::add_part(SECTION, t("removal-words"), cx, move |_, cx| {
-        let login = login::take_away(cx).map(|work| Step::new(t("login-title"), work));
-        let steps = login.into_iter().chain(steps.iter().cloned()).collect();
-        let name = name.clone();
-        cx.new(|_| Removal {
-            name,
-            steps,
-            others_gone: false,
-            now: Now::Nothing,
-        })
+    let login = login::take_away(cx).map(|work| Step::new(t("login-title"), work));
+    let removal = cx.new(|_| Removal {
+        name,
+        steps: steps.into_iter().chain(login).collect(),
+        others_gone: false,
+        now: Now::Nothing,
     });
+    settings::add_part(SECTION, t("removal-words"), cx, move |_, _| removal.clone());
 }
 
 enum Now {
@@ -104,24 +103,17 @@ impl Removal {
                 Ok(None) => return,
                 Err(e) => return log::warn!("removal: {e}"),
             }
-            let told = removal.update(cx, |removal, cx| {
+            gpui::if_there(removal.update(cx, |removal, cx| {
                 removal.now = Now::Works;
                 cx.notify();
-            });
-            if told.is_err() {
-                return;
-            }
-            // From here on it goes on without the window.
+            }));
             let (left, others_gone) = cx.background_spawn(async move { take_away(&steps, others_gone) }).await;
             cx.update(crate::login::look_again);
-            let told = removal.update(cx, |removal, cx| {
+            gpui::if_there(removal.update(cx, |removal, cx| {
                 removal.others_gone = others_gone;
                 removal.now = Now::Done(left);
                 cx.notify();
-            });
-            if told.is_err() {
-                log::info!("removal: the settings closed before it was done");
-            }
+            }));
         })
         .detach();
     }

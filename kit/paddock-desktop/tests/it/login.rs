@@ -221,3 +221,61 @@ fn a_step_that_goes_last_waits_for_the_others(cx: &mut TestAppContext) {
     assert_eq!(prepare(), ["The agent"]);
     assert!(app.page.shows("removal-quit"));
 }
+
+/// The agent that the system starts at login has to answer the step of the helper, so it may not end before.
+#[gpui::test]
+fn the_programs_own_steps_come_before_start_at_login(cx: &mut TestAppContext) {
+    let entry = Memory::default();
+    entry.now().state = Ok(State::On);
+    let (seen, looks) = (Arc::new(Mutex::new(None)), entry.clone());
+    let sees = seen.clone();
+    let step = Step::new("The helper", move || {
+        *sees.lock().unwrap() = Some(looks.now().state.clone());
+        Ok(())
+    });
+    let app = App::at(cx, removal::SECTION, entry, vec![step]);
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    assert_eq!(*seen.lock().unwrap(), Some(Ok(State::On)));
+    assert_eq!(app.entry.now().state, Ok(State::Off));
+}
+
+/// What is gone can't be asked again, so the way to the end is still there when the settings were closed.
+#[gpui::test]
+fn how_far_the_removal_is_outlives_the_settings(cx: &mut TestAppContext) {
+    let agent = Arc::new(Mutex::new(Err("it hangs")));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (says, counts) = (agent.clone(), asked.clone());
+    let steps = vec![
+        Step::new("The agent", move || says.lock().unwrap().map_err(str::to_owned)).goes_last(),
+        Step::new("The helper", move || {
+            counts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    ];
+    let mut app = App::at(cx, removal::SECTION, Memory::default(), steps);
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    let opens_anew = |app: &mut App| {
+        app.cx
+            .update(|cx| app.page.window().update(cx, |_, w, _| w.remove_window()))
+            .unwrap();
+        app.cx.run_until_parked();
+        app.cx.update(|cx| drop(settings::show(cx)));
+        app.cx.run_until_parked();
+        let window = app.cx.read(|cx| windows::get("settings", cx)).unwrap();
+        app.page = Page::new("settings", window, &app.cx);
+        app.press(removal::SECTION);
+    };
+    opens_anew(&mut app);
+    assert!(app.page.shows("The agent: it hangs"));
+    *agent.lock().unwrap() = Ok(());
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the helper is gone, and nobody could say so now");
+    opens_anew(&mut app);
+    assert!(app.page.shows("removal-quit"));
+}

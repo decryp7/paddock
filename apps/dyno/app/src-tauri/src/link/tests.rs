@@ -37,6 +37,19 @@ fn only_saving_the_inventory_waits_minutes_and_every_job_request_is_quick() {
     );
 }
 
+/// An answer of another kind is an error that names both, never silence.
+#[test]
+fn an_answer_of_another_kind_names_what_was_asked_and_what_came() {
+    let agent = crate::testrig::Scripted::new(|_| Some(Reply::Ok));
+    let settings = |reply| match reply {
+        Reply::Settings(settings) => Some(settings),
+        _ => None,
+    };
+    let e = ask_for(&*agent, Request::Settings, settings).unwrap_err();
+    assert!(e.message.contains("(Ok for Settings). Restart Dyno."), "{}", e.message);
+    assert!(ask_for(&*agent, Request::Settings, |reply| matches!(reply, Reply::Ok).then_some(())).is_ok());
+}
+
 fn disc(version: &str, protocol: u32) -> Discovery {
     Discovery {
         endpoint: "e".into(),
