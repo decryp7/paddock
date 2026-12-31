@@ -81,7 +81,7 @@ fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, kept: &Resu
         }),
         machine_fault: match &j.fault {
             Ok(Fault::Real) => Ok(None),
-            Ok(fault @ Fault::RunnerNotKnown(_)) => Err(line(&fault.to_string())),
+            Ok(fault @ (Fault::RunnerNotKnown(_) | Fault::LogNotRead)) => Err(line(&fault.to_string())),
             Ok(fault) => {
                 let said = fault.to_string();
                 Ok(fault.way_out().map(|next| MachineFault {

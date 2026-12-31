@@ -625,7 +625,7 @@ pub fn read_failures(
                         red.push(format!("job {:?}: {fault}", j.name))
                     }
                     fault => {
-                        if matches!(fault, super::infra::Fault::RunnerNotKnown(_)) {
+                        if matches!(fault, super::infra::Fault::RunnerNotKnown(_) | super::infra::Fault::LogNotRead) {
                             notice(&format!("job {:?}: {fault}", j.name));
                         }
                         failed.push(FailedJob {

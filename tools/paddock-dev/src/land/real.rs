@@ -728,6 +728,37 @@ fn one_can_count(runs: &[RunInfo]) -> bool {
     runs.iter().any(|r| r.workflow() == "ci.yml" && r.conclusion != "cancelled")
 }
 
+/// Why the red run `read` failed; `page` is its page on the server. A job that is really red speaks first. One of which nobody can tell (no log,
+/// or whether its runner was lost) makes the whole answer "not known": such a run is neither a red to repair nor one to run again.
+fn faults_of(read: &rule54::RunRead, page: &str) -> Faults {
+    if let Some(j) = read.failed.iter().find(|j| j.fault == rule54::Fault::Real) {
+        return Faults::Real {
+            job: j.name.clone(),
+            error: j.error.clone(),
+            url: format!("{page} (job {})", j.id),
+        };
+    }
+    if let Some(j) = read.failed.iter().find(|j| !j.fault.is_infra()) {
+        return Faults::Unreadable(format!("job \"{}\": {} ({page} (job {}))", j.name, j.fault, j.id));
+    }
+    if !read.unsettled.is_empty() {
+        return Faults::Unreadable(format!("jobs that did not settle: {}", read.unsettled.join(", ")));
+    }
+    if read.failed.is_empty() || read.unread > 0 {
+        let how_many = match read.failed.len() {
+            0 => "none".to_string(),
+            n => format!("only {n}"),
+        };
+        return Faults::Unreadable(format!("run {} is red but {how_many} of its failed jobs could be read", read.run));
+    }
+    Faults::Infra(
+        read.failed
+            .iter()
+            .map(|j| format!("{}: {}", j.name, j.fault.next_step().unwrap_or_else(|| "infra".into())))
+            .collect(),
+    )
+}
+
 impl Ports for Real {
     fn fetch(&mut self) -> Result<String, String> {
         let root = self.root.clone();
@@ -1352,32 +1383,7 @@ impl Ports for Real {
             Err(e) => return Faults::Unreadable(e),
         };
         let page = format!("{}/{}/actions/runs/{run}", self.server.trim_end_matches('/'), self.repo);
-        if let Some(j) = read.failed.iter().find(|j| !j.fault.is_infra()) {
-            return Faults::Real {
-                job: j.name.clone(),
-                error: j.error.clone(),
-                url: format!("{page} (job {})", j.id),
-            };
-        }
-        if !read.unsettled.is_empty() {
-            return Faults::Unreadable(format!("jobs that did not settle: {}", read.unsettled.join(", ")));
-        }
-        if read.failed.is_empty() || read.unread > 0 {
-            return Faults::Unreadable(format!(
-                "run {run} is red but {} of its failed jobs could be read",
-                if read.failed.is_empty() {
-                    "none".to_string()
-                } else {
-                    format!("only {}", read.failed.len())
-                }
-            ));
-        }
-        Faults::Infra(
-            read.failed
-                .iter()
-                .map(|j| format!("{}: {}", j.name, j.fault.next_step().unwrap_or_else(|| "infra".into())))
-                .collect(),
-        )
+        faults_of(&read, &page)
     }
 
     fn rerun(&mut self, run: u64) -> Result<(), String> {
@@ -1980,6 +1986,45 @@ mod tests {
         assert_eq!(p.push_main(&head, ""), Ok(()));
         assert_eq!(p.push_branch("fix/x", &head), Ok(()));
         assert_eq!(git_in(origin.path(), &["rev-parse", "refs/heads/fix/x"]), head);
+    }
+
+    /// A job that is really red speaks first; one of which nobody can tell is no red, and no fault of a machine that a second run would mend.
+    #[test]
+    fn a_red_job_without_a_log_is_not_known_and_neither_red_nor_run_again() {
+        let job = |fault: &rule54::Fault| rule54::FailedJob {
+            id: 7,
+            name: "crate".into(),
+            steps: Vec::new(),
+            fault: fault.clone(),
+            error: "boom".into(),
+            tests: None,
+            sole_nextest: false,
+            flaky: false,
+        };
+        let of = |faults: &[rule54::Fault], unread: usize| {
+            let read = rule54::RunRead {
+                run: 41,
+                attempt: 1,
+                conclusion: "failure".into(),
+                failed: faults.iter().map(job).collect(),
+                unread,
+                unsettled: Vec::new(),
+                passed: Vec::new(),
+            };
+            faults_of(&read, "page")
+        };
+        let infra = rule54::Fault::Infra("upload timed out");
+        let (unread, not_known) = (rule54::Fault::LogNotRead, rule54::Fault::RunnerNotKnown("503".into()));
+        assert!(matches!(of(std::slice::from_ref(&infra), 0), Faults::Infra(_)));
+        assert!(matches!(of(std::slice::from_ref(&infra), 1), Faults::Unreadable(_)));
+        assert!(matches!(of(&[], 0), Faults::Unreadable(_)));
+        for one in [unread, not_known] {
+            assert!(
+                matches!(of(&[infra.clone(), one.clone()], 0), Faults::Unreadable(why) if why.contains("not known")),
+                "{one:?}"
+            );
+            assert!(matches!(of(&[one, rule54::Fault::Real], 0), Faults::Real { .. }));
+        }
     }
 
     #[test]

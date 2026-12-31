@@ -542,7 +542,7 @@ fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> 
         };
         let cause = match (&j.fault, whole) {
             (Ok(fault), _) if fault.is_infra() => Cause::Machine(p.safe(&fault.to_string())),
-            (Err(why), _) | (Ok(Fault::Real), Err(why)) => Cause::NotKnown(p.safe(why)),
+            (Err(why), _) | (Ok(Fault::Real | Fault::LogNotRead), Err(why)) => Cause::NotKnown(p.safe(why)),
             (Ok(Fault::Real), Ok(())) => Cause::NoFaultFound,
             (Ok(fault), _) => Cause::NotKnown(p.safe(&fault.to_string())),
         };
