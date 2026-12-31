@@ -697,6 +697,28 @@ fn an_agent_starts_with_the_settings_of_the_earlier_dyno() {
     assert!(ask(&start().0, Request::OldHistory).to_tell().is_empty());
 }
 
+/// The earlier Dyno's quiet hours could hold back critical alarms too (roadmap 1968).
+#[test]
+fn critical_alarms_are_heard_whatever_the_earlier_dyno_was_told() {
+    for (quiet, told) in [
+        (r#"{"enabled":true,"criticalBypass":false}"#, true),
+        (r#"{"enabled":true,"criticalBypass":true}"#, false),
+        (r#"{"enabled":true}"#, false),
+    ] {
+        let t = Try::new();
+        std::fs::write(t.old().join("settings.json"), format!(r#"{{"alarms":{{"quiet":{quiet}}}}}"#)).unwrap();
+        let taken = taken(t.take(&t.own()));
+        assert_eq!(taken.files.critical_heard, told, "{quiet}");
+        let own = std::fs::read_to_string(t.dirs().settings()).unwrap();
+        assert!(own.contains(r#""startMinute""#) && !own.contains("criticalBypass"), "{own}");
+        let says = OldHistory::TakenOver(taken).to_tell();
+        assert_eq!(
+            says.iter().any(|b| b.what.starts_with("Critical alarms are always announced")),
+            told
+        );
+    }
+}
+
 #[test]
 fn the_settings_and_the_benchmarks_come_along_and_nothing_starts_by_itself() {
     let t = Try::new();

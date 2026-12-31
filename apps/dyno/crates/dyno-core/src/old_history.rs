@@ -73,6 +73,8 @@ pub struct TakenFiles {
     pub files: Vec<TakenFile>,
     /// What was on in the copied settings and is off now.
     pub switched_off: Vec<SwitchedOff>,
+    /// The earlier Dyno's quiet hours held back critical alarms too. Here nothing does (roadmap 1968).
+    pub critical_heard: bool,
     /// How many lists of internet addresses are off now, because the address to fetch them from may have held a key.
     pub lists_without_key: u32,
     /// How many plugins the earlier Dyno had: they are programs of others and stay behind. `None`: not known.
@@ -345,6 +347,11 @@ impl TakenOver {
 impl TakenFiles {
     fn tell(&self, folder: &str, tell: &mut Vec<Behind>) {
         tell.extend(self.switched_off.iter().map(|off| off.tell()));
+        if self.critical_heard {
+            tell.push(Behind::only(
+                "Critical alarms are always announced, in quiet hours too. In the earlier Dyno you had switched that off.",
+            ));
+        }
         // Settings only shows plugins; they are added by hand (docs/plugins.md).
         let copies = |what: &str| {
             format!(

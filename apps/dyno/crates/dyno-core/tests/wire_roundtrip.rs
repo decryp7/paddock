@@ -825,6 +825,7 @@ fn old_files() -> TakenFiles {
             became: FileBecame::Unusable("damaged".into()),
         }],
         switched_off: vec![SwitchedOff::PlannedWakes],
+        critical_heard: true,
         lists_without_key: 1,
         plugins: Some(2),
         plugins_go_to: "/own/plugins".into(),

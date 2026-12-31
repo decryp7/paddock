@@ -9,7 +9,8 @@ use dyno_core::bench::BenchHistory;
 use dyno_core::old_history::{FileBecame, NotTaken, SwitchedOff, TakenFile, TakenFiles};
 use dyno_core::settings::Settings;
 use paddock_env::{there, There};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::path::Path;
 
 /// The largest file with settings or benchmarks. The agent's own limit.
@@ -21,14 +22,19 @@ const SMALL: u64 = files::MAX_BYTES;
 /// # Errors
 /// A file can't be read or written. The next start tries again.
 pub fn copy(old: &Path, dirs: &Dirs, store: &Store, taken: &mut TakenFiles) -> Result<(), NotTaken> {
+    let held_back = Cell::new(false);
     let settings = one(
         &old.join("settings.json"),
         &dirs.settings(),
         SMALL,
-        dyno_core::settings::parse,
+        |text| {
+            held_back.set(critical_held_back(text));
+            dyno_core::settings::parse(text)
+        },
         |settings| {
             let (quiet, off) = quiet(settings);
             taken.switched_off = off;
+            taken.critical_heard = held_back.get();
             quiet
         },
     )?;
@@ -92,6 +98,27 @@ fn plugins(folder: &Path) -> std::io::Result<u32> {
         }
     }
     Ok(count)
+}
+
+/// Whether the quiet hours in this text hold back critical alarms too: a setting that this Dyno doesn't have.
+fn critical_held_back(settings: &str) -> bool {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Text {
+        alarms: Alarms,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Alarms {
+        quiet: Quiet,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Quiet {
+        critical_bypass: Option<bool>,
+    }
+    // conformance: dropped-error — a text that can't be read is not taken over, and its reader says why
+    serde_json::from_str::<Text>(settings).is_ok_and(|text| text.alarms.quiet.critical_bypass == Some(false))
 }
 
 /// The settings without what starts, stops or wakes something by itself. The earlier Dyno may still do that, and two would meet.
