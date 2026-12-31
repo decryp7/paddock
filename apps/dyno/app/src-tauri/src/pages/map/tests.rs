@@ -359,10 +359,15 @@ mod in_a_window {
         (stage, main)
     }
 
+    /// Where a point of the earth is in the window.
+    fn spot(main: &Page, of: (f64, f64)) -> Point<Pixels> {
+        let middle = country("SG").unwrap().middle.0.round();
+        Fit::new(main.bounds("world").unwrap()).at(place(of, middle))
+    }
+
     /// Where this country's dot is in the window.
     fn dot(main: &Page, code: &str) -> Point<Pixels> {
-        let middle = country("SG").unwrap().middle.0.round();
-        Fit::new(main.bounds("world").unwrap()).at(place(country(code).unwrap().middle, middle))
+        spot(main, country(code).unwrap().middle)
     }
 
     fn points_at(main: &Page, code: &str) {
@@ -390,7 +395,8 @@ mod in_a_window {
         assert!(main.shows("country-tip") && main.shows("Germany") && main.shows("2\u{a0}connections") && main.shows("web"));
         points_at(&main, "SG");
         assert!(!main.shows("country-tip"), "nothing goes there");
-        main.click_at(dot(&main, "BR"));
+        // In the country, far from its dot.
+        main.click_at(spot(&main, (-60.0, -4.0)));
         stage.until("only its connections are there", || {
             main.shows("one-country") && main.shows("1\u{a0}connection, 1\u{a0}program, 1\u{a0}remote host")
         });
