@@ -484,6 +484,7 @@ mod tests {
         );
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn only_what_is_seen_is_asked_for_and_no_question_twice() {
         let (mut known, start) = (Known::default(), Instant::now());

@@ -1099,6 +1099,7 @@ mod tests {
         let dir = temp();
         let dirs = dyno_agent::paths::Dirs::at(dir.path());
         // this very process, written now (so it started before): alive, but nothing listens on the endpoint
+        // clock: data — the time a file names
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1131,6 +1132,7 @@ mod tests {
         let dir = temp();
         let dirs = dyno_agent::paths::Dirs::at(dir.path());
         let mut child = long_process();
+        // clock: data — the time a file names
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1156,12 +1158,13 @@ mod tests {
         let dirs = dyno_agent::paths::Dirs::at(dir.path());
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(
-            LiveAgent::new(dirs.clone()).with_wait(Duration::from_millis(100)).ask_to_exit(),
+            LiveAgent::new(dirs.clone()).with_wait(paddock_testkit::HANG_GUARD).ask_to_exit(),
             Ok(false),
             "nothing holds the lock: none found"
         );
         let _agent = dyno_agent::instance::InstanceLock::acquire(&dirs).expect("the test takes the lock like an agent");
         let e = LiveAgent::new(dirs.clone())
+            // clock: expires — nobody lets go of the data folder
             .with_wait(Duration::from_millis(100))
             .ask_to_exit()
             .unwrap_err();
@@ -1169,6 +1172,7 @@ mod tests {
         std::fs::write(dirs.discovery(), "not json").unwrap();
         assert!(
             LiveAgent::new(dirs.clone())
+                // clock: expires — nobody lets go of the data folder
                 .with_wait(Duration::from_millis(100))
                 .ask_to_exit()
                 .is_err(),
@@ -1190,10 +1194,12 @@ mod tests {
         // the agent lets go in the app's own pause: the app has seen the lock held and is waiting for it
         let pauses = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (counted, held) = (pauses.clone(), std::sync::Mutex::new(Some(held)));
-        let mut live = LiveAgent::new(dirs.clone()).with_wait(Duration::from_secs(10)).with_pause(move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            drop(held.lock().unwrap().take());
-        });
+        let mut live = LiveAgent::new(dirs.clone())
+            .with_wait(paddock_testkit::HANG_GUARD)
+            .with_pause(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(held.lock().unwrap().take());
+            });
         assert_eq!(live.ask_to_exit(), Ok(false), "it left while waited for: none found");
         assert!(
             pauses.load(std::sync::atomic::Ordering::SeqCst) >= 1,
@@ -1202,6 +1208,7 @@ mod tests {
         // one that stays is the error
         let _stays = dyno_agent::instance::InstanceLock::acquire(&dirs).unwrap();
         let e = LiveAgent::new(dirs.clone())
+            // clock: expires — nobody lets go of the data folder
             .with_wait(Duration::from_millis(300))
             .ask_to_exit()
             .unwrap_err();
@@ -1215,6 +1222,7 @@ mod tests {
         let blocker = dir.join("data");
         std::fs::write(&blocker, "a file where the data folder should be").unwrap();
         let e = LiveAgent::new(dyno_agent::paths::Dirs::at(&blocker))
+            // clock: expires — nobody lets go of the data folder
             .with_wait(Duration::from_millis(100))
             .ask_to_exit()
             .unwrap_err();

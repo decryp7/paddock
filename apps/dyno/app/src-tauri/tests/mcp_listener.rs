@@ -57,7 +57,7 @@ fn port(c: &McpControl) -> u16 {
 
 fn ask(port: u16, key: &str, lines: &[String]) -> Vec<Value> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    s.set_read_timeout(Some(paddock_testkit::HANG_GUARD)).unwrap();
     writeln!(s, "{}", json!({"key": key})).unwrap();
     for l in lines {
         writeln!(s, "{l}").unwrap();

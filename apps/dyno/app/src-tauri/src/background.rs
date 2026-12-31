@@ -65,6 +65,7 @@ mod tests {
     fn a_beat_comes_again_and_again_on_a_thread_of_that_name() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut left = 3;
+        // clock: data — the pace of the beats; their number decides
         assert!(every("a-beat", Duration::from_millis(1), move || {
             if left > 0 {
                 left -= 1;

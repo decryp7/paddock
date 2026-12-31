@@ -76,7 +76,6 @@ mod tests {
     #[test]
     fn uptime_counts_from_the_first_call_and_never_goes_back() {
         let a = super::uptime_ms();
-        std::thread::sleep(std::time::Duration::from_millis(5));
         assert!(super::uptime_ms() >= a);
     }
 

@@ -423,6 +423,9 @@ pub(crate) mod fake {
     use paddock_service::testing::FakeSystem;
     use std::sync::Arc;
 
+    // clock: data — how long an agent has to end; the fake launchd and its clock take no time
+    pub const GRACE: Duration = Duration::from_secs(3);
+
     /// The job of the usual folder.
     pub const LABEL: &str = names::AGENT_JOB;
 
@@ -572,7 +575,7 @@ pub(crate) mod fake {
                 Setup {
                     dirs: usual(),
                     uid: UID,
-                    grace: Duration::from_secs(3),
+                    grace: GRACE,
                     sys: Box::new(self.sys.clone()),
                     clock: self.clock.clone(),
                 },
@@ -609,7 +612,7 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{usual, Launchd, LABEL, UID};
+    use super::fake::{usual, Launchd, GRACE, LABEL, UID};
     use super::*;
     use dyno_core::names;
     use paddock_env::MapVars;
@@ -636,7 +639,7 @@ mod tests {
             "{cmds:?}"
         );
         let text = fake.sys.file(&plist).expect("the job definition is written");
-        assert_eq!(text, job_plist(LABEL, &agent(), Duration::from_secs(3), &[]));
+        assert_eq!(text, job_plist(LABEL, &agent(), GRACE, &[]));
         assert_eq!(l.child(), Child::Running { pid: std::process::id() });
         assert_eq!(l.via(), "launchd");
     }
@@ -647,7 +650,7 @@ mod tests {
             LABEL,
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
             Path::new("/A & B/<Dyno>.app/Contents/MacOS/paddock-dyno-agent"),
-            Duration::from_secs(3),
+            GRACE,
             &[],
         );
         assert!(
@@ -678,14 +681,14 @@ mod tests {
     /// agent never opens another folder than the app's; nothing else is.
     #[test]
     fn the_agent_gets_the_apps_data_folder_and_nothing_else_of_its_environment() {
-        assert!(!job_plist(LABEL, Path::new("/x"), Duration::from_secs(3), &[]).contains("EnvironmentVariables"));
+        assert!(!job_plist(LABEL, Path::new("/x"), GRACE, &[]).contains("EnvironmentVariables"));
         let of = |name| paddock_testkit::path::abs([name]);
         let leak = |_: &str| Some(of("elsewhere").display().to_string());
         assert!(agent_env(&usual(), leak).is_empty());
         let variable = names::DATA_VARIABLE;
         let env = agent_env(&Dirs::at("/tmp/dyno <test> & data"), leak);
         assert_eq!(env, [(variable.to_string(), "/tmp/dyno <test> & data".to_string())]);
-        let text = job_plist(LABEL, Path::new("/x"), Duration::from_secs(3), &env);
+        let text = job_plist(LABEL, Path::new("/x"), GRACE, &env);
         assert!(
             text.contains(&format!(
                 "<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>{variable}</key>\n\t\t<string>/tmp/dyno &lt;test&gt; &amp; data</string>\n\t</dict>"
@@ -737,7 +740,7 @@ mod tests {
         let l = fake.launcher(agent());
         l.launch().unwrap();
         lock(&fake.job).loaded = false;
-        l.finish(Duration::from_secs(3));
+        l.finish(GRACE);
         assert_eq!(fake.bootouts(), 0);
         assert!(
             !fake.sys.commands().iter().any(|c| c.contains("bootout")),
@@ -757,10 +760,11 @@ mod tests {
         assert!(matches!(l.child(), Child::Running { .. }));
         lock(&fake.job).mute = true;
         let before = fake.clock.monotonic();
-        l.finish(Duration::from_secs(3));
+        l.finish(GRACE);
         assert_eq!(fake.bootouts(), 1, "the bootout was tried");
         // The wait for launchd to drop the job ran out on the clock (launchd stays mute), not on a real timer.
         let waited = fake.clock.monotonic() - before;
+        // clock: data — time on the fake clock
         assert!(waited >= GONE_WAIT && waited < GONE_WAIT + Duration::from_secs(1), "{waited:?}");
         assert_eq!(l.child(), Child::Exited { code: None });
     }
@@ -796,7 +800,7 @@ mod tests {
             Setup {
                 dirs: a,
                 uid: UID,
-                grace: Duration::from_secs(3),
+                grace: GRACE,
                 sys: Box::new(fake.sys.clone()),
                 clock: fake.clock.clone(),
             },
@@ -831,7 +835,7 @@ mod tests {
         assert!(e.contains("earlier Dyno"), "{e}");
         assert_eq!((fake.bootstraps(), fake.bootouts()), (0, 0));
         assert_eq!(l.child(), Child::None, "not this launcher's");
-        l.finish(Duration::from_secs(3));
+        l.finish(GRACE);
         assert_eq!(fake.bootouts(), 0, "a quit never ends a job this launcher did not load");
     }
 
@@ -885,7 +889,7 @@ mod tests {
         let l = fake.launcher(agent());
         l.launch().unwrap();
         fake.exit(Some(0));
-        l.finish(Duration::from_secs(3));
+        l.finish(GRACE);
         assert_eq!(l.child(), Child::Exited { code: Some(0) });
         assert_eq!(fake.bootouts(), 1);
         assert!(!lock(&fake.job).loaded, "no record left behind");
@@ -895,8 +899,8 @@ mod tests {
         let l = fake.launcher(agent());
         l.launch().unwrap();
         let before = fake.clock.monotonic();
-        l.finish(Duration::from_secs(3));
-        assert!(fake.clock.monotonic() - before >= Duration::from_secs(3), "it got its grace first");
+        l.finish(GRACE);
+        assert!(fake.clock.monotonic() - before >= GRACE, "it got its grace first");
         assert_eq!(fake.bootouts(), 1);
         assert_eq!(l.child(), Child::Exited { code: None });
         assert!(
@@ -906,7 +910,7 @@ mod tests {
         );
         // Nothing loaded: nothing to end.
         let fake = Launchd::new();
-        fake.launcher(agent()).finish(Duration::from_secs(3));
+        fake.launcher(agent()).finish(GRACE);
         assert!(fake.sys.commands().is_empty());
     }
 }

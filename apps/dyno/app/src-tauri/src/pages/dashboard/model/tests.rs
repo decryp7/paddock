@@ -577,6 +577,7 @@ fn what_is_usual_is_not_said_from_an_old_answer() {
         learning: Learning::Ready { days: 14 },
         items: Vec::new(),
     });
+    // clock: data — when an answer counts as old; the moments are made
     let mut live = Live::counting(crate::data::Counts::each(std::time::Duration::from_secs(60)));
     live.came(made::answer(1, Ok(overview)));
     let said = |live: &Live<Box<BaselineOverview>>, standing| is_usual(all(live).shows(&standing).map(|v| &**v), &TimeZone::UTC, &region());
@@ -585,6 +586,7 @@ fn what_is_usual_is_not_said_from_an_old_answer() {
     };
     assert!(line.starts_with("Everything looks usual"));
     assert_eq!(said(&live, made::away(1, "It is away.")), None);
+    // clock: data — when an answer counts as old; the moments are made
     let hour = std::time::Duration::from_secs(3600);
     assert_eq!(said(&live, made::later(1, hour)), None, "it was asked an hour ago");
     let refused: Answer<Box<BaselineOverview>> = made::answer(1, Err(CommandError::internal("No answer.")));
