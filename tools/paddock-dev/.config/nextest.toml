@@ -135,3 +135,8 @@ default-filter = '''
 # Every failure of the run is listed, as in the ci profile.
 fail-fast = false
 
+
+# MEASUREMENT, never lands (roadmap 1924): the times that these tests print are shown although they pass.
+[[profile.ci.overrides]]
+filter = "test(/^safe_remove::leftover::/)"
+success-output = "immediate"
