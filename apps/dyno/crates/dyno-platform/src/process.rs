@@ -402,11 +402,10 @@ pub(crate) mod tests {
         assert_eq!(said(run_with_timeout(german(), limit)), "C.UTF-8|");
         assert_eq!(said(run_to_its_end(german(), limit)), "C.UTF-8|");
         assert_eq!(said(run_for_the_user(german(), limit)), "de_DE.UTF-8|de");
-        for run in [run_streaming, run_streaming_lowered] {
-            let mut lines = Vec::new();
-            run(german(), limit, &NoControl, |line: &str| lines.push(line.to_string())).unwrap();
-            assert_eq!(lines, ["C.UTF-8|"]);
-        }
+        let mut lines = Vec::new();
+        run_streaming(german(), limit, &NoControl, |line| lines.push(line.to_string())).unwrap();
+        run_streaming_lowered(german(), limit, &NoControl, |line| lines.push(line.to_string())).unwrap();
+        assert_eq!(lines, ["C.UTF-8|"; 2]);
     }
 
     /// Who only asks how the tool ended gets its answer; whoever asks for the text learns that a part is missing.
