@@ -123,8 +123,22 @@ pub struct BootFacts {
     pub unavailable: Option<String>,
 }
 
-/// Reads the boot facts.
-pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
+/// The events of a log in XML that were written since then. One whose time can't be read is left out, because nobody knows which start-up
+/// it is from.
+fn events_since(xml: &str, since: Timestamp) -> String {
+    let is_new = |event: &&str| {
+        let time = event
+            .split_once("SystemTime=")
+            .and_then(|(_, rest)| rest.get(1..)?.split(['\'', '"']).next());
+        let at = time.and_then(|text| text.parse::<jiff::Timestamp>().ok());
+        at.is_some_and(|at| at.as_millisecond() >= since.millis())
+    };
+    let events = xml.split("<Event ").skip(1).filter(is_new);
+    events.map(|event| format!("<Event {event}")).collect()
+}
+
+/// Reads the boot facts. `started` is when the computer started: the log of Windows holds earlier start-ups too.
+pub fn boot_facts(r: &dyn ToolRunner, os: &str, started: Option<Timestamp>) -> BootFacts {
     let mut f = BootFacts {
         total_secs: None,
         steps: Vec::new(),
@@ -145,6 +159,10 @@ pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
             }
         }
         "windows" => {
+            let Some(started) = started else {
+                f.unavailable = Some("Dyno can't read when the computer started, so it doesn't know what slowed this start-up.".into());
+                return f;
+            };
             let args_for = |query: String, count: &str| -> Vec<String> {
                 vec![
                     "qe".into(),
@@ -156,7 +174,7 @@ pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
                 ]
             };
             match r.run("wevtutil", &args_for("*[System[(EventID=100)]]".into(), "1"), SLOW) {
-                Ok(t) => f.total_secs = boot::parse_windows_boot_total(&t),
+                Ok(t) => f.total_secs = boot::parse_windows_boot_total(&events_since(&t, started)),
                 Err(e) => f.unavailable = Some(why("wevtutil", &e)),
             }
             if f.unavailable.is_none() {
@@ -165,9 +183,13 @@ pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
                     &args_for("*[System[(EventID >= 101 and EventID <= 110)]]".into(), "20"),
                     SLOW,
                 ) {
-                    Ok(t) => f.steps = boot::parse_windows_boot_degradations(&t),
+                    Ok(t) => f.steps = boot::parse_windows_boot_degradations(&events_since(&t, started)),
                     Err(e) => f.unavailable = Some(why("wevtutil", &e)),
                 }
+            }
+            // Windows writes it some minutes after the start-up.
+            if f.unavailable.is_none() && f.total_secs.is_none() && f.steps.is_empty() {
+                f.unavailable = Some("Windows has not written yet how long this start-up took and what slowed it.".into());
             }
         }
         "macos" => {
@@ -349,24 +371,75 @@ mod tests {
             ok("Startup finished in 3.0s (kernel) + 20.0s (userspace) = 23.0s\n"),
             ok("12.0s slow.service\n1.0s fast.service\n"),
         ]);
-        let f = boot_facts(&r, "linux");
+        let f = boot_facts(&r, "linux", None);
         assert_eq!(f.total_secs, Some(23.0));
         assert_eq!(f.steps[0].name, "slow.service");
-        let f = boot_facts(&Scripted::new(vec![fail("systemd-analyze: not found")]), "linux");
+        let f = boot_facts(&Scripted::new(vec![fail("systemd-analyze: not found")]), "linux", None);
         assert!(f.unavailable.is_some() && f.steps.is_empty());
 
-        let xml =
-            "<Event xmlns='x'><System><EventID>100</EventID></System><EventData><Data Name='BootTime'>41000</Data></EventData></Event>";
-        let r = Scripted::new(vec![ok(xml), ok("")]);
-        let f = boot_facts(&r, "windows");
+        let xml = event(100, "2026-12-31T07:03:00.1234567Z", "<Data Name='BootTime'>41000</Data>");
+        let r = Scripted::new(vec![ok(&xml), ok("")]);
+        let f = boot_facts(&r, "windows", started());
+        assert!(f.unavailable.is_none() && f.steps.is_empty(), "nothing slowed it");
         assert_eq!(f.total_secs, Some(41.0));
         assert!(r.calls.lock().unwrap()[0].1.iter().any(|a| a.contains("EventID=100")));
         assert!(r.calls.lock().unwrap()[1].1.iter().any(|a| a.contains("EventID >= 101")));
 
-        let f = boot_facts(&Scripted::new(vec![ok("kern.boottime: { sec = 1792628306, usec = 0 } x")]), "macos");
+        let f = boot_facts(
+            &Scripted::new(vec![ok("kern.boottime: { sec = 1792628306, usec = 0 } x")]),
+            "macos",
+            None,
+        );
         assert_eq!(f.started_at, Some(Timestamp(1_792_628_306_000)));
         assert!(f.unavailable.unwrap().contains("macOS keeps no record"));
-        assert!(boot_facts(&Scripted::new(vec![]), "plan9").unavailable.is_some());
+        assert!(boot_facts(&Scripted::new(vec![]), "plan9", None).unavailable.is_some());
+    }
+
+    fn event(id: u32, at: &str, data: &str) -> String {
+        format!(
+            "<Event xmlns='x'><System><EventID>{id}</EventID><TimeCreated SystemTime='{at}'/></System><EventData>{data}</EventData></Event>\n"
+        )
+    }
+
+    /// 31 December 2026, 07:00 UTC.
+    fn started() -> Option<Timestamp> {
+        "2026-12-31T07:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(|at| Timestamp(at.as_millisecond()))
+    }
+
+    /// The log keeps the events of weeks. A program that was slow in November and is gone since didn't slow this start-up (401).
+    #[test]
+    fn only_the_events_of_this_start_up_count_on_windows() {
+        let slow = |at: &str, name: &str| {
+            event(
+                101,
+                at,
+                &format!("<Data Name='Name'>{name}</Data><Data Name='TotalTime'>9000</Data>"),
+            )
+        };
+        let total = |at: &str, ms: u32| event(100, at, &format!("<Data Name='BootTime'>{ms}</Data>"));
+        let (today, november) = ("2026-12-31T07:03:00.1234567Z", "2026-11-02T07:03:00.1234567Z");
+        let facts = |total: String, slow: String, started| boot_facts(&Scripted::new(vec![ok(&total), ok(&slow)]), "windows", started);
+        let names = |f: &BootFacts| f.steps.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+
+        let both = slow(today, "New") + &slow(november, "Old") + &slow(november, "Old");
+        let f = facts(total(today, 41_000), both.clone(), started());
+        assert_eq!((f.total_secs, names(&f)), (Some(41.0), vec!["New".to_owned()]));
+        assert_eq!(f.unavailable, None);
+
+        let f = facts(total(november, 90_000), slow(november, "Old"), started());
+        assert_eq!((f.total_secs, f.steps.len()), (None, 0));
+        assert!(f.unavailable.unwrap().contains("has not written yet"));
+
+        let f = facts(total(today, 41_000), both, None);
+        assert!(
+            f.total_secs.is_none() && f.steps.is_empty() && f.unavailable.is_some(),
+            "nobody knows which are of today"
+        );
+        let f = facts(total("soon", 41_000), slow("", "Odd"), started());
+        assert!(f.total_secs.is_none() && f.steps.is_empty() && f.unavailable.is_some());
     }
 
     #[test]

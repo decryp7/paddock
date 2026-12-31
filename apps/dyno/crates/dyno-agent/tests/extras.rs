@@ -460,4 +460,23 @@ fn a_saved_software_list_says_why_it_was_not_read_again() {
     assert_eq!(ask(&h).unavailable, None, "read once more");
     s.extras.wait_background_software();
     assert_eq!(ask(&h).items.len(), 1);
+    drop(s);
+
+    // A job at night began the reading, and nobody fetched what became of it. In the morning a person asks (402).
+    h.restart();
+    let s = uses(
+        &h,
+        vec![
+            Err(PlatformError::Failed("no list".into())),
+            ok("curl\t8.4\n"),
+            ok("bash\t5.2\nplayer\t1.0\n"),
+        ],
+    );
+    s.extras.use_awaited(Duration::ZERO);
+    ask(&h);
+    s.extras.wait_background_software();
+    assert_eq!(ask(&h).unavailable, None, "that was at night: the system is asked again");
+    s.extras.wait_background_software();
+    let names: Vec<_> = ask(&h).items.into_iter().map(|item| item.name).collect();
+    assert_eq!(names, ["bash", "player"], "and once more, not the list of that reading");
 }

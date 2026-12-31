@@ -257,6 +257,7 @@ mod tests {
     use super::super::tests::{british, plain};
     use super::*;
     use dyno_core::protocol::SavedInventory;
+    use dyno_core::time::Timestamp;
 
     #[test]
     fn what_is_not_known_of_a_program_has_a_dash() {
@@ -266,6 +267,29 @@ mod tests {
             publisher: Some("Studio".into()),
         };
         assert_eq!(super::super::tests::line(&line(&item)), "Player | – | Studio");
+    }
+
+    /// A list that the agent has kept never looks as if it was read for this question (381).
+    #[test]
+    fn a_kept_list_has_the_time_of_its_reading() {
+        let says = |saved_at, read_at, why: Option<&str>| {
+            let list = SoftwareInventory {
+                saved_at,
+                read_at,
+                unavailable: why.map(Into::into),
+                ..SoftwareInventory::default()
+            };
+            match <Installed as Question>::from(&list) {
+                From::Asked => "asked".into(),
+                From::Then(at) => format!("then {}", at.millis()),
+                From::ReadsAnother(at) => format!("reads another, then {}", at.millis()),
+            }
+        };
+        let (saved, read) = (Some(Timestamp(5)), Some(Timestamp(7)));
+        assert_eq!(says(None, None, None), "asked");
+        assert_eq!(says(None, read, None), "then 7");
+        assert_eq!(says(saved, None, None), "reads another, then 5");
+        assert_eq!(says(saved, None, Some("No list.")), "then 5", "it could not be read again");
     }
 
     #[test]

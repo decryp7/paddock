@@ -129,10 +129,14 @@ fn what_was_read_is_there_when_the_person_comes_back(cx: &mut TestAppContext) {
             .cx
             .update(|cx| Asked::<super::inventory::Installed>::kept(cx).read(cx).is_asking())
     };
+    // From here on a reading takes until it is let go, so that a quick one can't hide.
+    let (held, goes_on) = Tools::held(SAYS);
+    stage.agent.tools("linux", held);
     main.click("dashboard").click("extras").click("tab-inventory");
     assert!(main.shows("3\u{a0}programs") && !is_read());
     main.click("read-software");
     assert!(is_read(), "so a reading is seen here");
+    drop(goes_on);
     stage.until("it has ended", || !is_read());
 }
 
@@ -515,4 +519,21 @@ fn a_saved_list_that_can_not_be_read_again_says_why(cx: &mut TestAppContext) {
         main.shows("not-read-again")
     });
     assert!(main.shows("3\u{a0}programs") && main.shows("software-time"));
+}
+
+/// On the first day there is only what the system says (403).
+#[gpui::test]
+fn before_the_first_recorded_start_up_the_page_says_so(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-boot");
+    stage.until("it is read", || main.shows("row-0"));
+    assert!(main.shows(super::boot::NOTHING_RECORDED) && !main.shows("Last recorded start-up"));
+    let boot = dyno_core::protocol::BootRecord {
+        at: dyno_core::time::Timestamp(jiff::Timestamp::now().as_millisecond() - 60_000),
+        boot_secs: Some(30.0),
+        ready_secs: None,
+    };
+    stage.agent.shared().core.lock().unwrap().store.put_boot(&boot).unwrap();
+    main.click("read-boot");
+    stage.until("it is there", || !main.shows(super::boot::NOTHING_RECORDED));
 }

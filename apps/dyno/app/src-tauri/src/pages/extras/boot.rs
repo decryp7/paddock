@@ -17,6 +17,9 @@ use paddock_desktop::state::Instead;
 /// So many start-ups are compared.
 const BARS: usize = 12;
 
+/// On the first day.
+pub(super) const NOTHING_RECORDED: &str = "Dyno has not recorded a start-up yet. It does so when it starts soon after the computer.";
+
 /// The tab.
 pub(super) struct Boot {
     read: Entity<Asked<Starts>>,
@@ -89,18 +92,17 @@ impl Boot {
                 .child(Instead::away("no-boots", "No start-up history yet", why).into_any_element())
                 .into_any_element();
         }
-        let started = report.boots.first().map_or_else(
-            || "Start time not known".into(),
-            |boot| format!("Started {}", moment(boot.at, now, &zone, region)),
-        );
-        let last = row(t.space.s4)
-            .flex_wrap()
-            .child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(took(report, region)))
-            .child(
-                column(t.space.s0)
-                    .child(title("Last recorded start-up", cx))
-                    .child(said(t.text.body, started).text_color(t.colors.text_muted)),
-            )
+        let mut last = row(t.space.s4).flex_wrap();
+        last = match report.boots.first() {
+            Some(boot) => {
+                last.child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(took(boot, region)))
+                    .child(column(t.space.s0).child(title("Last recorded start-up", cx)).child(
+                        said(t.text.body, format!("Started {}", moment(boot.at, now, &zone, region))).text_color(t.colors.text_muted),
+                    ))
+            }
+            None => last.child(said(t.text.body, NOTHING_RECORDED).flex_1().min_w(px(200.0))),
+        };
+        let last = last
             .children(report.verdict.clone().map(|v| said(t.text.body, v).flex_1().min_w(px(200.0))))
             .child(again);
         let total = this_one(report, region).map(|words| said(t.text.body, words));
@@ -163,9 +165,8 @@ fn seconds(seconds: f64, region: &Region) -> String {
 }
 
 /// How long the last start-up took that Dyno recorded.
-fn took(report: &BootReport, region: &Region) -> String {
-    let secs = report.boots.first().and_then(BootRow::secs);
-    secs.map_or_else(|| NOTHING.into(), |s| seconds(s.into(), region))
+fn took(boot: &BootRow, region: &Region) -> String {
+    boot.secs().map_or_else(|| NOTHING.into(), |s| seconds(s.into(), region))
 }
 
 /// What the system says of the start-up since which it runs. Dyno may not have recorded that one, so it stands apart.
@@ -216,7 +217,7 @@ mod tests {
                 ..BootReport::default()
             };
             let r = &british();
-            (plain(&took(&report, r)), this_one(&report, r).map(|words| plain(&words)))
+            (plain(&took(&report.boots[0], r)), this_one(&report, r).map(|words| plain(&words)))
         };
         let system = Some("The system says that its latest start-up took 16.5 s.".to_owned());
         assert_eq!(says(Some(16.5), &[Some(30.0)]), ("30.0 s".into(), system.clone()));
@@ -229,11 +230,7 @@ mod tests {
         // As the sentence beside it, which compares the same number.
         let mut ready = boot(1, Some(10.0));
         ready.ready_secs = Some(47.0);
-        let report = BootReport {
-            boots: vec![ready],
-            ..BootReport::default()
-        };
-        assert_eq!(plain(&took(&report, &british())), "47.0 s");
+        assert_eq!(plain(&took(&ready, &british())), "47.0 s");
     }
 
     #[test]
