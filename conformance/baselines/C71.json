@@ -673,12 +673,12 @@
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 960,
+   "line": 965,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 973,
+   "line": 978,
    "hash": "c0f7df0977a37afe"
   },
   {
@@ -688,7 +688,7 @@
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/linux/sensors.rs",
-   "line": 420,
+   "line": 416,
    "hash": "fcc932619d343380"
   },
   {
@@ -698,7 +698,7 @@
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/sensors.rs",
-   "line": 516,
+   "line": 559,
    "hash": "f73b6d836ad7b1d8"
   },
   {

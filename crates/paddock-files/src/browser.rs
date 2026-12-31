@@ -231,10 +231,8 @@ mod tests {
     #[cfg(unix)]
     mod opener {
         use super::super::*;
+        use paddock_testkit::HANG_GUARD;
         use paddock_testkit::wait::wait_until;
-
-        /// Longer than any of these scripts needs, however busy the machine is.
-        const HANG: Duration = Duration::from_secs(600);
 
         fn script(text: &str) -> std::process::Command {
             let mut cmd = paddock_proc::command("/bin/sh");
@@ -254,12 +252,12 @@ mod tests {
 
         #[test]
         fn an_opener_that_fails_is_an_error() {
-            assert_eq!(run(script("exit 0"), HANG, Os::Linux), Ok(()));
-            let e = run(script("exit 4"), HANG, Os::Linux).unwrap_err();
+            assert_eq!(run(script("exit 0"), HANG_GUARD, Os::Linux), Ok(()));
+            let e = run(script("exit 4"), HANG_GUARD, Os::Linux).unwrap_err();
             assert_eq!(e, "/bin/sh ended with exit status: 4");
             let none = paddock_proc::command("paddock-no-such-opener");
             assert_eq!(
-                run(none, HANG, Os::Linux),
+                run(none, HANG_GUARD, Os::Linux),
                 Err("paddock-no-such-opener is not installed".into())
             );
         }
@@ -276,7 +274,7 @@ mod tests {
             let mut cmd = command(Os::Linux, "https://example.org");
             cmd.env("PATH", dir.path());
             assert_eq!(
-                run(cmd, HANG, Os::Linux),
+                run(cmd, HANG_GUARD, Os::Linux),
                 Err("no browser was found".into())
             );
         }
