@@ -360,6 +360,30 @@ fn what_can_be_chosen_stays_while_the_history_is_missing(cx: &mut TestAppContext
     });
 }
 
+/// The person chooses twice, and the first answer comes after the second choice.
+#[gpui::test]
+fn an_answer_belongs_to_the_range_that_was_asked_for(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let dash = shown(&stage, "dash");
+    dash.has_one_chart(&stage);
+    let source = dash.source(&stage);
+    let choose = |range| {
+        stage
+            .cx
+            .update(|cx| source.update(cx, |s, cx| s.choose(|known| known.chosen.range = range, cx)));
+    };
+    choose(HistoryRange::Week);
+    choose(HistoryRange::Month);
+    stage.until("both are answered", || {
+        dash.known(&stage, |known, _| !known.is_asking(Topic::History))
+    });
+    for range in [HistoryRange::Week, HistoryRange::Month] {
+        stage.cx.update(|cx| source.update(cx, |s, _| s.known.chosen.range = range));
+        let of = dash.known(&stage, |known, standing| known.history().current(standing).map(|h| h.range));
+        assert_eq!(of, Ok(range));
+    }
+}
+
 #[gpui::test]
 fn the_choices_and_the_last_check_survive_a_change_of_the_page(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
