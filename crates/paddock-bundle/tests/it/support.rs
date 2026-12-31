@@ -48,6 +48,7 @@ pub struct Try {
 
 impl Try {
     /// With a third program: a helper that installs itself with administrator rights on macOS.
+    #[cfg(unix)]
     pub fn with_helper() -> Try {
         let made = Try::new();
         let text = MANIFEST
@@ -218,6 +219,7 @@ pub fn without_key(program: &Path) {
 }
 
 /// Puts `number` into the built `program`, as if it had been built with it. The place for it has as many letters.
+#[cfg(target_os = "macos")]
 pub fn with_number(program: &Path, number: &str) {
     let mut bytes = std::fs::read(program).unwrap();
     let empty = b"no-number-of-a-helper-was-given";

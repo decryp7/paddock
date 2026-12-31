@@ -314,7 +314,11 @@ fn a_job_that_was_cut_short_anywhere_shows_nothing_half_done_and_the_next_one_fi
         run.state(|state| {
             assert_eq!(state.did.len(), changes);
             if let Some(page) = state.public("dyno-v1.2.3") {
-                assert_eq!(page.assets.len(), FILES.len(), "cut after {changes} changes: people saw a page with a part of the files");
+                assert_eq!(
+                    page.assets.len(),
+                    FILES.len(),
+                    "cut after {changes} changes: people saw a page with a part of the files"
+                );
                 seen += 1;
             }
             // Between two changes there is none; it says so, and never names a wrong one.

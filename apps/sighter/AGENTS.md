@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core and a window in GPUI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=05e1435c -->
+<!-- paddock:block rules rev=4ada9288 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -111,7 +111,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     --strict` on the .app and the DMG; release verification runs it on the published DMG. While ad-hoc, the hardened
     runtime is off (ad-hoc code under it cannot load vendor-signed libraries: "different Team IDs"); every bundled
     Mach-O carries the same TeamIdentifier, and CI starts every sidecar from the built app (`--self-test`). The hardened
-    runtime comes back with a real signing identity.
+    runtime comes back with Apple's identity. A release is sealed with our own certificate, which has no team, so it stays off there too;
+    `./dev bundle make --release` refuses one without that seal.
 24. **Services survive updates:** re-register once per version change (unregister → `launchctl bootout` → wait →
     register) and repair a stale registration automatically.
 25. **Before tagging:** `cargo deny check advisories`, one CI build with bundles, the icon check, strip whitespace from

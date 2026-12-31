@@ -124,7 +124,7 @@ fn started(root: &Path, build: &Path, words: Vec<String>, env: &HashMap<String, 
             "--target-dir",
         ])
         .args([shown(&bundler)])
-        .cwd(&root.join("crates"));
+        .cwd(root.join("crates"));
     let ran = given(cargo).run(env, log)?;
     if !ran.success {
         return Err(format!("the bundler could not be built ({}). Cargo's own words are above", ran.how));
