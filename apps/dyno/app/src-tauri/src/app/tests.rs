@@ -208,7 +208,11 @@ impl Stage {
             hub,
             jobs,
             clock,
-            paces: agent_start::Paces::default(),
+            // A test that wants the status told again asks for it. By itself it would change a page in the middle of a test.
+            paces: agent_start::Paces {
+                status: Duration::from_secs(60 * 60),
+                ..agent_start::Paces::default()
+            },
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
             #[cfg(windows)]
             setup_dir: None,

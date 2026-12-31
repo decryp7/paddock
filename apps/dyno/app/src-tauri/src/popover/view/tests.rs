@@ -222,7 +222,7 @@ fn the_tab_key_follows_the_order_of_the_widgets(cx: &mut TestAppContext) {
     };
     let second = shown();
     second.page.press("tab tab enter");
-    stage.until("the drive was asked again", || !second.page.shows("Couldn't read this"));
+    stage.until("the drive was asked again", || stage.shell().popover_refresh_wanted());
     shown().page.press("tab enter");
     stage.until("the alarm leads to its page", || stage.main().shows("page-alarms"));
 }
