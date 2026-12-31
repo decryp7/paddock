@@ -2,6 +2,7 @@ use super::model::{confidence, explanation, picture, restarted, tone, Picture};
 use super::view::all;
 use crate::app::tests::Stage;
 use crate::pages::parts::Tone;
+use dyno_core::anomaly::Evidence;
 use dyno_core::hardware::Confidence;
 use dyno_core::lifespan::{unavailable, LifeForecast, LifeOutcome, LifeSubject, LifespanOverview};
 use dyno_core::time::{Timestamp, DAY};
@@ -54,6 +55,13 @@ fn each_outcome_has_its_picture_and_its_tone() {
             range(0.0, 0.0, none.each_ref().map(String::as_str)),
             Tone::Info,
         ),
+        // What is beyond an end stands at that end.
+        (
+            remaining(-5.0, 500.0, 400.0),
+            range(0.0, 1.0, [&none[0], "Expected 16 months", "Latest 13 months"]),
+            Tone::Info,
+        ),
+        (little(40.0, 28.0), history(1.0, "40 of 28 days of readings (100 %)"), Tone::Info),
         (little(7.0, 28.0), history(0.25, "7 of 28 days of readings (25 %)"), Tone::Info),
         (little(3.0, 0.0), history(1.0, "3 of 0 days of readings (100 %)"), Tone::Info),
         (never, Picture::Never("Why.".into()), Tone::Info),
@@ -133,7 +141,17 @@ fn only_what_is_there_has_a_forecast(cx: &mut TestAppContext) {
     };
     let mut disk = unavailable(LifeSubject::Ssd, "System", "The made-up disk is new.");
     disk.headline = "About 2 years left".into();
+    disk.confidence = Confidence::Low;
+    disk.explanation = "It wears evenly.".into();
+    disk.basis = vec![Evidence {
+        label: "Written so far".into(),
+        value: "12 TB".into(),
+    }];
+    disk.restarted_at = Some(Timestamp(0));
+    let restarted = restarted(&disk, Timestamp(0), &TimeZone::system(), &british()).unwrap();
     let one = shows(vec![disk]);
     assert!(one.shows("System") && one.shows("About 2 years left") && !one.shows("lifespan-none"));
+    assert!(one.shows("Confidence: low (a rough guide)") && one.shows("It wears evenly."));
+    assert!(one.shows("Written so far: 12 TB") && one.shows(&restarted));
     assert!(shows(Vec::new()).shows("lifespan-none"));
 }
