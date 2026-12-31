@@ -1,7 +1,7 @@
 //! Work that a merge loses without a word, because one of its sides had undone it (roadmap 1868): `./dev merge check` of one merge, of
 //! several, and of a range (`--range`, the push row) judge it by one function, `merge_check::merged_intake`. One fixture repository
-//! (`paddock_testkit::git_fixture`, rule 102) holds every shape as a branch of its own; [`SHAPES`] says what each has to say, and the test
-//! looks whether the work is really gone, so that "red" can't drift from what git did.
+//! (`paddock_testkit::git_fixture`, rule 102) holds every shape as a branch of its own; the list of shapes says what each has to say, and its
+//! test looks whether the work is really gone, so that "red" can't drift from what git did.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template};
@@ -481,334 +481,106 @@ struct Shape {
     why: &'static str,
 }
 
-const fn shape(
-    tip: &'static str,
-    main: &'static str,
-    merges: &'static [&'static str],
-    lost: usize,
-    there: bool,
-    why: &'static str,
-) -> Shape {
-    Shape {
-        tip,
-        main,
-        merges,
-        lost,
-        there,
-        why,
-    }
+/// One merge, several and a range give the same answer for every shape, and red means that the work is gone. A shape is a test of its own,
+/// because each costs up to forty seconds on the Windows runner; written here, it can't be left out.
+macro_rules! every_way_to_ask_gives_the_same_answer {
+    ($($name:ident => $tip:literal, $main:literal, $merges:expr, $lost:literal, $there:literal, $why:literal;)+) => {
+        mod every_way_to_ask_gives_the_same_answer {
+            $(#[test]
+            fn $name() {
+                super::same_answer(&super::Shape { tip: $tip, main: $main, merges: $merges, lost: $lost, there: $there, why: $why });
+            })+
+        }
+    };
 }
 
-const SHAPES: &[Shape] = &[
-    shape(
-        "lost",
-        "main",
-        &["pre", "lost"],
-        1,
-        false,
-        "main undid what the branch had merged itself",
-    ),
-    shape("reland", "main", &["pre", "lost"], 0, true, "a later commit undid the undo"),
-    shape(
-        "reland-undone",
-        "main",
-        &["pre", "lost"],
-        1,
-        false,
-        "the work came back and went again",
-    ),
-    shape(
-        "reland-changed",
-        "main",
-        &["pre", "lost"],
-        0,
-        false,
-        "the undo was undone, and what the branch does with the work afterwards is its own",
-    ),
-    shape("never", "main", &["never"], 0, false, "the branch never had the work"),
-    shape(
-        "old-merged-again",
-        "main",
-        &["lost", "old-merged-again"],
-        2,
-        false,
-        "merging the old commits again brings nothing back",
-    ),
-    shape(
-        "made-anew",
-        "main",
-        &["lost"],
-        0,
-        true,
-        "the branch was made anew, so its merge brings the work",
-    ),
-    shape(
-        "same-name",
-        "main",
-        &["lost"],
-        1,
-        false,
-        "a branch of the same name brought something else",
-    ),
-    shape("twice", "twice-main", &["twice"], 1, false, "main undid it twice"),
-    shape(
-        "twice-first",
-        "twice-main",
-        &["twice"],
-        0,
-        true,
-        "one of two equal undos is taken back",
-    ),
-    shape(
-        "twice-second",
-        "twice-main",
-        &["twice"],
-        0,
-        true,
-        "the other of two equal undos is taken back",
-    ),
-    shape(
-        "by-hand",
-        "t-main",
-        &["by-hand"],
-        0,
-        true,
-        "whoever made the merge put all of the work back in it",
-    ),
-    shape(
-        "half-by-hand",
-        "t-main",
-        &["half-by-hand"],
-        1,
-        true,
-        "only one of the two files was put back",
-    ),
-    shape(
-        "same-file",
-        "w-main",
-        &["same-file"],
-        1,
-        false,
-        "both sides changed the file elsewhere, and git merged it",
-    ),
-    shape(
-        "conflict-both",
-        "w-main",
-        &["conflict-both"],
-        1,
-        true,
-        "the line was put back, and the one that it had replaced is there too",
-    ),
-    shape(
-        "renamed-edited",
-        "w-main",
-        &["renamed-edited"],
-        0,
-        true,
-        "the work stays under another name, next to an edited line",
-    ),
-    shape(
-        "file-is-back",
-        "gone-main",
-        &["file-is-back"],
-        1,
-        false,
-        "the work was that a file goes, and main goes on with the file",
-    ),
-    shape(
-        "other-place",
-        "g-main",
-        &["other-place"],
-        1,
-        false,
-        "main puts the same line at another place of the file",
-    ),
-    shape(
-        "mode-lost",
-        "mode-main",
-        &["mode-lost"],
-        1,
-        false,
-        "the line was put back, the right to start the file was not",
-    ),
-    shape(
-        "line-added",
-        "w-main",
-        &["line-added"],
-        1,
-        false,
-        "whoever made the merge added a line elsewhere in the file",
-    ),
-    shape(
-        "conflict-lost",
-        "w-main",
-        &["conflict-lost"],
-        1,
-        false,
-        "a conflict elsewhere in the file was solved",
-    ),
-    shape(
-        "conflict-kept",
-        "w-main",
-        &["conflict-kept"],
-        0,
-        true,
-        "a conflict elsewhere in the file was solved, and the work put back",
-    ),
-    shape(
-        "renamed-kept",
-        "w-main",
-        &["renamed-kept"],
-        0,
-        true,
-        "the work was put back in a file of another name",
-    ),
-    shape(
-        "renamed-lost",
-        "w-main",
-        &["renamed-lost"],
-        1,
-        false,
-        "the file got another name, without the work",
-    ),
-    shape(
-        "no-line-to-count",
-        "bin-main",
-        &["no-line-to-count"],
-        1,
-        false,
-        "a binary file: git conflicts, and there is no line to count",
-    ),
-    shape(
-        "less",
-        "less-main",
-        &["less"],
-        1,
-        false,
-        "the work took a line and a file out, and both are back",
-    ),
-    shape(
-        "item-undoes",
-        "m",
-        &["item-undoes"],
-        0,
-        false,
-        "meant: a side branch undoes a landing that main still has",
-    ),
-    shape(
-        "item-loses",
-        "main",
-        &["item-loses"],
-        1,
-        false,
-        "a side branch goes on from a landing that main undid",
-    ),
-    shape(
-        "l-prepared",
-        "l-m",
-        &["l-prepared"],
-        0,
-        false,
-        "meant: prepared behind a landing that main doesn't have yet",
-    ),
-    shape(
-        "takes-off",
-        "base",
-        &["pre", "takes-off"],
-        1,
-        false,
-        "known: a side branch undid what this branch had merged, on purpose or not",
-    ),
-    shape("again", "base", &["again"], 1, false, "undone here and merged again"),
-    shape(
-        "again-twice",
-        "base",
-        &["again", "again-twice"],
-        2,
-        false,
-        "undone here and merged again twice",
-    ),
-    shape(
-        "again-back",
-        "base",
-        &["again"],
-        0,
-        true,
-        "undone here, merged again, and the undo undone",
-    ),
-    shape(
-        "main-again",
-        "x-main",
-        &["main-again"],
-        1,
-        false,
-        "the branch undid its merge of main, and takes main in again",
-    ),
-    shape("undo", "h-main", &["undo"], 0, false, "meant: the branch undoes what is on main"),
-    shape(
-        "l-undo-takes-main",
-        "l-next",
-        &["l-undo-takes-main"],
-        0,
-        false,
-        "meant: the branch undoes a landing, and main went on elsewhere",
-    ),
-    shape(
-        "bystander",
-        "main",
-        &["bystander"],
-        1,
-        false,
-        "known: nothing tells it from the branch whose work it is",
-    ),
-    shape(
-        "l-goes-on",
-        "l-later",
-        &["l-goes-on"],
-        1,
-        false,
-        "main undid a landing, and its branch goes on from its own commit",
-    ),
-    shape(
-        "l-lands-again",
-        "l-later",
-        &["l-lands-again"],
-        1,
-        false,
-        "main undid a landing, and its branch goes on from the landing",
-    ),
-    shape(
-        "plain",
-        "p-main",
-        &["plain"],
-        0,
-        false,
-        "known: a plain commit that was taken back is not seen",
-    ),
-];
-
-/// One merge, several and a range give the same answer for every shape, and red means that the work is gone.
-#[test]
-fn every_way_to_ask_gives_the_same_answer_for_every_shape() {
-    // Each group has a copy of the repository, because a shape is checked out: every fourth shape, so that the slow ones are spread.
-    const GROUPS: usize = 4;
-    let wrong: Vec<String> = std::thread::scope(|scope| {
-        let groups: Vec<_> = (0..GROUPS)
-            .map(|g| {
-                scope.spawn(move || {
-                    let d = repo();
-                    let shapes = SHAPES.iter().skip(g).step_by(GROUPS);
-                    shapes.flat_map(|s| wrong_answers(d.path(), s)).collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        groups.into_iter().flat_map(|g| g.join().unwrap()).collect()
-    });
-    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+every_way_to_ask_gives_the_same_answer! {
+    lost => "lost", "main", &["pre", "lost"], 1, false,
+        "main undid what the branch had merged itself";
+    reland => "reland", "main", &["pre", "lost"], 0, true,
+        "a later commit undid the undo";
+    reland_undone => "reland-undone", "main", &["pre", "lost"], 1, false,
+        "the work came back and went again";
+    reland_changed => "reland-changed", "main", &["pre", "lost"], 0, false,
+        "the undo was undone, and what the branch does with the work afterwards is its own";
+    never => "never", "main", &["never"], 0, false,
+        "the branch never had the work";
+    old_merged_again => "old-merged-again", "main", &["lost", "old-merged-again"], 2, false,
+        "merging the old commits again brings nothing back";
+    made_anew => "made-anew", "main", &["lost"], 0, true,
+        "the branch was made anew, so its merge brings the work";
+    same_name => "same-name", "main", &["lost"], 1, false,
+        "a branch of the same name brought something else";
+    twice => "twice", "twice-main", &["twice"], 1, false,
+        "main undid it twice";
+    twice_first => "twice-first", "twice-main", &["twice"], 0, true,
+        "one of two equal undos is taken back";
+    twice_second => "twice-second", "twice-main", &["twice"], 0, true,
+        "the other of two equal undos is taken back";
+    by_hand => "by-hand", "t-main", &["by-hand"], 0, true,
+        "whoever made the merge put all of the work back in it";
+    half_by_hand => "half-by-hand", "t-main", &["half-by-hand"], 1, true,
+        "only one of the two files was put back";
+    same_file => "same-file", "w-main", &["same-file"], 1, false,
+        "both sides changed the file elsewhere, and git merged it";
+    conflict_both => "conflict-both", "w-main", &["conflict-both"], 1, true,
+        "the line was put back, and the one that it had replaced is there too";
+    renamed_edited => "renamed-edited", "w-main", &["renamed-edited"], 0, true,
+        "the work stays under another name, next to an edited line";
+    file_is_back => "file-is-back", "gone-main", &["file-is-back"], 1, false,
+        "the work was that a file goes, and main goes on with the file";
+    other_place => "other-place", "g-main", &["other-place"], 1, false,
+        "main puts the same line at another place of the file";
+    mode_lost => "mode-lost", "mode-main", &["mode-lost"], 1, false,
+        "the line was put back, the right to start the file was not";
+    line_added => "line-added", "w-main", &["line-added"], 1, false,
+        "whoever made the merge added a line elsewhere in the file";
+    conflict_lost => "conflict-lost", "w-main", &["conflict-lost"], 1, false,
+        "a conflict elsewhere in the file was solved";
+    conflict_kept => "conflict-kept", "w-main", &["conflict-kept"], 0, true,
+        "a conflict elsewhere in the file was solved, and the work put back";
+    renamed_kept => "renamed-kept", "w-main", &["renamed-kept"], 0, true,
+        "the work was put back in a file of another name";
+    renamed_lost => "renamed-lost", "w-main", &["renamed-lost"], 1, false,
+        "the file got another name, without the work";
+    no_line_to_count => "no-line-to-count", "bin-main", &["no-line-to-count"], 1, false,
+        "a binary file: git conflicts, and there is no line to count";
+    less => "less", "less-main", &["less"], 1, false,
+        "the work took a line and a file out, and both are back";
+    item_undoes => "item-undoes", "m", &["item-undoes"], 0, false,
+        "meant: a side branch undoes a landing that main still has";
+    item_loses => "item-loses", "main", &["item-loses"], 1, false,
+        "a side branch goes on from a landing that main undid";
+    l_prepared => "l-prepared", "l-m", &["l-prepared"], 0, false,
+        "meant: prepared behind a landing that main doesn't have yet";
+    takes_off => "takes-off", "base", &["pre", "takes-off"], 1, false,
+        "known: a side branch undid what this branch had merged, on purpose or not";
+    again => "again", "base", &["again"], 1, false,
+        "undone here and merged again";
+    again_twice => "again-twice", "base", &["again", "again-twice"], 2, false,
+        "undone here and merged again twice";
+    again_back => "again-back", "base", &["again"], 0, true,
+        "undone here, merged again, and the undo undone";
+    main_again => "main-again", "x-main", &["main-again"], 1, false,
+        "the branch undid its merge of main, and takes main in again";
+    undo => "undo", "h-main", &["undo"], 0, false,
+        "meant: the branch undoes what is on main";
+    l_undo_takes_main => "l-undo-takes-main", "l-next", &["l-undo-takes-main"], 0, false,
+        "meant: the branch undoes a landing, and main went on elsewhere";
+    bystander => "bystander", "main", &["bystander"], 1, false,
+        "known: nothing tells it from the branch whose work it is";
+    l_goes_on => "l-goes-on", "l-later", &["l-goes-on"], 1, false,
+        "main undid a landing, and its branch goes on from its own commit";
+    l_lands_again => "l-lands-again", "l-later", &["l-lands-again"], 1, false,
+        "main undid a landing, and its branch goes on from the landing";
+    plain => "plain", "p-main", &["plain"], 0, false,
+        "known: a plain commit that was taken back is not seen";
 }
 
-/// Asks for `s` in every way, and gives the answers that are not the ones it has to give.
-fn wrong_answers(d: &Path, s: &Shape) -> Vec<String> {
+/// Asks for `s` in every way.
+fn same_answer(s: &Shape) {
+    let d = repo();
+    let d = d.path();
     stand(d, s.main, s.tip);
     let mut wrong = Vec::new();
     let mut asked = |form: &str, args: &[&str], lost: usize| {
@@ -834,7 +606,7 @@ fn wrong_answers(d: &Path, s: &Shape) -> Vec<String> {
     if there != s.there {
         wrong.push(format!("{} ({}): the work is there: {there}", s.tip, s.why));
     }
-    wrong
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// An undo that was meant before it landed is still meant when somebody asks for its merge afterwards: main has the undo then, but it also has
@@ -911,19 +683,49 @@ fn ways(text: &str) -> Ways {
     }
 }
 
-/// Every form in which work is refused: what origin's main is, the branch, and how it was asked.
-const RED: [(&str, &str, &[&str]); 9] = [
-    ("main", "lost", &["lost"]),
-    ("main", "bystander", &["bystander"]),
-    ("base", "again", &["again"]),
-    ("x-main", "main-again", &["main-again"]),
-    ("l-later", "l-goes-on", &["l-goes-on"]),
-    ("main", "item-loses", &["item-loses"]),
-    ("w-main", "conflict-lost", &["conflict-lost"]),
+/// Every form in which work is refused, each with the ways out that are tried from it: what origin's main is, the branch, and how it was
+/// asked. A form and a way are a test of their own, because one costs up to forty-five seconds on the Windows runner.
+macro_rules! refused {
+    ($($form:ident($main:literal, $tip:literal, $ask:expr): $($way:ident)+;)+) => {
+        $(mod $form {
+            $(#[test]
+            fn $way() {
+                super::$way($main, $tip, &$ask);
+            })+
+        })+
+    };
+}
+
+refused! {
+    lost("main", "lost", ["lost"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    bystander("main", "bystander", ["bystander"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    again("base", "again", ["again"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    main_again("x-main", "main-again", ["main-again"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    l_goes_on("l-later", "l-goes-on", ["l-goes-on"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    item_loses("main", "item-loses", ["item-loses"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    // The way to say "meant" makes the merge again too, and meets its conflict.
+    conflict_lost("w-main", "conflict-lost", ["conflict-lost"]):
+        the_named_way_to_keep_the_work_brings_it_back;
     // Not merged yet, the branch into main as a trial asks it, and main into the branch as `./dev land` merges.
-    ("main", "goes-on", &["--branch", "goes-on", "--target", "main"]),
-    ("main", "goes-on", &["--branch", "main", "--target", "goes-on"]),
-];
+    goes_on_into_main("main", "goes-on", ["--branch", "goes-on", "--target", "main"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+    main_into_goes_on("main", "goes-on", ["--branch", "main", "--target", "goes-on"]):
+        the_named_way_to_keep_the_work_brings_it_back
+        the_named_way_to_say_that_it_is_meant_lets_the_branch_land;
+}
 
 /// Every form lets the branch at `HEAD` go on: its range, main into it, and it into main.
 fn goes_on(d: &Path, main: &str, what: &str) {
@@ -939,56 +741,50 @@ fn goes_on(d: &Path, main: &str, what: &str) {
 }
 
 /// The way to keep the work, as each refusal prints it: the work is there again, and every way to ask lets the branch go on.
-#[test]
-fn the_named_way_to_keep_the_work_brings_it_back() {
+fn the_named_way_to_keep_the_work_brings_it_back(main: &str, tip: &str, ask: &[&str]) {
     let there = |d: &Path| {
         d.join("x.txt").try_exists().unwrap() || std::fs::read_to_string(d.join("w.txt")).is_ok_and(|text| text.contains("WORK"))
     };
-    for (main, tip, ask) in RED {
-        let d = repo();
-        let d = d.path();
-        let (code, text) = check(d, main, tip, ask);
-        assert_eq!(code, 5, "{ask:?}: {text}");
-        let ways = ways(&text);
-        // Making the merge again meets the same conflict, which whoever does it solves again.
-        if tip != "conflict-lost" {
-            follow(d, &ways.make);
-            assert!(there(d), "{ask:?}: the work is back");
-            goes_on(d, main, &format!("{ask:?}, made first"));
-        }
-        if ask == [tip] {
-            git(d, &["checkout", "-q", "--detach", tip]);
-            follow(d, &ways.keep);
-            assert!(there(d), "{ask:?}: the work is back");
-            goes_on(d, main, &format!("{ask:?}, kept"));
-            let head = git(d, &["rev-parse", "HEAD"]);
-            let (code, text) = check(d, main, &head, &[tip]);
-            assert_eq!(code, 0, "{tip}: {text}");
-        }
+    let d = repo();
+    let d = d.path();
+    let (code, text) = check(d, main, tip, ask);
+    assert_eq!(code, 5, "{ask:?}: {text}");
+    let ways = ways(&text);
+    // Making the merge again meets the same conflict, which whoever does it solves again.
+    if tip != "conflict-lost" {
+        follow(d, &ways.make);
+        assert!(there(d), "{ask:?}: the work is back");
+        goes_on(d, main, &format!("{ask:?}, made first"));
+    }
+    if ask == [tip] {
+        git(d, &["checkout", "-q", "--detach", tip]);
+        follow(d, &ways.keep);
+        assert!(there(d), "{ask:?}: the work is back");
+        goes_on(d, main, &format!("{ask:?}, kept"));
+        let head = git(d, &["rev-parse", "HEAD"]);
+        let (code, text) = check(d, main, &head, &[tip]);
+        assert_eq!(code, 0, "{tip}: {text}");
     }
 }
 
 /// The way to say "meant", as each refusal prints it: the merge is made with the reason, and passes. When main goes on afterwards, the next
 /// merge of it, which `./dev land` makes and can't give a reason, passes too: both sides hold the undo by then.
-#[test]
-fn the_named_way_to_say_that_it_is_meant_lets_the_branch_land() {
-    for (main, tip, ask) in RED.into_iter().filter(|(_, tip, _)| *tip != "conflict-lost") {
-        let d = repo();
-        let d = d.path();
-        let (code, text) = check(d, main, tip, ask);
-        assert_eq!(code, 5, "{ask:?}: {text}");
-        follow(d, &ways(&text).accept);
-        let head = git(d, &["rev-parse", "HEAD"]);
-        let (code, text) = check(d, main, &head, &[&head]);
-        assert_eq!(code, 0, "{ask:?}: {text}");
-        goes_on(d, main, &format!("{ask:?}"));
-        git(d, &["checkout", "-q", "--detach", main]);
-        commit(d, "newer.txt", "feat: newer on main");
-        let newer = git(d, &["rev-parse", "HEAD"]);
-        git(d, &["checkout", "-q", "--detach", &head]);
-        merge(d, &newer, &lands(&newer, tip));
-        goes_on(d, &newer, &format!("{ask:?}, after main went on"));
-    }
+fn the_named_way_to_say_that_it_is_meant_lets_the_branch_land(main: &str, tip: &str, ask: &[&str]) {
+    let d = repo();
+    let d = d.path();
+    let (code, text) = check(d, main, tip, ask);
+    assert_eq!(code, 5, "{ask:?}: {text}");
+    follow(d, &ways(&text).accept);
+    let head = git(d, &["rev-parse", "HEAD"]);
+    let (code, text) = check(d, main, &head, &[&head]);
+    assert_eq!(code, 0, "{ask:?}: {text}");
+    goes_on(d, main, &format!("{ask:?}"));
+    git(d, &["checkout", "-q", "--detach", main]);
+    commit(d, "newer.txt", "feat: newer on main");
+    let newer = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["checkout", "-q", "--detach", &head]);
+    merge(d, &newer, &lands(&newer, tip));
+    goes_on(d, &newer, &format!("{ask:?}, after main went on"));
 }
 
 /// A merge that takes in two undos is refused for both, and each refusal's way to make it again gives a reason for both.
