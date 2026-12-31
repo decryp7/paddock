@@ -328,6 +328,7 @@ fn why_unread(r: UnavailableReason) -> &'static str {
         UnavailableReason::NeedsAdmin => "Needs administrator readings; turn them on in Dyno's Settings.",
         UnavailableReason::NotPermitted => "The system does not let Dyno read this program.",
         UnavailableReason::NotSupported => "Not on this operating system.",
+        UnavailableReason::NotYet => "Not measured yet: a rate needs two readings.",
         UnavailableReason::ResidentMemoryOnly => "Only resident memory is available for this program on this system.",
     }
 }
@@ -538,8 +539,8 @@ fn disks(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         "volumes": volumes,
         "volumeCount": s.disks.len(),
         "io": {
-            "readBytesPerSecond": r1(s.disk_io.read_bps),
-            "writeBytesPerSecond": r1(s.disk_io.write_bps),
+            "readBytesPerSecond": reading(&s.disk_io.rates, |r| json!(r1(r.read_bps))),
+            "writeBytesPerSecond": reading(&s.disk_io.rates, |r| json!(r1(r.write_bps))),
             "busyPercent": reading(&s.disk_io.busy, |b| json!(r1(f64::from(*b)))),
         },
         "health": health,
@@ -616,14 +617,12 @@ fn network(calls: &Arc<dyn AgentCalls>) -> Result<NetworkSnapshot, String> {
 
 fn network_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
     let l = live(calls)?;
-    let (rx, tx) = l.system.network_totals();
-    let interfaces: Vec<Value> = l
-        .system
-        .network
-        .iter()
-        .take(MAX_ITEMS)
-        .map(|n| json!({"name": clean(&n.name), "receiveBytesPerSecond": r1(n.rx_bps), "sendBytesPerSecond": r1(n.tx_bps)}))
-        .collect();
+    let interface = |n: &dyno_core::metrics::NetworkSample| json!({"name": clean(&n.name), "receiveBytesPerSecond": r1(n.rx_bps), "sendBytesPerSecond": r1(n.tx_bps)});
+    let interfaces = reading(&l.system.network, |all| all.iter().take(MAX_ITEMS).map(interface).collect());
+    let totals = reading(
+        &l.system.network_totals(),
+        |(rx, tx)| json!({"receiveBytesPerSecond": r1(*rx), "sendBytesPerSecond": r1(*tx)}),
+    );
     let connections = match network(calls) {
         Ok(n) => {
             let established = n.connections.iter().filter(|c| c.state == SocketState::Established).count();
@@ -644,7 +643,7 @@ fn network_summary(calls: &Arc<dyn AgentCalls>) -> Result<Value, ToolError> {
         Err(why) => not_available(&why),
     };
     Ok(json!({
-        "totals": {"receiveBytesPerSecond": r1(rx), "sendBytesPerSecond": r1(tx)},
+        "totals": totals,
         "interfaces": interfaces,
         "connections": connections,
         "takenAtMs": l.system.at.millis(),
@@ -732,30 +731,30 @@ const METRICS: [HistoryMetric; 8] = [
     HistoryMetric {
         name: "disk_read",
         unit: "bytes per second",
-        value: |p| Some(p.disk_read_bps),
-        max: |p| Some(p.disk_read_bps),
-        missing: "",
+        value: |p| p.disk_read_bps,
+        max: |p| p.disk_read_bps,
+        missing: "Dyno did not measure this in this range.",
     },
     HistoryMetric {
         name: "disk_write",
         unit: "bytes per second",
-        value: |p| Some(p.disk_write_bps),
-        max: |p| Some(p.disk_write_bps),
-        missing: "",
+        value: |p| p.disk_write_bps,
+        max: |p| p.disk_write_bps,
+        missing: "Dyno did not measure this in this range.",
     },
     HistoryMetric {
         name: "network_receive",
         unit: "bytes per second",
-        value: |p| Some(p.net_rx_bps),
-        max: |p| Some(p.net_rx_bps),
-        missing: "",
+        value: |p| p.net_rx_bps,
+        max: |p| p.net_rx_bps,
+        missing: "Dyno did not measure this in this range.",
     },
     HistoryMetric {
         name: "network_send",
         unit: "bytes per second",
-        value: |p| Some(p.net_tx_bps),
-        max: |p| Some(p.net_tx_bps),
-        missing: "",
+        value: |p| p.net_tx_bps,
+        max: |p| p.net_tx_bps,
+        missing: "Dyno did not measure this in this range.",
     },
     HistoryMetric {
         name: "gpu",

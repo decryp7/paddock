@@ -130,6 +130,11 @@ pub(crate) fn rate(bytes: f64, region: &Region) -> String {
     format!("{}/s", region.size(bytes.max(0.0) as u64, Thousand::Memory))
 }
 
+/// [`rate`], or that it is not known.
+pub(crate) fn rate_if_known(bytes: Option<f64>, region: &Region) -> String {
+    bytes.map_or_else(|| "not known".into(), |bytes| rate(bytes, region))
+}
+
 /// "1 process", "1,204 processes".
 pub(crate) fn count(n: u64, one: &str, many: &str, region: &Region) -> String {
     format!("{}\u{a0}{}", region.number(n as f64, 0), if n == 1 { one } else { many })
@@ -238,6 +243,7 @@ pub(crate) fn why(reason: UnavailableReason) -> &'static str {
         UnavailableReason::NeedsAdmin => "Needs administrator rights to read",
         UnavailableReason::NotPermitted => "The system does not let Dyno read this process",
         UnavailableReason::NotSupported => "This system does not give Dyno this value",
+        UnavailableReason::NotYet => "Dyno needs two readings for this. The next one shows it",
         UnavailableReason::ResidentMemoryOnly => "Linux gives Dyno only resident memory for these",
     }
 }

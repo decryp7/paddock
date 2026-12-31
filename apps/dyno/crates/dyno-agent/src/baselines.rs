@@ -370,8 +370,8 @@ fn series(points: &[HistoryPoint], m: BaselineMetric) -> Series {
             let v = match m {
                 BaselineMetric::Cpu => Some(f64::from(p.cpu)),
                 BaselineMetric::Memory => Some(f64::from(p.memory)),
-                BaselineMetric::DiskWrite => Some(p.disk_write_bps),
-                BaselineMetric::Network => Some(p.net_rx_bps + p.net_tx_bps),
+                BaselineMetric::DiskWrite => p.disk_write_bps,
+                BaselineMetric::Network => p.net_rx_bps.zip(p.net_tx_bps).map(|(rx, tx)| rx + tx),
                 BaselineMetric::Temperature => p.temperature.map(f64::from),
                 BaselineMetric::Gpu => p.gpu.map(f64::from),
                 BaselineMetric::AppCpu | BaselineMetric::AppMemory => None,
@@ -391,11 +391,8 @@ fn system_value(recent: &[SystemSample], m: BaselineMetric) -> Option<f64> {
     match m {
         BaselineMetric::Cpu => mean(recent.iter().map(|s| f64::from(s.cpu.total))),
         BaselineMetric::Memory => mean(recent.iter().map(|s| f64::from(s.memory_percent()))),
-        BaselineMetric::DiskWrite => mean(recent.iter().map(|s| s.disk_io.write_bps)),
-        BaselineMetric::Network => mean(recent.iter().map(|s| {
-            let (rx, tx) = s.network_totals();
-            rx + tx
-        })),
+        BaselineMetric::DiskWrite => mean(recent.iter().filter_map(|s| s.disk_io.rates.value().map(|r| r.write_bps))),
+        BaselineMetric::Network => mean(recent.iter().filter_map(|s| s.network_totals().value().map(|(rx, tx)| rx + tx))),
         BaselineMetric::Temperature => mean(recent.iter().filter_map(|s| s.hottest().map(|t| f64::from(t.celsius)))),
         BaselineMetric::Gpu => mean(recent.iter().filter_map(|s| s.gpu.value().map(|g| f64::from(g.utilization)))),
         BaselineMetric::AppCpu | BaselineMetric::AppMemory => None,

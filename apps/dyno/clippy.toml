@@ -127,6 +127,10 @@ disallowed-methods = [
     { path = "std::fs::File::lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
     { path = "std::fs::File::try_lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
     { path = "std::fs::File::unlock", reason = "release a file lock through paddock_env::held_lock::HeldLock (release or drop) (user decision 747)" },
+    # What the library gives counts from nothing for whatever is new, and for each volume of one drive (roadmap 937).
+    { path = "sysinfo::Disk::usage", reason = "counts for each volume and from nothing for a new one: ask the drives (parse::drives) and make the rate with dyno_core::per_second" },
+    { path = "sysinfo::NetworkData::received", allow-invalid = true, reason = "a difference that the library makes: take total_received and dyno_core::per_second; allow-invalid: a build script has sysinfo without its networks" },
+    { path = "sysinfo::NetworkData::transmitted", allow-invalid = true, reason = "a difference that the library makes: take total_transmitted and dyno_core::per_second; allow-invalid: a build script has sysinfo without its networks" },
 ]
 
 # ADR 0057 (rule 72, C99): the Keychain types; most of the real API is their inherent methods. keyring's entries need no

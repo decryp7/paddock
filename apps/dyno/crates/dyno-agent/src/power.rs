@@ -8,7 +8,7 @@
 
 use crate::agent::{lock, now, Core, Shared};
 use dyno_core::activity::ActivityKind;
-use dyno_core::metrics::Reading;
+use dyno_core::metrics::{DiskRates, Reading};
 use dyno_core::ports::{IdleSignals, PowerActions};
 use dyno_core::power::awake::{AwakeMachine, AwakeScope, AwakeSpec, Effect, Event, Inputs};
 use dyno_core::power::energy::{PowerLogEntry, PowerLogKind, ALIVE_EVERY};
@@ -623,11 +623,8 @@ impl PowerCentre {
                 .as_ref()
                 .map_or_else(|| Reading::Unavailable("not read yet".to_string()), |s| s.stay_awake.clone()),
             cpu_pct: sample.map_or_else(no_sample::<f32>, |s| Reading::Available(s.cpu.total)),
-            disk_bps: sample.map_or_else(no_sample, |s| Reading::Available(s.disk_io.read_bps + s.disk_io.write_bps)),
-            net_bps: sample.map_or_else(no_sample, |s| {
-                let (rx, tx) = s.network_totals();
-                Reading::Available(rx + tx)
-            }),
+            disk_bps: sample.map_or_else(no_sample, |s| s.disk_io.rates.clone().map(DiskRates::both)),
+            net_bps: sample.map_or_else(no_sample, |s| s.network_totals().map(|(rx, tx)| rx + tx)),
             programs: if processes.is_empty() {
                 no_sample()
             } else {
@@ -674,11 +671,8 @@ fn read_inputs(shared: &Shared, watching: Option<dyno_core::process::ProcessRef>
     let processes = &core.latest.processes;
     Inputs {
         cpu_pct: sample.map(|s| s.cpu.total),
-        net_bytes_per_s: sample.map(|s| {
-            let (rx, tx) = s.network_totals();
-            rx + tx
-        }),
-        disk_bytes_per_s: sample.map(|s| s.disk_io.read_bps + s.disk_io.write_bps),
+        net_bytes_per_s: sample.and_then(|s| s.network_totals().value().map(|(rx, tx)| rx + tx)),
+        disk_bytes_per_s: sample.and_then(|s| s.disk_io.rates.value().map(|r| r.both())),
         programs: (!processes.is_empty()).then(|| processes.iter().map(|p| p.name.clone()).collect()),
         process_alive: watching.and_then(|w| alive(processes, w)),
         watched: watching,

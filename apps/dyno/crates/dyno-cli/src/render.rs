@@ -36,9 +36,9 @@ pub struct StatusJson {
     /// Volumes.
     pub disks: Vec<DiskJson>,
     /// Network, bytes per second.
-    pub network_down_bps: f64,
+    pub network_down_bps: Option<f64>,
     /// Network, bytes per second.
-    pub network_up_bps: f64,
+    pub network_up_bps: Option<f64>,
     /// Seconds since boot.
     pub uptime_secs: u64,
     /// Dyno's own cost.
@@ -107,8 +107,8 @@ pub fn status_data(u: &LiveUpdate, agent: &AgentInfo) -> StatusJson {
                 total_bytes: d.total,
             })
             .collect(),
-        network_down_bps: s.network.iter().map(|n| n.rx_bps).sum(),
-        network_up_bps: s.network.iter().map(|n| n.tx_bps).sum(),
+        network_down_bps: s.network_totals().value().map(|(down, _)| *down),
+        network_up_bps: s.network_totals().value().map(|(_, up)| *up),
         uptime_secs: s.uptime_secs,
         dyno_cpu_percent: u.overhead.agent_cpu,
     }
@@ -150,11 +150,10 @@ pub fn status_text(u: &LiveUpdate, agent: &AgentInfo) -> String {
     for d in &s.disks {
         out += &format!("Disk      {}: {} free of {}\n", d.name, storage(d.free), storage(d.total));
     }
-    let (down, up) = (
-        s.network.iter().map(|n| n.rx_bps).sum::<f64>(),
-        s.network.iter().map(|n| n.tx_bps).sum::<f64>(),
-    );
-    out += &format!("Network   down {}, up {}\n", rate(down), rate(up));
+    out += &match s.network_totals() {
+        Reading::Available((down, up)) => format!("Network   down {}, up {}\n", rate(down), rate(up)),
+        Reading::Unavailable(why) => format!("Network   not known: {why}\n"),
+    };
     if let Ok(b) = s.battery() {
         out += &format!("Battery   {:.0}%\n", b.charge);
     }

@@ -89,7 +89,7 @@ mod tests {
         let _ = p.sensors.sample(Timestamp(1)).unwrap();
         let s = p.sensors.sample(Timestamp(2)).unwrap();
         assert!(s.memory.total > 0);
-        assert!(s.network.iter().all(|n| n.name != "lo"));
+        assert!(s.network.value().into_iter().flatten().all(|n| n.name != "lo"));
         let procs = p.processes.processes();
         let me = procs.iter().find(|x| x.pid == std::process::id()).expect("own process listed");
         let d = p.processes.details(me.reference()).unwrap();

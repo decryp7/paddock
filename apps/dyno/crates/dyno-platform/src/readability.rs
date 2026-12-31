@@ -160,14 +160,14 @@ pub fn classify_session(session: u32, own_session: u32) -> Owner {
 /// What the OS source returned for one process; a zero may mean "not read".
 #[derive(Debug, Clone, PartialEq)]
 pub struct Raw {
-    /// CPU, percent of the machine.
-    pub cpu: f32,
+    /// CPU, percent of the machine. This and the next two rates: `None` when there was no look before.
+    pub cpu: Option<f32>,
     /// Resident memory in bytes.
     pub memory: u64,
     /// Bytes read per second.
-    pub disk_read: f64,
+    pub disk_read: Option<f64>,
     /// Bytes written per second.
-    pub disk_write: f64,
+    pub disk_write: Option<f64>,
     /// Start time in seconds since the Unix epoch.
     pub start_secs: u64,
     /// The user name, when the OS gave one.
@@ -228,6 +228,11 @@ pub fn as_not_supported(m: Measures) -> Measures {
     }
 }
 
+/// The rate, or that the next look brings it.
+fn rate<T>(read: Option<T>) -> Measured<T> {
+    read.map_or(Measured::unavailable(UnavailableReason::NotYet), Measured::Value)
+}
+
 /// Decides which of `raw` was read. `started` converts the start seconds to a timestamp.
 pub fn measure(os: Os, owner: Owner, raw: &Raw, started: impl Fn(u64) -> Timestamp) -> Measures {
     let refused = os.refused();
@@ -254,17 +259,17 @@ pub fn measure(os: Os, owner: Owner, raw: &Raw, started: impl Fn(u64) -> Timesta
     if opened {
         return Measures {
             user,
-            cpu: Measured::Value(raw.cpu),
+            cpu: rate(raw.cpu),
             memory: Measured::Value(raw.memory),
-            disk_read: Measured::Value(raw.disk_read),
-            disk_write: Measured::Value(raw.disk_write),
+            disk_read: rate(raw.disk_read),
+            disk_write: rate(raw.disk_write),
             started: started_m,
         };
     }
     match os {
         Os::Linux => Measures {
             user,
-            cpu: Measured::Value(raw.cpu),
+            cpu: rate(raw.cpu),
             memory: Measured::unavailable(UnavailableReason::ResidentMemoryOnly),
             disk_read: Measured::unavailable(UnavailableReason::NotPermitted),
             disk_write: Measured::unavailable(UnavailableReason::NotPermitted),
@@ -287,10 +292,10 @@ mod tests {
 
     fn raw(memory: u64) -> Raw {
         Raw {
-            cpu: 3.0,
+            cpu: Some(3.0),
             memory,
-            disk_read: 10.0,
-            disk_write: 20.0,
+            disk_read: Some(10.0),
+            disk_write: Some(20.0),
             start_secs: 100,
             user: Some("other".into()),
         }
@@ -353,10 +358,10 @@ mod tests {
     #[test]
     fn the_process_list_fills_in_what_a_handle_could_not_open_and_never_overrides_dynos_own() {
         let r = NtReading {
-            cpu: 7.0,
+            cpu: Some(7.0),
             memory: 9,
-            read_bps: 1.0,
-            write_bps: 2.0,
+            read_bps: Some(1.0),
+            write_bps: Some(2.0),
             start_secs: 55,
             session: 3,
         };
