@@ -110,6 +110,11 @@ impl<I> Of<I> {
         Of::new(self.agent.clone(), f(&self.id))
     }
 
+    /// An answer of that agent about it.
+    pub(super) fn answers<T>(&self, said: Result<T, CommandError>) -> Answer<T> {
+        Answer::new(said, Some(self.agent.clone()))
+    }
+
     pub(super) fn apart(self) -> (AgentRun, I) {
         (self.agent, self.id)
     }
@@ -254,6 +259,11 @@ impl<T> Live<T> {
             }
             Err(e) => self.troubled(trouble(&e)),
         }
+    }
+
+    /// The person stopped the work that would have brought it.
+    pub fn stopped(&mut self) {
+        self.troubled(Trouble::Failed("It was stopped before it finished.".into()));
     }
 
     pub(super) fn troubled(&mut self, why: Trouble) {
@@ -509,6 +519,8 @@ mod tests {
         assert_eq!(old(&live.shows(&away(1, GONE))), Some(GONE));
         live.came(Answer::new(Ok(8), None));
         assert_eq!(old(&live.shows(&standing(1))), Some(ANOTHER), "nobody knows whose it is");
+        live.stopped();
+        assert_eq!(old(&live.shows(&standing(1))), Some("It was stopped before it finished."));
         live.forgets();
         assert_eq!(live.shows(&standing(1)), Shows::Unasked);
     }

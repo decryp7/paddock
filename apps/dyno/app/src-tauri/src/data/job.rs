@@ -20,8 +20,8 @@ use std::rc::Rc;
 pub struct Begun<T> {
     /// For [`One`], which shows how far it is, with "Cancel".
     pub id: JobId,
-    /// What it brought. `None`: somebody cancelled it.
-    pub ends: Task<Result<Option<T>, CommandError>>,
+    /// What it brought, for a [`Live`](super::Live). `None`: somebody cancelled it.
+    pub ends: Task<Option<Answer<T>>>,
 }
 
 /// Has the agent do `spec`. `read` takes the result apart; a result of another kind is an error. Whoever drops the task, or [`Begun`],
@@ -43,7 +43,7 @@ pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, c
         let (mut brings, brought) = oneshot::channel();
         let ends = cx
             .foreground_executor()
-            .spawn(async move { brought.await.unwrap_or_else(|_| Err(stopped())) });
+            .spawn(async move { brought.await.unwrap_or_else(|_| Some(Answer::new(Err(stopped()), None))) });
         let (ended, _hears) = cx.update(|cx| {
             waits(cx, |waits| waits.joins(of.clone()));
             end_of(job, cx)
@@ -56,10 +56,10 @@ pub fn run<T: Send + 'static>(spec: JobSpec, read: fn(JobOutput) -> Option<T>, c
         };
         cx.update(|cx| waits(cx, |waits| waits.leaves(&of)));
         let result = match ended {
-            Ok(Ended::Done) => cx.update(|cx| result(of, read, cx)).await.map(Some),
-            Ok(Ended::Cancelled) => Ok(None),
-            Ok(Ended::Failed(why) | Ended::Unknown(why)) => Err(CommandError::internal(why.to_string())),
-            Err(_) => Err(stopped()),
+            Ok(Ended::Done) => Some(cx.update(|cx| result(of, read, cx)).await),
+            Ok(Ended::Cancelled) => None,
+            Ok(Ended::Failed(why) | Ended::Unknown(why)) => Some(of.answers(Err(CommandError::internal(why.to_string())))),
+            Err(_) => Some(of.answers(Err(stopped()))),
         };
         // Nobody waits for it any more, and the job is over.
         let _ = brings.send(result);
@@ -227,14 +227,15 @@ fn end_of(job: JobSnapshot, cx: &mut App) -> (oneshot::Receiver<Ended>, Subscrip
     (told, cx.observe(&jobs, move |_, cx| look(cx)))
 }
 
-fn result<T: Send + 'static>(of: Of<u64>, read: fn(JobOutput) -> Option<T>, cx: &App) -> Task<Result<T, CommandError>> {
+fn result<T: Send + 'static>(of: Of<u64>, read: fn(JobOutput) -> Option<T>, cx: &App) -> Task<Answer<T>> {
     let read_output = |reply| match reply {
         Reply::JobOutput(output) => Some(*output),
         _ => None,
     };
     let output = act_on(of, |id| Request::JobResult { id }, read_output, cx);
     cx.foreground_executor().spawn(async move {
-        read(output.await.into_result()?).ok_or_else(|| CommandError::internal("The agent gave the result of another job. Try again."))
+        let Outcome(output) = output.await;
+        output.and_then(|output| read(output).ok_or_else(|| CommandError::internal("The agent gave the result of another job. Try again.")))
     })
 }
 
@@ -264,20 +265,27 @@ mod tests {
         }
     }
 
-    type Answer<T> = Rc<RefCell<Option<Result<T, CommandError>>>>;
+    type Heard<T> = Rc<RefCell<Option<T>>>;
 
     /// Where the answer of a task will be.
-    fn hears<T: 'static>(task: Task<Result<T, CommandError>>, cx: &TestAppContext) -> Answer<T> {
-        let heard = Answer::<T>::default();
+    fn hears<T: 'static>(task: Task<T>, cx: &TestAppContext) -> Heard<T> {
+        let heard = Heard::<T>::default();
         let to = heard.clone();
         cx.update(|cx| cx.spawn(async move |_| *to.borrow_mut() = Some(task.await)).detach());
         heard
     }
 
-    fn told<T: 'static>(stage: &Stage, task: Task<Result<T, CommandError>>) -> Result<T, CommandError> {
+    fn told<T: 'static>(stage: &Stage, task: Task<T>) -> T {
         let heard = hears(task, &stage.cx);
         stage.until("it is answered", || heard.borrow().is_some());
         heard.take().unwrap()
+    }
+
+    /// What the job brought. It has to be from an agent that is known, else it would never look current.
+    fn brought<T>(ends: Option<Answer<T>>) -> Option<Result<T, CommandError>> {
+        let answer = ends?;
+        assert!(answer.from().is_some());
+        Some(Outcome(answer).into_result())
     }
 
     fn begins(stage: &Stage) -> Task<Result<Begun<SleepReport>, CommandError>> {
@@ -296,10 +304,10 @@ mod tests {
         let stage = Stage::new(cx);
         stage.agent.tools("linux", Tools::new([("systemd-inhibit", BLOCKER)]));
         let begun = told(&stage, begins(&stage)).unwrap();
-        let report = told(&stage, begun.ends).unwrap().unwrap();
+        let report = brought(told(&stage, begun.ends)).unwrap().unwrap();
         assert_eq!(report.blockers.len(), 1, "{report:?}");
         let begun = told(&stage, stage.cx.update(|cx| run::<()>(JobSpec::SleepBlockers, |_| None, cx))).unwrap();
-        let why = told(&stage, begun.ends).unwrap_err().message;
+        let why = brought(told(&stage, begun.ends)).unwrap().unwrap_err().message;
         assert_eq!(why, "The agent gave the result of another job. Try again.");
     }
 
@@ -322,7 +330,7 @@ mod tests {
         };
         let source = HashSource::Process(gone);
         let begun = told(&stage, stage.cx.update(|cx| run(JobSpec::FileHash { source }, Some, cx))).unwrap();
-        let why = told(&stage, begun.ends).unwrap_err().message;
+        let why = brought(told(&stage, begun.ends)).unwrap().unwrap_err().message;
         let jobs = stage.agent.shared().jobs.statuses();
         let job = JobSnapshot::from(jobs.into_iter().find(|j| j.id == begun.id.0).unwrap());
         assert!(matches!(&job.state, JobState::Failed { message, .. } if *message == why), "{job:?}");
@@ -339,7 +347,7 @@ mod tests {
         assert!(ends.borrow().is_none(), "the tool has not answered");
         drop(goes_on);
         stage.until("it ended", || ends.borrow().is_some());
-        assert_eq!(ends.take(), Some(Ok(None)));
+        assert!(ends.take().unwrap().is_none());
     }
 
     /// The agent answers the same question with the job that runs, unless that one was cancelled.
@@ -385,7 +393,7 @@ mod tests {
         let ends = hears(second.ends, &stage.cx);
         drop(goes_on);
         stage.until("it ended", || ends.borrow().is_some());
-        assert_eq!(ends.take().unwrap().unwrap().unwrap().blockers.len(), 1);
+        assert_eq!(brought(ends.take().unwrap()).unwrap().unwrap().blockers.len(), 1);
     }
 
     /// The page is left and opened again before the agent has heard that nobody waits.
@@ -403,7 +411,7 @@ mod tests {
         let ends = hears(second.ends, &stage.cx);
         drop(goes_on);
         stage.until("it ended", || ends.borrow().is_some());
-        assert!(ends.take().unwrap().unwrap().is_some(), "nobody cancelled this one");
+        assert!(ends.take().unwrap().is_some(), "nobody cancelled this one");
     }
 
     #[gpui::test]
@@ -414,7 +422,7 @@ mod tests {
         let ends = hears(begun.ends, &stage.cx);
         stage.cx.update(|cx| app::jobs(cx).update(cx, |jobs, cx| jobs.begin_anew(cx)));
         stage.until("it is said", || ends.borrow().is_some());
-        let why = ends.take().unwrap().unwrap_err().message;
+        let why = brought(ends.take().unwrap()).unwrap().unwrap_err().message;
         assert_eq!(why, "The part of the program that did this work was started again meanwhile.");
     }
 
