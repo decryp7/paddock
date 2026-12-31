@@ -530,6 +530,7 @@ fn c99_graph_gpui_may_bring_its_keychain_binding_in_the_one_version_that_was_rea
     const PARENT: &str = "objc2-security<-gpui_platform_apple";
     const FEATURES: &str = "objc2-security:features";
     assert!(keys(&with_gpui("0.3.0", "SecBase,SecItem,std")).is_empty());
+    // per-item: each case is a made-up tree in memory, no model of the repository
     for other in ["0.3.1", "0.2.0", "1.0.0"] {
         assert_eq!(keys(&with_gpui(other, "SecItem")), [PARENT, FEATURES], "{other}");
     }
