@@ -5,8 +5,8 @@
 
 mod native;
 
-pub use native::Native;
-pub(crate) use native::{is_appimage, starts_again};
+pub(crate) use native::starts_again;
+pub use native::{Native, is_appimage};
 
 use crate::settings::store::{SectionOwner, SettingsSection};
 use crate::settings::{self, Part};

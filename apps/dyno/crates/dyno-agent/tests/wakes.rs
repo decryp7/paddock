@@ -23,7 +23,6 @@ use paddock_ipc::BodyPeer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-#[allow(dead_code)]
 #[path = "common/helper_rig.rs"]
 mod helper_rig;
 
