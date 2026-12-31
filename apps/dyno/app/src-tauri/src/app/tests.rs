@@ -96,7 +96,9 @@ impl Stage {
             login,
             tmp,
         };
-        stage.until("the agent answers", || stage.link().connected());
+        // The shell's first questions are answered: later, a real answer would take the place of what a test makes up.
+        let shell = stage.shell();
+        stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
         stage
     }
 

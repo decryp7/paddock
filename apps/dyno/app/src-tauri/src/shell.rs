@@ -135,6 +135,8 @@ pub struct Shell {
     updates: AtomicU64,
     /// `launchAtLogin` as last applied (None until the agent has told us).
     launch_at_login: Arc<Mutex<Option<bool>>>,
+    #[cfg(test)]
+    knows_the_agent: AtomicBool,
     /// Applies the Start-at-login switch off the calling thread.
     login_switch: login::SwitchWorker,
     /// The last agent status, replayed to windows that opened after it was pushed.
@@ -249,6 +251,8 @@ impl Shell {
             throttle: Mutex::new(Throttle::new(TRAY_INTERVAL)),
             updates: AtomicU64::new(0),
             launch_at_login: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            knows_the_agent: AtomicBool::new(false),
             login_switch: login::SwitchWorker::default(),
             status: Mutex::new(None),
             notifications: std::sync::atomic::AtomicBool::new(true),
@@ -499,6 +503,12 @@ impl Shell {
             result
         });
         login::undo_if_refused(started, &value, wanted, previous)
+    }
+
+    /// Whether the agent's first answers were heard: power, Wake-on-LAN, settings, and what follows from them at a start.
+    #[cfg(test)]
+    pub(crate) fn knows_the_agent(&self) -> bool {
+        self.knows_the_agent.load(Ordering::SeqCst)
     }
 
     /// Start at login as the person's switch wants it, with its end. Blocking: it asks the agent and waits for the system.
@@ -929,6 +939,8 @@ impl Sink for Shell {
             Ok(_) => {}
             Err(e) => logging::warn(&format!("could not read the settings: {}", e.message)),
         }
+        #[cfg(test)]
+        self.knows_the_agent.store(true, Ordering::SeqCst);
     }
 }
 
