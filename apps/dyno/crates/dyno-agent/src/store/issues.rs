@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS baseline_startup (id TEXT PRIMARY KEY, at INTEGER NOT
 ";
 
 /// The `meta` key holding when the baseline started.
-const SINCE_KEY: &str = "unusual.since";
+pub(crate) const SINCE_KEY: &str = "unusual.since";
 
 fn kind_text(k: IssueKind) -> String {
     serde_json::to_value(k)

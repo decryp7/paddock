@@ -25,6 +25,11 @@ fn meta_key(t: Tier) -> String {
     format!("rollup.{}", t.step_ms())
 }
 
+/// The `meta` keys that say how far each level is summed up.
+pub(crate) fn marks() -> [String; LEVELS.len()] {
+    LEVELS.map(|(dest, _)| meta_key(dest))
+}
+
 /// Per-app sums over the minute in progress.
 #[derive(Default, Clone)]
 struct AppAccum {

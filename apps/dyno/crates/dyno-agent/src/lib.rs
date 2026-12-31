@@ -42,6 +42,7 @@ pub mod jobs;
 pub mod logging;
 pub mod netwatch;
 pub mod network;
+pub mod old_history;
 pub mod paths;
 pub mod popover;
 pub mod power;

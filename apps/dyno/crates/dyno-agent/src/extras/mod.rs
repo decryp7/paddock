@@ -37,7 +37,8 @@ const BOOT_WINDOW_MS: i64 = 15 * 60 * SECOND;
 
 const KEY_SOFTWARE: &str = "changes.software";
 const KEY_STARTUP: &str = "changes.startup";
-const KEY_SINCE: &str = "changes.since";
+/// Since when changes are noted.
+pub(crate) const KEY_SINCE: &str = "changes.since";
 
 /// Whether Dyno may start heavier background work now (always, unless the user set maintenance windows).
 pub fn maintenance_open(shared: &Shared) -> bool {
