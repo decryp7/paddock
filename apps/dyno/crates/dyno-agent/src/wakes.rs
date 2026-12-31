@@ -264,7 +264,9 @@ impl WakeCentre {
             // start arms it again, never a saved time the OS does not have.
             self.sync_one(&for_os);
             if newly_armed {
-                let _ = self.save(shared, &mut s);
+                if let Err(e) = self.save(shared, &mut s) {
+                    log::error!(target: "dyno_agent::wakes", "schedule {}: its next time is not saved: {}", s.id, e.message);
+                }
             }
         }
         if shared.stopped() {
@@ -304,24 +306,46 @@ impl WakeCentre {
                 continue;
             }
             let mut next = advance(&s, at, &*zone);
-            // The OS wake for the next time first (a helper call the stop does not wait for). A stop during it leaves the schedule
-            // as it was, still due, so the next start acts on it and arms it again.
-            self.sync_one(&next);
-            // Then the actions and the saved next time together, behind the stop gate: a stop either waits for both or finds
-            // neither started.
-            let Some(_pass) = shared.stop_gate.enter() else { return };
+            // The saved next time and the actions together, behind the stop gate: a stop either waits for both or finds neither started.
+            let Some(pass) = shared.stop_gate.enter() else { return };
             if shared.stopped() {
                 return;
             }
+            // Saved before it acts: a schedule that stays due in the store would act again at every look.
             let summary = match what {
-                Fire::Run => self.run_actions(shared, &s),
-                _ => "Missed: the computer was off or Dyno was not running then.".to_string(),
+                Fire::Run => "Begun. How it ended is not known: Dyno stopped or could not save it.",
+                _ => "Missed: the computer was off or Dyno was not running then.",
             };
-            log::info!(target: "dyno_agent::wakes", "schedule {} due: {}", s.id, summary);
-            next.last_run = Some(LastRun { at, summary });
-            if self.save(shared, &mut next).is_ok() {
-                acted = true;
+            next.last_run = Some(LastRun {
+                at,
+                summary: summary.into(),
+            });
+            if let Err(e) = self.save(shared, &mut next) {
+                let why = format!("It is due and has not acted. {}", e.message);
+                let known = self
+                    .failures
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(s.id, why.clone());
+                if known.as_ref() != Some(&why) {
+                    log::error!(target: "dyno_agent::wakes", "schedule {}: {why}", s.id);
+                    acted = true;
+                }
+                continue;
             }
+            acted = true;
+            if what == Fire::Run {
+                let summary = self.run_actions(shared, &s);
+                next.last_run = Some(LastRun { at, summary });
+                if let Err(e) = self.save(shared, &mut next) {
+                    log::error!(target: "dyno_agent::wakes", "schedule {}: how it ended is not saved: {}", s.id, e.message);
+                }
+            }
+            log::info!(target: "dyno_agent::wakes", "schedule {} due: {:?}", s.id, next.last_run.as_ref().map(|r| &r.summary));
+            drop(pass);
+            // The OS wake for the next time last: a helper call that the stop does not wait for. After a stop before it, the next start sets
+            // every OS wake from what is saved.
+            self.sync_one(&next);
         }
         if acted {
             let _ = self.changed(shared);

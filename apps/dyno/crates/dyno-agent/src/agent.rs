@@ -379,10 +379,22 @@ impl Core {
         dirs: &Dirs,
         change: impl FnOnce(&mut Settings) -> Result<R, AgentError>,
     ) -> Result<R, AgentError> {
+        let done = self.write_settings_first(dirs, change);
+        if let Err(e) = done.as_ref() {
+            log::error!("dyno-agent: a change of the settings was refused: {e}");
+        }
+        done
+    }
+
+    /// The same for a caller that tries again by itself and tells of a refusal once.
+    pub fn write_settings_first<R>(
+        &mut self,
+        dirs: &Dirs,
+        change: impl FnOnce(&mut Settings) -> Result<R, AgentError>,
+    ) -> Result<R, AgentError> {
         let mut settings = self.settings.clone();
         let done = change(&mut settings)?;
         files::save(&dirs.settings(), &settings).map_err(|e| {
-            log::error!("dyno-agent: a change of the settings was refused, because it could not be written: {e}");
             AgentError::new(
                 ErrorCode::Internal,
                 format!("Dyno could not save the change, so nothing was changed: {e}"),

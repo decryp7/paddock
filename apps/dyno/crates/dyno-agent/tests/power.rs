@@ -633,6 +633,54 @@ fn a_timed_action_warns_then_asks_once_and_a_once_entry_is_done() {
     assert!(kept.power.timed.entries[0].done);
 }
 
+/// The disk refuses the note that the entry runs. A shutdown that is not noted would come again after every restart.
+#[test]
+fn a_timed_action_that_cannot_be_noted_does_not_start_and_says_why() {
+    let h = Harness::start();
+    h.wait_sampled();
+    let c = h.client();
+    let settings = || match ask(&c, Request::Settings).unwrap() {
+        Reply::Settings(s) => *s,
+        other => panic!("{other:?}"),
+    };
+    // A folder with something in it stands where the file belongs. No system writes a file over that.
+    let file = h.dirs.settings();
+    std::fs::remove_file(&file).ok();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in the way"), "").unwrap();
+    {
+        let shared = h.shared();
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction {
+            id: 7,
+            action: IdleAction::ShutDown,
+            at_minute: 0,
+            repeat: Repeat::Once,
+            last_day: None,
+            done: false,
+        }];
+    }
+    let shared = h.shared();
+    shared.power.configure_idle(&shared);
+    h.fake.with(|s| s.idle_secs = Some(1));
+    for _ in 0..3 {
+        let IdleView::Stopped { why } = h.tick(100_000) else {
+            panic!("it says why")
+        };
+        assert!(
+            why.starts_with("Dyno did not shut down at the planned time. Dyno could not save the change"),
+            "{why}"
+        );
+    }
+    assert!(h.actions.requests().is_empty());
+    assert!(!settings().power.timed.entries[0].done, "it is still due");
+    // The disk works again: the next look starts the countdown, once.
+    std::fs::remove_dir_all(&file).unwrap();
+    assert!(matches!(h.tick(1_000), IdleView::Countdown { .. }));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"done\": true"));
+}
+
 #[test]
 fn snoozing_a_timed_countdown_delays_the_action_and_a_once_entry_still_runs() {
     let h = Harness::start();

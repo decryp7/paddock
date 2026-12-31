@@ -463,6 +463,13 @@ pub enum IdleEvent {
         /// The countdown, in seconds.
         countdown_secs: u32,
     },
+    /// A timed action's time came, and that it runs could not be noted. It doesn't start: after a restart it would run once more.
+    TimedNotKept {
+        /// What was planned.
+        action: IdleAction,
+        /// Why it could not be noted.
+        why: String,
+    },
     /// The system did not take the request.
     ActFailed {
         /// Why.
@@ -526,6 +533,8 @@ pub struct IdleMachine {
     settings: IdleSettings,
     timed_on: bool,
     state: State,
+    /// Why a timed action that is due has not started.
+    timed_not_kept: Option<String>,
 }
 
 impl Default for IdleMachine {
@@ -534,6 +543,7 @@ impl Default for IdleMachine {
             settings: IdleSettings::default(),
             timed_on: false,
             state: State::Off,
+            timed_not_kept: None,
         }
     }
 }
@@ -564,6 +574,9 @@ impl IdleMachine {
     pub fn view(&self) -> IdleView {
         match &self.state {
             State::Off => IdleView::Disabled,
+            State::Watching { .. } | State::Stopped { .. } if self.timed_not_kept.is_some() => IdleView::Stopped {
+                why: self.timed_not_kept.clone().unwrap_or_default(),
+            },
             // The idle rule is off (only timed actions are on): the card never reports a rule that is off.
             State::Watching { timed_resume: None, .. } if !self.settings.enabled => IdleView::Disabled,
             State::Watching {
@@ -602,6 +615,11 @@ impl IdleMachine {
         }
     }
 
+    /// Whether a timed action that is due can start now. Until then it stays due.
+    pub fn takes_timed(&self) -> bool {
+        matches!(self.state, State::Watching { timed_resume: None, .. } | State::Stopped { .. })
+    }
+
     /// The idle rule as configured.
     pub fn settings(&self) -> &IdleSettings {
         &self.settings
@@ -618,7 +636,16 @@ impl IdleMachine {
     fn transition(&mut self, state: State, event: IdleEvent, now: Timestamp) -> (State, Vec<IdleEffect>) {
         use IdleEffect::{HideCountdown, Log};
         let log = Log;
+        if matches!(event, IdleEvent::Configure { .. } | IdleEvent::Cancel | IdleEvent::TimedDue { .. }) {
+            self.timed_not_kept = None;
+        }
         match (state, event) {
+            (state, IdleEvent::TimedNotKept { action, why }) => {
+                let why = format!("Dyno did not {} at the planned time. {why}", action.verb());
+                let known = self.timed_not_kept.as_ref() == Some(&why);
+                self.timed_not_kept = Some(why.clone());
+                (state, if known { vec![] } else { vec![log(why)] })
+            }
             (state, IdleEvent::Configure { idle, timed_on }) => {
                 self.settings = idle.normalised();
                 self.timed_on = timed_on;
