@@ -130,6 +130,9 @@ pub struct LifespanOverview {
     pub forecasts: Vec<LifeForecast>,
 }
 
+const CANNOT_ESTIMATE: &str = "Disk life cannot be estimated";
+const UNTOLD: &str = "This disk doesn't tell how far it has worn.";
+
 /// A forecast for something the machine does not report.
 pub fn unavailable(subject: LifeSubject, name: &str, reason: &str) -> LifeForecast {
     LifeForecast {
@@ -138,7 +141,7 @@ pub fn unavailable(subject: LifeSubject, name: &str, reason: &str) -> LifeForeca
         outcome: LifeOutcome::Unavailable { reason: reason.into() },
         confidence: Confidence::Low,
         headline: match subject {
-            LifeSubject::Ssd => "Disk life cannot be estimated".into(),
+            LifeSubject::Ssd => CANNOT_ESTIMATE.into(),
             LifeSubject::Battery => "Battery life cannot be estimated".into(),
         },
         explanation: reason.into(),
@@ -434,7 +437,8 @@ pub fn ssd_life(facts: &SsdFacts<'_>, readings: &[WearPoint], now: Timestamp) ->
     }
     let Some(&(low, mid, high, spread, from)) = candidates.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
         base.outcome = if enough {
-            LifeOutcome::NoWearDetected
+            // A drive that wears not at all has a wear counter that says so, and that counter is a candidate.
+            LifeOutcome::Unavailable { reason: UNTOLD.into() }
         } else {
             LifeOutcome::TooLittleHistory {
                 have_days: span as f32,
@@ -442,9 +446,8 @@ pub fn ssd_life(facts: &SsdFacts<'_>, readings: &[WearPoint], now: Timestamp) ->
             }
         };
         if enough {
-            base.confidence = Confidence::Medium;
-            base.headline = "No measurable wear".into();
-            base.explanation = format!("Nothing was recorded as worn over {}.{note}", human_days(span));
+            base.headline = CANNOT_ESTIMATE.into();
+            base.explanation = format!("{UNTOLD}{note}");
         } else {
             base.headline = "Not enough history for a forecast yet".into();
             base.explanation = format!(
@@ -710,7 +713,7 @@ mod tests {
             matches!(f.outcome, LifeOutcome::BeyondHorizon | LifeOutcome::Remaining { .. }),
             "{f:?}"
         );
-        // With neither counter, there is nothing measurable.
+        // With neither counter nobody knows, and that is not the same as no wear.
         let blank: Vec<WearPoint> = (0..30)
             .map(|i| WearPoint {
                 at: t(f64::from(i)),
@@ -719,8 +722,8 @@ mod tests {
             })
             .collect();
         let b = ssd_life(&facts(None), &blank, t(30.0));
-        assert_eq!(b.outcome, LifeOutcome::NoWearDetected);
-        assert!(b.headline.contains("No measurable"));
+        assert_eq!(b.outcome, LifeOutcome::Unavailable { reason: UNTOLD.into() });
+        assert!(!b.needs_attention());
     }
 
     #[test]
