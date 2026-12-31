@@ -65,14 +65,17 @@ pub fn get(shared: &Shared, wants: Wants) -> SystemInventory {
         sysinfo::System::host_name().ok(),
         machine.cpu,
         machine.memory,
-        disks(shared),
+        disks(shared, FIRST_MEASUREMENT),
     )
     .with_memory_via(machine.via)
 }
 
+/// So many tenths of a second a question waits for the first measurement.
+const FIRST_MEASUREMENT: u32 = 30;
+
 /// The disks of the newest measurement. Right after the start it waits a moment for the first one.
-fn disks(shared: &Shared) -> ListOrReason<DiskInfo> {
-    for _ in 0..30 {
+fn disks(shared: &Shared, tenths: u32) -> ListOrReason<DiskInfo> {
+    for _ in 0..=tenths {
         if let Some(sample) = lock(&shared.core).recent.back() {
             let disks = sample.disks.iter().map(|d| DiskInfo {
                 name: d.name.clone(),
@@ -140,6 +143,39 @@ fn cpu_info() -> Result<CpuInfo, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use dyno_platform::fake::{quiet_sample, Fake};
+
+    /// One that was plugged in later is among them, and before the first measurement nobody says that there is none.
+    #[test]
+    fn the_disks_are_those_of_now_and_not_none_before_the_first_look() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let dirs = crate::paths::Dirs::at(tmp.path().join("data"));
+        let (shared, _sensors, _processes) = Shared::build(dirs, fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        assert!(matches!(disks(&shared, 0), ListOrReason::Unavailable(_)));
+        let mut sample = quiet_sample(dyno_core::time::Timestamp(1));
+        let mut named = |names: &[&str]| {
+            let disk = |name: &&str| dyno_core::metrics::DiskSample {
+                id: (*name).into(),
+                name: (*name).into(),
+                mount: "/".into(),
+                total: 10,
+                free: 5,
+                removable: false,
+                read_at: dyno_core::time::Timestamp(1),
+            };
+            sample.disks = names.iter().map(disk).collect();
+            lock(&shared.core).recent.push_back(sample.clone());
+            let ListOrReason::Items { items, .. } = disks(&shared, 0) else {
+                panic!("it was measured")
+            };
+            items.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        assert_eq!(named(&["system"]), ["system"]);
+        assert_eq!(named(&["system", "stick"]), ["system", "stick"]);
+    }
+
     /// Rule 52 (coordinator re-review, 2026-10-30): the warm-up holds the gate a Hardware page request waits on, so it runs
     /// as live work.
     #[test]
