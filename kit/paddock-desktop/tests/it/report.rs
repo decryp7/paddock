@@ -127,6 +127,8 @@ fn the_person_sees_what_is_in_it_and_chooses_the_place(cx: &mut TestAppContext) 
         assert!(app.page.shows(words), "{words}");
     }
     app.page.click("report-typed").type_text("It stops at noon.");
+    app.cx.run_until_parked();
+    assert!(!app.cx.did_prompt_for_new_path(), "nothing is saved before the person says so");
     app.page.click("save-report");
     let place = folder.path().join("report.zip");
     assert!(app.page.shows("Choose where to save the report.") && !place.exists());
