@@ -276,10 +276,13 @@ fn whoever_types_reads_that_the_value_was_changed_elsewhere(cx: &mut TestAppCont
     app.answers();
     assert_eq!(app.heard(), [json!({ "on": true }), json!({ "cores": 9 })]);
     assert!(!page.shows("measuring.cores-wrong") && !page.shows("unsaved-measuring"));
-    // The person's own value that comes back is no change of somebody else.
+    // The person's own value that comes back, here before the answer, is no change of somebody else.
     write(&page, "measuring.cores", "3");
     page.press("enter");
     write(&page, "measuring.cores", "5");
+    app.service.values.borrow_mut()["cores"] = json!(3);
+    app.tell(known());
+    assert!(!page.shows("measuring.cores-wrong"));
     app.answers();
     assert_eq!(app.service.values.borrow()["cores"], json!(3));
     assert!(page.shows("unsaved-measuring") && !page.shows("measuring.cores-wrong"));
