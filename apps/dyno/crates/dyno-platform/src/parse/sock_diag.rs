@@ -110,6 +110,7 @@ pub fn parse_diag_chunk(buf: &[u8]) -> DiagChunk {
     chunk
 }
 
+/// `None`: the answer is cut, or it holds no TCP counters.
 fn parse_socket(body: &[u8]) -> Option<DiagSocket> {
     let inode = u64::from(u32_at(body, 68)?);
     // Attributes follow the fixed part: { u16 len; u16 type; payload }, each padded to 4 bytes.

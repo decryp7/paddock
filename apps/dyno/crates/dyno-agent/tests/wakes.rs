@@ -7,6 +7,8 @@
 use dyno_agent::cli::{ask, connect};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
+use dyno_core::helper_wire::HelperAction;
+use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::power::awake::AwakeView;
 use dyno_core::power::schedule::{DynoJob, Repeat, RowState, WakeInput, WakeRoute, WakeRouteState, WakesView};
 use dyno_core::protocol::Message;
@@ -18,7 +20,11 @@ use dyno_platform::fake::Fake;
 use dyno_platform::wol::FakeWakeTimer;
 use dyno_platform::wol::WolPorts;
 use paddock_ipc::BodyPeer;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+#[path = "common/helper_rig.rs"]
+mod helper_rig;
 
 struct Harness {
     running: Option<Running>,
@@ -51,6 +57,41 @@ impl Harness {
             ..base
         };
         let running = Running::start(dirs.clone(), platform, Box::new(fake), Box::new(|_| Ok(()))).unwrap();
+        Harness {
+            running: Some(running),
+            timer,
+            udp,
+            dirs,
+            _tmp: tmp,
+        }
+    }
+
+    /// A computer whose wakes the helper sets, as on macOS. `up` says whether it answers, and `goes` whether it goes when it is asked to.
+    fn start_with_helper(up: Arc<AtomicBool>, goes: bool) -> Harness {
+        use helper_rig::{dispatcher, wiring, Caller, DispatcherTransport, Readers};
+        let host = dyno_core::helper::HelperHost::Macos;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let dirs = Dirs::at(tmp.path().join("data"));
+        let timer = Arc::new(FakeWakeTimer::default());
+        let readers = Readers {
+            wake_timer: Some(timer.clone()),
+            up: Some(up.clone()),
+            ..Readers::default()
+        };
+        let mut transport = DispatcherTransport::new(dispatcher(host, readers, tmp.path()), Caller::Owner);
+        transport.up = up;
+        transport.stays = !goes;
+        let fake = Fake::new();
+        let udp = Arc::new(dyno_core::wol::fake::FakeUdp::default());
+        let mut platform = fake.platform();
+        platform.wol = WolPorts {
+            wake_timer: None,
+            udp: udp.clone(),
+            ..WolPorts::fake()
+        };
+        let mut wiring = wiring(transport, host);
+        wiring.centre = wiring.centre.with_pause(Box::new(|_| {}));
+        let running = Running::start_with_helper(dirs.clone(), platform, Box::new(fake), Box::new(|_| Ok(())), wiring).unwrap();
         Harness {
             running: Some(running),
             timer,
@@ -358,6 +399,95 @@ fn a_due_schedule_acts_stays_awake_wakes_the_computers_runs_its_job_and_arms_the
     assert_eq!(e.next_at.unwrap().since(due), 24 * 3_600_000, "armed for the next day");
 }
 
+/// Seven o'clock at home, and seven o'clock at the place where the computer is now.
+#[test]
+fn after_a_journey_a_wake_comes_at_the_chosen_time_of_the_new_place() {
+    use dyno_agent::agent::now;
+    use dyno_core::time::{local_minute, FixedZone};
+    let h = Harness::start();
+    let c = h.client();
+    h.allow(&c, true);
+    let shared = h.shared();
+    let goes_to = |minutes| shared.core.lock().unwrap().zone = Arc::new(FixedZone(minutes));
+    let entry = || view(ask(&c, Request::PowerWakes).unwrap()).rows[0].entry.clone();
+    goes_to(480);
+    let at_home = set(&c, input("Morning")).unwrap().rows[0].entry.next_at.unwrap();
+    shared.wakes.tick(&shared, now());
+    assert_eq!(entry().next_at, Some(at_home), "nothing moves without a journey");
+
+    goes_to(60);
+    shared.wakes.tick(&shared, now());
+    let next = entry().next_at.unwrap();
+    assert_eq!(local_minute(next, &FixedZone(60)), 7 * 60);
+    assert!(entry().last_run.is_none(), "nothing was missed");
+    let planned: Vec<i64> = h.timer.list().unwrap().iter().map(|w| w.at_utc).collect();
+    assert_eq!(planned, [next.0 / 1000], "the system wakes it at the new time only");
+
+    // Also when Dyno starts at the new place.
+    goes_to(480);
+    shared.wakes.sync_all(&shared);
+    assert_eq!(local_minute(entry().next_at.unwrap(), &FixedZone(480)), 7 * 60);
+}
+
+/// The store refuses the note that the schedule ran. It would act at every look, because it stays due.
+#[test]
+fn a_due_schedule_that_cannot_be_saved_does_not_act_and_says_why() {
+    let h = Harness::start();
+    let c = h.client();
+    h.allow(&c, true);
+    let due = set(&c, input("Morning")).unwrap().rows[0].entry.next_at.unwrap();
+    let store = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    store
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON wake_schedules BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")
+        .unwrap();
+    let shared = h.shared();
+    for later in [1000, 5000] {
+        shared.wakes.tick(&shared, due.plus(later));
+        assert!(matches!(shared.power.view().awake, AwakeView::Off), "it did not act");
+        let v = view(ask(&c, Request::PowerWakes).unwrap());
+        let RowState::Failed { why } = &v.rows[0].state else {
+            panic!("the row says so: {:?}", v.rows[0].state)
+        };
+        assert!(why.contains("has not acted") && why.contains("the disk is full"), "{why}");
+        assert_eq!(v.rows[0].entry.next_at, Some(due), "it is still due");
+    }
+    store.execute_batch("DROP TRIGGER full").unwrap();
+    shared.wakes.tick(&shared, due.plus(9000));
+    assert!(matches!(shared.power.view().awake, AwakeView::Holding { .. }));
+    let v = view(ask(&c, Request::PowerWakes).unwrap());
+    assert!(matches!(v.rows[0].state, RowState::Armed { .. }), "{:?}", v.rows[0].state);
+}
+
+/// Without its next time a schedule is never due: the computer would wake and nothing would follow.
+#[test]
+fn a_next_time_that_cannot_be_saved_is_said_on_the_row() {
+    let h = Harness::start();
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    let shared = h.shared();
+    {
+        let core = shared.core.lock().unwrap();
+        let mut unarmed = core.store.wake_schedules().unwrap().remove(0);
+        unarmed.next_at = None;
+        core.store.put_wake_schedule(&mut unarmed).unwrap();
+    }
+    let store = rusqlite::Connection::open(h.dirs.database()).unwrap();
+    store
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON wake_schedules BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")
+        .unwrap();
+    shared.wakes.sync_all(&shared);
+    let state = || view(ask(&c, Request::PowerWakes).unwrap()).rows[0].state.clone();
+    assert!(
+        matches!(state(), RowState::Failed { ref why } if why.contains("next time could not be saved")),
+        "{:?}",
+        state()
+    );
+    store.execute_batch("DROP TRIGGER full").unwrap();
+    shared.wakes.sync_all(&shared);
+    assert!(matches!(state(), RowState::Armed { .. }), "{:?}", state());
+}
+
 #[test]
 fn a_wake_that_passed_while_nothing_ran_is_missed_never_run_late_and_a_one_time_wake_switches_off() {
     let h = Harness::start();
@@ -377,4 +507,84 @@ fn a_wake_that_passed_while_nothing_ran_is_missed_never_run_late_and_a_one_time_
     assert!(matches!(v.rows[0].state, RowState::Off));
     assert!(h.timer.list().unwrap().is_empty());
     let _ = WakeTag::parse("dyno-1").unwrap();
+}
+
+fn helper(c: &BodyPeer<Message>, action: HelperAction) -> Result<JobOutput, String> {
+    dyno_agent::cli::run_job(c, JobSpec::Helper { action }, std::time::Duration::from_secs(60))
+}
+
+/// What the helper set would stay in the system without it, and wake the computer for nothing.
+#[test]
+fn the_wakes_go_with_the_helper_and_the_schedules_stay() {
+    let up = Arc::new(AtomicBool::new(true));
+    let h = Harness::start_with_helper(up.clone(), true);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    assert_eq!(h.timer.list().unwrap().len(), 1);
+    helper(&c, HelperAction::TurnOff).unwrap();
+    assert!(!up.load(Ordering::SeqCst), "the helper is gone");
+    assert!(h.timer.list().unwrap().is_empty());
+    let v = view(ask(&c, Request::PowerWakes).unwrap());
+    assert!(
+        matches!(v.rows[..], [ref row] if row.state == RowState::NeedsHelper),
+        "{:?}",
+        v.rows
+    );
+}
+
+/// A removal that came to nothing leaves everything as it was.
+#[test]
+fn a_helper_that_stays_has_its_wakes_again() {
+    let h = Harness::start_with_helper(Arc::new(AtomicBool::new(true)), false);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    let before = h.timer.list().unwrap();
+    helper(&c, HelperAction::TurnOff).unwrap_err();
+    assert_eq!((h.timer.list().unwrap(), before.len()), (before, 1));
+}
+
+/// Whoever plans a wake while the helper goes gets it with the next helper: this one would leave it behind.
+#[test]
+fn a_schedule_made_while_the_helper_goes_is_not_set_through_it() {
+    let h = Harness::start_with_helper(Arc::new(AtomicBool::new(true)), true);
+    let c = h.client();
+    h.allow(&c, true);
+    let shared = h.shared();
+    let set_meanwhile = shared.wakes.without_any(&shared, true, || {
+        set(&c, input("Morning")).unwrap();
+        Ok(h.timer.list().unwrap())
+    });
+    assert!(set_meanwhile.unwrap().is_empty());
+}
+
+/// Nothing is said to be gone that isn't.
+#[test]
+fn a_wake_that_the_system_keeps_is_said_when_the_helper_goes() {
+    let up = Arc::new(AtomicBool::new(true));
+    let h = Harness::start_with_helper(up.clone(), true);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    h.timer.keeps.store(true, Ordering::SeqCst);
+    let e = helper(&c, HelperAction::TurnOff).unwrap_err();
+    assert!(e.contains("The helper is gone, but a planned wake may still be set"), "{e}");
+    assert!(!up.load(Ordering::SeqCst));
+    // Nobody can take it away now, and that stays the answer.
+    assert_eq!(helper(&c, HelperAction::TurnOff).unwrap_err(), e);
+}
+
+/// A schedule that was made without the helper is set when the helper comes.
+#[test]
+fn the_helper_sets_what_was_planned_before_it_came() {
+    let up = Arc::new(AtomicBool::new(false));
+    let h = Harness::start_with_helper(up.clone(), true);
+    let c = h.client();
+    h.allow(&c, true);
+    set(&c, input("Morning")).unwrap();
+    assert!(h.timer.list().unwrap().is_empty());
+    up.store(true, Ordering::SeqCst);
+    helper(&c, HelperAction::TurnOn).unwrap();
+    assert_eq!(h.timer.list().unwrap().len(), 1);
 }

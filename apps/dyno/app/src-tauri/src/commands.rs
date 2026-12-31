@@ -4,13 +4,14 @@
 
 use crate::dto::{CommandError, ErrorCode};
 use crate::front::{Desk, SaveAs};
-use crate::link::{Agent, AgentLink};
+use crate::link::{Agent, AgentLink, AgentRun};
 use crate::shell::Shell;
 use dyno_core::bench::export::ExportFormat;
 use dyno_core::extras::software::InventoryFormat;
-use dyno_core::protocol::{LiveDetail, Reply, Request};
+use dyno_core::protocol::{Reply, Request};
+use dyno_core::read_at::Wants;
 use dyno_core::report::ReportFormat;
-use dyno_core::widgets::popover_values::{Navigate, WidgetActionId};
+use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues, WidgetActionId};
 use dyno_core::widgets::{DynoSurface, SurfaceEdit};
 use paddock_widgets::{PreviewReply, PreviewRequest, Previews};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,11 +33,14 @@ pub fn allowed(request: &Request) -> Result<(), CommandError> {
         Request::DiagnosticsFiles => Err(CommandError::bad(
             "Use Report a problem: it redacts the files and shows them before saving.",
         )),
-        // The layouts and the popup's values have functions of their own; the shell keeps the popup's values.
-        Request::WidgetLayout { .. } | Request::EditWidgetLayout { .. } | Request::PopoverValues { .. } => {
-            Err(CommandError::bad("Use the widget commands for layouts and the popup's values."))
+        // These have functions of their own: the previews need the dashboard's arrangement, an edit needs its revision, and the shell
+        // keeps the popup's values.
+        Request::WidgetLayout {
+            surface: DynoSurface::Dashboard,
         }
-        // The wish for live detail belongs to a window ([`Commands::watch`]).
+        | Request::EditWidgetLayout { .. }
+        | Request::PopoverValues { .. } => Err(CommandError::bad("Use the widget commands for layouts and the popup's values.")),
+        // The wish for live detail belongs to a window ([`AgentLink::wish`]).
         Request::Subscribe { .. } => Err(CommandError::bad(
             "A window says which readings it shows; it does not subscribe itself.",
         )),
@@ -70,32 +74,31 @@ impl Commands {
         }
     }
 
-    /// The window `label` shows readings in this `detail` from now on.
-    ///
-    /// # Errors
-    /// The agent did not take the wish.
-    pub fn watch(&self, label: &str, detail: LiveDetail) -> Result<(), CommandError> {
-        self.link.set_detail(label, detail)
-    }
-
-    /// The window `label` was closed: it wants no readings any more.
-    pub fn closed(&self, label: &str) {
-        self.link.drop_window(label);
-    }
-
     /// Runs one request against the agent and waits for the answer. An address that the agent made ("Look up IP", "Search the web",
     /// "Search this hash on VirusTotal") is opened in the browser, and the answer is [`Reply::Ok`]: Dyno fetches nothing itself.
     ///
     /// # Errors
     /// The request is refused, the agent did not answer, or what the answer asks for did not work.
     pub fn ask(&self, request: Request) -> Result<Reply, CommandError> {
+        self.ask_as(request, Wants::WhatIsKept, None)
+    }
+
+    /// [`Commands::ask`] with what the asker wants. `only`: when it is this agent that would get the request.
+    ///
+    /// # Errors
+    /// As [`Commands::ask`], and when it is another one.
+    pub fn ask_as(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
         allowed(&request)?;
         check_picked(&self.picked, &request)?;
         let opens_browser = matches!(
             request,
             Request::LookupIp { .. } | Request::WebSearch { .. } | Request::VirusTotalUrl { .. }
         );
-        let reply = self.logged(request)?;
+        let saves = matches!(
+            request,
+            Request::SaveSettings { .. } | Request::UpsertAlertRule { .. } | Request::DeleteAlertRule { .. }
+        );
+        let reply = self.logged(request, wants, only)?;
         match &reply {
             Reply::Url(url) if opens_browser => {
                 self.open_in_browser(url)?;
@@ -103,19 +106,24 @@ impl Commands {
             }
             _ if opens_browser => return Err(CommandError::internal("The agent did not return a web address.")),
             // Saved settings drive the tray and the login items; a registration that failed is told to the person.
-            Reply::Settings(s) => self
-                .shell
-                .settings_changed(s, &self.link)
-                .map_err(|m| CommandError::new(ErrorCode::AccessDenied, m))?,
+            Reply::Settings(s) => {
+                if saves {
+                    self.shell.settings_saved(s);
+                }
+                self.shell
+                    .settings_changed(s, &self.link)
+                    .map_err(|m| CommandError::new(ErrorCode::AccessDenied, m))?;
+            }
             _ => {}
         }
         Ok(reply)
     }
 
     /// Asks the agent; an action of the person leaves its line in the log.
-    fn logged(&self, request: Request) -> Result<Reply, CommandError> {
+    fn logged(&self, request: Request, wants: Wants, only: Option<&AgentRun>) -> Result<Reply, CommandError> {
+        let call = |request| self.agent.call_as(request, wants, only);
         let Some(action) = crate::breadcrumb::describe(&request) else {
-            return self.agent.call(request);
+            return call(request);
         };
         let (id, started) = (NEXT_ACTION.fetch_add(1, Ordering::Relaxed), std::time::Instant::now());
         let saved_keys = match &request {
@@ -128,7 +136,7 @@ impl Commands {
             },
             _ => Vec::new(),
         };
-        let answer = self.agent.call(request);
+        let answer = call(request);
         let ms = started.elapsed().as_millis();
         match &answer {
             Ok(_) => crate::breadcrumb::log_end(&action, id, ms, Ok(()), &saved_keys),
@@ -211,6 +219,11 @@ impl Commands {
         self.agent.call(what.request(utf8_path(&path)?)).map(Some)
     }
 
+    /// What the popup would show now, for its preview in the settings. The popup doesn't open for it. It waits for the agent.
+    pub fn popover_preview(&self) -> PopoverSurfaceValues {
+        self.shell.popover_preview()
+    }
+
     /// Whether the agent keeps measuring after a plain Quit, asked of the system now (it can take a moment). The menus then show
     /// "Quit Dyno (keeps measuring)".
     ///
@@ -218,7 +231,7 @@ impl Commands {
     /// The system did not say.
     pub fn quit_keeps_measuring(login: &dyn crate::login::LoginSystem) -> Result<bool, CommandError> {
         login
-            .service(Default::default())
+            .service(crate::service_ops::OpCancel::only_to_look())
             .state()
             .map(crate::quit::keeps_measuring)
             .map_err(|why| CommandError::internal(format!("It is not known whether Dyno keeps measuring after Quit: {why}")))
@@ -252,6 +265,10 @@ impl crate::actions::ActionPorts for Commands {
     }
     fn restart_agent(&self) {
         self.link.retry();
+    }
+    fn reconnect(&self) {
+        self.shell.tries_again();
+        self.link.reconnect();
     }
 }
 
@@ -408,7 +425,7 @@ mod tests {
     use crate::front::Push;
     use crate::link::machine::Phase;
     use crate::shell_tests::{stage, Stage};
-    use crate::testrig::{connected_to, noted, Rig, Scripted};
+    use crate::testrig::{noted, Scripted};
     use dyno_core::disk::scan::DiskTarget;
     use dyno_core::jobs::JobSpec;
     use dyno_core::settings::Settings;
@@ -439,14 +456,6 @@ mod tests {
         }
     }
 
-    /// The commands over a running agent, wired as the app wires them.
-    fn running() -> (Commands, Rig, Stage) {
-        let stage = stage();
-        let rig = connected_to(stage.shell.clone());
-        let commands = Commands::new(rig.link.clone(), stage.shell.clone(), Arc::new(FakeDesk::default()));
-        (commands, rig, stage)
-    }
-
     fn parsed(request: serde_json::Value) -> Request {
         serde_json::from_value(request).unwrap()
     }
@@ -469,6 +478,8 @@ mod tests {
                 "asks where",
             ),
             (json!({"widgetLayout": {"surface": "dashboard"}}), "widget commands"),
+            (json!({"editWidgetLayout": {"edit": {"menuBar": "undo"}}}), "widget commands"),
+            (json!({"popoverValues": {"placements": []}}), "widget commands"),
             (json!({"subscribe": {"detail": "processes"}}), "does not subscribe"),
         ] {
             let e = d.commands.ask(parsed(request)).unwrap_err();
@@ -476,8 +487,20 @@ mod tests {
             assert!(e.message.contains(says), "{}", e.message);
         }
         assert!(d.agent.asked().is_empty());
-        d.commands.ask(Request::WhySlow).unwrap();
-        assert_eq!(d.agent.asked(), [Request::WhySlow]);
+        // The settings read these two lists. Only the dashboard's arrangement has previews that need it.
+        let free = [
+            Request::WhySlow,
+            Request::WidgetLayout {
+                surface: DynoSurface::MenuBar,
+            },
+            Request::WidgetLayout {
+                surface: DynoSurface::Popover,
+            },
+        ];
+        for request in &free {
+            d.commands.ask(request.clone()).unwrap();
+        }
+        assert_eq!(d.agent.asked(), free);
     }
 
     /// The finder and the scan of a folder look only where the person pointed in the system's dialog; a volume is one the agent listed.
@@ -595,6 +618,27 @@ mod tests {
     }
 
     /// Another name would be another file than the one the person chose.
+    /// "Read again" is a wish beside the request and gives no right.
+    #[test]
+    fn what_a_window_may_not_ask_it_may_not_ask_anew_either() {
+        let d = desktop(FakeDesk::default(), |_| Some(Reply::Ok));
+        for request in [
+            Request::Shutdown,
+            Request::DiagnosticsFiles,
+            Request::SaveInventoryReport {
+                path: "/x".into(),
+                format: InventoryFormat::Json,
+            },
+        ] {
+            let answers = [Wants::WhatIsKept, Wants::Anew].map(|wants| d.commands.ask_as(request.clone(), wants, None));
+            assert!(
+                answers.iter().all(|a| a.as_ref().is_err_and(|e| e.code == ErrorCode::BadRequest)),
+                "{request:?}"
+            );
+        }
+        assert!(d.agent.asked().is_empty());
+    }
+
     #[test]
     fn a_place_that_is_not_unicode_is_refused_not_altered() {
         assert_eq!(utf8_path(Path::new("report.md")).unwrap(), "report.md");
@@ -652,11 +696,11 @@ mod tests {
     /// Saved settings drive the tray and the login items, and a registration that is refused is the answer to the save.
     #[test]
     fn saved_settings_reach_the_shell() {
-        let off = Settings {
-            launch_at_login: false,
+        let on = Settings {
+            launch_at_login: true,
             ..Settings::default()
         };
-        let saved = off.clone();
+        let saved = on.clone();
         let d = desktop(FakeDesk::default(), move |_| Some(Reply::Settings(Box::new(saved.clone()))));
         d.stage
             .shell
@@ -666,7 +710,7 @@ mod tests {
         d.commands.ask(Request::Settings).unwrap();
         wait_until("the login item changes", || noted(&d.stage.login.log).len() > before);
         // After Quit has begun the switch can't change any more; the save says so.
-        let d = desktop(FakeDesk::default(), move |_| Some(Reply::Settings(Box::new(off.clone()))));
+        let d = desktop(FakeDesk::default(), move |_| Some(Reply::Settings(Box::new(on.clone()))));
         d.stage
             .shell
             .settings_changed(&Settings::default(), &crate::testrig::idle_link(d.stage.tmp.path()))
@@ -724,7 +768,7 @@ mod tests {
         let d = desktop(FakeDesk::default(), |_| {
             Some(Reply::PopoverValues(dyno_core::widgets::JsonOnLink(vec![])))
         });
-        let _ = d.stage.shell.popover_opened();
+        d.stage.shell.popover_shown(true);
         assert!(!d.stage.shell.popover_refresh_wanted(), "everything was asked for");
         d.commands
             .run_widget_action(&WidgetActionId::Retry(paddock_widgets::PlacementId::new("cpu-memory").unwrap()))
@@ -746,17 +790,6 @@ mod tests {
         commands.run_widget_action(&WidgetActionId::RestartAgent).unwrap();
         wait_until("an agent is started", || now().child.is_some());
         link.quit();
-    }
-
-    /// A window that shows readings raises what the agent sends, and the last one that closes lowers it again.
-    #[test]
-    fn a_window_asks_for_readings_until_it_is_closed() {
-        let (commands, rig, _stage) = running();
-        commands.watch("main", LiveDetail::Processes).unwrap();
-        assert_eq!(rig.link.wanted_detail(), LiveDetail::Processes);
-        commands.closed("main");
-        assert_eq!(rig.link.wanted_detail(), LiveDetail::Tray);
-        assert!(commands.ask(Request::Settings).is_ok(), "the requests go to the same agent");
     }
 
     #[test]

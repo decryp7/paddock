@@ -17,7 +17,7 @@ use paddock_window::bounds::{Restored, SavedBounds};
 use paddock_window::places::place_for;
 use paddock_workbench::layout::{FILE_NAME, LayoutStore};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -105,6 +105,20 @@ pub(crate) fn get(name: &str, cx: &App) -> Option<Value> {
             None
         }
     }
+}
+
+/// What [`remember`] stored under this name, in this run or an earlier one.
+pub fn remembered(name: &str, cx: &App) -> Option<Map<String, Value>> {
+    match get(&format!("choice:{name}"), cx)? {
+        Value::Object(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// Stores a small choice that a person made on a page, such as which of two views it shows. What the settings page shows belongs into the
+/// settings.
+pub fn remember(name: &str, value: Map<String, Value>, cx: &mut App) {
+    store(&format!("choice:{name}"), Value::Object(value), cx);
 }
 
 /// Reads this part with `source` from now on.

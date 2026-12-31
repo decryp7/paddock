@@ -251,6 +251,26 @@ impl Icon for Native {
             .any(|s| s.face.item.as_deref() == Some(item) && has_place(&s.icon))
     }
 
+    fn forget_refused(&self) -> bool {
+        // While the taskbar starts again no icon has a place, and `tray-icon` brings them all back by itself.
+        if !has_taskbar() {
+            return false;
+        }
+        let mut shown = self.shown.borrow_mut();
+        let before = shown.len();
+        shown.retain(|s| {
+            let there = has_place(&s.icon);
+            if !there {
+                log::warn!(
+                    "the taskbar doesn't show the tray icon {:?}",
+                    self.pictures.name(s.face.item.as_deref())
+                );
+            }
+            there
+        });
+        shown.len() != before
+    }
+
     fn remove(&self) {
         // macOS takes the icons of a program that ends away by itself. When the program does it, AppKit forgets their places.
         #[cfg(windows)]

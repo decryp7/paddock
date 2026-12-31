@@ -12,11 +12,11 @@
 
 use crate::helper_first::{HelperCalls, HelperFirst, HelperPort, HelperReading, ReadClass};
 use crate::helper_link::CallError;
-use dyno_core::helper_counters::{CounterAnswer, CounterValue, EnergyDomain};
+use dyno_core::helper_counters::{CounterAnswer, CounterValue, EnergyDomain, NO_MAC_TEMPERATURES};
 use dyno_core::helper_policy::RequestKind;
 use dyno_core::helper_requests::{CounterId, CounterQuery, RequestClass};
 use dyno_core::metrics::{Fan, Reading, SystemSample, Temperature};
-use dyno_core::ports::SystemSensors;
+use dyno_core::ports::{PlatformError, SystemSensors};
 use dyno_core::power::energy::{cpu_package_domains, CpuEnergyMeter};
 use dyno_core::read_via::{sentence, ReadVia};
 use dyno_core::time::{LocalZone, Timestamp};
@@ -239,8 +239,9 @@ impl HelperClimate {
                     Reading::Available(_) => String::new(),
                 };
                 View {
-                    temperatures: Reading::Unavailable(why.clone()),
-                    temperatures_via: via.clone(),
+                    // The helper has none either, so nobody turns it on for them.
+                    temperatures: Reading::unavailable(NO_MAC_TEMPERATURES),
+                    temperatures_via: ReadVia::unavailable(NO_MAC_TEMPERATURES),
                     fans: Reading::Unavailable(why),
                     cpu_via: via,
                 }
@@ -341,10 +342,10 @@ impl HelperSensors {
 }
 
 impl SystemSensors for HelperSensors {
-    fn sample(&mut self, now: Timestamp) -> SystemSample {
-        let mut sample = self.inner.sample(now);
+    fn sample(&mut self, now: Timestamp) -> Result<SystemSample, PlatformError> {
+        let mut sample = self.inner.sample(now)?;
         self.climate.apply(&mut sample);
-        sample
+        Ok(sample)
     }
 }
 
@@ -379,8 +380,6 @@ mod tests {
             milliwatts: Some(mw),
         }])
     }
-
-    const APPLE_SILICON_NO_TEMPS: &str = "macOS reports a thermal pressure level, not temperatures, to software.";
 
     fn rig(answers: Vec<Result<dyno_core::helper_wire::HelperReply, crate::helper_link::TransportError>>, up: bool) -> HelperClimate {
         rig_net(answers, up).0
@@ -436,12 +435,12 @@ mod tests {
         let c = rig(
             vec![
                 reply(answer(
-                    CounterValue::Unavailable(APPLE_SILICON_NO_TEMPS.into()),
+                    CounterValue::Unavailable(NO_MAC_TEMPERATURES.into()),
                     CounterValue::Unavailable("No fans.".into()),
                     power(2_000),
                 )),
                 reply(answer(
-                    CounterValue::Unavailable(APPLE_SILICON_NO_TEMPS.into()),
+                    CounterValue::Unavailable(NO_MAC_TEMPERATURES.into()),
                     CounterValue::Unavailable("No fans.".into()),
                     power(4_000),
                 )),
@@ -457,8 +456,8 @@ mod tests {
         assert_eq!(c.cpu_energy().1, ReadVia::Helper);
         let mut sample = blank();
         let via = c.apply(&mut sample);
-        assert_eq!(via, ReadVia::unavailable(APPLE_SILICON_NO_TEMPS));
-        assert_eq!(sample.temperatures, Reading::Unavailable(APPLE_SILICON_NO_TEMPS.into()));
+        assert_eq!(via, ReadVia::unavailable(NO_MAC_TEMPERATURES));
+        assert_eq!(sample.temperatures, Reading::Unavailable(NO_MAC_TEMPERATURES.into()));
         assert_eq!(c.live_via(), via);
     }
 
@@ -490,9 +489,8 @@ mod tests {
         let c = rig(vec![], false);
         c.refresh(T0, &UTC);
         let mut sample = blank();
-        let via = c.apply(&mut sample);
-        assert!(matches!(via, ReadVia::NeedsHelper { .. }), "{via:?}");
-        assert!(sample.temperatures.value().is_none());
+        assert_eq!(c.apply(&mut sample), ReadVia::unavailable(NO_MAC_TEMPERATURES));
+        assert_eq!(sample.temperatures, Reading::Unavailable(NO_MAC_TEMPERATURES.into()));
         let (days, cpu_via) = c.cpu_energy();
         assert!(days.is_empty() && matches!(cpu_via, ReadVia::NeedsHelper { .. }));
     }
