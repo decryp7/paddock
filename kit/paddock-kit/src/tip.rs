@@ -2,9 +2,12 @@
 
 use crate::theme::{Contrast, Theme};
 use gpui::prelude::FluentBuilder;
-use gpui::{AnyView, App, InteractiveElement, ParentElement, SharedString, Styled, Window, div};
+use gpui::{AnyView, App, InteractiveElement, ParentElement, SharedString, Styled, Window, div, px};
 #[expect(clippy::disallowed_types, reason = "the one place that makes them")]
 use gpui_kit::component::tooltip::Tooltip;
+
+/// The widest a hint is, in pixels: about 60 letters. A longer text goes on in the next line.
+const WIDEST: f32 = 360.0;
 
 /// For `tooltip`: this text.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
@@ -18,7 +21,7 @@ pub(crate) fn named(name: &'static str, text: impl Into<SharedString>) -> impl F
         let (text, look) = (text.clone(), Theme::get(cx));
         let edge = (look.look.contrast == Contrast::More).then_some(look.colors.border_strong);
         #[expect(clippy::disallowed_types, reason = "the one place that makes them")]
-        let tip = Tooltip::element(move |_, _| div().debug_selector(|| name.into()).child(text.clone()));
+        let tip = Tooltip::element(move |_, _| div().debug_selector(|| name.into()).max_w(px(WIDEST)).child(text.clone()));
         tip.when_some(edge, |tip, edge| tip.border_color(edge)).build(window, cx)
     }
 }

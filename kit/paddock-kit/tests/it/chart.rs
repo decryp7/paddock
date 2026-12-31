@@ -484,6 +484,51 @@ fn small_charts_say_what_is_not_known(cx: &mut TestAppContext) {
     assert!(page.shows("whole-text"));
 }
 
+/// A number that is cut off is read as another one.
+#[gpui::test]
+fn a_narrow_place_cuts_no_number_of_a_bar(cx: &mut TestAppContext) {
+    struct Narrow;
+    impl Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bars = vec![Bar::new("Mail", 1011.0, "1,011 MB"), Bar::new("Browser", 987.0, "987 MB")];
+            div().w(px(172.0)).overflow_hidden().child(Bars::new("bars", bars))
+        }
+    }
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let page = Page::new("narrow", open(&cx, |_| Narrow).into(), &cx);
+    for number in ["1,011 MB", "987 MB"] {
+        assert!(
+            page.bounds(number).unwrap().right() <= px(172.0),
+            "{number}: {:?}",
+            page.bounds(number)
+        );
+    }
+}
+
+/// The hints of all parts are made in one place; these belong to bars. A path is one long word.
+#[gpui::test]
+fn a_long_hint_goes_on_in_the_next_line(cx: &mut TestAppContext) {
+    struct Long;
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let more = "more is known of this one than fits in one line of a window; ".repeat(5);
+            let path = "/a/folder/in/a/folder".repeat(12);
+            let bars = vec![Bar::new("Mail", 1.0, "12 %").more(more), Bar::new(path, 1.0, "13 %")];
+            div().w(px(500.0)).child(Bars::new("bars", bars))
+        }
+    }
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let page = Page::new("long", open(&cx, |_| Long).into(), &cx);
+    let name = page.bounds("bars").unwrap().size.height / 4.0;
+    for (hint, x, y) in [("bar-more", 0.0, -f32::from(name)), ("whole-text", -200.0, f32::from(name))] {
+        page.point_at("bars", x, y);
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let place = page.bounds(hint).unwrap_or_else(|| panic!("no {hint}"));
+        assert!(place.size.width <= px(360.0) && place.size.height > px(60.0), "{hint}: {place:?}");
+    }
+}
+
 #[test]
 fn values_are_written_with_their_unit() {
     let region = Region::new("en-GB").unwrap();
