@@ -295,13 +295,13 @@ impl Network {
 
     fn chose(&mut self, _: Entity<Table<List>>, event: &Event<Key>, cx: &mut Context<Self>) {
         match event {
-            Event::Selected(Key::Socket(id)) => self.show(id, cx),
+            Event::Selected(Key::Socket(id)) | Event::Opened(Key::Socket(id)) => self.show(id, cx),
             Event::Selected(Key::Group(_)) => {
                 self.shown = None;
                 cx.notify();
             }
             Event::Opened(Key::Group(of)) => self.folds(cx, |model| model.toggle(of)),
-            Event::Opened(Key::Socket(_)) | Event::Sorted(_) | Event::Columns | Event::Retry => {}
+            Event::Sorted(_) | Event::Columns | Event::Retry => {}
         }
     }
 

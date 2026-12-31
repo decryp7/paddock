@@ -841,9 +841,13 @@ mod in_a_window {
     #[gpui::test]
     fn the_keyboard_goes_back_to_the_list(cx: &mut TestAppContext) {
         let (_stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
-        main.click("row-1").press("escape");
-        assert!(!main.shows("socket-copy") && main.has_keyboard());
+        main.click("row-1").press("tab").press("enter");
+        assert!(!main.shows("socket-copy"), "Tab leads into the panel, to its close button");
+        // The list hears the keys again without a click.
         main.press("enter");
+        assert!(main.shows("socket-copy"));
+        main.press("escape");
+        assert!(!main.shows("socket-copy") && main.has_keyboard());
         main.click("row-1").click("socket-close");
         assert!(!main.shows("socket-copy") && main.has_keyboard());
     }
