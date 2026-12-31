@@ -84,7 +84,7 @@ struct Run {
 enum State {
     Begins,
     Runs(Entity<One>),
-    Ended(Live<WolOutcome>),
+    Ended(Box<Live<WolOutcome>>),
     Cancelled,
     Failed(String),
 }
@@ -156,7 +156,7 @@ impl Devices {
                         Some(answer) => {
                             let mut brought = Live::counting(Counts::Once);
                             brought.came(answer);
-                            State::Ended(brought)
+                            State::Ended(Box::new(brought))
                         }
                     }
                 }
