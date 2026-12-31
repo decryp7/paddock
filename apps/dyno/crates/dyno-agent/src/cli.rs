@@ -317,8 +317,8 @@ enum Taken {
     Waits,
 }
 
-/// Waits until nobody holds the data folder. `false`: a signal came first. It has no other end: the service manager that started this
-/// agent ends it when it isn't wanted any more.
+/// Waits until nobody holds the data folder. `false`: a signal came first, or the program's file was replaced, and the service manager starts
+/// the new one. It has no other end: the service manager ends it when it isn't wanted any more.
 fn waits_its_turn(dirs: &Dirs) -> bool {
     let held = || crate::instance::is_held_now(dirs);
     if !held() {
@@ -326,7 +326,13 @@ fn waits_its_turn(dirs: &Dirs) -> bool {
     }
     let holder = Discovery::read(&dirs.discovery()).map_or(0, |d| d.pid);
     log::info!(HolderPid = holder, ElapsedMs = crate::logging::elapsed_ms(); "Agent waits: another agent holds the data folder");
-    while held() {
+    let is_old = || crate::build_id::own_file().is_some_and(crate::build_id::OwnFile::has_changed);
+    // Asked once more when the other one has ended: it often ends because the files were replaced.
+    while held() || is_old() {
+        if is_old() {
+            log::info!(Reason = "the program's file was replaced", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
         if SIGNALLED.load(Ordering::SeqCst) {
             log::info!(Reason = "signal", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
             return false;
@@ -356,6 +362,7 @@ fn run(taken: Taken) -> Result<(), StartError> {
         Version = env!("CARGO_PKG_VERSION");
         "Agent starting"
     );
+    crate::build_id::own_file();
     install_signal_handlers();
     spawn_signal_watch();
     let root = dirs.root().to_path_buf();

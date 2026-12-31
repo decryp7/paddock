@@ -184,8 +184,10 @@ code 3, and `KeepAlive` started the next one. The hand-over covers only an agent
 - The login service's definition (the bundled plist, the plist that `service install` writes, the systemd unit) starts `run --wait`. While another
   agent holds the data folder this one waits, looks at the lock twice a second and opens nothing. It takes over when the other one ends, without
   waiting for `ThrottleInterval` or `RestartSec`. The service manager's TERM ends the wait.
+- It remembers its own file from before the wait. When an update replaces that file meanwhile, it ends with code 0 instead of taking over, and the
+  service manager starts the new program.
 - The app's own agent (`run`) is refused as before, with code 3, and the app then connects to the one that runs.
 - A Windows `Run` entry starts once at logon and never again, so it keeps `run`.
 
 Considered: `KeepAlive` only after a failure (`SuccessfulExit` false, `Restart=on-failure`), with code 0 for the refused one. It would stop the
-repeating, and then nobody would take over when the app's agent ends. Tests: `tests/term.rs`, the three about the service's agent.
+repeating, and then nobody would take over when the app's agent ends. Tests: `tests/term.rs`, the four about the service's agent.
