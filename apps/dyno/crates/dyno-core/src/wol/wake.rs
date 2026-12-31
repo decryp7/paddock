@@ -149,6 +149,9 @@ pub struct WolOutcome {
     pub timed_out: bool,
     /// Cancel ended it.
     pub cancelled: bool,
+    /// Why no look could see whether it answers. `None`: at least one could, or nobody looked.
+    #[serde(default)]
+    pub unseen: Option<String>,
     /// The result in words.
     pub message: String,
 }
@@ -189,6 +192,8 @@ pub struct Observation {
     pub ping_ok: bool,
     /// The address it appears under in the table, for a changed address.
     pub seen_ip: Option<String>,
+    /// Neither the table nor the echo said anything, and why.
+    pub blind: Option<String>,
 }
 
 /// The verdict on a look.
@@ -229,18 +234,18 @@ pub fn judge(elapsed: u32, timeout: u32, obs: &Observation, last_ip: Option<&str
 /// One look: the table first (it also gives a moved address), then an echo to the best address known.
 fn observe(ports: &WakePorts<'_>, req: &WakeRequest) -> Observation {
     let mut obs = Observation::default();
-    // A refused table is no evidence either way: the echo below still looks.
-    if let Ok(all) = ports.neighbours.neighbours() {
+    // One of the two is enough: a refused table is no evidence either way, and without an echo the table decides.
+    let table = ports.neighbours.neighbours().map(|all| {
         let mine: Vec<&Neighbour> = all.entries.iter().filter(|n| n.mac == req.mac).collect();
         obs.reachable_ip = mine.iter().find(|n| n.state == NeighbourState::Reachable).map(|n| n.ip.clone());
         obs.seen_ip = mine.first().map(|n| n.ip.clone());
-    }
-    let target = req.last_ip.clone().or_else(|| obs.seen_ip.clone());
-    if let Some(ip) = target {
-        // No echo available (an error): the table alone decides.
-        if let Ok(ok) = ports.prober.ping(&ip) {
-            obs.ping_ok = ok;
-        }
+    });
+    let echo = match req.last_ip.as_ref().or(obs.seen_ip.as_ref()) {
+        Some(ip) => ports.prober.ping(ip).map(|answered| obs.ping_ok = answered),
+        None => Err("its address is not known".into()),
+    };
+    if let (Err(table), Err(echo)) = (table, echo) {
+        obs.blind = Some(format!("{table}; {echo}"));
     }
     obs
 }
@@ -256,12 +261,15 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
             elapsed_secs,
             timed_out,
             cancelled,
+            unseen: None,
             message: String::new(),
         };
         o.message = outcome_message(&o);
         o
     };
     let timeout = req.test_timeout_secs;
+    let mut unseen = None;
+    let mut could_see = false;
     if let Some(timeout) = timeout {
         pacer.progress(WakePhase::Checking, 0, None);
         let obs = observe(ports, req);
@@ -308,9 +316,16 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
         let waited = pacer.elapsed_secs();
         pacer.progress(WakePhase::Waiting, waited, None);
         let obs = observe(ports, req);
+        could_see |= obs.blind.is_none();
+        unseen = obs.blind.clone().or(unseen);
         match judge(waited, timeout, &obs, req.last_ip.as_deref()) {
             Verdict::Answered(a) => return finish(results, Some(a), false, false, pacer),
-            Verdict::TimedOut => return finish(results, None, true, false, pacer),
+            Verdict::TimedOut => {
+                let mut o = finish(results, None, true, false, pacer);
+                o.unseen = unseen.filter(|_| !could_see);
+                o.message = outcome_message(&o);
+                return o;
+            }
             Verdict::Waiting => {}
         }
         if !pacer.pause(PROBE_EVERY_SECS) {
@@ -345,6 +360,9 @@ pub fn outcome_message(o: &WolOutcome) -> String {
             Some(e) => format!("Nothing was sent: {e}. Check that this computer is on the same network, then try again."),
             None => "Nothing was sent: no network card is connected. Connect to the network, then try again.".into(),
         };
+    }
+    if let Some(why) = &o.unseen {
+        return format!("Sent, but Dyno could not look whether it answers: {why}.");
     }
     if o.timed_out {
         return format!(
@@ -610,6 +628,7 @@ mod tests {
             reachable_ip: Some("192.0.2.40".into()),
             ping_ok: true,
             seen_ip: None,
+            blind: None,
         };
         assert_eq!(
             judge(5, 60, &obs, Some("192.0.2.40")),
@@ -638,5 +657,22 @@ mod tests {
             &mut ManualPacer::default(),
         );
         assert!(o.timed_out);
+        assert_eq!(
+            o.message,
+            "Sent, but Dyno could not look whether it answers: the fake table is unreadable; ping is not available."
+        );
+        // One of the two could look, so "No answer" is true.
+        for (nb, pr) in [
+            (FakeNeighbours::default(), FakeProber::erroring()),
+            (FakeNeighbours::failing(), FakeProber::default()),
+        ] {
+            let ports = WakePorts {
+                udp: &udp,
+                neighbours: &nb,
+                prober: &pr,
+            };
+            let o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
+            assert!(o.unseen.is_none() && o.message.starts_with("No answer in 10 s"), "{}", o.message);
+        }
     }
 }

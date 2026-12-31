@@ -144,6 +144,7 @@ mod tests {
             elapsed_secs: 3,
             timed_out: false,
             cancelled: false,
+            unseen: None,
             message: String::new(),
         }
     }
