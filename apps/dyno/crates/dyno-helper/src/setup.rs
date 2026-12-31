@@ -10,13 +10,12 @@ use crate::serve::os_of;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::HelperUser;
 use dyno_core::names::HELPER;
-use dyno_helper_service::source_check::FamilyKey;
 use dyno_helper_service::{install_in_place, install_roots, uninstall_in_place, uninstall_self_in_place};
 use paddock_env::Os;
 use paddock_service::privileged::files::FileKind;
 use paddock_service::privileged::trust::{parent_of, verify_chain, TrustPort};
 use paddock_service::privileged::trust_real::RealTrust;
-use paddock_service::privileged::{OsKnownFolders, Prepare, ProtectedFiles, RealFiles, Report};
+use paddock_service::privileged::{OsKnownFolders, Prepare, ProgramHash, ProtectedFiles, RealFiles, Report};
 use paddock_service::{RealSystem, Switch, System};
 use std::path::Path;
 
@@ -88,8 +87,8 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 ///
 /// # Errors
 /// What went wrong, with the next step.
-pub fn install(owner: HelperUser, switch: Switch) -> Result<Report, String> {
-    install_recorded(owner, None, switch)
+pub fn install(owner: HelperUser, switch: Switch, only: Option<ProgramHash>) -> Result<Report, String> {
+    install_recorded(owner, None, switch, only)
 }
 
 /// The version `config.json` names while an install runs: the one a refresh passes (what it replaces), else what is recorded
@@ -104,7 +103,7 @@ fn recorded_for_install(explicit: Option<&str>, existing: Option<String>) -> Str
 
 /// [`install`], recording `recorded` as the version in `config.json` until the install has succeeded (a refresh passes the
 /// version it replaces, so a failed refresh is tried again at the next update; a first install passes its own).
-fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -> Result<Report, String> {
+fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch, only: Option<ProgramHash>) -> Result<Report, String> {
     #[cfg(unix)]
     if !crate::sys::is_elevated() {
         return Err(
@@ -118,7 +117,6 @@ fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -
     let (host, paths) = (this_host(), helper_paths());
     // The folders come from the OS, never from the environment (an elevated process may inherit a user-writable one).
     let roots = install_roots(&OsKnownFolders).map_err(|e| e.to_string())?;
-    let verifier = FamilyKey::compiled_in();
     let recorded = || {
         // Repair: the data root and its tools and staging folders are locked first; one a user made is removed (links are
         // removed, never followed), so nothing in it is trusted. Then the configuration is written into the locked root.
@@ -146,7 +144,7 @@ fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -
                 configure,
                 &mut RealFiles,
                 &mut RealTrust,
-                &verifier,
+                only.clone(),
                 &system,
             )
             .map_err(|e| e.to_string())
@@ -221,7 +219,8 @@ pub fn refresh_decision(recorded: Option<&str>, this: &str) -> Refresh {
 /// The elevated refresh after an update (`dyno-helper refresh`, run by the installer from the newly installed copy): when the
 /// helper is installed and older than this program, installs this program over it for the owner recorded in `config.json`
 /// (the policy file and the data folder stay). Neither recorded nor registered means not installed: nothing is done and the helper is not
-/// turned on; one that the person switched off is replaced and stays off. The same trust checks as `install` apply (the program must be in its place on Windows, signed on macOS).
+/// turned on; one that the person switched off is replaced and stays off. The same trust checks as `install` apply. On macOS, where no installer runs it, it is refused, because nobody says which
+/// helper may be installed.
 ///
 /// # Errors
 /// What went wrong, with the next step; the installer logs it and carries on (a failed refresh never fails the update).
@@ -256,7 +255,7 @@ pub fn refresh() -> Result<Report, RefreshError> {
         &|| HelperConfig::load(&paths.config),
         &registered,
         &builds,
-        &mut |owner, from, switch| install_recorded(owner, Some(from), switch),
+        &mut |owner, from, switch| install_recorded(owner, Some(from), switch, None),
     )
 }
 
@@ -924,7 +923,7 @@ mod tests {
             return;
         }
         for switch in [Switch::Leave, Switch::TurnOn] {
-            assert!(install(HelperUser::Uid(1), switch).unwrap_err().contains("administrator"));
+            assert!(install(HelperUser::Uid(1), switch, None).unwrap_err().contains("administrator"));
         }
         assert!(uninstall().unwrap_err().contains("administrator"));
     }

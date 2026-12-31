@@ -2,15 +2,17 @@
 //!
 //! - `serve`: the daemon (launchd and systemd run it; a person can run it in a terminal for debugging).
 //! - `service`: the daemon under the Windows Service Control Manager.
-//! - `install --for <uid:N|sid:S-1-…> --turn-on|--leave`: the elevated installer Dyno starts after the user clicked. `--turn-on` switches the
-//!   helper on; `--leave` (an update, a repair) leaves it as the person set it and installs nothing where none is installed.
+//! - `install --for <uid:N|sid:S-1-…> --turn-on|--leave [--sha256 <n>]`: the elevated installer Dyno starts after the user clicked. `--turn-on`
+//!   switches the helper on; `--leave` (an update, a repair) leaves it as the person set it and installs nothing where none is installed. On macOS
+//!   Dyno names the SHA-256 of the one helper that it was built with.
 //! - `refresh`: the installer's step after an update (family ADR 0053, Dyno ADR 0027 H1): when the helper is installed and older
 //!   than this program, install this program in its place, keeping the recorded owner, the policy, the data and whether it is switched on.
 //! - `uninstall`: removes the helper (elevated, for when the daemon cannot be asked).
 
 use dyno_core::helper_wire::HelperUser;
 use dyno_core::names::HELPER;
-use dyno_helper_service::{LEAVE_FLAG, OWNER_FLAG, TURN_ON_FLAG};
+use dyno_helper_service::{LEAVE_FLAG, OWNER_FLAG, SHA256_FLAG, TURN_ON_FLAG};
+use paddock_service::privileged::ProgramHash;
 use paddock_service::Switch;
 
 /// What the program was asked to do.
@@ -26,6 +28,8 @@ pub enum Command {
         owner: HelperUser,
         /// Whether to switch it on.
         switch: Switch,
+        /// The one program that may be installed. macOS needs it.
+        only: Option<ProgramHash>,
     },
     /// Replace an installed, older helper by this program (after an update); does nothing when none is installed.
     Refresh,
@@ -37,7 +41,7 @@ pub enum Command {
     SelfTest,
 }
 
-const USAGE: &str = "serve | service | install --for <uid:N|sid:S-1-…> --turn-on|--leave | refresh | uninstall | --self-test | --version";
+const USAGE: &str = "serve | service | install --for <uid:N|sid:S-1-…> --turn-on|--leave [--sha256 <64 hex digits>] | refresh | uninstall | --self-test | --version";
 
 fn usage() -> String {
     format!("usage: {} {USAGE}", HELPER.program)
@@ -53,14 +57,15 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("uninstall") if it.next().is_none() => Ok(Command::Uninstall),
         Some("--version" | "version") if it.next().is_none() => Ok(Command::Version),
         Some("--self-test") if it.next().is_none() => Ok(Command::SelfTest),
-        Some("install") => match (it.next(), it.next(), it.next(), it.next()) {
-            (Some(OWNER_FLAG), Some(owner), Some(TURN_ON_FLAG), None) => Ok(Command::Install {
+        Some("install") => match it.collect::<Vec<_>>().as_slice() {
+            [OWNER_FLAG, owner, how @ (TURN_ON_FLAG | LEAVE_FLAG), rest @ ..] => Ok(Command::Install {
                 owner: HelperUser::parse(owner)?,
-                switch: Switch::TurnOn,
-            }),
-            (Some(OWNER_FLAG), Some(owner), Some(LEAVE_FLAG), None) => Ok(Command::Install {
-                owner: HelperUser::parse(owner)?,
-                switch: Switch::Leave,
+                switch: if *how == TURN_ON_FLAG { Switch::TurnOn } else { Switch::Leave },
+                only: match rest {
+                    [] => None,
+                    [SHA256_FLAG, sha256] => Some(sha256.parse().map_err(|why| format!("What stands behind {SHA256_FLAG} {why}. {}", usage()))?),
+                    _ => return Err(usage()),
+                },
             }),
             _ => Err(format!(
                 "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). Quit Dyno, open it again and try once more. {}",
@@ -190,7 +195,7 @@ pub fn run(command: Command) -> i32 {
         }
         Command::Serve => return serve(paddock_service::Hosting::Foreground),
         Command::Service => return serve(paddock_service::Hosting::ServiceManager),
-        Command::Install { owner, switch } => crate::setup::install(owner, switch).map(|r| report("install", &r)),
+        Command::Install { owner, switch, only } => crate::setup::install(owner, switch, only).map(|r| report("install", &r)),
         Command::Refresh => return refreshed(&crate::setup::refresh(), &crate::setup::log_failure),
         Command::Uninstall => crate::setup::uninstall().map(|r| removed(&r, &crate::setup::log_failure)),
     };
@@ -243,16 +248,29 @@ mod tests {
             parse(&args(&["install", "--for", "uid:501", "--turn-on"])),
             Ok(Command::Install {
                 owner: HelperUser::Uid(501),
-                switch: Switch::TurnOn
+                switch: Switch::TurnOn,
+                only: None
             })
         );
         assert_eq!(
             parse(&args(&["install", "--for", "sid:S-1-5-21-1", "--leave"])),
             Ok(Command::Install {
                 owner: HelperUser::Sid("S-1-5-21-1".into()),
-                switch: Switch::Leave
+                switch: Switch::Leave,
+                only: None
             })
         );
+        let sha256 = "0123456789abcdef".repeat(4);
+        let with = |more: &[&str]| parse(&args(&[&["install", "--for", "uid:501", "--turn-on"], more].concat()));
+        assert!(matches!(with(&["--sha256", &sha256]), Ok(Command::Install { only: Some(it), .. }) if it.to_string() == sha256));
+        for wrong in [
+            &["--sha256"][..],
+            &["--sha256", "abc"],
+            &["--sha256", &sha256, "x"],
+            &["x", &sha256],
+        ] {
+            assert!(with(wrong).is_err(), "{wrong:?}");
+        }
         assert_eq!(parse(&args(&["refresh"])), Ok(Command::Refresh));
         assert!(
             parse(&args(&["refresh", "--for", "uid:1"])).is_err(),

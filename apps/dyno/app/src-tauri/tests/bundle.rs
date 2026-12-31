@@ -3,7 +3,7 @@
 
 use dyno_core::names::{AGENT, BENCHMARKS, COMMAND, HELPER, ID, LOGIN, NAME, SHORT, WINDOW};
 use paddock_bundle::stage::{Content, Item};
-use paddock_bundle::{appimage, deb, macos, windows, Source};
+use paddock_bundle::{appimage, deb, macos, windows, Purpose, Source};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -11,6 +11,7 @@ fn source() -> Source {
     Source::open(
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/bundle.toml")),
         env!("CARGO_PKG_VERSION").parse().unwrap(),
+        Purpose::Release,
     )
     .unwrap()
 }

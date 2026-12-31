@@ -1,7 +1,7 @@
 //! The installer for Windows: NSIS's `makensis` makes it from our template `nsis/installer.nsi`, from the steps that keep an install safe
 //! (`paddock_setup::INSTALLER_INCLUDE`), and from `app.nsh`, which is written here and says what the app is.
 
-use crate::check::{Fault, Finding, Purpose, purpose_fits};
+use crate::check::{Fault, Finding, purpose_fits};
 use crate::exe;
 use crate::manifest::SETUP;
 use crate::pinned::Pinned;
@@ -135,7 +135,7 @@ pub fn prepare(
 
 /// The installer's file name.
 pub fn name(source: &Source) -> String {
-    Packaging::Setup.file_name(&source.manifest.package_name(), &source.version)
+    Packaging::Setup.file_name(&source.package_name(), &source.version)
 }
 
 /// Compares a finished installer with what `bundle.toml` says, on any system. What is in it was compared before it was packed
@@ -143,11 +143,7 @@ pub fn name(source: &Source) -> String {
 ///
 /// # Errors
 /// It can't be read. Then it is not known whether it is good.
-pub fn check(
-    installer: &Path,
-    source: &Source,
-    purpose: Purpose,
-) -> Result<Vec<Finding>, BundleError> {
+pub fn check(installer: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
     let bytes = std::fs::read(installer).map_err(unread(installer))?;
     let exe = exe::read(&bytes)
         .map_err(|why| BundleError::Refused(format!("{}: {why}", installer.display())))?;
@@ -173,7 +169,7 @@ pub fn check(
     let finding = |what| Finding::new(Fault::Version, &called, what);
     let mut found: Vec<_> = wrong.into_iter().map(finding).collect();
     found.extend(windows::version(&exe, &called, source));
-    found.extend(purpose_fits(&source.manifest, purpose));
+    found.extend(purpose_fits(source));
     Ok(found)
 }
 
