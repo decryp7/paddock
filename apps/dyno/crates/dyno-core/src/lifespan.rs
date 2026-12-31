@@ -96,6 +96,8 @@ pub struct LifeForecast {
     pub history_days: f32,
     /// How many readings were used.
     pub readings: u32,
+    /// When the newest of them was taken (one is kept every twelve hours). `None`: there is none.
+    pub last_at: Option<Timestamp>,
     /// Set when the series was cut because a different disk or battery appeared (or a counter reset) at this time.
     pub restarted_at: Option<Timestamp>,
 }
@@ -130,6 +132,10 @@ pub struct LifespanOverview {
     pub forecasts: Vec<LifeForecast>,
 }
 
+const CANNOT_ESTIMATE: &str = "Disk life cannot be estimated";
+const UNTOLD: &str = "This disk doesn't tell how far it has worn.";
+const TOLD_TOO_SELDOM: &str = "Dyno has too few readings of how far this disk has worn. It goes on reading.";
+
 /// A forecast for something the machine does not report.
 pub fn unavailable(subject: LifeSubject, name: &str, reason: &str) -> LifeForecast {
     LifeForecast {
@@ -138,13 +144,14 @@ pub fn unavailable(subject: LifeSubject, name: &str, reason: &str) -> LifeForeca
         outcome: LifeOutcome::Unavailable { reason: reason.into() },
         confidence: Confidence::Low,
         headline: match subject {
-            LifeSubject::Ssd => "Disk life cannot be estimated".into(),
+            LifeSubject::Ssd => CANNOT_ESTIMATE.into(),
             LifeSubject::Battery => "Battery life cannot be estimated".into(),
         },
         explanation: reason.into(),
         basis: vec![],
         history_days: 0.0,
         readings: 0,
+        last_at: None,
         restarted_at: None,
     }
 }
@@ -191,6 +198,8 @@ pub struct BatteryFacts<'a> {
     pub name: &'a str,
     /// The maker's rated cycles, when known.
     pub rated_cycles: Option<u32>,
+    /// Which battery it is, when the computer has several.
+    pub place: Option<crate::hardware::BatteryPlace>,
 }
 
 fn days_between(a: Timestamp, b: Timestamp) -> f64 {
@@ -341,6 +350,7 @@ pub fn ssd_life(facts: &SsdFacts<'_>, readings: &[WearPoint], now: Timestamp) ->
         basis: vec![],
         history_days: 0.0,
         readings: seg.len() as u32,
+        last_at: seg.last().map(|p| p.at),
         restarted_at: restarted,
     };
     let Some(last) = seg.last() else {
@@ -433,8 +443,10 @@ pub fn ssd_life(facts: &SsdFacts<'_>, readings: &[WearPoint], now: Timestamp) ->
         }
     }
     let Some(&(low, mid, high, spread, from)) = candidates.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+        // A drive that wears not at all has a wear counter that says so, and with enough readings that counter is a candidate.
+        let why = if last.percent_used.is_none() { UNTOLD } else { TOLD_TOO_SELDOM };
         base.outcome = if enough {
-            LifeOutcome::NoWearDetected
+            LifeOutcome::Unavailable { reason: why.into() }
         } else {
             LifeOutcome::TooLittleHistory {
                 have_days: span as f32,
@@ -442,9 +454,8 @@ pub fn ssd_life(facts: &SsdFacts<'_>, readings: &[WearPoint], now: Timestamp) ->
             }
         };
         if enough {
-            base.confidence = Confidence::Medium;
-            base.headline = "No measurable wear".into();
-            base.explanation = format!("Nothing was recorded as worn over {}.{note}", human_days(span));
+            base.headline = CANNOT_ESTIMATE.into();
+            base.explanation = format!("{why}{note}");
         } else {
             base.headline = "Not enough history for a forecast yet".into();
             base.explanation = format!(
@@ -491,20 +502,27 @@ pub fn battery_life(facts: &BatteryFacts<'_>, readings: &[CapacityPoint], now: T
         );
     };
     let span = seg.first().map_or(0.0, |f| days_between(f.at, last.at));
-    let note = restart_note(restarted, "battery");
+    let mut note = restart_note(restarted, "battery");
+    if let Some(place) = facts.place {
+        note += &format!(
+            " This is battery {} of {}. Dyno does not forecast the others.",
+            place.number, place.of
+        );
+    }
     let mut f = LifeForecast {
         subject: LifeSubject::Battery,
         name: facts.name.into(),
         outcome: LifeOutcome::NoWearDetected,
         confidence: Confidence::Low,
         headline: String::new(),
-        explanation: String::new(),
+        explanation: note.trim_start().into(),
         basis: vec![Evidence::new(
             "Holds",
             format!("{:.0}% of its original charge", last.health_percent),
         )],
         history_days: span as f32,
         readings: seg.len() as u32,
+        last_at: seg.last().map(|p| p.at),
         restarted_at: restarted,
     };
     if let Some(c) = last.cycles {
@@ -710,7 +728,7 @@ mod tests {
             matches!(f.outcome, LifeOutcome::BeyondHorizon | LifeOutcome::Remaining { .. }),
             "{f:?}"
         );
-        // With neither counter, there is nothing measurable.
+        // With neither counter nobody knows, and that is not the same as no wear.
         let blank: Vec<WearPoint> = (0..30)
             .map(|i| WearPoint {
                 at: t(f64::from(i)),
@@ -719,8 +737,13 @@ mod tests {
             })
             .collect();
         let b = ssd_life(&facts(None), &blank, t(30.0));
-        assert_eq!(b.outcome, LifeOutcome::NoWearDetected);
-        assert!(b.headline.contains("No measurable"));
+        assert_eq!(b.outcome, LifeOutcome::Unavailable { reason: UNTOLD.into() });
+        assert!(!b.needs_attention());
+        // The counter came only lately.
+        let mut late = blank;
+        late.iter_mut().rev().take(3).for_each(|p| p.percent_used = Some(0.0));
+        let few = ssd_life(&facts(None), &late, t(30.0));
+        assert!(few.explanation.starts_with("Dyno has too few readings"), "{}", few.explanation);
     }
 
     #[test]
@@ -791,6 +814,7 @@ mod tests {
         BatteryFacts {
             name: "Battery",
             rated_cycles: rated,
+            place: None,
         }
     }
 
@@ -848,6 +872,25 @@ mod tests {
             battery_life(&bat(None), &nan, t(0.0)).outcome,
             LifeOutcome::Unavailable { .. }
         ));
+    }
+
+    /// Whatever the forecast says, nobody may take it for that of all batteries.
+    #[test]
+    fn one_of_several_batteries_is_named_as_such() {
+        let two = BatteryFacts {
+            place: crate::hardware::BatteryPlace::among(1, 2),
+            ..bat(None)
+        };
+        let now = t(224.0);
+        for points in [cap(8, 96.0, 0.5), cap(8, 84.0, 1.0), cap(8, 95.0, 0.0), cap(0, 99.0, 0.0)] {
+            let said = |facts: &BatteryFacts<'_>| battery_life(facts, &points, now).explanation;
+            assert!(
+                said(&two).ends_with("This is battery 1 of 2. Dyno does not forecast the others."),
+                "{}",
+                said(&two)
+            );
+            assert!(!said(&bat(None)).contains("This is battery"));
+        }
     }
 
     #[test]

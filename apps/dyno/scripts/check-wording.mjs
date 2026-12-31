@@ -32,6 +32,8 @@ export const ALLOW = [
   { file: 'crates/dyno-plugin-host/Cargo.toml', text: 'quarantine', reason: 'the plugin host stops a crashing plugin (a state of the plugin, not a change to the computer)' },
   { file: 'app/src-tauri/src/login.rs', text: 'login-default-applied', reason: 'the name of a file of Dyno\'s own: start at login was switched on once' },
   { file: 'app/src-tauri/src/login.rs', text: 'first run: ', reason: 'a log line about Dyno\'s own start at login, not a text of a window' },
+  { file: 'app/src-tauri/src/engine_settings/items/mod.rs', text: 'undo-items Undo', reason: 'the button that takes back the last change of a list in Dyno\'s own settings, nothing on the system' },
+  { file: 'app/src-tauri/src/pages/counters/view.rs', text: 'undo Undo', reason: 'the button that takes back a change of the charted counters in Dyno itself, nothing on the system' },
 ];
 
 const SKIP_DIRS = new Set(['node_modules', 'target', 'dist', '.angular', 'docs', 'diagrams', 'e2e', '.serena']);

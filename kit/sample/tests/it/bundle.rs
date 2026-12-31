@@ -1,17 +1,17 @@
 //! `bundle.toml` and the program say the same: macOS starts the one that `bundle.toml` names, and hands it the links named there. And the
 //! really built program goes into a package that has no fault.
 
-use paddock_bundle::Source;
+use paddock_bundle::{Purpose, Source};
 use paddock_sample::SPEC;
 use std::path::Path;
 
 fn source() -> Source {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("bundle.toml");
-    Source::open(&file, SPEC.version.parse().unwrap()).unwrap()
+    Source::open(&file, SPEC.version.parse().unwrap(), Purpose::Try).unwrap()
 }
 
-/// The really built programs have neither a key nor, in `paddock-setup`, the names of the app. Once `bundle.toml` doesn't say so, each of these
-/// `places` is a fault, and nothing else is.
+/// The really built programs have neither a key nor, in `paddock-setup`, the names of the app. As a release each of these `places` is a fault,
+/// and nothing else is.
 fn asked_for_a_key(found: &[paddock_bundle::check::Finding], places: &[&str]) {
     assert!(found.iter().all(|f| f.fault == paddock_bundle::check::Fault::Updates), "{found:?}");
     for place in places {
@@ -24,15 +24,19 @@ fn asked_for_a_key(found: &[paddock_bundle::check::Finding], places: &[&str]) {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_built_program_goes_into_an_app_without_a_fault() {
-    use paddock_bundle::{check, macos, stage};
+    use paddock_bundle::{Signer, check, macos, stage};
     let (mut source, folder) = (source(), paddock_testkit::tempdir());
     let app = folder.path().join(macos::folder(&source));
     let programs = Path::new(env!("CARGO_BIN_EXE_paddock-sample")).parent().unwrap();
     stage::write(&macos::items(&source).unwrap(), programs, &app).unwrap();
-    macos::seal(&app, &source).unwrap();
-    assert_eq!(check::app(&app, &source, check::Purpose::Try).unwrap(), []);
-    source.manifest.updates = true;
-    asked_for_a_key(&check::app(&app, &source, check::Purpose::Release).unwrap(), &["paddock-sample"]);
+    macos::seal(&app, &source, &Signer::Nobody).unwrap();
+    assert_eq!(check::app(&app, &source, &Signer::Nobody).unwrap(), []);
+    source.purpose = Purpose::Release;
+    // A release needs a seal that is only made in its own job, so here only the programs are asked.
+    let program = app.join("Contents/MacOS/paddock-sample");
+    let mut found = Vec::new();
+    check::start_all(&mut found, &source, &[(&program, "paddock-sample".into())]).unwrap();
+    asked_for_a_key(&found, &["paddock-sample"]);
 }
 
 /// The built programs. `paddock-setup` is the real one, so that the check sees the libraries it needs. It has no app's names and no key in it.
@@ -58,7 +62,7 @@ fn the_built_program_goes_into_a_folder_without_a_fault() {
     let package = folder.path().join("package");
     stage::write(&windows::items(&source).unwrap(), &programs, &package).unwrap();
     assert_eq!(windows::start(&package, &source).unwrap(), []);
-    source.manifest.updates = true;
+    source.purpose = Purpose::Release;
     asked_for_a_key(
         &windows::start(&package, &source).unwrap(),
         &["paddock-sample.exe", "paddock-setup.exe"],
@@ -129,7 +133,6 @@ fn bundle_toml_names_the_app_as_the_program_does() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_packages_for_linux_bring_or_name_every_library() {
-    use paddock_bundle::check::Purpose;
     use paddock_bundle::{appimage, deb, stage};
 
     let (mut source, folder) = (source(), paddock_testkit::tempdir());
@@ -138,18 +141,18 @@ fn the_packages_for_linux_bring_or_name_every_library() {
 
     stage::write(&deb::items(&source).unwrap(), programs, &place("deb")).unwrap();
     let package = deb::pack(&place("deb"), &source, folder.path()).unwrap();
-    let mut found = deb::check(&package, &source, Purpose::Try, &place("unpacked")).unwrap();
+    let mut found = deb::check(&package, &source, &place("unpacked")).unwrap();
     stage::write(&appimage::items(&source).unwrap(), programs, &place("appimage")).unwrap();
     appimage::prepare(&place("appimage"), &source).unwrap();
     found.extend(appimage::folder(&place("appimage"), &source).unwrap());
     let found: Vec<String> = found.iter().map(ToString::to_string).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
 
-    source.manifest.updates = true;
+    source.purpose = Purpose::Release;
     let package = std::fs::copy(&package, place(&deb::file_name(&source)))
         .map(|_| place(&deb::file_name(&source)))
         .unwrap();
-    let found = deb::check(&package, &source, Purpose::Release, &place("again")).unwrap();
+    let found = deb::check(&package, &source, &place("again")).unwrap();
     asked_for_a_key(&found, &["paddock-sample", "paddock-setup"]);
 }
 
@@ -157,7 +160,6 @@ fn the_packages_for_linux_bring_or_name_every_library() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_built_program_answers_from_inside_its_appimage() {
-    use paddock_bundle::check::Purpose;
     use paddock_bundle::{appimage, stage};
 
     let Some(tools) = std::env::var_os("PADDOCK_APPIMAGE_TOOLS") else {
@@ -172,7 +174,7 @@ fn the_built_program_answers_from_inside_its_appimage() {
     std::fs::create_dir(place("given")).unwrap();
     let image = appimage::pack(&place("files"), &source, &tools, &place("given")).unwrap();
 
-    let found = appimage::check(&image, &source, Purpose::Try, &place("unpacked")).unwrap();
+    let found = appimage::check(&image, &source, &place("unpacked")).unwrap();
     let found: Vec<String> = found.iter().map(ToString::to_string).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
 

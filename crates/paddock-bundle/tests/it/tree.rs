@@ -1,8 +1,8 @@
 //! What an app for macOS consists of, and writing it. Nothing here needs a Mac.
 
 use crate::support::{AGENT, MANIFEST, Try};
-use paddock_bundle::check::{Fault, Purpose, purpose_fits, tree};
-use paddock_bundle::{BundleError, Content, Item, macos, stage};
+use paddock_bundle::check::{Fault, purpose_fits, tree};
+use paddock_bundle::{BundleError, Content, Item, Purpose, macos, stage};
 use plist::Value;
 use std::collections::BTreeSet;
 
@@ -207,9 +207,9 @@ fn everybody_may_start_the_programs_and_a_link_is_refused() {
 }
 
 #[test]
-fn a_try_build_is_no_release() {
+fn a_preview_is_no_release() {
     let app = Try::new();
-    let fits = |purpose| purpose_fits(&app.source().manifest, purpose).map(|f| f.fault);
+    let fits = |purpose| purpose_fits(&app.source_for(purpose)).map(|f| f.fault);
     assert_eq!((fits(Purpose::Release), fits(Purpose::Try)), (None, None));
     app.put("bundle.toml", MANIFEST.replace("Try App", "Try Preview"));
     assert_eq!(fits(Purpose::Release), Some(Fault::Preview));

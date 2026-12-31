@@ -50,19 +50,37 @@ export function checkVersion(app, tag, read) {
     if (text == null) throw new Error(`${shared} is missing at this commit, so the version of ${tag} cannot be read`);
     return sameVersion(tag, /^\[workspace\.metadata\.paddock\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(text)?.[1], shared);
   }
-  const conf = `apps/${app}/app/src-tauri/tauri.conf.json`;
-  const confText = read(conf);
-  if (confText != null) return sameVersion(tag, JSON.parse(confText).version, 'tauri.conf.json');
-  throw new Error(`no version source for "${app}" (${conf} is missing); is "${app}" an app of this repository?`);
+  // `./dev bundle make` gives the packages the version of the same line.
+  const own = `apps/${app}/Cargo.toml`;
+  const text = read(own);
+  if (text == null) throw new Error(`no version source for "${app}" (${own} is missing); is "${app}" an app of this repository?`);
+  return sameVersion(tag, /^\[workspace\.package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(text)?.[1], own);
 }
 
 /**
- * Throws when an app has no installer to release: `apps/<app>/bundle.toml`, which describes it, is missing at the commit. A contract that is
+ * Throws unless the app's CHANGELOG.md has a part about exactly the tag's version, with a date and an entry: it is the text of the release's page
+ * (ADR 0014, amendment of 31 December 2026). `paddock_updater::release::notes` reads the same part when the release is made, which is
+ * too late to write one: the tag is there by then and never moves.
+ */
+export function checkNotes(app, tag, read) {
+  if (!app) return 'the shared packages need none';
+  const { version } = parseTag(tag);
+  const file = `apps/${app}/CHANGELOG.md`;
+  const next = `Give it a heading like "## [${version}] - 2027-01-31" with at least one entry below, land it, then request the tag`;
+  const part = read(file)?.split(/^## /m).slice(1).find((p) => p.startsWith(`[${version}]`));
+  if (part == null) throw new Error(`${file} has no part about ${version}, and it would be the text of the release's page. ${next}`);
+  const date = /^\S+ - (\d{4}-\d{2}-\d{2})\s*$/.exec(part.split('\n')[0])?.[1];
+  if (!date || !/^- \S/m.test(part)) throw new Error(`the part about ${version} in ${file} has no ${date ? 'entry' : 'date'}. ${next}`);
+  return `${file}, ${date}`;
+}
+
+/**
+ * Throws when an app has no installer to release: its `bundle.toml`, which describes it, is missing at the commit. A contract that is
  * missing too says something else: the name is no app, or the commit can't be read.
  */
 export function checkInstaller(app, read) {
   if (!app) return 'the shared packages need none';
-  const file = `apps/${app}/bundle.toml`;
+  const file = `apps/${app}/app/src-tauri/bundle.toml`;
   if (read(file) != null) return file;
   if (read(`apps/${app}/paddock.ci.json`) == null) throw new Error(`not measured: neither ${file} nor apps/${app}/paddock.ci.json can be read at this commit; is "${app}" an app of this repository, and is the commit on origin?`);
   throw new Error(`${app[0].toUpperCase()}${app.slice(1)} has no installer until its GPUI version; see 1706. (${file}, which describes the installer, is not in this commit.) Tag it when its GPUI version has landed`);
@@ -203,6 +221,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     if (have) throw new Error(`${tag} already exists on origin; a tag is never moved: bump the version and request a new tag`);
   });
   await step('version matches the tag', () => `version ${checkVersion(parsed.app, tag, read)}`);
+  await step('the changelog has the notes of the release', () => checkNotes(parsed.app, tag, read));
   // Read at the tagged commit, so a commit from before the repair stays refused.
   await step('the release unpacks no artifact', () => {
     const bad = unpackingSteps(releaseWorkflow(parsed.app, read), read);

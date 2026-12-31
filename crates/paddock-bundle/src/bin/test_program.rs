@@ -13,6 +13,9 @@ use std::path::Path;
 /// A key that this test program is said to be built with. Nobody has the other half.
 const UPDATE_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4MDcwNjA1MDQwMzAyMDEKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
 
+/// The place where a test puts the number of a helper, 64 letters as a SHA-256 has.
+const HELPER: &str = "no-number-of-a-helper-was-given---------------------------------";
+
 fn main() -> std::io::Result<()> {
     paddock_proc::guardian::run_if_requested();
     if let Some(log) = std::env::var_os("PADDOCK_STUB_LOG") {
@@ -51,6 +54,7 @@ fn main() -> std::io::Result<()> {
         let from = "https://try.test/latest.json";
         let updates = Published::new("net.example.try", Some(UPDATE_KEY), from);
         print!("{}", of_app(updates).map_err(std::io::Error::other)?);
+        println!("helper={HELPER}");
         std::process::exit(code);
     }
     Ok(())

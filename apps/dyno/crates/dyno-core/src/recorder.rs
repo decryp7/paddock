@@ -59,14 +59,14 @@ pub struct RecorderSample {
     pub memory_used: u64,
     /// Installed memory, bytes.
     pub memory_total: u64,
-    /// Disk read, bytes per second.
-    pub disk_read_bps: f64,
+    /// Disk read, bytes per second. This rate and the next three: `None` when it was not known.
+    pub disk_read_bps: Option<f64>,
     /// Disk write, bytes per second.
-    pub disk_write_bps: f64,
+    pub disk_write_bps: Option<f64>,
     /// Network received, bytes per second, all interfaces.
-    pub net_rx_bps: f64,
+    pub net_rx_bps: Option<f64>,
     /// Network sent, bytes per second, all interfaces.
-    pub net_tx_bps: f64,
+    pub net_tx_bps: Option<f64>,
     /// The busiest apps by CPU as of the last process table.
     pub top: Vec<RecorderProcess>,
 }
@@ -90,10 +90,10 @@ impl RecorderSample {
             cpu_cores: s.cpu.per_core.iter().take(MAX_CORES).copied().collect(),
             memory_used: s.memory.used,
             memory_total: s.memory.total,
-            disk_read_bps: finite(s.disk_io.read_bps),
-            disk_write_bps: finite(s.disk_io.write_bps),
-            net_rx_bps: s.network.iter().map(|n| finite(n.rx_bps)).sum(),
-            net_tx_bps: s.network.iter().map(|n| finite(n.tx_bps)).sum(),
+            disk_read_bps: s.disk_io.rates.value().map(|r| finite(r.read_bps)),
+            disk_write_bps: s.disk_io.rates.value().map(|r| finite(r.write_bps)),
+            net_rx_bps: s.network.value().map(|all| all.iter().map(|n| finite(n.rx_bps)).sum()),
+            net_tx_bps: s.network.value().map(|all| all.iter().map(|n| finite(n.tx_bps)).sum()),
             top: top
                 .into_iter()
                 .take(TOP_PROCESSES)
@@ -112,6 +112,14 @@ impl RecorderSample {
     }
 }
 
+/// The usual distance between two samples: the recorder slows down on battery and under load.
+pub fn usual_distance_ms<'a>(samples: impl IntoIterator<Item = &'a RecorderSample>) -> i64 {
+    let at: Vec<Timestamp> = samples.into_iter().map(|s| s.at).collect();
+    let mut apart: Vec<i64> = at.windows(2).map(|two| two[1].since(two[0])).collect();
+    apart.sort_unstable();
+    apart.get(apart.len() / 2).copied().unwrap_or(0).max(RESOLUTION_MS)
+}
+
 /// The ring of recent samples. Pushing evicts what is too old, too many or too big, so memory never grows.
 #[derive(Debug, Clone, Default)]
 pub struct Ring {
@@ -125,10 +133,14 @@ impl Ring {
         Ring::default()
     }
 
-    /// Adds a sample. One closer than half a second to the previous one, or older than it, is ignored.
+    /// Adds a sample. One closer than half a second to the previous one is ignored. One that is clearly older means that the clock was set
+    /// back: the samples of the other time go, or none would be added until the clock is there again.
     pub fn push(&mut self, sample: RecorderSample) {
         if let Some(last) = self.samples.back() {
-            if sample.at.since(last.at) < RESOLUTION_MS / 2 {
+            let apart = sample.at.since(last.at);
+            if apart < -RESOLUTION_MS {
+                self.clear();
+            } else if apart < RESOLUTION_MS / 2 {
                 return;
             }
         }
@@ -144,6 +156,17 @@ impl Ring {
                 break;
             }
         }
+    }
+
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        *self = Ring::new();
+    }
+
+    /// How old the newest sample is, when it is too old to stand for this moment: more than five of the usual distances, ten seconds at least.
+    pub fn is_behind(&self, now: Timestamp) -> Option<i64> {
+        let age = now.since(self.samples.back()?.at).abs();
+        (age > (5 * usual_distance_ms(&self.samples)).max(10_000)).then_some(age)
     }
 
     /// How many samples are held.
@@ -276,7 +299,7 @@ pub fn auto_capture_allowed(last: Option<Timestamp>, now: Timestamp) -> bool {
 mod tests {
     use super::*;
     use crate::metrics::fixtures::sample;
-    use crate::metrics::NetworkSample;
+    use crate::metrics::{DiskRates, NetworkSample, Reading};
 
     fn group(name: &str, cpu: f32) -> AppGroup {
         AppGroup {
@@ -284,6 +307,7 @@ mod tests {
             name: name.into(),
             exe: None,
             pids: vec![1],
+            started: None,
             cpu: crate::process::Measured::Value(cpu),
             memory: crate::process::Measured::Value(1 << 20),
             disk_bps: crate::process::Measured::Value(0.0),
@@ -300,7 +324,7 @@ mod tests {
     #[test]
     fn a_sample_keeps_the_busiest_apps_and_sums_the_network() {
         let mut s = sample(5);
-        s.network = vec![
+        s.network = Reading::Available(vec![
             NetworkSample {
                 name: "a".into(),
                 rx_bps: 10.0,
@@ -311,16 +335,53 @@ mod tests {
                 rx_bps: f64::NAN,
                 tx_bps: -4.0,
             },
-        ];
-        s.disk_io.read_bps = f64::INFINITY;
+        ]);
+        s.disk_io.rates = Reading::Available(DiskRates {
+            read_bps: f64::INFINITY,
+            write_bps: 0.0,
+        });
         let groups: Vec<AppGroup> = (0..8).map(|i| group(&format!("{}{i}", "n".repeat(80)), i as f32)).collect();
         let r = RecorderSample::from_system(&s, &groups);
-        assert_eq!((r.net_rx_bps, r.net_tx_bps, r.disk_read_bps), (10.0, 1.0, 0.0));
+        assert_eq!((r.net_rx_bps, r.net_tx_bps, r.disk_read_bps), (Some(10.0), Some(1.0), Some(0.0)));
         assert_eq!(r.top.len(), TOP_PROCESSES);
         assert_eq!(r.top[0].cpu, 7.0);
         assert_eq!(r.top[0].name.chars().count(), MAX_NAME);
         assert_eq!(r.cpu_cores.len(), s.cpu.per_core.len());
         assert!(r.estimated_bytes() > 96);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_begins_a_new_ring() {
+        let mut ring = Ring::new();
+        for s in [100_000, 101_000, 100_800] {
+            ring.push(at(s));
+        }
+        assert_eq!(ring.len(), 2, "a little back is jitter");
+        ring.push(at(50_000));
+        ring.push(at(51_000));
+        let times: Vec<i64> = ring.samples().iter().map(|s| s.at.millis()).collect();
+        assert_eq!(times, [50_000, 51_000]);
+        assert_eq!(ring.bytes(), 2 * at(0).estimated_bytes());
+    }
+
+    #[test]
+    fn the_newest_sample_stands_for_now_as_long_as_the_distance_says() {
+        let ring = |each: i64| {
+            let mut ring = Ring::new();
+            (0..5).for_each(|i| ring.push(at(i * each)));
+            ring
+        };
+        assert_eq!(Ring::new().is_behind(Timestamp(0)), None);
+        for (each, late, behind) in [
+            (1_000, 10_000, false),
+            (1_000, 10_001, true),
+            (1_000, -20_000, true),
+            (20_000, 100_000, false),
+            (20_000, 100_001, true),
+        ] {
+            let now = Timestamp(4 * each + late);
+            assert_eq!(ring(each).is_behind(now).is_some(), behind, "every {each} ms, {late} ms later");
+        }
     }
 
     #[test]
@@ -336,10 +397,9 @@ mod tests {
         assert_eq!(s.last().unwrap().at, Timestamp(1_999_000));
         assert_eq!(s[0].at, Timestamp(1_999_000 - WINDOW_MS));
         assert!(ring.bytes() > 0 && ring.bytes() < MAX_RING_BYTES);
-        // Samples closer than half a second, or going backwards, are ignored.
+        // Samples closer than half a second are ignored.
         let n = ring.len();
         ring.push(at(1_999_200));
-        ring.push(at(5));
         assert_eq!(ring.len(), n);
     }
 

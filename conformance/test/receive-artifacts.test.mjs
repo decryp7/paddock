@@ -1,6 +1,7 @@
 // conformance/ci/receive-artifacts.mjs: an archive of another job never chooses a path, a name or a size (ER-54).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -339,4 +340,35 @@ test('a path that leaves the folder and an unclear command line are refused', as
   for (const bad of [[], ['--artifact', 'a', '--entry', 'a=b'], ['--max-bytes', '0'], ['--max-bytes', '9', '--artifact', 'a'], ['--max-bytes', '9', '--entry', 'a=b'], ['--max-bytes', '9', '--artifact', 'a', '--entry', 'a=b', '--entry', 'a=c'], ['--max-bytes', '9', '--artifact', 'a', '--entry']]) {
     assert.throws(() => parseArgs(bad), Error, bad.join(' '));
   }
+});
+
+test('a list of hashes names the files, and one that differs from it is not taken', async () => {
+  const sum = (text) => createHash('sha256').update(text).digest('hex');
+  const line = (name, text = 'content') => `${sum(text)}  ${name}`;
+  const artifact = zip([{ name: 'An App_1.2.3~rc.1_amd64.deb' }, { name: 'notes.md', data: 'text' }]);
+  const listed = (list) => ['--max-bytes', '1000', '--artifact', 'linux', '--sums', list, '--into', 'packages'];
+  const cwd = folder();
+  const r = await receive(cwd, { linux: artifact }, listed(`${line('An App_1.2.3~rc.1_amd64.deb')}\n${line('notes.md', 'text')}\n`));
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(readdirSync(join(cwd, 'packages')).sort(), ['An App_1.2.3~rc.1_amd64.deb', 'notes.md']);
+
+  for (const [list, why] of [
+    [`${line('An App_1.2.3~rc.1_amd64.deb')}\n${line('notes.md', 'other')}`, /"notes.md" is another file than its job named/],
+    [line('An App_1.2.3~rc.1_amd64.deb'), /holds 2 entries, not the 1 expected/],
+  ]) {
+    const cwd = folder();
+    const r = await receive(cwd, { linux: artifact }, listed(list));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, why);
+    assert.deepEqual(files(cwd), [], 'nothing of it is written');
+  }
+
+  // A job that failed hands over an empty list, and a name of another job is foreign text.
+  for (const list of ['', '\n', line('../x'), line('a/b'), line('.hidden'), line(' a'), line('a '), line('a\tb'), `${line('a')}\n${line('a')}`, `${sum('a')} a`, 'a']) {
+    assert.throws(() => parseArgs(listed(list)), Error, JSON.stringify(list));
+  }
+  for (const into of ['..', '/tmp', 'a/../b', '']) {
+    assert.throws(() => parseArgs(['--max-bytes', '9', '--artifact', 'a', '--sums', line('a'), '--into', into]), Error, into);
+  }
+  assert.throws(() => parseArgs(['--max-bytes', '9', '--artifact', 'a', '--sums', line('a')]), Error, 'no folder');
 });

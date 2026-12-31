@@ -2,7 +2,8 @@
 //! existing traffic port), summed per app group. Energy impact is what the OS itself reports where it does (macOS
 //! `top -o power`); Windows and Linux have no per-process energy meter an unprivileged tool can read, and say so.
 
-use super::{clean, clip};
+use super::{clean, clip, Cut};
+use crate::metrics::not_understood;
 use crate::network_traffic::TrafficCounter;
 use crate::process::Pid;
 use serde::{Deserialize, Serialize};
@@ -26,11 +27,11 @@ pub struct EnergySample {
 pub struct AppUsageRow {
     /// The app.
     pub app: String,
-    /// Bytes received since its processes started.
+    /// Bytes received since its processes started. `None`: not measured, for none of its processes or not at all.
     pub bytes_in: Option<u64>,
-    /// Bytes sent since its processes started.
+    /// Bytes sent since its processes started. `None`: as `bytes_in`.
     pub bytes_out: Option<u64>,
-    /// Energy impact right now, summed over its processes.
+    /// Energy impact right now, summed over its processes. `None`: not measured. macOS tells it only for the busiest programs.
     pub energy_impact: Option<f32>,
 }
 
@@ -40,6 +41,8 @@ pub struct AppUsageRow {
 pub struct UsageReport {
     /// Apps, biggest first (by traffic, then energy).
     pub apps: Vec<AppUsageRow>,
+    /// How many apps with traffic or energy are not in `apps`.
+    pub left_out: u32,
     /// Why there are no byte counters.
     pub network_unavailable: Option<String>,
     /// Why there are no energy numbers.
@@ -48,8 +51,11 @@ pub struct UsageReport {
 
 /// `top -l 2 -o power -stats pid,command,power`: the rows of the **last** sample (the first one measures since boot).
 /// Each row is `pid`, a command that may hold spaces, and the power number last.
-pub fn parse_top_power(text: &str) -> Vec<EnergySample> {
-    let last = text.rsplit("PID").next().unwrap_or(text);
+///
+/// # Errors
+/// There is no such row. Something always runs, so that is no answer.
+pub fn parse_top_power(text: &str) -> Result<Vec<EnergySample>, String> {
+    let (_, last) = text.rsplit_once("PID").ok_or_else(|| not_understood("top"))?;
     let mut out = Vec::new();
     for line in last.lines().map(clean) {
         let mut parts = line.split_whitespace();
@@ -63,11 +69,15 @@ pub fn parse_top_power(text: &str) -> Vec<EnergySample> {
             out.push(EnergySample { pid, impact });
         }
     }
-    out
+    if out.is_empty() {
+        return Err(not_understood("top"));
+    }
+    Ok(out)
 }
 
-/// Sums counters and energy per app. `apps` maps each app name to its process ids.
-pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, energy: Option<&[EnergySample]>) -> Vec<AppUsageRow> {
+/// Sums counters and energy per app. An app that a list doesn't name has `None`: `nettop` lists what has sockets, and `top` is asked for the
+/// 40 processes with the highest score, so that neither says "none" of the others. `apps` maps each app name to its process ids.
+pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, energy: Option<&[EnergySample]>) -> Cut<AppUsageRow> {
     let by_pid: HashMap<Pid, &TrafficCounter> = counters.unwrap_or_default().iter().map(|c| (c.pid, c)).collect();
     let power: HashMap<Pid, f32> = energy.unwrap_or_default().iter().map(|e| (e.pid, e.impact)).collect();
     let mut rows: Vec<AppUsageRow> = apps
@@ -75,11 +85,12 @@ pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, e
         .filter_map(|(app, pids)| {
             let net: Vec<&&TrafficCounter> = pids.iter().filter_map(|p| by_pid.get(p)).collect();
             let en: Vec<f32> = pids.iter().filter_map(|p| power.get(p).copied()).collect();
+            let named = !net.is_empty();
             let row = AppUsageRow {
                 app: clip(app, 100),
-                bytes_in: counters.map(|_| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_in))),
-                bytes_out: counters.map(|_| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_out))),
-                energy_impact: energy.map(|_| en.iter().sum()),
+                bytes_in: named.then(|| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_in))),
+                bytes_out: named.then(|| net.iter().fold(0u64, |a, c| a.saturating_add(c.bytes_out))),
+                energy_impact: (!en.is_empty()).then(|| en.iter().sum()),
             };
             let quiet = row.bytes_in.unwrap_or(0) == 0 && row.bytes_out.unwrap_or(0) == 0 && row.energy_impact.unwrap_or(0.0) <= 0.0;
             (!quiet).then_some(row)
@@ -92,8 +103,7 @@ pub fn build(apps: &[(String, Vec<Pid>)], counters: Option<&[TrafficCounter]>, e
             .then(b.energy_impact.unwrap_or(0.0).total_cmp(&a.energy_impact.unwrap_or(0.0)))
             .then(a.app.cmp(&b.app))
     });
-    rows.truncate(MAX_APPS);
-    rows
+    Cut::after(rows, MAX_APPS)
 }
 
 #[cfg(test)]
@@ -116,11 +126,18 @@ bad    line here        x
 
     #[test]
     fn only_the_last_sample_counts() {
-        let e = parse_top_power(TOP);
+        let e = parse_top_power(TOP).unwrap();
+        for unread in [
+            "",
+            "garbage",
+            "PID    COMMAND          POWER\n",
+            "PID COMMAND POWER\n1 launchd many\n",
+        ] {
+            assert!(parse_top_power(unread).is_err(), "{unread}");
+        }
         assert_eq!(e.len(), 4);
         assert_eq!(e[0], EnergySample { pid: 412, impact: 12.5 });
         assert!(e.iter().all(|s| s.pid != 1));
-        assert!(parse_top_power("").is_empty());
     }
 
     fn counter(pid: u32, i: u64, o: u64) -> TrafficCounter {
@@ -140,8 +157,8 @@ bad    line here        x
             ("Quiet".to_string(), vec![5]),
         ];
         let counters = [counter(412, 100, 10), counter(413, 50, 5), counter(77, 0, 0)];
-        let energy = parse_top_power(TOP);
-        let rows = build(&apps, Some(&counters), Some(&energy));
+        let energy = parse_top_power(TOP).unwrap();
+        let rows = build(&apps, Some(&counters), Some(&energy)).rows;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].app, "Chrome");
         assert_eq!((rows[0].bytes_in, rows[0].bytes_out), (Some(150), Some(15)));
@@ -152,11 +169,31 @@ bad    line here        x
     #[test]
     fn missing_sources_leave_their_fields_empty() {
         let apps = vec![("A".to_string(), vec![1])];
-        let rows = build(&apps, None, Some(&[EnergySample { pid: 1, impact: 2.0 }]));
+        let rows = build(&apps, None, Some(&[EnergySample { pid: 1, impact: 2.0 }])).rows;
         assert_eq!(rows[0].bytes_in, None);
         assert_eq!(rows[0].energy_impact, Some(2.0));
-        let rows = build(&apps, Some(&[counter(1, 3, 4)]), None);
+        let rows = build(&apps, Some(&[counter(1, 3, 4)]), None).rows;
         assert_eq!(rows[0].energy_impact, None);
-        assert!(build(&apps, None, None).is_empty());
+        assert!(build(&apps, None, None).rows.is_empty());
+        // Both were read, and each names another app: what a list doesn't name is not known, and not 0.
+        let apps = vec![("Mail".to_string(), vec![1]), ("Player".to_string(), vec![2])];
+        let rows = build(&apps, Some(&[counter(1, 3, 4)]), Some(&[EnergySample { pid: 2, impact: 2.0 }])).rows;
+        assert_eq!(
+            (rows[0].app.as_str(), rows[0].bytes_in, rows[0].energy_impact),
+            ("Mail", Some(3), None)
+        );
+        assert_eq!(
+            (rows[1].app.as_str(), rows[1].bytes_out, rows[1].energy_impact),
+            ("Player", None, Some(2.0))
+        );
+    }
+
+    #[test]
+    fn a_list_that_was_cut_says_how_many_are_left_out() {
+        let many: Vec<_> = (1..=40).map(|pid| (format!("App {pid}"), vec![pid])).collect();
+        let counters: Vec<_> = (1..=40).map(|pid| counter(pid, u64::from(pid), 0)).collect();
+        let cut = build(&many, Some(&counters), None);
+        assert_eq!((cut.rows.len(), cut.left_out, cut.rows[0].app.as_str()), (MAX_APPS, 10, "App 40"));
+        assert_eq!(build(&many[..30], Some(&counters), None).left_out, 0);
     }
 }
