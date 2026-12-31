@@ -340,6 +340,11 @@ pub fn again(cx: &mut App) {
     });
 }
 
+/// "Try again" for the part of the readings that the administrator helper gives. The connection stays.
+pub fn ask_helper_again(cx: &App) {
+    link(cx).read(cx).started.link.try_again();
+}
+
 /// Asks the agent. `read` takes the answer apart; an answer of another kind is an error.
 pub fn ask<T: Send + 'static>(request: Request, read: fn(Reply) -> Option<T>, cx: &App) -> Task<Result<T, CommandError>> {
     let commands = link(cx).read(cx).commands.clone();

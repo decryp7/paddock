@@ -553,7 +553,7 @@ fn alarm_event_with(shared: &Shared, event: AlarmEvent, between: &dyn Fn()) -> A
 
 fn subscribe(shared: &Arc<Shared>, conn: &Conn, detail: LiveDetail) -> Answer {
     conn.detail.store(crate::agent::detail_code(detail), Ordering::Relaxed);
-    shared.wake_sampler();
+    shared.asked_for(detail);
     // Show something at once instead of waiting for the next tick.
     let live = lock(&shared.core).latest.live.clone();
     if let Some(l) = live {

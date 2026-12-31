@@ -649,7 +649,12 @@ impl AgentLink {
         self.subscribe(false);
     }
 
-    /// The one mark that the subscription is due, whatever the reason: a wish or a new connection (`anew`). The thread that reads it is
+    /// The person asks once more for what the windows have, over the same connection: the agent then asks its administrator helper again.
+    pub fn try_again(self: &Arc<Self>) {
+        self.subscribe(true);
+    }
+
+    /// The one mark that the subscription is due, whatever the reason: a wish, or a new connection or "Try again" (`anew`). The thread that reads it is
     /// started when none runs, and is the only one that asks the agent; what it fails to bring about it tries again itself.
     fn subscribe(self: &Arc<Self>, anew: bool) {
         let mut work = lock(&self.detail);
