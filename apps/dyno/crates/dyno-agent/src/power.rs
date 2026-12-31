@@ -9,7 +9,7 @@
 use crate::agent::{lock, now, Shared};
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{IdleSignals, PowerActions};
-use dyno_core::power::awake::{AwakeMachine, AwakeScope, AwakeSpec, AwakeUntil, Effect, Event, Inputs};
+use dyno_core::power::awake::{AwakeMachine, AwakeScope, AwakeSpec, Effect, Event, Inputs};
 use dyno_core::power::energy::{PowerLogEntry, PowerLogKind, ALIVE_EVERY};
 use dyno_core::power::idle::{IdleAction, IdleEffect, IdleEvent, IdleInputs, IdleMachine};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
@@ -158,28 +158,10 @@ impl PowerCentre {
         if !enabled {
             return Err("Keep awake is turned off in Settings.".into());
         }
-        let mut spec = spec;
         spec.validate()?;
         let at = now();
         let ends = {
             let core = lock(&shared.core);
-            // A program to follow is held by pid and start time (rule 53): when the caller gave only the pid, the start time
-            // comes from the process table now, and a program that is not there is refused.
-            if let AwakeUntil::WhileProcess { process } = &mut spec.until {
-                if process.started.is_none() {
-                    process.started = Some(
-                        core.latest
-                            .processes
-                            .iter()
-                            .find(|p| p.pid == process.pid)
-                            .and_then(|p| match p.started {
-                                Measured::Value(t) => Some(t),
-                                Measured::Unavailable { .. } => None,
-                            })
-                            .ok_or("That program is not running, or its start time cannot be read; choose it again.")?,
-                    );
-                }
-            }
             spec.deadline(at, core.zone.as_ref())
         };
         Ok(self.apply(shared, Event::Start { spec, ends }, at))

@@ -260,7 +260,7 @@ fn awake(agent: &dyn Agent, cmd: args::AwakeCmd, json: bool) -> Result<String, P
                         grace_secs: grace_secs(agent),
                     },
                     AwakeWhen::WhileProcess(pid) => AwakeUntil::WhileProcess {
-                        process: dyno_core::process::ProcessRef { pid, started: None },
+                        process: running(agent, pid)?,
                     },
                 },
             },
@@ -270,6 +270,20 @@ fn awake(agent: &dyn Agent, cmd: args::AwakeCmd, json: bool) -> Result<String, P
         Reply::Power(v) => Ok(data(json, &*v, || render::awake_text(&v))),
         _ => Err(unexpected()),
     }
+}
+
+/// The program that has the number now, with its start time: later the number may belong to another one.
+fn running(agent: &dyn Agent, pid: u32) -> Result<dyno_core::process::ProcessRef, Problem> {
+    let Some(processes) = agent.live(LiveDetail::Processes)?.processes else {
+        return Err(Problem::Failed("Dyno didn't say which programs run. Try again.".into()));
+    };
+    let Some(program) = processes.iter().find(|p| p.pid == pid) else {
+        let what = format!("No program with the number {pid} is among those that Dyno shows. Look the number up with: dyno snapshot");
+        return Err(Problem::Failed(what));
+    };
+    // Without a start time the agent refuses it, and says why.
+    let started = program.started.value().copied();
+    Ok(dyno_core::process::ProcessRef { pid, started })
 }
 
 /// `dyno wake`: find the saved computer by name (without case) or hardware address, start the wake job and follow it to its end.
