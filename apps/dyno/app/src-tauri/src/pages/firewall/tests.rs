@@ -88,6 +88,7 @@ fn a_firewall_that_could_not_be_read_says_only_why(cx: &mut TestAppContext) {
     stage.until("it is asked", || main.shows("The tool did not answer."));
     assert!(main.shows("macOS Application Firewall"));
     assert!(!main.shows("0\u{a0}rules.") && !main.shows("row-0"));
+    assert!(!main.shows("The rules are not known. The tool did not answer."), "once is enough");
 }
 
 /// The agent answers that it still reads. The page has a way to ask again, which gets the rules.

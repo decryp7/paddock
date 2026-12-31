@@ -469,6 +469,7 @@ mod in_a_window {
     use dyno_platform::fake::FakeOp;
     use gpui::test_support::Page;
     use gpui::TestAppContext;
+    use paddock_desktop::{dialogs, layout};
 
     fn process(pid: u32, name: &str) -> ProcessSample {
         let mut p = dyno_platform::fake::process(pid, name, 1.0);
@@ -504,6 +505,11 @@ mod in_a_window {
             s.processes = vec![process(10, "web"), process(11, "mail")];
             s.sockets = sockets;
         });
+        let main = opened(&stage);
+        (stage, main)
+    }
+
+    fn opened(stage: &Stage) -> Page {
         let main = stage.main();
         main.resize(1400.0, 900.0);
         stage.until("the agent knows the programs", || {
@@ -513,7 +519,7 @@ mod in_a_window {
         });
         main.click("network");
         stage.until("the list is there", || main.shows("row-0"));
-        (stage, main)
+        main
     }
 
     /// The page asks again every two seconds. The agent keeps its look at the system for a moment.
@@ -610,6 +616,32 @@ mod in_a_window {
         assert!(!main.shows("title-host"));
     }
 
+    /// The menu leads to the dialog with the file of this program. Nothing is sent before a click there.
+    #[gpui::test]
+    fn the_hash_is_that_of_the_programs_own_file(cx: &mut TestAppContext) {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let file = tmp.path().join("web");
+        std::fs::write(&file, "abc").unwrap();
+        let stage = Stage::new(cx);
+        stage.agent.fake.with(|s| {
+            s.processes = vec![process(10, "web")];
+            s.processes[0].exe = Some(file.to_str().unwrap().into());
+            s.sockets = vec![to(Some(10), "9.9.9.9", 443)];
+        });
+        let main = opened(&stage);
+        main.click("more-1").click("Search file hash on VirusTotal...");
+        let id = main.window().window_id();
+        let dialog = || stage.cx.read(|cx| dialogs::blocking(id, cx));
+        stage.until("the dialog is open", || dialog().is_some());
+        let page = Page::new("dialog", dialog().unwrap(), &stage.cx);
+        stage.until("the hash is there", || page.shows("hash-copy"));
+        page.click("hash-copy");
+        assert_eq!(copied(&stage).as_deref(), Some(ABC));
+        assert_eq!(stage.cx.opened_url(), None);
+        page.click("hash-close");
+    }
+
     #[gpui::test]
     fn show_process_finds_the_process(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, vec![to(Some(11), "9.9.9.9", 25)]);
@@ -687,6 +719,8 @@ mod in_a_window {
         let (stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443), to(Some(11), "8.8.8.8", 25)]);
         main.click("fold-0");
         assert!(main.shows("row-2") && !main.shows("row-3"));
+        let stored = stage.cx.read(|cx| layout::remembered("network", cx)).unwrap();
+        assert_eq!(stored["folded"], serde_json::json!([["program", "mail"]]), "for the next start");
         main.click("dashboard").click("network");
         stage.until("the list is there again", || main.shows("row-2"));
         assert!(!main.shows("row-3"));
