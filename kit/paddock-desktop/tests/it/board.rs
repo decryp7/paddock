@@ -652,6 +652,44 @@ fn the_wheel_moves_what_is_in_a_widget_first(cx: &mut TestAppContext) {
     assert!(app.at("load").top() < board, "at its end the board goes on");
 }
 
+/// Whoever has no wheel reaches the end of it too. Only a widget with more than it shows is a stop.
+#[gpui::test(iterations = 20)]
+fn the_keys_move_what_is_in_a_widget(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    for name in ["load", "memory", "note"] {
+        app.say(name, ready("text"));
+    }
+    // Whether the keyboard comes to what is in "Load" with the next few tabs.
+    let comes_in = || {
+        (0..6).any(|_| {
+            app.page.press("tab");
+            let ring = app.page.bounds("focus-ring");
+            let load = app.at("load");
+            // The ring of the widget itself begins at its top.
+            ring.is_some_and(|ring| load.contains(&ring.center()) && ring.top() > load.top() + px(20.0))
+        })
+    };
+    assert!(!comes_in(), "all of it is in view");
+    app.known.high.set(900.0);
+    app.with(|_, cx| cx.notify());
+    app.cx.run_until_parked();
+    assert!(comes_in());
+    let inside = || app.page.bounds("value-load").unwrap().top();
+    let start = inside();
+    app.page.press("down");
+    assert_eq!(inside(), start - px(40.0));
+    app.page.press("up up");
+    assert_eq!(inside(), start, "not above its beginning");
+    app.page.press("end");
+    let end = inside();
+    app.page.press("down pagedown");
+    assert_eq!(inside(), end, "not below its end");
+    app.page.press("pageup");
+    assert!(inside() > end && inside() < start);
+    app.page.press("home");
+    assert_eq!(inside(), start);
+}
+
 #[gpui::test(iterations = 20)]
 fn widgets_come_and_go_and_the_keyboard_stays_with_them(cx: &mut TestAppContext) {
     let app = kept(cx, None);
