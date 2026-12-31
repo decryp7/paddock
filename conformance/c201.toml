@@ -10,6 +10,7 @@ areas = [
   "crates/paddock-plugin-host/tests/",
   "crates/paddock-chromium/tests/",
   "crates/paddock-run/",
+  "apps/dyno/",
   "kit/",
 ]
 # The same for shipped code: what ends a wait after a time says why there (`// clock: matter — <why>`): what follows
