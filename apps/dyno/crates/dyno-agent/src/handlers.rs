@@ -232,10 +232,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
             }
             Err(e) => Err(AgentError::new(
                 ErrorCode::Internal,
-                format!(
-                    "The tool could not be removed ({}). Close anything using it and try again.",
-                    e.kind()
-                ),
+                crate::tool_own_copy::not_removed(&shared.dirs.tools(), &e),
             )),
         },
         Request::ToolOffer => {

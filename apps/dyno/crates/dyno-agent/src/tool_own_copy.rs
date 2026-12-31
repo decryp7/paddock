@@ -49,16 +49,42 @@ pub fn installed(tools: &Path, version: &str) -> Option<String> {
 /// Removes Dyno's own copies of smartmontools (every `smartmontools-*` folder under `tools`).
 ///
 /// # Errors
-/// The folder could not be removed.
+/// A copy could not be removed, or whether there is one can't be read.
 pub fn remove(tools: &Path) -> std::io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(tools) else { return Ok(()) };
-    for e in entries.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with("smartmontools-") && e.path().is_dir() {
-            std::fs::remove_dir_all(e.path())?;
+    let entries = match std::fs::read_dir(tools) {
+        // Nothing was ever installed.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for e in entries {
+        let e = e?;
+        if !e.file_name().to_string_lossy().starts_with("smartmontools-") {
+            continue;
+        }
+        match std::fs::metadata(e.path()) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(e.path())?,
+            Ok(_) => {}
+            // A link to nothing holds no tool.
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => return Err(why),
         }
     }
     Ok(())
+}
+
+/// What a person reads when [`remove`] failed.
+pub fn not_removed(tools: &Path, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        return format!(
+            "The tool could not be removed: the system doesn't let Dyno read or change the folder {}. Close anything using the tool and try \
+             again. If that doesn't help, your account needs the right to read and change that folder.",
+            tools.display()
+        );
+    }
+    format!(
+        "The tool could not be removed ({}). Close anything using it and try again.",
+        e.kind()
+    )
 }
 
 fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
@@ -452,6 +478,16 @@ mod tests {
         );
     }
 
+    /// To close something helps nobody who may not read the folder.
+    #[test]
+    fn a_folder_that_dyno_may_not_read_is_named_when_the_tool_cant_be_removed() {
+        let tools = Path::new("tools-of-dyno");
+        let said = |kind: std::io::ErrorKind| not_removed(tools, &kind.into());
+        let denied = said(std::io::ErrorKind::PermissionDenied);
+        assert!(denied.contains("tools-of-dyno") && denied.contains("needs the right"), "{denied}");
+        assert!(said(std::io::ErrorKind::ResourceBusy).ends_with("(resource busy). Close anything using it and try again."));
+    }
+
     #[test]
     fn a_second_install_replaces_the_first_and_removing_deletes_the_folder() {
         let r = rig(Fault::None);
@@ -464,5 +500,9 @@ mod tests {
         assert!(installed(&tools, "7.5").is_none());
         assert!(tools.join("other-tool").is_dir(), "only smartmontools folders are removed");
         remove(&r.dir.path().join("nothing-here")).unwrap();
+        // It says "removed" only when it could look. A file in the folder's place can't be listed on any system.
+        let no_folder = r.dir.path().join("no-folder");
+        std::fs::write(&no_folder, b"x").unwrap();
+        assert!(remove(&no_folder).is_err());
     }
 }

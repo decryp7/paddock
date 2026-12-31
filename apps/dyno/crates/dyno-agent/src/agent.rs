@@ -510,8 +510,8 @@ pub struct Shared {
     pub helper_log: Mutex<crate::helper_first::HelperFirst<crate::diagnostics::HelperLog>>,
     /// Temperatures, fans and CPU energy from the helper (macOS; plan section 2.7).
     pub climate: Arc<crate::helper_readers::counters::HelperClimate>,
-    /// Logical cores (for validating affinity and normalising overhead).
-    pub cores: usize,
+    /// Logical cores (for what a process needs of the whole computer). `None`: the system doesn't say; the reason is in the log.
+    pub cores: Option<usize>,
     /// Whether this agent reads through the helper (its own data folder, or the real-engine rig); tests stay off the machine (ER-14).
     pub helper_first: bool,
     /// Cancelled with the agent's stop: what runs for the agent alone (the process-sweep worker) ends with it.
@@ -782,7 +782,11 @@ impl Shared {
             }
         };
         let power_marker = dirs.root().join("keep-awake.active");
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let cores = dyno_core::threads::logical_cores()
+            .inspect_err(|why| {
+                log::warn!("dyno-agent: {why} What it needs itself and what other accounts' programs need is not known then")
+            })
+            .ok();
         // The user's own folder, not one that somebody named (tests, development agents): only the user's agent uses this computer's
         // helper and runs the background checks (ER-14).
         let own_folder = dirs.is_users_own();
@@ -896,7 +900,8 @@ impl Shared {
                 Arc::new(crate::disk::BroadcastStatus(me.clone())),
                 Arc::new(crate::disk::centre::SystemClock::default()),
                 disk_ports.access,
-                cores,
+                // Only for how many threads read a folder: with one processor they are the fewest.
+                cores.unwrap_or(1),
                 settings_limits,
             )),
             power: Arc::new(crate::power::PowerCentre::new(

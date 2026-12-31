@@ -42,11 +42,10 @@ pub fn ticker(secs: u32, clock: &dyn Clock, pace: &dyn Pace, mut total: impl FnM
     out
 }
 
-/// Runs every logical CPU on the float kernel for `secs` seconds. Returns the metrics: peak, sustained, share kept and, when the
+/// Runs `threads` threads (one per logical CPU) on the float kernel for `secs` seconds. Returns the metrics: peak, sustained, share kept and, when the
 /// throughput fell, when.
-pub fn run(secs: u32, clock: &dyn Clock, pace: &dyn Pace, progress: &dyn Progress) -> Vec<BenchMetric> {
+pub fn run(threads: usize, secs: u32, clock: &dyn Clock, pace: &dyn Pace, progress: &dyn Progress) -> Vec<BenchMetric> {
     let secs = secs.clamp(1, MAX_SECS);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(256);
     let ops = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let steps = secs.div_ceil(5).max(1);
@@ -203,7 +202,7 @@ mod tests {
             }
         }
         let c = Collect(Default::default());
-        let _ = run(2, &paddock_bench::SystemClock::new(), &crate::repeat::SleepPace, &c);
+        let _ = run(2, 2, &paddock_bench::SystemClock::new(), &crate::repeat::SleepPace, &c);
         assert_eq!(*c.0.lock().unwrap(), vec![1, 2]);
     }
 }

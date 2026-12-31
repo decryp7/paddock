@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn this_machine_reports_nothing_or_one_kind_per_core() {
-        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let n = dyno_core::threads::logical_cores().unwrap();
         let k = core_kinds(n);
         assert!(k.is_empty() || k.len() == n);
     }

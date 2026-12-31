@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use dyno_agent::bench::{BenchLauncher, ProcessLauncher, SystemctlControl};
-use dyno_agent::bench_child::{cleanup_leftovers, write_records, ChildEvents, ChildRequest, Stop};
+use dyno_agent::bench_child::{cleanup_leftovers, ChildEvents, ChildRequest, Stop};
 use dyno_core::bench::unit::{self, UnitRecord};
 use dyno_core::bench::wire::{Liveness, PhaseProgress};
 use dyno_core::bench::{BenchKind, BenchStatus};
@@ -191,7 +191,7 @@ fn a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one() {
     let mine_id = control.invocation_id(&mine).expect("an invocation id");
     // The record for the foreign unit names a different invocation (a reused name).
     let records = dir.path().join("bench-units.json");
-    write_records(
+    dyno_agent::bench_records::write(
         &records,
         &[
             UnitRecord {

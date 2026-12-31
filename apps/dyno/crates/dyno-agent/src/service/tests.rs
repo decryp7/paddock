@@ -112,6 +112,21 @@ fn a_service_whose_state_is_not_known_is_left_as_it_is() {
     }
 }
 
+/// The plist is there and can't be read: "not installed" would be false, and `ensure` would say "nothing to do".
+#[test]
+fn a_plist_that_cant_be_read_is_not_known_and_never_not_installed() {
+    let dir = paddock_testkit::private_tempdir().unwrap();
+    let s = Script::default();
+    let mut svc = service(Os::Mac, dir.path(), &s);
+    // A folder in its place can't be read as a file, for an administrator either.
+    std::fs::create_dir_all(svc.plist_path()).unwrap();
+    let line = run_verb("status", &mut svc).unwrap();
+    assert!(line.starts_with("not known: ") && line.contains(".plist can't be read"), "{line}");
+    let e = run_verb("ensure", &mut svc).unwrap_err();
+    assert!(e.contains("left as it is") && e.contains("can't be read"), "{e}");
+    assert!(s.calls().is_empty(), "nothing was asked or changed: {:?}", s.calls());
+}
+
 #[test]
 fn a_service_for_another_executable_is_registered_again_and_nothing_is_installed_unasked() {
     let dir = paddock_testkit::private_tempdir().unwrap();
