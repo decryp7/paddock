@@ -741,7 +741,8 @@ mod tests {
             refused: Some("made up".into()),
         };
         // Not even a look at the folder, which isn't there.
-        let q = query(Path::new("/definitely/not/here"), FinderMode::Large);
+        let t = paddock_testkit::private_tempdir().unwrap();
+        let q = query(&t.path().join("gone"), FinderMode::Large);
         let out = Run::new().job(|ctx| run(ctx, &q, "s", Limits::default(), w(1), Linger::of(host, 4)));
         assert!(matches!(&out, Err(JobError::Failed(why)) if why == "made up"), "{out:?}");
     }
