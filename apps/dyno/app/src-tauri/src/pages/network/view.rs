@@ -9,6 +9,7 @@ use crate::pages::source::source;
 use crate::pages::trouble;
 use crate::pages::{self, words, Go};
 use dyno_core::network::{Exposure, NetworkQuery, NetworkSnapshot, Owner, Proto, MAX_SEARCH};
+use dyno_core::network_traffic::OthersTraffic;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::read_via::ReadVia;
 use gpui::button::{Button, IconButton, Kind};
@@ -475,13 +476,7 @@ impl Network {
         let reader = of.and_then(|(via, _)| source("traffic", via, None, move |cx| read_again.update(cx, Asked::again), cx));
         let told = of.is_some_and(|(via, _)| matches!(via, ReadVia::NeedsHelper { .. } | ReadVia::Unavailable { .. }));
         let why = model::rates(read).err().filter(|_| !told).map(|why| quiet(why.to_owned()));
-        let others = of.and_then(|(_, others)| others).map(|o| {
-            let programs = words::count(o.programs.into(), "program", "programs", region);
-            let (down, up) = (words::memory(o.bytes_in, region), words::memory(o.bytes_out, region));
-            quiet(format!(
-                "Other users and ended programs: {programs}, ↓ {down} ↑ {up} in total since they started."
-            ))
-        });
+        let others = of.and_then(|(_, others)| others).map(|o| quiet(of_others(&o, region)));
         reader.into_iter().chain(why).chain(others).collect()
     }
 
@@ -593,6 +588,13 @@ pub(super) fn summary(read: &NetworkSnapshot, tab: Tab, region: &Region) -> Stri
         parts.push(format!("{}\u{a0}with an unknown owner", region.number(unknown as f64, 0)));
     }
     parts.join(", ")
+}
+
+/// What the programs of other accounts moved: one sum without a name.
+pub(super) fn of_others(o: &OthersTraffic, region: &Region) -> String {
+    let programs = words::count(o.programs.into(), "program", "programs", region);
+    let (down, up) = (words::memory(o.bytes_in, region), words::memory(o.bytes_out, region));
+    format!("Other users and ended programs: {programs}, ↓ {down} ↑ {up} in total since they started.")
 }
 
 impl Render for Network {

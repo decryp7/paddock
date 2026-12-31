@@ -1,15 +1,16 @@
 //! What the page decides, over made-up sockets, and the page in a window in memory.
 
-use super::facts::{Named, Socket, NO_OWNER};
-use super::list::Shape;
+use super::facts::{reach, state, Named, Socket, NO_OWNER};
+use super::list::{remote_words, Shape, ADDRESS};
 use super::model::{self, By, Key, Look, Model, Names, Of, Row, Tab, FAILED_FOR};
 use super::ports::service;
-use super::view::{notes, summary};
+use super::view::{notes, of_others, summary};
+use crate::pages::lines::middle;
 use crate::pages::words::Short;
 use dyno_core::metrics::Reading;
 use dyno_core::network::{ConnectionRow, Exposure, ListenerRow, NetworkSnapshot, Owner, Proto, SocketState};
 use dyno_core::network_names::{HostName, MAX_RESOLVE};
-use dyno_core::network_traffic::{Traffic, TrafficRow};
+use dyno_core::network_traffic::{OthersTraffic, Traffic, TrafficRow};
 use dyno_core::read_at::{Newer, ReadAt};
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
@@ -465,6 +466,36 @@ fn the_columns_and_the_empty_words_follow_the_look() {
     assert_eq!(service(22), "22, SSH");
 }
 
+/// The signs beside an address are words too, and both ends of a long address are seen.
+#[test]
+fn the_words_of_an_address_a_state_and_the_others() {
+    let mut one = to(owner(1, "web"), "9.9.9.9", 443);
+    assert_eq!(remote_words(&one), "9.9.9.9:443");
+    (one.country, one.flagged_by) = (Some("IE".into()), vec!["Work blocklist".into()]);
+    assert_eq!(remote_words(&one), "9.9.9.9:443, registered in IE, flagged by Work blocklist");
+    assert_eq!(middle("10.0.0.8", ADDRESS), "10.0.0.8");
+    assert_eq!(middle("2001:db8:1:2:3:4:5:6:7:8:9:a", ADDRESS), "2001:db8:1…3:4:5:6:7:8:9:a");
+    for (of, says) in [
+        (SocketState::Established, "Established"),
+        (SocketState::TimeWait, "Time wait"),
+        (SocketState::SynSent, "Connecting"),
+    ] {
+        assert_eq!(state(of), says);
+    }
+    let words = [Exposure::AllInterfaces, Exposure::Interface, Exposure::Loopback].map(|of| reach(of).0);
+    assert_eq!(words, ["Exposed", "One interface", "Loopback only"]);
+    let others = OthersTraffic {
+        programs: 2,
+        bytes_in: 2_048,
+        bytes_out: 1_024,
+    };
+    let says = of_others(&others, &Region::new("en-GB").unwrap()).replace('\u{a0}', " ");
+    assert_eq!(
+        says,
+        "Other users and ended programs: 2 programs, ↓ 2 KB ↑ 1 KB in total since they started."
+    );
+}
+
 /// Why a part is missing stands above the rows, or the list looks whole.
 #[test]
 fn the_note_about_a_partial_table_is_shown() {
@@ -825,5 +856,69 @@ mod in_a_window {
             main.shows("The fake machine has no per-process traffic.")
         });
         assert!(main.shows("web: 1\u{a0}connection, 1\u{a0}host") && !main.shows("web: Traffic not listed"));
+    }
+
+    /// Left folds, Right opens, and Copy takes the socket that is chosen.
+    #[gpui::test]
+    fn the_keyboard_folds_and_copies(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
+        main.click("row-1").press("secondary-c");
+        let words = copied(&stage).unwrap();
+        assert!(words.starts_with("9.9.9.9:443\t443, HTTPS\tTCP, IPv4\tEstablished"), "{words}");
+        main.press("escape").press("up").press("left");
+        assert!(!main.shows("row-1"));
+        main.press("right");
+        assert!(main.shows("row-1") && main.has_keyboard() && !main.shows("socket-copy"));
+        main.press("down").press("enter");
+        assert!(main.shows("socket-copy"));
+    }
+
+    #[gpui::test]
+    fn a_public_address_is_looked_up_in_the_browser(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
+        main.click("row-1");
+        assert!(!main.shows(PRIVATE) && stage.cx.opened_url().is_none());
+        main.click("look-up");
+        stage.until("the browser was asked", || stage.cx.opened_url().is_some());
+        assert_eq!(stage.cx.opened_url().as_deref(), Some("https://ipinfo.io/9.9.9.9"));
+    }
+
+    /// The page stays in the window, and its last row can be reached.
+    #[gpui::test]
+    fn the_list_fits_the_window(cx: &mut TestAppContext) {
+        let sockets = (1..200).map(|n| to(Some(10), &format!("9.9.9.{n}"), 443)).collect();
+        let (_stage, main) = stage(cx, sockets);
+        main.click("row-1");
+        for (width, height) in [(1920.0, 1080.0), (1280.0, 800.0)] {
+            main.resize(width, height);
+            main.press("home");
+            let title = main.bounds("title-remote").unwrap();
+            assert!(main.bounds("row-0").unwrap().top() >= title.bottom());
+            main.press("end");
+            let last = main.bounds("row-199").unwrap();
+            assert!(last.bottom() <= gpui::px(height) && last.right() <= gpui::px(width), "{last:?}");
+        }
+    }
+
+    /// Another page needs no sockets, so nobody asks the system for them.
+    #[gpui::test]
+    fn the_page_asks_only_while_it_is_open(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, vec![to(Some(10), "9.9.9.9", 443)]);
+        let gone = PlatformError::Failed("Nobody looks.".into());
+        stage.agent.fake.fail_times(FakeOp::Sockets, gone, 1_000);
+        let left = || stage.agent.fake.with(|s| s.failures.get(&FakeOp::Sockets).and_then(|f| f.1));
+        // It asks again by itself.
+        later(&stage, "it was asked", || left() < Some(998));
+        main.click("dashboard");
+        stage.cx.run_until_parked();
+        let asked = left();
+        for _ in 0..5 {
+            stage.cx.executor().advance_clock(OFTEN);
+            stage.cx.run_until_parked();
+        }
+        let shared = stage.agent.shared();
+        let mine = shared.network.snapshot(&shared, NetworkQuery::default(), Wants::Anew);
+        assert!(mine.is_err());
+        assert_eq!(left(), asked.map(|n| n - 1), "only this test has asked");
     }
 }

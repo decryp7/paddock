@@ -20,7 +20,7 @@ use gpui::{
 use std::rc::Rc;
 
 /// A longer address is cut in the middle, because both of its ends tell something.
-const ADDRESS: usize = 26;
+pub(super) const ADDRESS: usize = 26;
 
 /// How the person looks at the page, for as long as the program runs.
 #[derive(Default)]
@@ -294,7 +294,8 @@ fn explained(id: &'static str, what: impl IntoElement, why: impl Into<SharedStri
     div().id(id).flex_none().tooltip(tip(why)).child(what).into_any_element()
 }
 
-fn remote_words(c: &ConnectionRow) -> String {
+/// The address as it is copied and searched, with all that its signs say.
+pub(super) fn remote_words(c: &ConnectionRow) -> String {
     let mut words = super::facts::endpoint(&c.remote, c.remote_port);
     if let Some(code) = &c.country {
         words += &format!(", registered in {code}");
