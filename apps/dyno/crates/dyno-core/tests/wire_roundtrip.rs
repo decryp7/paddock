@@ -940,7 +940,7 @@ fn reply_samples() -> Vec<Reply> {
             files: old_files(),
         }))),
         Reply::Wol(Box::new(zero())),
-        Reply::WolCandidates(vec![]),
+        Reply::WolCandidates(Default::default()),
         Reply::WolReadiness(Box::new(zero())),
         Reply::Energy(Box::new(zero())),
         Reply::GpuAdapters(vec![]),

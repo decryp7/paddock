@@ -318,10 +318,13 @@ impl StartupItems for LaunchAgents {
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError> {
         let started = self.clock.monotonic();
         // Without launchctl's answer, the plist's own Disabled key is all we know.
-        let disabled = match self.launchctl.print_disabled() {
-            Ok(t) => parse_print_disabled(&t),
+        let mut unavailable = Vec::new();
+        let asked = self.launchctl.print_disabled();
+        let disabled = match asked.and_then(|t| parse_print_disabled(&t).map_err(PlatformError::Failed)) {
+            Ok(disabled) => disabled,
             Err(e) => {
                 log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; the plists' own Disabled keys are used");
+                unavailable.push(format!("An item that was turned off can show as on here: {e}"));
                 Vec::new()
             }
         };
@@ -358,7 +361,6 @@ impl StartupItems for LaunchAgents {
         } else {
             log::debug!("Startup items: login items taken from the cached read");
         }
-        let mut unavailable = Vec::new();
         match self.btm_cache.as_ref().map(|c| &c.result) {
             Some(Ok(items)) => {
                 out.extend(items.iter().map(btm_entry));
@@ -410,9 +412,16 @@ impl StartupItems for LaunchAgents {
 mod tests {
     use super::*;
 
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     struct Fake {
         disabled_text: String,
+    }
+    impl Default for Fake {
+        fn default() -> Fake {
+            Fake {
+                disabled_text: "disabled services = {\n}".into(),
+            }
+        }
     }
     impl Launchctl for Fake {
         fn print_disabled(&mut self) -> Result<String, PlatformError> {

@@ -75,6 +75,7 @@ impl ToolRunner for Tools {
 }
 
 struct Harness {
+    fake: Fake,
     running: Option<Running>,
     dirs: Dirs,
     _tmp: paddock_testkit::PrivateTemp,
@@ -88,6 +89,7 @@ impl Harness {
         fake.add_process(process(100, "calm", 1.0));
         let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
         Harness {
+            fake,
             running: Some(running),
             dirs,
             _tmp: tmp,
@@ -199,6 +201,38 @@ fn what_changed_compares_software_lists_and_records_the_baseline_silently() {
         panic!("changes")
     };
     assert!(t.changes.is_empty());
+}
+
+/// Dyno's own list of what starts with the computer can have a hole, for example while the helper is off (R24).
+#[test]
+fn what_starts_with_the_computer_is_compared_only_with_a_list_of_the_same_parts() {
+    let h = Harness::start();
+    let s = h.shared();
+    s.extras.use_os("macos");
+    let entry = |id: &str| dyno_core::startup::StartupEntry {
+        id: id.into(),
+        name: id.into(),
+        exe: None,
+        command: String::new(),
+        location: dyno_core::startup::StartupLocation::LoginItem,
+        state: dyno_core::startup::StartupState::Enabled,
+    };
+    let looks = |ids: &[&str], unread: &[&str]| {
+        h.fake.with(|fake| {
+            fake.startup = ids.iter().map(|id| entry(id)).collect();
+            fake.startup_unread = unread.iter().map(|why| why.to_string()).collect();
+        });
+        dyno_agent::extras::record_changes(&s);
+        let q = ChangesQuery { around: None, hours: 24 };
+        let Reply::Changes(t) = ask(&h.client(), Request::Changes { query: q }).unwrap() else {
+            panic!("changes")
+        };
+        t.changes.len()
+    };
+    assert_eq!(looks(&["a"], &["no login items"]), 0, "the first list");
+    assert_eq!(looks(&["a", "b", "c"], &[]), 0, "the hole is gone, nothing is new");
+    assert_eq!(looks(&["a"], &["no login items"]), 0, "nor removed");
+    assert_eq!(looks(&["a", "d"], &["no login items"]), 1);
 }
 
 fn write(dir: &std::path::Path, name: &str, byte: u8, len: usize) -> std::path::PathBuf {

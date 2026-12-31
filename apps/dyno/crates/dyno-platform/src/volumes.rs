@@ -274,8 +274,8 @@ pub fn mounts() -> Result<Vec<RawMount>, String> {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_to_string("/proc/self/mountinfo")
-            .map(|t| dyno_core::disk::volume::parse_mountinfo(&t))
             .map_err(|e| format!("Linux does not give its list of drives (/proc/self/mountinfo): {e}."))
+            .and_then(|t| dyno_core::disk::volume::parse_mountinfo(&t))
     }
     #[cfg(windows)]
     {

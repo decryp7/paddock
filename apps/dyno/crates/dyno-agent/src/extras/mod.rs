@@ -8,6 +8,7 @@ use crate::agent::{lock, now, Shared};
 use crate::helper_first::HelperPort;
 use crate::helper_readers::extras::HelperExtras;
 use crate::keeps::{Keeps, Readers};
+use crate::store::{Store, StoreError};
 use dyno_core::extras::boot::{self, BootReport, BootRow, SettleTracker};
 use dyno_core::extras::changes::{diff_software, diff_startup, timeline, Change, ChangesQuery};
 use dyno_core::extras::gpu::GpuReport;
@@ -41,6 +42,7 @@ const SAME_START_MS: i64 = 5 * 60 * SECOND;
 
 const KEY_SOFTWARE: &str = "changes.software";
 const KEY_STARTUP: &str = "changes.startup";
+const KEY_STARTUP_UNREAD: &str = "changes.startup.unread";
 /// Since when changes are noted.
 pub(crate) const KEY_SINCE: &str = "changes.since";
 
@@ -263,56 +265,74 @@ fn changes(shared: &Shared, query: ChangesQuery) -> Result<dyno_core::extras::ch
 pub fn record_changes(shared: &Shared) {
     let t = now();
     // A list with a hole would make every program in the hole look removed. That it failed is in the log.
-    let list = software(shared, Wants::WhatIsKept).ok().map(ReadAt::into_value).filter(|list| {
+    let software = software(shared, Wants::WhatIsKept).ok().map(ReadAt::into_value).filter(|list| {
         if let Some(why) = &list.left_out {
             log::warn!("dyno-agent: programs are not compared with the last time, because the list has a hole: {why}");
         }
         list.left_out.is_none()
     });
-    let startup: Option<Vec<(String, String)>> = lock(&shared.ports.startup)
-        .list()
-        .ok()
-        .map(|v| v.into_iter().map(|e| (e.id, e.name)).collect());
+    let startup = {
+        let mut items = lock(&shared.ports.startup);
+        items.list().map(|list| Startup {
+            entries: list.into_iter().map(|e| (e.id, e.name)).collect(),
+            unread: items.unavailable(),
+        })
+    };
+    let startup = startup
+        .inspect_err(|why| log::warn!("dyno-agent: what starts with the computer is not compared with the last time: {why}"))
+        .ok();
     let core = lock(&shared.core);
     let store = &core.store;
+    // One whole: a list that is kept without its changes would hide them for good.
+    if let Err(e) = store.atomic(|| keep_changes(store, software, startup, t)) {
+        log::error!("dyno-agent: what changed on the computer could not be stored, so it is compared again the next time: {e}");
+    }
+}
+
+/// What starts with the computer, and the parts of it that could not be read, a sentence each.
+struct Startup {
+    entries: Vec<(String, String)>,
+    unread: Vec<String>,
+}
+
+fn keep_changes(store: &Store, software: Option<SoftwareInventory>, startup: Option<Startup>, t: Timestamp) -> Result<(), StoreError> {
     let mut found: Vec<Change> = Vec::new();
     let mut baseline = false;
-    if let Some(list) = list {
-        match store
-            .meta(KEY_SOFTWARE)
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<Vec<SoftwareItem>>(&s).ok())
-        {
+    if let Some(list) = software {
+        match last_list::<Vec<SoftwareItem>>(store, KEY_SOFTWARE)? {
             Some(prev) => found.extend(diff_software(&prev, &list.items, t)),
             None => baseline = true,
         }
-        if let Ok(json) = serde_json::to_string(&list.items) {
-            let _ = store.set_meta(KEY_SOFTWARE, &json);
-        }
+        store.set_meta(KEY_SOFTWARE, &serde_json::to_string(&list.items)?)?;
     }
-    if let Some(now_list) = startup {
-        match store
-            .meta(KEY_STARTUP)
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<Vec<(String, String)>>(&s).ok())
-        {
-            Some(prev) => found.extend(diff_startup(&prev, &now_list, t)),
+    if let Some(list) = startup {
+        // With another hole than the last time, what is in one of them would look new or removed.
+        let same_parts = last_list::<Vec<String>>(store, KEY_STARTUP_UNREAD)?.is_none_or(|unread| unread == list.unread);
+        match last_list::<Vec<(String, String)>>(store, KEY_STARTUP)? {
+            Some(prev) if same_parts => found.extend(diff_startup(&prev, &list.entries, t)),
+            Some(_) => {
+                log::info!("dyno-agent: another part of what starts with the computer could be read, so it is not compared this time")
+            }
             None => baseline = true,
         }
-        if let Ok(json) = serde_json::to_string(&now_list) {
-            let _ = store.set_meta(KEY_STARTUP, &json);
-        }
+        store.set_meta(KEY_STARTUP, &serde_json::to_string(&list.entries)?)?;
+        store.set_meta(KEY_STARTUP_UNREAD, &serde_json::to_string(&list.unread)?)?;
     }
-    if baseline && store.meta(KEY_SINCE).ok().flatten().is_none() {
-        let _ = store.set_meta(KEY_SINCE, &t.millis().to_string());
+    if baseline && store.meta(KEY_SINCE)?.is_none() {
+        store.set_meta(KEY_SINCE, &t.millis().to_string())?;
     }
     if !found.is_empty() {
-        if let Err(e) = store.put_changes(&found, t) {
-            log::error!("dyno-agent: could not store changes: {e}");
-        }
+        store.put_changes(&found, t)?;
     }
+    Ok(())
+}
+
+/// The list of the last time. `None`: there is none yet, or it is damaged, and then this one is the first again.
+fn last_list<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Result<Option<T>, StoreError> {
+    let Some(text) = store.meta(key)? else { return Ok(None) };
+    Ok(serde_json::from_str(&text)
+        .inspect_err(|e| log::warn!("dyno-agent: the last list {key} is damaged, so nothing is compared with it: {e}"))
+        .ok())
 }
 
 /// Boot history and what slowed the last start (runs OS tools).
@@ -459,9 +479,22 @@ fn both_starts(clock: impl Fn() -> Timestamp, tools: &dyn ToolRunner, os: &str) 
     (dyno, computer_started(tools, os))
 }
 
+/// The seconds until the desktop settled, when these samples show it. All that weren't looked at yet count, not only the newest: while the
+/// log of Windows was read, the sampler went on.
+fn settled(tracker: &mut SettleTracker, seen: &mut Timestamp, samples: impl IntoIterator<Item = (Timestamp, f32)>) -> Option<f32> {
+    samples.into_iter().find_map(|(at, cpu)| {
+        if at <= *seen {
+            return None;
+        }
+        *seen = at;
+        tracker.observe(at, cpu)
+    })
+}
+
 /// Records this boot (once) and finds when the desktop settled after login, so Boot analysis has a history. Runs once at
 /// agent start; a restart of the agent in the middle of a session records nothing.
 fn record_boot(shared: &Shared) {
+    let deadline = Instant::now() + SETTLE_WITHIN;
     let (started, boot) = both_starts(now, shared.extras.tools().as_ref(), shared.extras.os());
     let Some(boot) = boot else {
         log::warn!("this boot is not recorded");
@@ -492,17 +525,16 @@ fn record_boot(shared: &Shared) {
     }
     let Some(took) = took else { return };
     let mut tracker = SettleTracker::new(started, SETTLE_CPU, SETTLE_HOLD_MS);
-    let deadline = Instant::now() + SETTLE_WITHIN;
+    let mut seen = Timestamp(0);
     while Instant::now() < deadline && !shared.stopped() {
-        let cpu = lock(&shared.core).recent.back().map(|s| (s.at, s.cpu.total));
-        if let Some((sample_at, total)) = cpu {
-            if let Some(secs) = tracker.observe(sample_at, total) {
-                if let Err(e) = lock(&shared.core).store.set_boot_ready(at, took + secs) {
-                    log::error!("how long this boot took could not be recorded: {e}");
-                }
-                return;
+        let core = lock(&shared.core);
+        if let Some(secs) = settled(&mut tracker, &mut seen, core.recent.iter().map(|s| (s.at, s.cpu.total))) {
+            if let Err(e) = core.store.set_boot_ready(at, took + secs) {
+                log::error!("how long this boot took could not be recorded: {e}");
             }
+            return;
         }
+        drop(core);
         wait(shared, Duration::from_secs(5));
     }
 }
@@ -576,8 +608,30 @@ mod tests {
         }
         let tools = Slow(DAY.into());
         let clock = || Timestamp(tools.0.load(Ordering::SeqCst));
-        assert_eq!(both_starts(clock, &tools, "windows").0, Timestamp(DAY));
+        let (dyno, _) = both_starts(clock, &tools, "windows");
         assert_eq!(clock(), Timestamp(DAY + 45 * SECOND), "the log was asked");
+        // The computer started 30 s before Dyno, and it was calm from the fifth second of Dyno on (1167).
+        let boot = Started {
+            at: Timestamp(DAY - 30 * SECOND),
+            is_exact: true,
+        };
+        assert_eq!(took(boot, dyno), Some(Some(30.0)));
+        let sample = |sec: i64| (Timestamp(DAY + sec * SECOND), if sec < 5 { 90.0 } else { 3.0 });
+        let (mut tracker, mut seen) = (SettleTracker::new(dyno, SETTLE_CPU, SETTLE_HOLD_MS), Timestamp(0));
+        assert_eq!(settled(&mut tracker, &mut seen, (0..=45).map(sample)), Some(5.0));
+    }
+
+    #[test]
+    fn each_sample_is_looked_at_once() {
+        let calm = |from: i64, to: i64| (from..=to).map(|sec| (Timestamp(sec * SECOND), 3.0));
+        let (mut tracker, mut seen) = (SettleTracker::new(Timestamp(0), SETTLE_CPU, SETTLE_HOLD_MS), Timestamp(0));
+        assert_eq!(settled(&mut tracker, &mut seen, calm(1, 20)), None);
+        let busy = (Timestamp(21 * SECOND), 90.0);
+        assert_eq!(settled(&mut tracker, &mut seen, calm(1, 20).chain([busy])), None);
+        assert_eq!(
+            settled(&mut tracker, &mut seen, calm(1, 20).chain([busy]).chain(calm(22, 52))),
+            Some(22.0)
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::metrics::Reading;
 use dyno_core::power::Capability;
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::wol::{Neighbour, ThisPcWol, WolDevice, WolOutcome, WolView};
+use dyno_core::wol::{Neighbour, Neighbours, ThisPcWol, WolDevice, WolOutcome, WolView};
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
 use gpui::number::Region;
@@ -31,10 +31,10 @@ use std::time::Duration;
 pub(super) struct Near;
 
 impl Question for Near {
-    type Answer = Vec<Neighbour>;
+    type Answer = Neighbours;
     const COUNTS: Counts = Counts::Once;
 
-    fn how(&self) -> How<Vec<Neighbour>> {
+    fn how(&self) -> How<Neighbours> {
         How::Ask(Request::WolCandidates, |reply| match reply {
             Reply::WolCandidates(near) => Some(near),
             _ => None,
@@ -45,7 +45,7 @@ impl Question for Near {
         "the network".into()
     }
 
-    fn from(_: &Vec<Neighbour>) -> From {
+    fn from(_: &Neighbours) -> From {
         From::Asked
     }
 }
@@ -303,9 +303,10 @@ impl Devices {
             .child(row(px(0.0)).child(looks))
     }
 
-    fn found(near: &[Neighbour], cx: &Context<Self>) -> AnyElement {
+    fn found(near: &Neighbours, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
-        if near.is_empty() {
+        let missing = near.left_out.clone().map(|why| note("near-left-out", Tone::Warning, why, cx));
+        if near.entries.is_empty() && missing.is_none() {
             let words = "Turn the other computer on and look again, or add it by hand.";
             return Instead::nothing("nobody-near", "No other computers seen", words).into_any_element();
         }
@@ -326,7 +327,10 @@ impl Devices {
                 .on_click(move |_, window, cx| device_form::show(input.clone(), false, window, cx));
             row(t.space.s3).child(words).child(add)
         };
-        column(t.space.s2).children(near.iter().enumerate().map(one)).into_any_element()
+        column(t.space.s2)
+            .children(missing)
+            .children(near.entries.iter().enumerate().map(one))
+            .into_any_element()
     }
 
     fn this_one(&self, cx: &Context<Self>) -> Div {

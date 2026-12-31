@@ -139,9 +139,15 @@ impl UnusualCentre {
                 return list.clone();
             }
         }
-        let list: Vec<StartupObs> = lock(&shared.ports.startup)
-            .list()
-            .unwrap_or_default()
+        let listed = match lock(&shared.ports.startup).list() {
+            Ok(listed) => listed,
+            Err(why) => {
+                // Not kept: the next look asks again.
+                log::warn!("dyno-agent: this look at the programs is without what starts with the computer: {why}");
+                return lock(&self.state).startup.as_ref().map(|(_, list)| list.clone()).unwrap_or_default();
+            }
+        };
+        let list: Vec<StartupObs> = listed
             .into_iter()
             .filter(|e| e.state != StartupState::Disabled)
             .map(|e| StartupObs {
@@ -301,7 +307,7 @@ mod budget_tests {
     use dyno_core::process::{ProcessDetails, ProcessRef};
     use dyno_core::time::Timestamp;
     use dyno_core::unusual::baseline::Baseline;
-    use dyno_platform::fake::{process, Fake};
+    use dyno_platform::fake::{process, Fake, FakeOp};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -383,6 +389,35 @@ mod budget_tests {
         centre.look(&shared);
         assert_eq!(details.load(Ordering::SeqCst), 0, "the look never takes the details port");
         assert_eq!(fake.signature_counts(), (1, 3), "three new programs, one signature call");
+    }
+
+    /// An empty list kept for minutes would say that nothing starts with the computer (R28).
+    #[test]
+    fn a_startup_list_that_could_not_be_read_is_asked_for_again_and_the_last_one_counts() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let known = StartupObs {
+            id: "a".into(),
+            name: "A".into(),
+            exe: None,
+        };
+        let centre = UnusualCentre {
+            state: Mutex::new(State {
+                baseline: Baseline::restore(None, vec![], vec![]),
+                startup: Instant::now().checked_sub(STARTUP_TTL).map(|old| (old, vec![known.clone()])),
+            }),
+        };
+        fake.fail(FakeOp::StartupList, dyno_core::ports::PlatformError::Failed("no list".into()));
+        assert_eq!(centre.startup_entries(&shared).len(), 1);
+        let kept_at = lock(&centre.state).startup.as_ref().map(|(at, _)| *at);
+        assert!(kept_at.is_some_and(|at| at.elapsed() >= STARTUP_TTL), "the next look asks again");
     }
 
     /// Whether `m` is locked by someone (a `try_lock` that would block).

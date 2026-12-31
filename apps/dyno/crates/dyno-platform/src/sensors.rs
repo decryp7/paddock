@@ -301,9 +301,10 @@ impl SystemSensors for SysinfoSensors {
         let instant = Instant::now();
         let secs = self.last.map(|l| instant.duration_since(l).as_secs_f64()).unwrap_or(0.0);
         self.last = Some(instant);
+        // Right after the moment is taken: asking a sleeping drive for its space can take seconds, and they would count as traffic of this one.
+        let network = self.network(secs);
         let (cpu, memory) = self.cpu_and_memory()?;
         let (disks, disk_io) = self.disks(secs, now);
-        let network = self.network(secs);
         let temperatures = self.temperatures();
         let mut sample = SystemSample {
             at: now,

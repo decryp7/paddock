@@ -5,7 +5,7 @@
 
 use crate::runner::ToolRunner;
 use dyno_core::extras::boot::{self, BootStep, SystemBoot, Until};
-use dyno_core::extras::gpu::{self, GpuReport};
+use dyno_core::extras::gpu::{self, GpuProcess, GpuReport};
 use dyno_core::extras::sleep::{self, SleepReport};
 use dyno_core::extras::software::{self, SoftwareInventory};
 use dyno_core::extras::usage::{self, EnergySample};
@@ -176,18 +176,24 @@ pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
     match os {
         "linux" => {
             match run(r, "systemd-analyze", &["time"], QUICK) {
-                Ok(t) => {
-                    f.system = boot::parse_systemd_time(&t).map(|secs| SystemBoot {
-                        at: None,
-                        secs: Some(secs),
-                        until: Until::Services,
-                    })
-                }
+                Ok(t) => match boot::parse_systemd_time(&t) {
+                    Ok(secs) => {
+                        f.system = Some(SystemBoot {
+                            at: None,
+                            secs: Some(secs),
+                            until: Until::Services,
+                        })
+                    }
+                    Err(why) => f.unavailable = Some(why),
+                },
                 Err(e) => f.unavailable = Some(why("systemd-analyze", &e)),
             }
             if f.unavailable.is_none() {
                 match run(r, "systemd-analyze", &["blame", "--no-pager"], QUICK) {
-                    Ok(t) => f.steps = boot::parse_systemd_blame(&t),
+                    Ok(t) => match boot::parse_systemd_blame(&t) {
+                        Ok(steps) => f.steps = steps,
+                        Err(why) => f.unavailable = Some(why),
+                    },
                     Err(e) => f.unavailable = Some(why("systemd-analyze", &e)),
                 }
             }
@@ -202,10 +208,13 @@ pub fn boot_facts(r: &dyn ToolRunner, os: &str) -> BootFacts {
                 "/rd:true",
                 "/f:xml",
             ];
-            let log = match run(r, "wevtutil", &args, SLOW) {
-                Ok(t) => boot::parse_windows_boots(&t, windows_time),
-                Err(e) => {
-                    f.unavailable = Some(why("wevtutil", &e));
+            let log = run(r, "wevtutil", &args, SLOW)
+                .map_err(|e| why("wevtutil", &e))
+                .and_then(|t| boot::parse_windows_boots(&t, windows_time));
+            let log = match log {
+                Ok(log) => log,
+                Err(why) => {
+                    f.unavailable = Some(why);
                     return f;
                 }
             };
@@ -246,8 +255,8 @@ pub fn energy(r: &dyn ToolRunner, os: &str) -> Result<Vec<EnergySample>, String>
             &["-l", "2", "-s", "1", "-n", "40", "-o", "power", "-stats", "pid,command,power"],
             SLOW,
         )
-        .map(|t| usage::parse_top_power(&t))
-        .map_err(|e| why("top", &e)),
+        .map_err(|e| why("top", &e))
+        .and_then(|t| usage::parse_top_power(&t)),
         "windows" => Err("Windows reports energy per app only through event tracing, which needs administrator rights.".into()),
         _ => Err("This system has no per-app energy meter an ordinary program can read.".into()),
     }
@@ -260,50 +269,58 @@ pub fn gpu_report(r: &dyn ToolRunner, os: &str, pause: Duration) -> GpuReport {
             let read =
                 || run(r, "/usr/sbin/ioreg", &["-r", "-c", "AGXAccelerator", "-l", "-w0"], QUICK).map(|t| gpu::parse_ioreg_gpu_time(&t));
             let started = std::time::Instant::now();
-            let first = match read() {
-                Ok(a) => a,
-                Err(e) => return unavailable(&why("ioreg", &e)),
-            };
-            std::thread::sleep(pause);
-            let second = match read() {
-                Ok(a) => a,
-                Err(e) => return unavailable(&why("ioreg", &e)),
-            };
-            if first.is_empty() && second.is_empty() {
-                return unavailable("This Mac's graphics driver does not report per-process use.");
-            }
-            let elapsed = started.elapsed().as_millis().max(1) as u64;
-            GpuReport {
-                processes: gpu::macos_rates(&first, &second, elapsed),
-                source: Some("ioreg (accelerator client time)".into()),
-                unavailable: None,
-            }
+            macos_gpu(read, || started.elapsed(), || std::thread::sleep(pause))
         }
         "windows" => match r.run(
             "typeperf",
             &["\\GPU Engine(*)\\Utilization Percentage".to_string(), "-sc".into(), "1".into()],
             QUICK,
         ) {
-            // Its first line names the counters, all with the computer's name in front ("\\\\PC\\GPU Engine(...)").
-            Ok(t) if !t.contains("\\\\") => unavailable("Dyno does not understand what typeperf says about the GPU."),
-            Ok(t) => GpuReport {
-                processes: gpu::parse_typeperf_gpu(&t),
-                source: Some("GPU Engine performance counters".into()),
-                unavailable: None,
-            },
+            Ok(t) => gpu_read(gpu::parse_typeperf_gpu(&t), "GPU Engine performance counters"),
             Err(e) => unavailable(&why("typeperf", &e)),
         },
         _ => match run(r, "nvidia-smi", &["pmon", "-c", "1", "-s", "um"], QUICK) {
-            Ok(t) => GpuReport {
-                processes: gpu::parse_nvidia_pmon(&t),
-                source: Some("nvidia-smi pmon".into()),
-                unavailable: None,
-            },
+            Ok(t) => gpu_read(gpu::parse_nvidia_pmon(&t), "nvidia-smi pmon"),
             Err(PlatformError::Unsupported(_)) => {
                 unavailable("Per-process GPU use on Linux needs the vendor's tool (NVIDIA's nvidia-smi); none was found.")
             }
             Err(e) => unavailable(&why("nvidia-smi", &e)),
         },
+    }
+}
+
+type GpuTimes = Vec<(dyno_core::process::Pid, String, u64)>;
+
+/// The rate between two reads. The moment of each is taken before it: a time that contained the reads themselves would make the use too low.
+fn macos_gpu(read: impl Fn() -> Result<GpuTimes, PlatformError>, clock: impl Fn() -> Duration, pause: impl Fn()) -> GpuReport {
+    let timed = || Ok((clock(), read()?));
+    let both = timed().and_then(|first| {
+        pause();
+        Ok((first, timed()?))
+    });
+    let ((began, first), (at, second)) = match both {
+        Ok(both) => both,
+        Err(e) => return unavailable(&why("ioreg", &e)),
+    };
+    if first.is_empty() && second.is_empty() {
+        return unavailable("This Mac's graphics driver does not report per-process use.");
+    }
+    let elapsed = at.saturating_sub(began).as_millis().max(1) as u64;
+    GpuReport {
+        processes: gpu::macos_rates(&first, &second, elapsed),
+        source: Some("ioreg (accelerator client time)".into()),
+        unavailable: None,
+    }
+}
+
+fn gpu_read(processes: Result<Vec<GpuProcess>, String>, source: &str) -> GpuReport {
+    match processes {
+        Ok(processes) => GpuReport {
+            processes,
+            source: Some(source.into()),
+            unavailable: None,
+        },
+        Err(why) => unavailable(&why),
     }
 }
 
@@ -351,7 +368,10 @@ pub fn software_list(r: &dyn ToolRunner, os: &str, has_key: &dyn Fn(&str) -> Res
             let mut refused = Vec::new();
             for key in keys {
                 match run(r, "reg", &["query", key, "/s"], SLOW) {
-                    Ok(t) => items.extend(software::parse_reg_uninstall(&t)),
+                    Ok(t) => match software::parse_reg_uninstall(&t) {
+                        Ok(found) => items.extend(found),
+                        Err(why) => refused.push((key, why)),
+                    },
                     Err(e) => match has_key(key) {
                         // Nothing was ever installed there.
                         Ok(false) => {}
@@ -383,12 +403,29 @@ pub fn software_list(r: &dyn ToolRunner, os: &str, has_key: &dyn Fn(&str) -> Res
                 ),
                 ("pacman", &["-Q"]),
             ];
+            // A system can have the tool of another one, with an empty list. So the first that names a package counts.
+            let (mut is_empty, mut failed) = (false, Vec::new());
             for (program, args) in attempts {
-                if let Ok(t) = run(r, program, args, SLOW) {
-                    return Ok(SoftwareInventory::from_items(software::parse_package_list(&t)));
+                let read = match run(r, program, args, SLOW) {
+                    Ok(t) => software::parse_package_list(&t, program),
+                    // This system has another one.
+                    Err(PlatformError::Unsupported(_)) => continue,
+                    Err(e) => Err(why(program, &e)),
+                };
+                match read {
+                    Ok(items) if items.is_empty() => is_empty = true,
+                    Ok(items) => return Ok(SoftwareInventory::from_items(items)),
+                    Err(why) => {
+                        log::warn!("{program} did not give its list of packages: {why}");
+                        failed.push(why);
+                    }
                 }
             }
-            Err("No package manager Dyno knows (dpkg, rpm, pacman) answered.".into())
+            match failed.is_empty() {
+                true if is_empty => Ok(SoftwareInventory::from_items(Vec::new())),
+                true => Err("No package manager Dyno knows (dpkg, rpm, pacman) answered.".into()),
+                false => Err(failed.join(" ")),
+            }
         }
     }
 }
@@ -480,6 +517,12 @@ mod tests {
         assert_eq!(f.steps[0].name, "slow.service");
         let f = boot_facts(&Scripted::new(vec![fail("systemd-analyze: not found")]), "linux");
         assert!(f.unavailable.is_some() && f.steps.is_empty());
+        let time = "Startup finished in 3.0s (kernel) = 3.0s\n";
+        for (answers, has_length) in [(vec![ok("garbage")], false), (vec![ok(time), ok("garbage")], true)] {
+            let f = boot_facts(&Scripted::new(answers), "linux");
+            assert_eq!(f.system.is_some(), has_length);
+            assert!(f.unavailable.unwrap().contains("does not understand"));
+        }
 
         let f = boot_facts(&Scripted::new(vec![ok("kern.boottime: { sec = 1792628306, usec = 0 } x")]), "macos");
         assert_eq!(f.started_at, Some(Timestamp(1_792_628_306_000)));
@@ -538,6 +581,10 @@ mod tests {
         assert_eq!(says(good.clone() + &slow("")), (true, 1, because(one)));
         let two = "2 more entries of Windows have no date that Dyno can read, so nobody knows which start-up they belong to.";
         assert_eq!(says(good + &slow("") + &slow("soon")), (true, 1, because(two)));
+        assert_eq!(
+            says("garbage".into()),
+            (false, 0, because("Dyno does not understand what wevtutil says."))
+        );
         let f = boot_facts(&Scripted::new(vec![fail("denied")]), "windows");
         assert!(f.system.is_none() && f.unavailable.unwrap().contains("denied"));
     }
@@ -547,8 +594,22 @@ mod tests {
         let r = Scripted::new(vec![ok("PID COMMAND POWER\n5 thing 4.5\n")]);
         assert_eq!(energy(&r, "macos").unwrap()[0].impact, 4.5);
         assert!(energy(&Scripted::new(vec![fail("x")]), "macos").is_err());
+        assert!(energy(&Scripted::new(vec![ok("garbage")]), "macos").is_err());
         assert!(energy(&r, "windows").unwrap_err().contains("administrator"));
         assert!(energy(&r, "linux").is_err());
+    }
+
+    /// Each read takes four seconds here, and a program uses the card half of the time.
+    #[test]
+    fn the_time_of_the_second_read_is_no_part_of_the_rate() {
+        let millis = std::cell::Cell::new(0u64);
+        let read = || {
+            let used = millis.get() * 1_000_000 / 2;
+            millis.set(millis.get() + 4_000);
+            Ok(vec![(9, "game".to_string(), used)])
+        };
+        let g = macos_gpu(read, || Duration::from_millis(millis.get()), || millis.set(millis.get() + 1_000));
+        assert_eq!(g.processes[0].gpu_percent, 50.0);
     }
 
     #[test]
@@ -584,6 +645,8 @@ mod tests {
             Duration::ZERO,
         );
         assert_eq!(g.processes[0].pid, 7);
+        let odd = gpu_report(&Scripted::new(vec![ok("garbage")]), "linux", Duration::ZERO);
+        assert!(odd.unavailable.is_some());
         let g = gpu_report(
             &Scripted::new(vec![Err(PlatformError::Unsupported("nvidia-smi is not available".into()))]),
             "linux",
@@ -614,14 +677,25 @@ mod tests {
         assert!(without(Ok(true)).left_out.is_some());
         let gap = without(Err("Registry error 5.".into())).left_out.unwrap();
         assert!(gap.contains("exit 1") && gap.contains("Registry error 5."), "{gap}");
+        let odd = software_list(&Scripted::new(vec![ok(reg), ok("garbage"), ok("")]), "windows", &there).unwrap();
+        assert!(odd.left_out.unwrap().contains("does not understand"));
         let all = software_list(&Scripted::new(vec![ok(reg), ok(""), ok("")]), "windows", &there).unwrap();
         assert_eq!(all.left_out, None);
         assert!(software_list(&Scripted::new(vec![fail("a"), fail("b"), fail("c")]), "windows", &there).is_err());
         let l = software_list(&Scripted::new(vec![fail("no dpkg"), ok("bash\t5.2-1\n")]), "linux", &there).unwrap();
         assert_eq!(l.items[0].name, "bash");
-        assert!(software_list(&Scripted::new(vec![]), "linux", &there)
+        let linux = |answers| software_list(&Scripted::new(answers), "linux", &there).map(|l| l.items.len());
+        let missing = || Err(PlatformError::Unsupported("not here".into()));
+        assert!(linux(vec![missing(), missing(), missing()])
             .unwrap_err()
             .contains("package manager"));
+        assert_eq!(linux(vec![ok(""), ok("bash\t5.2-1\n")]), Ok(1), "dpkg on a system of rpm");
+        assert_eq!(linux(vec![ok(""), missing(), missing()]), Ok(0));
+        // "None" only when each that is here says so.
+        assert!(linux(vec![fail("locked"), ok(""), missing()]).unwrap_err().contains("locked"));
+        assert!(linux(vec![ok("garbage\n"), missing(), missing()])
+            .unwrap_err()
+            .contains("dpkg-query"));
     }
 
     /// Only looks. The names are made up, so nobody has them.

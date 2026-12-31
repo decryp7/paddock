@@ -52,6 +52,10 @@ pub struct LinuxStartup {
     user_dir: Option<PathBuf>,
     system_dirs: Vec<PathBuf>,
     tools: Arc<dyn Tools>,
+    /// Is there while systemd runs the computer.
+    systemd: PathBuf,
+    /// What the last `list` could not read.
+    unavailable: Vec<String>,
 }
 
 impl LinuxStartup {
@@ -61,6 +65,8 @@ impl LinuxStartup {
             user_dir: Some(user_dir),
             system_dirs,
             tools,
+            systemd: PathBuf::from("/run/systemd/system"),
+            unavailable: Vec::new(),
         }
     }
 
@@ -72,15 +78,22 @@ impl LinuxStartup {
                 log::warn!("No home folder is known; Dyno lists no per-user startup items");
                 LinuxStartup {
                     user_dir: None,
-                    system_dirs: vec![PathBuf::from("/etc/xdg/autostart")],
-                    tools,
+                    ..LinuxStartup::new(PathBuf::new(), vec![PathBuf::from("/etc/xdg/autostart")], tools)
                 }
             }
         }
     }
 
-    fn read_entries(dir: &Path) -> Vec<(String, DesktopEntry)> {
-        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    /// The entries of a folder. One that isn't there has none; what can't be read goes to `unread`, a sentence each.
+    fn read_entries(dir: &Path, unread: &mut Vec<String>) -> Vec<(String, DesktopEntry)> {
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => {
+                unread.push(format!("{} could not be read: {e}.", dir.display()));
+                return Vec::new();
+            }
+        };
         let mut files: Vec<String> = rd
             .flatten()
             .take(MAX_FILES)
@@ -88,10 +101,14 @@ impl LinuxStartup {
             .filter(|n| plain_desktop_name(n).is_some())
             .collect();
         files.sort();
-        files
-            .into_iter()
-            .filter_map(|n| read_text(&dir.join(&n)).map(|t| (n, desktop_entry::parse(&t))))
-            .collect()
+        let mut entries = Vec::new();
+        for name in files {
+            match read_text(&dir.join(&name)) {
+                Some(text) => entries.push((name, desktop_entry::parse(&text))),
+                None => unread.push(format!("{} could not be read.", dir.join(&name).display())),
+            }
+        }
+        entries
     }
 
     fn entry(id: String, name: String, command: String, location: StartupLocation, enabled: bool) -> StartupEntry {
@@ -105,7 +122,15 @@ impl LinuxStartup {
         }
     }
 
-    fn list_units(&self) -> Vec<StartupEntry> {
+    /// The user's services that systemd starts. On a system without systemd there are none.
+    ///
+    /// # Errors
+    /// systemd runs here, and it did not give its list.
+    fn list_units(&self) -> Result<Vec<StartupEntry>, String> {
+        // As sd_booted(3) asks.
+        if matches!(std::fs::metadata(&self.systemd), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(Vec::new());
+        }
         let args = [
             "--user",
             "list-unit-files",
@@ -114,14 +139,15 @@ impl LinuxStartup {
             "--no-legend",
             "--no-pager",
         ];
-        // No user bus (a container, ssh without a session) or no systemd is not an error: there is just nothing to list.
-        let Ok(out) = self.tools.run("systemctl", &args, SYSTEMCTL_TIMEOUT) else {
-            return Vec::new();
-        };
-        if !out.ok {
-            return Vec::new();
+        let out = self
+            .tools
+            .run("systemctl", &args, SYSTEMCTL_TIMEOUT)
+            .map_err(|e| format!("The services of systemd are missing: {e}"))?;
+        // Without a unit it ends with an error too, and says nothing.
+        if !out.ok && !out.stderr.trim().is_empty() {
+            return Err(format!("The services of systemd are missing: {}", out.first_error_line()));
         }
-        unit_files(&out.stdout)
+        let units = unit_files(&out.stdout)?
             .into_iter()
             .filter(|u| plain_unit_name(&u.name))
             .map(|u| {
@@ -134,7 +160,8 @@ impl LinuxStartup {
                     true,
                 )
             })
-            .collect()
+            .collect();
+        Ok(units)
     }
 }
 
@@ -149,7 +176,14 @@ fn display_name(entry: &DesktopEntry, file: &str) -> String {
 impl StartupItems for LinuxStartup {
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError> {
         let mut out = Vec::new();
-        let user = self.user_dir.as_deref().map(Self::read_entries).unwrap_or_default();
+        let mut unread = Vec::new();
+        let user = match &self.user_dir {
+            Some(dir) => Self::read_entries(dir, &mut unread),
+            None => {
+                unread.push("Your own start-up programs are missing: no home folder is known.".into());
+                Vec::new()
+            }
+        };
         for (file, e) in user.iter().filter(|(_, e)| e.has_exec) {
             out.push(Self::entry(
                 format!("{USER_PREFIX}{file}"),
@@ -161,7 +195,7 @@ impl StartupItems for LinuxStartup {
         }
         let mut listed: Vec<String> = Vec::new();
         for dir in &self.system_dirs {
-            for (file, e) in Self::read_entries(dir) {
+            for (file, e) in Self::read_entries(dir, &mut unread) {
                 let user_file = user.iter().find(|(f, _)| *f == file).map(|(_, u)| u);
                 // The same file name with an Exec in the user's folder replaces the system entry entirely.
                 if !e.has_exec || listed.contains(&file) || user_file.is_some_and(|u| u.has_exec) {
@@ -179,8 +213,23 @@ impl StartupItems for LinuxStartup {
                 ));
             }
         }
-        out.extend(self.list_units());
-        Ok(out)
+        match self.list_units() {
+            Ok(units) => out.extend(units),
+            Err(why) => unread.push(why),
+        }
+        for why in &unread {
+            log::warn!("Startup items: {why}");
+        }
+        self.unavailable = unread;
+        // Never an empty list that hides a failed read.
+        match self.unavailable.first() {
+            Some(why) if out.is_empty() => Err(PlatformError::Failed(why.clone())),
+            _ => Ok(out),
+        }
+    }
+
+    fn unavailable(&self) -> Vec<String> {
+        self.unavailable.clone()
     }
 }
 
@@ -216,7 +265,8 @@ mod tests {
         let user = dir.path().join("home/.config/autostart");
         let system = dir.path().join("etc/xdg/autostart");
         let tools = Arc::new(FakeTools::default());
-        let startup = LinuxStartup::new(user.clone(), vec![system.clone()], tools.clone());
+        let mut startup = LinuxStartup::new(user.clone(), vec![system.clone()], tools.clone());
+        startup.systemd = dir.path().to_path_buf();
         Env {
             _dir: dir,
             user,
@@ -309,16 +359,30 @@ mod tests {
     #[test]
     fn listing_survives_missing_folders_and_systemd() {
         let mut e = env();
-        assert_eq!(e.startup.list().unwrap(), vec![]);
-        e.tools.answer(
-            "systemctl",
+        let failed = |stderr: &str| {
             Ok(ToolOutput {
                 ok: false,
                 stdout: String::new(),
-                stderr: "Failed to connect to bus".into(),
-            }),
-        );
-        assert_eq!(e.startup.list().unwrap(), vec![]);
+                stderr: stderr.into(),
+            })
+        };
+        // With no unit systemctl ends with an error and says nothing.
+        e.tools.answer("systemctl", failed(""));
+        assert_eq!(e.startup.list(), Ok(vec![]));
+        for unread in [failed("Failed to connect to bus"), ok("Something else happened\n")] {
+            e.tools.answer("systemctl", unread);
+            assert!(e.startup.list().is_err(), "nothing was read, so it is not none");
+            w(&e.user, "mine.desktop", "[Desktop Entry]\nName=Mine\nExec=mine\n");
+            assert_eq!(e.startup.list().unwrap().len(), 1);
+            assert_eq!(e.startup.unavailable().len(), 1, "the list says that it isn't whole");
+            std::fs::remove_file(e.user.join("mine.desktop")).unwrap();
+        }
+        e.startup.systemd = e.user.join("missing");
+        assert_eq!(e.startup.list(), Ok(vec![]), "a system without systemd");
+        assert_eq!(e.startup.unavailable(), Vec::<String>::new());
+        // A file where the folder should be can't be listed, by an administrator either.
+        w(e.system.parent().unwrap(), "autostart", "no folder");
+        assert!(e.startup.list().is_err());
     }
 
     #[test]

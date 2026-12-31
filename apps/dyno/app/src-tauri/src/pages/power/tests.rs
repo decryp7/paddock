@@ -660,10 +660,20 @@ fn a_computer_from_the_network_fills_the_form(cx: &mut TestAppContext) {
         state: dyno_core::wol::NeighbourState::Reachable,
         name: dyno_core::metrics::Reading::Available(Some("nas".into())),
     };
-    stage.cx.update(|cx| {
-        let read = crate::data::Asked::<Near>::kept(cx);
-        read.update(cx, |read, cx| read.answer(Ok(vec![near]), cx));
-    });
+    let hears = |entries, left_out: Option<&str>| {
+        let near = dyno_core::wol::Neighbours {
+            entries,
+            left_out: left_out.map(Into::into),
+        };
+        stage.cx.update(|cx| {
+            let read = crate::data::Asked::<Near>::kept(cx);
+            read.update(cx, |read, cx| read.answer(Ok(near), cx));
+        });
+    };
+    hears(vec![], Some("Computers with an IPv4 address are missing."));
+    stage.until("it says what is missing", || main.shows("near-left-out"));
+    assert!(!main.shows("nobody-near"), "half a look is not nobody");
+    hears(vec![near], None);
     main.click("add-near-0");
     dialog(&stage, &main).click("save-device");
     closed(&stage, &main);

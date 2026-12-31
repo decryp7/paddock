@@ -2,6 +2,7 @@
 //! `systemd-analyze`, `loginctl`, `powerprofilesctl` and `xprop`. Pure text in, typed values out.
 
 use dyno_core::facts::PowerPlan;
+use dyno_core::metrics::not_understood;
 
 /// The package that owns a file, from `dpkg -S <path>` (`coreutils: /usr/bin/ls`, `libc6:amd64: /lib/…`).
 /// Diversion notes are skipped. Call it on the output of a successful run only (errors go to stderr and a non-zero exit).
@@ -64,21 +65,28 @@ pub struct UnitFile {
     pub state: String,
 }
 
-/// Parses the listing (`name state [preset]`).
-pub fn unit_files(output: &str) -> Vec<UnitFile> {
-    output
-        .lines()
-        .filter_map(|l| {
+/// Parses the listing (`name state [preset]`). Without a unit it is empty.
+///
+/// # Errors
+/// It says something, and no line is one.
+pub fn unit_files(output: &str) -> Result<Vec<UnitFile>, String> {
+    let lines = || {
+        output.lines().filter_map(|l| {
             let mut it = l.split_whitespace();
-            let name = it.next()?;
-            let state = it.next()?;
-            // Template units ("foo@.service") are not instances that start by themselves.
-            (name.ends_with(".service") && !name.contains("@.") && name.len() <= 256).then(|| UnitFile {
-                name: name.to_string(),
-                state: state.to_string(),
-            })
+            Some((it.next()?, it.next()?))
         })
-        .collect()
+    };
+    if !output.trim().is_empty() && !lines().any(|(name, _)| name.contains('.')) {
+        return Err(not_understood("systemctl"));
+    }
+    Ok(lines()
+        // Template units ("foo@.service") are not instances that start by themselves.
+        .filter(|(name, _)| name.ends_with(".service") && !name.contains("@.") && name.len() <= 256)
+        .map(|(name, state)| UnitFile {
+            name: name.to_string(),
+            state: state.to_string(),
+        })
+        .collect())
 }
 
 /// Seconds the last boot took from `systemd-analyze time` (`Startup finished in 3.2s (firmware) + 2.1s (loader) +
@@ -226,13 +234,15 @@ mod tests {
     fn user_units() {
         let t =
             "pipewire.service enabled enabled\nsyncthing.service enabled-runtime -\ndbus@.service enabled -\nfoo.socket enabled -\nbad\n";
-        let u = unit_files(t);
+        let u = unit_files(t).unwrap();
         assert_eq!(
             u.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
             ["pipewire.service", "syncthing.service"]
         );
         assert_eq!(u[1].state, "enabled-runtime");
-        assert!(unit_files("").is_empty());
+        assert_eq!(unit_files(""), Ok(vec![]));
+        assert_eq!(unit_files("dbus@.service enabled -\n"), Ok(vec![]));
+        assert!(unit_files("Something else happened\n").is_err());
     }
 
     #[test]

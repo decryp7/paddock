@@ -31,6 +31,28 @@ pub struct Sampler {
     last_pinned: Option<Instant>,
     /// Where the process table came from (the helper's part of it), kept between the ticks that read it.
     provenance: dyno_core::others::ProcessProvenance,
+    disks_failed: Failing,
+    prune_failed: Failing,
+}
+
+/// A write that is tried again and again. Its failure is told once, and again when it is another one.
+#[derive(Default)]
+struct Failing(Option<String>);
+
+impl Failing {
+    /// What there is to say after a try.
+    fn news(&mut self, tried: Result<(), crate::store::StoreError>) -> Option<String> {
+        let failed = tried.err().map(|e| e.to_string());
+        let is_news = failed != self.0;
+        self.0 = failed;
+        self.0.clone().filter(|_| is_news)
+    }
+
+    fn after(&mut self, what: &str, tried: Result<(), crate::store::StoreError>) {
+        if let Some(why) = self.news(tried) {
+            log::error!("dyno-agent: {what}, and it is tried again: {why}");
+        }
+    }
 }
 
 impl Sampler {
@@ -46,6 +68,8 @@ impl Sampler {
             missed: 0,
             last_pinned: None,
             provenance: Default::default(),
+            disks_failed: Failing::default(),
+            prune_failed: Failing::default(),
         }
     }
 
@@ -231,9 +255,13 @@ impl Sampler {
             log::error!("dyno-agent: history write failed: {e}");
         }
         if t.millis() % 900_000 < 5_000 {
-            let _ = core.writer.record_disks(&core.store, sample);
+            self.disks_failed.after(
+                "the free space of the disks could not be stored",
+                core.writer.record_disks(&core.store, sample),
+            );
         }
-        let _ = core.writer.prune(&core.store, core.settings.retention, t);
+        let pruned = core.writer.prune(&core.store, core.settings.retention, t);
+        self.prune_failed.after("old history could not be cleared away", pruned);
         let settings = core.settings.alerts;
         let groups = core.latest.groups.clone();
         let new_alerts = core.alerts.tick(&settings, sample, &groups, &[]);
@@ -390,6 +418,16 @@ fn push_live(shared: &Shared, live: &LiveUpdate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_that_goes_on_failing_is_told_once() {
+        let refused = || Err(rusqlite::Error::InvalidQuery.into());
+        let mut failing = Failing::default();
+        assert!(failing.news(refused()).is_some());
+        assert_eq!(failing.news(refused()), None);
+        assert_eq!(failing.news(Ok(())), None);
+        assert!(failing.news(refused()).is_some(), "it had worked in between");
+    }
     use dyno_core::time::{HOUR, MINUTE};
     use dyno_platform::fake::{process, quiet_sample, Fake};
 

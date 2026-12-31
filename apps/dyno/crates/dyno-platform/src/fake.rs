@@ -58,6 +58,8 @@ pub struct FakeState {
     pub startup: Vec<StartupEntry>,
     /// The coverage sentence the startup list gives (default: none).
     pub startup_coverage: Option<String>,
+    /// The parts of the startup list that could not be read (default: none).
+    pub startup_unread: Vec<String>,
     /// How often the startup list was to be read anew.
     pub startup_refreshes: usize,
     /// Facts (default: nothing known).
@@ -434,6 +436,10 @@ impl StartupItems for Fake {
 
     fn refresh(&mut self) {
         self.lock().startup_refreshes += 1;
+    }
+
+    fn unavailable(&self) -> Vec<String> {
+        self.lock().startup_unread.clone()
     }
 
     fn coverage(&self) -> Option<String> {

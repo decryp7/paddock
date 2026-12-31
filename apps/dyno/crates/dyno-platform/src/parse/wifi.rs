@@ -1,8 +1,15 @@
 //! Output of the tools that name the Wi-Fi adapter and the network it joined: macOS `networksetup`, Linux `iwgetid` and
 //! `nmcli`, Windows `netsh wlan`. Pure, so every OS's parser is tested everywhere.
 
-/// The Wi-Fi devices in `networksetup -listallhardwareports` output (`Hardware Port: Wi-Fi` / `Device: en0`).
-pub fn mac_wifi_devices(text: &str) -> Vec<String> {
+/// The Wi-Fi devices in `networksetup -listallhardwareports` output (`Hardware Port: Wi-Fi` / `Device: en0`). A Mac
+/// without Wi-Fi has the other ports.
+///
+/// # Errors
+/// It names no port.
+pub fn mac_wifi_devices(text: &str) -> Result<Vec<String>, String> {
+    if !text.lines().any(|l| l.trim().starts_with("Hardware Port:")) {
+        return Err(dyno_core::metrics::not_understood("networksetup"));
+    }
     let mut out = Vec::new();
     let mut is_wifi = false;
     for line in text.lines() {
@@ -18,7 +25,7 @@ pub fn mac_wifi_devices(text: &str) -> Vec<String> {
             is_wifi = false;
         }
     }
-    out
+    Ok(out)
 }
 
 /// The network in `networksetup -getairportnetwork <device>` output. macOS also answers "not associated" when it hides
@@ -81,9 +88,9 @@ mod tests {
     #[test]
     fn mac_hardware_ports_name_the_wifi_device() {
         let text = "Hardware Port: Ethernet Adapter (en4)\nDevice: en4\nEthernet Address: aa\n\nHardware Port: Wi-Fi\nDevice: en0\nEthernet Address: bb\n\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\n";
-        assert_eq!(mac_wifi_devices(text), vec!["en0"]);
-        assert!(mac_wifi_devices("").is_empty());
-        assert!(mac_wifi_devices("Hardware Port: Wi-Fi\n").is_empty());
+        assert_eq!(mac_wifi_devices(text), Ok(vec!["en0".into()]));
+        assert!(mac_wifi_devices("").is_err() && mac_wifi_devices("something else\n").is_err());
+        assert_eq!(mac_wifi_devices("Hardware Port: Wi-Fi\n"), Ok(vec![]));
     }
 
     #[test]
