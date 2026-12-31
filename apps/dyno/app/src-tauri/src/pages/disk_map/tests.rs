@@ -631,6 +631,33 @@ fn more_rows_stay_when_the_map_grows() {
     assert_eq!(count(&model), 512);
 }
 
+/// The agent went between two pages of one folder.
+#[test]
+fn pages_of_two_agents_are_never_joined() {
+    let mut model = page(vec![done(1)]);
+    let asks = model.set_view(View::Table);
+    let [Ask::Level { read, offset: 0 }] = &asks[..] else {
+        panic!("{asks:?}")
+    };
+    model.level_came(read.clone(), says(Ok(level(1..257, Some(256)))));
+    let asks = model.more();
+    let [Ask::Level { read, offset: 0 }] = &asks[..] else {
+        panic!("{asks:?}")
+    };
+    model.level_came(read.clone(), says(Ok(level(1..257, Some(256)))));
+    let asks = model.level_came(read.clone(), answer(2, Ok(level(256..513, None))));
+    let [Ask::Level { read: again, offset: 0 }] = &asks[..] else {
+        panic!("{asks:?}")
+    };
+    assert_ne!(again, read);
+    assert_eq!(
+        model.level_came(read.clone(), says(Ok(level(256..513, None)))),
+        [],
+        "the earlier reading is over"
+    );
+    assert_eq!(model.seen.as_ref().unwrap().level.children.len(), 256);
+}
+
 #[test]
 fn a_folder_that_cannot_be_read_says_why_and_is_read_again() {
     let mut model = page(vec![done(1)]);
