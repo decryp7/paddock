@@ -8,7 +8,7 @@
 
 use crate::agent::{lock, now, Core, Shared};
 use dyno_core::activity::ActivityKind;
-use dyno_core::metrics::Reading;
+use dyno_core::metrics::{DiskRates, Reading};
 use dyno_core::ports::{IdleSignals, PowerActions};
 use dyno_core::power::awake::{AwakeMachine, AwakeScope, AwakeSpec, Effect, Event, Inputs};
 use dyno_core::power::energy::{PowerLogEntry, PowerLogKind, ALIVE_EVERY};
@@ -338,8 +338,9 @@ impl PowerCentre {
         )
     }
 
-    /// Releases the hold and removes the marker: a clean stop of the agent.
+    /// Releases the hold, removes the marker and notes that a warning which runs goes no further: a clean stop of the agent.
     fn shutdown(&self, shared: &Shared) {
+        self.idle_apply(shared, IdleEvent::Stops);
         self.apply(shared, Event::Stop, now());
         self.note(shared, PowerLogKind::AgentStopped);
     }
@@ -424,6 +425,14 @@ impl PowerCentre {
     /// The person snoozed the countdown.
     pub fn idle_snooze(&self, shared: &Shared, minutes: u32) -> PowerView {
         self.idle_apply(shared, IdleEvent::Snooze { minutes });
+        self.view()
+    }
+
+    /// The person quits Dyno while this agent runs on. A countdown that runs ends as it does with the agent; a snoozed action stays planned.
+    pub fn countdown_ends(&self, shared: &Shared) -> PowerView {
+        if matches!(self.view().idle, IdleView::Countdown { .. }) {
+            self.idle_apply(shared, IdleEvent::Stops);
+        }
         self.view()
     }
 
@@ -623,11 +632,8 @@ impl PowerCentre {
                 .as_ref()
                 .map_or_else(|| Reading::Unavailable("not read yet".to_string()), |s| s.stay_awake.clone()),
             cpu_pct: sample.map_or_else(no_sample::<f32>, |s| Reading::Available(s.cpu.total)),
-            disk_bps: sample.map_or_else(no_sample, |s| Reading::Available(s.disk_io.read_bps + s.disk_io.write_bps)),
-            net_bps: sample.map_or_else(no_sample, |s| {
-                let (rx, tx) = s.network_totals();
-                Reading::Available(rx + tx)
-            }),
+            disk_bps: sample.map_or_else(no_sample, |s| s.disk_io.rates.clone().map(DiskRates::both)),
+            net_bps: sample.map_or_else(no_sample, |s| s.network_totals().map(|(rx, tx)| rx + tx)),
             programs: if processes.is_empty() {
                 no_sample()
             } else {
@@ -674,11 +680,8 @@ fn read_inputs(shared: &Shared, watching: Option<dyno_core::process::ProcessRef>
     let processes = &core.latest.processes;
     Inputs {
         cpu_pct: sample.map(|s| s.cpu.total),
-        net_bytes_per_s: sample.map(|s| {
-            let (rx, tx) = s.network_totals();
-            rx + tx
-        }),
-        disk_bytes_per_s: sample.map(|s| s.disk_io.read_bps + s.disk_io.write_bps),
+        net_bytes_per_s: sample.and_then(|s| s.network_totals().value().map(|(rx, tx)| rx + tx)),
+        disk_bytes_per_s: sample.and_then(|s| s.disk_io.rates.value().map(|r| r.both())),
         programs: (!processes.is_empty()).then(|| processes.iter().map(|p| p.name.clone()).collect()),
         process_alive: watching.and_then(|w| alive(processes, w)),
         watched: watching,
@@ -880,6 +883,66 @@ mod tests {
             assert!(locked(&shared.power.at_zero).is_none(), "{what}: the countdown came to its end");
             assert_eq!(actions.requests().len(), asked, "{what}");
             assert_eq!(entry().last_run.unwrap().end, end, "{what}");
+        }
+    }
+
+    /// Somebody planned a shutdown and quits or updates Dyno while the warning runs. Nothing goes on with it, so it is told.
+    #[test]
+    fn a_warning_that_the_agents_end_cuts_off_is_told() {
+        for (what, snoozed) in [("the warning runs", false), ("it is snoozed", true)] {
+            let (_tmp, shared, actions) = without_threads();
+            let entry = || lock(&shared.core).settings.power.timed.entries[0].clone();
+            shared.power.skew_clock(entry().next_at.unwrap().since(now()));
+            shared.power.idle_tick(&shared);
+            assert!(matches!(shared.power.view().idle, IdleView::Countdown { .. }), "{what}");
+            if snoozed {
+                shared.power.idle_snooze(&shared, 5);
+            }
+            shared.request_stop();
+            run(&shared);
+            let last = entry().last_run.unwrap();
+            assert_eq!(
+                (last.end, last.words.as_str()),
+                (TimedEnd::Missed, "Dyno was closed or updated meanwhile."),
+                "{what}"
+            );
+            let kept: dyno_core::settings::Settings =
+                serde_json::from_str(&std::fs::read_to_string(shared.dirs.settings()).unwrap()).unwrap();
+            assert_eq!(kept.power.timed.entries[0].last_run, Some(last), "{what}: the next agent reads it");
+            let told = lock(&shared.core).store.activity(10).unwrap();
+            assert!(
+                told.iter()
+                    .any(|e| e.title.ends_with("was not carried out") && e.detail.contains("updated meanwhile")),
+                "{what}: {told:?}"
+            );
+            assert!(actions.requests().is_empty(), "{what}");
+        }
+    }
+
+    /// The person quits Dyno, and a service keeps the agent: nobody could cancel the countdown any more. What only waits stays planned.
+    #[test]
+    fn a_quit_ends_the_countdown_and_nothing_that_waits() {
+        for (what, counts, snoozed, end) in [
+            ("nothing has begun", false, false, None),
+            ("the warning runs", true, false, Some(TimedEnd::Missed)),
+            ("it is snoozed", true, true, Some(TimedEnd::Began)),
+        ] {
+            let (_tmp, shared, actions) = without_threads();
+            let entry = || lock(&shared.core).settings.power.timed.entries[0].clone();
+            let next = entry().next_at;
+            if counts {
+                shared.power.skew_clock(next.unwrap().since(now()));
+                shared.power.idle_tick(&shared);
+            }
+            if snoozed {
+                shared.power.idle_snooze(&shared, 5);
+            }
+            let view = shared.power.countdown_ends(&shared);
+            assert!(!matches!(view.idle, IdleView::Countdown { .. }), "{what}");
+            assert_eq!(entry().last_run.map(|run| run.end), end, "{what}");
+            assert_eq!(view.timed.snoozed.is_some(), snoozed, "{what}");
+            assert_eq!(entry().next_at == next, !counts, "{what}");
+            assert!(actions.requests().is_empty(), "{what}");
         }
     }
 

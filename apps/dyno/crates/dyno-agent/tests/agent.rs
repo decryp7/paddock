@@ -1322,6 +1322,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
         full: 4_300,
         cycles: Some(640),
         rated_cycles: Some(1_000),
+        place: dyno_core::hardware::BatteryPlace::among(1, 2),
     };
     let disk = DiskWear {
         id: "Test SSD SN1".into(),
@@ -1370,6 +1371,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
         .unwrap();
     // 78 % of the original charge is past the replacement line, which needs no history to say.
     assert_eq!(bat.outcome, dyno_core::lifespan::LifeOutcome::AlreadyPastLimit, "{bat:?}");
+    assert!(bat.explanation.contains("battery 1 of 2"), "{bat:?}");
     assert!(alarm_rules(&peer).contains(&"lifespan:battery".to_string()));
 }
 

@@ -86,10 +86,17 @@ impl ServiceOps {
     /// The one way to start work on the service: Quit cancels what this returns and waits until it is dropped. `None` once the app is
     /// quitting (nothing starts after Quit).
     pub fn begin(&self) -> Option<Operation> {
-        let mut state = self.state();
-        if state.quitting {
-            return None;
-        }
+        let state = self.state();
+        (!state.quitting).then(|| Self::begin_in(state))
+    }
+
+    /// As [`begin`](Self::begin), but after a Quit that has done its work: the service that it stopped comes back. The next Quit cancels it and
+    /// waits for it as for any other. Call it before anything can quit again.
+    pub fn begin_again(&self) -> Operation {
+        Self::begin_in(self.state())
+    }
+
+    fn begin_in(mut state: std::sync::MutexGuard<'_, State>) -> Operation {
         state.running.retain(|one| one.ended.try_recv() == Err(TryRecvError::Empty));
         let (ends, ended) = std::sync::mpsc::channel();
         let cancel = OpCancel::new();
@@ -97,7 +104,7 @@ impl ServiceOps {
             cancel: cancel.clone(),
             ended,
         });
-        Some(Operation { cancel, _ends: ends })
+        Operation { cancel, _ends: ends }
     }
 
     /// Runs `work` as one operation ([`begin`](Self::begin)). `None`, and `work` does not run, once the app is quitting.
@@ -181,6 +188,15 @@ mod tests {
         ops.quit();
         assert!(running.cancel().is_cancelled());
         assert!(ops.begin().is_none(), "nothing starts after Quit");
+        drop(running);
+        assert!(ops.wait(Duration::ZERO));
+        let again = ops.begin_again();
+        assert!(!again.cancel().is_cancelled(), "what Quit has stopped may come back");
+        ops.quit();
+        assert!(
+            again.cancel().is_cancelled() && !ops.wait(Duration::ZERO),
+            "the next Quit knows of it"
+        );
     }
 
     #[test]

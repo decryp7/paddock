@@ -6,6 +6,7 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
+use crate::parse::drives::drive_rates;
 use crate::parse::gpu::busiest_engine;
 use crate::sensors::{clamp_pct, SensorProbe, NO_TEMPERATURES};
 use dyno_core::metrics::{Commit, GpuSample, Reading, SystemSample};
@@ -47,6 +48,8 @@ struct Counters {
     query: Query,
     disk_queue: Option<PDH_HCOUNTER>,
     disk_idle: Option<PDH_HCOUNTER>,
+    disk_read: Option<PDH_HCOUNTER>,
+    disk_write: Option<PDH_HCOUNTER>,
     cpu_frequency: Option<PDH_HCOUNTER>,
     cpu_performance: Option<PDH_HCOUNTER>,
     gpu_engines: Option<PDH_HCOUNTER>,
@@ -127,6 +130,10 @@ impl Counters {
         let c = Counters {
             disk_queue: add(&query, r"\PhysicalDisk(_Total)\Avg. Disk Queue Length"),
             disk_idle: add(&query, r"\PhysicalDisk(_Total)\% Idle Time"),
+            // Each drive for itself: in the "_Total" a drive that is new brings all it did since it was plugged in. Of one drive Windows makes
+            // the rate, and tells it only when it was there both times.
+            disk_read: add(&query, r"\PhysicalDisk(*)\Disk Read Bytes/sec"),
+            disk_write: add(&query, r"\PhysicalDisk(*)\Disk Write Bytes/sec"),
             cpu_frequency: add(&query, r"\Processor Information(_Total)\Processor Frequency"),
             cpu_performance: add(&query, r"\Processor Information(_Total)\% Processor Performance"),
             gpu_engines: add(&query, r"\GPU Engine(*)\Utilization Percentage"),
@@ -224,6 +231,7 @@ impl SensorProbe for WinProbe {
         s.fans = Reading::unavailable(WINDOWS_NO_FANS);
         let Some(c) = &self.counters else {
             s.gpu = Reading::unavailable("Windows performance counters are not available");
+            s.disk_io.rates = Reading::unavailable("Windows performance counters are not available");
             return;
         };
         // SAFETY: the query is open.
@@ -231,6 +239,7 @@ impl SensorProbe for WinProbe {
         if !collected {
             return;
         }
+        s.disk_io.rates = drive_rates(array(c.disk_read, PDH_FMT_DOUBLE), array(c.disk_write, PDH_FMT_DOUBLE));
         if let Some(q) = double(c.disk_queue) {
             s.disk_io.queue = Reading::Available(q.max(0.0) as f32);
         }
@@ -284,6 +293,7 @@ mod tests {
             x.disk_io.busy
         );
         assert!(x.disk_io.queue.value().is_some(), "{:?}", x.disk_io.queue);
+        assert!(x.disk_io.rates.value().is_some(), "{:?}", x.disk_io.rates);
         assert!(x.cpu.base_frequency_mhz > 0, "{:?}", x.cpu);
         assert_eq!(x.fans, Reading::unavailable(WINDOWS_NO_FANS));
         if let Reading::Available(g) = &x.gpu {

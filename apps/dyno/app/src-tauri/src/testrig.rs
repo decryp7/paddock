@@ -532,6 +532,8 @@ pub(crate) struct FakeLogin {
     /// What the system says about the app's own item.
     pub item: paddock_desktop::login::Memory,
     pub files: paddock_service::testing::FakeSystem,
+    /// The agent that the service runs: only the system's command ends it, and a resume starts it again.
+    pub service: Arc<Mutex<Option<InProcess>>>,
 }
 
 impl FakeLogin {
@@ -548,6 +550,7 @@ impl FakeLogin {
             marker: Some(dir.join("first-run")),
             item: paddock_desktop::login::Memory::default(),
             files: paddock_service::testing::FakeSystem::default(),
+            service: Arc::default(),
         }
     }
 
@@ -559,6 +562,33 @@ impl FakeLogin {
             pending: false,
         });
         self
+    }
+
+    /// Whether the system runs the agent.
+    pub(crate) fn supervises(&self) -> bool {
+        self.state.lock().unwrap().as_ref().is_ok_and(|s| s.supervises)
+    }
+
+    fn supervise(&self, on: bool) {
+        if let Ok(state) = self.state.lock().unwrap().as_mut() {
+            state.supervises = on;
+        }
+    }
+
+    /// The service runs `agent` from now on, as systemd does it: on every system the test asks the stand-in, never the computer.
+    pub(crate) fn runs(&self, agent: InProcess) {
+        use paddock_service::port::Output;
+        agent.launch().unwrap();
+        *self.service.lock().unwrap() = Some(agent.clone());
+        let (asked, stopped) = (self.clone(), self.clone());
+        self.files.on("systemctl --user is-active", move |_, _| {
+            Ok(Output::ok(if asked.supervises() { "active\n" } else { "inactive\n" }))
+        });
+        self.files.on("systemctl --user stop", move |_, _| {
+            agent.finish(Duration::ZERO);
+            stopped.supervise(false);
+            Ok(Output::code(0))
+        });
     }
 
     fn one(&self, kind: &'static str, cancel: Option<OpCancel>) -> Item {
@@ -616,11 +646,24 @@ impl AgentService for Item {
     }
     fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
         self.did("asked how to stop it");
-        self.login.state.lock().unwrap().clone().map(|_| None)
+        let state = self.login.state.lock().unwrap().clone()?;
+        let runs = state.supervises && self.login.service.lock().unwrap().is_some();
+        Ok(runs.then(|| paddock_service::stop::StopMechanism::SystemdUser {
+            unit: "paddock-dyno-agent.service".into(),
+        }))
     }
     fn resume(&mut self) -> Result<bool, String> {
         self.did("resume");
+        if let Some(agent) = self.login.service.lock().unwrap().as_ref() {
+            agent.launch()?;
+            self.login.supervise(true);
+        }
         Ok(true)
+    }
+    fn resume_replaced(&mut self) -> Result<bool, String> {
+        self.did("replaced files");
+        self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)?;
+        self.resume()
     }
 }
 

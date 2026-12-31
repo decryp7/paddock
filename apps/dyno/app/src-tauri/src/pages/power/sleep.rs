@@ -302,7 +302,10 @@ impl Sleep {
             .child(turn("act-when-idle", "Act when idle", "", self.draft.enabled, |r| &mut r.enabled))
             .child(self.actions("idle-action", self.draft.action, caps, |tab, action| tab.draft.action = action, cx))
             .child(said(t.text.label, warning(self.draft.action)).text_color(t.colors.text_muted))
-            .child(said(t.text.label, needs_dyno(self.draft.action)))
+            .child(said(
+                t.text.label,
+                needs_dyno(self.draft.action, crate::app::goes_on_after_quit(cx)),
+            ))
             .child(
                 fields()
                     .child(line(after, "idle-after", "After", "min", "Without keyboard and mouse."))
@@ -438,7 +441,7 @@ impl Sleep {
             ))
             .child(lines)
             .child(self.actions("timed-action", self.action, caps, |tab, action| tab.action = action, cx))
-            .child(said(t.text.label, needs_dyno(self.action)))
+            .child(said(t.text.label, needs_dyno(self.action, crate::app::goes_on_after_quit(cx))))
             .child(
                 row(t.space.s3)
                     .items_start()

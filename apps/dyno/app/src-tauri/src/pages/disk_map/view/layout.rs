@@ -3,6 +3,7 @@
 use super::*;
 use crate::pages::disk_map::model::{Crumb, Main, Stale};
 use crate::pages::disk_map::words::Said;
+use crate::pages::disk_map::SCAN_AGAIN;
 use crate::pages::parts::{self, card, Tone};
 use dyno_core::disk::scan::ScanState;
 use gpui::button::{focus_ring, Button, Kind};
@@ -42,7 +43,7 @@ impl DiskMap {
         let ended =
             shown.is_some_and(|s| s.state != ScanState::Running) && !matches!(self.model.main(&self.standing(cx)), Main::NoAccess(_));
         let again = ended.then(|| {
-            self.tells("scan-again", Kind::Main, "Scan again", Model::scan_again, cx)
+            self.tells("scan-again", Kind::Main, SCAN_AGAIN, Model::scan_again, cx)
                 .off(self.model.starting || self.model.rescan().is_some() || !self.is_current(cx))
         });
         let title = div()

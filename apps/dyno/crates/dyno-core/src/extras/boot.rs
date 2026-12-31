@@ -159,6 +159,8 @@ fn systemd_time(text: &str) -> Option<f32> {
 }
 
 /// `1min 12.5s`, `3.2s`, `450ms`, `2h 3min 4s`.
+///
+/// `None`: it is not a duration, or it has a unit that is not known here.
 pub fn parse_systemd_duration(text: &str) -> Option<f32> {
     let mut secs = 0.0f32;
     let mut seen = false;
@@ -210,6 +212,16 @@ struct XmlEvent<'a> {
     data: Vec<(&'a str, &'a str)>,
 }
 
+/// Refuses a text that says something without an event in it. An empty one is an answer: the log has no such event.
+fn refuse_without_events(xml: &str) -> Result<(), String> {
+    let empty = xml.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty();
+    if empty || !xml_events(xml).is_empty() {
+        return Ok(());
+    }
+    Err(not_understood("wevtutil"))
+}
+
+/// Empty is an answer: whoever asks tells a text without events from an empty one ([`refuse_without_events`]).
 fn xml_events(xml: &str) -> Vec<XmlEvent<'_>> {
     let mut out = Vec::new();
     for block in xml.split("<Event ").skip(1).take(64) {
@@ -263,9 +275,7 @@ pub struct WindowsBoots {
 /// # Errors
 /// It says something, and there is no event in it.
 pub fn parse_windows_boots(xml: &str, time: impl Fn(&str) -> Option<Timestamp>) -> Result<WindowsBoots, String> {
-    if xml_events(xml).is_empty() && !xml.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty() {
-        return Err(not_understood("wevtutil"));
-    }
+    refuse_without_events(xml)?;
     let began = |e: &XmlEvent<'_>| time(data(e, if e.id == 100 { "BootStartTime" } else { "StartTime" })?);
     let seconds = |e: &XmlEvent<'_>, name| data(e, name).and_then(|v| v.parse::<f32>().ok()).map(|ms| ms / 1000.0);
     let events: Vec<_> = xml_events(xml).into_iter().filter(|e| (100..=110).contains(&e.id)).collect();
@@ -314,6 +324,7 @@ pub fn parse_windows_boots(xml: &str, time: impl Fn(&str) -> Option<Timestamp>) 
 /// report says that some Windows 11 leaves it out after Fast Startup (<https://learn.microsoft.com/en-us/answers/questions/635753/>). All
 /// read 31 December 2026. Whoever asks takes the counter's time then, which is right or too early, never too late.
 pub fn parse_windows_starts(xml: &str, time: impl Fn(&str) -> Option<Timestamp>) -> Result<Option<Timestamp>, String> {
+    refuse_without_events(xml)?;
     for e in xml_events(xml).iter().filter(|e| e.id == 27) {
         let kind = data(e, "BootType").unwrap_or_default();
         match kind.trim_start_matches("0x") {
@@ -336,6 +347,8 @@ pub fn parse_windows_starts(xml: &str, time: impl Fn(&str) -> Option<Timestamp>)
 }
 
 /// `kern.boottime: { sec = 1792628306, usec = 91888 } Thu Oct 22 08:18:26 2026`: when the computer started.
+///
+/// `None`: there is no such time in it.
 pub fn parse_macos_boottime(text: &str) -> Option<Timestamp> {
     let sec = text.split("sec =").nth(1)?.split(',').next()?.trim().parse::<i64>().ok()?;
     (sec > 0).then_some(Timestamp(sec.checked_mul(1000)?))
@@ -385,6 +398,7 @@ mod tests {
         };
         let of = |xml: String| parse_windows_starts(&xml, |at| at.parse().ok().map(Timestamp));
         assert_eq!(of(String::new()), Ok(None));
+        assert!(of("Access is denied.".into()).is_err(), "that is no log without a start");
         assert_eq!(of(event("2", "9") + &event("0x2", "8")), Ok(None), "it only woke up");
         assert_eq!(
             of(event("0x2", "9") + &event("0x1", "7") + &event("0", "5")),

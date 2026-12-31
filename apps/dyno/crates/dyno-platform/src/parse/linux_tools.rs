@@ -6,6 +6,8 @@ use dyno_core::metrics::not_understood;
 
 /// The package that owns a file, from `dpkg -S <path>` (`coreutils: /usr/bin/ls`, `libc6:amd64: /lib/…`).
 /// Diversion notes are skipped. Call it on the output of a successful run only (errors go to stderr and a non-zero exit).
+///
+/// `None`: no package is named in the known form.
 pub fn dpkg_owner(output: &str) -> Option<String> {
     let line = output.lines().find(|l| !l.starts_with("diversion by"))?;
     let (pkgs, _) = line.split_once(": ")?;
@@ -16,6 +18,8 @@ pub fn dpkg_owner(output: &str) -> Option<String> {
 }
 
 /// Every (path, package) of a `dpkg -S <path>...` answer (`pkg: /path` lines; diversion notes skipped).
+///
+/// Empty is an answer: the caller tells a file that nobody owns from one that the tool was silent about.
 pub fn dpkg_owners(output: &str) -> Vec<(String, String)> {
     output
         .lines()
@@ -28,6 +32,8 @@ pub fn dpkg_owners(output: &str) -> Vec<(String, String)> {
 }
 
 /// Every (path, package) of a `pacman -Qo <path>...` answer (`/path is owned by pkg version` lines).
+///
+/// Empty is an answer: the caller tells a file that nobody owns from one that the tool was silent about.
 pub fn pacman_owners(output: &str) -> Vec<(String, String)> {
     output
         .lines()
@@ -40,12 +46,16 @@ pub fn pacman_owners(output: &str) -> Vec<(String, String)> {
 
 /// The package that owns a file, from `rpm -qf <path>` (`bash-5.2.15-3.fc38.x86_64`); the "not owned" message is not
 /// a package.
+///
+/// `None`: no package is named in the known form.
 pub fn rpm_owner(output: &str) -> Option<String> {
     let line = output.lines().next()?.trim();
     (!line.is_empty() && !line.contains(' ')).then(|| line.to_string())
 }
 
 /// The package that owns a file, from `pacman -Qo <path>` (`/usr/bin/ls is owned by coreutils 9.4-3`).
+///
+/// `None`: no package is named in the known form.
 pub fn pacman_owner(output: &str) -> Option<String> {
     let rest = output.lines().next()?.split_once(" is owned by ")?.1;
     let mut it = rest.split_whitespace();
@@ -92,6 +102,8 @@ pub fn unit_files(output: &str) -> Result<Vec<UnitFile>, String> {
 /// Seconds the last boot took from `systemd-analyze time` (`Startup finished in 3.2s (firmware) + 2.1s (loader) +
 /// 1.9s (kernel) + 4.3s (initrd) + 12.2s (userspace) = 23.7s`): kernel, initrd and userspace — from the firmware's
 /// hand-off to a finished start — without the firmware and boot loader.
+///
+/// `None`: the start is not finished, or the line has another form.
 pub fn boot_secs(output: &str) -> Option<f32> {
     let line = output.lines().find(|l| l.starts_with("Startup finished in"))?;
     let rest = line.strip_prefix("Startup finished in")?;
@@ -111,6 +123,8 @@ pub fn boot_secs(output: &str) -> Option<f32> {
 }
 
 /// systemd timespans: `1min 3.2s`, `850ms`, `12.2s`.
+///
+/// `None`: it is not a duration, or it has a unit that is not known here.
 fn duration_secs(text: &str) -> Option<f32> {
     let mut total = 0.0f32;
     let mut any = false;
@@ -155,17 +169,23 @@ pub fn session_idle(output: &str) -> SessionIdle {
 }
 
 /// The active window id of `xprop -root _NET_ACTIVE_WINDOW` (`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4a00007`).
+///
+/// `None`: no window is active, or it is not named in the known form.
 pub fn xprop_active_window(output: &str) -> Option<String> {
     let id = output.split("# ").nth(1)?.split([',', ' ']).next()?.trim();
     (id.starts_with("0x") && id.len() > 2 && id != "0x0" && id[2..].bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_string())
 }
 
 /// The pid of `xprop -id <window> _NET_WM_PID` (`_NET_WM_PID(CARDINAL) = 4242`).
+///
+/// `None`: the window does not say whose it is.
 pub fn xprop_pid(output: &str) -> Option<u32> {
     output.split(" = ").nth(1)?.trim().parse().ok().filter(|p| *p > 1)
 }
 
 /// The power plan `powerprofilesctl get` names (`power-saver`, `balanced`, `performance`).
+///
+/// `None`: it is another plan, or no plan.
 pub fn power_profile(output: &str) -> Option<PowerPlan> {
     let id = output.trim();
     let (name, saver) = match id {

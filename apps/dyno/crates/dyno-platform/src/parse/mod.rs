@@ -4,6 +4,7 @@
 pub mod btm;
 pub mod cpu_topology;
 pub mod desktop_entry;
+pub(crate) mod drives;
 pub mod firewall;
 pub mod gpu;
 pub mod hardware;

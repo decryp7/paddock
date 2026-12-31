@@ -28,10 +28,15 @@ use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PR
 
 /// `BatteryFlag` of the system's power status.
 pub fn battery_flag() -> Result<u8, String> {
+    power_status().map(|status| status.BatteryFlag)
+}
+
+/// What Windows tells of the charger and of all its batteries together.
+pub fn power_status() -> Result<SYSTEM_POWER_STATUS, String> {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: a valid out pointer to a plain struct.
     unsafe { GetSystemPowerStatus(&mut status) }.map_err(|e| format!("Windows does not say if there is one ({e})"))?;
-    Ok(status.BatteryFlag)
+    Ok(status)
 }
 
 /// Asks Windows for `action` the normal way.

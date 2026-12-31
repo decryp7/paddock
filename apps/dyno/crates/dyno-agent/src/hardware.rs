@@ -331,6 +331,7 @@ impl HardwareCentre {
             let facts = BatteryFacts {
                 name: "Battery",
                 rated_cycles: latest.rated_cycles,
+                place: latest.place,
             };
             forecasts.push(lifespan::battery_life(&facts, &points, t));
             any_battery = true;
@@ -687,6 +688,7 @@ mod tests {
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
+            missing: None,
         }));
         s.temperatures = Reading::Available(vec![Temperature {
             label: "CPU".into(),
@@ -875,6 +877,7 @@ mod tests {
                         full,
                         cycles: Some(100 + i as u32 / 4),
                         rated_cycles: Some(1_000),
+                        place: None,
                     },
                 )
                 .unwrap();
@@ -902,6 +905,7 @@ mod tests {
             full: 90,
             cycles: None,
             rated_cycles: None,
+            place: None,
         };
         store_if_due(&store, hardware_kind::BATTERY, "b", Timestamp(0), &b);
         store_if_due(&store, hardware_kind::BATTERY, "b", Timestamp(HOUR), &b);

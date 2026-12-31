@@ -390,7 +390,7 @@ Each reader is a thin adapter over small OS traits (`RegistryView`, `FolderList`
 | `power_plan` | `PowerGetActiveScheme` and `PowerReadFriendlyName`, plus the Windows 11 power mode from `PowerGetEffectiveOverlayScheme` | The fact is the **effective** mode (review P2-10). Power saver is true for the Power saver scheme or the "Best power efficiency" overlay. WP-0 confirms the overlay GUIDs. The GUID mapping (`POWER_SAVER_GUID`) is reused from `parse/powercfg.rs`; no `powercfg` process and no locale parsing. |
 | `visual_effects_full` | HKCU `VisualEffects\VisualFXSetting` | the existing parser |
 | `background_apps` | HKCU `BackgroundAccessApplications` | WP-0 checks that the value still means something on Windows 11 23H2 and later. If not, the fact is unavailable ("Windows no longer keeps one switch for this") (review P2-10). |
-| `dev_folders` | `dev_folders::scan(%USERPROFILE%)` | as on macOS |
+| `dev_folders` | `dev_folders::scan(%USERPROFILE%)` | as on macOS; gone since 2026-12-31, see 0033-amendments.md |
 | `disks` | WMI `root\Microsoft\Windows\Storage`, `MSFT_PhysicalDisk` (`FriendlyName`, `HealthStatus` 0/1/2/5) through the `wmi` crate already linked | WP-0 confirms a standard user can read it. If not, the fact is unavailable ("needs the helper"), and Health shows it as not checked (§4.5). |
 | `pending_updates` | not read: "Dyno does not ask Windows Update (the search is slow and contacts Microsoft). Settings > Windows Update shows them." | the macOS stance (`softwareupdate` is not run) |
 | `last_boot_secs` | not read in 1.1.1: "Windows keeps boot times in a log Dyno does not read yet." | Decided now (review P2-10): WP-0 does not measure it; a later helper read can fill it. |

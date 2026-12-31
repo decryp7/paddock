@@ -2084,9 +2084,11 @@ mod tests {
     #[test]
     fn a_first_look_counts_until_it_comes_back() {
         let live = Arc::new(LiveWorkers::default());
-        let (answer, waits) = mpsc::channel::<()>();
-        assert!(live.look(Duration::ZERO, move || waits.recv().is_ok()).is_none());
-        assert_eq!(live.count(), 1);
+        let ((began, begins), (answer, waits)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+        let look = move || began.send(()).is_ok() && waits.recv().is_ok();
+        assert!(live.look(Duration::ZERO, look).is_none());
+        begins.recv().unwrap();
+        assert_eq!(live.count(), 1, "while it looks");
         answer.send(()).unwrap();
         live.wait_zero();
     }

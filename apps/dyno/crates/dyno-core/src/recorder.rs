@@ -59,14 +59,14 @@ pub struct RecorderSample {
     pub memory_used: u64,
     /// Installed memory, bytes.
     pub memory_total: u64,
-    /// Disk read, bytes per second.
-    pub disk_read_bps: f64,
+    /// Disk read, bytes per second. This rate and the next three: `None` when it was not known.
+    pub disk_read_bps: Option<f64>,
     /// Disk write, bytes per second.
-    pub disk_write_bps: f64,
+    pub disk_write_bps: Option<f64>,
     /// Network received, bytes per second, all interfaces.
-    pub net_rx_bps: f64,
+    pub net_rx_bps: Option<f64>,
     /// Network sent, bytes per second, all interfaces.
-    pub net_tx_bps: f64,
+    pub net_tx_bps: Option<f64>,
     /// The busiest apps by CPU as of the last process table.
     pub top: Vec<RecorderProcess>,
 }
@@ -90,10 +90,10 @@ impl RecorderSample {
             cpu_cores: s.cpu.per_core.iter().take(MAX_CORES).copied().collect(),
             memory_used: s.memory.used,
             memory_total: s.memory.total,
-            disk_read_bps: finite(s.disk_io.read_bps),
-            disk_write_bps: finite(s.disk_io.write_bps),
-            net_rx_bps: s.network.iter().map(|n| finite(n.rx_bps)).sum(),
-            net_tx_bps: s.network.iter().map(|n| finite(n.tx_bps)).sum(),
+            disk_read_bps: s.disk_io.rates.value().map(|r| finite(r.read_bps)),
+            disk_write_bps: s.disk_io.rates.value().map(|r| finite(r.write_bps)),
+            net_rx_bps: s.network.value().map(|all| all.iter().map(|n| finite(n.rx_bps)).sum()),
+            net_tx_bps: s.network.value().map(|all| all.iter().map(|n| finite(n.tx_bps)).sum()),
             top: top
                 .into_iter()
                 .take(TOP_PROCESSES)
@@ -299,7 +299,7 @@ pub fn auto_capture_allowed(last: Option<Timestamp>, now: Timestamp) -> bool {
 mod tests {
     use super::*;
     use crate::metrics::fixtures::sample;
-    use crate::metrics::NetworkSample;
+    use crate::metrics::{DiskRates, NetworkSample, Reading};
 
     fn group(name: &str, cpu: f32) -> AppGroup {
         AppGroup {
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn a_sample_keeps_the_busiest_apps_and_sums_the_network() {
         let mut s = sample(5);
-        s.network = vec![
+        s.network = Reading::Available(vec![
             NetworkSample {
                 name: "a".into(),
                 rx_bps: 10.0,
@@ -335,11 +335,14 @@ mod tests {
                 rx_bps: f64::NAN,
                 tx_bps: -4.0,
             },
-        ];
-        s.disk_io.read_bps = f64::INFINITY;
+        ]);
+        s.disk_io.rates = Reading::Available(DiskRates {
+            read_bps: f64::INFINITY,
+            write_bps: 0.0,
+        });
         let groups: Vec<AppGroup> = (0..8).map(|i| group(&format!("{}{i}", "n".repeat(80)), i as f32)).collect();
         let r = RecorderSample::from_system(&s, &groups);
-        assert_eq!((r.net_rx_bps, r.net_tx_bps, r.disk_read_bps), (10.0, 1.0, 0.0));
+        assert_eq!((r.net_rx_bps, r.net_tx_bps, r.disk_read_bps), (Some(10.0), Some(1.0), Some(0.0)));
         assert_eq!(r.top.len(), TOP_PROCESSES);
         assert_eq!(r.top[0].cpu, 7.0);
         assert_eq!(r.top[0].name.chars().count(), MAX_NAME);

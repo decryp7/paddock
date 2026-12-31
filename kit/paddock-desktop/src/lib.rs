@@ -27,6 +27,8 @@ pub mod palette;
 pub mod removal;
 pub mod report;
 pub mod safe_mode;
+#[cfg(feature = "test-support")]
+pub mod same_as_sample;
 pub mod save;
 pub mod screens;
 pub mod settings;

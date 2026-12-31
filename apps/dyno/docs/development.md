@@ -11,7 +11,7 @@ crates/dyno-agent        the agent: sampler, server, handlers, store, rollup, se
 crates/dyno-helper       the optional privileged helper (ADR 0027): closed request list, per-OS install through paddock-service
 crates/dyno-plugin-api   what a plugin depends on; crates/dyno-plugin-host guards plugins
 plugins/                 example plugin
-app/src-tauri            the app without its window, crate dyno-app (start, link to the agent, tray, start at login, quit, commands, AI access)
+app/src-tauri            the app, crate dyno-app: the window and its pages (GPUI, on the kit in ../../kit), link to the agent, tray, start at login, AI access
 diagrams/                draw.io sources and SVGs
 docs/                    this documentation, ADRs, screenshots
 scripts/                 checks of what ships and what the texts promise, wire fixtures, the pin of the disk-health tool
@@ -28,6 +28,9 @@ Windows. Optional: `cargo-deny`, `git-cliff`, `lefthook` (`npx lefthook install`
 cargo run -p dyno-agent -- run     # an agent in the foreground (the command line finds it through agent.json)
 cargo run -p dyno-cli -- status    # what that agent measures
 cargo run -p dyno-agent -- once    # one measurement
+
+# The app with its window, on a data folder of its own. It starts the agent that lies beside it.
+cargo build -p dyno-agent && PADDOCK_DYNO_DATA_DIR=/tmp/dyno-dev cargo run -p dyno-app
 ```
 
 Use a private `CARGO_TARGET_DIR` for heavy builds and `PADDOCK_DYNO_DATA_DIR=/tmp/dyno-dev` to keep a development agent out of your
@@ -74,11 +77,11 @@ revert the family icon. No icon can be made or changed until the tools exist in 
 ## CI/CD
 
 Dyno is on Paddock's shared CI kit (WP-C4): its gates are legs of `.gitea/workflows/ci.yml` (`apps/dyno/paddock.ci.json`, run by
-`.gitea/actions/app-gates`), and it builds no installers until its GPUI version (roadmap 1706).
+`.gitea/actions/app-gates`), and it builds no release yet ([releasing.md](releasing.md)). `./dev bundle make` makes the packages of the system that it runs on.
 
 | Leg | Runner | What it checks |
 | --- | --- | --- |
-| `app dyno (ubuntu-latest)` | Linux container | what ships and what the texts promise; `cargo fmt --check`, clippy `-D warnings`, nextest (the Linux adapters and parsers against the container's real `/proc` included), doc tests, `cargo deny`; until the web folders are deleted also the build and the kept unit tests of the pages |
+| `app dyno (ubuntu-latest)` | Linux container | what ships and what the texts promise; `cargo fmt --check`, clippy `-D warnings`, nextest (the Linux adapters and parsers against the container's real `/proc` included), doc tests, `cargo deny` |
 | `app dyno (windows-latest)`, `(macos-latest)` | host runners | clippy (also on Windows: `windowsClippy`), nextest, doc tests for the OS adapters; tests act only on dummies they spawn; a kept build folder, host clean-up of this job's test programs |
 
 Host runners keep a persistent build folder outside the workspace (the job slot's kept folder `target-dyno-app-s<n>` in the
@@ -105,7 +108,7 @@ exported picture in both themes before committing and update its date.
 
 Rust: unit tests beside the code, adapter tests against temporary trees and scripted tools (Linux `HostPaths` and `Tools`),
 real-OS tests that spawn and kill their own dummies, and end-to-end agent tests against a private data folder. The app
-is tested over the fakes of its ports (`front.rs`, `testrig.rs`): no window opens. Every bug fix starts with a failing regression test.
+is tested over the fakes of its ports (`front.rs`, `testrig.rs`), and its pages in GPUI's own test window: no window opens on the screen. Every bug fix starts with a failing regression test.
 
 ## CI image and compile cache
 

@@ -139,6 +139,7 @@ fn install_over_a_unit_the_user_disabled_says_what_to_run_instead_of_switching_i
     rig.ctl.user_disables();
     let e = install(&mut rig.manager("1.1.0", install_timings()), &AtomicBool::new(false)).unwrap_err();
     assert!(e.contains("systemctl --user enable --now paddock-dyno-agent.service"), "{e}");
+    assert!(e.contains("`dyno agent service uninstall`") && e.contains("Start at login"), "{e}");
     assert!(!rig.ctl.enabled());
 }
 

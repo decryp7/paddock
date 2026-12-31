@@ -453,7 +453,7 @@ impl TrayItems {
             (None, Metric::NetworkUp | Metric::NetworkDown) => ((value / self.net_peak) * 100.0).clamp(0.0, 100.0) as f32,
             // The combined item scales by its busier direction against the busiest second seen in either.
             (None, Metric::NetworkBoth) => {
-                let (rx, tx) = u.system.network_totals();
+                let (rx, tx) = u.system.network_totals().value().copied()?;
                 ((rx.max(tx) / self.net_peak) * 100.0).clamp(0.0, 100.0) as f32
             }
             (None, Metric::MemoryPressure) => match u.pressure {
@@ -484,8 +484,8 @@ impl TrayItems {
 
     /// The pictures that changed since the last call, as `(item id, frame)`.
     pub fn frames(&mut self, u: &LiveUpdate, dark_taskbar: bool) -> Vec<(String, Frame)> {
-        let (rx, tx) = u.system.network_totals();
-        self.net_peak = (self.net_peak * 0.995).max(rx).max(tx).max(NET_FLOOR);
+        let busiest = u.system.network_totals().value().map_or(0.0, |(rx, tx)| rx.max(*tx));
+        self.net_peak = (self.net_peak * 0.995).max(busiest).max(NET_FLOOR);
         let mut changed = Vec::new();
         for i in 0..self.specs.len() {
             let frame = self.draw(i, u, dark_taskbar);
@@ -564,7 +564,8 @@ impl TrayItems {
     fn draw(&mut self, i: usize, u: &LiveUpdate, dark: bool) -> Frame {
         let spec = self.specs[i].clone();
         let name = self.name(&spec);
-        let (down, up) = u.system.network_totals();
+        // Without them the item says that it is not known, and draws neither.
+        let (down, up) = u.system.network_totals().value().copied().unwrap_or_default();
         let cores = u.system.cpu.per_core.clone();
         let now = u.system.at.0;
         if spec.glyph == Glyph::CoreBars {
@@ -688,14 +689,16 @@ mod tests {
         }
     }
 
+    /// One interface that receives and sends so much.
+    fn moves(rx_bps: f64, tx_bps: f64) -> Reading<Vec<NetworkSample>> {
+        let name = "en0".into();
+        Reading::Available(vec![NetworkSample { name, rx_bps, tx_bps }])
+    }
+
     fn update(cpu: f32) -> LiveUpdate {
         let mut system = quiet_sample(Timestamp(0));
         system.cpu.total = cpu;
-        system.network = vec![NetworkSample {
-            name: "en0".into(),
-            rx_bps: 0.0,
-            tx_bps: 0.0,
-        }];
+        system.network = moves(0.0, 0.0);
         LiveUpdate {
             system,
             pressure: dyno_core::metrics::MemoryPressure::Normal,
@@ -1061,8 +1064,7 @@ mod tests {
         let tick = |k: f32| {
             let mut u = update(40.0);
             u.system.cpu.per_core = vec![k, 100.0 - k, k / 2.0, 3.0];
-            u.system.network[0].rx_bps = f64::from(k) * 1_000.0;
-            u.system.network[0].tx_bps = f64::from(k) * 500.0;
+            u.system.network = moves(f64::from(k) * 1_000.0, f64::from(k) * 500.0);
             u
         };
         m.frames(&tick(10.0), true);
@@ -1151,8 +1153,7 @@ mod tests {
     #[test]
     fn readings_are_clamped_named_and_network_is_relative_to_the_busiest_second() {
         let mut u = update(250.0);
-        u.system.network[0].rx_bps = 5_000_000.0;
-        u.system.network[0].tx_bps = 1_000_000.0;
+        u.system.network = moves(5_000_000.0, 1_000_000.0);
         let mut m = TrayItems::new(
             vec![
                 item("c", Metric::CpuTotal, Glyph::Number),
@@ -1174,8 +1175,7 @@ mod tests {
     #[test]
     fn the_combined_network_item_says_both_rates_and_follows_either() {
         let mut u = update(250.0);
-        u.system.network[0].rx_bps = 5_000_000.0;
-        u.system.network[0].tx_bps = 1_000_000.0;
+        u.system.network = moves(5_000_000.0, 1_000_000.0);
         let mut m = TrayItems::new(vec![item("n", Metric::NetworkBoth, Glyph::Number)], win_env(32));
         let first = m.frames(&u, true);
         assert!(
@@ -1183,9 +1183,9 @@ mod tests {
             "{}",
             first[0].1.tooltip
         );
-        u.system.network[0].tx_bps = 3_000_000.0;
+        u.system.network = moves(5_000_000.0, 3_000_000.0);
         assert_eq!(m.frames(&u, true).len(), 1, "an upload change redraws the item");
-        u.system.network[0].rx_bps = 2_000_000.0;
+        u.system.network = moves(2_000_000.0, 3_000_000.0);
         assert_eq!(m.frames(&u, true).len(), 1, "a download change redraws the item");
     }
 

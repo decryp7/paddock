@@ -62,6 +62,7 @@ pub fn timeout_for(hours: u32) -> Duration {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
+    use dyno_core::issues::ReadControl;
     use dyno_core::ports::PlatformError;
     use std::sync::Mutex;
 
@@ -78,6 +79,49 @@ pub(crate) mod testing {
                 calls: Mutex::new(Vec::new()),
             }
         }
+    }
+
+    /// Whoever cancels while the first tool of `source` runs ends it, and no other is started.
+    pub fn hears_the_cancel(source: impl Fn(Box<dyn ToolRunner>) -> Box<dyn IssueSource>, now: dyno_core::time::Timestamp) {
+        struct Hand(std::sync::atomic::AtomicBool);
+        impl ReadControl for Hand {
+            fn cancelled(&self) -> bool {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            fn parsed(&self, _: u64) {}
+            fn on_cancel(&self, _: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send> {
+                Box::new(())
+            }
+        }
+        /// Counts its runs. The first one lasts until it is cancelled, which `hand` is told here.
+        struct Lasting(std::sync::Arc<Hand>, std::sync::Arc<Mutex<u32>>);
+        impl ToolRunner for Lasting {
+            fn run_tool(&self, _: &crate::runner::Tool, _: Duration) -> Result<crate::runner::ToolOutput, PlatformError> {
+                panic!("a run that no cancel can end")
+            }
+            fn run_tool_until(
+                &self,
+                _: &crate::runner::Tool,
+                _: Duration,
+                control: &dyn ReadControl,
+            ) -> Result<crate::runner::ToolOutput, PlatformError> {
+                if !control.cancelled() {
+                    *self.1.lock().unwrap() += 1;
+                }
+                self.0 .0.store(true, std::sync::atomic::Ordering::SeqCst);
+                assert!(control.cancelled(), "the tool has another control than the read");
+                Err(PlatformError::Failed("it was stopped.".into()))
+            }
+        }
+        let (hand, runs) = (std::sync::Arc::new(Hand(false.into())), std::sync::Arc::new(Mutex::new(0)));
+        let source = source(Box::new(Lasting(hand.clone(), runs.clone())));
+        assert!(source.controllable());
+        let read = source.read_controlled(now.minus(3_600_000), now, hand.as_ref());
+        assert!(
+            matches!(&read, Err(PlatformError::Failed(why)) if why == "it was stopped."),
+            "{read:?}"
+        );
+        assert_eq!(*runs.lock().unwrap(), 1);
     }
 
     impl ToolRunner for Scripted {

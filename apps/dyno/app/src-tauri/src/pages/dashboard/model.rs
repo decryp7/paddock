@@ -437,6 +437,9 @@ fn measured(widget: &DashboardWidget, update: &LiveUpdate, known: &Known, region
 /// How the battery is used.
 fn power(widget: &DashboardWidget, update: &LiveUpdate) -> Option<&'static str> {
     let battery = update.system.battery().ok().filter(|_| widget.metric == Metric::Battery)?;
+    if battery.missing.is_some() {
+        return Some("Not all batteries could be read");
+    }
     Some(match battery.source {
         PowerSource::Battery => "On battery",
         PowerSource::Ac if battery.charge >= 99.5 => "Full",
@@ -696,7 +699,7 @@ fn diagnosis(
         ("Memory", words::percent(system.memory_percent().round().into(), region)),
         (
             "Disk, read and write",
-            words::rate(system.disk_io.read_bps + system.disk_io.write_bps, region),
+            words::rate_if_known(system.disk_io.rates.value().map(|r| r.both()), region),
         ),
         ("Busiest app", busiest),
     ];

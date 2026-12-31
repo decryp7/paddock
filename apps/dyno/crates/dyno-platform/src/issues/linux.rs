@@ -3,9 +3,11 @@
 //! user who may not read the journal, gets an "unavailable: reason" entry that says what would help.
 
 use super::{hours_back, timeout_for, ToolRunner};
-use crate::runner::{tool, ToolOutput};
+use crate::runner::{tool, Stoppable, ToolOutput};
 use dyno_core::grouping::file_name;
-use dyno_core::issues::{kind_for_signal, why_unread, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
+use dyno_core::issues::{
+    kind_for_signal, why_unread, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, NoControl, ReadControl,
+};
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::time::{Timestamp, HOUR};
@@ -226,6 +228,18 @@ impl IssueSource for Journal {
     }
 
     fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
+        self.read_controlled(since, until, &NoControl)
+    }
+
+    fn controllable(&self) -> bool {
+        true
+    }
+
+    fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
+        let runner = Stoppable {
+            runner: self.runner.as_ref(),
+            control,
+        };
         let hours = hours_back(since, until).min(JOURNAL_HOURS);
         let since = since.max(until.minus(self.reaches_back()));
         let ask = tool(
@@ -240,7 +254,7 @@ impl IssueSource for Journal {
                 &format!("--grep={JOURNAL_PATTERN}"),
             ],
         );
-        let out = self.runner.run_tool(&ask, timeout_for(hours))?;
+        let out = runner.run_tool(&ask, timeout_for(hours))?;
         // No message matched: it ends with 1 and says nothing, or only that a file is damaged.
         let nothing_matched = out.stdout.trim().is_empty() && (out.error.is_empty() || out.error.contains("ignoring file"));
         if !out.ok && !nothing_matched {
@@ -250,8 +264,9 @@ impl IssueSource for Journal {
         let lines: Vec<&str> = out.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
         let records: Vec<Record> = lines.iter().filter_map(|l| journal_record(l)).collect();
         let unread = lines.len() - records.len();
+        control.parsed(records.len() as u64);
         // Asked behind the read: meanwhile the system may have removed the oldest file. It tells too whether this account sees all of it.
-        let (mut missing, begins) = about_files(self.runner.as_ref())?;
+        let (mut missing, begins) = about_files(&runner)?;
         if unread > 0 {
             log::warn!(Records = lines.len(), Unread = unread; "records of the journal could not be understood");
             if records.is_empty() {
@@ -350,19 +365,31 @@ impl IssueSource for Coredumps {
     }
 
     fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
+        self.read_controlled(since, until, &NoControl)
+    }
+
+    fn controllable(&self) -> bool {
+        true
+    }
+
+    fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
+        let runner = Stoppable {
+            runner: self.runner.as_ref(),
+            control,
+        };
         let hours = hours_back(since, until).min(COREDUMP_HOURS);
         let since = since.max(until.minus(self.reaches_back()));
         let ask = tool(
             "coredumpctl",
             &["--no-pager", "--json=short", &format!("--since=-{hours}h"), "list"],
         );
-        let out = self.runner.run_tool(&ask, timeout_for(hours))?;
+        let out = runner.run_tool(&ask, timeout_for(hours))?;
         let mut missing = match journals(&out.error)? {
             Journals::PartRead(why) => Some(why),
             Journals::AllRead => None,
         };
         // The list is made from the journal, and goes back as far as that.
-        let begins = |missing: &mut Option<String>| match about_files(self.runner.as_ref()) {
+        let begins = |missing: &mut Option<String>| match about_files(&runner) {
             Ok((part, begins)) => {
                 *missing = missing.take().or(part);
                 begins
@@ -383,6 +410,7 @@ impl IssueSource for Coredumps {
             return Err(failed("coredumpctl", &out));
         }
         let (issues, unread) = coredump_issues(&out.stdout).map_err(PlatformError::Failed)?;
+        control.parsed(issues.len() as u64);
         if unread > 0 {
             missing.get_or_insert(format!("{unread} of {} core dumps could not be understood.", issues.len() + unread));
         }
@@ -404,6 +432,13 @@ mod tests {
             v["UNIT"] = u.into();
         }
         v.to_string()
+    }
+
+    #[test]
+    fn the_tools_of_both_readers_hear_the_cancel() {
+        let now = Timestamp(100 * HOUR);
+        crate::issues::testing::hears_the_cancel(|runner| Box::new(Journal::new(runner)), now);
+        crate::issues::testing::hears_the_cancel(|runner| Box::new(Coredumps::new(runner)), now);
     }
 
     #[test]
