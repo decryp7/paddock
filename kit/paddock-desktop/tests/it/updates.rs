@@ -535,6 +535,39 @@ fn no_release_and_the_newest_version_are_said_apart(cx: &mut TestAppContext) {
     app.until("This is the newest version.");
 }
 
+/// The person removed the messages, and the news is over since. Undo doesn't bring it back.
+#[gpui::test]
+fn undo_brings_no_news_back_that_is_over(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.cx.clone().update(|cx| {
+        drop(windows::show("list", paddock_desktop::frame::window_options(), cx, |_, cx| {
+            cx.new(notices::List::new)
+        }));
+    });
+    app.cx.run_until_parked();
+    let list = Page::new("list", app.cx.read(|cx| windows::get("list", cx)).unwrap(), &app.cx);
+    let news = |version: &str| {
+        let info = updates::Info {
+            version: version.into(),
+            current_version: "1.0.0".into(),
+            notes: String::new(),
+            pub_date: None,
+            size: None,
+        };
+        app.cx
+            .clone()
+            .update(|cx| updates::pretend_news(updates::Phase::Available { info }, cx));
+        app.cx.run_until_parked();
+    };
+    news("2.0.0");
+    assert!(list.shows("Version 2.0.0 is available."));
+    list.click("list-clear");
+    news("3.0.0");
+    list.click("list-undo");
+    assert!(list.shows("Version 3.0.0 is available."));
+    assert!(!list.shows("Version 2.0.0 is available."), "it is over");
+}
+
 #[gpui::test]
 fn another_channel_forgets_what_was_found(cx: &mut TestAppContext) {
     let app = App::new(cx, true);

@@ -11,7 +11,8 @@
 //!    paddock-secrets itself and paddock-workspace-hack are exempt.
 //! 2. Source scan of the code a release ships (.rs .c .cc .cpp .m .mm .h .swift, the .ts under app/src and ui/projects, and the Tauri
 //!    capability files): the SecItem/SecKeychain symbols, a `security` subcommand that touches a keychain, and a capability shell scope
-//!    that runs `security`.
+//!    that runs `security`. GPUI's functions for passwords (`write_credentials` and its like) are findings too, in our code and in every
+//!    dependency but GPUI itself: only while nobody calls them may GPUI's own keychain file be in the build ([`kg::GPUI_KEYCHAIN`]).
 //! 3. and 4. For each workspace a paddock.ci.json names, and crates/: `cargo fetch`, `cargo metadata` and `cargo tree` on both Apple
 //!    triples ([`keychain_graph`]). A graph finding has its own path (`<dir>/Cargo.lock#<key>`) so a waiver names exactly that finding.
 //! 5. The Clippy entries (lint/clippy.toml, compared by C13) ban the Keychain API in the app's own code; a probed workspace with no
@@ -217,7 +218,7 @@ pub fn source_findings(file: &str, text: &str) -> Vec<(usize, String)> {
         }
         return out;
     }
-    for m in kg::SYMBOLS.captures_iter(text) {
+    for m in kg::SYMBOLS.captures_iter(text).chain(kg::GPUI_CREDENTIALS.captures_iter(text)) {
         out.push((line_at(m.get(0).map_or(0, |g| g.start())), m[1].to_string()));
     }
     for m in SUBCOMMANDS.captures_iter(text) {
@@ -569,7 +570,7 @@ fn graph_layers(ctx: &Ctx, files: &[String], inputs: &Inputs) -> Vec<Finding> {
             out.push(error(
                 &format!("{lock}#{}", f.key),
                 format!("{dir}: {} ({target})", f.what),
-                "Keep the Keychain out of the macOS build: use paddock-secrets (an owner-only file on macOS); for a new reviewed TLS or OS parent, add it to BINDING_PARENTS in tools/paddock-dev/src/check/util/keychain_graph.rs after reading what it calls (ADR 0057). A waiver names this exact path.",
+                "Keep the Keychain out of the macOS build: use paddock-secrets (an owner-only file on macOS); for a new reviewed TLS or OS parent, add it to BINDING_PARENTS in tools/paddock-dev/src/check/util/keychain_graph.rs after reading what it calls (ADR 0057). Another version of GPUI's keychain file is a question to the user first (GPUI_KEYCHAIN). A waiver names this exact path.",
             ));
         }
         let crates: Vec<kg::Package> = merged_order.iter().filter_map(|k| merged.get(k).cloned()).collect();

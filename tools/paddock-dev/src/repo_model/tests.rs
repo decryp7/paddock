@@ -134,6 +134,8 @@ mod declared {
     fn each_additive_input_adds_its_reader_and_the_control_removes_it() {
         let cases = [
             ("c99-reads", "crates/paddock-proc/src/lib.rs", "c99"),
+            ("c99-reads", "kit/paddock-kit/src/lib.rs", "c99"),
+            ("c99-reads", "kit/paddock-desktop/Cargo.toml", "c99"),
             ("c100-reads", "apps/x/AGENTS.md", "conformance"),
             ("conformance-parity", "conformance/src/checks/c1.mjs", "paddock-dev"),
             (
