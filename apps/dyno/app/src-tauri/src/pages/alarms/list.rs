@@ -147,13 +147,17 @@ impl List {
     }
 }
 
+fn by_name(a: &str, b: &str) -> Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase())
+}
+
 /// The least severe is the smallest, so that the arrow down shows the worst first.
 fn compare(a: &Alarm, b: &Alarm, column: &str, own: &[CustomAlertRule]) -> Ordering {
     let name = |alarm: &Alarm| alarm.title.to_lowercase();
     match column {
         "severity" => a.severity.cmp(&b.severity),
         "detail" => a.detail.to_lowercase().cmp(&b.detail.to_lowercase()),
-        "rule" => names::of_rule(&a.rule, own).cmp(&names::of_rule(&b.rule, own)),
+        "rule" => by_name(&names::of_rule(&a.rule, own), &names::of_rule(&b.rule, own)),
         "state" => model::state(a.state).cmp(model::state(b.state)),
         "first" => a.first_seen.cmp(&b.first_seen),
         "last" => a.last_seen.cmp(&b.last_seen),
@@ -307,5 +311,16 @@ impl List {
             .child(acknowledge)
             .child(shelve)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_sorted_as_a_person_reads_them() {
+        assert_eq!(by_name("busy", "Low disk"), Ordering::Less, "small and capital letters are one");
+        assert_eq!(by_name("LOW", "low"), Ordering::Equal);
     }
 }

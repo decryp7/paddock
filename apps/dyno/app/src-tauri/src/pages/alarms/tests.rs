@@ -428,11 +428,7 @@ fn without_an_alarm_the_page_says_what_will_come(cx: &mut TestAppContext) {
     assert!(!main.shows("acknowledge-all") && !main.shows("alarms-unread"));
 }
 
-/// "None" is said only when everything was read.
-#[gpui::test]
-fn alarms_that_could_not_be_read_are_not_none(cx: &mut TestAppContext) {
-    let (stage, main) = page(cx, "tab-active");
-    stage.until("there is none", || main.shows("no-alarms"));
+fn unread_alarms(stage: &Stage) {
     let stats = dyno_core::alarms::AlarmStats {
         not_read: vec!["The alarms of the last run could not be read.".into()],
         ..Default::default()
@@ -442,6 +438,14 @@ fn alarms_that_could_not_be_read_are_not_none(cx: &mut TestAppContext) {
         asked.update(cx, |asked, cx| asked.answer(Ok(stats), cx));
     });
     stage.cx.run_until_parked();
+}
+
+/// "None" is said only when everything was read.
+#[gpui::test]
+fn alarms_that_could_not_be_read_are_not_none(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, "tab-active");
+    stage.until("there is none", || main.shows("no-alarms"));
+    unread_alarms(&stage);
     assert!(main.shows("alarms-unread") && main.shows("The alarms of the last run could not be read."));
     assert!(main.shows("no-readable-alarms") && !main.shows("no-alarms"));
 }
@@ -512,7 +516,10 @@ fn a_shelved_alarm_can_be_brought_back(cx: &mut TestAppContext) {
     assert!(main.shows("shelve-hour") && !main.shows("unshelve"));
     main.press("escape");
     main.click(&format!("shelve-{id}"));
-    stage.until("it is shelved", || matches!(the(&stage, "mid").shelved, Some(Shelf::Until(_))));
+    stage.until("it is shelved", || the(&stage, "mid").shelved.is_some());
+    let shelved = the(&stage, "mid");
+    let hour = shelved.shelved_at.map(|at| Shelf::Until(at.plus(HOUR)));
+    assert_eq!(shelved.shelved, hour, "its button says one hour");
     stage.until("the row says so", || main.shows("Shelved"));
     main.click_other(MID).click("unshelve");
     stage.until("it is back", || the(&stage, "mid").shelved.is_none());
@@ -1375,4 +1382,41 @@ fn a_line_that_comes_takes_no_click_away(cx: &mut TestAppContext) {
     main.click("title-severity");
     assert_eq!(rows(&main), [LOW, MID], "the first click counted");
     assert!(main.shows("alarm-over"));
+}
+
+/// A line that comes by itself takes no click away.
+#[gpui::test]
+fn a_note_is_added_when_its_alarm_ends_under_the_hand(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    let id = the(&stage, "mid").id;
+    main.click(MID).click(&format!("acknowledge-{id}"));
+    stage.until("it is acknowledged", || the(&stage, "mid").state == AlarmState::Acknowledged);
+    main.click("note").type_text("A cable was loose");
+    let at = main.bounds("add-note");
+    main.hold("add-note", 0.0, 0.0);
+    let (key, at_now) = ("alert:mid".to_owned(), Timestamp(ago(0)));
+    happens(&stage, AlarmEvent::Return { key, at: at_now });
+    stage.until("it is over", || main.shows("2 open · 2 not acknowledged"));
+    assert_eq!(main.bounds("add-note"), at);
+    main.release();
+    let asks = Request::AlarmHistory {
+        alarm_id: Some(id),
+        limit: 20,
+    };
+    let has = |c: &AlarmChange| c.alarm.notes.iter().any(|n| n.text == "A cable was loose");
+    stage.until("the agent has the note", || match stage.link().call(asks.clone()) {
+        Ok(Reply::AlarmChanges(changes)) => changes.iter().any(has),
+        other => panic!("{other:?}"),
+    });
+}
+
+/// The reason why alarms may be missing comes above the list, and the list stays under the mouse.
+#[gpui::test]
+fn the_line_about_unread_alarms_takes_no_click_away(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    let at = main.bounds("title-severity");
+    main.hold("title-severity", 0.0, 0.0);
+    unread_alarms(&stage);
+    assert!(main.shows("alarms-unread"));
+    assert_eq!(main.bounds("title-severity"), at);
 }

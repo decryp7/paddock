@@ -1,5 +1,6 @@
 //! One alarm: its times, its notes and what happened to it.
 
+use super::active::lines;
 use super::asks::{changed, hears, Changes, Follows, MOST_OF_ONE};
 use super::list::{clock, own_rules, severity, state, SHELVES};
 use super::model::{also, change, value, waits, wrong_note};
@@ -286,12 +287,13 @@ impl Render for Details {
             .p(t.space.s4)
             .child(head)
             .child(
-                row(t.space.s4)
-                    .flex_wrap()
-                    .child(severity(alarm.severity, cx))
-                    .child(state(alarm.state, cx)),
+                column(px(0.0)).child(lines("details-over-line", [over], cx)).child(
+                    row(t.space.s4)
+                        .flex_wrap()
+                        .child(severity(alarm.severity, cx))
+                        .child(state(alarm.state, cx)),
+                ),
             )
-            .children(over)
             .children(also)
             .children(detail)
             .child(self.facts(cx))

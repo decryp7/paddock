@@ -258,7 +258,6 @@ impl Active {
 
     fn body(&self, (alarms, stats): (&Vec<Alarm>, &AlarmStats), wide: bool, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
-        let unread = unread(&stats.not_read, cx);
         if alarms.is_empty() {
             let (id, title, more) = if stats.not_read.is_empty() {
                 (
@@ -275,7 +274,6 @@ impl Active {
             };
             return column(t.space.s3)
                 .size_full()
-                .children(unread)
                 .child(div().flex_1().min_h(px(0.0)).child(Instead::nothing(id, title, more)))
                 .into_any_element();
         }
@@ -298,21 +296,21 @@ impl Active {
         };
         column(t.space.s3)
             .size_full()
-            .children(unread)
             .child(self.head(alarms, stats, cx))
             .child(both)
             .into_any_element()
     }
 }
 
-/// What of an earlier run could not be read: then the list may lack some alarms.
 /// Lines that come by themselves above things to click: they move nothing while a mouse button is down.
-pub(super) fn lines(id: &'static str, lines: [Option<gpui::Stateful<Div>>; 2], cx: &gpui::App) -> Still {
+pub(super) fn lines(id: &'static str, lines: impl IntoIterator<Item = Option<gpui::Stateful<Div>>>, cx: &gpui::App) -> Still {
     let space = Theme::get(cx).space;
-    let below = if lines.iter().any(Option::is_some) { space.s3 } else { px(0.0) };
-    Still::new(id, column(space.s2).flex_none().pb(below).children(lines.into_iter().flatten()))
+    let lines: Vec<_> = lines.into_iter().flatten().collect();
+    let below = if lines.is_empty() { px(0.0) } else { space.s3 };
+    Still::new(id, column(space.s2).flex_none().pb(below).children(lines))
 }
 
+/// What of an earlier run could not be read: then the list may lack some alarms.
 pub(super) fn unread(reasons: &[String], cx: &gpui::App) -> Option<gpui::Stateful<Div>> {
     (!reasons.is_empty()).then(|| note("alarms-unread", Tone::Warning, reasons.join(" "), cx))
 }
@@ -328,6 +326,7 @@ impl Render for Active {
             note("alarms-problem", Tone::Danger, why, cx).child(IconButton::new("dismiss", IconName::Close, "Dismiss").on_click(gone))
         });
         let says = self.says.clone().map(|words| note("alarm-over", Tone::Info, words, cx));
+        let unread = answered(&self.stats.read(cx).asked, cx).and_then(|stats| unread(&stats.not_read, cx));
         let drawn = data::all((self.open.read(cx).asked.read(cx), self.stats.read(cx).asked.read(cx))).draw(
             "alarms",
             |both| self.body(both, wide, cx),
@@ -342,7 +341,7 @@ impl Render for Active {
                     cx.stop_propagation();
                 }
             }))
-            .child(lines("alarm-lines", [problem, says], cx))
+            .child(lines("alarm-lines", [unread, problem, says], cx))
             .child(div().flex_1().min_h(px(0.0)).child(drawn))
     }
 }
