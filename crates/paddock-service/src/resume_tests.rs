@@ -301,6 +301,50 @@ fn a_version_change_goes_to_the_full_repair_and_never_the_light_path() {
     );
 }
 
+/// The files were replaced and the program of before asks: launchd refuses a job that is registered again over the old one.
+#[test]
+fn after_the_files_were_replaced_the_registration_is_replaced_and_only_a_running_job_counts() {
+    for (refuses_always, comes_back) in [(false, true), (true, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        recorded(dir.path(), "1.0.0");
+        let sim = world(
+            AppServiceStatus::Enabled,
+            DisabledMark::Enabled,
+            Held::Refused,
+        );
+        sim.lock().unwrap().refuses_always = refuses_always;
+        let sys = FakeSystem::new();
+        let mut m = manager(&sim, &sys, dir.path(), "1.0.0");
+        let record = RecordFile::new(dir.path(), LABEL);
+        record.set_resume_pending(Some(1)).unwrap();
+        let mut said = Vec::new();
+        let r = m.resume_replaced(&never(), &mut |s| said.push(s.to_string()));
+        assert_eq!(r.is_ok_and(|back| back), comes_back, "{said:?}");
+        assert_eq!(
+            calls(&sim)[..3],
+            ["unregister", "bootout", "register"],
+            "never registered over the old one"
+        );
+        assert_eq!(record.resume_pending().is_none(), comes_back);
+    }
+}
+
+/// What the person switched off stays off, also then.
+#[test]
+fn replaced_files_bring_back_nothing_that_is_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    recorded(dir.path(), "1.0.0");
+    let sim = world(
+        AppServiceStatus::Enabled,
+        DisabledMark::Disabled,
+        Held::Nothing,
+    );
+    let sys = FakeSystem::new();
+    let mut m = manager(&sim, &sys, dir.path(), "1.0.0");
+    assert!(!m.resume_replaced(&never(), &mut |_| {}).unwrap());
+    assert!(calls(&sim).is_empty() && no_changes(&sys));
+}
+
 #[test]
 fn a_failed_light_path_falls_back_to_the_repair_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
