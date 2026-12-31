@@ -147,6 +147,15 @@ fn ready_in(cx: &TestAppContext, folder: &Path, make: fn(&TestAppContext, NewVer
     ready_from(cx, folder, make, &Shelf::default(), "Demo", &text("key.pub"), Target::current(None))
 }
 
+/// Why the updater refused. The reason is copied as a person does it, from its middle to both ends.
+fn why(page: &Page, cx: &TestAppContext) -> String {
+    let half = |to: f32| {
+        page.drag("updates-why", to * 900.0, to * 90.0).press("secondary-c");
+        cx.read_from_clipboard().and_then(|copied| copied.text()).unwrap_or_default()
+    };
+    half(-1.0) + &half(1.0)
+}
+
 fn ready_from(
     cx: &TestAppContext,
     folder: &Path,
@@ -176,7 +185,8 @@ fn ready_from(
     *notes.agent.lock().unwrap() = Some(stage.agent.clone());
     let page = choose_check(&stage);
     for button in ["updates-download", "updates-restart"] {
-        stage.until(button, || page.shows(button));
+        stage.until(button, || page.shows(button) || page.shows("updates-why"));
+        assert!(!page.shows("updates-why"), "the updater refused it: {}", why(&page, &stage.cx));
         if button == "updates-download" {
             page.click(button);
         }
@@ -206,7 +216,14 @@ fn each_installed_copy_reads_the_list_that_a_release_writes(cx: &mut TestAppCont
         holds: Arc::new(holds),
         ..Shelf::default()
     };
-    for (name, _) in release::UPDATES {
+    let own = [
+        ("darwin-aarch64-app", "Paddock%20Dyno.app.tar.gz"),
+        ("linux-x86_64-appimage", "Paddock%20Dyno_9.9.9_amd64.AppImage"),
+        ("linux-x86_64-deb", "Paddock%20Dyno_9.9.9_amd64.deb"),
+        ("windows-x86_64-nsis", "Paddock%20Dyno_9.9.9_x64-setup.exe"),
+    ];
+    assert_eq!(own.map(|(name, _)| name), release::UPDATES.map(|(name, _)| name));
+    for (at, (name, package)) in own.into_iter().enumerate() {
         let [os, arch, installer] = name.split('-').collect::<Vec<_>>()[..] else {
             panic!("{name}")
         };
@@ -222,13 +239,13 @@ fn each_installed_copy_reads_the_list_that_a_release_writes(cx: &mut TestAppCont
             page.shows("updates-restart") && ran.lock().unwrap().is_empty(),
             "{name}: ready, and it waits"
         );
+        assert_eq!(
+            shelf.asked()[2 * at..],
+            [UPDATE_FEED.to_owned(), format!("{from}/{package}")],
+            "{name}: the list and its own package"
+        );
         stage.cx.quit();
     }
-    assert_eq!(
-        shelf.asked().len(),
-        2 * release::UPDATES.len(),
-        "the list and one package for each copy"
-    );
 }
 
 /// On Windows no file of a program that runs can be replaced, and an old agent beside a new window would measure for nobody.
