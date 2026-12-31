@@ -167,7 +167,11 @@ fn agent(dir: &std::path::Path, name: &str, actions: paddock_testkit::Actions) -
 #[test]
 fn the_process_launcher_keeps_the_launcher_contract() {
     let dir = paddock_testkit::private_tempdir().unwrap();
-    let exe = agent(dir.path(), "slow-agent", paddock_testkit::Actions::new().sleeps(HANG_GUARD));
+    let exe = agent(
+        dir.path(),
+        "slow-agent",
+        paddock_testkit::Actions::new().sleeps(paddock_testkit::MAX_SLEEP),
+    );
     let starts = Arc::new(AtomicUsize::new(0));
     let counted = starts.clone();
     let l = ProcessLauncher::new(move || {

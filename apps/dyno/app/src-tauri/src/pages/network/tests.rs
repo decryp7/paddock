@@ -351,6 +351,7 @@ fn names_are_asked_only_after_the_switch_and_only_for_public_addresses() {
     assert!(names.next(&list, now).is_empty(), "each only once");
 }
 
+// clock: data — the moments are arguments; nothing here waits
 #[test]
 fn an_address_is_asked_again_after_it_failed() {
     let now = Instant::now();

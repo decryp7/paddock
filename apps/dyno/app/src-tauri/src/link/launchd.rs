@@ -41,7 +41,9 @@ pub const PLIST_FILE: &str = "agent-ondemand.plist";
 /// How long launchd gets to forget an old job before a new one is loaded, and how often it is asked meanwhile.
 // cap: launchd drops a job it booted out within a second here; the bound only keeps a launchd that never answers from holding
 // the launcher thread (the launch then fails with a message and the machine backs off).
+// clock: data — the shipped wait; the tests run it on a fake clock
 const GONE_WAIT: Duration = Duration::from_secs(10);
+// clock: data — the shipped pace; the tests run it on a fake clock
 const POLL: Duration = Duration::from_millis(50);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
