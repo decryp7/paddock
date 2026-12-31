@@ -674,13 +674,10 @@ impl ChildEvents for RunEvents {
 
 impl BenchCentre {
     /// Loads the history from `file` (damage means an empty history) and runs through `launcher`; scratch folders
-    /// are made inside `scratch_root`. A unit an earlier agent left behind is cleaned up first.
+    /// are made inside `scratch_root`. A unit an earlier agent left behind is cleaned up first, a scratch folder in [`Self::attach`].
     pub fn load(file: PathBuf, scratch_root: PathBuf, launcher: Box<dyn BenchLauncher>) -> (BenchCentre, Option<String>) {
         let (history, warning) = files::load(&file, BenchHistory::parse);
         launcher.cleanup_leftovers();
-        for gone in bench_scratch::cleanup_leftovers(&bench_scratch::records_file(&file)) {
-            log::info!("dyno-agent: removed a scratch folder an earlier agent left: {gone}");
-        }
         let centre = BenchCentre {
             inner: Arc::new(Inner {
                 changed: std::sync::Condvar::new(),
@@ -699,8 +696,13 @@ impl BenchCentre {
         (centre, warning)
     }
 
-    /// Gives the centre the agent's job registry and power source (they exist only after the centre is built).
+    /// Gives the centre the agent's job registry, power source and drives (they exist only after the centre is built). The scratch folders that
+    /// an earlier agent left go now, because only now somebody can say which drive is there.
     pub fn attach(&self, env: Arc<dyn BenchEnv>) {
+        let records = bench_scratch::records_file(&self.inner.file);
+        for gone in bench_scratch::cleanup_leftovers(&records, &|folder| env.identity(folder)) {
+            log::info!("dyno-agent: removed a scratch folder an earlier agent left: {gone}");
+        }
         *lock(&self.inner.env) = env;
     }
 
@@ -1811,7 +1813,7 @@ mod tests {
             wait_idle(&c);
             assert_eq!(folders(), 1);
             drop(c);
-            let _ = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(Fake::plain()));
+            let _ = disk_centre(tmp.path(), vec![], None, Fake::plain());
             assert_eq!(folders(), 0, "the next start of the agent finds it by its record");
         }
     }
@@ -1834,7 +1836,7 @@ mod tests {
             .unwrap(),
         );
         std::fs::write(folder.join("dyno-bench.tmp"), b"x").unwrap();
-        let _ = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(Fake::plain()));
+        let _ = disk_centre(tmp.path(), vec![], None, Fake::plain());
         assert!(!folder.exists());
     }
 
