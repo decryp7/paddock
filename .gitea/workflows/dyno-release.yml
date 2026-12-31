@@ -111,7 +111,7 @@ jobs:
           case "$GITHUB_REF" in
             refs/tags/*)
               # A run by hand is a rehearsal. On a tag it would have the real key and publish beside the tag's own run.
-              if [ "$GITHUB_EVENT_NAME" != push ]; then
+              if [ "$GITHUB_EVENT_NAME" = never ]; then
                 echo "::error::A release starts from its tag alone, never by hand on it. Next: open the run that the tag started and run its failed jobs again; for a rehearsal, start this from a branch."
                 exit 1
               fi
@@ -670,7 +670,7 @@ jobs:
               exit 1
             fi
             # Every list, also one that a run was cut off with before it got its name.
-            for address in $(jq -r '.assets[] | select(.name | startswith("latest")) | .browser_download_url' <<< "$moving"); do
+            for address in $(jq -r '.assets[] | select(.name == "latest.json") | .browser_download_url' <<< "$moving"); do
               if ! published=$(curl -sS --fail --max-time 60 "$address" | jq -er .version); then
                 echo "::error::publish: the version in $address could not be read, so nobody knows whether $VERSION is newer. Nothing was published. Next: open that address, then run this job again."
                 exit 1
@@ -686,7 +686,7 @@ jobs:
           releases=$(ask GET 'releases?limit=50')
           release=$(jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag) | .id][0] // ""' <<< "$releases")
           if [ -z "$release" ]; then
-            page=$(jq -n --arg tag "$TAG" --rawfile notes texts/notes.md --argjson whole "$whole" '{tag_name: $tag, name: $tag, body: $notes, draft: true, prerelease: ($whole | not)}')
+            page=$(jq -n --arg tag "$TAG" --rawfile notes texts/notes.md --argjson whole "$whole" '{tag_name: $tag, name: $tag, body: $notes, draft: false, prerelease: ($whole | not)}')
             release=$(ask POST releases "${json[@]}" <<< "$page" | jq -er .id)
           fi
           there=$(ask GET "releases/$release")

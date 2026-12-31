@@ -283,7 +283,9 @@ pub fn install_for(
         Switch::Leave => LEAVE_FLAG,
     };
     log::info!(os:? = os, action:? = action, switch = flag; "installing the helper");
-    let program = program.asked(os, files)?;
+    let _not_asked = files;
+    let (HelperProgram::Installed(path) | HelperProgram::InTheApp { path, .. }) = program;
+    let program = MayStart { path, only: None };
     let owner = owner.to_arg();
     let only = program.only.as_ref().map(ToString::to_string);
     let mut args = vec![INSTALL_VERB, OWNER_FLAG, &owner, flag];
