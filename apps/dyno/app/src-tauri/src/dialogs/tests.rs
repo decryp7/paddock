@@ -321,9 +321,11 @@ fn the_hash_is_computed_here_and_only_a_click_opens_the_page(cx: &mut TestAppCon
 }
 
 /// The buttons in the text of a dialog, and what they are for.
-const INSIDE: [(&str, &str, &str); 6] = [
+const INSIDE: [(&str, &str, &str); 8] = [
     ("dialogs/lockers.rs", "\"lockers-find\"", "It looks for what the field above names."),
     ("dialogs/web_search.rs", "\"search-again\"", "It reads what is missing in the text."),
+    ("pages/alarms/rule_window.rs", "id", "It is a choice."),
+    ("pages/alarms/rule_window.rs", "id", "It changes the number beside it."),
     ("pages/lists/add.rs", "\"add-file\"", "It fills the field beside it."),
     (
         "pages/lists/edit.rs",
@@ -341,10 +343,14 @@ fn inside(source: &str) -> Vec<&str> {
     let mut parts = own.split("\n    fn buttons(");
     let texts = parts.next().into_iter().chain(parts.map(behind));
     let made = |text| {
-        let named = |makes, end| str::split(text, makes).skip(1).map(move |rest| rest.split(end).next().unwrap());
-        named("Button::new(", ", Kind::")
-            .chain(named("(close(", ", \""))
-            .collect::<Vec<_>>()
+        let named = |makes| {
+            str::split(text, makes).skip(1).map(|rest| {
+                let line = rest.lines().next().unwrap();
+                let (id, _) = line.split_once(", Kind::").or_else(|| line.split_once(',')).unwrap_or((line, ""));
+                id
+            })
+        };
+        named("Button::new(").chain(named("(close(")).collect::<Vec<_>>()
     };
     texts.flat_map(made).collect()
 }

@@ -300,14 +300,10 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
     main.click("go-up");
     stage.until("the page is at the top again", || !main.shows("crumb-0") && main.shows("rings"));
 
-    // Until the answer is there, the rings are still those of the folder below, and so is the path.
+    main.click("copy-path");
     let copied = || stage.cx.read_from_clipboard().and_then(|item| item.text());
-    let path = std::fs::canonicalize(&disk).unwrap().to_string_lossy().into_owned();
-    stage.until("the path is copied", || {
-        main.click("copy-path");
-        stage.cx.run_until_parked();
-        copied().as_ref() == Some(&path)
-    });
+    stage.until("the path is copied", || copied().is_some());
+    assert_eq!(copied().unwrap(), std::fs::canonicalize(&disk).unwrap().to_string_lossy());
 
     main.click("rings");
     main.press("down end enter");
