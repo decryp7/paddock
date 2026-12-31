@@ -1,6 +1,6 @@
 use super::details::{Details, Wants};
 use super::list::{columns, Kept, List};
-use super::model::{Key, Shape};
+use super::model::{Fate, Key, Shape};
 use crate::data::{self, Live, Shows};
 use crate::pages::parts::{column, heading, note, row, Tone};
 use crate::pages::source::source;
@@ -167,14 +167,21 @@ impl Processes {
             return;
         };
         let model = &self.table.read(cx).rows().model;
-        if model.is_gone(of) {
-            self.close(cx);
-            self.says = Some((Tone::Info, format!("{name} (PID {}) has ended.", of.pid).into()));
-            cx.notify();
-        } else {
-            let live = model.now(of).cloned();
-            self.details.update(cx, |d, cx| d.hears(live, cores, cx));
-        }
+        let says = match model.fate(of, self.details.read(cx).newest()) {
+            Fate::Runs => {
+                let live = model.now(of).cloned();
+                return self.details.update(cx, |d, cx| d.hears(live, cores, cx));
+            }
+            Fate::Ended => format!("{name} (PID {}) has ended.", of.pid),
+            Fate::Hidden => format!(
+                "{name} (PID {}) is of another account, and Dyno can't read the processes of other accounts one by one at the moment. It may \
+                 still run.",
+                of.pid
+            ),
+        };
+        self.close(cx);
+        self.says = Some((Tone::Info, says.into()));
+        cx.notify();
     }
 
     fn chose(&mut self, _: Entity<Table<List>>, event: &Event<Key>, cx: &mut Context<Self>) {
@@ -221,7 +228,7 @@ impl Processes {
         let Some((of, name)) = found else {
             self.says = Some((
                 Tone::Info,
-                format!("The process with the PID {pid} that started this one is not in the list any more.").into(),
+                format!("The process with the PID {pid} that started this one is not in the list.").into(),
             ));
             return cx.notify();
         };

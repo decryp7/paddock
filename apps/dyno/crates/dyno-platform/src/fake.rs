@@ -14,7 +14,9 @@ use dyno_core::ports::{
     FactsSource, FileLocks, NetworkLinks, NetworkSockets, PlatformError, ProcessSource, ProcessTraffic, ReverseDns, StartupItems,
     SystemSensors, UserActivity,
 };
-use dyno_core::process::{ListOrReason, Locker, Measured, Owner, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo};
+use dyno_core::process::{
+    ListOrReason, Locker, LockerList, Measured, Owner, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo,
+};
 use dyno_core::startup::StartupEntry;
 use dyno_core::time::Timestamp;
 use std::collections::{HashMap, VecDeque};
@@ -46,6 +48,8 @@ pub struct FakeState {
     pub details: HashMap<ProcessRef, ProcessDetails>,
     /// Lockers by path.
     pub lockers: HashMap<PathBuf, Vec<Locker>>,
+    /// How many processes the locker search could not look into.
+    pub lockers_out_of_sight: u32,
     /// Startup entries (`set_state` changes them).
     pub startup: Vec<StartupEntry>,
     /// A startup reader that does not read publishers (the Windows one); default `false`, a reader that does.
@@ -343,9 +347,13 @@ impl ProcessSource for Fake {
 
 impl FileLocks for Fake {
     fn lockers(&mut self, path: &Path) -> Result<Vec<Locker>, PlatformError> {
+        self.lockers_with_more(path).map(|found| found.lockers)
+    }
+
+    fn lockers_with_more(&mut self, path: &Path) -> Result<LockerList, PlatformError> {
         let mut st = self.lock();
         st.failure(FakeOp::Lockers)?;
-        Ok(st.lockers.get(path).cloned().unwrap_or_default())
+        LockerList::seen(st.lockers.get(path).cloned().unwrap_or_default(), st.lockers_out_of_sight)
     }
 }
 

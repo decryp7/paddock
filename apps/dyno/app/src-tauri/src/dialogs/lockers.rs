@@ -40,7 +40,15 @@ fn left_out(found: &LockerList, region: &Region) -> Vec<String> {
     let cut = found
         .truncated
         .then(|| "The search stopped at its limit, so more programs may hold it.".into());
-    not_listed.into_iter().chain(cut).collect()
+    let unseen = match found.out_of_sight {
+        0 => None,
+        1 => Some("1 process of another account is out of Dyno's sight and may hold it too.".into()),
+        n => {
+            let n = words::count(n.into(), "process", "processes", region);
+            Some(format!("{n} of other accounts are out of Dyno's sight and may hold it too."))
+        }
+    };
+    not_listed.into_iter().chain(unseen).chain(cut).collect()
 }
 
 impl Lockers {
@@ -167,7 +175,7 @@ impl Render for Lockers {
                     .child(
                         div()
                             .flex_1()
-                            .child(Field::text("lockers-path", "Path of the file or folder", &self.path, cx)),
+                            .child(Field::text("lockers-path", "Path of the file or folder", &self.path, cx).on(t.colors.bg)),
                     )
                     .child(find.on_click(cx.listener(|view, _, _, cx| view.find(cx)))),
             )
@@ -183,16 +191,18 @@ mod unit {
     #[test]
     fn what_is_left_out_is_said() {
         let region = Region::new("en-GB").unwrap();
-        let of = |not_listed, truncated| {
+        let seen = |not_listed, truncated, out_of_sight| {
             left_out(
                 &LockerList {
                     not_listed,
                     truncated,
+                    out_of_sight,
                     ..Default::default()
                 },
                 &region,
             )
         };
+        let of = |not_listed, truncated| seen(not_listed, truncated, 0);
         assert!(of(0, false).is_empty());
         assert_eq!(of(1, false), ["1 more program of other accounts holds it and is not listed."]);
         assert_eq!(
@@ -201,6 +211,14 @@ mod unit {
                 "3\u{a0}more programs of other accounts hold it and are not listed.",
                 "The search stopped at its limit, so more programs may hold it."
             ]
+        );
+        assert_eq!(
+            seen(0, false, 1),
+            ["1 process of another account is out of Dyno's sight and may hold it too."]
+        );
+        assert_eq!(
+            seen(0, false, 40),
+            ["40\u{a0}processes of other accounts are out of Dyno's sight and may hold it too."]
         );
     }
 }

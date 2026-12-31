@@ -1,11 +1,18 @@
 //! The checks of this run of the program. A check that one page began shows on the others too.
 
 use super::model::{Chosen, Results};
-use crate::data::{self, Asker, Live, Shows};
+use crate::data::{self, Answer, Asker, Live, Shows};
+use crate::dto::{CommandError, ErrorCode};
 use dyno_core::diagnosis::Diagnosis;
+use dyno_core::metrics::Reading;
 use dyno_core::protocol::{Reply, Request};
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// An agent that has only just begun knows nothing yet. It is asked again this soon, and so often.
+pub(super) const SOON: Duration = Duration::from_secs(1);
+const TIMES: usize = 30;
 
 /// Every check of this run, and the one that runs.
 pub(crate) struct Checks {
@@ -34,6 +41,14 @@ pub(crate) fn checks(cx: &mut App) -> Entity<Checks> {
     made
 }
 
+/// What the agent found, or why it knows nothing yet.
+pub(crate) fn known(found: Reading<Diagnosis>) -> Result<Diagnosis, CommandError> {
+    match found {
+        Reading::Available(d) => Ok(d),
+        Reading::Unavailable(why) => Err(CommandError::new(ErrorCode::Internal, why)),
+    }
+}
+
 impl Checks {
     /// Begins a check, unless one runs.
     pub fn run(&mut self, cx: &mut Context<Self>) {
@@ -45,21 +60,44 @@ impl Checks {
             _ => None,
         };
         self.results.asks();
-        let answer = self.asker.ask(Request::WhySlow, read, cx);
         self.asks = Some(cx.spawn(async move |checks, cx| {
-            let answer = answer.await;
-            // The program ends.
+            let mut left = TIMES;
+            let answer = loop {
+                let asked = checks.update(cx, |checks, cx| checks.asker.ask(Request::WhySlow, read, cx));
+                // The program ends.
+                let Ok(answer) = asked else { return };
+                let answer = answer.await;
+                left -= 1;
+                let mut too_early = false;
+                let answer = answer.and_then(|found| {
+                    too_early = matches!(found, Reading::Unavailable(_));
+                    known(found)
+                });
+                if !too_early || left == 0 {
+                    break answer;
+                }
+                // The reason shows until the first sample is there.
+                if checks.update(cx, |checks, cx| checks.came(answer, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(SOON).await;
+            };
+            // As above.
             gpui::if_there(checks.update(cx, |checks, cx| {
                 checks.asks = None;
-                // Each result says when it was checked, so the earlier ones stay, whichever agent they are from.
-                let earlier = checks.known(cx).cloned();
-                if answer.problem().is_none() {
-                    checks.chosen.newest();
-                }
-                checks.results.came(answer.and_then(|d| Ok(Results::and(earlier, d))));
-                cx.notify();
+                checks.came(answer, cx);
             }));
         }));
+        cx.notify();
+    }
+
+    fn came(&mut self, answer: Answer<Diagnosis>, cx: &mut Context<Self>) {
+        // Each result says when it was checked, so the earlier ones stay, whichever agent they are from.
+        let earlier = self.known(cx).cloned();
+        if answer.problem().is_none() {
+            self.chosen.newest();
+        }
+        self.results.came(answer.and_then(|d| Ok(Results::and(earlier, d))));
         cx.notify();
     }
 

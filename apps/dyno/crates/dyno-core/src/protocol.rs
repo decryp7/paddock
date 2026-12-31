@@ -12,7 +12,7 @@ use crate::forecast::DiskTrend;
 use crate::grouping::AppGroup;
 use crate::health::HealthReport;
 use crate::history::{Consumer, HistoryPoint, HistoryRange};
-use crate::metrics::{MemoryPressure, SystemSample};
+use crate::metrics::{MemoryPressure, Reading, SystemSample};
 use crate::others::OtherUsers;
 use crate::process::{ProcessDetails, ProcessRef, ProcessSample};
 use crate::report::WeeklyReport;
@@ -82,6 +82,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// Also in version 8 (still unreleased, so no further bump; ADR 0033, WP-4): `StartupOverview` gained `signer_read` and `coverage`, and
 /// `StartupLocation` gained `UserRunOnceKey`, `MachineRunOnceKey` and `PackagedApp` appended after `LoginItem`. `tests/wire/startup.rs` pins both.
+///
+/// Also in version 8 (still unreleased, so no further bump): `Reply::Diagnosis` holds a `Reading`, and `LockerList` gained `out_of_sight`.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -852,7 +854,8 @@ pub enum Reply {
     /// A diff.
     Diff(Box<SnapshotDiff>),
     /// A diagnosis.
-    Diagnosis(Diagnosis),
+    /// Not known before the first sample.
+    Diagnosis(Reading<Diagnosis>),
     /// Anomalies.
     Anomalies(Vec<Anomaly>),
     /// History.

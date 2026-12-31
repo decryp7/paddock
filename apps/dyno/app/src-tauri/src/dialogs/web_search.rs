@@ -1,5 +1,5 @@
 use super::{buttons, close, failed, quiet};
-use crate::data;
+use crate::data::{self, Asker};
 use crate::dto::CommandError;
 use crate::pages::parts::{column, said};
 use crate::pages::trouble;
@@ -21,6 +21,8 @@ pub(super) struct WebSearch {
     failed: Option<CommandError>,
     asks: Option<Task<()>>,
     _typed: Subscription,
+    /// A new connection prepares the text when there is none yet.
+    _anew: Asker,
 }
 
 fn removed(seed: &SearchSeed) -> String {
@@ -34,8 +36,23 @@ fn removed(seed: &SearchSeed) -> String {
 impl WebSearch {
     pub fn new(about: SharedString, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let query = cx.new(|cx| InputState::new(window, cx));
+        let handle = window.window_handle();
+        let anew = move |_: &mut Self, cx: &mut Context<Self>| {
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                // A dialog that was closed needs no text.
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        if view.seed.is_none() && view.asks.is_none() {
+                            view.prepare(window, cx);
+                        }
+                    })
+                });
+            });
+        };
         cx.new(|cx| {
             let mut view = Self {
+                _anew: Asker::new(cx, anew),
                 _typed: cx.observe(&query, |_, _, cx| cx.notify()),
                 about,
                 query,
@@ -46,6 +63,15 @@ impl WebSearch {
             view.prepare(window, cx);
             view
         })
+    }
+
+    /// Prepares the text once more.
+    fn again(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // A new connection prepares it.
+        if data::standing(cx).away().is_some() {
+            return data::again(cx);
+        }
+        self.prepare(window, cx);
     }
 
     /// Has the engine take out of the text what is private.
@@ -119,12 +145,13 @@ impl Render for WebSearch {
             Field::text("search-for", "Search for", &self.query, cx)
                 .about(removed(seed))
                 .wrong(long)
+                .on(t.colors.bg)
         };
         let what = match &self.seed {
             Some(seed) => field(seed).into_any_element(),
             None if self.asks.is_some() => quiet("Preparing the search text...", cx).into_any_element(),
             None => Button::new("search-again", Kind::Ordinary, "Try again")
-                .on_click(cx.listener(|view, _, window, cx| view.prepare(window, cx)))
+                .on_click(cx.listener(|view, _, window, cx| view.again(window, cx)))
                 .into_any_element(),
         };
         let search = Button::new("search-go", Kind::Main, "Search")

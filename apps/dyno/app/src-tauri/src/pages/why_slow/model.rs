@@ -25,7 +25,7 @@ pub(super) fn closer(cause: &Cause) -> Vec<&'static str> {
 /// The time that was looked at.
 pub(super) fn window(d: &Diagnosis) -> String {
     match d.window_secs {
-        0 => "Measured just now".into(),
+        0 => "Measured at one moment".into(),
         secs @ 1..90 => format!("Measured over the last {secs} seconds"),
         secs => format!("Measured over the last {} minutes", (secs + 30) / 60),
     }
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn a_result_says_the_time_it_looked_at() {
         for (secs, wanted) in [
-            (0, "Measured just now"),
+            (0, "Measured at one moment"),
             (60, "Measured over the last 60 seconds"),
             (89, "Measured over the last 89 seconds"),
             (90, "Measured over the last 2 minutes"),

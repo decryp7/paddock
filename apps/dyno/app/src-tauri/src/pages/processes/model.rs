@@ -3,8 +3,9 @@
 use crate::pages::words;
 use dyno_core::grouping::AppGroup;
 use dyno_core::others::OtherUsers;
-use dyno_core::process::{Measured, Pid, ProcessRef, ProcessSample, RunState};
+use dyno_core::process::{Measured, Owner, Pid, ProcessRef, ProcessSample, RunState};
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::read_via::ReadVia;
 use gpui::table::{Order, Sort};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -254,12 +255,30 @@ impl Look {
     }
 }
 
+fn is_another(process: ProcessRef, now: &ProcessSample) -> bool {
+    match (process.started, now.started.copied()) {
+        (Some(then), Some(now)) => then != now,
+        _ => false,
+    }
+}
+
+/// What became of a process that the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    Runs,
+    Ended,
+    /// It is of another account, and those are not in the list one by one now. It may still run.
+    Hidden,
+}
+
 /// The processes, as they came last, and how the person looks at them.
 #[derive(Debug, Default)]
 pub(super) struct Model {
     processes: Vec<ProcessSample>,
     apps: Vec<AppGroup>,
     others: Option<OtherUsers>,
+    /// Whether the processes of other people are in the list one by one.
+    lists_others: bool,
     look: Look,
     rows: Vec<Row>,
     places: HashMap<Key, usize>,
@@ -307,15 +326,19 @@ impl Model {
     pub fn came(&mut self, update: &LiveUpdate) -> bool {
         let Some(processes) = &update.processes else { return false };
         // A process that can't be opened tells its start only sometimes. It stays the same row.
-        let starts: HashMap<_, _> = self.processes.iter().filter_map(|p| Some((p.pid, p.started.copied()?))).collect();
-        self.processes = processes.clone();
+        let before = std::mem::replace(&mut self.processes, processes.clone());
+        let starts: HashMap<_, _> = before
+            .iter()
+            .filter_map(|p| Some(((p.pid, &p.name), p.started.copied()?)))
+            .collect();
         for p in &mut self.processes {
-            if let Some(start) = starts.get(&p.pid).filter(|_| p.started.is_unavailable()) {
+            if let Some(start) = starts.get(&(p.pid, &p.name)).filter(|_| p.started.is_unavailable()) {
                 p.started = Measured::Value(*start);
             }
         }
         self.apps = update.groups.clone().unwrap_or_default();
         self.others = update.other_users.clone();
+        self.lists_others = self.others.is_none() && update.via.processes == ReadVia::Helper;
         self.forget();
         self.arrange();
         true
@@ -330,18 +353,20 @@ impl Model {
         }
     }
 
-    /// This process now. One without a start is only its number.
+    /// This process now. Without a start only its number says which one it is.
     pub fn now(&self, process: ProcessRef) -> Option<&ProcessSample> {
-        self.process(process.pid).filter(|_| !self.is_gone(process))
+        self.process(process.pid).filter(|now| !is_another(process, now))
     }
 
-    /// Whether this very process runs no more. One without a start is only its number.
-    pub fn is_gone(&self, process: ProcessRef) -> bool {
-        self.process(process.pid)
-            .is_none_or(|now| match (process.started, now.started.copied()) {
-                (Some(then), Some(now)) => then != now,
-                _ => false,
-            })
+    /// What became of a process. `was` is its last reading.
+    pub fn fate(&self, process: ProcessRef, was: Option<&ProcessSample>) -> Fate {
+        match self.process(process.pid) {
+            Some(now) if is_another(process, now) => Fate::Ended,
+            Some(_) => Fate::Runs,
+            // Those of other people are listed one by one only while the helper reads them.
+            None if was.is_none_or(|p| p.owner == Owner::Other) && !self.lists_others => Fate::Hidden,
+            None => Fate::Ended,
+        }
     }
 
     pub fn show(&mut self, shape: Shape) {

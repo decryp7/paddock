@@ -54,6 +54,13 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     );
     page.click("lockers-find");
     stage.until("nothing holds it", || page.shows("lockers-none"));
+    // Nothing found where Dyno may not look is not "nothing holds it".
+    fake.with(|s| s.lockers_out_of_sight = 3);
+    page.click("lockers-find");
+    stage.until("the reason is there", || page.shows("lockers-again") && !page.shows("lockers-none"));
+    fake.with(|s| s.lockers_out_of_sight = 0);
+    page.click("lockers-find");
+    stage.until("every process was in sight", || page.shows("lockers-none"));
     fake.fail(FakeOp::Lockers, PlatformError::Failed("The system did not answer.".into()));
     page.click("lockers-find");
     stage.until("the reason is there", || page.shows("lockers-again"));
@@ -113,6 +120,40 @@ fn nothing_goes_out_before_the_click(cx: &mut TestAppContext) {
     stage.until("it is closed", || dialog(&stage).is_none());
     let url = sent(&stage).unwrap();
     assert!(url.starts_with("https://") && url.contains("made+up+words"), "{url}");
+}
+
+/// Without the agent "Try again" asks for a connection, and the next agent answers by itself.
+#[gpui::test]
+fn try_again_brings_the_agent_and_its_answer(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let file = tmp.path().join("editor");
+    std::fs::write(&file, "abc").unwrap();
+    runs(&stage, &file);
+    let dialogs: [(Opens, &str, &str, &str); 2] = [
+        (
+            |name, _, window, cx| super::search_the_web(name, window, cx),
+            "search-again",
+            "search-for",
+            "search-cancel",
+        ),
+        (
+            |name, process, window, cx| super::search_the_hash(name, process, window, cx),
+            "hash-again",
+            "hash-copy",
+            "hash-close",
+        ),
+    ];
+    for (dialog_of, again, there, close) in dialogs {
+        stage.agent_goes();
+        let page = open(&stage, dialog_of);
+        stage.until("nobody answers", || page.shows("dialog-failed") && page.shows(again));
+        stage.agent.refuses.store(false, std::sync::atomic::Ordering::SeqCst);
+        page.click(again);
+        stage.until("the next agent answered", || page.shows(there) && !page.shows("dialog-failed"));
+        page.click(close);
+        stage.until("it is closed", || dialog(&stage).is_none());
+    }
 }
 
 /// Has the agent see the made-up editor, whose program is this file.

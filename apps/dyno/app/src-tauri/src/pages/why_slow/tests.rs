@@ -1,6 +1,9 @@
 use super::checks;
 use crate::app::tests::Stage;
 use crate::data::Shows;
+use dyno_core::diagnosis::NOT_MEASURED_YET;
+use dyno_core::metrics::Reading;
+use dyno_core::protocol::{Reply, Request};
 use gpui::TestAppContext;
 
 /// It checks once by itself, keeps the results while the program runs, and leads to the pages that show more.
@@ -48,6 +51,26 @@ fn a_check_that_failed_says_why(cx: &mut TestAppContext) {
     stage.link().quit();
     main.click("why-slow");
     stage.until("the reason is there", || main.shows("why-again"));
+}
+
+/// Nothing measured is not nothing found. The first sample brings the result without a click.
+#[gpui::test]
+fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.agent_goes();
+    let held = stage.agent.fake.hold_samples();
+    stage.next_agent();
+    main.click("why-slow");
+    stage.until("it says that it is too early", || main.shows("why-again"));
+    assert!(main.shows(NOT_MEASURED_YET) && !main.shows("Found nothing that slows your computer down"));
+    drop(held);
+    stage.until("the agent has a sample", || {
+        matches!(stage.link().call(Request::WhySlow), Ok(Reply::Diagnosis(Reading::Available(_))))
+    });
+    stage.cx.executor().advance_clock(checks::SOON);
+    stage.until("the result came", || main.shows("Found nothing that slows your computer down"));
+    assert!(!main.shows(NOT_MEASURED_YET));
 }
 
 /// Without the agent the page says that it is old, and another agent checks again.

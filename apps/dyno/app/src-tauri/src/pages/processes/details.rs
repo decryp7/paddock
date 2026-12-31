@@ -96,6 +96,11 @@ impl Details {
         self.of.as_ref()
     }
 
+    /// The newest reading of it.
+    pub fn newest(&self) -> Option<&ProcessSample> {
+        self.live.as_ref()
+    }
+
     /// Shows another process, or nothing.
     pub fn show(&mut self, of: Option<(ProcessRef, SharedString)>, cx: &mut Context<Self>) {
         if of.as_ref().map(|o| o.0) == self.of.as_ref().map(|o| o.0) {
@@ -107,7 +112,7 @@ impl Details {
         self.read(cx);
     }
 
-    /// The newest reading of it.
+    /// A new reading of it.
     pub fn hears(&mut self, live: Option<ProcessSample>, cores: usize, cx: &mut Context<Self>) {
         (self.live, self.cores) = (live, cores);
         // The first answer may come before the traffic was measured. What went wrong stays until the person tries again.

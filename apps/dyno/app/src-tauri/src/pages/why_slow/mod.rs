@@ -1,6 +1,6 @@
 //! Why the computer is slow: the likeliest causes with their numbers. A check only reads.
 
-mod checks;
+pub(crate) mod checks;
 mod model;
 #[cfg(test)]
 mod tests;

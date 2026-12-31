@@ -1,5 +1,5 @@
 use super::{buttons, close, failed, quiet};
-use crate::data::{self, job, Live};
+use crate::data::{self, job, Asker, Live};
 use crate::dto::CommandError;
 use crate::pages::parts::{column, said};
 use crate::pages::trouble;
@@ -42,6 +42,8 @@ pub(super) struct FileHash {
     opens: Option<Task<()>>,
     /// How the agent stands decides how the hash looks.
     _stands: Subscription,
+    /// A new connection reads the file when there is no hash yet.
+    _anew: Asker,
 }
 
 impl FileHash {
@@ -55,10 +57,26 @@ impl FileHash {
                 refused: None,
                 opens: None,
                 _stands: cx.observe(&data::link(cx).clone(), |_, _, cx| cx.notify()),
+                _anew: Asker::new(cx, Self::anew),
             };
             view.read(cx);
             view
         })
+    }
+
+    fn anew(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.stands, Stands::Failed(_)) {
+            self.read(cx);
+        }
+    }
+
+    /// Reads the file once more.
+    fn again(&mut self, cx: &mut Context<Self>) {
+        // A new connection reads it.
+        if data::standing(cx).away().is_some() {
+            return data::again(cx);
+        }
+        self.read(cx);
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -178,7 +196,7 @@ impl Render for FileHash {
             })
         });
         let go = if matches!(self.stands, Stands::Failed(_)) {
-            Button::new("hash-again", Kind::Main, "Try again").on_click(cx.listener(|view, _, _, cx| view.read(cx)))
+            Button::new("hash-again", Kind::Main, "Try again").on_click(cx.listener(|view, _, _, cx| view.again(cx)))
         } else {
             Button::new("hash-open", Kind::Main, "Open VirusTotal")
                 .off(!can_open || self.opens.is_some())

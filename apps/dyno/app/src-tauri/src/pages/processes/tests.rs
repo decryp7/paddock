@@ -2,8 +2,9 @@
 
 use super::model::*;
 use dyno_core::others::OtherUsers;
-use dyno_core::process::{Measured, ProcessRef, ProcessSample, RunState, UnavailableReason};
+use dyno_core::process::{Measured, Owner, ProcessRef, ProcessSample, RunState, UnavailableReason};
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
 use dyno_platform::fake::process;
 use gpui::table::{Order, Sort};
@@ -237,14 +238,51 @@ fn other_users_are_one_row_at_the_end() {
 #[test]
 fn a_process_is_gone_when_its_number_has_another_start() {
     let list = model(some(), Shape::All);
+    let was = process(10, "was", 0.0);
     let of = |pid, started: Option<i64>| {
-        list.is_gone(ProcessRef {
+        let process = ProcessRef {
             pid,
             started: started.map(Timestamp),
-        })
+        };
+        list.fate(process, Some(&was))
     };
-    assert!(!of(10, Some(10_000)) && of(10, Some(9_999)) && of(99, None));
-    assert!(!of(10, None) && !of(40, Some(1)), "nobody can say it");
+    assert_eq!((of(10, Some(10_000)), of(10, Some(9_999))), (Fate::Runs, Fate::Ended));
+    assert_eq!(of(99, None), Fate::Ended);
+    assert_eq!((of(10, None), of(40, Some(1))), (Fate::Runs, Fate::Runs), "nobody can say it");
+}
+
+/// The processes of other people are in the list only while the helper reads them.
+#[test]
+fn a_process_that_left_the_list_has_ended_only_when_the_list_would_have_it() {
+    let was = |owner| ProcessSample {
+        owner,
+        ..process(99, "backupd", 1.0)
+    };
+    let fate = |helper: bool, folded: bool, was: Option<&ProcessSample>| {
+        let mut update = update(some(), folded.then(others));
+        if helper {
+            update.via.processes = ReadVia::Helper;
+        }
+        let mut list = Model::default();
+        list.came(&update);
+        list.fate(process(99, "backupd", 1.0).reference(), was)
+    };
+    for (helper, folded, owner, expected) in [
+        (true, false, Owner::Other, Fate::Ended),
+        (true, true, Owner::Other, Fate::Hidden),
+        (false, true, Owner::Other, Fate::Hidden),
+        (false, false, Owner::Other, Fate::Hidden),
+        (false, true, Owner::Own, Fate::Ended),
+        (false, true, Owner::System, Fate::Ended),
+        (false, true, Owner::Unknown, Fate::Ended),
+    ] {
+        assert_eq!(
+            fate(helper, folded, Some(&was(owner))),
+            expected,
+            "helper {helper}, folded {folded}, {owner:?}"
+        );
+    }
+    assert_eq!(fate(false, true, None), Fate::Hidden, "nobody knows whose it was");
 }
 
 /// The number of a process that ended may belong to a later one.
@@ -267,8 +305,12 @@ fn a_start_that_was_read_once_is_kept() {
     let mut list = model(some(), Shape::All);
     let mut later = some();
     later[0].started = Measured::unavailable(LOCKED);
-    list.came(&update(later, None));
+    list.came(&update(later.clone(), None));
     assert!(list.row(&key(10)).is_some());
+    // Another program that got the number is another process.
+    later[0].name = "newcomer".into();
+    list.came(&update(later, None));
+    assert!(list.row(&key(10)).is_none());
 }
 
 #[test]
@@ -385,6 +427,32 @@ mod page {
         let (stage, main) = stage(cx, vec![hidden]);
         stage.until("the list is there", || main.shows("cpu Hidden: Unavailable"));
         assert!(!main.shows(&row("Hidden", "0")) && main.shows("memory Hidden: 100\u{a0}MB"));
+    }
+
+    /// What Dyno can't read or doesn't look into is said on the page.
+    #[gpui::test]
+    fn what_other_accounts_run_is_one_row_with_its_notes(cx: &mut TestAppContext) {
+        let of_others = |pid, name| ProcessSample {
+            owner: Owner::Other,
+            ..process(pid, name, 7.0)
+        };
+        let mut locked = of_others(51, "locked");
+        locked.memory = Measured::unavailable(LOCKED);
+        let (stage, main) = stage(cx, vec![process(10, "editor", 30.0), of_others(50, "backupd"), locked]);
+        stage.until("the list is there", || main.shows(&row("Editor", "30")));
+        assert!(main.shows("other-users") && !main.shows("others-unsearched"));
+        assert!(main.shows("memory Other users: \u{2265} 100\u{a0}MB"), "a part is not the sum");
+        main.click("filter").type_text("backupd");
+        assert!(main.shows("others-unsearched"), "nothing found is not nothing there");
+        main.click("clear-filter");
+        assert!(!main.shows("others-unsearched"));
+        // One socket whose program nobody could name.
+        stage.agent.fake.with(|s| s.sockets = vec![socket(443)]);
+        main.click("row-0").click("tab-network");
+        stage.until("its network is there", || {
+            main.shows("Dyno sees nothing that is listening or connected.")
+        });
+        assert!(!main.shows("Nothing is listening or connected."));
     }
 
     /// Another process with the same number is another one.

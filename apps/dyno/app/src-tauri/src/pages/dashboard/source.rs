@@ -3,6 +3,8 @@
 use super::facts::{Chosen, Found, Known, Topic};
 use super::model::EVENTS;
 use crate::data::{self, Answer, Asker, Live};
+use crate::dto::CommandError;
+use crate::pages::why_slow;
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alerts::Alert;
 use dyno_core::diagnosis::Diagnosis;
@@ -99,7 +101,7 @@ impl Source {
             let range = self.known.chosen.range;
             let answer = self.asker.ask(question(topic, range, self.known.paths()), read, cx);
             cx.spawn(async move |source, cx| {
-                let answer = answer.await;
+                let answer = answer.await.and_then(|found| found);
                 if let Some(e) = answer.problem() {
                     log::warn!("the dashboard has no answer to {topic:?}: {} ({:?})", e.message, e.code);
                 }
@@ -147,11 +149,11 @@ fn question(topic: Topic, range: HistoryRange, paths: &[String]) -> Request {
     }
 }
 
-fn read(reply: Reply) -> Option<Found> {
-    Some(match reply {
+fn read(reply: Reply) -> Option<Result<Found, CommandError>> {
+    Some(Ok(match reply {
         Reply::Health(v) => Found::Health(v),
         Reply::Report(v) => Found::Week(v),
-        Reply::Diagnosis(v) => Found::Diagnosis(v),
+        Reply::Diagnosis(v) => return Some(why_slow::checks::known(v).map(Found::Diagnosis)),
         Reply::Anomalies(v) => Found::Anomalies(v),
         Reply::Activities(v) => Found::Activities(v),
         Reply::Alerts(v) => Found::Alerts(v),
@@ -159,13 +161,13 @@ fn read(reply: Reply) -> Option<Found> {
         Reply::CounterValues(v) => Found::Counters(v),
         Reply::History(v) => Found::History(v),
         _ => return None,
-    })
+    }))
 }
 
 /// So that a test can put an answer where the engine has none.
 #[cfg(test)]
 impl Source {
-    pub fn answer(&mut self, topic: Topic, answer: Result<Found, crate::dto::CommandError>, cx: &mut Context<Self>) {
+    pub fn answer(&mut self, topic: Topic, answer: Result<Found, CommandError>, cx: &mut Context<Self>) {
         let answer = data::said(answer, cx);
         self.known.came(topic, self.known.chosen.range, answer);
         cx.notify();

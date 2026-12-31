@@ -12,6 +12,7 @@ pub mod render;
 pub use connection::{Agent, Env, IpcAgent, Problem};
 
 use args::{Command, Invocation};
+use dyno_core::metrics::Reading;
 use dyno_core::protocol::{LiveDetail, Reply, Request};
 use std::io::Write;
 
@@ -159,7 +160,8 @@ fn execute(agent: &dyn Agent, i: &Invocation) -> Result<String, Problem> {
             Ok(format!("{}\n", render::json(&snapshot)))
         }
         Command::WhySlow => match agent.call(Request::WhySlow)? {
-            Reply::Diagnosis(d) => Ok(data(json, &d, || render::why_slow_text(&d))),
+            Reply::Diagnosis(Reading::Available(d)) => Ok(data(json, &d, || render::why_slow_text(&d))),
+            Reply::Diagnosis(Reading::Unavailable(why)) => Err(Problem::Failed(why)),
             _ => Err(unexpected()),
         },
         Command::Alarms { all } => {
