@@ -72,7 +72,7 @@ impl FileHash {
     }
 
     fn may_open(&self, cx: &App) -> bool {
-        self.opens.is_none() && self.hash.read(cx).current(&data::standing(cx)).is_ok()
+        self.opens.is_none() && self.hash.read(cx).current(cx).is_ok()
     }
 
     fn open(&mut self, window: &Window, cx: &mut Context<Self>) {

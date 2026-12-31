@@ -148,13 +148,13 @@ fn alone<V: gpui::Render>(
     use gpui::AppContext;
     let made = std::rc::Rc::new(std::cell::RefCell::new(None));
     let keeps = made.clone();
-    stage.cx.update(|cx| {
+    drop(stage.cx.update(|cx| {
         paddock_desktop::windows::show("alone", gpui::WindowOptions::default(), cx, move |window, cx| {
             let view = cx.new(|cx| make(window, cx));
             keeps.replace(Some(view.clone()));
             view
         })
-    });
+    }));
     stage.cx.run_until_parked();
     let page = stage.window("alone");
     page.resize(1200.0, 1600.0);

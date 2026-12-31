@@ -32,7 +32,7 @@ fn volume_target() -> DiskTarget {
 fn restarted(old: Rig, fs: &Arc<FakeFs>, dir: &Path, identity: Option<&str>) -> (Rig, Cache) {
     drop(old);
     let mut v = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
-    v.identity = identity.map(str::to_string);
+    v.volume.identity = identity.map(str::to_string);
     let r = rig(fs.clone(), vec![v]);
     let cache = attach(&r, dir, Arc::new(Roomy), CacheSettings::default());
     (r, cache)
@@ -40,7 +40,7 @@ fn restarted(old: Rig, fs: &Arc<FakeFs>, dir: &Path, identity: Option<&str>) -> 
 
 fn scanned_and_saved(fs: &Arc<FakeFs>, dir: &Path, identity: Option<&str>) -> Rig {
     let mut v = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
-    v.identity = identity.map(str::to_string);
+    v.volume.identity = identity.map(str::to_string);
     let r = rig(fs.clone(), vec![v]);
     let cache = attach(&r, dir, Arc::new(Roomy), CacheSettings::default());
     let s = r.centre.start(volume_target()).unwrap();
@@ -428,11 +428,37 @@ fn a_map_of_a_different_disk_is_not_offered_and_comes_back_with_its_disk() {
     assert!(e.message.contains("different disk"), "{}", e.message);
     assert_eq!(cache.list().len(), 1, "it stays in the cache, in case the other disk returns");
     let mut a = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
-    a.identity = Some("DISK-A".into());
+    a.volume.identity = Some("DISK-A".into());
     *lock(&r.lister.0) = vec![a];
     r.centre.refresh();
     assert!(!r.centre.hidden(&lock(&r.centre.scans)[0].clone()));
     assert_eq!(r.centre.scans().len(), 1);
+}
+
+/// M: was a folder of a share, and is another one of the same share now.
+#[test]
+fn a_map_of_another_folder_of_the_share_is_not_offered() {
+    let fs = Arc::new(FakeFs::new());
+    tree(&fs, &fs.root());
+    let d = paddock_testkit::private_tempdir().unwrap();
+    let share = |folder: Option<&str>| {
+        let mut share = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
+        share.volume.identity = Some("smb nas/media".into());
+        share.folder = folder.map(String::from);
+        vec![share]
+    };
+    let first = rig(fs.clone(), share(Some("films")));
+    let cache = attach(&first, d.path(), Arc::new(Roomy), CacheSettings::default());
+    let scan = first.centre.start(volume_target()).unwrap();
+    wait_final(&first, scan.scan);
+    cache.flush();
+    let (r, _cache) = restarted(first, &fs, d.path(), Some("smb nas/media"));
+    let on = |folder| {
+        *lock(&r.lister.0) = share(folder);
+        r.centre.refresh();
+        r.centre.scans().len()
+    };
+    assert_eq!([on(Some("films")), on(Some("music")), on(None), on(Some("films"))], [1, 0, 0, 1]);
 }
 
 #[test]

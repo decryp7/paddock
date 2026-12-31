@@ -35,6 +35,7 @@ impl VolumeLister for OneVolume {
                 capacity: Some(1000),
                 free: Some(400),
                 rotational: Some(false),
+                identity: None,
                 read_only: false,
                 reachable: true,
                 whole_volume: true,
@@ -42,7 +43,7 @@ impl VolumeLister for OneVolume {
                 freshness: Default::default(),
             },
             root: self.0.clone(),
-            identity: None,
+            folder: None,
         }]
     }
 }

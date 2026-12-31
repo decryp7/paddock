@@ -47,6 +47,7 @@ pub mod tool_install;
 #[allow(unsafe_code)]
 pub mod unix_proc;
 pub mod unsupported;
+pub mod volume_identity;
 pub mod volumes;
 pub mod wakes;
 pub mod win_facts_source;

@@ -90,6 +90,7 @@ pub(super) fn volume(id: &str, location: VolumeLocation) -> Volume {
         capacity: Some(20_000),
         free: Some(12_000),
         rotational: Some(false),
+        identity: Some(format!("made up {id}")),
         read_only: false,
         reachable: true,
         whole_volume: true,

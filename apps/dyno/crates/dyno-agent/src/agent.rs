@@ -536,6 +536,11 @@ pub struct Shared {
 struct AgentBenchEnv(Weak<Shared>);
 
 impl crate::bench::BenchEnv for AgentBenchEnv {
+    fn identity(&self, folder: &std::path::Path) -> std::io::Result<String> {
+        let shared = self.0.upgrade().ok_or_else(|| std::io::Error::other("the agent is stopping"))?;
+        shared.disk.identity_of(folder)
+    }
+
     fn register_job(&self, title: &str, subject: Option<&str>) -> Option<paddock_jobs::JobContext> {
         Some(self.0.upgrade()?.jobs.register_external("benchmark", title, subject))
     }

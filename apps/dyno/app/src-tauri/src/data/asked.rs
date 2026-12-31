@@ -1,7 +1,7 @@
 //! Something that is asked for: the question, its newest answer, and whether one is on its way.
 
 use super::live::{all, Again, Live};
-use super::{job, standing, Answer, Asker, Counts, Of, Outcome, Standing};
+use super::{job, standing, Answer, Asker, Counts, Of, Outcome};
 use crate::app;
 use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble::trouble;
@@ -183,12 +183,19 @@ impl<Q: Question> Asked<Q> {
         &self.live
     }
 
-    /// Whether something can be done with the answer, see [`Live::current`].
+    /// The value, when it is of the agent that answers now; else why not, for the button that needs it.
     ///
     /// # Errors
-    /// Why not.
-    pub fn current(&self, standing: &Standing) -> Result<(), SharedString> {
-        self.live.current(standing)
+    /// See [`Live::current`].
+    pub fn current(&self, cx: &App) -> Result<&Q::Answer, SharedString> {
+        let known = self.live.last_known().ok_or(());
+        self.live.current(&standing(cx))?;
+        known.map_err(|()| "It is not known yet.".into())
+    }
+
+    /// The last value, however old. Only for a model's decision, as [`Live::last_known`].
+    pub fn last_known(&self) -> Option<&Q::Answer> {
+        self.live.last_known()
     }
 
     /// The number of something in the answer, with the agent it is from, see [`Live::of`].
