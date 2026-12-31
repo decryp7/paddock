@@ -93,9 +93,9 @@ goes on measuring after you quit it, it does so after this install too.
 planned for later still comes. A sleep or shutdown whose warning has begun, or whose time falls into the restart, isn't carried out; Power
 and the Dashboard say so.
 
-**The helper** for Administrator readings goes on as it is, and so do the wakes that it has set. When a newer one came with the update, the
-settings say "On, update available" under **Administrator readings**. Choose **Update the helper**; the system asks for your permission. If
-they say "Too old for this Dyno", its readings stop until you do that.
+**The helper** for Administrator readings is renewed with the update on Windows and with the `.deb`. On macOS it goes on as it is. The wakes
+that it has set stay. If the settings say "On, update available" under **Administrator readings**, choose **Update the helper**; the system
+asks for your permission. If they say "Too old for this Dyno", its readings stop until you do that.
 
 **If it doesn't work,** the version that you have stays, and the page says why and what helps. Do what the page says. Install by hand
 only when the page offers it, never after a failed signature check.
