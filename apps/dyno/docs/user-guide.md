@@ -410,8 +410,8 @@ Eight small tools. They change nothing.
 
 ### Past messages
 
-What Dyno told you, also in earlier runs. The number beside the page counts the messages that you haven't read. A button in a message
-still works here.
+What Dyno told you, also in earlier runs. The number beside the page counts the messages that you haven't seen. A button in a message
+still works here. A message that you remove stays gone.
 
 ### Lifespan
 
@@ -513,7 +513,7 @@ Open them with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. Changes are sa
 | --- | --- |
 | Appearance | Light or dark, contrast, how close things stand |
 | Start at login | Whether Dyno starts when you log in |
-| Logging | How much Dyno writes into its log, how much of it in a day, and for how many days it stays |
+| Logging | How much Dyno writes into its log, how much of it in a day, and for how many days it stays. The agent takes a change over when it starts the next time |
 | Remove Paddock Dyno | macOS and AppImage only: takes away what Dyno set up in the system; [see below](#remove-dyno) |
 | Updates | Whether Dyno looks for a newer version by itself; [its own chapter](#updates) |
 | AI access | Whether an AI program may ask Dyno; [its own chapter](#ai-access) |
