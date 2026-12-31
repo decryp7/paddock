@@ -118,6 +118,8 @@ pub(super) struct App {
     /// `None`: it was not read.
     pub value: Option<f64>,
     pub says: String,
+    /// What stands beside the pointer too.
+    pub more: Option<String>,
 }
 
 /// Something that has happened, or that was found.
@@ -563,6 +565,7 @@ fn busiest(update: &LiveUpdate, memory: bool, most: usize, region: &Region) -> V
             name: g.name.clone(),
             value,
             says: says.unwrap_or_else(|| why.map_or(words::NOTHING, words::why).into()),
+            more: None,
         }
     };
     let groups = if memory { &update.top_memory } else { &update.top_cpu };
@@ -799,6 +802,7 @@ pub(super) fn consumers(history: &History, region: &Region) -> Vec<App> {
         name: c.app.clone(),
         value: Some(c.cpu_avg.into()),
         says: words::percent(c.cpu_avg.into(), region),
+        more: Some(format!("{} of memory", words::memory(c.memory_avg, region))),
     };
     history.top_consumers.iter().take(CONSUMERS).map(app).collect()
 }

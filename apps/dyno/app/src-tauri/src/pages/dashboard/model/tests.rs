@@ -819,7 +819,7 @@ fn the_six_that_needed_the_most_stand_in_their_order() {
     let one = |n: u8| Consumer {
         app: n.to_string(),
         cpu_avg: f32::from(n),
-        memory_avg: 0,
+        memory_avg: u64::from(n) << 30,
     };
     let past = history(|h| h.top_consumers = (1..=8).rev().map(one).collect());
     let shown: Vec<_> = consumers(&past, &region())
@@ -828,5 +828,7 @@ fn the_six_that_needed_the_most_stand_in_their_order() {
         .collect();
     let want = [8, 7, 6, 5, 4, 3].map(|n| (n.to_string(), format!("{n} %")));
     assert_eq!(shown, want);
+    let more = consumers(&past, &region()).remove(0).more.unwrap();
+    assert_eq!(plain(&more), "8 GB of memory");
     assert!(consumers(&history(|_| {}), &region()).is_empty());
 }
