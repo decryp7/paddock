@@ -7,8 +7,8 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 ### Before you install
 
 - The new Dyno is a program of its own, with its own folders. At its first start it copies what the earlier Dyno measured, and only reads the earlier files. If the copy doesn't work, the page Health says why, and Dyno tries again at its next start.
-- On Debian and Ubuntu, first turn off "Launch at login" in the earlier Dyno and choose "Quit and stop measuring". Otherwise it goes on in the background until you log out. Then remove its package: `sudo apt remove dyno`. The system doesn't allow both. Your data stays in your home folder.
-- On macOS, on Windows and with the AppImage, both can run side by side, but then both measure. When you are happy with the new one, turn off the administrator helper and "Launch at login" in the earlier Dyno, choose "Quit and stop measuring", and uninstall it or delete its AppImage.
+- On Debian and Ubuntu, first turn off "Start Dyno at login" in the earlier Dyno and choose "Quit and stop measuring". Otherwise it goes on in the background until you log out. Then remove its package: `sudo apt remove dyno`. The system doesn't allow both. Your data stays in your home folder.
+- On macOS, on Windows and with the AppImage, both can run side by side, but then both measure. When you are happy with the new one, turn off "Administrator readings" and "Start Dyno at login" in the earlier Dyno, choose "Quit and stop measuring", and uninstall it or delete its AppImage.
 
 ### After the first start
 
@@ -61,7 +61,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - A folder that a disk test left behind is removed later, also when the drive was pulled out during the test. Before, Dyno could forget it, with gigabytes in it.
 - When the system doesn't say how many processors there are, the benchmarks of the processor and the memory are not run and say why. Before, the result of one processor was kept as that of all.
 - The weekly report no longer makes up what it does not know, such as "no change" for a week without a score to compare with.
-- The weekly report counts and lists every alarm of the week, also those of your own rules and of the system's logs, such as an unexpected shutdown. Before, it knew only Dyno's own limits, and could say "Nothing needed attention this week." A week that is more than 30 days ago says that Dyno no longer has all of its alarms.
+- The weekly report counts every alarm of the week and lists the newest 20, also those of your own rules and of the system's logs, such as an unexpected shutdown. Before, it knew only Dyno's own limits, and could say "Nothing needed attention this week." A week that is more than 30 days ago says that Dyno no longer has all of its alarms.
 - "Why slow" says that something has room to spare only when it was measured. It lists what could not be measured, with the reason, and is less sure then. Before, it could say with full confidence that the disk has room to spare when nobody had measured it.
 - When the processor is full and no single app causes it, "Why slow" says so. Before, it said "Found nothing that slows your computer down".
 - Settings > AI access describes in plain words what each tool gives. Before, it showed the text that is meant for programs.
