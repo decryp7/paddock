@@ -75,7 +75,16 @@ impl InProcess {
 
     /// The running agent has these drives, and none of the real computer.
     pub(crate) fn drives_with(&self, volumes: Vec<Volume>) {
-        self.shared().disk.list_with(Arc::new(Drives(volumes)));
+        self.shared().disk.list_with(Arc::new(Drives { volumes, held: None }));
+    }
+
+    /// Whoever asks the running agent for the drives next is told these, but only once the sender is dropped. The flag: somebody waits.
+    pub(crate) fn drives_held(&self, volumes: Vec<Volume>) -> (Arc<AtomicBool>, Sender<()>) {
+        let (goes_on, waits) = channel();
+        let begun = Arc::<AtomicBool>::default();
+        let held = Some((begun.clone(), Mutex::new(waits)));
+        self.shared().disk.list_anew_with(Arc::new(Drives { volumes, held }));
+        (begun, goes_on)
     }
 
     /// What the running agent works with.
@@ -186,12 +195,20 @@ impl ToolRunner for Tools {
     }
 }
 
-struct Drives(Vec<Volume>);
+struct Drives {
+    volumes: Vec<Volume>,
+    held: Option<(Arc<AtomicBool>, Mutex<Receiver<()>>)>,
+}
 
 impl VolumeLister for Drives {
     /// Of the drive whose folder it is in.
     fn identity_of(&self, folder: &Path) -> std::io::Result<String> {
-        let on = self.0.iter().filter(|v| folder.starts_with(&v.mount));
+        // A folder that was opened has its whole path, and Windows writes that in a way of its own.
+        let is_on = |v: &&Volume| {
+            let mount = Path::new(&v.mount);
+            folder.starts_with(mount) || mount.canonicalize().is_ok_and(|mount| folder.starts_with(mount))
+        };
+        let on = self.volumes.iter().filter(is_on);
         let drive = on.max_by_key(|v| v.mount.len()).and_then(|v| v.identity.clone());
         drive.ok_or_else(|| std::io::Error::other("no drive of these"))
     }
@@ -202,7 +219,12 @@ impl VolumeLister for Drives {
             root: PathBuf::from(&volume.mount),
             folder: None,
         };
-        self.0.iter().map(listed).collect()
+        if let Some((begun, waits)) = &self.held {
+            begun.store(true, Ordering::SeqCst);
+            // An error is that the other end went, and that is what it waits for.
+            let _ = waits.lock().unwrap().recv();
+        }
+        self.volumes.iter().map(listed).collect()
     }
 }
 

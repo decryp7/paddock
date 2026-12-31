@@ -1,6 +1,7 @@
 use super::choice::{about, drive_facts, drive_of, has_before, Drive, LongWrite, Name, No, On, Picked, Preset, Start};
 use super::results::*;
 use crate::app::tests::Stage;
+use crate::data::{self, Answer};
 use crate::link::ports::Launcher;
 use crate::pages::parts::Tone;
 use crate::testrig::Measures;
@@ -20,8 +21,9 @@ use dyno_core::time::Timestamp;
 use dyno_platform::fake::quiet_sample;
 use gpui::number::Region;
 use gpui::test_support::Page;
-use gpui::TestAppContext;
+use gpui::{AppContext, Subscription, TestAppContext};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use BenchKind::{Cpu, Disk, Gpu, Memory};
@@ -254,6 +256,10 @@ fn a_run_starts_only_on_the_drives_that_were_chosen() {
         read_only: true,
         ..volumes().remove(0)
     };
+    let silent = Volume {
+        reachable: false,
+        ..volumes().remove(0)
+    };
     for (there, says) in [
         (vec![other], "Where Work was, there is another drive now: Holiday."),
         (vec![like_it], "Where Work was, there is another drive now: Work."),
@@ -261,6 +267,7 @@ fn a_run_starts_only_on_the_drives_that_were_chosen() {
         (volumes().split_off(1), "Work is not there any more."),
         (vec![], "Work is not there any more."),
         (vec![locked], "Work is read-only"),
+        (vec![silent], "Work did not answer."),
     ] {
         let why = ask(&there).unwrap_err();
         assert!(why.starts_with(says), "{why}");
@@ -748,6 +755,8 @@ fn a_run_in_progress_says_where_it_is() {
     };
     let steps = |p: &BenchProgress| p.kinds.iter().map(|k| step(p, *k)).collect::<Vec<_>>();
     assert_eq!(steps(&p), ["Done", "Measuring…", "Waiting"]);
+    p.liveness = Liveness::StillWorking;
+    assert_eq!(steps(&p)[1], "Still working");
     p.liveness = Liveness::NotResponding;
     assert_eq!(steps(&p)[1], "Not responding");
     let phase = |phase: &str, rep, of, count, total| PhaseProgress {
@@ -763,6 +772,13 @@ fn a_run_in_progress_says_where_it_is() {
     assert_eq!(passes(&phase("cpu", 0, 0, 0, None)).1, 0.0, "nothing divides by zero");
     assert_eq!(passes(&phase("cpu-sustained", 1, 1, 75, Some(300))), ("1:15 of 5:00".into(), 0.25));
     assert_eq!(liveness(Liveness::Running), None);
+    let says = |l, tone, words| liveness(l).is_some_and(|(said, has)| has == tone && said.contains(words));
+    assert!(says(
+        Liveness::StillWorking,
+        Tone::Warning,
+        "taking longer than planned; Cancel stops it"
+    ));
+    assert!(says(Liveness::NotResponding, Tone::Danger, "quiet for 30 seconds"));
 }
 
 /// The page over a stand-in, with only the processor chosen.
@@ -915,8 +931,11 @@ impl OnWork {
         Self { drive, _tmp: tmp }
     }
 
+    /// The drive with the folder for temporary files, by its place on this system: `/`, or `C:\` on Windows.
     fn system() -> Volume {
-        volume("/", "Macintosh HD", VolumeLocation::Internal)
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let root = tmp.path().ancestors().last().unwrap().to_string_lossy().into_owned();
+        volume(&root, "Macintosh HD", VolumeLocation::Internal)
     }
 
     /// The page of an agent that kept this run. All drives can be chosen there.
@@ -965,7 +984,8 @@ fn a_retry_writes_only_to_the_drive_that_failed(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let work = OnWork::new();
     let main = OnWork::page(&stage, false, &work.drive, vec![OnWork::system()]);
-    stage.until("the drives are there", || main.shows("drive /"));
+    let first = format!("drive {}", OnWork::system().id);
+    stage.until("the drives are there", || main.shows(&first));
     main.click("retry 0");
     assert!(main.shows("Work is not there any more. Connect it and try again."));
     assert_eq!(runs_of(&stage).len(), 1);
@@ -1047,9 +1067,36 @@ fn a_folder_can_be_on_the_drive_with_the_system(cx: &mut TestAppContext) {
 fn a_drive_that_comes_is_seen_by_itself(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let main = OnWork::page(&stage, false, &OnWork::system(), vec![OnWork::system()]);
-    stage.until("the drives are there", || main.shows("drive /"));
+    let first = format!("drive {}", OnWork::system().id);
+    stage.until("the drives are there", || main.shows(&first));
     stage.agent.drives_with(volumes());
-    stage.agent.shared().disk.volumes();
+    stage.until("the new drive is there", || main.shows("drive /Volumes/Work"));
+}
+
+/// Hears of other drives as the page does, and after it.
+struct Hears {
+    times: u32,
+    _news: Subscription,
+}
+
+/// An answer from before the news doesn't stay on the page: it is asked once more.
+#[gpui::test]
+fn a_drive_that_comes_while_the_page_asks_is_seen_too(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = OnWork::page(&stage, false, &OnWork::system(), vec![OnWork::system()]);
+    main.click("lifespan");
+    let (asked, goes_on) = stage.agent.drives_held(vec![OnWork::system()]);
+    main.click("benchmarks").click("preset Full");
+    stage.until("the page asks", || asked.load(Ordering::SeqCst));
+    let mut cx = stage.cx.clone();
+    let hears = cx.new(|cx| {
+        let news = data::news(cx, |hears: &mut Hears, _: Answer<Vec<Volume>>, _| hears.times += 1);
+        Hears { times: 0, _news: news }
+    });
+    stage.agent.drives_with(vec![OnWork::system()]);
+    stage.agent.drives_with(volumes());
+    stage.until("the page heard of the new drive", || stage.cx.read(|cx| hears.read(cx).times > 0));
+    drop(goes_on);
     stage.until("the new drive is there", || main.shows("drive /Volumes/Work"));
 }
 
@@ -1089,21 +1136,22 @@ fn the_yes_to_a_long_write_is_for_these_drives(cx: &mut TestAppContext) {
         .click("kind memory")
         .click("kind disk");
     let on_work = format!("drive {}", work.drive.id);
+    let on_system = format!("drive {}", OnWork::system().id);
     stage.until("the drives are there", || main.shows(&on_work));
     let asks = || main.shows("Tick Yes to confirm the 8 GB write.");
-    main.click("drive /").click(&on_work).click("long-write");
+    main.click(&on_system).click(&on_work).click("long-write");
     assert!(asks());
     main.click("write-sure");
     assert!(!asks());
-    main.click("drive /");
+    main.click(&on_system);
     assert!(asks(), "it was not for this drive too");
-    main.click("drive /").click("run-benchmarks");
+    main.click(&on_system).click("run-benchmarks");
     while_it_runs(&stage, "it was tested", || main.shows("row-0") && main.shows("run-benchmarks"));
     assert!(asks(), "it was for that run");
     main.click("write-sure");
     stage.agent.drives_with(vec![OnWork::system()]);
     stage.link().reconnect();
-    stage.until("the drive is gone", || !main.shows(&on_work) && main.shows("drive /"));
+    stage.until("the drive is gone", || !main.shows(&on_work) && main.shows(&on_system));
     assert!(
         main.shows("Choose at least one drive to test."),
         "the system's drive doesn't take its place"
