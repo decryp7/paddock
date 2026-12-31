@@ -594,10 +594,8 @@ mod tests {
         s.exec_for_test("DROP TRIGGER no_alarm;");
         assert!(c.tick(&s, Timestamp(TICK_EVERY_MS + 1)).is_empty(), "at most every 30 s");
         let told = c.tick(&s, Timestamp(2 * TICK_EVERY_MS));
-        assert_eq!(
-            (told.len(), told[0].kind, told[0].alarm.last_seen),
-            (1, ChangeKind::Raised, Timestamp(2))
-        );
+        let told: Vec<_> = told.iter().map(|c| (c.kind, c.alarm.last_seen)).collect();
+        assert_eq!(told, [(ChangeKind::Raised, Timestamp(2))], "the newest of what is owed is told");
         assert!(c.tick(&s, Timestamp(3 * TICK_EVERY_MS)).is_empty(), "once");
         for n in 0..=MOST_OWED {
             c.owes((event(&n.to_string()), Timestamp(3)));
