@@ -37,18 +37,18 @@ pub(super) fn name(action: IdleAction) -> &'static str {
 pub(super) fn warning(action: IdleAction) -> &'static str {
     match action {
         IdleAction::ShutDown => {
-            "Dyno asks your computer to shut down the normal way. Apps with unsaved work may stop it and ask you. Dyno can't save the \
-             work of other apps."
+            "Dyno asks your computer to shut down the normal way, also when the screen is off or locked. Apps with unsaved work may stop it \
+             and ask you, but not every app does: what isn't saved can be lost."
         }
         IdleAction::Hibernate => "Dyno asks your computer to hibernate the normal way. Nothing is closed, and apps go on when it wakes.",
         IdleAction::Sleep => "Dyno asks your computer to sleep the normal way. Nothing is closed, and it wakes when you use it.",
     }
 }
 
-/// What an action needs that can cost open work: somebody who can see its warning.
+/// What an action needs that can cost open work: a window for its warning.
 pub(super) fn needs_a_window(action: IdleAction) -> Option<&'static str> {
     loses_open_work(action, std::env::consts::OS).then_some(
-        "Dyno has to be running then, because it does this only when its warning could be seen. \"Start at login\" in the settings sees to that.",
+        "Dyno has to be running then, because it opens a window with a warning first. \"Start at login\" in the settings sees to that.",
     )
 }
 
@@ -149,7 +149,7 @@ pub(super) fn went(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region:
         TimedEnd::Asked => "the system was asked",
         TimedEnd::Failed => "it did not happen",
         TimedEnd::Cancelled => "cancelled",
-        TimedEnd::Missed | TimedEnd::NotSeen => "not carried out",
+        TimedEnd::Missed | TimedEnd::NotShown => "not carried out",
     };
     let words = format!("Last time: {}, {what}. {}", moment(run.at, now, zone, region), run.words);
     Some((tone, words.trim_end().to_owned()))
@@ -554,7 +554,7 @@ mod tests {
             (TimedEnd::Failed, Tone::Warning, "Last time: 15:00, it did not happen. Why."),
             (TimedEnd::Cancelled, Tone::Info, "Last time: 15:00, cancelled. Why."),
             (TimedEnd::Missed, Tone::Warning, "Last time: 15:00, not carried out. Why."),
-            (TimedEnd::NotSeen, Tone::Warning, "Last time: 15:00, not carried out. Why."),
+            (TimedEnd::NotShown, Tone::Warning, "Last time: 15:00, not carried out. Why."),
         ] {
             entry.last_run = Some(TimedRun {
                 at: NOW.minus(HOUR),

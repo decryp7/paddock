@@ -598,7 +598,6 @@ pub(crate) fn plans(stage: &Stage, action: dyno_core::power::idle::IdleAction) -
 }
 
 /// Lets a minute pass for the agent.
-#[cfg(target_os = "macos")]
 fn a_minute_passes(shared: &Arc<dyno_agent::agent::Shared>) {
     for _ in 0..13 {
         shared.power.skew_clock(5_000);
@@ -610,7 +609,7 @@ pub(crate) fn ended(shared: &dyno_agent::agent::Shared) -> Option<dyno_core::pow
     shared.power.view().timed.entries[0].last_run.as_ref().map(|run| run.end)
 }
 
-/// With every window closed the warning of a shutdown could not be seen, so a window opens for it. Only then the agent goes on.
+/// With every window closed a window opens for the warning of a shutdown. Only then the agent goes on.
 // Elsewhere Dyno ends with its last window, as long as it has no tray icon.
 #[cfg(target_os = "macos")]
 #[gpui::test]
@@ -623,9 +622,9 @@ fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
     stage.until("a window shows the warning", || {
         stage.cx.read(|cx| windows::get("main", cx).is_some()) && stage.main().shows("Dyno is about to shut down")
     });
-    stage.until("the agent knows that it is seen", || {
+    stage.until("the agent knows that it stands there", || {
         stage.cx.executor().advance_clock(Duration::from_millis(500));
-        shared.power.countdown_is_seen()
+        shared.power.countdown_is_shown()
     });
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
@@ -645,6 +644,53 @@ fn the_window_comes_to_the_front_for_the_warning_of_a_shutdown(cx: &mut TestAppC
     stage.until("it is in front", is_in_front);
 }
 
+/// Without a window nobody could be warned, and the agent doesn't shut down. The other window has no room for messages, and keeps Dyno going.
+#[gpui::test]
+fn without_a_window_there_is_no_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    drop(
+        stage
+            .cx
+            .update(|cx| windows::show("bare", WindowOptions::default(), cx, |_, cx| cx.new(|_| Bare))),
+    );
+    stage.cx.run_until_parked();
+    stage.main().vanish();
+    stage.cx.update(warning::no_window_opens);
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("the system shows it", || stage.toasts() == ["Dyno is about to shut down"]);
+    stage.cx.executor().advance_clock(Duration::from_secs(5));
+    stage.cx.run_until_parked();
+    assert!(!shared.power.countdown_is_shown());
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::NotShown));
+}
+
+struct Bare;
+
+impl Render for Bare {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The screen is off or locked, or another window covers Dyno: the countdown stands there all the same.
+#[gpui::test]
+fn a_window_that_the_system_calls_hidden_is_enough_for_a_shutdown(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let stage = Stage::new(cx);
+    gpui::VisualTestContext::from_window(stage.main().window(), &stage.cx).simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("the agent knows that it stands there", || {
+        stage.cx.executor().advance_clock(Duration::from_millis(500));
+        shared.power.countdown_is_shown()
+    });
+    a_minute_passes(&shared);
+    assert_eq!(ended(&shared), Some(TimedEnd::Asked));
+}
+
 /// Sleep keeps the open work: the system's message is enough, and no window jumps up.
 // Elsewhere Dyno ends with its last window, as long as it has no tray icon.
 #[cfg(target_os = "macos")]
@@ -659,7 +705,7 @@ fn no_window_opens_for_the_warning_of_sleep(cx: &mut TestAppContext) {
     stage.cx.executor().advance_clock(Duration::from_secs(1));
     stage.cx.run_until_parked();
     assert!(stage.cx.read(|cx| windows::get("main", cx).is_none()));
-    assert!(!shared.power.countdown_is_seen());
+    assert!(!shared.power.countdown_is_shown());
     a_minute_passes(&shared);
     assert_eq!(ended(&shared), Some(TimedEnd::Asked));
 }

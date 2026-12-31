@@ -1,10 +1,12 @@
-//! The warning before the computer sleeps or shuts down has to be seen.
+//! The warning before the computer shuts down has to stand in a window of Dyno.
 //!
-//! The agent shuts a computer down only when somebody could see the warning. Nobody can ask whether the system showed its notification, so
-//! only a window of Dyno on the screen counts. For an action that can cost open work, Dyno brings its main window to the front, or opens it.
+//! The agent shuts a computer down only when Dyno says that it opened a window for the countdown. For an action that can cost open work, Dyno
+//! brings its main window to the front, or opens it, and tells the agent once it is open. That is enough, also when the screen is off or
+//! locked, when another window covers it, or when the person puts it away afterwards: no system says for sure who sees a window, and somebody
+//! who planned a shutdown for the night has the screen off. The system's notification comes too. When it is refused, the window alone is enough.
+//!
 //! Each system may refuse the front to a program that nobody uses at that moment: macOS leaves the window where it is, Windows lets the button
-//! in the taskbar blink, and on Linux the desktop mostly marks the window as wanting something. The window still counts as seen then, because
-//! nobody can ask whether another one covers it.
+//! in the taskbar blink, and on Linux the desktop mostly marks the window as wanting something.
 
 use crate::data;
 use crate::pages::told::{last_sent, Told};
@@ -14,9 +16,10 @@ use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use paddock_desktop::notices;
+use paddock_desktop::windows::Showing;
 use std::time::Duration;
 
-/// So long until the next look for a window. The shortest warning is 30 seconds.
+/// So long until the agent is told once more, or a window that opens is looked for again. The shortest warning is 30 seconds.
 const LOOKS: Duration = Duration::from_millis(500);
 
 /// Watches the countdowns as long as the program runs.
@@ -24,10 +27,12 @@ struct Warning {
     /// The countdown that runs, by its end.
     ends: Option<Timestamp>,
     tells: Option<Task<()>>,
+    /// Shows Dyno's window, also one that is minimised.
+    opens: fn(&mut App) -> Showing,
     _hears: Subscription,
 }
 
-struct Kept(#[expect(dead_code, reason = "keeps it alive")] Entity<Warning>);
+struct Kept(#[cfg_attr(not(test), expect(dead_code, reason = "keeps it alive"))] Entity<Warning>);
 
 impl Global for Kept {}
 
@@ -43,6 +48,7 @@ pub(super) fn start(cx: &mut App) {
         Warning {
             ends: None,
             tells: None,
+            opens: super::show,
             _hears: cx.observe(&power, hears),
         }
     });
@@ -58,22 +64,29 @@ impl Warning {
         if self.ends.replace(deadline) == Some(deadline) {
             return;
         }
-        let needs_a_window = loses_open_work(action, std::env::consts::OS);
+        if !loses_open_work(action, std::env::consts::OS) {
+            self.tells = None;
+            return;
+        }
+        // Who works in a window of Dyno sees the warning there. A dialog has no room for it.
+        let opens = (!notices::in_front(cx)).then(|| (self.opens)(cx));
         self.tells = Some(cx.spawn(async move |_, cx| {
-            // Whoever works in a window of Dyno sees the warning there.
-            if needs_a_window && cx.update(|cx| cx.active_window().is_none()) {
-                cx.update(|cx| drop(super::show(cx)));
+            if let Some(Err(why)) = match opens {
+                Some(opens) => Some(opens.await),
+                None => None,
+            } {
+                log::warn!("no window for the warning that the computer is about to {}: {why}", action.verb());
             }
             // The news that the countdown is over ends this, and so does its time when no news comes.
             let mut said = false;
             while cx.update(|cx| data::standing(cx).time()) < deadline {
                 if cx.update(|cx| notices::in_a_window(cx)) {
                     let read = |reply| matches!(reply, Reply::Power(_)).then_some(());
-                    let told = cx.update(|cx| data::act(Request::PowerCountdownSeen { deadline }, read, cx));
+                    let told = cx.update(|cx| data::act(Request::PowerCountdownShown { deadline }, read, cx));
                     match told.await.problem() {
                         None => return,
                         Some(why) if !std::mem::replace(&mut said, true) => {
-                            log::warn!("the agent has not heard that the warning can be seen: {}", why.message);
+                            log::warn!("the agent has not heard that the warning stands in a window: {}", why.message);
                         }
                         Some(_) => {}
                     }
@@ -82,4 +95,16 @@ impl Warning {
             }
         }));
     }
+}
+
+/// Dyno's window can't be opened from now on, as without a screen.
+#[cfg(test)]
+pub(super) fn no_window_opens(cx: &mut App) {
+    let warning = cx.global::<Kept>().0.clone();
+    warning.update(cx, |warning, _| {
+        warning.opens = |_| {
+            use futures::FutureExt;
+            Task::ready(Err(paddock_desktop::windows::OpenError::Closed)).shared()
+        };
+    });
 }

@@ -496,12 +496,12 @@ impl Harness {
         });
     }
 
-    /// Somebody can see the warning.
-    fn sees_it(&self) {
+    /// The warning stands in a window.
+    fn opens_a_window(&self) {
         let IdleView::Countdown { deadline, .. } = self.shared().power.view().idle else {
             panic!("no countdown")
         };
-        ask(&self.client(), Request::PowerCountdownSeen { deadline }).unwrap();
+        ask(&self.client(), Request::PowerCountdownShown { deadline }).unwrap();
     }
 
     fn idle_on(&self, f: impl FnOnce(&mut IdleSettings)) {
@@ -750,15 +750,15 @@ fn a_time_that_is_over_today_is_not_due() {
     assert_eq!(h.ended(), None);
 }
 
-/// Open work can be lost by a shutdown, so it needs a warning that somebody could see. Sleep keeps the work.
+/// Open work can be lost by a shutdown, so it needs a warning in a window. Sleep keeps the work.
 #[test]
-fn a_shutdown_needs_somebody_who_can_see_the_warning() {
+fn a_shutdown_needs_a_warning_in_a_window() {
     let h = Harness::start();
     assert!(matches!(
         h.at_its_time(IdleAction::ShutDown, Repeat::Daily),
         IdleView::Countdown { .. }
     ));
-    h.sees_it();
+    h.opens_a_window();
     h.pass(65);
     assert_eq!(h.actions.requests(), [IdleAction::ShutDown]);
 
@@ -766,7 +766,7 @@ fn a_shutdown_needs_somebody_who_can_see_the_warning() {
     h.at_its_time(IdleAction::ShutDown, Repeat::Daily);
     h.pass(65);
     assert!(h.actions.requests().is_empty());
-    assert_eq!(h.ended(), Some(TimedEnd::NotSeen));
+    assert_eq!(h.ended(), Some(TimedEnd::NotShown));
     let entry = &h.timed().entries[0];
     assert!(
         entry.next_at.unwrap() > entry.last_run.as_ref().unwrap().at,
@@ -775,7 +775,7 @@ fn a_shutdown_needs_somebody_who_can_see_the_warning() {
     let rows = h.activity();
     assert!(
         rows.iter()
-            .any(|r| r.title == "Shut down at 12:00 was not carried out" && r.detail.contains("Nobody could see")),
+            .any(|r| r.title == "Shut down at 12:00 was not carried out" && r.detail.contains("The warning was not shown")),
         "{rows:?}"
     );
 
@@ -783,7 +783,7 @@ fn a_shutdown_needs_somebody_who_can_see_the_warning() {
     h.idle_on(|rule| rule.action = IdleAction::ShutDown);
     h.fake.with(|s| s.idle_secs = Some(120));
     assert!(matches!(h.tick(1_000), IdleView::Countdown { .. }));
-    assert!(matches!(h.pass(40), IdleView::Stopped { ref why } if why.contains("Nobody could see")));
+    assert!(matches!(h.pass(40), IdleView::Stopped { ref why } if why.contains("The warning was not shown")));
     assert!(h.actions.requests().is_empty());
     assert!(h.activity().iter().any(|r| r.title == "The idle rule did not shut down"));
 }
@@ -804,7 +804,7 @@ fn a_countdown_ends_with_a_sleep_another_clock_and_a_change_of_its_entry() {
         for snoozed in [false, true] {
             let h = Harness::start();
             h.at_its_time(IdleAction::ShutDown, Repeat::Daily);
-            h.sees_it();
+            h.opens_a_window();
             if snoozed {
                 ask(&h.client(), Request::PowerIdleSnooze { minutes: 5 }).unwrap();
                 assert!(h.timed().snoozed.is_some(), "{what}");
@@ -822,10 +822,38 @@ fn a_countdown_ends_with_a_sleep_another_clock_and_a_change_of_its_entry() {
     }
 }
 
-/// The agent starts after the planned time: eleven minutes late it is missed, five minutes late the warning still comes.
+/// What keeps the computer awake is a question of the idle rule. Asking for it takes a program of the system, and a slow one would make a
+/// planned action late.
 #[test]
-fn an_agent_that_starts_too_late_does_not_make_up_for_a_planned_time() {
-    for (late_minutes, missed) in [(11, true), (5, false)] {
+fn a_planned_action_does_not_ask_what_keeps_the_computer_awake() {
+    for idle_rule in [false, true] {
+        let h = Harness::start();
+        if idle_rule {
+            // Somebody was at the computer until now, so the rule isn't near its time when the countdown begins.
+            h.fake.with(|s| s.idle_secs = Some(1));
+            h.idle_on(|idle| {
+                idle.after_secs = 600;
+                idle.countdown_secs = 60;
+            });
+        }
+        h.at_its_time(IdleAction::Sleep, Repeat::Daily);
+        h.fake.with(|s| s.idle_secs = Some(5_000));
+        let before = h.signals.reads();
+        // Up to the last seconds of the warning. Once it is over, the idle rule may ask again.
+        assert!(
+            matches!(h.pass(55), IdleView::Countdown { cause: Cause::Timed, .. }),
+            "idle rule {idle_rule}"
+        );
+        assert_eq!(h.signals.reads(), before, "idle rule {idle_rule}");
+        h.pass(10);
+        assert_eq!(h.actions.requests(), [IdleAction::Sleep], "idle rule {idle_rule}");
+    }
+}
+
+/// Dyno did not run at the planned time, or the computer slept. Two minutes later or two hours, it is not made up for.
+#[test]
+fn a_planned_time_that_nobody_was_awake_for_is_missed() {
+    for late_minutes in [1, 5, 11] {
         let h = Harness::start_with(|dirs| {
             let planned = dyno_agent::agent::now().minus(late_minutes * dyno_core::time::MINUTE);
             let minute = dyno_core::time::local_minute(planned, &dyno_core::time::FixedZone(0));
@@ -838,14 +866,46 @@ fn an_agent_that_starts_too_late_does_not_make_up_for_a_planned_time() {
             dyno_agent::files::save(&dirs.settings(), &settings).unwrap();
         });
         let view = h.tick(0);
-        assert_eq!(
-            !matches!(view, IdleView::Countdown { .. }),
-            missed,
-            "{late_minutes} minutes: {view:?}"
-        );
-        let expected = if missed { TimedEnd::Missed } else { TimedEnd::Began };
-        assert_eq!(h.ended(), Some(expected), "{late_minutes} minutes");
+        assert!(!matches!(view, IdleView::Countdown { .. }), "{late_minutes} minutes: {view:?}");
+        assert_eq!(h.ended(), Some(TimedEnd::Missed), "{late_minutes} minutes");
         assert!(h.timed().entries[0].next_at.unwrap() > dyno_agent::agent::now());
+        h.pass(100);
+        assert!(h.actions.requests().is_empty());
+    }
+
+    // The clock goes on by five minutes more than the time that passed, as after a sleep that the system told nobody about.
+    let h = Harness::start();
+    h.wait_sampled();
+    h.fake.with(|s| s.idle_secs = Some(1));
+    h.save(|timed| {
+        timed.enabled = true;
+        timed.entries = vec![TimedAction::new(7, IdleAction::Sleep, 12 * 60, Repeat::Daily)];
+    })
+    .unwrap();
+    let next = h.timed().entries[0].next_at.unwrap();
+    h.tick(next.since(dyno_agent::agent::now()) - 60_000);
+    assert_eq!(h.ended(), None);
+    h.shared().power.set_clock(5 * 60_000);
+    let view = h.tick(1_000);
+    assert!(!matches!(view, IdleView::Countdown { .. }), "{view:?}");
+    assert_eq!(h.ended(), Some(TimedEnd::Missed));
+}
+
+/// Dyno was awake at the time and too busy to look: a few minutes later the warning still comes.
+#[test]
+fn a_busy_dyno_begins_a_few_minutes_late() {
+    for (late_minutes, expected) in [(5, TimedEnd::Began), (11, TimedEnd::Missed)] {
+        let h = Harness::start();
+        h.wait_sampled();
+        h.fake.with(|s| s.idle_secs = Some(1));
+        h.save(|timed| {
+            timed.enabled = true;
+            timed.entries = vec![TimedAction::new(7, IdleAction::Sleep, 12 * 60, Repeat::Daily)];
+        })
+        .unwrap();
+        let next = h.timed().entries[0].next_at.unwrap();
+        h.tick(next.since(dyno_agent::agent::now()) + late_minutes * dyno_core::time::MINUTE);
+        assert_eq!(h.ended(), Some(expected), "{late_minutes} minutes");
     }
 }
 

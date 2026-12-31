@@ -142,6 +142,11 @@ fn may_still_count(deadline: Timestamp, why: &str) -> paddock_health::notify::ce
     countdown_notice(may_go_on_cause(deadline), "The countdown may go on", text)
 }
 
+/// [`may_still_count`] for the countdown that runs. `None`: the last that the agent said is that none runs.
+fn may_go_on(power: &Mutex<Option<dyno_core::power::PowerView>>, why: &str) -> Option<paddock_health::notify::centre::NewNotice> {
+    countdown_end(lock(power).as_ref()?).map(|deadline| may_still_count(deadline, why))
+}
+
 /// The tray items in the agent's saved settings file: the layout the person made. A missing, unreadable or damaged file gives the
 /// defaults, so a start never waits for the agent and a custom layout never flashes the default items first.
 pub fn saved_items(settings_file: &std::path::Path) -> Vec<crate::tray_model::ItemSpec> {
@@ -253,7 +258,7 @@ pub struct Shell {
     /// The delay before the tray items show the agent is away (on the injected clock).
     away: crate::tray_away::AwayTimer,
     /// The agent's last power view (the tray's Keep awake entries follow it).
-    power: Mutex<Option<dyno_core::power::PowerView>>,
+    power: Arc<Mutex<Option<dyno_core::power::PowerView>>>,
     /// `power.keepAwake.trayItem` and `.display` as last read from the settings.
     power_tray: AtomicBool,
     power_display: AtomicBool,
@@ -345,7 +350,7 @@ impl Shell {
             last_live: Mutex::new(None),
             navigation: Mutex::new(None),
             first_data: crate::first_data::FirstData::default(),
-            power: Mutex::new(None),
+            power: Arc::default(),
             power_tray: AtomicBool::new(false),
             power_display: AtomicBool::new(false),
             power_keep: Mutex::new(Default::default()),
@@ -493,9 +498,18 @@ impl Shell {
             crate::power_menu::Action::SnoozeIdle => Request::PowerIdleSnooze { minutes: 30 },
         };
         let id = id.to_string();
-        background::run("dyno-power-menu", move || match link.call(request) {
+        let (power, front) = (self.power.clone(), self.front.clone());
+        background::run("dyno-power-menu", move || match link.call(request.clone()) {
             Ok(_) => logging::info(&format!("keep awake from the tray: {id} done")),
-            Err(e) => logging::warn(&format!("keep awake from the tray: {id} failed: {}", e.message)),
+            Err(e) => {
+                logging::warn(&format!("keep awake from the tray: {id} failed: {}", e.message));
+                // The menu is closed by then, and the computer may still go to sleep.
+                if matches!(request, Request::PowerIdleCancel | Request::PowerIdleSnooze { .. }) {
+                    if let Some(notice) = may_go_on(&power, &e.message) {
+                        front.post(notice);
+                    }
+                }
+            }
         });
     }
 
@@ -586,7 +600,7 @@ impl Shell {
 
     /// The message that the countdown may go on, although the person wanted to stop it. `None`: the last that the agent said is that none runs.
     pub(crate) fn countdown_not_stopped(&self, why: &str) -> Option<paddock_health::notify::centre::NewNotice> {
-        countdown_end(lock(&self.power).as_ref()?).map(|deadline| may_still_count(deadline, why))
+        may_go_on(&self.power, why)
     }
 
     /// Whether the agent's first answers were heard: power, Wake-on-LAN, settings, and what follows from them at a start.

@@ -76,42 +76,55 @@ pub fn sleep_report_with(
     windows: &mut dyn FnMut() -> Result<Vec<sleep::SleepBlocker>, String>,
 ) -> SleepReport {
     let mut report = SleepReport::at(now);
-    let blockers = match os {
+    report.blockers = blockers(r, os, windows);
+    report.wakes = match os {
         "macos" => {
-            let list = run(r, "/usr/bin/pmset", &["-g", "assertions"], QUICK).map_err(|e| why("pmset", &e));
             let log = run(r, "/usr/bin/pmset", &["-g", "log"], SLOW).map_err(|e| why("pmset", &e));
-            report.wakes = Reading::from_result(log.and_then(|t| sleep::parse_pmset_wakes(&t)));
-            list.and_then(|t| sleep::parse_pmset_assertions(&t))
+            Reading::from_result(log.and_then(|t| sleep::parse_pmset_wakes(&t)))
         }
         "windows" => {
-            // `powercfg /requests` needs administrator rights on many Windows versions; say so instead of showing nothing.
-            let list = windows();
             let last = run(r, "powercfg", &["/lastwake"], QUICK).map_err(|e| why("powercfg", &e));
-            report.wakes = Reading::from_result(last.and_then(|t| sleep::parse_powercfg_lastwake(&t)));
-            list
+            Reading::from_result(last.and_then(|t| sleep::parse_powercfg_lastwake(&t)))
         }
-        "linux" => {
-            let list = run(r, "systemd-inhibit", &["--list", "--no-pager"], QUICK).map_err(|e| why("systemd-inhibit", &e));
-            report.wakes = Reading::unavailable(
-                "Linux keeps no simple record of what woke the computer; check the journal (journalctl -b -t systemd-sleep).",
-            );
-            list.and_then(|t| sleep::parse_systemd_inhibit(&t))
-        }
-        _ => {
-            let why = "This system has no sleep report Dyno can read.";
-            report.wakes = Reading::unavailable(why);
-            Err(why.into())
-        }
+        "linux" => Reading::unavailable(
+            "Linux keeps no simple record of what woke the computer; check the journal (journalctl -b -t systemd-sleep).",
+        ),
+        _ => Reading::unavailable(NO_SLEEP_REPORT),
     };
-    report.blockers = match blockers {
+    report
+}
+
+const NO_SLEEP_REPORT: &str = "This system has no sleep report Dyno can read.";
+
+/// What keeps the computer awake now: the part of [`sleep_report`] that is quick. A Mac's log of its wakes takes seconds to read.
+pub fn sleep_blockers(r: &dyn ToolRunner, os: &str) -> ListOrReason<sleep::SleepBlocker> {
+    blockers(r, os, &mut || windows_wake_requests(r).map_err(|e| windows_wake_refused(&e)))
+}
+
+fn blockers(
+    r: &dyn ToolRunner,
+    os: &str,
+    windows: &mut dyn FnMut() -> Result<Vec<sleep::SleepBlocker>, String>,
+) -> ListOrReason<sleep::SleepBlocker> {
+    let blockers = match os {
+        "macos" => run(r, "/usr/bin/pmset", &["-g", "assertions"], QUICK)
+            .map_err(|e| why("pmset", &e))
+            .and_then(|t| sleep::parse_pmset_assertions(&t)),
+        // `powercfg /requests` needs administrator rights on many Windows versions; say so instead of showing nothing.
+        "windows" => windows(),
+        "linux" => run(r, "systemd-inhibit", &["--list", "--no-pager"], QUICK)
+            .map_err(|e| why("systemd-inhibit", &e))
+            .and_then(|t| sleep::parse_systemd_inhibit(&t)),
+        _ => Err(NO_SLEEP_REPORT.into()),
+    };
+    match blockers {
         Ok(mut items) => {
             let truncated = items.len() > sleep::MAX_ENTRIES;
             items.truncate(sleep::MAX_ENTRIES);
             ListOrReason::Items { items, truncated }
         }
         Err(why) => ListOrReason::Unavailable(why),
-    };
-    report
+    }
 }
 
 /// What the OS says about a start-up: which one and how long (when it tells), what slowed it, and when the computer started (macOS, which
@@ -419,6 +432,18 @@ mod tests {
         assert!(s.wakes.unavailable_reason().is_some());
 
         assert!(sleep_report(&Scripted::new(vec![]), "freebsd", NOW).blockers.items().is_none());
+    }
+
+    /// The idle rule asks for this every few seconds while its warning runs. A Mac needs seconds to print the log of its wakes.
+    #[test]
+    fn what_keeps_the_computer_awake_is_one_quick_question() {
+        let r = Scripted::new(vec![ok(
+            "Assertion status system-wide:\nListed by owning process:\n   pid 1(Zoom): [0x1] 00:01:00 PreventUserIdleDisplaySleep named: \"call\"\n",
+        )]);
+        assert_eq!(sleep_blockers(&r, "macos").items().unwrap().len(), 1);
+        let calls = r.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, ["-g", "assertions"]);
     }
 
     #[test]

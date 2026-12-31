@@ -458,8 +458,8 @@ fn a_snoozed_action_and_one_that_cannot_begin_are_said(cx: &mut TestAppContext) 
             next_at: Some(soon),
             last_run: Some(TimedRun {
                 at: soon.minus(1_200_000),
-                end: TimedEnd::NotSeen,
-                words: "Nobody could see it.".into(),
+                end: TimedEnd::NotShown,
+                words: "The warning was not shown.".into(),
             }),
             ..TimedAction::new(1, IdleAction::ShutDown, 60, Repeat::Daily)
         }],
@@ -606,6 +606,9 @@ fn a_wake_says_what_was_sent_and_a_test_whether_somebody_answered(cx: &mut TestA
     main.click("test-wake-1");
     stage.until("the test has ended", || {
         devices(&stage)[0].last_wake.as_ref().is_some_and(|last| last.tested && !last.ok)
+    });
+    stage.until("what to check stands there", || {
+        main.shows("No answer in 120 s: it may be off at the wall, have Wake-on-LAN off, or block ping.")
     });
     stage.until("it can be woken again", || main.shows("run"));
     main.click("remove-device-1");

@@ -376,18 +376,24 @@ Wake-on-LAN run as set up, also without the app. An action that can cost open wo
 - **For the GPUI version:** the countdown before an idle action needs a place that is seen while no window is open: a notification with
   Cancel, a window of its own with Cancel focused and "Snooze 30 min", and the head of the tray menu.
 
-## Amendment: a planned action never comes late or unseen (2026-12-31, roadmap 937)
+## Amendment: a planned action never comes late or without a warning (2026-12-31, roadmap 937)
 
 Proposed. It changes parts 4 and 5 for the agent of the GPUI version.
 
-- **One rule for "is it due"** (`dyno_core::power::planned`), for timed actions and scheduled wakes. An action has 10 minutes after its time;
-  after that it was missed, and it waits for its next time. It never catches up. "Once at 06:00", saved at 14:00, means tomorrow.
+- **One rule for "is it due"** (`dyno_core::power::planned`), for timed actions and scheduled wakes. An action whose time passed while the
+  computer slept or was off, while Dyno didn't run, or while the clock was changed, was missed. When Dyno ran and was only busy, it has 10 minutes
+  after its time. What was missed waits for its next time; nothing catches up. "Once at 06:00", saved at 14:00, means tomorrow.
 - **A countdown belongs to its entry.** It ends when the entry is changed, switched off or removed, when the computer slept, and when the clock was
-  set. The page says what became of the last one: asked, cancelled, missed, not seen or failed.
-- **Somebody has to be able to see it,** when the action can cost open work: shutting down on every system, and hibernating on Linux, because
-  systemd 249 (Ubuntu 22.04) hibernates without a place to resume from and only logs it. The app opens its window for such a countdown and tells
-  the agent when the window is on the screen. Without that the agent doesn't act, and Dyno says so when it opens. GPUI can't tell
-  whether the system showed a notification, so a notification alone doesn't count. A window behind another one, or behind a locked screen, counts.
+  set. Everything is looked at once more directly before the system is asked, after the note is on the disk: a Cancel that comes before the
+  request stops it. The page says what became of the last one: asked, cancelled, missed, not shown or failed.
+- **The countdown has to stand in a window of Dyno,** when the action can cost open work: shutting down on every system, and hibernating on
+  Linux, because systemd 249 (Ubuntu 22.04) hibernates without a place to resume from and only logs it. The app brings its window to the front
+  or opens it, sends a notification, and tells the agent once the window is open. When no window can be opened or the app isn't running, the agent
+  doesn't act, and Dyno says so when it opens.
+- **That is enough, also when the screen is off or locked, when another window covers Dyno, or when the person puts the window away**
+  (decision of 31 December 2026, finding 538). Who plans a shutdown for the night has the screen off, and no system tells for sure who sees a
+  window: macOS calls it hidden in all these cases without saying which, Windows and X11 mostly say nothing. The price: work that isn't saved in
+  another program can be lost, and the page says so beside the choice. When the system refuses the notification, the window is enough.
   Sleeping, and hibernating on Windows, keep open work and go on without the app.
 - **A due wake is saved first,** then its actions start, and the system's next wake is set last. After a crash in between nothing runs twice.
 - **The flight recorder** forgets its seconds when it is switched off or the clock is set back, and saves no capture from old readings.
