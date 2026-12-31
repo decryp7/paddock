@@ -12,6 +12,7 @@ pub mod power;
 pub(crate) mod saved;
 pub(crate) mod source;
 pub(crate) mod tabs;
+pub(crate) mod told;
 pub(crate) mod trouble;
 pub(crate) mod words;
 
