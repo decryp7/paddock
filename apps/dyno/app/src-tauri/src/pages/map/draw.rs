@@ -241,32 +241,6 @@ fn beside(dot: Point<Pixels>, radius: f32, at_edge: bool, size: Size<Pixels>, ho
     point(at.x, high)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 515: the word that warns stood below "You" at the own country.
-    #[test]
-    fn the_word_at_a_dot_never_lies_under_you() {
-        let (word, home) = (size(px(58.0), px(16.0)), point(px(300.0), px(200.0)));
-        let mut moved = 0;
-        for away in -70..=70 {
-            for down in -30..=30 {
-                for (at_edge, radius) in [(false, 3.0), (true, 7.0)] {
-                    let dot = home + point(px(away as f32), px(down as f32));
-                    let at = beside(dot, radius, at_edge, word, Some(home));
-                    assert!(!plate(at, word).intersects(&at_home(home)), "{away} {down} {at_edge}");
-                    let alone = beside(dot, radius, at_edge, word, None);
-                    assert_eq!((at.x, alone.y), (alone.x, dot.y));
-                    assert!((at.y - dot.y).abs() <= px(40.0), "it stays at its dot");
-                    moved += u32::from(at != alone);
-                }
-            }
-        }
-        assert!(moved > 1000, "{moved}");
-    }
-}
-
 /// The words for many flagged countries. Few have the word beside each.
 pub(super) fn flagged(scene: &Scene) -> Option<String> {
     let many = scene.spots.iter().filter(|s| s.flagged).count();
@@ -337,5 +311,31 @@ pub(super) fn map(world: &Drawn, scene: &Scene, counts: &[CountryCount], marked:
     if let Some(spot) = marked.and_then(|i| scene.spots.get(i)) {
         let away = radius(spot.step) + if spot.flagged { 7.5 } else { 3.0 };
         paint(disc(fit.at(spot.at), away, PathBuilder::stroke(px(2.0))), t.accent.text, window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 515: the word that warns stood below "You" at the own country.
+    #[test]
+    fn the_word_at_a_dot_never_lies_under_you() {
+        let (word, home) = (size(px(58.0), px(16.0)), point(px(300.0), px(200.0)));
+        let mut moved = 0;
+        for away in -70..=70 {
+            for down in -30..=30 {
+                for (at_edge, radius) in [(false, 3.0), (true, 7.0)] {
+                    let dot = home + point(px(away as f32), px(down as f32));
+                    let at = beside(dot, radius, at_edge, word, Some(home));
+                    assert!(!plate(at, word).intersects(&at_home(home)), "{away} {down} {at_edge}");
+                    let alone = beside(dot, radius, at_edge, word, None);
+                    assert_eq!((at.x, alone.y), (alone.x, dot.y));
+                    assert!((at.y - dot.y).abs() <= px(40.0), "it stays at its dot");
+                    moved += u32::from(at != alone);
+                }
+            }
+        }
+        assert!(moved > 1000, "{moved}");
     }
 }
