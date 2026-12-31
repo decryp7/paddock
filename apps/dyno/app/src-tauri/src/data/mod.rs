@@ -168,7 +168,6 @@ impl Link {
     }
 
     /// What this program started.
-    #[cfg(test)]
     pub(crate) fn started(&self) -> &Started {
         &self.started
     }
