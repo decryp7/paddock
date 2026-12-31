@@ -159,10 +159,10 @@ impl Unusual {
     fn details(item: &UnusualItem, cx: &Context<Self>) -> AnyElement {
         let t = Theme::get(cx);
         let (now, zone, region) = (data::standing(cx).time(), TimeZone::system(), Region::get(cx));
-        let last = if item.running {
-            "Running".to_owned()
-        } else {
-            format!("{}. It has not run since.", moment(item.last_seen, now, &zone, region))
+        let last = match item.last_seen {
+            _ if item.running => "Running".to_owned(),
+            Some(at) => format!("{}. It has not run since.", moment(at, now, &zone, region)),
+            None => "Dyno has not seen it run. It starts at login.".to_owned(),
         };
         let first = format!("{}, {}", moment(item.first_seen, now, &zone, region), ago(item.first_seen, now));
         let path = match item.exe.clone() {

@@ -7,8 +7,8 @@ use crate::agent::{lock, now, Shared};
 use crate::store::Store;
 use dyno_core::alarms::feed::{alarms_on, from_issue};
 use dyno_core::issues::{
-    build_overview, collapse_across_sources, crash_loops, to_jsonl, validate_export_path, Issue, IssueSource, IssueSourceId,
-    IssuesOverview, IssuesQuery, SavedIssues, SourceStatus, MAX_DAYS, MAX_PER_READ,
+    build_overview, collapse_across_sources, crash_loops, to_jsonl, validate_export_path, window_start, Issue, IssueSource, IssueSourceId,
+    IssuesOverview, IssuesQuery, ReadTimes, SavedIssues, SourceState, SourceStatus, MAX_DAYS,
 };
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::{Timestamp, DAY, HOUR};
@@ -21,8 +21,12 @@ use std::sync::{Arc, Condvar, Mutex};
 pub const SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// The first read waits this long after the agent starts, so start-up is not slowed down.
 pub const FIRST_SCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
-/// How far back the first read of a log goes; later reads go back to the previous one that could read it.
-const FIRST_DAYS: i64 = 7;
+/// How far back the first read of a log goes, and how long a time that could not be read is tried again: a week, whatever hour it is.
+const LOOK_BACK: i64 = 8 * DAY;
+/// Reading more than this again, because an earlier read failed or was not whole, is heavy work: at most every [`AGAIN_AFTER`]. In between
+/// only what is new is read.
+const MUCH: i64 = 2 * HOUR;
+const AGAIN_AFTER: i64 = 6 * HOUR;
 /// Later reads start this far before the previous one (events are stored once, so overlap is free and covers log lag).
 const OVERLAP_MS: i64 = 30 * 60_000;
 /// Serious issues older than this raise no alarm (a first read of a week of history must not announce last Tuesday).
@@ -33,17 +37,39 @@ const PAGE_ROWS: u32 = 20_000;
 struct State {
     statuses: Vec<SourceStatus>,
     last_scan: Option<Timestamp>,
-    /// Up to when each log was read and what it told is stored.
-    read_to: HashMap<IssueSourceId, Timestamp>,
+    tried: HashMap<IssueSourceId, Tried>,
+    /// Why what the last read found could not be stored.
+    not_stored: Option<String>,
     scanning: bool,
+}
+
+/// When a log was read last, whether that worked or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tried {
+    at: Timestamp,
+    /// The last time when more than [`MUCH`] was asked for.
+    much: Option<Timestamp>,
+}
+
+/// From when on a log is read, when `gap` is the first moment that nobody has read of it: from there, so that a read that failed is made up
+/// for. A person who asks doesn't wait for that (`at_once`).
+fn since(gap: Timestamp, until: Timestamp, tried: Option<Tried>, at_once: bool) -> Timestamp {
+    let whole = gap.minus(OVERLAP_MS);
+    match tried {
+        Some(Tried { at, much: Some(much) }) if !at_once && until.since(gap) > MUCH && until.since(much) < AGAIN_AFTER => {
+            whole.max(at.minus(OVERLAP_MS))
+        }
+        _ => whole,
+    }
 }
 
 /// What a read of the logs found.
 struct Found {
     statuses: Vec<SourceStatus>,
     issues: Vec<Issue>,
-    /// The logs that could be read, and from when on.
-    read: Vec<(IssueSourceId, Timestamp)>,
+    /// The logs that could be read: from when on, and whether nothing was missing.
+    read: Vec<(IssueSourceId, Timestamp, bool)>,
+    tried: HashMap<IssueSourceId, Tried>,
 }
 
 /// The mark of a read in progress: dropping it brings the flag down and wakes the reads that wait for it.
@@ -76,7 +102,8 @@ impl IssueCentre {
             state: Arc::new(Mutex::new(State {
                 statuses,
                 last_scan: None,
-                read_to: HashMap::new(),
+                tried: HashMap::new(),
+                not_stored: None,
                 scanning: false,
             })),
             ended: Arc::new(Condvar::new()),
@@ -90,7 +117,8 @@ impl IssueCentre {
         let mut state = lock(&self.state);
         state.statuses = sources.iter().map(|s| SourceStatus::pending(s.id())).collect();
         state.last_scan = None;
-        state.read_to.clear();
+        state.tried.clear();
+        state.not_stored = None;
         *kept = sources;
     }
 
@@ -126,7 +154,7 @@ impl IssueCentre {
         after_read: &dyn Fn(),
     ) -> Result<bool, JobError> {
         let mut first = true;
-        let (read_to, running) = loop {
+        let (tried, running) = loop {
             // A read is already running: wait for it (a job) or leave it (the schedule).
             if let Some(j) = job {
                 if lock(&self.state).scanning {
@@ -144,6 +172,9 @@ impl IssueCentre {
                         st = self.ended.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                     j.check()?;
+                    if let Some(why) = &st.not_stored {
+                        return Err(JobError::Failed(why.clone()));
+                    }
                     return Ok(false);
                 }
             }
@@ -161,46 +192,71 @@ impl IssueCentre {
             }
             // Everything that can fail is done before the flag goes up; setting it and making the guard that brings it down are the last
             // two statements of the critical section, so there is no moment in which the flag is up and nothing will lower it.
-            let read_to = st.read_to.clone();
+            let tried = st.tried.clone();
             st.scanning = true;
             let running = RunningRead {
                 state: &self.state,
                 ended: &self.ended,
             };
-            break (read_to, running);
+            break (tried, running);
         };
         let until = now();
         // The read stays "running" until its results are stored: the flag comes down (and the waiters are woken) only when `running`
         // is dropped, and on every way out, a cancel and a panic included. A waiter that left earlier answered from a store that did not
         // have them yet.
-        let found = self.read_all(job, &read_to, until)?;
+        let times = lock(&shared.core).store.issues_read().unwrap_or_else(|e| {
+            log::error!("dyno-agent: which times of the logs were read could not be read from the store: {e}; they are read again");
+            ReadTimes::default()
+        });
+        let found = self.read_all(job, &times, &tried, until)?;
         after_read();
         let stored = record(shared, &collapse_across_sources(found.issues), &found.read, until);
         let mut st = lock(&self.state);
         st.statuses = found.statuses;
-        if stored {
-            // The others are read again from where they were left.
-            st.read_to.extend(found.read.iter().map(|(log, _)| (*log, until)));
-        }
+        st.tried = found.tried;
         st.last_scan = Some(until);
+        let not_stored = stored.err();
+        if let Some(why) = &not_stored {
+            // What was read is lost, so it was not read.
+            for log in st.statuses.iter_mut().filter(|log| log.is_readable()) {
+                (log.state, log.missing) = (SourceState::Unavailable(why.clone()), None);
+            }
+        }
+        st.not_stored = not_stored.clone();
+        let ended = not_stored.map_or(Ok(true), |why| Err(JobError::Failed(why)));
         // `st` first: dropping `running` takes this same lock to bring the flag down, and the lock is not re-entrant.
         drop(st);
         drop(running);
-        Ok(true)
+        ended
     }
 
     /// Reads the sources one after the other into a result of its own: nothing is shared until the caller keeps it.
-    fn read_all(&self, job: Option<&JobContext>, read_to: &HashMap<IssueSourceId, Timestamp>, until: Timestamp) -> Result<Found, JobError> {
+    fn read_all(
+        &self,
+        job: Option<&JobContext>,
+        times: &ReadTimes,
+        tried: &HashMap<IssueSourceId, Tried>,
+        until: Timestamp,
+    ) -> Result<Found, JobError> {
         let sources = lock(&self.sources);
         let mut statuses = Vec::new();
         let mut found: Vec<Issue> = Vec::new();
         let mut read = Vec::new();
+        let mut tried = tried.clone();
         for source in sources.iter() {
             if let Some(j) = job {
                 j.check()?;
             }
             let id = source.id();
-            let since = read_to.get(&id).map_or(until.minus(FIRST_DAYS * DAY), |to| to.minus(OVERLAP_MS));
+            let gap = times.first_gap(id, until.minus(source.reaches_back().min(LOOK_BACK)));
+            let last = tried.get(&id).copied();
+            let since = since(gap, until, last, job.is_some());
+            let much = if until.since(since) > MUCH {
+                Some(until)
+            } else {
+                last.and_then(|last| last.much)
+            };
+            tried.insert(id, Tried { at: until, much });
             if let Some(j) = job {
                 j.phase(Phase::discovering(
                     &format!("source-{id:?}"),
@@ -227,21 +283,20 @@ impl IssueCentre {
                 // A cancelled read drops what the tool had given so far.
                 j.check()?;
                 if !controllable {
-                    j.set(result.as_ref().map_or(0, |l| l.len() as u64));
+                    j.set(result.as_ref().map_or(0, |read| read.issues.len() as u64));
                 }
             }
             statuses.push(SourceStatus::after(id, until, &result));
-            if let Ok(list) = result {
-                // A full list has only the newest issues: what is older than all of them was not told.
-                let oldest = (list.len() >= MAX_PER_READ).then(|| list.iter().map(|i| i.at).min()).flatten();
-                read.push((id, oldest.unwrap_or(since)));
-                found.extend(list);
+            if let Ok(log) = result {
+                read.push((id, log.from, log.missing.is_none()));
+                found.extend(log.issues);
             }
         }
         Ok(Found {
             statuses,
             issues: found,
             read,
+            tried,
         })
     }
 
@@ -252,21 +307,20 @@ impl IssueCentre {
 }
 
 /// Stores `found` and which logs were `read` up to `at`, raises alarms for the serious new ones and refreshes the crash loops the alerts
-/// watch. `false` when the issues could not be stored.
-fn record(shared: &Shared, found: &[Issue], read: &[(IssueSourceId, Timestamp)], at: Timestamp) -> bool {
+/// watch.
+///
+/// # Errors
+/// The issues could not be stored: they are lost, and what was read counts as not read.
+fn record(shared: &Shared, found: &[Issue], read: &[(IssueSourceId, Timestamp, bool)], at: Timestamp) -> Result<(), String> {
     let mut core = lock(&shared.core);
-    let stored = core
-        .store
-        .put_issues(found)
-        .map_err(|e| log::error!("dyno-agent: could not store issues: {e}"));
+    let added = core.store.put_issues(found).map_err(|e| {
+        log::error!("dyno-agent: could not store issues: {e}; they are read again");
+        format!("The issues that were found could not be stored ({e}).")
+    })?;
     // Only after the issues themselves: a time that counts as read has all of its issues.
-    if stored.is_ok() {
-        if let Err(e) = keep_read(&core.store, read, at) {
-            log::error!("dyno-agent: could not store which times of the logs were read: {e}; they count as not read");
-        }
+    if let Err(e) = keep_read(&core.store, read, at) {
+        log::error!("dyno-agent: could not store which times of the logs were read: {e}; they count as not read");
     }
-    let is_stored = stored.is_ok();
-    let added = stored.unwrap_or_default();
     for i in added.iter().filter(|i| alarms_on(i.kind) && at.since(i.at) <= ALARM_WITHIN_MS) {
         let core = &mut *core;
         let changes = core.alarms.observe(&core.store, from_issue(i), i.at);
@@ -274,13 +328,13 @@ fn record(shared: &Shared, found: &[Issue], read: &[(IssueSourceId, Timestamp)],
     }
     let recent = core.store.issues(at.minus(2 * HOUR), at, 2_000).unwrap_or_default();
     core.crash_loops = crash_loops(&recent, at);
-    is_stored
+    Ok(())
 }
 
-fn keep_read(store: &Store, logs: &[(IssueSourceId, Timestamp)], at: Timestamp) -> crate::store::Result<()> {
+fn keep_read(store: &Store, logs: &[(IssueSourceId, Timestamp, bool)], at: Timestamp) -> crate::store::Result<()> {
     let mut read = store.issues_read()?;
-    for (log, from) in logs {
-        read.add(*log, *from, at);
+    for (log, from, is_whole) in logs {
+        read.add(*log, *from, at, *is_whole);
     }
     // The page asks for this much, and for as much before it.
     read.forget_before(at.minus(i64::from(2 * MAX_DAYS + 1) * DAY));
@@ -316,10 +370,15 @@ pub fn save(shared: &Shared, path: &str, days: u32) -> Result<SavedIssues, Agent
     }
     let days = days.clamp(1, MAX_DAYS);
     let t = now();
-    let issues = lock(&shared.core)
-        .store
-        .issues(t.minus(i64::from(days) * DAY), t, PAGE_ROWS)
-        .map_err(|e| AgentError::new(ErrorCode::Internal, e.to_string()))?;
+    let (logs, _) = shared.issues.snapshot();
+    let (issues, is_whole) = {
+        let core = lock(&shared.core);
+        let from = window_start(t, days, core.zone.as_ref());
+        let of_store = |e: crate::store::StoreError| AgentError::new(ErrorCode::Internal, e.to_string());
+        let read = core.store.issues_read().map_err(of_store)?;
+        let issues = core.store.issues(from, t, PAGE_ROWS).map_err(of_store)?;
+        (issues, dyno_core::issues::is_whole(&logs, &read, from, t))
+    };
     let text = to_jsonl(&issues);
     std::fs::write(&dest, text.as_bytes()).map_err(|e| {
         let code = if e.kind() == std::io::ErrorKind::PermissionDenied {
@@ -333,6 +392,7 @@ pub fn save(shared: &Shared, path: &str, days: u32) -> Result<SavedIssues, Agent
         path: dest.to_string_lossy().into_owned(),
         bytes: text.len() as u64,
         count: issues.len() as u32,
+        is_whole,
     })
 }
 
@@ -349,11 +409,94 @@ pub fn run(shared: &Shared) {
     while !shared.stopped() {
         // Reading the OS logs is heavier work: only inside the maintenance windows, when the user set any.
         if crate::extras::maintenance_open(shared) {
-            // Nobody can cancel the scheduled read, so it cannot end early.
-            let _ = shared.issues.scan(shared, None);
+            // Nobody can cancel this read. It ends early when nothing could be stored, and then the page says so.
+            if let Err(e) = shared.issues.scan(shared, None) {
+                log::warn!("dyno-agent: the system's logs are read again later: {e}");
+            }
             wait(SCAN_EVERY);
         } else {
             wait(std::time::Duration::from_secs(5 * 60));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dyno_core::issues::{IssueKind, LogRead};
+    use dyno_core::ports::PlatformError;
+    use dyno_platform::fake::Fake;
+
+    #[test]
+    fn a_log_is_read_from_its_first_gap_and_a_long_one_not_all_the_time() {
+        let now = Timestamp(30 * DAY);
+        let ago = |ms| now.minus(ms);
+        let tried = |at, much: Option<i64>| {
+            Some(Tried {
+                at: ago(at),
+                much: much.map(ago),
+            })
+        };
+        let (new, week) = (HOUR / 2, 8 * DAY);
+        for (what, gap, last, at_once, from) in [
+            ("nobody tried since the start", week, None, false, week),
+            ("all is read but the last minutes", new, tried(new, None), false, new),
+            ("the computer slept for two days", 2 * DAY, tried(2 * DAY, None), false, 2 * DAY),
+            ("a short gap", MUCH, tried(new, Some(new)), false, MUCH),
+            ("a long gap, just tried", week, tried(new, Some(new)), false, new),
+            ("a long gap, a person asks", week, tried(new, Some(new)), true, week),
+            ("a long gap, its time has come", week, tried(new, Some(AGAIN_AFTER)), false, week),
+        ] {
+            assert_eq!(since(ago(gap), now, last, at_once), ago(from + OVERLAP_MS), "{what}");
+        }
+    }
+
+    struct OneCrash(Arc<Mutex<Vec<Timestamp>>>);
+    impl IssueSource for OneCrash {
+        fn id(&self) -> IssueSourceId {
+            IssueSourceId::MacReports
+        }
+        fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
+            lock(&self.0).push(since);
+            let crash = Issue::new(self.id(), until.minus(HOUR), IssueKind::AppCrash, "Mail", "t", "", "a");
+            Ok(LogRead::all(vec![crash], since))
+        }
+    }
+
+    /// 815: what could not be stored was not read.
+    #[test]
+    fn issues_that_could_not_be_stored_are_said_and_read_again() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        let (shared, _, _) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        shared.issues.read_with(vec![Box::new(OneCrash(asked.clone()))]);
+        lock(&shared.core).store.refuse_writes_for_test(true);
+        let ended = shared.issues.scan(&shared, None);
+        lock(&shared.core).store.refuse_writes_for_test(false);
+        assert!(
+            matches!(&ended, Err(JobError::Failed(why)) if why.contains("could not be stored")),
+            "{ended:?}"
+        );
+        let query = IssuesQuery { days: 7 };
+        let page = overview(&shared, query).unwrap();
+        assert!(
+            matches!(&page.sources[0].state, SourceState::Unavailable(why) if why.contains("could not be stored")),
+            "{page:?}"
+        );
+        assert_eq!((page.total, page.score), (0, None));
+        // The scheduled read doesn't go back at once; a person's does. Here the time for a long one has come.
+        lock(&shared.issues.state).tried.clear();
+        shared.issues.scan(&shared, None).unwrap();
+        let page = overview(&shared, query).unwrap();
+        assert_eq!((page.total, page.trend.is_whole), (1, true));
+        let asked = lock(&asked).clone();
+        assert!(asked[1].since(asked[0]) < HOUR, "it went back as far as the first: {asked:?}");
     }
 }

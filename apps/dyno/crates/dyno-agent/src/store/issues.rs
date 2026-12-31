@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS baseline_startup (id TEXT PRIMARY KEY, at INTEGER NOT
 const READ_KEY: &str = "issues-read";
 /// The `meta` key holding when the baseline started.
 pub(crate) const SINCE_KEY: &str = "unusual.since";
+/// The `meta` key holding when the list of startup entries was first read.
+const STARTUP_KEY: &str = "unusual.startup-read";
+
+/// The baseline as stored: when it started, the programs, and the ids of the startup entries (nothing: that list was never read).
+pub type StoredBaseline = (Option<Timestamp>, Vec<Entry>, Option<Vec<String>>);
 
 fn kind_text(k: IssueKind) -> String {
     serde_json::to_value(k)
@@ -80,8 +85,8 @@ impl Store {
         )?)
     }
 
-    /// The baseline as stored: when it started, the programs and the startup ids.
-    pub fn load_baseline(&self) -> Result<(Option<Timestamp>, Vec<Entry>, Vec<String>)> {
+    /// The baseline as stored.
+    pub fn load_baseline(&self) -> Result<StoredBaseline> {
         let since = self.meta(SINCE_KEY)?.and_then(|v| v.parse::<i64>().ok()).map(Timestamp);
         let mut st = self.conn.prepare("SELECT data FROM baseline")?;
         let entries = st
@@ -91,7 +96,7 @@ impl Store {
             .collect();
         let mut st = self.conn.prepare("SELECT id FROM baseline_startup")?;
         let startup = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect();
-        Ok((since, entries, startup))
+        Ok((since, entries, self.meta(STARTUP_KEY)?.map(|_| startup)))
     }
 
     /// Persists what a look at the process table changed.
@@ -110,7 +115,7 @@ impl Store {
                 Change::Entry(e) => {
                     tx.execute(
                         "INSERT OR REPLACE INTO baseline (key, last_seen, data) VALUES (?1, ?2, ?3)",
-                        params![e.key, e.last_seen.millis(), json(e)?],
+                        params![e.key, e.last_seen.map_or(0, Timestamp::millis), json(e)?],
                     )?;
                 }
                 Change::Remove(keys) => {
@@ -122,6 +127,12 @@ impl Store {
                     tx.execute(
                         "INSERT OR IGNORE INTO baseline_startup (id, at) VALUES (?1, ?2)",
                         params![id, at.millis()],
+                    )?;
+                }
+                Change::StartupRead(at) => {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                        params![STARTUP_KEY, at.millis().to_string()],
                     )?;
                 }
                 Change::Since(at) => {
@@ -140,7 +151,8 @@ impl Store {
         self.atomic(|| {
             self.conn.execute("DELETE FROM baseline", [])?;
             self.conn.execute("DELETE FROM baseline_startup", [])?;
-            self.conn.execute("DELETE FROM meta WHERE key = ?1", [SINCE_KEY])?;
+            self.conn
+                .execute("DELETE FROM meta WHERE key IN (?1, ?2)", [SINCE_KEY, STARTUP_KEY])?;
             Ok(())
         })
     }
@@ -204,7 +216,7 @@ mod tests {
             name: "a".into(),
             exe: Some("/a".into()),
             first_seen: Timestamp(1),
-            last_seen: Timestamp(2),
+            last_seen: Some(Timestamp(2)),
             learned: true,
             status: Status::Known,
             signing: Signing::Signed("Acme".into()),
@@ -213,13 +225,14 @@ mod tests {
         s.apply_baseline(&[
             Change::Since(Timestamp(7)),
             Change::Entry(e.clone()),
+            Change::StartupRead(Timestamp(3)),
             Change::Startup("login:a".into(), Timestamp(3)),
         ])
         .unwrap();
         let (since, entries, startup) = s.load_baseline().unwrap();
         assert_eq!(since, Some(Timestamp(7)));
         assert_eq!(entries, vec![e.clone()]);
-        assert_eq!(startup, vec!["login:a".to_string()]);
+        assert_eq!(startup, Some(vec!["login:a".to_string()]));
         let mut changed = e.clone();
         changed.status = Status::Known;
         s.apply_baseline(&[Change::Entry(changed.clone())]).unwrap();
@@ -229,6 +242,6 @@ mod tests {
         s.apply_baseline(&[]).unwrap();
         s.apply_baseline(&[Change::Entry(e)]).unwrap();
         s.clear_baseline().unwrap();
-        assert_eq!(s.load_baseline().unwrap(), (None, vec![], vec![]));
+        assert_eq!(s.load_baseline().unwrap(), (None, vec![], None));
     }
 }
