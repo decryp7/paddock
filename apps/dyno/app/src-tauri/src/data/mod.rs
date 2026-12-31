@@ -2,6 +2,7 @@
 //! keeps a value that comes by itself in a [`Live`]. Nothing here waits on the window's thread.
 
 mod bridge;
+pub mod job;
 mod pulse;
 
 pub(crate) use bridge::Bridge;

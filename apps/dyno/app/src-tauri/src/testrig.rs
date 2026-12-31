@@ -9,10 +9,13 @@ use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alerts::Alert;
+use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_platform::fake::{process, Fake};
+use dyno_platform::runner::{Tool, ToolOutput, ToolRunner};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,6 +55,18 @@ impl InProcess {
         }
     }
 
+    /// What the running agent works with.
+    pub(crate) fn shared(&self) -> Arc<dyno_agent::agent::Shared> {
+        self.running.lock().unwrap().as_ref().expect("the agent runs").shared.clone()
+    }
+
+    /// The running agent takes this system for its own, and asks these tools instead of the computer's.
+    pub(crate) fn tools(&self, os: &'static str, tools: Arc<Tools>) {
+        let extras = &self.shared().extras;
+        extras.use_os(os);
+        extras.use_tools(tools);
+    }
+
     pub(crate) fn runs(&self) -> bool {
         self.running.lock().unwrap().as_ref().is_some_and(|r| !r.stopped())
     }
@@ -86,6 +101,47 @@ impl Launcher for InProcess {
         if let Some(r) = self.running.lock().unwrap().take() {
             r.stop();
         }
+    }
+}
+
+/// Programs of a system that aren't there. One that nobody named is not available.
+pub(crate) struct Tools {
+    says: Vec<(&'static str, String)>,
+    /// They answer when the other end is dropped.
+    waits: Mutex<Option<Receiver<()>>>,
+}
+
+impl Tools {
+    pub(crate) fn new<const N: usize>(says: [(&'static str, &str); N]) -> Arc<Tools> {
+        Arc::new(Tools {
+            says: says.map(|(program, words)| (program, words.to_string())).into(),
+            waits: Mutex::new(None),
+        })
+    }
+
+    /// These answer only once the sender is dropped.
+    pub(crate) fn held<const N: usize>(says: [(&'static str, &str); N]) -> (Arc<Tools>, Sender<()>) {
+        let (goes_on, waits) = channel();
+        let tools = Tools::new(says);
+        *tools.waits.lock().unwrap() = Some(waits);
+        (tools, goes_on)
+    }
+}
+
+impl ToolRunner for Tools {
+    fn run_tool(&self, tool: &Tool, _: Duration) -> Result<ToolOutput, PlatformError> {
+        if let Some(waits) = &*self.waits.lock().unwrap() {
+            // An error is that the other end went, and that is what it waits for.
+            let _ = waits.recv();
+        }
+        let program = tool.program.rsplit(['/', '\\']).next().unwrap_or_default();
+        let known = self.says.iter().find(|(name, _)| *name == program);
+        let (_, words) = known.ok_or_else(|| PlatformError::Unsupported(format!("{program} is not available on this computer.")))?;
+        Ok(ToolOutput {
+            ok: true,
+            stdout: words.clone(),
+            error: String::new(),
+        })
     }
 }
 
