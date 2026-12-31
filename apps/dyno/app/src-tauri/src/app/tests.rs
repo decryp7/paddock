@@ -35,7 +35,7 @@ impl Front for Door {
     fn post(&self, notice: NewNotice) {
         self.front.post(notice);
     }
-    fn over(&self, cause: &'static str) {
+    fn over(&self, cause: String) {
         self.front.over(cause);
     }
 }
@@ -386,14 +386,14 @@ fn a_plain_quit_waits_for_the_stop_that_runs(cx: &mut TestAppContext) {
     stage.until("the stop says it", || stage.main().shows("Dyno may still measure"));
     assert!(!stage.main().shows(RUNS));
     assert_eq!(*ends.lock().unwrap(), 1);
-    *system.lock().unwrap() = known;
-    stage.cx.update(quit_and_stop);
-    stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
     let log = crate::testrig::noted(&stage.login.log);
     assert!(
         !log.iter().any(|l| l.contains("asked whether it runs")),
         "a quit of its own: {log:?}"
     );
+    *system.lock().unwrap() = known;
+    stage.cx.update(quit_and_stop);
+    stage.until("Dyno quits", || *ends.lock().unwrap() == 2);
 }
 
 #[test]
@@ -436,11 +436,15 @@ fn a_report_without_a_window_is_no_start() {
 }
 
 fn counts() -> dyno_core::power::PowerView {
+    counts_until(i64::MAX / 2)
+}
+
+fn counts_until(ms: i64) -> dyno_core::power::PowerView {
     use dyno_core::power::idle::{Cause, IdleAction, IdleView};
     dyno_core::power::PowerView {
         idle: IdleView::Countdown {
             action: IdleAction::Sleep,
-            deadline: dyno_core::time::Timestamp(i64::MAX / 2),
+            deadline: dyno_core::time::Timestamp(ms),
             cause: Cause::Idle,
         },
         ..Default::default()
@@ -473,6 +477,22 @@ fn a_countdown_that_could_not_be_stopped_is_said(cx: &mut TestAppContext) {
             .iter()
             .any(|t| stage.main().shows(t))
     });
+    let shown = stage.toaster.shown();
+    let last = shown.last().unwrap().title.shown();
+    assert_eq!(last, "The countdown may go on", "the click may have come from the system's message");
+}
+
+/// Two actions can be due at the same time. When the person stops the first after a few seconds, the other one counts, and with Dyno only in
+/// the tray the system's message is all there is to see.
+#[gpui::test]
+fn the_system_shows_every_countdown(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    for ends in [1_000_000, 2_000_000] {
+        let shown = stage.toaster.shown().len();
+        stage.shell().power_changed(counts_until(ends));
+        stage.until("the system shows it", || stage.toaster.shown().len() > shown);
+        stage.shell().power_changed(Default::default());
+    }
 }
 
 /// There is one way to the person, and it knows whether the system shows a message too: not while Dyno's window is in front, unless it is

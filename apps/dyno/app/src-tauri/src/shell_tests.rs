@@ -516,15 +516,16 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
         .map(|n| (n.severity, n.cause.clone()))
         .collect();
     let critical = paddock_health::notify::centre::NoticeSeverity::Critical;
-    assert_eq!(posted, [(critical, "dy.power.countdown".to_string())]);
+    let cause = format!("dy.power.countdown.{}", i64::MAX / 2);
+    assert_eq!(posted, [(critical, cause.clone())]);
     assert!(s.front.over.lock().unwrap().is_empty());
     assert_eq!(s.drew(), ["power menu: countdown only", "power menu: countdown only"]);
     assert_eq!(s.front.take().iter().filter(|p| matches!(p, Push::Power(_))).count(), 2);
     s.shell.power_changed(PowerView::default());
     assert_eq!(
         *s.front.over.lock().unwrap(),
-        ["dy.power.countdown"],
-        "and its message goes with it"
+        [cause, format!("dy.power.countdown-may-go-on.{}", i64::MAX / 2)],
+        "and its messages go with it"
     );
     assert_eq!(s.drew(), ["power menu: none"]);
 }
@@ -543,6 +544,25 @@ fn the_message_about_a_countdown_says_when_and_not_how_long() {
     let text = |at| crate::shell::countdown_text("sleep", Timestamp(at), &jiff::tz::TimeZone::UTC);
     assert_eq!(text(1_760_000_000_000), "Dyno will sleep this computer at 08:53:20.");
     assert_eq!(text(i64::MAX), "Dyno will sleep this computer. The time is not known.");
+}
+
+/// Two actions can be due at the same time: once the first is stopped, the other one counts. The news that the first is over may be missing.
+#[test]
+fn another_countdown_has_a_message_of_its_own() {
+    let s = stage();
+    let ends = |at| {
+        let mut view = countdown();
+        if let IdleView::Countdown { deadline, .. } = &mut view.idle {
+            *deadline = Timestamp(at);
+        }
+        s.shell.power_changed(view);
+    };
+    ends(1000);
+    ends(2000);
+    let posted: Vec<_> = s.front.posted.lock().unwrap().iter().map(|n| n.cause.clone()).collect();
+    assert_eq!(posted, ["dy.power.countdown.1000", "dy.power.countdown.2000"]);
+    let over = s.front.over.lock().unwrap().clone();
+    assert_eq!(over, ["dy.power.countdown.1000", "dy.power.countdown-may-go-on.1000"]);
 }
 
 /// The answer can come after the countdown has ended, and then nothing would take the message away again.

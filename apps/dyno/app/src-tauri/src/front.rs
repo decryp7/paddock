@@ -63,7 +63,7 @@ pub trait Front: Send + Sync {
     /// Puts a message into the app's own list of notices.
     fn post(&self, notice: NewNotice);
     /// What the message with this cause was about is over: the message goes.
-    fn over(&self, cause: &'static str);
+    fn over(&self, cause: String);
 }
 
 /// What the system's save dialog says.
@@ -111,7 +111,7 @@ pub(crate) mod fake {
         pub popover: AtomicBool,
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
-        pub over: Mutex<Vec<&'static str>>,
+        pub over: Mutex<Vec<String>>,
     }
 
     impl FakeFront {
@@ -142,7 +142,7 @@ pub(crate) mod fake {
         fn post(&self, notice: NewNotice) {
             self.posted.lock().unwrap().push(notice);
         }
-        fn over(&self, cause: &'static str) {
+        fn over(&self, cause: String) {
             self.over.lock().unwrap().push(cause);
         }
     }

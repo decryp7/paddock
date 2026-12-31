@@ -148,7 +148,7 @@ impl Link {
         for message in waiting.messages {
             match message {
                 Message::Says(notice) => notices::post(*notice, cx),
-                Message::Over(cause) => notices::resolve(cause, cx),
+                Message::Over(cause) => notices::resolve(&cause, cx),
             }
         }
     }

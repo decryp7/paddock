@@ -67,15 +67,32 @@ pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify:
     notice
 }
 
-/// What the message about a countdown is known by.
-const COUNTDOWN: &str = "dy.power.countdown";
+/// What the message about the countdown that ends then is known by. Each has a cause of its own, because the system shows only one message
+/// for each cause in half a minute, and two can begin sooner after each other.
+fn countdown_cause(deadline: Timestamp) -> String {
+    format!("dy.power.countdown.{}", deadline.millis())
+}
+
+/// What the message is known by that this countdown may go on.
+fn may_go_on_cause(deadline: Timestamp) -> String {
+    format!("dy.power.countdown-may-go-on.{}", deadline.millis())
+}
+
+/// When the countdown that runs is over. `None`: none runs.
+fn countdown_end(view: &dyno_core::power::PowerView) -> Option<Timestamp> {
+    match view.idle {
+        dyno_core::power::idle::IdleView::Countdown { deadline, .. } => Some(deadline),
+        _ => None,
+    }
+}
+
 /// The kind of its button, which stops the countdown.
 pub(crate) const STOP_COUNTDOWN: &str = "dy.power.stop-countdown";
 
-/// A message about the countdown to sleep or shut down. It is critical, so nothing holds it back.
-fn countdown_notice(title: &str, text: String) -> paddock_health::notify::centre::NewNotice {
+/// A message about the countdown to sleep or shut down. It is critical, so neither quiet hours nor other messages hold it back.
+fn countdown_notice(cause: String, title: &str, text: String) -> paddock_health::notify::centre::NewNotice {
     use paddock_health::notify::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
-    NewNotice::new(COUNTDOWN, "dy.power", NoticeSeverity::Critical, title, NoticeScope::App)
+    NewNotice::new(cause, "dy.power", NoticeSeverity::Critical, title, NoticeScope::App)
         .body(text)
         .primary(NoticeAction::new(STOP_COUNTDOWN))
 }
@@ -93,8 +110,9 @@ pub(crate) fn countdown_text(verb: &str, deadline: Timestamp, zone: &jiff::tz::T
 }
 
 /// Said when the person wanted to stop the countdown and no answer says that it worked, with the reason `why`.
-fn may_still_count(why: &str) -> paddock_health::notify::centre::NewNotice {
-    countdown_notice("The countdown may go on", format!("It is not known whether it was stopped. {why}"))
+fn may_still_count(deadline: Timestamp, why: &str) -> paddock_health::notify::centre::NewNotice {
+    let text = format!("It is not known whether it was stopped. {why}");
+    countdown_notice(may_go_on_cause(deadline), "The countdown may go on", text)
 }
 
 /// The tray items in the agent's saved settings file: the layout the person made. A missing, unreadable or damaged file gives the
@@ -532,9 +550,7 @@ impl Shell {
 
     /// The message that the countdown may go on, although the person wanted to stop it. `None`: the last that the agent said is that none runs.
     pub(crate) fn countdown_not_stopped(&self, why: &str) -> Option<paddock_health::notify::centre::NewNotice> {
-        let power = lock(&self.power);
-        let counts = matches!(power.as_ref()?.idle, dyno_core::power::idle::IdleView::Countdown { .. });
-        counts.then(|| may_still_count(why))
+        countdown_end(lock(&self.power).as_ref()?).map(|deadline| may_still_count(deadline, why))
     }
 
     /// Whether Dyno's own setting "start at login" was heard, and what follows from it at a start is done.
@@ -884,18 +900,21 @@ impl Sink for Shell {
     fn power_changed(&self, view: dyno_core::power::PowerView) {
         // First of all: whoever says something about the countdown looks here, and `over` takes away what was said before.
         let before = lock(&self.power).replace(view.clone());
-        let was_counting = before.is_some_and(|v| matches!(v.idle, dyno_core::power::idle::IdleView::Countdown { .. }));
-        if was_counting && !matches!(view.idle, dyno_core::power::idle::IdleView::Countdown { .. }) {
-            self.front.over(COUNTDOWN);
+        let (counted, counts) = (before.as_ref().and_then(countdown_end), countdown_end(&view));
+        // Another one can follow at once, and the news between the two can be missing.
+        let is_new = counted != counts;
+        if let (true, Some(deadline)) = (is_new, counted) {
+            self.front.over(countdown_cause(deadline));
+            self.front.over(may_go_on_cause(deadline));
         }
-        if let (false, dyno_core::power::idle::IdleView::Countdown { action, deadline, .. }) = (was_counting, &view.idle) {
+        if let (true, dyno_core::power::idle::IdleView::Countdown { action, deadline, .. }) = (is_new, &view.idle) {
             // The warning before anything happens: what, how long, and where to cancel.
             let verb = action.verb();
             let what = countdown_text(verb, *deadline, &jiff::tz::TimeZone::system());
             // The system may show it without the button.
             let body = format!("{what} Open Dyno's menu and choose Cancel {verb} to stop it.");
             let title = format!("Dyno is about to {verb}");
-            self.front.post(countdown_notice(&title, body));
+            self.front.post(countdown_notice(countdown_cause(*deadline), &title, body));
         }
         self.draw_power_menu();
         self.front.tell(Push::Power(Box::new(view)));

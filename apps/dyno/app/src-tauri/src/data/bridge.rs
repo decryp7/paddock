@@ -28,7 +28,7 @@ pub struct Missed {
 pub(crate) enum Message {
     Says(Box<NewNotice>),
     /// The one with this cause goes.
-    Over(&'static str),
+    Over(String),
 }
 
 /// What waited for the window.
@@ -179,10 +179,10 @@ impl Front for Bridge {
             }
         });
     }
-    fn over(&self, cause: &'static str) {
+    fn over(&self, cause: String) {
         self.add(|waiting| {
             // Also when much waits: a message that is over must not stay. One for each cause is all there can be.
-            waiting.forget(cause);
+            waiting.forget(&cause);
             waiting.messages.push_back(Message::Over(cause));
         });
     }
@@ -296,8 +296,8 @@ mod tests {
         );
         assert!(matches!(waited.back(), Some(Message::Says(n)) if n.cause == "sleep"));
         post("sleep", NoticeSeverity::Critical);
-        bridge.over("sleep");
-        assert!(matches!(bridge.take().messages.make_contiguous(), [Message::Over("sleep")]));
+        bridge.over("sleep".into());
+        assert!(matches!(bridge.take().messages.make_contiguous(), [Message::Over(cause)] if cause == "sleep"));
         for n in 0..MOST + 3 {
             post(&n.to_string(), NoticeSeverity::Critical);
         }
