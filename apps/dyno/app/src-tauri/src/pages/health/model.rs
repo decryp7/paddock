@@ -1,34 +1,17 @@
 //! What the page says of the start-up items.
 
-use crate::pages::lines::{marked, number_or, ranked, words, Line};
-use crate::pages::parts::Tone;
-use crate::pages::words::{ago, count, memory};
+use crate::pages::lines::{words, Line};
+use crate::pages::words::{ago, count};
 use dyno_core::health::HealthReport;
 use dyno_core::read_via::ReadVia;
-use dyno_core::startup::{ImpactRating, StartupEntry, StartupOverview, StartupState};
+use dyno_core::startup::{StartupEntry, StartupOverview, StartupState};
 use dyno_core::time::Timestamp;
 use gpui::number::Region;
 
-const NEVER: &str = "Not measured yet. Dyno has not seen it start.";
-
 /// A row of the table.
-pub(super) fn entry(entry: &StartupEntry, region: &Region) -> Line {
-    let (word, tone) = match entry.impact.rating {
-        ImpactRating::NotMeasured => ("Not measured", Tone::Info),
-        ImpactRating::Low => ("Low", Tone::Good),
-        ImpactRating::Medium => ("Medium", Tone::Warning),
-        ImpactRating::High => ("High", Tone::Danger),
-    };
-    let measured = |value: f64| (entry.impact.rating != ImpactRating::NotMeasured).then_some(value);
+pub(super) fn entry(entry: &StartupEntry) -> Line {
     vec![
         words(entry.name.clone()),
-        ranked(entry.impact.rating as i32, marked(word, tone)),
-        number_or(measured(entry.impact.cpu_secs.into()), NEVER, |s| {
-            format!("{}\u{a0}s", region.number(s, 1))
-        }),
-        number_or(measured(entry.impact.disk_bytes as f64), NEVER, |_| {
-            memory(entry.impact.disk_bytes, region)
-        }),
         words(entry.location.label()),
         words(match entry.state {
             StartupState::Enabled => "On",
@@ -45,7 +28,7 @@ pub(super) fn empty(all: &StartupOverview) -> Option<(&'static str, &'static str
         (true, 1..) => Some((
             "all-hidden",
             "Every entry is hidden",
-            "Only the system's own entries start. Turn off \"Hide system entries\" to see them.",
+            "Every entry that was found belongs to the system. Turn off \"Hide system entries\" to see them.",
         )),
         // Something could not be read, so nobody knows that there is nothing.
         (true, 0) if part => Some((
@@ -96,13 +79,13 @@ pub(super) fn login_items(all: &StartupOverview, now: Timestamp) -> Option<Strin
 
 /// The slower part of the number.
 pub(super) fn facts(report: &HealthReport, now: Timestamp) -> String {
-    format!("Drives, updates and a needed restart read {}.", ago(report.facts_at, now))
+    format!("Dyno looked at drives, updates and a needed restart {}.", ago(report.facts_at, now))
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use dyno_core::startup::{StartupImpact, StartupLocation};
+    use dyno_core::startup::{ImpactRating, StartupImpact, StartupLocation};
 
     fn british() -> Region {
         Region::new("en-GB").unwrap()
@@ -112,7 +95,7 @@ pub(super) mod tests {
         text.replace(['\u{a0}', '\u{202f}'], " ")
     }
 
-    pub fn starts(name: &str, rating: ImpactRating) -> StartupEntry {
+    pub fn starts(name: &str) -> StartupEntry {
         StartupEntry {
             id: name.into(),
             name: name.into(),
@@ -121,9 +104,9 @@ pub(super) mod tests {
             location: StartupLocation::UserLaunchAgent,
             state: StartupState::Enabled,
             impact: StartupImpact {
-                cpu_secs: 1.94,
-                disk_bytes: 40 << 20,
-                rating,
+                cpu_secs: 0.0,
+                disk_bytes: 0,
+                rating: ImpactRating::NotMeasured,
             },
         }
     }
@@ -141,21 +124,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_row_says_what_starts_and_what_it_cost() {
-        let says = |e: &StartupEntry| entry(e, &british()).iter().map(|c| plain(c.says())).collect::<Vec<_>>().join(" | ");
-        let mut music = starts("Music", ImpactRating::High);
-        assert_eq!(says(&music), "Music | High | 1.9 s | 40 MB | Launch agent (this user) | On");
-        (music.state, music.impact.rating) = (StartupState::Disabled, ImpactRating::NotMeasured);
-        assert_eq!(
-            says(&music),
-            "Music | Not measured | not known | not known | Launch agent (this user) | Off"
-        );
+    fn a_row_says_what_starts_and_whether_it_is_on() {
+        let says = |e: &StartupEntry| entry(e).iter().map(|c| plain(c.says())).collect::<Vec<_>>().join(" | ");
+        let mut music = starts("Music");
+        assert_eq!(says(&music), "Music | Launch agent (this user) | On");
+        music.state = StartupState::Disabled;
+        assert_eq!(says(&music), "Music | Launch agent (this user) | Off");
     }
 
     #[test]
     fn everything_hidden_is_not_nothing_there_and_neither_is_not_read() {
         let id = |all: &StartupOverview| empty(all).map(|(id, ..)| id);
-        assert_eq!(id(&all(vec![starts("Music", ImpactRating::Low)], 0)), None);
+        assert_eq!(id(&all(vec![starts("Music")], 0)), None);
         assert_eq!(id(&all(vec![], 3)), Some("all-hidden"));
         assert_eq!(id(&all(vec![], 0)), Some("nothing-starts"));
         let mut part = all(vec![], 0);
@@ -168,7 +148,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_counts_and_each_reason_stand_once() {
-        let mut some = all(vec![starts("Music", ImpactRating::Low)], 1_200);
+        let mut some = all(vec![starts("Music")], 1_200);
         assert_eq!(plain(&shown(&some, &british())), "Showing 1 of 1,201 entries. 1,200 hidden.");
         (some.total, some.btm_via) = (1, ReadVia::needs_admin("login items need rights"));
         assert_eq!(plain(&shown(&some, &british())), "Showing 1 of 1 entry.");

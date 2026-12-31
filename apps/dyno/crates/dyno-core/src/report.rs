@@ -131,7 +131,7 @@ pub struct ReportInput<'a> {
     pub points: &'a [HistoryPoint],
     /// Consumers over the week.
     pub top_apps: Vec<Consumer>,
-    /// Why they are not of the whole week (see [`apps_left_out`]).
+    /// Why they are not of the whole week (see [`apps_kept`]).
     pub apps_left_out: Option<String>,
     /// Score at the end of the week.
     pub score: Reading<u32>,
@@ -168,8 +168,9 @@ pub fn is_report_disk(d: &ReportDisk) -> bool {
     !temp && !is_plumbing_mount(&d.disk) && d.total >= MIN_REPORT_DISK_BYTES && d.free <= d.total
 }
 
-/// Said when the use per app of a week is deleted already, or a part of it.
-pub fn apps_left_out(from: Timestamp, to: Timestamp, retention: Retention, now: Timestamp) -> Option<String> {
+/// From when in the week the use per app is kept (`None`: all of it is deleted), and what is said when that is not the whole week. The store
+/// deletes only now and then: what it still has from before counts as deleted, because it is of a few minutes and not of the week.
+pub fn apps_kept(from: Timestamp, to: Timestamp, retention: Retention, now: Timestamp) -> (Option<Timestamp>, Option<String>) {
     let kept_from = retention.cutoff(Tier::Minute, now);
     let (days, s) = (
         retention.clamped().minute_days,
@@ -177,9 +178,11 @@ pub fn apps_left_out(from: Timestamp, to: Timestamp, retention: Retention, now: 
     );
     let kept = format!("Dyno keeps the use per app for {days} day{s}");
     if to <= kept_from {
-        Some(format!("{kept}, so the busiest apps of this week are not known."))
+        (None, Some(format!("{kept}, so the busiest apps of this week are not known.")))
     } else {
-        (from < kept_from).then(|| format!("{kept}, so the busiest apps are only of the end of this week."))
+        let part = from < kept_from;
+        let why = part.then(|| format!("{kept}, so the busiest apps are only of the end of this week."));
+        (Some(from.max(kept_from)), why)
     }
 }
 
@@ -905,14 +908,20 @@ mod tests {
     #[test]
     fn a_week_whose_apps_are_deleted_already_says_so() {
         let (now, week) = (Timestamp(100 * DAY), 7 * DAY);
-        let says = |ago: i64, minute_days| {
+        let kept = |ago: i64, minute_days| {
             let to = now.minus(ago * week);
             let retention = Retention {
                 minute_days,
                 ..Retention::default()
             };
-            apps_left_out(to.minus(week), to, retention, now)
+            apps_kept(to.minus(week), to, retention, now)
         };
+        let since = |ago, minute_days| kept(ago, minute_days).0;
+        assert_eq!(since(1, 14), Some(now.minus(2 * week)));
+        assert_eq!(since(1, 10), Some(now.minus(10 * DAY)));
+        // Rows of its last hour can still be there.
+        assert_eq!(since(2, 14), None);
+        let says = |ago, minute_days| kept(ago, minute_days).1;
         assert_eq!((says(0, 14), says(1, 14)), (None, None));
         let gone = says(2, 14);
         assert!(

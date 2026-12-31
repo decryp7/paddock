@@ -28,6 +28,8 @@ mod tests;
 
 /// The number changes with every alarm and measurement.
 const EACH: Duration = Duration::from_secs(10);
+/// The last days move slowly.
+const DAYS: Duration = Duration::from_secs(600);
 /// Where the choice of the person is kept.
 const FILTER: &str = "health-startup";
 
@@ -61,7 +63,7 @@ struct LastDays;
 
 impl Question for LastDays {
     type Answer = WeeklyReport;
-    const COUNTS: Counts = Counts::Once;
+    const COUNTS: Counts = Counts::each(DAYS);
 
     fn how(&self) -> How<WeeklyReport> {
         How::Ask(Request::WeeklyReport { weeks_ago: 0 }, |reply| match reply {
@@ -114,7 +116,7 @@ pub struct Health {
     days: Entity<Asked<LastDays>>,
     startup: Entity<Asked<Startup>>,
     entries: List,
-    _asks: Task<()>,
+    _asks: [Task<()>; 2],
     _hears: [Subscription; 4],
 }
 
@@ -134,18 +136,12 @@ impl Health {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let columns = vec![
             wide("program", "Program", 1.5).always().sorts(Order::Up),
-            fixed("impact", "Impact", 110.0).always().sorts(Order::Down),
-            fixed("time", "Processor time", 120.0).number().sorts(Order::Down).from_width(640.0),
-            fixed("bytes", "Read and written", 130.0)
-                .number()
-                .sorts(Order::Down)
-                .from_width(780.0),
             wide("where", "Where", 1.0).always().sorts(Order::Up),
             fixed("state", "At sign-in", 100.0).from_width(560.0),
         ];
-        let slowest = Sort {
-            column: "impact",
-            order: Order::Down,
+        let by_name = Sort {
+            column: "program",
+            order: Order::Up,
         };
         let (now, days, startup) = (Asked::<Now>::kept(cx), Asked::<LastDays>::kept(cx), Asked::<Startup>::kept(cx));
         let hide_os = layout::remembered(FILTER, cx).and_then(|kept| kept.get("hideOs")?.as_bool());
@@ -156,8 +152,8 @@ impl Health {
         };
         asks(&startup, Startup(filter), cx);
         let mut page = Self {
-            entries: list(columns, Some(slowest), "", cx),
-            _asks: Self::looks(cx),
+            entries: list(columns, Some(by_name), "", cx),
+            _asks: [Self::looks(EACH, |page| &page.now, cx), Self::looks(DAYS, |page| &page.days, cx)],
             _hears: [
                 cx.observe(&now, |_, _, cx| cx.notify()),
                 cx.observe(&days, |_, _, cx| cx.notify()),
@@ -172,10 +168,11 @@ impl Health {
         page
     }
 
-    fn looks(cx: &Context<Self>) -> Task<()> {
+    /// Asks this again so often while the page is open.
+    fn looks<Q: Question>(each: Duration, of: fn(&Self) -> &Entity<Asked<Q>>, cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |page, cx| loop {
-            cx.background_executor().timer(EACH).await;
-            let again = |page: &mut Self, cx: &mut Context<Self>| page.now.update(cx, |now, cx| now.again_quietly(cx));
+            cx.background_executor().timer(each).await;
+            let again = |page: &mut Self, cx: &mut Context<Self>| of(page).clone().update(cx, Asked::again_quietly);
             if page.update(cx, again).is_err() {
                 // The page is closed.
                 return;
@@ -184,8 +181,7 @@ impl Health {
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
-        let region = Region::get(cx);
-        let lines = answered(&self.startup, cx).map(|all| all.entries.iter().map(|e| model::entry(e, region)).collect());
+        let lines = answered(&self.startup, cx).map(|all| all.entries.iter().map(model::entry).collect());
         self.entries.holds_lines(lines.unwrap_or_default(), cx);
         cx.notify();
     }

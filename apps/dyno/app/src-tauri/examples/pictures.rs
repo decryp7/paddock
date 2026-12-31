@@ -31,7 +31,7 @@ use dyno_core::bench::{BenchHistory, BenchKind, BenchMetric, BenchPhase, BenchRu
 use dyno_core::counters::{CounterKind, CounterUnit};
 use dyno_core::disk::volume::{Freshness, NetworkProtocol, Volume, VolumeLocation};
 use dyno_core::extras::changes::{Change, ChangeKind};
-use dyno_core::hardware::{BatteryCapacity, DiskWear};
+use dyno_core::facts::SystemFacts;
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
 use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
@@ -40,6 +40,7 @@ use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::process::Measured;
 use dyno_core::protocol::Request;
 use dyno_core::protocol::{BootRecord, TimelineEvent, TimelineEventKind};
+use dyno_core::startup::{ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
 use dyno_core::throttle::{ThrottleCause, ThrottleEpisode};
 use dyno_core::time::{Timestamp, DAY, HOUR, MINUTE};
 use dyno_core::widgets::Metric;
@@ -173,9 +174,42 @@ fn computer(fake: &Fake, now: Timestamp) {
         bytes_in: mib * mib * 90,
         bytes_out: mib * 21_000,
     });
-    fake.with(|f| f.traffic = Some(traffic.collect()));
+    let mut facts = SystemFacts::unknown("Picture OS");
+    facts.restart_pending = Reading::Available(true);
+    facts.pending_updates = Reading::Available(3);
+    facts.disks = Reading::unavailable("Only an administrator may read it.");
+    fake.with(|f| {
+        f.traffic = Some(traffic.collect());
+        f.facts = Some(facts);
+        f.startup = STARTS.map(starts).into();
+    });
     for n in 0..600 {
         fake.push_sample(sample(Timestamp(now.millis() + n * 7_000)));
+    }
+}
+
+/// What starts when the person signs in: its name and where that is set.
+const STARTS: [(&str, StartupLocation); 5] = [
+    ("Cloud drive", StartupLocation::LoginItem),
+    ("Music helper", StartupLocation::UserLaunchAgent),
+    ("Updater", StartupLocation::SystemLaunchAgent),
+    ("Printer watcher", StartupLocation::SystemLaunchAgent),
+    ("Notes", StartupLocation::LoginItem),
+];
+
+fn starts((name, location): (&str, StartupLocation)) -> StartupEntry {
+    StartupEntry {
+        id: name.into(),
+        name: name.into(),
+        command: name.into(),
+        exe: None,
+        location,
+        state: StartupState::Enabled,
+        impact: StartupImpact {
+            cpu_secs: 0.0,
+            disk_bytes: 0,
+            rating: ImpactRating::NotMeasured,
+        },
     }
 }
 

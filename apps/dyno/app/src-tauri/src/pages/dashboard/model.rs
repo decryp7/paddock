@@ -643,9 +643,13 @@ pub(crate) fn score(
     };
     let not_known = |why: &str| format!("The change since last week is not known: {}", why.trim_end_matches('.'));
     let change = match week {
-        Shows::Now(week) | Shows::Then(week, _) | Shows::Renews(week, _) => Some(match &week.score_change {
-            Reading::Available(change) => format!("{} vs last week", words::signed((*change).into())),
-            Reading::Unavailable(why) => not_known(why),
+        // From the number that stands here to the one of last week, so that the two belong together whenever each was asked for.
+        Shows::Now(week) | Shows::Then(week, _) | Shows::Renews(week, _) => Some(match (&week.score, &week.score_change) {
+            (Reading::Available(then), Reading::Available(change)) => {
+                let before = i64::from(*then) - i64::from(*change);
+                format!("{} vs last week", words::signed(i64::from(report.score) - before))
+            }
+            (Reading::Unavailable(why), _) | (_, Reading::Unavailable(why)) => not_known(why),
         }),
         Shows::Unknown(Trouble::Failed(why)) | Shows::Old(_, _, Trouble::Failed(why)) => Some(not_known(&why)),
         Shows::Unasked | Shows::Waiting | Shows::Unknown(_) | Shows::Old(..) | Shows::Earlier(..) => None,

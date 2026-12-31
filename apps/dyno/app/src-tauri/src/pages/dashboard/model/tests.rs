@@ -248,7 +248,8 @@ fn the_health_says_what_holds_it_back_and_what_was_not_looked_at() {
         let week = week.map_or(Shows::Unasked, Shows::Now);
         score(report, week, Timestamp(NOW), &region(), 3)
     };
-    let score = of(&report(), Some(&week(Reading::Available(-4))));
+    // The week was read when the number was 70, which was 6 more than the week before. Since then an alarm took it to 60.
+    let score = of(&report(), Some(&week(Reading::Available(6))));
     assert_eq!(plain(&score.said), "Health score 60 of 100, Fair, 2 facts not checked");
     let trend = "−4 vs last week. Held at fair by an active warning alarm. Performance alone: 88.";
     assert_eq!(score.trend.as_deref(), Some(trend));

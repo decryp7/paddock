@@ -5,21 +5,25 @@ use super::{LastDays, Now, Startup};
 use crate::app::tests::Stage;
 use crate::data::{Asked, Question};
 use crate::dto::CommandError;
+use crate::pages::lines::answered;
 use dyno_core::health::{Grade, HealthReason, HealthReport, NotChecked, NotCheckedKind, Severity};
+use dyno_core::metrics::Reading;
+use dyno_core::ports::PlatformError;
 use dyno_core::read_via::ReadVia;
-use dyno_core::startup::ImpactRating;
 use dyno_core::time::Timestamp;
+use dyno_platform::fake::FakeOp;
+use gpui::table::Rows;
 use gpui::test_support::Page;
-use gpui::TestAppContext;
+use gpui::{AppContext, TestAppContext};
 
 /// The page of an agent that knows these start-up items. Each stands for one of the system when its name says so.
-fn page(cx: &TestAppContext, items: &[(&str, ImpactRating)]) -> (Stage, Page) {
+fn page(cx: &TestAppContext, items: &[&str]) -> (Stage, Page) {
     let stage = Stage::new(cx);
     let of_the_system = if cfg!(windows) { r"C:\Windows\x.exe" } else { "/usr/libexec/x" };
     let items: Vec<_> = items
         .iter()
-        .map(|(name, rating)| {
-            let mut item = starts(name, *rating);
+        .map(|name| {
+            let mut item = starts(name);
             item.exe = name.starts_with("system").then(|| of_the_system.into());
             item
         })
@@ -86,28 +90,20 @@ fn the_number_has_all_its_reasons_and_says_what_was_not_checked(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn what_starts_stands_there_with_the_slowest_first(cx: &mut TestAppContext) {
-    use ImpactRating::{High, Low, Medium, NotMeasured};
-    let (_stage, main) = page(cx, &[("A", Low), ("B", NotMeasured), ("C", High), ("D", Medium)]);
-    let mut at: Vec<_> = ["Low", "Not measured", "High", "Medium"]
-        .map(|word| (main.bounds(word).unwrap().top(), word))
-        .to_vec();
-    at.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    let order: Vec<_> = at.into_iter().map(|(_, word)| word).collect();
-    assert_eq!(order, ["High", "Medium", "Low", "Not measured"]);
+fn what_starts_stands_there_by_its_name(cx: &mut TestAppContext) {
+    let (stage, _main) = page(cx, &["Notes", "Cloud", "Music"]);
+    let names = stage.cx.update(|cx| {
+        let entries = cx.new(super::Health::new).read(cx).entries.clone();
+        let lines = entries.read(cx).rows();
+        [0, 1, 2].map(|place| lines.text(place, "program", cx).to_string())
+    });
+    assert_eq!(names, ["Cloud", "Music", "Notes"]);
 }
 
 /// The agent hides them, the choice stays for the next visit, and no answer moves the switch.
 #[gpui::test]
 fn the_systems_own_are_hidden_and_the_choice_stays(cx: &mut TestAppContext) {
-    let (stage, main) = page(
-        cx,
-        &[
-            ("system-a", ImpactRating::Low),
-            ("system-b", ImpactRating::Low),
-            ("Music", ImpactRating::Low),
-        ],
-    );
+    let (stage, main) = page(cx, &["system-a", "system-b", "Music"]);
     assert!(main.shows("row-2") && main.shows("Hide system entries (2)"));
     let switch = main.bounds("hide-system").unwrap();
     main.click("hide-system");
@@ -133,7 +129,7 @@ fn an_empty_list_says_whether_something_is_hidden(cx: &mut TestAppContext) {
 /// The number and the list are read apart: one that failed leaves the other as it is.
 #[gpui::test]
 fn a_list_that_failed_says_why_and_is_asked_again(cx: &mut TestAppContext) {
-    let (stage, main) = page(cx, &[("Music", ImpactRating::Low)]);
+    let (stage, main) = page(cx, &["Music"]);
     answers::<Now>(&stage, Ok(report(1)));
     answers::<Startup>(&stage, Err(CommandError::internal("The registry is locked.")));
     assert!(main.shows("The registry is locked.") && main.shows("Reason 1"));
@@ -147,11 +143,42 @@ fn a_list_that_failed_says_why_and_is_asked_again(cx: &mut TestAppContext) {
     assert!(main.shows("No measurement.") && main.shows("row-0"));
 }
 
+/// The page stays open, and an alarm lowers the number: the change beside it is the one to this number, not to the one of the last week's answer.
+#[gpui::test]
+fn the_change_belongs_to_the_number_that_stands_there(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, &[]);
+    // The answer of the real agent, with other numbers.
+    let mut week = stage.cx.update(|cx| {
+        let days = Asked::<LastDays>::kept(cx);
+        answered(&days, cx).cloned().unwrap()
+    });
+    (week.score, week.score_change) = (Reading::Available(88), Reading::Available(3));
+    answers::<LastDays>(&stage, Ok(week));
+    answers::<Now>(&stage, Ok(report(1)));
+    assert!(main.shows("\u{2212}24 vs last week"));
+}
+
+/// 1.1.0 had a neutral note for it: nothing went wrong, and asking again brings the same.
+#[gpui::test]
+fn a_list_that_dyno_does_not_read_here_is_no_failure(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let fails = |e| stage.agent.fake.fail(FakeOp::StartupList, e);
+    fails(PlatformError::Unsupported("Dyno does not read start-up items here.".into()));
+    let main = stage.main();
+    main.click("health");
+    stage.until("it is said", || main.shows("Dyno does not read start-up items here."));
+    assert!(!main.shows("startup-shows-again") && !main.shows("nothing-starts") && !main.shows("row-0"));
+    // The same with a button when it failed.
+    fails(PlatformError::Failed("The registry is locked.".into()));
+    main.click("read-startup");
+    stage.until("it can be asked again", || main.shows("startup-shows-again"));
+}
+
 /// Without the helper the reason stands once, with the button to turn it on. What else is missing stands below.
 #[gpui::test]
 fn what_could_not_be_read_is_said_once_with_what_helps(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, &[]);
-    let mut part = all(vec![starts("Music", ImpactRating::Low)], 0);
+    let mut part = all(vec![starts("Music")], 0);
     part.btm_via = ReadVia::needs_admin("login items need rights");
     let ReadVia::NeedsHelper { reason, .. } = &part.btm_via else {
         panic!()

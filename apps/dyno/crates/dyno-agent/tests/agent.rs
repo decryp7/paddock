@@ -1090,7 +1090,7 @@ fn lifespan_forecasts_come_from_stored_readings_and_a_worn_battery_raises_an_ala
         power_on_hours: None,
     };
     s.hardware.replace_sources(
-        Box::new(FakeThrottle(vec![Reading::unavailable("none")])),
+        Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
         Box::new(FakeWear(Reading::Available(vec![disk.clone()]))),
         Box::new(FakeBattery(Reading::Available(battery.clone()))),
     );
@@ -1168,7 +1168,7 @@ fn removing_the_own_tool_answers_at_once_and_reads_the_ssd_wear_again_in_the_bac
     let s = shared(&h);
     let (release, gate) = std::sync::mpsc::channel();
     s.hardware.replace_sources(
-        Box::new(FakeThrottle(vec![Reading::unavailable("none")])),
+        Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
         Box::new(GatedWear(gate)),
         Box::new(FakeBattery(Reading::unavailable("none"))),
     );
@@ -1715,7 +1715,7 @@ fn asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_eve
     let s = shared(&h);
     let reads = Arc::new(AtomicU32::new(0));
     s.hardware.replace_sources(
-        Box::new(FakeThrottle(vec![Reading::unavailable("none")])),
+        Box::new(FakeThrottle(vec![Err(dyno_core::hardware::NoLimit::NotReported("none".into()))])),
         Box::new(Counting(reads.clone())),
         Box::new(FakeBattery(Reading::unavailable("none"))),
     );

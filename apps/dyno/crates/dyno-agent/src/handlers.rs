@@ -800,7 +800,11 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
     let core = lock(&shared.core);
     let s = &core.store;
     let points = s.points(Tier::QuarterHour, from, to).map_err(internal)?;
-    let top_apps = top_consumers(&s.app_minutes(from, to).map_err(internal)?, 5);
+    let (apps_since, apps_left_out) = report::apps_kept(from, to, core.settings.retention, now);
+    let top_apps = match apps_since {
+        Some(since) => top_consumers(&s.app_minutes(since, to).map_err(internal)?, 5),
+        None => Vec::new(),
+    };
     // Only of the week itself: a score from long before says nothing about it.
     let recorded = |from, to, none: &str| -> Result<Reading<u32>, AgentError> {
         let last = s.last_score(from, to).map_err(internal)?;
@@ -843,7 +847,7 @@ fn weekly_report(shared: &Shared, weeks_ago: u32) -> Result<WeeklyReport, AgentE
         to,
         points: &points,
         top_apps,
-        apps_left_out: report::apps_left_out(from, to, core.settings.retention, now),
+        apps_left_out,
         score,
         score_before: recorded(from.minus(7 * DAY), from, report::NO_SCORE_BEFORE)?,
         crashes,

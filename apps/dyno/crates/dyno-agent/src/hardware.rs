@@ -8,7 +8,7 @@ use crate::agent::{lock, now, Shared};
 use crate::store::{hardware_kind, Store, StoreError};
 use dyno_core::alarms::feed::{from_lifespan, from_throttle, Observation};
 use dyno_core::diagnosis::ThrottleContext;
-use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, OsThrottle, NO_BATTERY};
+use dyno_core::hardware::{BatteryCapacity, Confidence, DiskWear, NoLimit, OsThrottle, NO_BATTERY};
 use dyno_core::lifespan::{self, BatteryFacts, CapacityPoint, LifeSubject, LifespanOverview, SsdFacts, WearPoint};
 use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
@@ -39,7 +39,7 @@ struct State {
     tracker: ThrottleTracker,
     os: Reading<OsThrottle>,
     os_at: Option<Instant>,
-    /// Whether the system reports a limit, as far as Dyno has asked. A later try that fails doesn't change that it does.
+    /// Whether the system reports a limit. `None`: Dyno has not asked yet, or no try has worked so far.
     reports_limit: Option<bool>,
     wear: Reading<Vec<DiskWear>>,
     battery: Reading<BatteryCapacity>,
@@ -219,9 +219,14 @@ impl HardwareCentre {
             (stale && (sample.cpu.total >= BUSY_FOR_SIGNAL || limited), s.power_saver)
         };
         if due {
-            let reading = lock(&self.signals).read();
+            let (reading, reports) = match lock(&self.signals).read() {
+                Ok(limit) => (Reading::Available(limit), Some(true)),
+                Err(NoLimit::NotReported(why)) => (Reading::Unavailable(why), Some(false)),
+                Err(NoLimit::NotRead(why)) => (Reading::Unavailable(why), None),
+            };
             let mut s = lock(&self.state);
-            s.reports_limit = Some(reading.value().is_some() || s.reports_limit == Some(true));
+            // A yes stays, and a try that failed says neither yes nor no.
+            s.reports_limit = s.reports_limit.max(reports);
             s.os = reading;
             s.os_at = Some(Instant::now());
         }
@@ -665,7 +670,6 @@ mod tests {
     }
 
     use super::*;
-    use dyno_core::hardware::OsThrottle;
     use dyno_core::metrics::{BatterySample, PowerSource, Temperature};
     use dyno_core::time::SECOND;
     use dyno_platform::hardware::{FakeBattery, FakeThrottle, FakeWear};
@@ -694,7 +698,10 @@ mod tests {
 
     fn centre(os: Reading<OsThrottle>) -> HardwareCentre {
         HardwareCentre::new(
-            Box::new(FakeThrottle(vec![os])),
+            Box::new(FakeThrottle(vec![match os {
+                Reading::Available(limit) => Ok(limit),
+                Reading::Unavailable(why) => Err(NoLimit::NotReported(why)),
+            }])),
             Box::new(FakeWear(Reading::unavailable("no smartctl"))),
             Box::new(FakeBattery(Reading::unavailable(NO_BATTERY))),
         )
@@ -795,11 +802,18 @@ mod tests {
         assert_eq!(tells(&c), Tells::Yes);
         lock(&c.state).os_at = Instant::now().checked_sub(OS_SIGNAL_FRESH);
         assert_eq!(tells(&c), Tells::Yes, "however long ago that was");
-        *lock(&c.signals) = Box::new(FakeThrottle(vec![Reading::unavailable("It did not answer.")]));
+        *lock(&c.signals) = Box::new(FakeThrottle(vec![Err(NoLimit::NotRead("It did not answer.".into()))]));
         lock(&c.state).os_at = None;
         c.on_sample(&of(95.0));
         assert_eq!(tells(&c), Tells::Yes, "one failed try doesn't take it back");
         let blind = centre(Reading::unavailable("Windows does not say"));
+        *lock(&blind.signals) = Box::new(FakeThrottle(vec![
+            Err(NoLimit::NotRead("It did not start.".into())),
+            Err(NoLimit::NotReported("Windows does not say".into())),
+        ]));
+        blind.on_sample(&of(95.0));
+        assert_eq!(tells(&blind), Tells::NotLookedYet, "the first try failed");
+        lock(&blind.state).os_at = None;
         blind.on_sample(&of(95.0));
         assert_eq!(tells(&blind), Tells::No);
     }

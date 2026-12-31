@@ -413,6 +413,11 @@ impl<Q: Question> Asked<Q> {
 
     /// The job while there is one that the person asked for, and below it the value, or why there is none.
     pub fn draw<E: IntoElement>(&self, id: &'static str, draw: impl FnOnce(&Q::Answer) -> E, cx: &App) -> AnyElement {
+        #[cfg(test)]
+        if let Some(heard) = cx.try_global::<Heard>() {
+            let name = std::any::type_name::<Q>();
+            heard.drawn.borrow_mut().insert(name, (id, self.answered.is_some()));
+        }
         div()
             .flex()
             .flex_col()
@@ -448,18 +453,23 @@ pub(crate) struct Heard {
     pub asked: Vec<&'static str>,
     /// Those that have no answer yet.
     pub waiting: Vec<&'static str>,
+    /// How long the answer of each counts.
+    pub counts: std::collections::BTreeMap<&'static str, Counts>,
+    /// What a page has drawn of them: under which id, and whether an answer was there.
+    pub drawn: std::cell::RefCell<std::collections::BTreeMap<&'static str, (&'static str, bool)>>,
 }
 
 #[cfg(test)]
 impl Global for Heard {}
 
 #[cfg(test)]
-fn heard<Q>(begins: bool, cx: &mut App) {
+fn heard<Q: Question>(begins: bool, cx: &mut App) {
     if cx.has_global::<Heard>() {
         let (heard, name) = (cx.global_mut::<Heard>(), std::any::type_name::<Q>());
         heard.waiting.retain(|one| *one != name);
         if begins {
             heard.asked.push(name);
+            heard.counts.insert(name, Q::COUNTS);
             heard.waiting.push(name);
         }
     }
