@@ -15,17 +15,23 @@
 //! - **Mark:** every working repository of a template carries `paddock_env::test_fixture::MARKER`, so `./dev worktree clean` frees the
 //!   worktree's test temp folder that holds it (no remote and commits of its own read as unpushed work otherwise).
 //! - **Removal:** plain `std::fs::remove_dir_all` of the kit's own temp templates, as `private_temp` does; the `safe_remove` of paddock-dev needs an owner record and is not reachable from a crate (accepted, user).
-//! - **Several builders at once, or one that dies:** each builds in a `building-*` folder of its own, and one rename makes the folder
-//!   with its ready marker the template; the others drop theirs. Nothing is ever built, or deleted, under a template's own name.
+//! - **Several tests that need it at once:** one builds, the others wait. The builder holds the lock of the template's name (`<name>.lock`
+//!   beside the templates, an empty file that stays: a lock file that is removed while others wait for it locks nothing). The system frees
+//!   it however the builder ends, and the next one builds. A wait is no judgement of the builder's speed ([`LONGEST_WAIT`]); it names the
+//!   template and the lock, and says so when it takes longer than a minute.
+//! - **A builder that dies halfway:** it builds in a `building-*` folder of its own, and one rename makes the folder with its ready marker
+//!   the template. Nothing is ever built, or deleted, under a template's own name.
 //! - **Eviction:** building a template removes every template of the same name and another hash (the recipe changed), and every
 //!   half-built `building-*` folder an interrupted builder left behind that is older than [`STALE_BUILDING`]; the OS clears the temp
 //!   folder as it does for any other.
 
 use crate::ambient::ambient;
-use crate::path::{finds_file, is_dir, is_file};
+use crate::path::{is_dir, is_file};
+use crate::wait::poll_for;
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The folder under the temp folder that holds every template.
 pub const ROOT_NAME: &str = "paddock-git-fixture-templates";
@@ -44,6 +50,15 @@ pub const STALE_BUILDING: Duration = Duration::from_secs(60 * 60);
 pub const REPO_CONFIG: &str =
     "[core]\n\tautocrlf = false\n\teol = lf\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
+/// The longest a test waits for the one that builds its template: just under the 15 minutes after which nextest ends a test that hangs
+/// (`slow-timeout`, conformance C114). The system frees the lock of a builder that is gone and nextest ends one that hangs, so a wait needs
+/// no opinion of its own about how long a build may take; it only has to end with its own message before nextest ends it without one.
+/// Nobody looks into the builder's folder for progress: on Windows a folder that somebody reads can't be renamed into place.
+const LONGEST_WAIT: Duration = Duration::from_secs(14 * 60);
+
+/// From when on a wait is worth a line in the log.
+const LONG_WAIT: Duration = Duration::from_secs(60);
+
 const READY: &str = ".ready";
 const BUILDING: &str = "building-";
 
@@ -51,7 +66,7 @@ const BUILDING: &str = "building-";
 ///
 /// `recipe` is the text of the source that builds it (`include_str!` of the test file), so any change to the recipe is a new template.
 /// `build` gets a scratch folder to fill and the final folder the template will have (for an absolute path it must record); the
-/// scratch folder is renamed into place, and a second builder that loses the race drops its own. Callers copy the returned folder with
+/// scratch folder is renamed into place. Whoever asks meanwhile waits for it. Callers copy the returned folder with
 /// [`copy_tree`] and never write into it. See the module for the owner, the size limit and the eviction rule.
 ///
 /// # Panics
@@ -159,8 +174,7 @@ fn dir_name(name: &str, recipe: &str, inputs: &[&str], config: &str) -> String {
 
 /// Renames the built folder to the template's name. A file there is refused before the rename, on every system alike: Unix refuses it
 /// (`rename(2)`: ENOTDIR), but Windows replaces it (`std::fs::rename` is `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, which fails only
-/// for an existing folder; run 11105), and the kit never made that file. A folder with something in it is refused by every system: that
-/// is how the builders that lose the race find out.
+/// for an existing folder; run 11105), and the kit never made that file. A folder with something in it is refused by every system.
 fn put_in_place(built: &Path, ready: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(ready).is_ok_and(|there| !there.is_dir()) {
         return Err(std::io::Error::new(
@@ -169,6 +183,45 @@ fn put_in_place(built: &Path, ready: &Path) -> std::io::Result<()> {
         ));
     }
     std::fs::rename(built, ready)
+}
+
+/// The right to build a template of `name`: `None` when `ready` is one by now, because whoever held the lock before built it.
+fn turn_to_build(root: &Path, name: &str, ready: &Path, guard: Duration) -> Option<HeldLock> {
+    let path = root.join(format!("{name}.lock"));
+    let open = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path);
+    let refused = |e: std::io::Error| -> ! { panic!("cannot lock {}: {e}", path.display()) };
+    let mut free = Some(open.unwrap_or_else(|e| refused(e)));
+    let began = Instant::now();
+    let mut said = false;
+    let held = poll_for(guard, || {
+        match HeldLock::attempt(free.take()?, Mode::Exclusive) {
+            Ok(Attempt::Held(held)) => Some(held),
+            Ok(Attempt::Busy(file)) => {
+                free = Some(file);
+                if !said && began.elapsed() >= LONG_WAIT {
+                    said = true;
+                    eprintln!(
+                        "git fixture: waiting for over {LONG_WAIT:?} until another test has built the template {name} ({})",
+                        path.display()
+                    );
+                }
+                None
+            }
+            Err(e) => refused(e),
+        }
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "waited {guard:?} for another test to build the template {name}, which holds {}: it hangs, or the machine stands still. If a \
+             build failed before, the test that made it says why",
+            path.display()
+        )
+    });
+    (!is_file(ready.join(READY))).then_some(held)
 }
 
 fn keyed(
@@ -186,6 +239,9 @@ fn keyed(
         return ready;
     }
     std::fs::create_dir_all(root).expect("cannot make the template folder");
+    let Some(_held) = turn_to_build(root, name, &ready, LONGEST_WAIT) else {
+        return ready;
+    };
     let scratch = tempfile::Builder::new()
         .prefix(BUILDING)
         .tempdir_in(root)
@@ -208,9 +264,7 @@ fn keyed(
     let built = scratch.keep();
     if let Err(e) = put_in_place(&built, &ready) {
         let _ = std::fs::remove_dir_all(&built);
-        // Another test process won the race: use its template. No template there means nobody won, so say what the system refused.
-        assert!(
-            finds_file(&ready.join(READY)),
+        panic!(
             "the template {name} was built but could not be renamed to {}: {e}; run the test again, and if it stays, look at what \
              is there, or which program holds the folder open",
             ready.display()
@@ -554,16 +608,7 @@ mod tests {
             std::fs::read_to_string(ready.join("final")).unwrap(),
             ready.to_string_lossy()
         );
-        let left: Vec<_> = std::fs::read_dir(root.path())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(
-            left,
-            vec![ready.file_name().unwrap().to_os_string()],
-            "only the template is left"
-        );
+        assert_eq!(left_in(root.path()), [ready], "only the template is left");
     }
 
     #[test]
@@ -600,10 +645,21 @@ mod tests {
         );
     }
 
-    /// Test processes that start together all find no template and all build one: each gets a whole one, all get the same one, and the
-    /// losers' folders are gone. (Threads stand for the processes: the module keeps no state in the process.)
+    /// The files in the template folder but the locks.
+    fn left_in(root: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_none_or(|x| x != "lock"))
+            .collect()
+    }
+
+    /// Tests that start together all find no template: one builds it, the others wait and get the same one. Before, each built its own, and
+    /// all but one were thrown away (`merged_intake`: about 17 side by side on the Windows runner, 270 s each; job 100347). (Threads stand for
+    /// the processes: the module keeps no state in the process, and each call opens the lock file for itself.)
     #[test]
-    fn builders_that_start_together_all_get_one_whole_template() {
+    fn of_tests_that_start_together_one_builds_and_the_others_wait() {
+        static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = crate::tempdir();
         let start = std::sync::Barrier::new(8);
         let got: Vec<(PathBuf, usize)> = std::thread::scope(|s| {
@@ -612,6 +668,7 @@ mod tests {
                     s.spawn(|| {
                         start.wait();
                         let t = template_in(root.path(), "race", "r", |b, _| {
+                            BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             for i in 0..50 {
                                 std::fs::write(b.join(format!("f{i}")), "x").unwrap();
                             }
@@ -628,11 +685,51 @@ mod tests {
         for (t, files) in &got {
             assert_eq!((t, *files), (&got[0].0, 50));
         }
-        let left: Vec<_> = std::fs::read_dir(root.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert_eq!(left, [got[0].0.clone()], "the losers' folders are gone");
+        assert_eq!(left_in(root.path()), [got[0].0.clone()]);
+        assert_eq!(
+            BUILT.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "built once"
+        );
+    }
+
+    /// Whoever waits longer than the guard says for what, and which file to look at.
+    #[test]
+    fn a_wait_for_a_builder_that_hangs_names_the_template_and_the_lock() {
+        let root = crate::tempdir();
+        let _held = turn_to_build(root.path(), "slow", Path::new("none"), Duration::ZERO).unwrap();
+        let failed = std::panic::catch_unwind(|| {
+            turn_to_build(root.path(), "slow", Path::new("none"), Duration::ZERO)
+        })
+        .unwrap_err();
+        let text = failed.downcast_ref::<String>().unwrap();
+        for part in ["the template slow", "slow.lock", "says why"] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
+
+    /// The system frees the lock of a builder whose process ends in the middle: nothing of it stops the next one.
+    #[test]
+    fn a_builder_whose_process_ends_halfway_does_not_hold_up_the_next_one() {
+        const ROOT: &str = "PADDOCK_TESTKIT_TEMPLATE_BUILDER_THAT_ENDS";
+        if let Some(root) = std::env::var_os(ROOT) {
+            template_in(Path::new(&root), "ends", "r", |b, _| {
+                std::fs::write(b.join("a"), "half").unwrap();
+                // No destructor runs, as when a process is killed.
+                std::process::exit(43);
+            });
+        }
+        let root = crate::tempdir();
+        let ended = crate::TestCommand::new(std::env::current_exe().unwrap())
+            .args(["--exact", "git_fixture::tests::a_builder_whose_process_ends_halfway_does_not_hold_up_the_next_one"])
+            .env(ROOT, root.path())
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(43), "{ended:?}");
+        let t = template_in(root.path(), "ends", "r", |b, _| {
+            std::fs::write(b.join("a"), "whole").unwrap();
+        });
+        assert_eq!(std::fs::read_to_string(t.join("a")).unwrap(), "whole");
     }
 
     /// A builder that died halfway left a folder of its own: the next one builds a whole template beside it.
@@ -692,10 +789,7 @@ mod tests {
         ] {
             assert!(text.contains(part), "{text}");
         }
-        let left: Vec<_> = std::fs::read_dir(root.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
+        let left = left_in(root.path());
         assert_eq!(left.len(), 1, "the built folder is dropped: {left:?}");
         assert_eq!(
             std::fs::read_to_string(&left[0]).unwrap(),
