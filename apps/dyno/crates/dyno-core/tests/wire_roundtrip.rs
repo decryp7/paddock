@@ -888,7 +888,7 @@ fn reply_samples() -> Vec<Reply> {
             path: "/x.jsonl".into(),
             bytes: 1,
             count: 1,
-            is_whole: false,
+            left_out: Some("The journal was not read.".into()),
         }),
         Reply::Unusual(zero()),
         Reply::SearchSeed(dyno_core::weblinks::SearchSeed {

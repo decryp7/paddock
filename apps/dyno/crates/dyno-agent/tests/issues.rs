@@ -6,7 +6,7 @@
 use dyno_agent::cli::{ask, connect, run_job};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
-use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, Known, LogRead, SourceState};
+use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, Known, LogRead, SourceState};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
@@ -61,7 +61,7 @@ impl IssueSource for Scripted {
         *self.reads.lock().unwrap() += 1;
         assert!(!self.panics, "a reader that crashes");
         let issues = self.result.lock().unwrap().clone()?;
-        Ok(LogRead::all(issues, since).without(self.missing.lock().unwrap().clone()))
+        Ok(LogRead::of(issues, since, Begins::At(since))?.without(self.missing.lock().unwrap().clone()))
     }
 }
 
@@ -194,7 +194,10 @@ fn when_no_source_can_be_read_no_score_is_claimed() {
     let o = overview(&h.client(), true);
     assert_eq!(o.score, None);
     assert!(o.daily.iter().all(|d| d.known == Known::Nothing && d.score.is_none()));
-    assert_eq!((o.daily.len(), o.trend.is_whole), (14, false));
+    assert_eq!(
+        (o.daily.len(), o.trend.left_out.as_deref()),
+        (14, Some("System journal: not in the journal group"))
+    );
     assert_eq!(o.sources[0].state, SourceState::Unavailable("not in the journal group".into()));
 }
 
@@ -218,7 +221,7 @@ fn a_read_that_failed_is_made_up_for_and_a_good_one_is_not_repeated() {
     assert!(days(failed) > 7.9 && days(again) > 7.9, "both went back a week: {asked:?}");
     assert!(days(after) < 0.1, "the third only over what is new: {asked:?}");
     // Eight of the fourteen days were read, so there may be more issues, and the saved file says so.
-    assert!(!o.trend.is_whole && o.daily[0].known == Known::Nothing);
+    assert!(o.trend.left_out.is_some() && o.daily[0].known == Known::Nothing);
 }
 
 /// 813, 814: a log of which a part could not be read has issues, and nobody claims that they are all.
@@ -230,7 +233,7 @@ fn a_log_that_was_read_in_part_is_never_whole() {
     let h = Harness::start(vec![Box::new(log.clone())]);
     let peer = h.client();
     let o = overview(&peer, true);
-    assert_eq!((o.total, o.trend.is_whole), (1, false));
+    assert_eq!((o.total, o.trend.left_out.is_some()), (1, true));
     assert_eq!(
         (&o.sources[0].state, &o.sources[0].missing),
         (&SourceState::Read(1), &Some(refused))
@@ -369,11 +372,29 @@ fn issues_export_as_json_lines_to_a_chosen_file_only() {
     .unwrap() else {
         panic!("saved")
     };
-    assert_eq!((saved.count, saved.is_whole), (2, true));
+    assert_eq!((saved.count, saved.left_out), (2, None));
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text.lines().count(), 2);
     assert!(text.lines().all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()));
     assert_eq!(saved.bytes as usize, text.len());
+    // The log was read for eight days: whoever gets the file is told why there may be more.
+    let Reply::IssuesSaved(more) = ask(
+        &peer,
+        Request::SaveIssues {
+            path: path.to_string_lossy().into_owned(),
+            days: 14,
+        },
+    )
+    .unwrap() else {
+        panic!("saved")
+    };
+    let why = more.left_out.unwrap();
+    assert!(why.starts_with("Crash reports: not all of this time was read"), "{why}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!((text.lines().count(), more.count), (3, 2));
+    assert_eq!((last["level"].as_str(), last["app"].as_str()), (Some("warning"), Some("Dyno")));
+    assert_eq!(last["message"], format!("There may have been more issues. {why}"));
     for bad in [
         "relative.jsonl",
         &dir.path().join("x.txt").to_string_lossy(),

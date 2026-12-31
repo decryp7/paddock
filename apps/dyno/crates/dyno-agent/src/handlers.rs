@@ -694,7 +694,7 @@ fn crashes<T>(
     from: Timestamp,
     to: Timestamp,
 ) -> Result<Reading<dyno_core::issues::Counted<T>>, AgentError> {
-    let read = store.issues_read().map_err(internal)?;
+    let read = store.issues_read(now()).map_err(internal)?;
     let (logs, _) = shared.issues.snapshot();
     Ok(dyno_core::issues::crashes_counted(seen, any, &logs, &read, from, to))
 }

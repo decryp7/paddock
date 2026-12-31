@@ -1,8 +1,13 @@
 //! Which times of the system's logs were read. A time that nobody read has no issues that Dyno knows of, which is not "no issues".
 
 use super::IssueSourceId;
-use crate::time::Timestamp;
+use crate::time::{Timestamp, DAY, MINUTE};
 use serde::{Deserialize, Serialize};
+
+/// A read of a log starts this far before the end of the last one: a log may be written late.
+pub const OVERLAP: i64 = 30 * MINUTE;
+/// How far back the first read of a log goes, and how long a time that could not be read is tried again: a week, whatever hour it is.
+pub const LOOK_BACK: i64 = 8 * DAY;
 
 /// A time without a gap that was read of one log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +64,30 @@ impl ReadTimes {
             .iter()
             .find(|s| s.source == source && s.is_whole && s.from <= from && s.to > from)
             .map_or(from, |s| s.to)
+    }
+
+    /// What of this can be true at `now`. A time that ends later was read when the clock of the computer was ahead, so nobody knows how long
+    /// ago that was: a week of it is read again. Within [`OVERLAP`] the next read makes up for it anyway.
+    #[must_use]
+    pub fn at_most(mut self, now: Timestamp) -> ReadTimes {
+        self.0.retain_mut(|span| {
+            if span.to > now.plus(OVERLAP) {
+                span.to = now.minus(LOOK_BACK);
+            }
+            span.to = span.to.min(now);
+            span.from < span.to
+        });
+        self
+    }
+
+    /// Forgets what was read of the time before `at`: its issues are not at hand.
+    #[must_use]
+    pub fn only_from(mut self, at: Timestamp) -> ReadTimes {
+        self.0.retain_mut(|span| {
+            span.from = span.from.max(at);
+            span.from < span.to
+        });
+        self
     }
 
     /// Forgets what ended before `at`.
@@ -149,6 +178,33 @@ mod tests {
 
         read.forget_before(Timestamp(41));
         assert_eq!(read, ReadTimes::default());
+    }
+
+    /// The clock was ahead when a log was read, and somebody put it right (831).
+    #[test]
+    fn a_time_that_ends_later_than_now_is_read_again() {
+        let now = Timestamp(100 * DAY);
+        let read = |from: i64, to: i64| {
+            let mut read = ReadTimes::default();
+            read.add(MacLog, Timestamp(from), Timestamp(to), true);
+            read.at_most(now).0.first().map(|span| (span.from, span.to))
+        };
+        let since = Timestamp(50 * DAY);
+        assert_eq!(read(50 * DAY, 100 * DAY), Some((since, now)), "it ends now");
+        assert_eq!(read(50 * DAY, 100 * DAY + OVERLAP), Some((since, now)), "a moment ahead");
+        assert_eq!(read(50 * DAY, 101 * DAY), Some((since, now.minus(LOOK_BACK))), "a day ahead");
+        assert_eq!(read(99 * DAY, 101 * DAY), None);
+        assert_eq!(read(100 * DAY + 1, 100 * DAY + 2), None, "it begins later than now");
+    }
+
+    #[test]
+    fn a_time_whose_issues_are_not_at_hand_is_not_known() {
+        let mut read = ReadTimes::default();
+        read.add(MacLog, Timestamp(0), Timestamp(20), true);
+        let read = read.only_from(Timestamp(10));
+        assert_eq!(read.of(&[MacLog], Timestamp(0), Timestamp(10)), Known::Nothing);
+        assert_eq!(read.of(&[MacLog], Timestamp(10), Timestamp(20)), Known::Whole);
+        assert_eq!(read.only_from(Timestamp(20)), ReadTimes::default());
     }
 
     /// A log that was read without a part of it is not nothing, and never all.

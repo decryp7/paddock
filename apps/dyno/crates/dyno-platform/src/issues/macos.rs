@@ -3,11 +3,12 @@
 //! plain-text summary and never logs report contents.
 
 use super::{hours_back, parse_timestamp, timeout_for, ToolRunner};
-use dyno_core::issues::{kind_for_signal, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, NoControl, ReadControl};
+use dyno_core::issues::{kind_for_signal, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, NoControl, ReadControl};
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
-use dyno_core::time::{Timestamp, HOUR};
+use dyno_core::time::{Timestamp, DAY, HOUR};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Most bytes read from one report.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -15,6 +16,9 @@ const MAX_REPORT_BYTES: usize = 512 * 1024;
 const MAX_FILES: usize = 2_000;
 /// Files older than the window by more than this are not opened (the name carries a local time, the file time is exact).
 const SLACK_MS: i64 = 36 * 3_600_000;
+/// So long the system keeps a report at least. Apple doesn't document it. Seen on macOS 27.3, 31 December 2026: it moves a report into
+/// `Retired` within a day, and in four such folders with 580 reports the oldest was between 6 and 8 days old.
+const KEPT: i64 = 7 * DAY;
 
 /// The crash and hang reports in a folder.
 pub struct MacReports {
@@ -40,45 +44,53 @@ impl IssueSource for MacReports {
     }
 
     fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(e) => e,
-            // No folder means nothing has ever crashed (or reports are off): that is a valid, empty answer.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LogRead::all(Vec::new(), since)),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Err(PlatformError::AccessDenied(
-                    "Dyno may not read your crash reports. Allow it in System Settings, Privacy & Security, Files and Folders.".into(),
-                ))
-            }
-            Err(e) => return Err(PlatformError::Failed(format!("The crash reports folder could not be read ({e})."))),
-        };
         let mut unread = Unread::default();
         let mut files = Vec::new();
-        for entry in entries {
-            let Some(entry) = unread.or(entry) else { continue };
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
-                continue;
+        // What was there before this began is still there, as far as anybody knows.
+        let mut begins = until.minus(KEPT);
+        for (n, dir) in [self.dir.clone(), self.dir.join("Retired")].into_iter().enumerate() {
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(e) => e,
+                // No folder means nothing has ever crashed (or reports are off): that is a valid, empty answer.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if n > 0 => {
+                    unread.older = Some(e);
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(PlatformError::AccessDenied(
+                        "Dyno may not read your crash reports. Allow it in System Settings, Privacy & Security, Files and Folders.".into(),
+                    ))
+                }
+                Err(e) => return Err(PlatformError::Failed(format!("The crash reports folder could not be read ({e})."))),
             };
-            if !is_report(&name) {
-                continue;
-            }
-            // Not `entry.metadata()`: a link is judged by the file that it names.
-            let Some(about) = unread.or(std::fs::metadata(&path)) else {
-                continue;
-            };
-            if !about.is_file() {
-                continue;
-            }
-            let Some(changed) = unread.or(about.modified()) else { continue };
-            let since_epoch = changed.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            let at = Timestamp(i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX));
-            if at.plus(SLACK_MS) >= since && at <= until.plus(SLACK_MS) {
-                files.push((at, name, path));
+            for entry in entries {
+                let Some(entry) = unread.or(entry) else { continue };
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                    continue;
+                };
+                if !is_report(&name) {
+                    continue;
+                }
+                // Not `entry.metadata()`: a link is judged by the file that it names.
+                let Some(about) = unread.or(std::fs::metadata(&path)) else {
+                    continue;
+                };
+                if !about.is_file() {
+                    continue;
+                }
+                let Some(changed) = unread.or(about.modified()) else { continue };
+                let at = time_of(changed);
+                begins = begins.min(at);
+                if at.plus(SLACK_MS) >= since && at <= until.plus(SLACK_MS) {
+                    files.push((at, name, path));
+                }
             }
         }
         // The newest: what is left out is as old as possible.
         files.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
-        let from = files.get(MAX_FILES).map_or(since, |(at, ..)| since.max(at.plus(SLACK_MS)));
+        let left_out = files.get(MAX_FILES).map(|(at, ..)| at.plus(SLACK_MS));
         let mut out = Vec::new();
         for (at, name, path) in files.into_iter().take(MAX_FILES) {
             let Some((head, complete)) = unread.or(read_head(&path)) else {
@@ -89,7 +101,7 @@ impl IssueSource for MacReports {
                 Err(NotAReport) => unread.count += 1,
             }
         }
-        Ok(LogRead::all(out, from).without(unread.words()))
+        Ok(LogRead::of(out, since, Begins::At(begins).cut(left_out))?.without(unread.words()))
     }
 }
 
@@ -98,6 +110,8 @@ impl IssueSource for MacReports {
 struct Unread {
     count: usize,
     first: Option<std::io::Error>,
+    /// Of the folder of the older ones.
+    older: Option<std::io::Error>,
 }
 
 impl Unread {
@@ -115,6 +129,9 @@ impl Unread {
     }
 
     fn words(&self) -> Option<String> {
+        if let Some(e) = &self.older {
+            return Some(format!("The folder of the older crash reports could not be read ({e})."));
+        }
         let reports = match self.count {
             0 => return None,
             1 => "One crash report".to_owned(),
@@ -125,6 +142,11 @@ impl Unread {
             None => format!("{reports} could not be understood."),
         })
     }
+}
+
+fn time_of(at: SystemTime) -> Timestamp {
+    let since_epoch = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    Timestamp(i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// What has the name of a report and doesn't begin like one.
@@ -301,12 +323,43 @@ pub const LOG_PREDICATE: &str = "(process == \"kernel\" AND (eventMessage CONTAI
 /// The unified log through `/usr/bin/log show`, run at lower priority (reading a day of log is slow and must not slow the user's work).
 pub struct MacLog {
     runner: Box<dyn ToolRunner>,
+    files: PathBuf,
 }
 
+/// Where the system keeps the messages that `log show` prints, in files of which it removes the oldest when there are too many.
+pub const LOG_FILES: &str = "/var/db/diagnostics/Persist";
+
 impl MacLog {
-    /// A reader running `log` through `runner`.
-    pub fn new(runner: Box<dyn ToolRunner>) -> MacLog {
-        MacLog { runner }
+    /// A reader running `log` through `runner`, of the log that is kept in `files`.
+    pub fn new(runner: Box<dyn ToolRunner>, files: PathBuf) -> MacLog {
+        MacLog { runner, files }
+    }
+
+    /// The log begins with its oldest file. `log show` doesn't tell: a time that the log doesn't have any more looks like a quiet one. A Mac
+    /// under load keeps only some hours (31 December 2026: `log show --last 72h` began at 09:19, as the oldest of 51 files did).
+    fn begins(&self) -> Begins {
+        let of = |name: &str| std::fs::metadata(self.files.join(name)).and_then(|about| about.created());
+        let oldest = std::fs::read_dir(&self.files).and_then(|files| {
+            let mut oldest = None;
+            for file in files {
+                let name = file?.file_name();
+                let Some(name) = name.to_str().filter(|name| name.ends_with(".tracev3")) else {
+                    continue;
+                };
+                match of(name) {
+                    Ok(at) => oldest = Some(oldest.map_or(at, |old: SystemTime| old.min(at))),
+                    // The system has just removed it.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(oldest)
+        });
+        match oldest {
+            Ok(Some(at)) => Begins::At(time_of(at)),
+            Ok(None) => Begins::NotKnown("How far the system log goes back is not known: its folder has no log file.".into()),
+            Err(e) => Begins::NotKnown(format!("How far the system log goes back could not be read ({e}).")),
+        }
     }
 }
 
@@ -329,8 +382,14 @@ impl IssueSource for MacLog {
 
     /// Streams `log show`: every record parsed so far is reported, and Cancel kills the child process at once.
     fn read_controlled(&self, since: Timestamp, until: Timestamp, control: &dyn ReadControl) -> Result<LogRead, PlatformError> {
-        let hours = hours_back(since, until).min(MAX_HOURS);
         let since = since.max(until.minus(self.reaches_back()));
+        let begins = self.begins();
+        // Nothing is asked for from before the log begins: that only takes time.
+        let first = match begins {
+            Begins::At(at) => since.max(at),
+            Begins::NotKnown(_) => since,
+        };
+        let hours = hours_back(first, until);
         let args: Vec<String> = ["show", "--last"]
             .iter()
             .map(|s| s.to_string())
@@ -361,7 +420,7 @@ impl IssueSource for MacLog {
             return Err(PlatformError::Failed(not_understood("log")));
         }
         let missing = (unread > 0).then(|| format!("{unread} of {records} records could not be understood."));
-        Ok(LogRead::all(out, since).without(missing))
+        Ok(LogRead::of(out, since, begins)?.without(missing))
     }
 }
 
@@ -683,7 +742,10 @@ mod tests {
         // The report's own time decides inside the slack: a window just after it finds nothing.
         assert!(src.read(day.plus(120_000), day.plus(240_000)).unwrap().issues.is_empty());
         let missing = MacReports::new(dir.path().join("nope"));
-        assert_eq!(missing.read(Timestamp(0), day).unwrap(), LogRead::all(vec![], Timestamp(0)));
+        assert_eq!(
+            missing.read(Timestamp(0), day),
+            LogRead::of(vec![], Timestamp(0), Begins::At(day.minus(KEPT)))
+        );
         // One that is there and can't be understood is said. One of another day is none of this time.
         let broken = dir.path().join("b-2026-10-22-204857.ips");
         std::fs::write(&broken, "half").unwrap();
@@ -699,6 +761,37 @@ mod tests {
         assert_eq!(
             src.read(day.plus(10 * 86_400_000), day.plus(11 * 86_400_000)).unwrap().missing,
             None
+        );
+    }
+
+    /// macOS moves a report into `Retired` within a day, and removes it after about a week.
+    #[test]
+    fn reports_that_the_system_put_aside_are_read_too_and_older_ones_are_gone() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let day = parse_timestamp("2026-10-22T12:48:57Z").unwrap();
+        let aside = dir.path().join("Retired");
+        std::fs::create_dir(&aside).unwrap();
+        let src = MacReports::new(dir.path().to_path_buf());
+        let read = || src.read(day.minus(20 * DAY), day.plus(1000)).unwrap();
+        assert_eq!(
+            (read().issues.len(), read().from),
+            (0, day.plus(1000).minus(KEPT)),
+            "a Mac without a crash"
+        );
+        let report = |at: Timestamp| {
+            let file = aside.join(format!("Mail-{}.hang", at.millis()));
+            std::fs::write(&file, "").unwrap();
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at.millis() as u64))
+                .unwrap();
+        };
+        report(day);
+        assert_eq!((read().issues.len(), read().from), (1, day.plus(1000).minus(KEPT)));
+        report(day.minus(10 * DAY));
+        assert_eq!(
+            (read().issues.len(), read().from),
+            (2, day.minus(10 * DAY)),
+            "this Mac keeps them longer"
         );
     }
 
@@ -781,6 +874,56 @@ mod tests {
         assert_eq!(bad.at.millis() % 1000, 123);
     }
 
+    /// The folder of the system log, with a file that was made at each of these times. Only macOS can set that; elsewhere they are new.
+    fn log_files(made: &[Timestamp]) -> paddock_testkit::PrivateTemp {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        for (n, at) in made.iter().enumerate() {
+            let file = std::fs::File::create(dir.path().join(format!("{n:016x}.tracev3"))).unwrap();
+            // Setting an earlier time of change moves the time of making back too (APFS, HFS+).
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at.millis() as u64))
+                .unwrap();
+        }
+        dir
+    }
+
+    /// 832: `log show` prints what is there, whatever time it was asked for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_log_begins_with_its_oldest_file() {
+        let t = parse_timestamp("2026-10-22T12:48:57Z").unwrap();
+        let end = r#"{"count":0,"finished":1}"#.to_owned();
+        let event = |ago| {
+            let at = dyno_core::issues::rfc3339(t.minus(ago));
+            format!(r#"{{"processImagePath":"/kernel","eventMessage":"disk3: I/O error.","timestamp":"{at}"}}"#)
+        };
+        let read = |files: &Path, answer: String| {
+            let runner = std::sync::Arc::new(Scripted::new(vec![Ok(answer)]));
+            struct Shared(std::sync::Arc<Scripted>);
+            impl ToolRunner for Shared {
+                fn run_tool(&self, tool: &crate::runner::Tool, t: std::time::Duration) -> Result<crate::runner::ToolOutput, PlatformError> {
+                    self.0.run_tool(tool, t)
+                }
+            }
+            let read = MacLog::new(Box::new(Shared(runner.clone())), files.into()).read(t.minus(2 * DAY), t);
+            let asked = runner.calls.lock().unwrap()[0].1[2].clone();
+            (read, asked)
+        };
+        let files = log_files(&[t.minus(3 * HOUR), t.minus(5 * HOUR), t.minus(HOUR)]);
+        std::fs::write(files.path().join("other"), "").unwrap();
+        let (now, asked) = read(files.path(), end.clone());
+        let now = now.unwrap();
+        assert_eq!((now.from, now.missing), (t.minus(5 * HOUR), None));
+        assert_eq!(asked, "5h", "nothing is asked for from before it");
+        // Nobody can say where it begins: with the first event that was found, or nothing was read.
+        let nothing = files.path().join("nope");
+        let (now, asked) = read(&nothing, event(HOUR));
+        let now = now.unwrap();
+        assert_eq!((now.from, asked.as_str()), (t.minus(HOUR), "48h"));
+        assert!(now.missing.unwrap().contains("goes back could not be read"));
+        let (now, _) = read(&nothing, end);
+        assert!(matches!(now, Err(PlatformError::Failed(why)) if why.contains("goes back could not be read")));
+    }
+
     #[test]
     fn the_log_reader_asks_for_a_niced_bounded_read_and_reports_failures() {
         let line = serde_json::json!({
@@ -791,6 +934,8 @@ mod tests {
         })
         .to_string();
         let t = parse_timestamp("2026-10-22T12:48:57Z").unwrap();
+        // An old file, so that all of the time is asked for.
+        let files = log_files(&[t.minus(9 * DAY)]);
         let runner = Scripted::new(vec![
             Ok(format!("{line}\n{line}\ngarbage\n")),
             Err(PlatformError::Timeout("log did not finish within 120 s.".into())),
@@ -804,7 +949,7 @@ mod tests {
                 self.0.run_tool(tool, t)
             }
         }
-        let log = MacLog::new(Box::new(Shared(calls.clone())));
+        let log = MacLog::new(Box::new(Shared(calls.clone())), files.path().into());
         let got = log.read(t.minus(3_600_000), t.plus(1_000)).unwrap();
         assert_eq!(got.issues.len(), 1, "the same event twice is one issue");
         assert_eq!(got.missing.as_deref(), Some("1 of 3 records could not be understood."));
@@ -821,8 +966,8 @@ mod tests {
         assert_eq!(timeout, std::time::Duration::from_secs(120));
         let quiet = log.read(t.minus(8 * 86_400_000), t).unwrap();
         assert_eq!(
-            quiet,
-            LogRead::all(vec![], t.minus(3 * 86_400_000)),
+            Ok(quiet),
+            LogRead::of(vec![], t.minus(3 * 86_400_000), Begins::At(Timestamp(0))),
             "it looked at three days of eight"
         );
         assert!(log.read(t.minus(1), t).is_err(), "not one line is a record");
@@ -860,7 +1005,7 @@ mod tests {
             }
         }
         let control = Count(Default::default(), AtomicU64::new(0));
-        let got = MacLog::new(Box::new(One(text)))
+        let got = MacLog::new(Box::new(One(text)), log_files(&[Timestamp(0)]).path().into())
             .read_controlled(t.minus(3_600_000), t, &control)
             .unwrap();
         assert!(got.issues.is_empty());
@@ -869,6 +1014,6 @@ mod tests {
         assert!(seen.len() >= 4, "{seen:?}");
         assert!(seen.windows(2).all(|w| w[0] <= w[1]), "never backwards: {seen:?}");
         assert_eq!(seen.last(), Some(&200));
-        assert!(MacLog::new(Box::new(One(String::new()))).controllable());
+        assert!(MacLog::new(Box::new(One(String::new())), PathBuf::new()).controllable());
     }
 }

@@ -4,7 +4,7 @@
 //! the query and the classification.
 
 use super::{timeout_for, ToolRunner};
-use dyno_core::issues::{why_unread, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
+use dyno_core::issues::{why_unread, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::time::Timestamp;
@@ -197,6 +197,22 @@ impl WindowsEvents {
     }
 }
 
+impl WindowsEvents {
+    /// Where a channel begins: with its oldest event of any kind. Windows overwrites the oldest ones when the log is full.
+    fn begins(&self, channel: &str) -> Begins {
+        let args = ["qe", channel, "/c:1", "/rd:false", "/f:RenderedXml"].map(str::to_owned);
+        let oldest = match self.runner.run("wevtutil.exe", &args, timeout_for(1)) {
+            Ok(text) => parse_events(&text),
+            Err(e) => Err(why_unread(&e)),
+        };
+        match oldest {
+            Ok(Events { oldest: Some(at), .. }) => Begins::At(at),
+            Ok(_) => Begins::NotKnown(format!("The {channel} log is empty, and nobody knows since when.")),
+            Err(why) => Begins::NotKnown(format!("How far the {channel} log goes back is not known: {why}")),
+        }
+    }
+}
+
 impl IssueSource for WindowsEvents {
     fn id(&self) -> IssueSourceId {
         IssueSourceId::WindowsEvents
@@ -206,15 +222,13 @@ impl IssueSource for WindowsEvents {
         let ms = until.since(since).max(1) + 60_000;
         let hours = super::hours_back(since, until);
         let mut out = Vec::new();
-        let mut from = since;
+        let mut from: Option<Timestamp> = None;
         let mut missing = Vec::new();
         let mut failure: Option<PlatformError> = None;
-        let mut is_read = false;
         for channel in channels() {
             match self.channel(channel, ms, hours) {
                 Ok(None) => {}
                 Ok(Some(events)) => {
-                    is_read = true;
                     if events.unread > 0 {
                         missing.push(format!(
                             "{} of {} events of the {channel} log could not be understood.",
@@ -222,10 +236,14 @@ impl IssueSource for WindowsEvents {
                         ));
                     }
                     // As many as were asked for: older ones were left out.
-                    if let Some(oldest) = events.oldest.filter(|_| events.count >= MAX_EVENTS) {
-                        from = from.max(Timestamp(oldest.millis() + 1));
-                    }
-                    out.extend(events.issues.into_iter().filter(|i| i.at >= since && i.at <= until));
+                    let full = events.oldest.filter(|_| events.count >= MAX_EVENTS);
+                    let begins = self.begins(channel).cut(full.map(|oldest| oldest.plus(1)));
+                    let issues: Vec<Issue> = events.issues.into_iter().filter(|i| i.at >= since && i.at <= until).collect();
+                    let (known, why) = begins.known(&issues);
+                    missing.extend(why);
+                    // A channel of which nothing is known makes the others no shorter: that it is missing is said.
+                    from = from.max(known);
+                    out.extend(issues);
                 }
                 Err(e) => {
                     log::warn!(Channel = channel; "the event log could not be read: {e}");
@@ -239,10 +257,12 @@ impl IssueSource for WindowsEvents {
                 }
             }
         }
-        if !is_read {
-            return Err(failure.unwrap_or_else(|| PlatformError::Failed("This Windows has none of the event logs that Dyno reads.".into())));
-        }
-        Ok(LogRead::all(out, from).without((!missing.is_empty()).then(|| missing.join(" "))))
+        let missing = (!missing.is_empty()).then(|| missing.join(" "));
+        let Some(from) = from else {
+            let nothing = || missing.unwrap_or_else(|| "This Windows has none of the event logs that Dyno reads.".into());
+            return Err(failure.unwrap_or_else(|| PlatformError::Failed(nothing())));
+        };
+        Ok(LogRead::of(out, since, Begins::At(from))?.without(missing))
     }
 }
 
@@ -640,20 +660,62 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         (WindowsEvents::new(Box::new(Shared(s.clone()))), s)
     }
 
+    /// The oldest event of a log, as `/c:1 /rd:false` gives it.
+    fn oldest(at: &str) -> Result<String, PlatformError> {
+        Ok(format!(
+            "<Event xmlns='x'><System><Provider Name='Any'/><EventID>1</EventID><TimeCreated SystemTime='{at}'/></System></Event>"
+        ))
+    }
+
+    fn old() -> Result<String, PlatformError> {
+        oldest("2026-01-01T00:00:00Z")
+    }
+
+    /// 832: Windows overwrites the oldest events of a full log, and an answer doesn't show it.
+    #[test]
+    fn a_log_begins_with_its_oldest_event() {
+        let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
+        let read = |answers| reader(answers).0.read(t.minus(DAY), t.plus(HOUR));
+        let none = || Ok(String::new());
+        let late = read(vec![none(), old(), none(), oldest("2026-10-22T08:11:12Z"), none(), old()]).unwrap();
+        assert_eq!(
+            (late.from, late.missing),
+            (t.minus(2 * HOUR), None),
+            "one of them was read from then on only"
+        );
+        // An empty log: nobody knows whether it was always empty.
+        let empty = read(vec![none(), old(), none(), old(), none(), none()]).unwrap();
+        assert_eq!(empty.from, t.minus(DAY));
+        assert!(empty.missing.unwrap().contains("WindowsUpdateClient/Operational log is empty"));
+        let refusal = read(vec![none(), refused(), none(), old(), none(), old()]).unwrap();
+        assert!(refusal
+            .missing
+            .unwrap()
+            .contains("How far the Application log goes back is not known: "));
+        // What was found is known, and nothing before it.
+        let crash = read(vec![Ok(CRASH.into()), refused(), none(), none(), none(), none()]).unwrap();
+        assert_eq!((crash.from, crash.missing.is_some()), (crash.issues[0].at, true));
+        assert!(
+            read(vec![none(), none(), none(), none(), none(), none()]).is_err(),
+            "nothing was read"
+        );
+    }
+
     #[test]
     fn a_read_queries_each_channel_and_keeps_events_in_the_window() {
         let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
-        let (r, calls) = reader(vec![Ok(CRASH.into()), Ok(SERVICE.into()), Ok(String::new())]);
+        let (r, calls) = reader(vec![Ok(CRASH.into()), old(), Ok(SERVICE.into()), old(), Ok(String::new()), old()]);
         let got = r.read(t.minus(DAY), t.plus(HOUR)).unwrap();
         assert_eq!((got.issues.len(), got.from, got.missing), (2, t.minus(DAY), None));
         let got = got.issues;
         assert!(got[0].at >= got[1].at, "newest first");
         let calls = calls.calls.lock().unwrap();
-        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.len(), 6, "each channel is asked for its oldest event too");
+        assert_eq!(calls[1].1, ["qe", "Application", "/c:1", "/rd:false", "/f:RenderedXml"]);
         assert_eq!(calls[0].0, "wevtutil.exe");
         assert!(calls[0].1.contains(&"/f:RenderedXml".to_string()) && calls[0].1.contains(&"/rd:true".to_string()));
         // A window that excludes them returns nothing.
-        let (r, _) = reader(vec![Ok(CRASH.into()), Ok(SERVICE.into()), Ok(String::new())]);
+        let (r, _) = reader(vec![Ok(CRASH.into()), old(), Ok(SERVICE.into()), old(), Ok(String::new()), old()]);
         assert!(r.read(t.plus(DAY), t.plus(2 * DAY)).unwrap().issues.is_empty());
     }
 
@@ -677,7 +739,9 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         let read = |answers| reader(answers).0.read(t.minus(DAY), t.plus(HOUR));
         let absent = read(vec![
             Ok(CRASH.into()),
+            old(),
             Ok(String::new()),
+            old(),
             not_there(),
             Ok("Application\r\nSystem\r\n".into()),
         ])
@@ -685,12 +749,19 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         assert_eq!((absent.issues.len(), absent.missing), (1, None));
         // One channel is readable: what the other would have told is not known.
         for names in [Ok(NAMES.into()), refused(), Ok(String::new())] {
-            let part = read(vec![Ok(CRASH.into()), refused(), names, Ok(String::new())]).unwrap();
+            let part = read(vec![Ok(CRASH.into()), old(), refused(), names, Ok(String::new()), old()]).unwrap();
             assert_eq!(part.issues.len(), 1);
             let missing = part.missing.unwrap();
             assert!(missing.starts_with("The System log could not be read:"), "{missing}");
         }
-        let garbled = read(vec![Ok(format!("{CRASH}<Event garbage")), Ok("garbage".into()), Ok(String::new())]).unwrap();
+        let garbled = read(vec![
+            Ok(format!("{CRASH}<Event garbage")),
+            old(),
+            Ok("garbage".into()),
+            Ok(String::new()),
+            old(),
+        ])
+        .unwrap();
         let missing = garbled.missing.unwrap();
         assert!(
             missing.contains("1 of 2 events of the Application log") && missing.contains("The System log could not be read"),
@@ -721,7 +792,14 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
     #[test]
     fn a_full_answer_covers_a_shorter_time() {
         let t = super::super::parse_timestamp("2026-10-22T10:11:12Z").unwrap();
-        let (r, _) = reader(vec![Ok(CRASH.repeat(MAX_EVENTS)), Ok(String::new()), Ok(String::new())]);
+        let (r, _) = reader(vec![
+            Ok(CRASH.repeat(MAX_EVENTS)),
+            old(),
+            Ok(String::new()),
+            old(),
+            Ok(String::new()),
+            old(),
+        ]);
         let read = r.read(t.minus(DAY), t.plus(HOUR)).unwrap();
         assert_eq!(read.from, read.issues[0].at.plus(1), "there may be more as old as the oldest");
     }
@@ -733,5 +811,18 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         let runner = crate::runner::SystemRunner;
         assert_eq!(has_channel(&runner, "System"), Ok(true));
         assert_eq!(has_channel(&runner, "No-Such-Channel/Operational"), Ok(false));
+    }
+
+    /// The oldest event of the logs that every Windows writes, from the real tool. Nothing of it is printed but the time.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_logs_begin_with_an_event() {
+        let events = WindowsEvents::new(Box::new(crate::runner::SystemRunner));
+        for channel in channels() {
+            println!("{channel} begins {:?}", events.begins(channel));
+        }
+        for channel in ["Application", "System"] {
+            assert!(matches!(events.begins(channel), Begins::At(at) if at.millis() > 0), "{channel}");
+        }
     }
 }

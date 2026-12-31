@@ -8,7 +8,7 @@ use dyno_agent::cli::{ask, connect, run_job};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
 use dyno_core::extras::files::{FinderMode, FinderQuery};
-use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, LogRead, ReadControl};
+use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, LogRead, ReadControl};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{ErrorCode, Message, Reply, Request};
@@ -70,7 +70,7 @@ impl IssueSource for Slow {
     }
     fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
         self.gate.pass();
-        Ok(LogRead::all(self.issues.clone(), since))
+        LogRead::of(self.issues.clone(), since, Begins::At(since))
     }
 }
 
@@ -666,7 +666,7 @@ impl IssueSource for ClassProbe {
     fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
         let thread = std::thread::current().name().map(str::to_string);
         self.0.lock().unwrap().push((thread, dyno_platform::priority::current_qos_class()));
-        Ok(LogRead::all(Vec::new(), since))
+        LogRead::of(Vec::new(), since, Begins::At(since))
     }
 }
 

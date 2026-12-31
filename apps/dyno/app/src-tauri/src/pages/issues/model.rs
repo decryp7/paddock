@@ -182,7 +182,7 @@ pub(super) fn trend(read: &IssuesOverview, region: &Region) -> Option<String> {
 fn counted(read: &IssuesOverview, region: &Region) -> String {
     let (days, now, before) = (read.days, read.trend.current, read.trend.previous);
     let many = count(now.into(), "issue", "issues", region);
-    if !read.trend.is_whole {
+    if read.trend.left_out.is_some() {
         return match now {
             0 => format!("No issue in {days} days in what was read"),
             _ => format!("At least {many} in {days} days"),
@@ -230,7 +230,7 @@ pub(super) fn empty(read: &IssuesOverview, look: &Look, region: &Region) -> (&'s
         ("nothing-matches", title, "Clear the search or the filter to see all of them.")
     } else if let Some(why) = nothing_read(read) {
         ("nothing-read", "Nobody knows whether there were issues".into(), why)
-    } else if read.trend.is_whole {
+    } else if read.trend.left_out.is_none() {
         let title = format!("No issues in the last {} days", read.days);
         ("no-issues", title, "The system logged no crash and no other problem.")
     } else {
@@ -265,7 +265,7 @@ pub(super) fn was_read(read: &IssuesOverview, region: &Region) -> (Tone, String)
     };
     if read.sources.is_empty() {
         (Tone::Warning, "There is no log to read on this system.".into())
-    } else if read.trend.is_whole {
+    } else if read.trend.left_out.is_none() {
         let many = many("no issues");
         (Tone::Good, format!("Read the system logs: {many} in the last {days} days."))
     } else if has_all_logs(read) {
@@ -285,11 +285,9 @@ pub(super) fn was_read(read: &IssuesOverview, region: &Region) -> (Tone, String)
 pub(super) fn was_saved(file: &SavedIssues, region: &Region) -> (Tone, String) {
     let many = count(file.count.into(), "issue", "issues", region);
     let saved = format!("Saved {many} to {}", file.path);
-    if file.is_whole {
-        (Tone::Good, saved)
-    } else {
-        let words = format!("{saved}. There may be more: Dyno has not read all of the logs for these days.");
-        (Tone::Warning, words)
+    match &file.left_out {
+        None => (Tone::Good, saved),
+        Some(why) => (Tone::Warning, format!("{saved}. There may be more. {why}")),
     }
 }
 

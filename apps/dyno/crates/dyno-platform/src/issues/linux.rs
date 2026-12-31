@@ -5,7 +5,7 @@
 use super::{hours_back, timeout_for, ToolRunner};
 use crate::runner::{tool, ToolOutput};
 use dyno_core::grouping::file_name;
-use dyno_core::issues::{kind_for_signal, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
+use dyno_core::issues::{kind_for_signal, why_unread, Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
 use dyno_core::time::{Timestamp, HOUR};
@@ -160,6 +160,44 @@ fn journals(said: &str) -> Result<Journals, PlatformError> {
     )))
 }
 
+/// What `journalctl` says of the files that it can read: what is missing of them, and where they begin. Its other answers say neither: a time
+/// that the journal doesn't have any more looks like a quiet one, and with `-o json` it keeps quiet about messages that this account may not
+/// see (systemd, `journalctl.c`: that output sets `arg_quiet`).
+fn about_files(runner: &dyn ToolRunner) -> Result<(Option<String>, Begins), PlatformError> {
+    let about = runner.run_tool(&tool("journalctl", &["--no-pager", "--header"]), Duration::from_secs(60))?;
+    match journals(&about.error)? {
+        _ if !about.ok => Err(failed("journalctl", &about)),
+        Journals::PartRead(why) => Ok((Some(why), files_begin(&about.stdout))),
+        Journals::AllRead => Ok((None, files_begin(&about.stdout))),
+    }
+}
+
+/// Where the journal begins, from `journalctl --header`: with the first message of the oldest file of the system. An account that sees only
+/// its own messages has files of its own. Each file has the lines `File path: <path>` and `Head realtime timestamp: <words> (<hexadecimal
+/// microseconds>)`, the number 0 when it is empty (systemd v249 and v255, `journal_file_print_header`). Pure.
+pub fn files_begin(header: &str) -> Begins {
+    let mut is_of_system = false;
+    let mut oldest: [Option<i64>; 2] = [None, None];
+    for line in header.lines() {
+        if let Some(path) = line.trim().strip_prefix("File path: ") {
+            is_of_system = file_name(path).starts_with("system");
+        } else if let Some(at) = line.trim().strip_prefix("Head realtime timestamp: ") {
+            let micros = at.rsplit_once('(').and_then(|(_, hex)| hex.strip_suffix(')'));
+            let Some(micros) = micros.and_then(|hex| i64::from_str_radix(hex, 16).ok()) else {
+                return Begins::NotKnown(not_understood("journalctl --header"));
+            };
+            let oldest = &mut oldest[usize::from(!is_of_system)];
+            if micros > 0 {
+                *oldest = Some(oldest.map_or(micros, |old| old.min(micros)));
+            }
+        }
+    }
+    match oldest[0].or(oldest[1]) {
+        Some(micros) => Begins::At(Timestamp(micros / 1000)),
+        None => Begins::NotKnown("How far the journal goes back is not known: it told of no file with a message.".into()),
+    }
+}
+
 /// The end of a tool that failed.
 fn failed(name: &str, out: &ToolOutput) -> PlatformError {
     let why = if out.error.is_empty() { "no message" } else { out.error.as_str() };
@@ -188,16 +226,7 @@ impl IssueSource for Journal {
     }
 
     fn read(&self, since: Timestamp, until: Timestamp) -> Result<LogRead, PlatformError> {
-        // With `-o json` journalctl keeps quiet about messages that this account may not see (systemd, `journalctl.c`: that output sets
-        // `arg_quiet`), so it is asked without it first, for no message at all.
-        let about = self
-            .runner
-            .run_tool(&tool("journalctl", &["--no-pager", "--lines=0"]), Duration::from_secs(60))?;
-        let mut missing = match journals(&about.error)? {
-            _ if !about.ok => return Err(failed("journalctl", &about)),
-            Journals::PartRead(why) => Some(why),
-            Journals::AllRead => None,
-        };
+        let (mut missing, begins) = about_files(self.runner.as_ref())?;
         let hours = hours_back(since, until).min(JOURNAL_HOURS);
         let since = since.max(until.minus(self.reaches_back()));
         let ask = tool(
@@ -231,13 +260,13 @@ impl IssueSource for Journal {
         }
         // As many as were asked for: older ones were left out.
         let oldest = records.iter().map(|r| r.at).min().filter(|_| lines.len() >= MAX_RECORDS);
-        let from = oldest.map_or(since, |oldest| since.max(Timestamp(oldest.millis() + 1)));
+        let begins = begins.cut(oldest.map(|oldest| oldest.plus(1)));
         let issues = records
             .into_iter()
             .filter_map(|r| r.issue)
             .filter(|i| i.at >= since && i.at <= until)
             .collect();
-        Ok(LogRead::all(issues, from).without(missing))
+        Ok(LogRead::of(issues, since, begins)?.without(missing))
     }
 }
 
@@ -331,11 +360,20 @@ impl IssueSource for Coredumps {
             Journals::PartRead(why) => Some(why),
             Journals::AllRead => None,
         };
+        // The list is made from the journal, and goes back as far as that.
+        let begins = |missing: &mut Option<String>| match about_files(self.runner.as_ref()) {
+            Ok((part, begins)) => {
+                *missing = missing.take().or(part);
+                begins
+            }
+            Err(e) => Begins::NotKnown(format!("How far the list goes back is not known: {}", why_unread(&e))),
+        };
         if out.stdout.trim().is_empty() {
             // It ends with 1 and says so when there is nothing to list; only the first line is known, and that may be about the rights.
             let words = ["No coredumps found", "not seeing messages", "ignoring file"];
             return if words.iter().any(|w| out.error.contains(w)) {
-                Ok(LogRead::all(Vec::new(), since).without(missing))
+                let begins = begins(&mut missing);
+                Ok(LogRead::of(Vec::new(), since, begins)?.without(missing))
             } else {
                 Err(failed("coredumpctl", &out))
             };
@@ -348,7 +386,8 @@ impl IssueSource for Coredumps {
             missing.get_or_insert(format!("{unread} of {} core dumps could not be understood.", issues.len() + unread));
         }
         let issues = issues.into_iter().filter(|i| i.at >= since && i.at <= until).collect();
-        Ok(LogRead::all(issues, since).without(missing))
+        let begins = begins(&mut missing);
+        Ok(LogRead::of(issues, since, begins)?.without(missing))
     }
 }
 
@@ -488,8 +527,11 @@ mod tests {
     }
 
     const T: Timestamp = Timestamp(1_761_127_872_123);
-    /// What `journalctl --lines=0` prints when this account may read every file (systemd 255).
-    const ALL: (bool, &str, &str) = (true, "-- No entries --\n", "");
+    /// The lines of `journalctl --header` that count, as systemd v249 and v255 print them for each file. The first message of the system's
+    /// oldest file is of 1 October 2025, 00:00 UTC, before all that is asked for here.
+    const FILES: &str = "File path: /var/log/journal/0a/user-1000.journal\nState: ONLINE\nHead realtime timestamp: Mon 2025-09-01 00:00:00 UTC (63db20d7c8000)\n\nFile path: /var/log/journal/0a/system.journal\nState: ONLINE\nHead realtime timestamp: Mon 2025-10-20 00:00:00 UTC (6418bc3b5e000)\n\nFile path: /var/log/journal/0a/system@00-1.journal\nState: ARCHIVED\nHead realtime timestamp: Wed 2025-10-01 00:00:00 UTC (6400d8cb9c000)\nTail realtime timestamp: Mon 2025-10-20 00:00:00 UTC (6418bc3b5e000)\n";
+    /// This account may read every file.
+    const ALL: (bool, &str, &str) = (true, FILES, "");
 
     #[test]
     fn the_journal_reader_keeps_the_window_and_asks_for_the_rights_first() {
@@ -502,7 +544,7 @@ mod tests {
         assert!(j.read(T.plus(10_000), T.plus(20_000)).unwrap().issues.is_empty());
         let asked = runner.1.lock().unwrap();
         // With `-o json` it wouldn't say what it leaves out.
-        assert_eq!(asked[0].args, ["--no-pager", "--lines=0"]);
+        assert_eq!(asked[0].args, ["--no-pager", "--header"]);
         assert!(
             asked[1].args.iter().any(|a| a.starts_with("--grep=")) && asked[1].args.contains(&"--since=-1h".to_string()),
             "{asked:?}"
@@ -516,7 +558,7 @@ mod tests {
         let read = Journal::new(Box::new(says(&[ALL, (false, "", "")]))).read(T.minus(20 * 24 * HOUR), T);
         assert_eq!(
             read,
-            Ok(LogRead::all(vec![], T.minus(14 * 24 * HOUR))),
+            LogRead::of(vec![], T.minus(14 * 24 * HOUR), Begins::At(Timestamp(0))),
             "it looked at 14 days of 20"
         );
     }
@@ -527,13 +569,13 @@ mod tests {
         let long = format!("{line}\n{}", r#"{"MESSAGE":null,"__REALTIME_TIMESTAMP":"1761127872123456"}"#);
         let damaged = "Journal file /var/log/journal/x/system.journal corrupted, ignoring file.";
         for (answers, issues, missing) in [
-            ([(true, "", HINT), (true, &line, "")], 1, "sees only its own messages"),
-            ([(true, "", HINT), (false, "", "")], 0, "systemd-journal group"),
-            ([(true, "", damaged), (true, &line, damaged)], 1, "could not be read"),
-            ([(true, "", damaged), (false, "", damaged)], 0, "could not be read"),
+            ([(true, FILES, HINT), (true, &line, "")], 1, "sees only its own messages"),
+            ([(true, FILES, HINT), (false, "", "")], 0, "systemd-journal group"),
+            ([(true, FILES, damaged), (true, &line, damaged)], 1, "could not be read"),
+            ([(true, FILES, damaged), (false, "", damaged)], 0, "could not be read"),
             (
                 [
-                    (true, "", "Failed to search journal ACL: No such file or directory"),
+                    (true, FILES, "Failed to search journal ACL: No such file or directory"),
                     (true, &line, ""),
                 ],
                 1,
@@ -557,6 +599,44 @@ mod tests {
             let e = Journal::new(Box::new(says(&answers))).read(T.minus(1000), T).unwrap_err();
             assert!(e.to_string().contains(why), "{e}");
         }
+    }
+
+    /// 832: the journal removes its oldest files, and an answer doesn't show it.
+    #[test]
+    fn the_journal_begins_with_the_first_message_of_the_systems_oldest_file() {
+        let at = |header: &str| match files_begin(header) {
+            Begins::At(at) => Ok(at.millis()),
+            Begins::NotKnown(why) => Err(why),
+        };
+        let oldest = i64::from_str_radix("6400d8cb9c000", 16).unwrap() / 1000;
+        assert_eq!(at(FILES), Ok(oldest), "not the file of one account");
+        let own = "File path: /x/user-1000.journal\nHead realtime timestamp: a day (2710)\n";
+        assert_eq!(at(own), Ok(10), "all that this account may see");
+        let empty = "File path: /x/system.journal\nHead realtime timestamp:  ---  (0)\n";
+        assert_eq!(at(&format!("{own}{empty}")), Ok(10));
+        for nothing in ["", empty] {
+            assert!(at(nothing).unwrap_err().contains("goes back is not known"));
+        }
+        assert!(at("File path: /x/system.journal\nHead realtime timestamp: yesterday\n").is_err());
+
+        let line = entry("blk_update_request: I/O error, dev sda", 1_761_127_872_123_456, None);
+        let began = format!(
+            "File path: /x/system.journal\nHead realtime timestamp: a day ({:x})\n",
+            (T.millis() - 500) * 1000
+        );
+        let began = (true, began.as_str(), "");
+        let journal = |answers: &[(bool, &str, &str)]| Journal::new(Box::new(says(answers))).read(T.minus(HOUR), T);
+        assert_eq!(journal(&[began, (false, "", "")]).unwrap().from, T.minus(500));
+        let unknown = (true, "", "");
+        let found = journal(&[unknown, (true, &line, "")]).unwrap();
+        assert_eq!((found.from, found.missing.is_some()), (T, true), "from the first that was found");
+        assert!(journal(&[unknown, (false, "", "")]).is_err(), "nothing was read");
+
+        let none = (false, "", "No coredumps found.");
+        let dumps = |answers: &[(bool, &str, &str)]| Coredumps::new(Box::new(says(answers))).read(T.minus(HOUR), T);
+        assert_eq!(dumps(&[none, began]).unwrap().from, T.minus(500), "the list is of the journal");
+        let refused = (false, "", "No journal files were opened due to insufficient permissions.");
+        assert!(dumps(&[none, refused]).is_err(), "nobody knows how far it goes back");
     }
 
     #[test]
@@ -585,7 +665,9 @@ mod tests {
             ((true, json, HINT), 1, Some("sees only its own")),
             ((true, some_unread, ""), 1, Some("1 of 2 core dumps")),
         ] {
-            let read = Coredumps::new(Box::new(says(&[answer]))).read(T.minus(1000), T.plus(1000)).unwrap();
+            let read = Coredumps::new(Box::new(says(&[answer, ALL])))
+                .read(T.minus(1000), T.plus(1000))
+                .unwrap();
             assert_eq!(read.issues.len(), issues, "{answer:?}");
             assert_eq!(read.missing.is_some(), missing.is_some(), "{read:?}");
             assert!(missing.is_none_or(|words| read.missing.unwrap().contains(words)));

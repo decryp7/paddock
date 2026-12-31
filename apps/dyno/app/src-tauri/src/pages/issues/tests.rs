@@ -110,7 +110,7 @@ fn no_number_when_no_log_could_be_read() {
 fn a_refusal_takes_nothing_away_that_was_read() {
     let mut read = whole(&[]);
     read.sources = LOGS.map(|source| log(source, refused())).into();
-    read.trend.is_whole = false;
+    read.trend.left_out = Some("made up".into());
     assert_eq!(
         score(&read),
         Score::Is("At most 100 of 100".into(), "Stable, as far as the logs could be read".into())
@@ -392,19 +392,22 @@ fn an_issue_is_told_by_what_the_system_said() {
 
 #[test]
 fn a_saved_file_is_named() {
-    let of = |count, is_whole| {
+    let of = |count, left_out: Option<&str>| {
         let file = SavedIssues {
             path: "/made/up.jsonl".into(),
             count,
             bytes: 9,
-            is_whole,
+            left_out: left_out.map(str::to_owned),
         };
         let (tone, words) = was_saved(&file, &british());
         (tone, plain(&words))
     };
-    assert_eq!(of(2, true), (Tone::Good, "Saved 2 issues to /made/up.jsonl".into()));
-    let more = "There may be more: Dyno has not read all of the logs for these days.";
-    assert_eq!(of(0, false), (Tone::Warning, format!("Saved 0 issues to /made/up.jsonl. {more}")));
+    assert_eq!(of(2, None), (Tone::Good, "Saved 2 issues to /made/up.jsonl".into()));
+    let why = "System journal: Not allowed.";
+    assert_eq!(
+        of(0, Some(why)),
+        (Tone::Warning, format!("Saved 0 issues to /made/up.jsonl. There may be more. {why}"))
+    );
 }
 
 fn program(name: &str) -> UnusualItem {
@@ -513,7 +516,7 @@ mod in_a_window {
     use crate::app::tests::Stage;
     use crate::data::Asked;
     use crate::dto::CommandError;
-    use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, LogRead, ReadControl};
+    use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead, ReadControl};
     use dyno_core::ports::PlatformError;
     use dyno_core::time::{Timestamp, DAY, MINUTE};
     use gpui::test_support::Page;
@@ -554,7 +557,11 @@ mod in_a_window {
         }
 
         fn read(&self, since: Timestamp, _: Timestamp) -> Result<LogRead, PlatformError> {
-            self.tells.lock().unwrap().clone().map(|issues| LogRead::all(issues, since))
+            self.tells
+                .lock()
+                .unwrap()
+                .clone()
+                .and_then(|issues| LogRead::of(issues, since, Begins::At(since)))
         }
 
         fn controllable(&self) -> bool {
@@ -840,9 +847,12 @@ mod in_a_window {
         stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
         let to = file.clone();
         stage.cx.simulate_new_path_selection(move |_| Some(to));
-        let more = "There may be more: Dyno has not read all of the logs for these days.";
+        let more = format!(
+            "There may be more. {}: not all of this time was read, or the log does not go back that far.",
+            LOGS[0].label()
+        );
         stage.until("it is said", || main.shows(&format!("{}. {more}", saved(4))));
-        assert_eq!(lines(), 4);
+        assert_eq!(lines(), 5, "the last line says it too");
     }
 
     /// Whoever looks closer at some days goes on with them when the next answer is about the same days.

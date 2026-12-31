@@ -167,13 +167,22 @@ fn gap(log: &SourceStatus, read: &ReadTimes, from: Timestamp, to: Timestamp) -> 
     if read.of(&[log.source], from, to) == Known::Whole {
         return None;
     }
-    let unread = || format!("{}: Dyno has not read all of this time.", log.label);
+    let unread = || {
+        format!(
+            "{}: not all of this time was read, or the log does not go back that far.",
+            log.label
+        )
+    };
     Some(log.trouble().unwrap_or_else(unread))
 }
 
-/// Whether all logs were read whole from `from` to `to`. Without a log nothing was.
-pub fn is_whole(sources: &[SourceStatus], read: &ReadTimes, from: Timestamp, to: Timestamp) -> bool {
-    !sources.is_empty() && sources.iter().all(|log| gap(log, read, from, to).is_none())
+/// Why there may have been more between `from` and `to` than what is known, log by log. Nothing: all logs were read whole.
+pub fn left_out(sources: &[SourceStatus], read: &ReadTimes, from: Timestamp, to: Timestamp) -> Option<String> {
+    if sources.is_empty() {
+        return Some("This system has no log that Dyno can read.".into());
+    }
+    let gaps: Vec<String> = sources.iter().filter_map(|log| gap(log, read, from, to)).collect();
+    (!gaps.is_empty()).then(|| gaps.join(" "))
 }
 
 /// A number of app crashes in `[from, to)`, `seen` as the store has them (`any`: at least one). A time of a log that was not read makes it
@@ -276,13 +285,13 @@ pub struct KindTally {
 }
 
 /// This window against the one before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trend {
     /// Issues in the window.
     pub current: u32,
-    /// Every log was read for the whole window. No: there may be more.
-    pub is_whole: bool,
+    /// Why there may be more. Nothing: every log was read for the whole window.
+    pub left_out: Option<String>,
     /// Issues in the window of the same length before it. None: not every log of that time was read.
     pub previous: Option<u32>,
 }
@@ -401,7 +410,7 @@ pub fn build_overview(
         daily,
         trend: Trend {
             current: total,
-            is_whole: is_whole(&sources, read, from, now),
+            left_out: left_out(&sources, read, from, now),
             previous,
         },
         apps,
@@ -501,24 +510,32 @@ mod tests {
         let times = read(50, 100);
         for (log, from, to, left_out) in [
             (ok(LOG[0]), 50, 100, None),
-            (ok(LOG[0]), 49, 100, Some("x: Dyno has not read all of this time.")),
+            (
+                ok(LOG[0]),
+                49,
+                100,
+                Some("x: not all of this time was read, or the log does not go back that far."),
+            ),
             (refused.clone(), 50, 100, None),
             (refused, 50, 101, Some("x: Not allowed.")),
             (part, 40, 60, Some("x: The Application log is missing.")),
             // Nobody can know what comes after the last read.
             (ended_at(100), 50, 130, None),
-            (ended_at(120), 50, 130, Some("x: Dyno has not read all of this time.")),
+            (
+                ended_at(120),
+                50,
+                130,
+                Some("x: not all of this time was read, or the log does not go back that far."),
+            ),
         ] {
             let found = crashes_counted(3, true, std::slice::from_ref(&log), &times, Timestamp(from), Timestamp(to));
             let Reading::Available(found) = found else { panic!("{found:?}") };
             assert_eq!(found.left_out.as_deref(), left_out, "{log:?} from {from} to {to}");
-            let whole = is_whole(&[log], &times, Timestamp(from), Timestamp(to));
-            assert_eq!(whole, left_out.is_none());
+            let said = super::left_out(&[log], &times, Timestamp(from), Timestamp(to));
+            assert_eq!(said.as_deref(), left_out);
         }
-        assert!(
-            !is_whole(&[], &times, Timestamp(50), Timestamp(60)),
-            "without a log nothing is known"
-        );
+        let none = super::left_out(&[], &times, Timestamp(50), Timestamp(60));
+        assert_eq!(none.as_deref(), Some("This system has no log that Dyno can read."));
     }
 
     const LOG: [IssueSourceId; 1] = [IssueSourceId::MacReports];
@@ -770,7 +787,7 @@ mod tests {
             o.trend,
             Trend {
                 current: 2,
-                is_whole: true,
+                left_out: None,
                 previous: Some(2)
             }
         );
@@ -798,7 +815,7 @@ mod tests {
         );
         assert_eq!(blind.score, None);
         assert_eq!(blind.rating, None);
-        assert!(blind.daily.iter().all(|d| d.known == Known::Nothing) && !blind.trend.is_whole);
+        assert!(blind.daily.iter().all(|d| d.known == Known::Nothing) && blind.trend.left_out.is_some());
         assert_eq!((blind.daily.len(), blind.trend.previous), (3, None));
         assert!(!blind.sources[0].state.is_read());
     }

@@ -60,20 +60,21 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).filter_map(|s| parse::<Issue>(&s)).collect())
     }
 
-    /// Which times of the logs were read. What is damaged counts as not read.
-    pub fn issues_read(&self) -> Result<ReadTimes> {
+    /// Which times of the logs were read, as far as that can be true at `now` ([`ReadTimes::at_most`]). What is damaged counts as not read.
+    pub fn issues_read(&self, now: Timestamp) -> Result<ReadTimes> {
         let Some(kept) = self.meta(READ_KEY)? else {
             return Ok(ReadTimes::default());
         };
-        Ok(parse(&kept).unwrap_or_else(|| {
+        let kept = parse::<ReadTimes>(&kept).unwrap_or_else(|| {
             log::error!("dyno-agent: which times of the logs were read is damaged in the store; they count as not read");
             ReadTimes::default()
-        }))
+        });
+        Ok(kept.at_most(now))
     }
 
     /// Keeps which times of the logs were read.
-    pub fn put_issues_read(&self, read: &ReadTimes) -> Result<()> {
-        self.set_meta(READ_KEY, &json(read)?)
+    pub fn put_issues_read(&self, read: ReadTimes, now: Timestamp) -> Result<()> {
+        self.set_meta(READ_KEY, &json(&read.at_most(now))?)
     }
 
     /// How many issues of `kind` happened in `[from, to)`.
