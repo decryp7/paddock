@@ -43,7 +43,7 @@ pub(super) struct Log {
     search: Entity<InputState>,
     /// The issue whose details are open. What was logged doesn't change, so it stays when the list moves on.
     shown: Option<Issue>,
-    axis: Entity<Axis>,
+    pub(super) axis: Entity<Axis>,
     /// From when to when the chart goes.
     days: Option<(i64, i64)>,
     chart: Entity<Chart>,

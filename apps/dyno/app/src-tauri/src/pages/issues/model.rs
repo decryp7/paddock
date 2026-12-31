@@ -116,15 +116,15 @@ fn is_whole(read: &IssuesOverview) -> bool {
     has_all_logs(read) && read.daily.iter().all(|day| day.known == Known::Whole)
 }
 
-/// The days before Dyno's first read, or while it didn't run.
+/// The days before Dyno's first read, or while it couldn't read, with the reason and what comes next.
 pub(super) fn days_missed(read: &IssuesOverview) -> Option<String> {
     let missed = read.daily.iter().filter(|day| day.known == Known::Nothing).count();
     let of = read.daily.len();
-    match missed {
-        0 => None,
-        1 => Some(format!("Dyno has not read the logs of 1 of these {of} days.")),
-        _ => Some(format!("Dyno has not read the logs of {missed} of these {of} days.")),
-    }
+    (missed > 0).then(|| {
+        format!(
+            "Dyno has not read the logs of {missed} of these {of} days. Its first read goes back 7 days; it reads the new days while it runs."
+        )
+    })
 }
 
 /// How steady the computer was today.

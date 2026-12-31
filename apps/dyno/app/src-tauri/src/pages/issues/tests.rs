@@ -143,8 +143,13 @@ fn issues_are_compared_only_with_a_time_that_was_read() {
 fn the_days_that_nobody_read_are_counted_and_have_no_column() {
     let missed = |days| days_missed(&read_since(days, &[], both_read()));
     assert_eq!(missed(40), None);
-    assert_eq!(missed(12).as_deref(), Some("Dyno has not read the logs of 1 of these 14 days."));
-    assert_eq!(missed(7).as_deref(), Some("Dyno has not read the logs of 6 of these 14 days."));
+    let why = "Its first read goes back 7 days; it reads the new days while it runs.";
+    for (days, n) in [(12, 1), (7, 6)] {
+        assert_eq!(
+            missed(days),
+            Some(format!("Dyno has not read the logs of {n} of these 14 days. {why}"))
+        );
+    }
 
     let read = read_since(7, &[crash(NOW, "Mail")], both_read());
     let known: Vec<Known> = read.daily.iter().map(|d| d.known).collect();
@@ -774,6 +779,36 @@ mod in_a_window {
             3,
             "those of the chosen days"
         );
+    }
+
+    /// Whoever looks closer at some days goes on with them when the next answer is about the same days.
+    #[gpui::test]
+    fn a_closer_look_at_some_days_stays(cx: &mut TestAppContext) {
+        use super::super::log::Log;
+        use dyno_core::time::HOUR;
+        let stage = Stage::new(cx);
+        let read = stage.cx.update(Asked::<Days>::kept);
+        let answers = |answer| stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Ok(answer), cx)));
+        stage.cx.update(|cx| read.update(cx, |read, cx| read.ask(Days(14), cx)));
+        stage.until("the agent answered", || stage.cx.read(|cx| read.read(cx).current(cx).is_ok()));
+        answers(super::whole(&[]));
+        let mut cx = stage.cx.clone();
+        let window = cx.add_window(Log::new);
+        let axis = window.read_with(&cx, |log, _| log.axis.clone()).unwrap();
+        let seen = || stage.cx.read(|cx| axis.read(cx).seen());
+        let all = seen();
+        let closer = (all.0 + 2.0 * DAY as f64, all.0 + 4.0 * DAY as f64);
+        axis.update(&mut cx, |axis, _| axis.show(closer.0, closer.1));
+        assert_eq!(seen(), closer);
+        answers(super::whole(&[super::crash(super::NOW - HOUR, "Mail")]));
+        cx.run_until_parked();
+        assert_eq!(seen(), closer, "the same days");
+        // Other days are seen whole.
+        let mut week = super::whole(&[]);
+        week.daily.drain(..7);
+        answers(week);
+        cx.run_until_parked();
+        assert_eq!(seen(), (all.0 + 7.0 * DAY as f64, all.1));
     }
 
     /// The page with these programs. The agent isn't asked again until the clock moves.
