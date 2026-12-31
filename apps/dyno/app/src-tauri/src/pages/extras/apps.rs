@@ -1,6 +1,6 @@
 //! What each app sent, received and cost in energy.
 
-use super::lines::{answered, fixed, left_out, list, number, wide, words, Holds, Line, List};
+use super::lines::{answered, fixed, left_out, list, number_or, wide, words, Holds, Line, List};
 use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::words::memory;
@@ -67,13 +67,13 @@ impl Measured {
     }
 
     fn line(self, app: &AppUsageRow, region: &Region) -> Line {
-        let bytes = |n: Option<u64>| number(n.map(|n| n as f64), |_| memory(n.unwrap_or_default(), region));
+        let bytes = |n: Option<u64>| number_or(n.map(|n| n as f64), NOT_MEASURED, |_| memory(n.unwrap_or_default(), region));
         let mut line = vec![words(app.app.clone())];
         if self.network {
             line.extend([bytes(app.bytes_in), bytes(app.bytes_out)]);
         }
         if self.energy {
-            line.push(number(app.energy_impact.map(f64::from), |n| region.number(n, 1)));
+            line.push(number_or(app.energy_impact.map(f64::from), NOT_MEASURED, |n| region.number(n, 1)));
         }
         line
     }
@@ -99,6 +99,9 @@ fn no_apps(report: &UsageReport) -> Option<&'static str> {
 /// What the apps used.
 #[derive(Debug, Clone, PartialEq)]
 struct Usage;
+
+/// Of an app that the system names in one of its two lists only.
+const NOT_MEASURED: &str = "The system gave no number for this app.";
 
 impl Question for Usage {
     type Answer = UsageReport;
@@ -229,11 +232,15 @@ mod tests {
         };
         assert_eq!(
             of(true, true),
-            ("app received sent energy".into(), "Player | 2 MB | – | 3.3".into(), "received")
+            (
+                "app received sent energy".into(),
+                "Player | 2 MB | not known | 3.3".into(),
+                "received"
+            )
         );
         assert_eq!(
             of(true, false),
-            ("app received sent".into(), "Player | 2 MB | –".into(), "received")
+            ("app received sent".into(), "Player | 2 MB | not known".into(), "received")
         );
         assert_eq!(of(false, true), ("app energy".into(), "Player | 3.3".into(), "energy"));
         assert_eq!(of(false, false), ("app".into(), "Player".into(), "app"));

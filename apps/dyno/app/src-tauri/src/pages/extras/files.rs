@@ -272,7 +272,7 @@ fn groups(found: &FinderResult, now: Timestamp, zone: &TimeZone, region: &Region
     let line = |f: &FoundFile| -> Line {
         vec![
             file(&f.path),
-            number(Some(f.bytes as f64), |_| size(f.bytes, region)),
+            number(f.bytes as f64, |_| size(f.bytes, region)),
             words(moment(f.modified, now, zone, region)),
         ]
     };

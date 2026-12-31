@@ -1,13 +1,13 @@
 //! The software of this computer, and the report about it and the hardware.
 
 use super::kept;
-use super::lines::{answered, fixed, list, name_of, wide, words, Holds, Line, List};
+use super::lines::{answered, fixed, list, name_of, short, wide, words, Holds, Line, List};
 use crate::commands::Export;
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::trouble;
-use crate::pages::words::{count, moment, NOTHING};
+use crate::pages::words::{count, moment, Short};
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::protocol::Reply;
@@ -232,8 +232,8 @@ impl Render for Inventory {
 }
 
 fn line(item: &SoftwareItem) -> Line {
-    let or_nothing = |text: &Option<String>| words(text.clone().unwrap_or_else(|| NOTHING.into()));
-    vec![words(item.name.clone()), or_nothing(&item.version), or_nothing(&item.publisher)]
+    let named = |text: &Option<String>| short(Short::or(text.clone(), "The system's list does not name it."));
+    vec![words(item.name.clone()), named(&item.version), named(&item.publisher)]
 }
 
 /// "120 programs", "3 of 120 programs", or nothing when there is no list.
@@ -268,13 +268,13 @@ mod tests {
     use dyno_core::time::Timestamp;
 
     #[test]
-    fn what_is_not_known_of_a_program_has_a_dash() {
+    fn what_is_not_known_of_a_program_is_said() {
         let item = SoftwareItem {
             name: "Player".into(),
             version: None,
             publisher: Some("Studio".into()),
         };
-        assert_eq!(super::super::tests::line(&line(&item)), "Player | – | Studio");
+        assert_eq!(super::super::tests::line(&line(&item)), "Player | not known | Studio");
     }
 
     /// A list that the agent has kept never looks as if it was read for this question (381).

@@ -1,6 +1,6 @@
 //! What each program does on the graphics chip.
 
-use super::lines::{answered, fixed, list, number, wide, words, Holds, Line, List};
+use super::lines::{answered, fixed, list, number, number_or, wide, words, Holds, Line, List};
 use crate::data::{Asked, Counts, From, How, Question};
 use crate::pages::parts::{column, row, said};
 use crate::pages::words::{memory, percent};
@@ -109,8 +109,12 @@ fn process(process: &GpuProcess, region: &Region) -> Line {
     let bytes = process.memory_bytes;
     vec![
         words(process.name.clone()),
-        number(Some(process.gpu_percent.into()), |p| percent(p, region)),
-        number(bytes.map(|b| b as f64), |_| memory(bytes.unwrap_or_default(), region)),
+        number(process.gpu_percent.into(), |p| percent(p, region)),
+        number_or(
+            bytes.map(|b| b as f64),
+            "The system does not say how much memory of the graphics chip this process uses.",
+            |_| memory(bytes.unwrap_or_default(), region),
+        ),
     ]
 }
 
@@ -130,7 +134,7 @@ mod tests {
             };
             line(&super::process(&process, &british()))
         };
-        assert_eq!(of(None), "Player | 12 % | –");
+        assert_eq!(of(None), "Player | 12 % | not known");
         assert_eq!(of(Some(0)), "Player | 12 % | 0 B");
     }
 }

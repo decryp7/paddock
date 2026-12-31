@@ -3,7 +3,7 @@
 use super::lines::{answered, fixed, list, number, wide, words, Holds, List};
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
-use crate::pages::words::{duration, moment, NOTHING};
+use crate::pages::words::{duration, moment, Short};
 use dyno_core::extras::boot::{BootReport, BootRow, Compared, SystemBoot, Than, Until};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::time::Timestamp;
@@ -74,7 +74,7 @@ impl Boot {
         let steps = answered(&self.read, cx).map(|r| &*r.slowest).unwrap_or_default();
         let lines = steps
             .iter()
-            .map(|step| vec![words(step.name.clone()), number(Some(step.secs.into()), |s| seconds(s, region))])
+            .map(|step| vec![words(step.name.clone()), number(step.secs.into(), |s| seconds(s, region))])
             .collect();
         self.slowest.holds_lines(lines, cx);
         cx.notify();
@@ -94,15 +94,19 @@ impl Boot {
                 .into_any_element();
         }
         let mut last = row(t.space.s4).flex_wrap();
-        last = match report.boots.first() {
-            Some(boot) => {
-                last.child(text(t.text.display).font_weight(FontWeight::SEMIBOLD).child(took(boot, region)))
+        last =
+            match report.boots.first() {
+                Some(boot) => last
+                    .child(
+                        text(t.text.display)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(took(boot, region).draw(cx)),
+                    )
                     .child(column(t.space.s0).child(title("Last recorded start-up", cx)).child(
                         said(t.text.body, format!("Started {}", moment(boot.at, now, &zone, region))).text_color(t.colors.text_muted),
-                    ))
-            }
-            None => last.child(said(t.text.body, NOTHING_RECORDED).flex_1().min_w(px(200.0))),
-        };
+                    )),
+                None => last.child(said(t.text.body, NOTHING_RECORDED).flex_1().min_w(px(200.0))),
+            };
         let last = last
             .children(report.boots.first().map(|boot| {
                 let words = [report.verdict.and_then(|v| compared(boot, v, region)), Some(measured(boot).into())];
@@ -164,7 +168,7 @@ impl Render for Boot {
 /// "47.2 s", "1 min 12 s".
 fn seconds(seconds: f64, region: &Region) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
-        NOTHING.into()
+        "not known".into()
     } else if seconds < 59.95 {
         format!("{}\u{a0}s", region.number(seconds, 1))
     } else {
@@ -173,8 +177,11 @@ fn seconds(seconds: f64, region: &Region) -> String {
 }
 
 /// How long the last start-up took that Dyno recorded.
-fn took(boot: &BootRow, region: &Region) -> String {
-    boot.secs().map_or_else(|| NOTHING.into(), |s| seconds(s.into(), region))
+fn took(boot: &BootRow, region: &Region) -> Short {
+    Short::or(
+        boot.secs().map(|s| seconds(s.into(), region)),
+        "Dyno did not see how long this start-up took.",
+    )
 }
 
 /// Beside the usual one, with the numbers written as the large one is.
@@ -236,7 +243,10 @@ mod tests {
     #[test]
     fn a_time_is_short_and_never_nonsense() {
         let all = [0.0, 47.24, 59.94, 59.96, 72.0, 3600.0, -1.0, f64::NAN].map(|s| plain(&seconds(s, &british())));
-        assert_eq!(all, ["0.0 s", "47.2 s", "59.9 s", "1 min", "1 min 12 s", "1 h", "–", "–"]);
+        assert_eq!(
+            all,
+            ["0.0 s", "47.2 s", "59.9 s", "1 min", "1 min 12 s", "1 h", "not known", "not known"]
+        );
     }
 
     /// The computer waited at the login screen this morning, so Dyno recorded only an earlier start-up (380). And even of one start-up the
@@ -264,18 +274,18 @@ mod tests {
         );
         let mut ready = boot(1, Some(10.0));
         assert_eq!(
-            (&*plain(&took(&ready, r)), measured(&ready)),
+            (&*plain(&took(&ready, r).text()), measured(&ready)),
             ("10.0 s", "Dyno measures until it has started itself.")
         );
         ready.ready_secs = Some(47.0);
         assert_eq!(
-            (&*plain(&took(&ready, r)), measured(&ready)),
+            (&*plain(&took(&ready, r).text()), measured(&ready)),
             ("47.0 s", "Dyno measures until the processor has calmed down.")
         );
         let none = boot(1, None);
         assert_eq!(
-            (&*plain(&took(&none, r)), measured(&none)),
-            ("–", "Dyno does not know how long it took.")
+            (&*plain(&took(&none, r).text()), measured(&none)),
+            ("not known", "Dyno does not know how long it took.")
         );
     }
 

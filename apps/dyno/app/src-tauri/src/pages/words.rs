@@ -28,7 +28,7 @@ pub(crate) enum Short {
     NotKnown(SharedString),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the pages take it one after the other"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the Firewall page and the options take them"))]
 impl Short {
     /// A value that there always is.
     pub fn of<T, S: Into<SharedString>>(reading: &Reading<T>, says: impl FnOnce(&T) -> S) -> Self {
@@ -45,6 +45,13 @@ impl Short {
             Reading::Available(None) => Self::Nothing,
             Reading::Unavailable(why) => Self::NotKnown(why.clone().into()),
         }
+    }
+}
+
+impl Short {
+    /// A value, or why nobody knows it.
+    pub fn or(value: Option<impl Into<SharedString>>, why: &'static str) -> Self {
+        value.map_or(Self::NotKnown(why.into()), |words| Self::Says(words.into()))
     }
 
     /// What is copied, exported and searched: words, never the sign.
@@ -75,7 +82,6 @@ impl Short {
     }
 
     /// What the window shows. The sign for "not known" is quiet, without a circle: it is no help button.
-    #[cfg_attr(test, expect(dead_code, reason = "the pages take it one after the other"))]
     pub fn draw(&self, cx: &App) -> AnyElement {
         match self.sign() {
             (words, None) => div().min_w(px(0.0)).truncate().child(words).into_any_element(),
