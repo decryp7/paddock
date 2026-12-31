@@ -305,7 +305,7 @@ impl Render for Processor {
                     card(cx)
                         .flex_grow(1.0)
                         .w(px(560.0))
-                        .child(title("Cores right now", cx))
+                        .child(title("Cores", cx))
                         .child(cores(&now.cpu, cx)),
                 )
                 .child(
