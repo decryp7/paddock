@@ -93,7 +93,7 @@ pub trait Rows: Sized + 'static {
 pub enum Event<K> {
     /// Another row has the selection.
     Selected(K),
-    /// A row was double-clicked, or Enter was pressed on it.
+    /// A row was double-clicked, or Enter or Space was pressed on it.
     Opened(K),
     /// Another order was chosen; the rows know it already.
     Sorted(Sort),
