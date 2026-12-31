@@ -108,8 +108,12 @@ impl Try {
             .collect()
     }
 
+    /// Their names alone: on Windows nobody can read a file that the earlier Dyno is writing.
     fn names(&self) -> Vec<String> {
-        self.files().into_keys().collect()
+        let entries = std::fs::read_dir(self.old()).unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
     }
 }
 
