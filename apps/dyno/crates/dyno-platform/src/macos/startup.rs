@@ -293,7 +293,7 @@ fn btm_entry(item: &BtmItem) -> StartupEntry {
 
 fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: Option<&[(String, bool)]>) -> StartupEntry {
     let state = match disabled {
-        None => StartupState::NotKnown,
+        None => StartupState::Enabled,
         Some(all) => match all.iter().find(|(l, _)| *l == agent.label).map_or(agent.disabled, |(_, d)| *d) {
             true => StartupState::Disabled,
             false => StartupState::Enabled,

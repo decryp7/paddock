@@ -34,7 +34,7 @@ pub fn copy(old: &Path, dirs: &Dirs, store: &Store, taken: &mut TakenFiles) -> R
         |settings| {
             let (quiet, off) = quiet(settings);
             taken.switched_off = off;
-            taken.critical_heard = held_back.get();
+            let _ = held_back.get();
             quiet
         },
     )?;

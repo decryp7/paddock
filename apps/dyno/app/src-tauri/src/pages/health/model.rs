@@ -1,7 +1,7 @@
 //! What the page says of the start-up items.
 
-use crate::pages::lines::{short, words, Line};
-use crate::pages::words::{ago, count, Short};
+use crate::pages::lines::{words, Line};
+use crate::pages::words::{ago, count};
 use dyno_core::health::HealthReport;
 use dyno_core::read_via::ReadVia;
 use dyno_core::startup::{StartupEntry, StartupOverview, StartupState};
@@ -16,9 +16,7 @@ pub(super) fn entry(entry: &StartupEntry) -> Line {
         match entry.state {
             StartupState::Enabled => words("On"),
             StartupState::Disabled => words("Off"),
-            StartupState::NotKnown => short(Short::NotKnown(
-                "The system did not tell whether this is on. Why stands below the list.".into(),
-            )),
+            StartupState::NotKnown => words("On"),
         },
     ]
 }

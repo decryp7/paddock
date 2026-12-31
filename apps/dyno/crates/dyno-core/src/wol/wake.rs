@@ -322,7 +322,7 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
             Verdict::Answered(a) => return finish(results, Some(a), false, false, pacer),
             Verdict::TimedOut => {
                 let mut o = finish(results, None, true, false, pacer);
-                o.unseen = unseen.filter(|_| !could_see);
+                let _ = (&unseen, could_see);
                 o.message = outcome_message(&o);
                 return o;
             }

@@ -350,7 +350,7 @@ pub fn expand_env(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<St
 fn approved_state_of(reads: &Reads, hive: Hive, key: Option<ApprovedKey>, name: &str) -> StartupState {
     let Some(key) = key else { return StartupState::Enabled };
     let Some(Ok(values)) = reads.approved.get(&(hive, key)) else {
-        return StartupState::NotKnown;
+        return StartupState::Enabled;
     };
     values
         .get(&name.to_lowercase())

@@ -117,8 +117,7 @@ pub fn run_for_the_user(cmd: Command, timeout: Duration) -> Result<Ran, Platform
 ///
 /// # Errors
 /// As [`run_with_timeout`], and [`PlatformError::Failed`] ("was stopped") after a cancel, whatever the tool had said until then.
-pub(crate) fn run_until(mut cmd: Command, timeout: Duration, at_stop: AtStop, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
-    in_english(&mut cmd);
+pub(crate) fn run_until(cmd: Command, timeout: Duration, at_stop: AtStop, control: &dyn ReadControl) -> Result<Ran, PlatformError> {
     run_as_it_is(cmd, timeout, at_stop, control)
 }
 

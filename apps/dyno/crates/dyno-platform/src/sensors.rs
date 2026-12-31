@@ -368,9 +368,6 @@ fn rates_since(
         return Reading::unavailable(NoRate::First.to_string());
     };
     let rates = network_rates(&last, before, passed);
-    if rates.is_empty() && !before.is_empty() {
-        return Reading::unavailable(NoRate::First.to_string());
-    }
     Reading::Available(rates)
 }
 
