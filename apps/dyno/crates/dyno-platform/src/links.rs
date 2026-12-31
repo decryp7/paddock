@@ -242,7 +242,6 @@ mod tests {
         }
     }
 
-    /// With an empty answer instead the timeline would tell of a network that was left (R20).
     /// Asking for the name starts no search for networks (roadmap 1168).
     #[test]
     fn linux_is_asked_for_the_name_of_the_network_without_a_search() {
@@ -270,6 +269,7 @@ mod tests {
         );
     }
 
+    /// With an empty answer instead the timeline would tell of a network that was left (R20).
     #[test]
     fn a_look_that_failed_is_no_look() {
         let links = OsLinks::with(Box::new(Fixed(vec![])), Box::new(Then(Mutex::new(vec![WifiInfo::default()]))));
