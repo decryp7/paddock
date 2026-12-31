@@ -199,7 +199,7 @@ the running Dyno refuses with a message. [cli.md](cli.md). [WP-27](roadmap.md#wp
 ## Tray, window and settings
 
 **Built.** An icon with a live metric (CPU, memory, …, chosen in Settings; a template image on macOS) with a menu, and a small popup on macOS and Windows; closing the window destroys it and keeps the tray and the agent; when Start at login is on, Quit leaves the
-agent measuring on macOS and Linux; otherwise, and always on Windows, Quit ends it too: a planned sleep doesn't come until Dyno is open
+agent measuring on macOS, and on Linux with the `.deb`; otherwise, and always on Windows and with the AppImage, Quit ends it too: a planned sleep doesn't come until Dyno is open
 again, and of the planned wakes at most the next one, which the system may have already. Settings: tray metric and style, sampling intervals, history
 retention, start at login, alert settings; light or dark, contrast and how close things stand are under Appearance. Light and dark themes with a colour-vision-checked palette
 ([ADR 0011](adr/0011-design-system.md)); the window is drawn with GPUI and has no web page inside.
@@ -209,7 +209,7 @@ retention, start at login, alert settings; light or dark, contrast and how close
 **Built** (1.1.0, [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). The Power page (tabs Keep awake, Sleep and shut down, Schedule, Wake devices), the tray menu and the commands `dyno awake`, `dyno idle`, `dyno wake`
 and `dyno wake-schedule`.
 
-Everything here works while Dyno runs. With "Start at login" on, planned sleep, wakes and keep awake go on after "Quit" on macOS and Linux.
+Everything here works while Dyno runs. With "Start at login" on, planned sleep, wakes and keep awake go on after "Quit" on macOS, and on Linux with the `.deb`. An AppImage has to stay open.
 Otherwise, and always on Windows, "Quit" stops them until Dyno runs again. Of the scheduled wakes at most the next one still comes on macOS and
 Linux, because the system has it already.
 
@@ -221,7 +221,7 @@ Linux, because the system has it already.
   for that. It then also goes ahead when the screen is off or locked, or another window covers Dyno. What isn't saved in other programs can be
   lost. An action whose time passed while the computer slept or was off is not made up for: Dyno waits for its next time and says so.
 - **Scheduled wakes:** wake this computer at a time you choose, keep it awake for a while, wake chosen computers and run one
-  fixed task. Off until you turn it on in Settings; on macOS and Linux the administrator helper sets the wake.
+  fixed task. Off until you turn it on in Settings; on macOS, and on Linux with the `.deb`, the administrator helper sets the wake. An AppImage has no helper and can't set one.
 - **Wake-on-LAN:** save other computers and wake them, or test whether one wakes; a check of this computer says whether it can
   be woken. Their passwords are kept by the credential store on Windows and Linux,
   and on macOS in files that only you can read.

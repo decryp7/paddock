@@ -50,9 +50,9 @@ What goes on measuring depends on how you leave Dyno.
 | What you do | What happens |
 | --- | --- |
 | Close the window | Nothing stops. The icon stays, and Dyno goes on measuring |
-| Choose **Quit** on macOS or Linux, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes; a planned shutdown doesn't, because it needs Dyno's window |
-| Choose **Quit** on macOS or Linux, with "Start at login" off | Everything stops until you open Dyno again |
-| Choose **Quit** on Windows | Everything stops until you open Dyno again, whether "Start at login" is on or off |
+| Choose **Quit** on macOS, or on Linux with the `.deb`, with "Start at login" on | The icon goes away. The agent goes on measuring, and planned sleep still comes; a planned shutdown doesn't, because it needs Dyno's window |
+| Choose **Quit** on macOS, or on Linux with the `.deb`, with "Start at login" off | Everything stops until you open Dyno again |
+| Choose **Quit** on Windows, or with the AppImage | Everything stops until you open Dyno again, whether "Start at login" is on or off |
 | Choose **Quit and stop measuring** | Everything stops, on every system, until you open Dyno again or, if it starts at login, until you log in |
 
 The menu of the icon says in its own words what Quit does: "Quit Dyno (keeps measuring)" or "Quit Dyno (stops measuring)".
@@ -76,7 +76,8 @@ Dyno can look for a newer version, fetch it and install it. Each step waits for 
 
 Dyno also looks by itself: a minute after it starts, then once a day. It asks the server that the page names for the newest version, and
 says nothing about you or your computer. When it finds something, it tells you; **Show the update** opens the page. It downloads nothing
-without asking. If you don't want that, turn off **Check for updates automatically**. **Check for updates...** in the menu always looks.
+without asking. If you don't want that, turn off **Check for updates automatically**. **Check for updates...** in the menu
+opens the page and looks, unless an update is waiting there already.
 
 | System | What happens at "Restart to update" |
 | --- | --- |
@@ -132,6 +133,9 @@ start the new one. Dyno tries again at each start.
 
 - The window is drawn by the program itself. It has no web page inside any more.
 - "Hide signed apps" for start-up programs is gone.
+- The page Diagnostics is gone. Choose **Report a problem...** in the menu Help instead.
+- The command `dyno-agent` is gone. `dyno-agent status` is now `dyno agent status`, and so are the others. The variable `DYNO_DATA_DIR` is
+  now `PADDOCK_DYNO_DATA_DIR`.
 - Critical alarms get through in quiet hours too. There is no switch for that any more.
 - The command in a terminal is still called `dyno`. On macOS and Windows an old link or an old entry in your `PATH` still starts the
   earlier one; [cli.md](cli.md#installing-and-putting-it-on-your-path) says how to change it.
@@ -443,8 +447,8 @@ the icon's menu" in the settings, under **Keep awake**.
 
 Nothing here happens until you set it up. All of it is done by the agent, so it has to run:
 
-- **On macOS and Linux** turn on "Start at login". Then it works also after you quit Dyno.
-- **On Windows** Dyno has to be open. Its window may be closed.
+- **On macOS, and on Linux with the `.deb`,** turn on "Start at login". Then it works also after you quit Dyno.
+- **On Windows, and with the AppImage,** Dyno has to be open. Its window may be closed.
 
 ### Keep the computer awake
 
@@ -484,12 +488,13 @@ is the one for an idle computer.
 ### Wake this computer at a time
 
 1. On the tab **Schedule**, turn on **Turn on scheduled wake**. The same switch is in the settings, under **Waking computers**.
-2. On macOS and Linux turn on [Administrator readings](#administrator-readings) too: there only the helper may set a wake.
+2. On macOS, and on Linux with the `.deb`, turn on [Administrator readings](#administrator-readings) too: there only the helper may set a
+   wake. An AppImage has no helper, so it can't wake this computer.
 3. Choose **Add schedule**. Set **Wake at** and **How often**. If you like, Dyno keeps the computer awake for a while afterwards, wakes
    other computers or lists the installed software.
 
 A computer that is shut down is not woken. A wake that didn't happen is shown as missed and never made up for. After you quit Dyno, the
-next wake may still come on macOS and Linux, because the system has it already.
+next wake may still come on macOS, and on Linux with the `.deb`, because the system has it already.
 
 ### Wake another computer
 
@@ -592,6 +597,9 @@ until you turn it on, and nothing outside this computer can connect.
 
 If the page shows no command, it says why and what to do. On macOS move Dyno into the folder Applications first. An AppImage lies in another
 place at every start, so unpack it once with the command that the page shows, and start Dyno from the folder that comes of it.
+
+An unpacked Dyno can't install updates itself: fetch the new AppImage and unpack it again. To remove it, first turn off "Start at login",
+then choose **Quit and stop measuring**, and delete the folder.
 
 Dyno has to be running, and its window may be closed. The line under the switch says the port on which Dyno listens and the file in
 which a program can find that port.

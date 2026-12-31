@@ -143,7 +143,7 @@ The icon needs a desktop that shows such icons; GNOME needs the extension AppInd
 | Core | Built and unit-tested: model, grouping, diagnosis, anomalies, forecast, health, history, alarms, baselines, protocol. |
 | Agent | Sampling loop, SQLite history with rollups, alarms, issues, flight recorder, weekly report, disk usage, benchmarks, startup list (view), plugin host (sensors), service install/ensure. |
 | Platform adapters | macOS and Linux: sensors, details, locks, startup, facts, user activity (macOS tested on a real Mac, Linux in CI's Linux job). Windows: the same but for the details of a process and the locks of a file, which are not wired yet. |
-| App | A new window, drawn with GPUI: 20 pages, settings, icons with menu and popup. It has no web page inside. |
+| App | A new window, drawn with GPUI: pages, settings, icons with menu and popup. It has no web page inside. |
 | Privileges | Everything runs with your own rights; unreadable figures say why and other users' processes are one "Other users" row. The administrator helper is optional (ADR 0027); "start as administrator at login" comes later. |
 | Installers | 1.1.0 is published. Those of this version (Windows installer, macOS app, `.deb`, AppImage) are built, not published. |
 
