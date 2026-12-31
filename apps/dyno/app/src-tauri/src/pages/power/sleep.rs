@@ -115,7 +115,7 @@ impl Sleep {
     }
 
     /// The rule as it stands in the form, or everything that is wrong with it.
-    fn rule(&self, cx: &App) -> Result<IdleSettings, Vec<Refused<RuleField>>> {
+    pub(super) fn rule(&self, cx: &App) -> Result<IdleSettings, Vec<Refused<RuleField>>> {
         let mut rule = self.draft.clone();
         let mut wrong = Vec::new();
         for field in TYPED {
