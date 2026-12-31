@@ -434,11 +434,11 @@ mod tests {
 
     fn folders() -> Folders {
         let places = Places {
-            app: Path::new("/home/ann/src/apps/try"),
-            setup: Path::new("/home/ann/src/crates/paddock-setup"),
-            build: Path::new("/build/try"),
+            app: Path::new("home/ann/src/apps/try"),
+            setup: Path::new("home/ann/src/crates/paddock-setup"),
+            build: Path::new("build/try"),
         };
-        Folders::of(places, "/home/ann/.cargo".into(), "/home/ann/rust".into()).unwrap()
+        Folders::of(places, "home/ann/.cargo".into(), "home/ann/rust".into()).unwrap()
     }
 
     #[test]
@@ -449,10 +449,10 @@ mod tests {
         assert_eq!(
             flags,
             [
-                "--remap-path-prefix=/home/ann/.cargo=/cargo",
-                "--remap-path-prefix=/home/ann/rust=/rust",
-                "--remap-path-prefix=/home/ann/src=/paddock",
-                "--remap-path-prefix=/build/try=/paddock-target",
+                "--remap-path-prefix=home/ann/.cargo=/cargo",
+                "--remap-path-prefix=home/ann/rust=/rust",
+                "--remap-path-prefix=home/ann/src=/paddock",
+                "--remap-path-prefix=build/try=/paddock-target",
             ]
         );
     }
