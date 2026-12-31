@@ -4,6 +4,7 @@
 use crate::check::{Fault, Finding, Purpose, purpose_fits};
 use crate::exe;
 use crate::manifest::SETUP;
+use crate::pinned::Pinned;
 use crate::ran;
 use crate::stage::{BundleError, Source, files, unread, unwritten, write};
 use crate::windows::{self, program};
@@ -14,7 +15,15 @@ use paddock_updater::packaging::Packaging;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+/// The compiler of NSIS 3.13, `Bin\makensis.exe` in its archive. The program of this name above `Bin` only starts it, so its hash would say
+/// nothing about the compiler. The files that it reads from its own folder (`Stubs`, `Plugins`) were compared once, with the whole archive,
+/// when it was fetched: whoever changes one of them later isn't found.
+pub(crate) const MAKENSIS: Pinned = Pinned {
+    name: "makensis.exe",
+    sha256: "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a",
+};
 const TEMPLATE: &str = include_str!("../nsis/installer.nsi");
 /// The text in the version resource that says which version of the include an installer was made with. A test installer has none.
 const INCLUDE: &str = "PaddockInclude";
@@ -31,7 +40,8 @@ pub struct Harness {
 
 /// Makes the installer in `work`, a new folder, and says where it is.
 ///
-/// `programs` has the app's built programs and its `paddock-setup.exe`; `makensis` is the program of NSIS 3.13, with its own folder around it.
+/// `programs` has the app's built programs and its `paddock-setup.exe`; `makensis` is NSIS's compiler, in its own folder; any
+/// other file than the one that we use is refused and not started.
 ///
 /// # Errors
 /// What is missing, or what `makensis` said. The folder is then left behind half made and has to go.
@@ -56,20 +66,31 @@ pub fn make_with(
     harness: Option<&Harness>,
 ) -> Result<PathBuf, BundleError> {
     prepare(source, programs, work, harness)?;
+    MAKENSIS.compare(makensis)?;
+    written(asked(makensis, work), work.join(name(source)))
+}
+
+/// Runs `makensis` and says that `made` is really there afterwards.
+fn written(asked: Command, made: PathBuf) -> Result<PathBuf, BundleError> {
+    let out = run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| BundleError::Refused(e.to_string()))?;
+    ran::done(out)
+        .map_err(|why| BundleError::Refused(format!("makensis made no installer: {why}")))?;
+    // Reading how long it is fails when it isn't there.
+    std::fs::metadata(&made).map_err(unread(&made))?;
+    Ok(made)
+}
+
+fn asked(makensis: &Path, work: &Path) -> Command {
     let mut asked = command(makensis);
     // `-WX`: a warning is an error, for example a variable that nobody sets.
     asked
         .args(["-NOCONFIG", "-INPUTCHARSET", "UTF8", "-V2", "-WX"])
         .arg("installer.nsi")
+        // It would take the parts of every installer from the folder that this names, not from its own (NSIS 3.13, build.cpp:410).
+        .env_remove("NSISDIR")
         .current_dir(work);
-    let out = run_bounded(asked, Limits::hang_guarded())
-        .map_err(|e| BundleError::Refused(e.to_string()))?;
-    ran::done(out)
-        .map_err(|why| BundleError::Refused(format!("makensis made no installer: {why}")))?;
-    let made = work.join(name(source));
-    // Reading how long it is fails when it isn't there.
-    std::fs::metadata(&made).map_err(unread(&made))?;
-    Ok(made)
+    asked
 }
 
 /// Puts everything into `work` that `makensis` reads: the app's files, the template and what it says about this app.
@@ -298,4 +319,32 @@ fn definitions(
 fn inner(text: &str) -> String {
     let quoted = quoted(text);
     quoted[1..quoted.len() - 1].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_installer_that_was_not_made_is_told() {
+        // It ends well and writes nothing.
+        let mut asked = command(std::env::current_exe().unwrap());
+        asked.arg("--list");
+        let made = Path::new("no folder").join("setup.exe");
+        let why = written(asked, made).unwrap_err().to_string();
+        assert!(
+            why.contains("setup.exe") && why.contains("could not be read"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn nsis_takes_its_parts_from_its_own_folder() {
+        let asked = asked(Path::new("makensis"), Path::new("work"));
+        assert!(
+            asked
+                .get_envs()
+                .any(|set| set == ("NSISDIR".as_ref(), None))
+        );
+    }
 }

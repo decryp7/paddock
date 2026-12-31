@@ -72,6 +72,7 @@ fn tool(names: &str, files: &[&str]) -> Tool {
         system: "linux".into(),
         variable: "PACKER".into(),
         names: names.into(),
+        names_sha256: None,
         files: files.iter().map(file).collect(),
     }
 }
@@ -176,6 +177,26 @@ fn an_archive_is_unpacked_beside_the_other_files() {
 }
 
 #[test]
+fn what_came_out_of_an_archive_is_compared_before_it_is_named() {
+    // The SHA-256 of `x` and a line feed, and another one.
+    for (sum, good) in [
+        ("73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac", true),
+        (SUM, false),
+    ] {
+        let scene = Scene::new(GIVES);
+        let unzip = "#!/bin/sh\nmkdir \"$4/packer-1\" && echo x > \"$4/packer-1/packer.exe\"\n";
+        write_program(scene.dir.path().join("unzip"), unzip).unwrap();
+        let tool = Tool {
+            names_sha256: Some(sum.into()),
+            ..tool("packer-1/packer.exe", &["p/1/p.zip"])
+        };
+        let (got, said) = scene.fetch(&[tool], "linux");
+        assert_eq!(got.is_ok(), good, "{got:?} {said}");
+        assert_eq!(scene.read("later-steps").is_empty(), !good);
+    }
+}
+
+#[test]
 fn the_list_in_the_repository_is_one_that_this_reader_takes() {
     let list: List = toml::from_str(include_str!("../../../../crates/paddock-bundle/packing-tools.toml")).unwrap();
     let systems: Vec<_> = list.tool.iter().map(|tool| tool.system.as_str()).collect();
@@ -199,7 +220,7 @@ fn made(code: i32) -> (Result<i32, String>, String) {
     std::fs::create_dir_all(folders.root.join("crates")).unwrap();
     let bundler = format!("#!/bin/sh\\nenv > {0}/env\\necho $* > {0}/given\\nexit {code}\\n", dir.display());
     let cargo = format!(
-        "#!/bin/sh\necho \"$PWD $*\" > {0}/cargo-was\nmkdir -p {0}/build/bundler/debug\nprintf '{bundler}' > {0}/build/bundler/debug/paddock-bundle\n\
+        "#!/bin/sh\nenv > {0}/cargo-env\necho \"$PWD $*\" > {0}/cargo-was\nmkdir -p {0}/build/bundler/debug\nprintf '{bundler}' > {0}/build/bundler/debug/paddock-bundle\n\
          chmod +x {0}/build/bundler/debug/paddock-bundle\n",
         dir.display()
     );
@@ -207,7 +228,7 @@ fn made(code: i32) -> (Result<i32, String>, String) {
     let mut env = scene.env.clone();
     env.insert("PADDOCK_MAKENSIS".into(), "/m".into());
     let got = make_with(&folders, &env, &mut Vec::new());
-    let given = scene.read("env") + &scene.read("given") + &scene.read("cargo-was");
+    let given = scene.read("cargo-env") + &scene.read("env") + &scene.read("given") + &scene.read("cargo-was");
     (
         got,
         given
@@ -224,7 +245,8 @@ fn the_bundler_is_built_and_started_and_its_answer_is_the_answer() {
         assert!(given.contains("AT/app AT/repo/crates/paddock-setup AT/build AT/out\n"), "{given}");
         assert!(given.contains("AT/repo/crates build --locked -p paddock-bundle"), "{given}");
         assert!(given.contains("PADDOCK_MAKENSIS=/m\n"), "{given}");
-        // It builds what the branch brings.
+        // Cargo starts the `build.rs` of every dependency, and the bundler builds what the branch brings.
+        assert_eq!(given.lines().filter(|line| line.starts_with("PATH=")).count(), 2, "{given}");
         assert!(!given.contains(TOKEN), "{given}");
     }
 }

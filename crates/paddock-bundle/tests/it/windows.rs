@@ -15,10 +15,10 @@ use paddock_bundle::{BundleError, Manifest, stage};
 use std::path::{Path, PathBuf};
 
 const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
-const SAYS: [(&str, &str); 1] = [("ProductVersion", "1.2.3")];
+pub const SAYS: [(&str, &str); 1] = [("ProductVersion", "1.2.3")];
 
 /// An app whose programs are for Windows, and the finished folder.
-fn staged(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
+pub fn staged(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
     let app = Try::new();
     app.put("bundle.toml", format!("{MANIFEST}{PART}"));
     app.put("icon.ico", ico(&[&drawing(0..32), &drawing(2..30)]));

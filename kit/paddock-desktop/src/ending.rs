@@ -115,6 +115,7 @@ pub fn not_stored(cx: &mut App) -> Vec<&'static str> {
 pub(crate) async fn store(all: Vec<Stores>, cx: &mut AsyncApp) -> bool {
     let (began, over, ends) = cx.update(|cx| {
         let clock = cx.background_executor().clone();
+        // clock: matter — the wait for what is being stored ends; the program then goes on ending, and the log names what isn't stored
         (clock.now(), clock.timer(ending(cx).budget.left), ends(&all, cx))
     });
     select(Box::pin(ends), over).await;
@@ -526,6 +527,7 @@ fn worked(all: Vec<Worked>, cx: &mut App) -> Event {
 async fn work(cx: &mut AsyncApp) -> Event {
     let all: Vec<_> = cx.update(|cx| begin(cx).iter().map(|b| (b.ends.clone(), b.limit)).collect());
     let all = all.into_iter().map(|(ends, limit)| {
+        // clock: matter — the program's own limit for its last work is over; the log names it, and the program ends, or stays when this work must be done
         let limit = cx.background_executor().timer(limit);
         async move {
             match select(ends, limit).await {
@@ -574,6 +576,7 @@ fn may_work(waits: bool, left: Duration, limits: impl Iterator<Item = Duration>)
 
 /// Holds the program up until this has ended. False: the time was over first.
 fn wait(limit: Duration, ends: impl Future, cx: &App) -> bool {
+    // clock: matter — the program stops holding itself up and ends; the person sees nothing more, and the log says what wasn't done.
     // The timer is what a test's clock knows of. No timer is needed for a real end.
     let over = cx.background_executor().timer(limit);
     let first = select(Box::pin(ends), over);

@@ -542,6 +542,22 @@ fn no_workflow_shows_a_credential_to_the_packages_it_runs() {
     assert!(missed.is_empty(), "not judged: {missed:?}; judged: {jobs:?}");
 }
 
+/// The kit builds many foreign build scripts (ER-54), so the steps that compile or start a program of its own have no key at all.
+#[test]
+fn only_the_steps_of_the_kits_job_that_fetch_something_have_the_key() {
+    let flows = crate::workflow_steps::workflows();
+    let ci = parse(&flows.iter().find(|(file, _)| file == "ci.yml").unwrap().1);
+    let kit = &ci["jobs"]["kit"];
+    assert_eq!(secrets(&kit["env"]), BTreeSet::new());
+    let has_key = |step: &&Yaml| mentions(&step["env"], DOWNLOAD);
+    let steps: Vec<_> = list(&kit["steps"])
+        .iter()
+        .filter(has_key)
+        .map(|s| local_action(s).unwrap_or(step_name(s)))
+        .collect();
+    assert_eq!(steps, ["build-jobs", "job-isolation", "setup-rust", "Fetch the packing tools"]);
+}
+
 /// Nightly 12570 built `./dev` in six jobs, 19 minutes of Linux work: C100 had no key, and the five fuzz jobs ran `./dev` under the nightly
 /// compiler, for which the store has no tool.
 #[test]

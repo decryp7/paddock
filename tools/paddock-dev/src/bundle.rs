@@ -115,6 +115,8 @@ struct Tool {
     system: String,
     variable: String,
     names: String,
+    /// Of the file that `names` says, which may come out of an archive. A folder has none.
+    names_sha256: Option<String>,
     files: Vec<File>,
 }
 
@@ -210,6 +212,12 @@ impl Store<'_> {
         };
         // What `packing-tools.toml` says may be wrong, and nobody but this looks.
         std::fs::metadata(&named).map_err(|e| format!("{} came without {}: {e}", tool.name, named.display()))?;
+        if let Some(wanted) = &tool.names_sha256 {
+            let sum = sha256_file(&named).map_err(|e| format!("{} can't be read: {e}", named.display()))?;
+            if sum != *wanted {
+                return Err(format!("{} has the SHA-256 {sum}, and {LIST} has {wanted}", named.display()));
+            }
+        }
         let line = format!("{}={}", tool.variable, named.display());
         say(out, &format!("bundle tools: {} is here. {line}", tool.name));
         match self.env.get("GITHUB_ENV").filter(|path| !path.is_empty()) {
