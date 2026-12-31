@@ -463,6 +463,7 @@ fn the_fields_of_a_row_have_room_in_a_narrow_window(cx: &mut TestAppContext) {
     assert!(lines[2] > lines[0], "the fields go on in another line: {lines:?}");
 }
 
+// clock: data — the windows' clock stands still until the test moves it
 /// Below the list stands the popup with the values of now. Its buttons do nothing, and the popup doesn't open for it.
 #[gpui::test]
 fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {

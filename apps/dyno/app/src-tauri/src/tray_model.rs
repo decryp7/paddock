@@ -808,6 +808,7 @@ mod tests {
         assert_eq!(accent_columns(&swapped.look, true), 7, "six recent updates and this one");
     }
 
+    // clock: data — the moments are arguments; nothing here waits
     #[test]
     fn the_throttle_lets_one_event_through_per_interval() {
         let mut t = Throttle::new(Duration::from_millis(500));

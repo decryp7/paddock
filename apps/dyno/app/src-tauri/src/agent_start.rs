@@ -480,6 +480,7 @@ mod tests {
         let login = FakeLogin::new(tmp.path()).with_state(true, true);
         let pixels = Arc::new(Words::default());
         let (parts, _agent) = parts(tmp.path(), &login, &Arc::default(), &pixels);
+        // clock: data — later than anything in this test, so the words never change
         let words = Duration::from_secs(3600);
         let paces = Paces { words, ..SOON };
         let started = start(Parts { paces, ..parts }).unwrap();
@@ -523,7 +524,10 @@ mod tests {
         };
         // conformance: ordered — ServiceOps::wait is a wait of its own, with its own end
         wait_until("the registration was looked at", || count(last) == times);
-        assert!(rig.started.ops.wait(Duration::from_secs(30)), "and Quit has nothing to wait for");
+        assert!(
+            rig.started.ops.wait(paddock_testkit::HANG_GUARD),
+            "and Quit has nothing to wait for"
+        );
         assert_eq!(count("service repair"), repairs, "{:?}", noted(&rig.login.log));
     }
 
@@ -533,6 +537,7 @@ mod tests {
         let (login, ops) = (FakeLogin::new(tmp.path()), Arc::new(ServiceOps::default()));
         let repair = |after| repair_the_service(crate::testrig::idle_link(tmp.path()), ops.clone(), Arc::new(login.clone()), after);
         // It still pauses, for longer than this test takes.
+        // clock: data — a pause that Quit has to end; nobody waits for it
         repair(Duration::from_secs(3_600));
         ops.quit();
         assert_eq!(ops.known(), 0, "Quit would wait for the pause");
