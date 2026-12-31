@@ -137,7 +137,11 @@ fn what_was_read_is_there_when_the_person_comes_back(cx: &mut TestAppContext) {
     main.click("read-software");
     assert!(is_read(), "so a reading is seen here");
     drop(goes_on);
-    stage.until("it has ended", || !is_read());
+    // With other tools the agent begins anew: it gives its saved list, and the page asks once more for the one of now.
+    stage.until("it has ended", || {
+        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        !is_read()
+    });
 }
 
 /// Somebody removes a program and wants to see it gone (381). The agent keeps a list for ten minutes, but not for this question.
