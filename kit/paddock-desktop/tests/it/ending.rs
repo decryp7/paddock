@@ -4,7 +4,7 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Context, IntoElement, Render, Result, Task, TestAppContext, Window};
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::windows::{self, LastWork, Worked};
+use paddock_desktop::windows::{self, Ended, LastWork, Worked};
 use paddock_desktop::{dialogs, layout, save};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,11 +37,11 @@ impl Seen {
 }
 
 /// A program with this last work.
-fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Result<()>> + 'static, must_end: bool) -> TestAppContext {
+fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Result<Ended>> + 'static, must_end: bool) -> TestAppContext {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
     let seen = seen.clone();
     cx.clone().update(|cx| {
-        windows::before_end("the agent", cx, move |cx| {
+        windows::before_end("the agent", cx, move |_, cx| {
             seen.note("work");
             let told = seen.clone();
             LastWork {
@@ -51,11 +51,12 @@ fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Res
                 must_end,
                 if_stays: Some(Box::new(move |worked, _| {
                     told.note(match worked {
-                        Worked::Done => "stays, it is done".to_owned(),
+                        Worked::Done(_) => "stays, it is done".to_owned(),
                         Worked::Failed(why) => format!("stays: {why}"),
                         Worked::TooLate => "stays, it is late".to_owned(),
                     });
                 })),
+                if_ends: None,
             }
         });
     });
@@ -77,7 +78,7 @@ fn it_runs_without_a_window_and_ends_that_join_run_it_once(cx: &mut TestAppConte
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             done.note("done");
-            Ok(())
+            Ok(Ended::Everything)
         })
     };
     let cx = program(cx, &seen, task, false);
@@ -125,7 +126,7 @@ fn one_that_fails_or_never_ends_holds_the_program_only_when_it_wants_to(cx: &mut
 #[gpui::test]
 fn it_does_not_begin_while_a_window_wants_to_stay(cx: &mut TestAppContext) {
     let seen = Seen::default();
-    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    let cx = program(cx, &seen, |_| Task::ready(Ok(Ended::Everything)), false);
     cx.clone().update(|cx| {
         drop(windows::show("main", window_options(), cx, |window, cx| {
             windows::before_close(window, cx, |_, _| Some(Task::ready(false)));
@@ -146,7 +147,7 @@ fn it_runs_too_when_the_system_ends_the_program(cx: &mut TestAppContext) {
         let tell = tell.clone();
         cx.background_spawn(async move {
             tell.send("done").unwrap();
-            Ok(())
+            Ok(Ended::Everything)
         })
     };
     let cx = program(cx, &seen, task, false);
@@ -158,7 +159,7 @@ fn it_runs_too_when_the_system_ends_the_program(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_runs_once_when_the_program_quits(cx: &mut TestAppContext) {
     let seen = Seen::default();
-    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    let cx = program(cx, &seen, |_| Task::ready(Ok(Ended::Everything)), false);
     end(&cx, &seen);
     cx.quit();
     assert_eq!(seen.all(), ["work", "end"]);
@@ -168,7 +169,7 @@ fn it_runs_once_when_the_program_quits(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_last_window_ends_the_program_as_quit_does(cx: &mut TestAppContext) {
     let seen = Seen::default();
-    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    let cx = program(cx, &seen, |_| Task::ready(Ok(Ended::Everything)), false);
     cx.clone()
         .update(|cx| drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Main))));
     cx.run_until_parked();
@@ -182,7 +183,7 @@ fn the_last_window_ends_the_program_as_quit_does(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_runs_when_the_system_ends_the_program_while_a_window_asks(cx: &mut TestAppContext) {
     let seen = Seen::default();
-    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    let cx = program(cx, &seen, |_| Task::ready(Ok(Ended::Everything)), false);
     cx.clone().update(|cx| {
         drop(windows::show("main", window_options(), cx, |window, cx| {
             windows::before_close(window, cx, |_, cx| Some(cx.spawn(async |_| std::future::pending().await)));
@@ -207,7 +208,7 @@ fn the_system_waits_for_work_that_runs(cx: &mut TestAppContext) {
         cx.background_spawn(async move {
             gpui::test_support::many_steps().await;
             tell.store(true, Ordering::SeqCst);
-            Ok(())
+            Ok(Ended::Everything)
         })
     };
     let cx = program(cx, &seen, task, false);
@@ -221,11 +222,11 @@ fn the_system_waits_for_work_that_runs(cx: &mut TestAppContext) {
 }
 
 /// Work that takes a second of the test's clock.
-fn a_second(cx: &mut App) -> Task<Result<()>> {
+fn a_second(cx: &mut App) -> Task<Result<Ended>> {
     let second = cx.background_executor().timer(Duration::from_secs(1));
     cx.background_spawn(async move {
         second.await;
-        Ok(())
+        Ok(Ended::Everything)
     })
 }
 
@@ -257,7 +258,7 @@ fn a_file_saved_during_the_last_work_is_waited_for(cx: &mut TestAppContext) {
 #[gpui::test]
 fn each_window_does_its_last_things_when_the_system_ends_the_program(cx: &mut TestAppContext) {
     let seen = Seen::default();
-    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    let cx = program(cx, &seen, |_| Task::ready(Ok(Ended::Everything)), false);
     let asked = seen.clone();
     cx.clone().update(|cx| {
         drop(windows::show("main", window_options(), cx, |window, cx| {
