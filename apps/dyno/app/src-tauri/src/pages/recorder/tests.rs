@@ -187,6 +187,22 @@ fn another_capture_is_chosen_and_stays_chosen(cx: &mut TestAppContext) {
     assert_eq!(open(), Some(Capture(1)));
 }
 
+/// Dyno keeps a number of them. When the one that is open goes, another one doesn't stand in its place without a word.
+#[gpui::test]
+fn a_capture_that_is_no_longer_kept_is_said(cx: &mut TestAppContext) {
+    let (stage, main, view) = filled(cx);
+    assert!(main.shows("Dyno keeps the last 20. An older one goes when a new one comes."));
+    main.click("captured-1");
+    answers_captures(&stage, Ok(vec![info(1), info(2)]));
+    assert!(!main.shows("capture-gone"));
+    answers_captures(&stage, Ok(vec![info(2), info(3)]));
+    assert!(main.shows("capture-gone"));
+    let open = || stage.cx.read(|cx| view.read(cx).capture.read(cx).chosen().cloned());
+    assert_eq!(open(), Some(Capture(3)));
+    main.click("captured-2");
+    assert!(!main.shows("capture-gone"));
+}
+
 fn answers_captures(stage: &Stage, answer: Result<Vec<RecorderSnapshotInfo>, CommandError>) {
     stage.cx.update(|cx| {
         let captures = Asked::<Captures>::kept(cx);

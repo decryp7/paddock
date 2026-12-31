@@ -198,9 +198,8 @@ impl Sampler {
             core.recent.pop_front();
         }
         let core = &mut *core;
-        if core.settings.flight_recorder {
-            core.recorder.record(sample, &core.latest.groups);
-        }
+        core.recorder.turn(core.settings.flight_recorder);
+        core.recorder.record(sample, &core.latest.groups);
         // The tick's writes (history, disks, prune, alerts, alarms) are one transaction, not one commit per statement under the
         // core lock (rule 85; ADR 0108 DY-7). What they announce waits for the commit: an app is never told of an alert or an
         // alarm change that was not stored, and a tick that was not stored leaves the history writer as it was.
