@@ -170,7 +170,7 @@ pub fn switch_for(action: HelperAction) -> Switch {
 }
 
 /// Turns the helper on, repairs it or updates it: runs `<bundled helper> install` through the OS's one prompt and waits. `bundled`
-/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: `/usr/bin/dyno-helper`).
+/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: the package's own, `HELPER.linux_program()`).
 ///
 /// # Errors
 /// What the user did or what went wrong.
